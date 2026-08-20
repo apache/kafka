@@ -1944,7 +1944,8 @@ public class RemoteLogManagerTest {
                 return remoteLogMetadataManager;
             }
             @Override
-            Optional<FileRecords.TimestampAndOffset> lookupTimestamp(RemoteLogSegmentMetadata rlsMetadata, long timestamp, long startingOffset, int maxRecordBodySize) {
+            Optional<FileRecords.TimestampAndOffset> lookupTimestamp(RemoteLogSegmentMetadata rlsMetadata, long timestamp, long startingOffset,
+                                                                     int maxRecordBodySize, int maxMessageSize) {
                 return Optional.of(expectedRemoteResult);
             }
         };
@@ -3901,7 +3902,7 @@ public class RemoteLogManagerTest {
                 return Optional.of(segmentMetadata);
             }
             @Override
-            public RemoteLogInputStream getRemoteLogInputStream(InputStream in) {
+            public RemoteLogInputStream getRemoteLogInputStream(InputStream in, int maxMessageSize) {
                 return remoteLogInputStream;
             }
             @Override
