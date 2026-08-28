@@ -49,6 +49,9 @@ import org.apache.kafka.common.security.auth.AuthenticateCallbackHandler;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.common.security.auth.KafkaPrincipalSerde;
 import org.apache.kafka.common.security.kerberos.KerberosError;
+import org.apache.kafka.common.security.oauthbearer.OAuthBearerLoginModule;
+import org.apache.kafka.common.security.oauthbearer.internals.OAuthBearerSaslClient;
+import org.apache.kafka.common.security.oauthbearer.internals.OAuthBearerSaslClientProvider;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.LogContext;
@@ -60,6 +63,8 @@ import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.channels.SelectionKey;
 import java.security.Principal;
+import java.security.Provider;
+import java.security.Security;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
@@ -221,7 +226,10 @@ public class SaslClientAuthenticator implements Authenticator {
                 String[] mechs = {mechanism};
                 log.debug("Creating SaslClient: client={};service={};serviceHostname={};mechs={}",
                     clientPrincipalName, servicePrincipal, host, Arrays.toString(mechs));
-                SaslClient retvalSaslClient = Sasl.createSaslClient(mechs, clientPrincipalName, servicePrincipal, host, configs, callbackHandler);
+                SaslClient retvalSaslClient = useLocalFactory()
+                    ? new OAuthBearerSaslClient.OAuthBearerSaslClientFactory().createSaslClient(mechs, clientPrincipalName,
+                        servicePrincipal, host, configs, callbackHandler)
+                    : Sasl.createSaslClient(mechs, clientPrincipalName, servicePrincipal, host, configs, callbackHandler);
                 if (retvalSaslClient == null) {
                     throw new SaslAuthenticationException("Failed to create SaslClient with mechanism " + mechanism);
                 }
@@ -230,6 +238,17 @@ public class SaslClientAuthenticator implements Authenticator {
         } catch (CompletionException e) {
             throw new SaslAuthenticationException("Failed to create SaslClient with mechanism " + mechanism, e.getCause());
         }
+    }
+
+    /**
+     * Security.addProvider keeps the first provider with a given name, so when Kafka is loaded by several class loaders
+     * the registered OAUTHBEARER provider may belong to another one, which cannot use this callback handler.
+     */
+    private boolean useLocalFactory() {
+        if (!OAuthBearerLoginModule.OAUTHBEARER_MECHANISM.equals(mechanism))
+            return false;
+        Provider[] providers = Security.getProviders("SaslClientFactory." + mechanism);
+        return providers != null && OAuthBearerSaslClientProvider.NAME.equals(providers[0].getName());
     }
 
     /**
