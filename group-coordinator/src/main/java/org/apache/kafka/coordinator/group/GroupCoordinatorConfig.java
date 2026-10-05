@@ -976,6 +976,11 @@ public class GroupCoordinatorConfig {
 
                 assignors.add(assignor);
 
+                if (!assignor.name().equals(assignor.name().trim())) {
+                    throw new ConfigException(STREAMS_GROUP_ASSIGNORS_CONFIG, configuredAssignor,
+                        "Assignor name '" + assignor.name() + "' must not contain leading or trailing whitespace.");
+                }
+
                 if (!assignorNames.add(assignor.name())) {
                     throw new ConfigException(STREAMS_GROUP_ASSIGNORS_CONFIG, configuredAssignor,
                         "Assignor name '" + assignor.name() + "' is already registered by another configured assignor. " +
