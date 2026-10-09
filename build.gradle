@@ -1243,7 +1243,6 @@ project(':core') {
     testImplementation libs.apachedsJdbmPartition
     testImplementation libs.junitJupiter
     testImplementation testLog4j2Libs
-    testImplementation libs.mockOAuth2Server
 
     configurations {
       // To prevent a UniqueResourceException due the same resource existing in both
@@ -2328,6 +2327,7 @@ project(':clients:clients-integration-tests') {
     testImplementation libs.apachedsLdifPartition
     testImplementation libs.apachedsJdbmPartition
     testImplementation libs.junitJupiter
+    testImplementation libs.mockOAuth2Server
 
     testRuntimeOnly runtimeTestLibs
   }
