@@ -28,7 +28,7 @@ import org.apache.kafka.server.util.MockTime
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.{AfterEach, Test, Timeout}
 import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.{Arguments, MethodSource, ValueSource}
+import org.junit.jupiter.params.provider.{Arguments, CsvSource, MethodSource, ValueSource}
 
 import scala.jdk.CollectionConverters._
 import java.util
@@ -493,7 +493,7 @@ class FetchSessionTest {
       request7.forgottenTopics(topicNames),
       topicNames
     )
-    val resp7 = context7.getThrottledResponse(100, Seq.empty.asJava)
+    val resp7 = context7.getThrottledResponse(100, new FetchSession.RESP_MAP, Seq.empty.asJava)
     assertEquals(Errors.NONE, resp7.error())
     assertEquals(resp2.sessionId(), resp7.sessionId())
     assertEquals(100, resp7.throttleTimeMs())
@@ -699,7 +699,7 @@ class FetchSessionTest {
       Optional.empty()))
     reqData1.put(zar0.topicPartition, new FetchRequest.PartitionData(zar0.topicId, 10, 0, 100,
       Optional.empty()))
-    val request1 = createRequest(JFetchMetadata.INITIAL, reqData1, EMPTY_PART_LIST, isFromFollower = false)
+    val request1 = createRequest(JFetchMetadata.INITIAL, reqData1, EMPTY_PART_LIST, isFromFollower = true)
     // Simulate unknown topic ID for foo.
     val topicNamesOnlyBar = Collections.singletonMap(barId, "bar")
     // We should not throw error since we have an older request version.
@@ -740,7 +740,7 @@ class FetchSessionTest {
 
     // Create an incremental request where we resolve the partitions
     val reqData2 = new util.LinkedHashMap[TopicPartition, FetchRequest.PartitionData]
-    val request2 = createRequest(new JFetchMetadata(resp1.sessionId(), 1), reqData2, EMPTY_PART_LIST, isFromFollower = false)
+    val request2 = createRequest(new JFetchMetadata(resp1.sessionId(), 1), reqData2, EMPTY_PART_LIST, isFromFollower = true)
     val topicNamesNoZar = Map(fooId -> "foo", barId -> "bar").asJava
     val context2 = fetchManager.newContext(
       request2.version,
@@ -911,7 +911,7 @@ class FetchSessionTest {
       Optional.empty()))
     reqData1.put(tp1.topicPartition, new FetchRequest.PartitionData(tp1.topicId, 10, 0, 100,
       Optional.empty()))
-    val request1 = createRequest(JFetchMetadata.INITIAL, reqData1, EMPTY_PART_LIST, isFromFollower = false)
+    val request1 = createRequest(JFetchMetadata.INITIAL, reqData1, EMPTY_PART_LIST, isFromFollower = true)
     // Start a fetch session. Simulate unknown partition foo-0.
     val context1 = fetchManager.newContext(
       request1.version,
@@ -941,7 +941,7 @@ class FetchSessionTest {
 
     // Create an incremental fetch request as though no topics changed.
     val reqData2 = new util.LinkedHashMap[TopicPartition, FetchRequest.PartitionData]
-    val request2 = createRequest(new JFetchMetadata(resp1.sessionId(), 1), reqData2, EMPTY_PART_LIST, isFromFollower = false)
+    val request2 = createRequest(new JFetchMetadata(resp1.sessionId(), 1), reqData2, EMPTY_PART_LIST, isFromFollower = true)
     // Simulate ID changing on server.
     val topicNamesFooChanged =  Map(topicIds.get("bar") -> "bar", Uuid.randomUuid() -> "foo").asJava
     val context2 = fetchManager.newContext(
@@ -1006,7 +1006,7 @@ class FetchSessionTest {
         )
       }
 
-      val fetchRequest = createRequest(metadata, data, EMPTY_PART_LIST, isFromFollower = false)
+      val fetchRequest = createRequest(metadata, data, EMPTY_PART_LIST, isFromFollower = true)
 
       fetchManager.newContext(
         fetchRequest.version,
@@ -1129,7 +1129,7 @@ class FetchSessionTest {
         )
       }
 
-      val fetchRequest = createRequest(metadata, data, toForget.toList.asJava, isFromFollower = false)
+      val fetchRequest = createRequest(metadata, data, toForget.toList.asJava, isFromFollower = true)
 
       fetchManager.newContext(
         fetchRequest.version,
@@ -1228,7 +1228,7 @@ class FetchSessionTest {
         )
       }
 
-      val fetchRequest = createRequest(metadata, data, EMPTY_PART_LIST, isFromFollower = false)
+      val fetchRequest = createRequest(metadata, data, EMPTY_PART_LIST, isFromFollower = true)
 
       fetchManager.newContext(
         fetchRequest.version,
@@ -1989,6 +1989,189 @@ class FetchSessionTest {
       assertEquals(cacheShards(shardNum % numShards), cache.getNextCacheShard)
     }
   }
+
+  @ParameterizedTest
+  @ValueSource(booleans = Array(true, false))
+  def testFullFetchWithUnauthorizedPartitionCreatesNoSession(isFollower: Boolean): Unit = {
+    val cacheShard = new FetchSessionCacheShard(10, 1000)
+    val fetchManager = new FetchManager(new MockTime(), cacheShard)
+    val fooId = Uuid.randomUuid()
+    val barId = Uuid.randomUuid()
+    val topicNames = Map(fooId -> "foo", barId -> "bar").asJava
+    val foo0 = new TopicIdPartition(fooId, new TopicPartition("foo", 0))
+    val bar0 = new TopicIdPartition(barId, new TopicPartition("bar", 0))
+
+    val context = newContext(fetchManager,
+      createRequest(JFetchMetadata.INITIAL, fetchData(foo0, bar0), EMPTY_PART_LIST, isFollower), topicNames)
+    assertEquals(classOf[FullFetchContext], context.getClass)
+
+    val respData = new FetchSession.RESP_MAP
+    respData.put(foo0, if (isFollower) errorResponse(Errors.TOPIC_AUTHORIZATION_FAILED.code) else successResponse(0))
+    respData.put(bar0, errorResponse(Errors.TOPIC_AUTHORIZATION_FAILED.code))
+    val response = context.updateAndGenerateResponseData(respData, Seq.empty.asJava)
+
+    assertEquals(Errors.NONE, response.error)
+    assertEquals(INVALID_SESSION_ID, response.sessionId)
+    assertEquals(2, response.responseData(topicNames, ApiKeys.FETCH.latestVersion).size)
+    assertEquals(0, cacheShard.size)
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = Array(true, false))
+  def testIncrementalFetchWithNewUnauthorizedPartitionClosesSession(throttled: Boolean): Unit = {
+    val cacheShard = new FetchSessionCacheShard(10, 1000)
+    val fetchManager = new FetchManager(new MockTime(), cacheShard)
+    val fooId = Uuid.randomUuid()
+    val barId = Uuid.randomUuid()
+    val topicNames = Map(fooId -> "foo", barId -> "bar").asJava
+    val foo0 = new TopicIdPartition(fooId, new TopicPartition("foo", 0))
+    val bar0 = new TopicIdPartition(barId, new TopicPartition("bar", 0))
+    val sessionId = createSession(fetchManager, foo0, isFromFollower = false, topicNames)
+
+    val context = newContext(fetchManager,
+      createRequest(new JFetchMetadata(sessionId, 1), fetchData(bar0), EMPTY_PART_LIST, isFromFollower = false), topicNames)
+    assertEquals(classOf[IncrementalFetchContext], context.getClass)
+
+    val respData = new FetchSession.RESP_MAP
+    respData.put(foo0, successResponse(0))
+    respData.put(bar0, errorResponse(Errors.TOPIC_AUTHORIZATION_FAILED.code))
+    val quotaResponseSize = context.getResponseSize(respData, ApiKeys.FETCH.latestVersion)
+    val response =
+      if (throttled) context.getThrottledResponse(100, respData, Seq.empty.asJava)
+      else context.updateAndGenerateResponseData(respData, Seq.empty.asJava)
+
+    assertEquals(Errors.NONE, response.error)
+    assertEquals(INVALID_SESSION_ID, response.sessionId)
+    assertTrue(cacheShard.get(sessionId).isEmpty)
+    if (throttled) {
+      assertEquals(100, response.throttleTimeMs)
+      assertEquals(0, response.responseData(topicNames, ApiKeys.FETCH.latestVersion).size)
+    } else {
+      assertEquals(quotaResponseSize, FetchResponse.sizeOf(ApiKeys.FETCH.latestVersion, respData.entrySet.iterator))
+    }
+  }
+
+  @Test
+  def testIncrementalFetchClosesSessionWhenCachedPartitionLosesAuthorization(): Unit = {
+    val cacheShard = new FetchSessionCacheShard(10, 1000)
+    val fetchManager = new FetchManager(new MockTime(), cacheShard)
+    val fooId = Uuid.randomUuid()
+    val topicNames = Map(fooId -> "foo").asJava
+    val foo0 = new TopicIdPartition(fooId, new TopicPartition("foo", 0))
+    val sessionId = createSession(fetchManager, foo0, isFromFollower = false, topicNames)
+
+    val context = newContext(fetchManager,
+      createRequest(new JFetchMetadata(sessionId, 1), fetchData(), EMPTY_PART_LIST, isFromFollower = false), topicNames)
+    assertEquals(classOf[IncrementalFetchContext], context.getClass)
+
+    val respData = new FetchSession.RESP_MAP
+    respData.put(foo0, errorResponse(Errors.TOPIC_AUTHORIZATION_FAILED.code))
+    val response = context.updateAndGenerateResponseData(respData, Seq.empty.asJava)
+
+    assertEquals(INVALID_SESSION_ID, response.sessionId)
+    assertTrue(cacheShard.get(sessionId).isEmpty)
+  }
+
+  @ParameterizedTest
+  @CsvSource(Array("UNKNOWN_TOPIC_ID, false", "UNKNOWN_TOPIC_ID, true", "UNKNOWN_TOPIC_OR_PARTITION, false", "UNKNOWN_TOPIC_OR_PARTITION, true"))
+  def testFullFetchWithUnknownPartitionCreatesSessionOnlyForFollower(error: Errors, isFollower: Boolean): Unit = {
+    val cacheShard = new FetchSessionCacheShard(10, 1000)
+    val fetchManager = new FetchManager(new MockTime(), cacheShard)
+    val fooId = Uuid.randomUuid()
+    val topicNames = Map(fooId -> "foo").asJava
+    val foo0 = new TopicIdPartition(fooId, new TopicPartition("foo", 0))
+    val foo1 = new TopicIdPartition(fooId, new TopicPartition("foo", 1))
+
+    val context = newContext(fetchManager,
+      createRequest(JFetchMetadata.INITIAL, fetchData(foo0, foo1), EMPTY_PART_LIST, isFollower), topicNames)
+    assertEquals(classOf[FullFetchContext], context.getClass)
+
+    val respData = new FetchSession.RESP_MAP
+    respData.put(foo0, successResponse(0))
+    respData.put(foo1, errorResponse(error.code))
+    val response = context.updateAndGenerateResponseData(respData, Seq.empty.asJava)
+
+    assertEquals(isFollower, response.sessionId != INVALID_SESSION_ID)
+    assertEquals(if (isFollower) 1 else 0, cacheShard.size)
+  }
+
+  @ParameterizedTest
+  @CsvSource(Array("UNKNOWN_TOPIC_ID, false", "UNKNOWN_TOPIC_ID, true", "UNKNOWN_TOPIC_OR_PARTITION, false", "UNKNOWN_TOPIC_OR_PARTITION, true"))
+  def testIncrementalFetchWithNewUnknownPartitionClosesSessionOnlyForConsumer(error: Errors, isFollower: Boolean): Unit = {
+    val cacheShard = new FetchSessionCacheShard(10, 1000)
+    val fetchManager = new FetchManager(new MockTime(), cacheShard)
+    val fooId = Uuid.randomUuid()
+    val topicNames = Map(fooId -> "foo").asJava
+    val foo0 = new TopicIdPartition(fooId, new TopicPartition("foo", 0))
+    val foo1 = new TopicIdPartition(fooId, new TopicPartition("foo", 1))
+    val sessionId = createSession(fetchManager, foo0, isFollower, topicNames)
+
+    val context = newContext(fetchManager,
+      createRequest(new JFetchMetadata(sessionId, 1), fetchData(foo1), EMPTY_PART_LIST, isFollower), topicNames)
+    assertEquals(classOf[IncrementalFetchContext], context.getClass)
+
+    val respData = new FetchSession.RESP_MAP
+    respData.put(foo1, errorResponse(error.code))
+    val response = context.updateAndGenerateResponseData(respData, Seq.empty.asJava)
+
+    assertEquals(if (isFollower) sessionId else INVALID_SESSION_ID, response.sessionId)
+    assertEquals(isFollower, cacheShard.get(sessionId).isDefined)
+  }
+
+  @Test
+  def testEmptyFollowerFullFetchCreatesNoSession(): Unit = {
+    val cacheShard = new FetchSessionCacheShard(1, 1000)
+    val fetchManager = new FetchManager(new MockTime(), cacheShard)
+    val fooId = Uuid.randomUuid()
+    val topicNames = Map(fooId -> "foo").asJava
+    val foo0 = new TopicIdPartition(fooId, new TopicPartition("foo", 0))
+    val consumerSessionId = createSession(fetchManager, foo0, isFromFollower = false, topicNames)
+    assertNotEquals(INVALID_SESSION_ID, consumerSessionId)
+
+    val context = newContext(fetchManager,
+      createRequest(JFetchMetadata.INITIAL, fetchData(), EMPTY_PART_LIST, isFromFollower = true), topicNames)
+    assertEquals(classOf[FullFetchContext], context.getClass)
+    val response = context.updateAndGenerateResponseData(new FetchSession.RESP_MAP, Seq.empty.asJava)
+
+    assertEquals(INVALID_SESSION_ID, response.sessionId)
+    assertCacheContains(cacheShard, consumerSessionId)
+  }
+
+  private def newContext(fetchManager: FetchManager, request: FetchRequest, topicNames: util.Map[Uuid, String]): FetchContext =
+    fetchManager.newContext(
+      request.version,
+      request.metadata,
+      request.isFromFollower,
+      request.fetchData(topicNames),
+      request.forgottenTopics(topicNames),
+      topicNames
+    )
+
+  private def createSession(fetchManager: FetchManager,
+                            partition: TopicIdPartition,
+                            isFromFollower: Boolean,
+                            topicNames: util.Map[Uuid, String]): Int = {
+    val context = newContext(fetchManager,
+      createRequest(JFetchMetadata.INITIAL, fetchData(partition), EMPTY_PART_LIST, isFromFollower), topicNames)
+    val respData = new FetchSession.RESP_MAP
+    respData.put(partition, successResponse(partition.partition))
+    context.updateAndGenerateResponseData(respData, Seq.empty.asJava).sessionId
+  }
+
+  private def fetchData(partitions: TopicIdPartition*): util.LinkedHashMap[TopicPartition, FetchRequest.PartitionData] = {
+    val data = new util.LinkedHashMap[TopicPartition, FetchRequest.PartitionData]
+    partitions.foreach { partition =>
+      data.put(partition.topicPartition, new FetchRequest.PartitionData(partition.topicId, 0, 0, 100, Optional.empty()))
+    }
+    data
+  }
+
+  private def successResponse(partition: Int): FetchResponseData.PartitionData =
+    new FetchResponseData.PartitionData()
+      .setPartitionIndex(partition)
+      .setHighWatermark(100)
+      .setLastStableOffset(100)
+      .setLogStartOffset(100)
 }
 
 object FetchSessionTest {
