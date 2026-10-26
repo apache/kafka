@@ -1019,7 +1019,7 @@ class KafkaApis(val requestChannel: RequestChannel,
             requestHelper.throttle(quotas.request, request, requestThrottleTimeMs)
           }
           // If throttling is required, return an empty response.
-          fetchContext.getThrottledResponse(maxThrottleTimeMs)
+          fetchContext.getThrottledResponse(maxThrottleTimeMs, partitions)
         } else {
           // Get the actual response. This will update the fetch context.
           val unconvertedFetchResponse = fetchContext.updateAndGenerateResponseData(partitions)
