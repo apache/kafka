@@ -390,7 +390,8 @@ class BrokerServer(
           sessionIdRange,
           shardNum
         ))
-      val fetchManager = new FetchManager(Time.SYSTEM, new FetchSessionCache(fetchSessionCacheShards))
+      val fetchManager = new FetchManager(Time.SYSTEM, new FetchSessionCache(fetchSessionCacheShards),
+        config.maxPartitionsPerFetchSession)
 
       // Create the request processor objects.
       val raftSupport = RaftSupport(forwardingManager, metadataCache)

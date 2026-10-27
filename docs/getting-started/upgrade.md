@@ -62,6 +62,7 @@ If you are upgrading from version 2.4.0 or above, and you have not overridden th
 
   * Protocol message readers now limit array and collection allocations when decoding messages. Arrays and collections with more than 1,000,000 elements and flexible-version tagged-field sections with more than 10,000 fields are rejected before allocation. Arrays and collections are initially allocated with a capacity no greater than 1,000 and grow as needed during decoding.
   * Brokers now limit the memory that TLSv1.3 KeyUpdates and other post-handshake messages can use on a connection. The new dynamic broker config `ssl.max.net.write.buffer.bytes` (default 128 KiB) caps a connection's TLS write buffer. If a peer fills it by not reading, the broker closes the connection.
+  * Brokers now limit the number of partitions that a fetch session can cache. The new broker config `max.partitions.per.fetch.session` (default 10000) sets the limit. A fetch that would exceed it is served without a fetch session, so the consumer or follower keeps fetching but sends full fetch requests. If a consumer fetches more than 10,000 partitions from one broker, or a replica fetcher thread fetches more than 10,000 partitions from one leader, raise the limit. For followers, increasing `num.replica.fetchers` also helps, because it spreads each leader's partitions across more fetch sessions. The new `kafka.server:type=FetchSessionCache,name=FetchSessionPartitionLimitExceededPerSec` metric counts the fetches that are served without a fetch session because of the limit.
 
 
 

@@ -2167,6 +2167,189 @@ class FetchSessionTest {
     data
   }
 
+  @Test
+  def testFullFetchExceedingMaxPartitionsPerFetchSessionFallsBackToSessionless(): Unit = {
+    val cacheShard = new FetchSessionCacheShard(10, 1000)
+    val maxPartitions = 5
+    val fetchManager = new FetchManager(new MockTime(), cacheShard, maxPartitions)
+    val fooId = Uuid.randomUuid()
+    val topicNames = Map(fooId -> "foo").asJava
+
+    val context = newContext(fetchManager,
+      createRequest(JFetchMetadata.INITIAL, fetchData(partitions(fooId, "foo", 0, maxPartitions + 1): _*), EMPTY_PART_LIST,
+        isFromFollower = false), topicNames)
+
+    assertEquals(classOf[SessionlessFetchContext], context.getClass)
+    val response = context.updateAndGenerateResponseData(successResponses(context))
+    assertEquals(Errors.NONE, response.error)
+    assertEquals(INVALID_SESSION_ID, response.sessionId)
+    assertEquals(maxPartitions + 1, response.responseData(topicNames, ApiKeys.FETCH.latestVersion).size)
+    assertEquals(0, cacheShard.size)
+  }
+
+  @Test
+  def testFollowerFullFetchExceedingMaxPartitionsPerFetchSessionStillServesData(): Unit = {
+    val cacheShard = new FetchSessionCacheShard(10, 1000)
+    val maxPartitions = 5
+    val fetchManager = new FetchManager(new MockTime(), cacheShard, maxPartitions)
+    val fooId = Uuid.randomUuid()
+    val topicNames = Map(fooId -> "foo").asJava
+
+    val context = newContext(fetchManager,
+      createRequest(JFetchMetadata.INITIAL, fetchData(partitions(fooId, "foo", 0, maxPartitions + 1): _*), EMPTY_PART_LIST,
+        isFromFollower = true), topicNames)
+
+    assertEquals(classOf[SessionlessFetchContext], context.getClass)
+    val response = context.updateAndGenerateResponseData(successResponses(context))
+    assertEquals(Errors.NONE, response.error)
+    assertEquals(maxPartitions + 1, response.responseData(topicNames, ApiKeys.FETCH.latestVersion).size)
+    assertEquals(0, cacheShard.size)
+  }
+
+  @Test
+  def testIncrementalFetchExceedingMaxPartitionsPerFetchSessionClosesSessionAndFallsBack(): Unit = {
+    val cacheShard = new FetchSessionCacheShard(10, 1000)
+    val maxPartitions = 3
+    val fetchManager = new FetchManager(new MockTime(), cacheShard, maxPartitions)
+    val fooId = Uuid.randomUuid()
+    val topicNames = Map(fooId -> "foo").asJava
+    val sessionId = createSession(fetchManager, partitions(fooId, "foo", 0, maxPartitions), topicNames)
+    assertEquals(maxPartitions, cacheShard.get(sessionId).get.size)
+    assertEquals(maxPartitions.toLong, cacheShard.totalPartitions)
+
+    val context = newContext(fetchManager,
+      createRequest(new JFetchMetadata(sessionId, 1), fetchData(partitions(fooId, "foo", maxPartitions, maxPartitions + 1): _*),
+        EMPTY_PART_LIST, isFromFollower = false), topicNames)
+
+    assertEquals(classOf[SessionlessFetchContext], context.getClass)
+    val response = context.updateAndGenerateResponseData(successResponses(context))
+    assertEquals(Errors.NONE, response.error)
+    assertEquals(INVALID_SESSION_ID, response.sessionId)
+    assertEquals((0 to maxPartitions).map(new TopicPartition("foo", _)).toSet,
+      response.responseData(topicNames, ApiKeys.FETCH.latestVersion).keySet.asScala.toSet)
+    assertTrue(cacheShard.get(sessionId).isEmpty)
+    assertEquals(0L, cacheShard.totalPartitions)
+  }
+
+  @Test
+  def testIncrementalFetchWithDuplicateForgottenPartitionCannotBypassLimit(): Unit = {
+    val cacheShard = new FetchSessionCacheShard(10, 1000)
+    val maxPartitions = 3
+    val fetchManager = new FetchManager(new MockTime(), cacheShard, maxPartitions)
+    val fooId = Uuid.randomUuid()
+    val topicNames = Map(fooId -> "foo").asJava
+    val initialPartitions = partitions(fooId, "foo", 0, maxPartitions)
+    val sessionId = createSession(fetchManager, initialPartitions, topicNames)
+    val foo0 = initialPartitions.head
+
+    val context = newContext(fetchManager,
+      createRequest(new JFetchMetadata(sessionId, 1), fetchData(partitions(fooId, "foo", maxPartitions, maxPartitions + 5): _*),
+        Seq(foo0, foo0, foo0, foo0, foo0).asJava, isFromFollower = false), topicNames)
+
+    assertEquals(classOf[SessionlessFetchContext], context.getClass)
+    assertTrue(cacheShard.get(sessionId).isEmpty)
+  }
+
+  @Test
+  def testIncrementalFetchNetZeroAtLimitSucceeds(): Unit = {
+    val cacheShard = new FetchSessionCacheShard(10, 1000)
+    val maxPartitions = 3
+    val fetchManager = new FetchManager(new MockTime(), cacheShard, maxPartitions)
+    val fooId = Uuid.randomUuid()
+    val topicNames = Map(fooId -> "foo").asJava
+    val initialPartitions = partitions(fooId, "foo", 0, maxPartitions)
+    val sessionId = createSession(fetchManager, initialPartitions, topicNames)
+
+    val context = newContext(fetchManager,
+      createRequest(new JFetchMetadata(sessionId, 1), fetchData(partitions(fooId, "foo", maxPartitions, maxPartitions + 1): _*),
+        Seq(initialPartitions.head).asJava, isFromFollower = false), topicNames)
+
+    assertEquals(classOf[IncrementalFetchContext], context.getClass)
+    val response = context.updateAndGenerateResponseData(successResponses(context))
+    assertEquals(Errors.NONE, response.error)
+    assertEquals(sessionId, response.sessionId)
+    assertEquals(maxPartitions, cacheShard.get(sessionId).get.size)
+  }
+
+  @Test
+  def testIncrementalFetchReachingExactLimitByAdditionSucceeds(): Unit = {
+    val cacheShard = new FetchSessionCacheShard(10, 1000)
+    val maxPartitions = 3
+    val fetchManager = new FetchManager(new MockTime(), cacheShard, maxPartitions)
+    val fooId = Uuid.randomUuid()
+    val topicNames = Map(fooId -> "foo").asJava
+    val sessionId = createSession(fetchManager, partitions(fooId, "foo", 0, maxPartitions - 1), topicNames)
+    assertEquals(maxPartitions - 1, cacheShard.get(sessionId).get.size)
+
+    val context = newContext(fetchManager,
+      createRequest(new JFetchMetadata(sessionId, 1), fetchData(partitions(fooId, "foo", maxPartitions - 1, maxPartitions): _*),
+        EMPTY_PART_LIST, isFromFollower = false), topicNames)
+
+    assertEquals(classOf[IncrementalFetchContext], context.getClass)
+    val response = context.updateAndGenerateResponseData(successResponses(context))
+    assertEquals(Errors.NONE, response.error)
+    assertEquals(sessionId, response.sessionId)
+    assertEquals(maxPartitions, cacheShard.get(sessionId).get.size)
+  }
+
+  @Test
+  def testIncrementalFetchExceedingMaxPartitionsPerFetchSessionDoesNotGrowSession(): Unit = {
+    val cacheShard = new FetchSessionCacheShard(10, 1000)
+    val maxPartitions = 3
+    val fetchManager = new FetchManager(new MockTime(), cacheShard, maxPartitions)
+    val fooId = Uuid.randomUuid()
+    val topicNames = Map(fooId -> "foo").asJava
+    val sessionId = createSession(fetchManager, partitions(fooId, "foo", 0, maxPartitions - 1), topicNames)
+    val session = cacheShard.get(sessionId).get
+
+    val context = newContext(fetchManager,
+      createRequest(new JFetchMetadata(sessionId, 1), fetchData(partitions(fooId, "foo", maxPartitions - 1, 100): _*),
+        EMPTY_PART_LIST, isFromFollower = false), topicNames)
+
+    assertEquals(classOf[SessionlessFetchContext], context.getClass)
+    assertEquals(maxPartitions, session.size)
+    assertTrue(cacheShard.get(sessionId).isEmpty)
+    val response = context.updateAndGenerateResponseData(successResponses(context))
+    assertEquals(INVALID_SESSION_ID, response.sessionId)
+    assertEquals(100, response.responseData(topicNames, ApiKeys.FETCH.latestVersion).size)
+  }
+
+  @Test
+  def testPartitionBothFetchedAndForgottenIsRemovedFromSession(): Unit = {
+    val cacheShard = new FetchSessionCacheShard(10, 1000)
+    val fetchManager = new FetchManager(new MockTime(), cacheShard, 3)
+    val fooId = Uuid.randomUuid()
+    val topicNames = Map(fooId -> "foo").asJava
+    val foo = partitions(fooId, "foo", 0, 3)
+    val sessionId = createSession(fetchManager, foo.slice(0, 2), topicNames)
+
+    val context = newContext(fetchManager,
+      createRequest(new JFetchMetadata(sessionId, 1), fetchData(foo.slice(1, 3): _*), foo.slice(1, 3).asJava,
+        isFromFollower = false), topicNames)
+
+    assertEquals(classOf[IncrementalFetchContext], context.getClass)
+    assertEquals(1, cacheShard.get(sessionId).get.size)
+  }
+
+  private def createSession(fetchManager: FetchManager,
+                            partitions: Seq[TopicIdPartition],
+                            topicNames: util.Map[Uuid, String]): Int = {
+    val context = newContext(fetchManager,
+      createRequest(JFetchMetadata.INITIAL, fetchData(partitions: _*), EMPTY_PART_LIST, isFromFollower = false), topicNames)
+    val sessionId = context.updateAndGenerateResponseData(successResponses(context)).sessionId
+    assertNotEquals(INVALID_SESSION_ID, sessionId)
+    sessionId
+  }
+
+  private def partitions(topicId: Uuid, topic: String, from: Int, to: Int): Seq[TopicIdPartition] =
+    (from until to).map(i => new TopicIdPartition(topicId, new TopicPartition(topic, i)))
+
+  private def successResponses(context: FetchContext): FetchSession.RESP_MAP = {
+    val respData = new FetchSession.RESP_MAP
+    context.foreachPartition((tp, _) => respData.put(tp, successResponse(tp.partition)))
+    respData
+  }
+
   private def successResponse(partition: Int): FetchResponseData.PartitionData =
     new FetchResponseData.PartitionData()
       .setPartitionIndex(partition)
