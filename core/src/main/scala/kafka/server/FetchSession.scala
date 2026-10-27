@@ -45,6 +45,7 @@ object FetchSession {
   val NUM_INCREMENTAL_FETCH_SESSIONS = "NumIncrementalFetchSessions"
   val NUM_INCREMENTAL_FETCH_PARTITIONS_CACHED = "NumIncrementalFetchPartitionsCached"
   val INCREMENTAL_FETCH_SESSIONS_EVICTIONS_PER_SEC = "IncrementalFetchSessionEvictionsPerSec"
+  val FETCH_SESSION_PARTITION_LIMIT_EXCEEDED_PER_SEC = "FetchSessionPartitionLimitExceededPerSec"
   val EVICTIONS = "evictions"
 
   def partitionsToLogString(partitions: util.Collection[TopicIdPartition], traceEnabled: Boolean): String = {
@@ -269,29 +270,49 @@ class FetchSession(val id: Int,
 
   private type TL = util.ArrayList[TopicIdPartition]
 
+  // Copy the cached partitions into fetch data for a sessionless fetch.
+  def toSessionlessFetchData(topicNames: FetchSession.TOPIC_NAME_MAP): util.Map[TopicIdPartition, FetchRequest.PartitionData] = synchronized {
+    val fetchData = new util.LinkedHashMap[TopicIdPartition, FetchRequest.PartitionData]
+    partitionMap.forEach { part =>
+      if (usesTopicIds)
+        part.maybeResolveUnknownName(topicNames)
+      fetchData.put(new TopicIdPartition(part.topicId, new TopicPartition(part.topic, part.partition)), part.reqData)
+    }
+    fetchData
+  }
+
   // Update the cached partition data based on the request.
   def update(fetchData: FetchSession.REQ_MAP,
-             toForget: util.List[TopicIdPartition]): (TL, TL, TL) = synchronized {
+             toForget: util.List[TopicIdPartition],
+             maxPartitions: Int): (TL, TL, TL, TL) = synchronized {
     val added = new TL
     val updated = new TL
     val removed = new TL
-    fetchData.forEach { (topicPart, reqData) =>
-      val cachedPartitionKey = new CachedPartition(topicPart, reqData)
-      val cachedPart = partitionMap.find(cachedPartitionKey)
-      if (cachedPart == null) {
-        partitionMap.mustAdd(cachedPartitionKey)
-        added.add(topicPart)
-      } else {
-        cachedPart.updateRequestParams(reqData)
-        updated.add(topicPart)
-      }
-    }
+    val notAdded = new TL
     toForget.forEach { p =>
-      if (partitionMap.remove(new CachedPartition(p))) {
+      if (!fetchData.containsKey(p) && partitionMap.remove(new CachedPartition(p))) {
         removed.add(p)
       }
     }
-    (added, updated, removed)
+    fetchData.forEach { (topicPart, reqData) =>
+      val cachedPartitionKey = new CachedPartition(topicPart, reqData)
+      val cachedPart = partitionMap.find(cachedPartitionKey)
+      if (cachedPart != null) {
+        cachedPart.updateRequestParams(reqData)
+        updated.add(topicPart)
+      } else if (partitionMap.size < maxPartitions) {
+        partitionMap.mustAdd(cachedPartitionKey)
+        added.add(topicPart)
+      } else {
+        notAdded.add(topicPart)
+      }
+    }
+    toForget.forEach { p =>
+      if (fetchData.containsKey(p) && partitionMap.remove(new CachedPartition(p))) {
+        removed.add(p)
+      }
+    }
+    (added, updated, removed, notAdded)
   }
 
   override def toString: String = synchronized {
@@ -870,9 +891,18 @@ class FetchSessionCache(private val cacheShards: Seq[FetchSessionCacheShard]) {
 }
 
 class FetchManager(private val time: Time,
-                   private val cache: FetchSessionCache) extends Logging {
+                   private val cache: FetchSessionCache,
+                   private val maxPartitionsPerFetchSession: Int) extends Logging {
+
+  private val partitionLimitExceededMeter = FetchSessionCache.metricsGroup.newMeter(
+    FetchSession.FETCH_SESSION_PARTITION_LIMIT_EXCEEDED_PER_SEC, "requests", TimeUnit.SECONDS)
+
+  def this(time: Time, cache: FetchSessionCache) = this(time, cache, Int.MaxValue)
 
   def this(time: Time, cacheShard: FetchSessionCacheShard) = this(time, new FetchSessionCache(Seq(cacheShard)))
+
+  def this(time: Time, cacheShard: FetchSessionCacheShard, maxPartitionsPerFetchSession: Int) =
+    this(time, new FetchSessionCache(Seq(cacheShard)), maxPartitionsPerFetchSession)
 
   def newContext(reqVersion: Short,
                  reqMetadata: JFetchMetadata,
@@ -893,6 +923,10 @@ class FetchManager(private val time: Time,
       val context = if (reqMetadata.epoch == FINAL_EPOCH) {
         // If the epoch is FINAL_EPOCH, don't try to create a new session.
         suffix = " Will not try to create a new session."
+        new SessionlessFetchContext(fetchData)
+      } else if (fetchData.size > maxPartitionsPerFetchSession) {
+        partitionLimitExceededMeter.mark()
+        suffix = s" Exceeds the limit of $maxPartitionsPerFetchSession partitions per session; serving without a session."
         new SessionlessFetchContext(fetchData)
       } else {
         new FullFetchContext(time, cache, reqMetadata, fetchData, reqVersion >= 13, isFollower)
@@ -919,13 +953,21 @@ class FetchManager(private val time: Time,
                 s", but request version $reqVersion means that we can not.")
               new SessionErrorContext(Errors.FETCH_SESSION_TOPIC_ID_ERROR, reqMetadata)
             } else {
-              val (added, updated, removed) = session.update(fetchData, toForget)
+              val (added, updated, removed, notAdded) = session.update(fetchData, toForget, maxPartitionsPerFetchSession)
               if (session.isEmpty) {
                 debug(s"Created a new sessionless FetchContext and closing session id ${session.id}, " +
                   s"epoch ${session.epoch}: after removing ${partitionsToLogString(removed)}, " +
                   s"there are no more partitions left.")
                 cacheShard.remove(session)
                 new SessionlessFetchContext(fetchData)
+              } else if (!notAdded.isEmpty) {
+                partitionLimitExceededMeter.mark()
+                debug(s"Closing fetch session ${session.id} and falling back to a sessionless response: adding " +
+                  s"${notAdded.size} more partitions would exceed the configured limit of $maxPartitionsPerFetchSession.")
+                cacheShard.remove(session)
+                val sessionlessFetchData = session.toSessionlessFetchData(topicNames)
+                notAdded.forEach(topicPart => sessionlessFetchData.put(topicPart, fetchData.get(topicPart)))
+                new SessionlessFetchContext(sessionlessFetchData)
               } else {
                 cacheShard.touch(session, time.milliseconds())
                 session.epoch = JFetchMetadata.nextEpoch(session.epoch)
