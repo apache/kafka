@@ -74,6 +74,11 @@ def reset_hard_head(**kwargs):
     cmd("Resetting branch", "git reset --hard HEAD", **kwargs)
 
 
+def commit_count(from_rev, to_rev, **kwargs):
+    __defaults(kwargs)
+    return int(execute(f"git rev-list --count {from_rev}..{to_rev}", **kwargs).strip())
+
+
 def branches(**kwargs):
     output = execute('git branch')
     return [line.replace('*', ' ').strip() for line in output.splitlines()]
