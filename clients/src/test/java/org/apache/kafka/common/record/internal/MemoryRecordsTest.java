@@ -281,12 +281,12 @@ public class MemoryRecordsTest {
             if (compression.type() == CompressionType.NONE)
                 expectedChecksum = 1978725405L;
             else
-                expectedChecksum = 66944826L;
+                expectedChecksum = 3343397375L;
         } else if (magic == RecordBatch.MAGIC_VALUE_V1) {
             if (compression.type() == CompressionType.NONE)
                 expectedChecksum = 109425508L;
             else
-                expectedChecksum = 1407303399L;
+                expectedChecksum = 2137372858L;
         } else {
             if (compression.type() == CompressionType.NONE)
                 expectedChecksum = 3851219455L;
