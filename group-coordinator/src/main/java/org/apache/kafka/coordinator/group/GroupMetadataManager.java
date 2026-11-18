@@ -2409,31 +2409,41 @@ public class GroupMetadataManager {
             }
         }
 
-        // Apply the unwritten membership change (e.g. a joining member, or the relabelling of a replacing static
-        // member) to the members and the target assignment, so both the assignor and the refiner see a consistent
-        // view. The records are only queued during this heartbeat and not yet replayed into the in-memory group.
-        UpdatedMembersAndTargetAssignmentView<StreamsGroupMember, TasksTuple> updatedMembersAndTargetAssignment =
-            new UpdatedMembersAndTargetAssignmentView<>(
-                group.members(),
-                group.staticMembers(),
-                group.targetAssignment(),
-                m -> m.instanceId().orElse(null)
-            );
-        updatedMembersAndTargetAssignment.addOrUpdateMember(updatedMember.memberId(), updatedMember);
-
         // 4. Update the target assignment if the group epoch is larger than the target assignment epoch or a static member
         // replaces an existing static member.
         // The delta between the existing and the new target assignment is persisted to the partition.
-        UpdateTargetAssignmentResult<Map<String, TasksTuple>> updateTargetAssignmentResult = maybeUpdateStreamsTargetAssignment(
-            group,
-            groupEpoch,
-            updatedMembersAndTargetAssignment,
-            updatedConfiguredTopology,
-            records,
-            Optional.of(returnedStatus),
-            currentAssignmentConfigs,
-            assignmentUpdate == AssignmentUpdate.REFINED
-        );
+        Map<String, StreamsGroupMember> updatedMembers;
+        UpdateTargetAssignmentResult<Map<String, TasksTuple>> updateTargetAssignmentResult;
+        if (group.assignmentEpoch() >= groupEpoch && replaceStaticOldMember == null) {
+            // The assignment is up to date, and the heartbeat changes neither the members as the refiner sees them
+            // (a joining member, or a changed process ID, bumps the group epoch) nor the target assignment (only a
+            // replacing static member relabels one), so the group's members and target assignment are current.
+            updatedMembers = group.members();
+            updateTargetAssignmentResult = new UpdateTargetAssignmentResult<>(group.assignmentEpoch(), group.targetAssignment());
+        } else {
+            // Apply the unwritten membership change (e.g. a joining member, or the relabelling of a replacing static
+            // member) to the members and the target assignment, so both the assignor and the refiner see a consistent
+            // view. The records are only queued during this heartbeat and not yet replayed into the in-memory group.
+            UpdatedMembersAndTargetAssignmentView<StreamsGroupMember, TasksTuple> updatedMembersAndTargetAssignment =
+                new UpdatedMembersAndTargetAssignmentView<>(
+                    group.members(),
+                    group.staticMembers(),
+                    group.targetAssignment(),
+                    m -> m.instanceId().orElse(null)
+                );
+            updatedMembersAndTargetAssignment.addOrUpdateMember(updatedMember.memberId(), updatedMember);
+            updatedMembers = updatedMembersAndTargetAssignment.members();
+            updateTargetAssignmentResult = maybeUpdateStreamsTargetAssignment(
+                group,
+                groupEpoch,
+                updatedMembersAndTargetAssignment,
+                updatedConfiguredTopology,
+                records,
+                Optional.of(returnedStatus),
+                currentAssignmentConfigs,
+                assignmentUpdate == AssignmentUpdate.REFINED
+            );
+        }
 
         // 4b. If we did not already refine above -- ie, we computed a new target assignment, or the group is not
         // yet reconciled (a rebalance is still in progress) -- refine the target assignment into an intermediate
@@ -2458,7 +2468,7 @@ public class GroupMetadataManager {
             refinedGroupAssignment = refinedAssignmentForEpoch(
                 group,
                 updateTargetAssignmentResult.targetAssignmentEpoch(),
-                updatedMembersAndTargetAssignment.members(),
+                updatedMembers,
                 updateTargetAssignmentResult.targetAssignment,
                 updatedConfiguredTopology
             );
