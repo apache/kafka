@@ -171,7 +171,7 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                 }
 
                 if (appendResult.needsBufferExtension()) {
-                    extensionChunks = allocateExtensionChunks(appendResult.extensionBytesNeeded, batchToExtend, dq,
+                    extensionChunks = allocateExtensionChunks(appendResult.extensionBytesNeeded(), batchToExtend, dq,
                             topic, effectivePartition);
                     if (extensionChunks.isEmpty()) {
                         extensionChunks = null;

@@ -1403,16 +1403,21 @@ public class GroupMetadataManagerTestContext {
             false
         );
 
-        return groupMetadataManager.classicGroupHeartbeat(
+        CoordinatorResult<HeartbeatResponseData, CoordinatorRecord> result = groupMetadataManager.classicGroupHeartbeat(
             context,
             request
         );
+
+        if (result.replayRecords()) {
+            result.records().forEach(this::replay);
+        }
+        return result;
     }
 
     public List<ListGroupsResponseData.ListedGroup> sendListGroups(List<String> statesFilter, List<String> typesFilter) {
         Set<String> statesFilterSet = new HashSet<>(statesFilter);
         Set<String> typesFilterSet = new HashSet<>(typesFilter);
-        return groupMetadataManager.listGroups(statesFilterSet, typesFilterSet, lastCommittedOffset);
+        return groupMetadataManager.listGroups(statesFilterSet, typesFilterSet, groupId -> true, lastCommittedOffset);
     }
 
     public List<ConsumerGroupDescribeResponseData.DescribedGroup> sendConsumerGroupDescribe(List<String> groupIds) {

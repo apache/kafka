@@ -1181,7 +1181,7 @@ class ReplicaManager(val config: KafkaConfig,
             logManager.abortAndPauseCleaning(topicPartition)
 
             val initialFetchState = InitialFetchState(topicId.toScala, new BrokerEndPoint(config.brokerId, "localhost", -1),
-              partition.getLeaderEpoch, futureLog.highWatermark)
+              partition.getLeaderEpoch, initialFetchOffset(futureLog))
             replicaAlterLogDirsManager.addFetcherForPartitions(Map(topicPartition -> initialFetchState))
           }
 
@@ -2082,7 +2082,7 @@ class ReplicaManager(val config: KafkaConfig,
           }
 
           futureReplicasAndInitialOffset.put(topicPartition, InitialFetchState(topicIds(topicPartition.topic), leader,
-            partition.getLeaderEpoch, futureLog.highWatermark))
+            partition.getLeaderEpoch, initialFetchOffset(futureLog)))
         }
       }
     }
@@ -2347,8 +2347,8 @@ class ReplicaManager(val config: KafkaConfig,
 
       case _: HostedPartition.None[Partition] =>
         if (delta.image().topicsById().containsKey(topicId)) {
-          stateChangeLogger.error(s"Expected partition $tp with topic id " +
-            s"$topicId to exist, but it was missing. Creating...")
+          stateChangeLogger.info(s"Partition $tp (ID: $topicId) not found locally; " +
+            "initializing new replica...")
         } else {
           stateChangeLogger.info(s"Creating new partition $tp with topic id " +
             s"$topicId.")
