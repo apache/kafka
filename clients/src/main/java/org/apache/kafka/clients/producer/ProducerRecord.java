@@ -28,8 +28,26 @@ import java.util.Objects;
  * partition number, and an optional key and value.
  * <p>
  * If a valid partition number is specified that partition will be used when sending the record. If no partition is
- * specified but a key is present a partition will be chosen using a hash of the key. If neither key nor partition is
- * present a partition will be assigned in a round-robin fashion. Note that partition numbers are 0-indexed.
+ * specified, the producer selects one as follows:
+ * <ul>
+ * <li>
+ * If a partitioner is configured via {@link ProducerConfig#PARTITIONER_CLASS_CONFIG partitioner.class}, that
+ * partitioner chooses the partition for every record, whether or not the record has a key.
+ * </li>
+ * <li>
+ * Otherwise the producer's built-in partitioning logic is used. If a key is present and
+ * {@link ProducerConfig#PARTITIONER_IGNORE_KEYS_CONFIG partitioner.ignore.keys} is <code>false</code> (the default),
+ * the partition is chosen using a hash of the key. If there is no key, or keys are ignored, the record is appended to
+ * a sticky partition which is only switched once at least {@link ProducerConfig#BATCH_SIZE_CONFIG batch.size} bytes
+ * have been produced to it, rather than in a round-robin fashion. The next sticky partition is picked at random among
+ * the available partitions, weighted towards partitions hosted on faster brokers while
+ * {@link ProducerConfig#PARTITIONER_ADAPTIVE_PARTITIONING_ENABLE_CONFIG partitioner.adaptive.partitioning.enable} is
+ * <code>true</code> (the default), and restricted to partitions whose leader is in the producer's own rack when
+ * {@link ProducerConfig#PARTITIONER_RACK_AWARE_CONFIG partitioner.rack.aware} is enabled and such partitions are
+ * available.
+ * </li>
+ * </ul>
+ * Note that partition numbers are 0-indexed.
  * <p>
  * The record also has an associated timestamp. If the user did not provide a timestamp, the producer will stamp the
  * record with its current time. The timestamp eventually used by Kafka depends on the timestamp type configured for
