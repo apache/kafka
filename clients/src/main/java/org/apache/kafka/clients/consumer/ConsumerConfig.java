@@ -424,7 +424,9 @@ public class ConsumerConfig extends AbstractConfig {
             " use <code>org.apache.kafka.clients.consumer.ShareConsumer.acknowledge()</code> to acknowledge delivery of records. Instead," +
             " delivery is acknowledged implicitly on the next call to poll or commit." +
             " If set to <code>explicit</code>, the acknowledgement mode of the consumer is explicit and it must use" +
-            " <code>org.apache.kafka.clients.consumer.ShareConsumer.acknowledge()</code> to acknowledge delivery of records.";
+            " <code>org.apache.kafka.clients.consumer.ShareConsumer.acknowledge()</code> to acknowledge delivery of records." +
+            " If set to <code>transactional</code>, acknowledgements are committed by the bound producer transaction." +
+            " Transactional mode requires <code>share.acquire.mode=record_limit</code>.";
 
     /**
      * <code>share.acquire.mode</code>
