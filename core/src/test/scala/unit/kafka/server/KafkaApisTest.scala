@@ -104,7 +104,7 @@ import org.apache.kafka.server.quota.{ClientQuotaManager, ClientRequestQuotaMana
 import org.apache.kafka.server.share.acknowledge.ShareAcknowledgementBatch
 import org.apache.kafka.server.share.context.{FinalContext, ShareSessionContext}
 import org.apache.kafka.server.share.session.{ShareSession, ShareSessionKey}
-import org.apache.kafka.server.storage.log.{FetchParams, FetchPartitionData}
+import org.apache.kafka.server.storage.log.{FetchParams, FetchPartitionData, RemoteFetchRequester}
 import org.apache.kafka.server.util.ServerTestUtils
 import org.apache.kafka.server.util.MockTime
 import org.apache.kafka.storage.internals.log.{AppendOrigin, LogConfig, RecordValidationStats, UnifiedLog}
@@ -4700,6 +4700,49 @@ class KafkaApisTest extends Logging {
     assertEquals(0, partitionData.logStartOffset)
     assertEquals(timestamp, FetchResponse.recordsOrFail(partitionData).batches.iterator.next.maxTimestamp)
     assertNull(partitionData.abortedTransactions)
+  }
+
+  /**
+   * Verifies that the requester used to attribute remote fetch metrics is set for consumer fetches of every
+   * version, while clientMetadata (which affects replica selection) is only set for version 11 and later.
+   */
+  @ParameterizedTest
+  @ValueSource(shorts = Array(9, 12))
+  def testFetchRequestSetsRequesterForAllVersions(version: Short): Unit = {
+    val tidp = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0))
+    val tp = tidp.topicPartition
+    addTopicToMetadataCache(tp.topic, numPartitions = 1, topicId = tidp.topicId)
+    when(replicaManager.getLogConfig(ArgumentMatchers.eq(tp))).thenReturn(None)
+
+    val paramsCaptor: ArgumentCaptor[FetchParams] = ArgumentCaptor.forClass(classOf[FetchParams])
+    when(replicaManager.fetchMessages(
+      paramsCaptor.capture(),
+      any[Seq[(TopicIdPartition, FetchRequest.PartitionData)]],
+      any[ReplicaQuota],
+      any[Seq[(TopicIdPartition, FetchPartitionData)] => Unit]()
+    )).thenAnswer(_ => ())
+
+    val fetchData = util.Map.of(tidp, new FetchRequest.PartitionData(tidp.topicId, 0, 0, 1000, Optional.empty()))
+    val fetchContext = new FullFetchContext(time, new FetchSessionCacheShard(1000, 100, Int.MaxValue, 0), fetchData, false, false)
+    when(fetchManager.newContext(
+      any[Short],
+      any[JFetchMetadata],
+      any[Boolean],
+      any[util.Map[TopicIdPartition, FetchRequest.PartitionData]],
+      any[util.List[TopicIdPartition]],
+      any[util.Map[Uuid, String]])).thenReturn(fetchContext)
+    when(clientQuotaManager.maybeRecordAndGetThrottleTimeMs(
+      any[Session](), anyString, anyDouble, anyLong)).thenReturn(0)
+
+    val fetchRequest = new FetchRequest.Builder(version, version, -1, -1, 100, 0,
+      util.Map.of(tidp.topicPartition, new FetchRequest.PartitionData(tidp.topicId, 0, 0, 1000, Optional.empty()))).build()
+    val request = buildRequest(fetchRequest)
+    kafkaApis = createKafkaApis()
+    kafkaApis.handleFetchRequest(request)
+
+    val params = paramsCaptor.getValue
+    assertEquals(version >= 11, params.clientMetadata.isPresent)
+    assertEquals(Optional.of(new RemoteFetchRequester(request.context.principal, request.header.clientId)), params.requester)
   }
 
   /**

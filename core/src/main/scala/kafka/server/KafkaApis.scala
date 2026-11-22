@@ -72,7 +72,7 @@ import org.apache.kafka.server.quota.{ReplicaQuota, ReplicationQuotaManager}
 import org.apache.kafka.server.share.context.ShareFetchContext
 import org.apache.kafka.server.share.{ErroneousAndValidPartitionData, SharePartitionKey}
 import org.apache.kafka.server.share.acknowledge.ShareAcknowledgementBatch
-import org.apache.kafka.server.storage.log.{FetchIsolation, FetchParams, FetchPartitionData}
+import org.apache.kafka.server.storage.log.{FetchIsolation, FetchParams, FetchPartitionData, RemoteFetchRequester}
 import org.apache.kafka.server.transaction.AddPartitionsToTxnManager
 import org.apache.kafka.storage.internals.log.{AppendOrigin, RecordValidationStats}
 import org.apache.kafka.storage.log.metrics.BrokerTopicStats
@@ -761,6 +761,13 @@ class KafkaApis(val requestChannel: RequestChannel,
         Optional.empty()
       }
 
+      // Unlike clientMetadata, this is captured for every consumer fetch version so that remote reads can be attributed.
+      val requester: Optional[RemoteFetchRequester] = if (FetchRequest.isConsumer(fetchRequest.replicaId)) {
+        Optional.of(new RemoteFetchRequester(request.context.principal, clientId))
+      } else {
+        Optional.empty()
+      }
+
       val params = new FetchParams(
         fetchRequest.replicaId,
         fetchRequest.replicaEpoch,
@@ -768,7 +775,9 @@ class KafkaApis(val requestChannel: RequestChannel,
         fetchMinBytes,
         fetchMaxBytes,
         FetchIsolation.of(fetchRequest),
-        clientMetadata
+        clientMetadata,
+        false,
+        requester
       )
 
       // call the replica manager to fetch messages from the local replica
@@ -3598,7 +3607,8 @@ class KafkaApis(val requestChannel: RequestChannel,
         fetchMaxBytes,
         FetchIsolation.of(FetchRequest.CONSUMER_REPLICA_ID, groupConfigManager.groupConfig(groupId).flatMap(_.shareIsolationLevel()).orElse(GroupConfig.defaultShareIsolationLevel)),
         clientMetadata,
-        true
+        true,
+        Optional.of(new RemoteFetchRequester(request.context.principal, clientId))
       )
 
       // call the share partition manager to fetch messages from the local replica.
