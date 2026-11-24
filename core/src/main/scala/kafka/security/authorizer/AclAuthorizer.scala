@@ -36,6 +36,7 @@ import org.apache.kafka.common.utils.{SecurityUtils, Time}
 import org.apache.kafka.security.authorizer.AclEntry
 import org.apache.kafka.server.authorizer.AclDeleteResult.AclBindingDeleteResult
 import org.apache.kafka.server.authorizer._
+import org.apache.kafka.server.authorizer.internals.HostPatterns
 import org.apache.kafka.server.config.ReplicationConfigs
 import org.apache.kafka.server.common.MetadataVersion.IBP_2_0_IV1
 import org.apache.kafka.server.config.ZkConfigs
@@ -363,7 +364,7 @@ class AclAuthorizer extends Authorizer with Logging {
 
     val resourceSnapshot = resourceCache
     val principalStr = principal.toString
-    val host = requestContext.clientAddress().getHostAddress
+    val host = HostPatterns.canonicalize(requestContext.clientAddress())
     val action = new Action(op, new ResourcePattern(resourceType, "NONE", PatternType.UNKNOWN), 0, true, true)
 
     val denyLiterals = matchingResources(
@@ -485,7 +486,7 @@ class AclAuthorizer extends Authorizer with Logging {
     else
       sessionPrincipal
 
-    val host = requestContext.clientAddress.getHostAddress
+    val host = HostPatterns.canonicalize(requestContext.clientAddress)
     val operation = action.operation
 
     def isEmptyAclAndAuthorized(acls: AclSeqs): Boolean = {
@@ -569,7 +570,7 @@ class AclAuthorizer extends Authorizer with Logging {
       acl.permissionType == permissionType &&
         (acl.kafkaPrincipal == principal || acl.kafkaPrincipal == AclEntry.WILDCARD_PRINCIPAL) &&
         (operation == acl.operation || acl.operation == AclOperation.ALL) &&
-        (acl.host == host || acl.host == AclEntry.WILDCARD_HOST)
+        (acl.host == AclEntry.WILDCARD_HOST || HostPatterns.canonicalize(acl.host) == host)
     }.exists { acl =>
       authorizerLogger.debug(s"operation = $operation on resource = $resource from host = $host is $permissionType based on acl = $acl")
       true
@@ -699,8 +700,8 @@ class AclAuthorizer extends Authorizer with Logging {
 
   // Visible for benchmark
   def updateCache(resource: ResourcePattern, versionedAcls: VersionedAcls): Unit = {
-    val currentAces: Set[AccessControlEntry] = aclCache.get(resource).map(_.acls.map(_.ace)).getOrElse(Set.empty)
-    val newAces: Set[AccessControlEntry] = versionedAcls.acls.map(aclEntry => aclEntry.ace)
+    val currentAces: Set[AccessControlEntry] = aclCache.get(resource).map(_.acls.map(aclEntry => canonicalAce(aclEntry.ace))).getOrElse(Set.empty)
+    val newAces: Set[AccessControlEntry] = versionedAcls.acls.map(aclEntry => canonicalAce(aclEntry.ace))
     val acesToAdd = newAces.diff(currentAces)
     val acesToRemove = currentAces.diff(newAces)
 
@@ -760,6 +761,9 @@ class AclAuthorizer extends Authorizer with Logging {
       processAclChangeNotification(resource)
     }
   }
+
+  private def canonicalAce(ace: AccessControlEntry): AccessControlEntry =
+    new AccessControlEntry(ace.principal, HostPatterns.canonicalize(ace.host), ace.operation, ace.permissionType)
 
   private case class ResourceTypeKey(ace: AccessControlEntry,
                                      resourceType: ResourceType,

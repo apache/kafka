@@ -46,6 +46,17 @@ One can also add super users in server.properties like the following (note that 
     
     super.users=User:Bob;User:Alice
 
+### Matching Hosts
+
+The host of an ACL is matched against the IP address the client connects from. The host `*` matches every client. An IP address matches a client connecting from that address, however the address is written:
+
+  * IPv6 addresses can be compressed or expanded, in upper or lower case. For example, `2001:db8::1`, `2001:DB8:0:0:0:0:0:1` and `2001:db8:0:0::0001` all match a client connecting from `2001:db8::1`.
+  * An IPv4-mapped IPv6 address matches the IPv4 address. For example, `::ffff:192.168.1.1` matches a client connecting from `192.168.1.1`.
+  * Leading zeros in an IPv4 address are read as decimal. For example, `010.0.0.1` matches a client connecting from `10.0.0.1`, not from `8.0.0.1`.
+  * The zone of an IPv6 address is ignored. For example, `fe80::1` and `fe80::1%eth0` both match a client connecting from `fe80::1` on any interface.
+
+Hostnames are never resolved, so an ACL whose host is a hostname matches no client. An ACL keeps its host as it was written, which is how `kafka-acls.sh --list` shows it. Filters that describe or delete ACLs compare this text exactly, including the filters that `kafka-acls.sh --remove` builds from `--allow-host` and `--deny-host`. For example, to remove an ACL added with `--deny-host 2001:db8::1`, use `--deny-host 2001:db8::1`, not `--deny-host 2001:db8:0:0:0:0:0:1`.
+
 ### KRaft Principal Forwarding
 
 In KRaft clusters, admin requests such as `CreateTopics` and `DeleteTopics` are sent to the broker listeners by the client. The broker then forwards the request to the active controller through the first listener configured in `controller.listener.names`. Authorization of these requests is done on the controller node. This is achieved by way of an `Envelope` request which packages both the underlying request from the client as well as the client principal. When the controller receives the forwarded `Envelope` request from the broker, it first authorizes the `Envelope` request using the authenticated broker principal. Then it authorizes the underlying request using the forwarded principal.   

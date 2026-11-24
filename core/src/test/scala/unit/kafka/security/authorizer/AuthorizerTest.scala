@@ -229,6 +229,49 @@ class AuthorizerTest extends QuorumTestHarness with BaseAuthorizerTest {
 
   @ParameterizedTest
   @ValueSource(strings = Array(KRAFT, ZK))
+  def testAclHostMatchesAnySpellingOfClientAddress(quorum: String): Unit = {
+    val user = new KafkaPrincipal(KafkaPrincipal.USER_TYPE, username)
+    val cases = Seq(
+      ("2001:db8::1", DENY, "2001:db8::1", false),
+      ("2001:DB8::1", DENY, "2001:db8::1", false),
+      ("2001:0db8:0000:0000:0000:0000:0000:0001", DENY, "2001:db8::1", false),
+      ("::ffff:10.0.0.1", DENY, "10.0.0.1", false),
+      ("010.0.0.1", DENY, "10.0.0.1", false),
+      ("fe80::1%eth0", DENY, "fe80::1%2", false),
+      ("2001:db8::2", DENY, "2001:db8::1", true),
+      ("2001:DB8::1%eth0", ALLOW, "2001:db8::1", true),
+      ("010.0.0.1", ALLOW, "10.0.0.1", true),
+      ("2001:db8::2", ALLOW, "2001:db8::1", false))
+    cases.foreach { case (aclHost, permission, clientAddress, allowed) =>
+      val hostAcl = new AccessControlEntry(user.toString, aclHost, READ, permission)
+      val acls = if (permission == DENY) Set(hostAcl, new AccessControlEntry(user.toString, WILDCARD_HOST, READ, ALLOW)) else Set(hostAcl)
+      changeAclAndVerify(Set.empty, acls, Set.empty)
+      val context = newRequestContext(user, InetAddress.getByName(clientAddress))
+      assertEquals(allowed, authorize(authorizer1, context, READ, resource), s"$permission $aclHost for client $clientAddress")
+      assertEquals(allowed, authorizeByResourceType(authorizer1, context, READ, TOPIC), s"$permission $aclHost for client $clientAddress")
+      changeAclAndVerify(acls, Set.empty, acls)
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = Array(KRAFT, ZK))
+  def testDenyWithTwoSpellingsOfOneHostSurvivesRemovingOne(quorum: String): Unit = {
+    val user = new KafkaPrincipal(KafkaPrincipal.USER_TYPE, username)
+    val allow = new AccessControlEntry(user.toString, WILDCARD_HOST, READ, ALLOW)
+    val deny = new AccessControlEntry(user.toString, "2001:db8::1", READ, DENY)
+    val denyUpperCase = new AccessControlEntry(user.toString, "2001:DB8::1", READ, DENY)
+    val context = newRequestContext(user, InetAddress.getByName("2001:db8::1"))
+
+    val acls = changeAclAndVerify(Set.empty, Set(allow, deny, denyUpperCase), Set.empty)
+    assertFalse(authorizeByResourceType(authorizer1, context, READ, TOPIC))
+
+    changeAclAndVerify(acls, Set.empty, Set(denyUpperCase))
+    assertFalse(authorize(authorizer1, context, READ, resource))
+    assertFalse(authorizeByResourceType(authorizer1, context, READ, TOPIC))
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = Array(KRAFT, ZK))
   def testDenyTakesPrecedence(quorum: String): Unit = {
     val user = new KafkaPrincipal(KafkaPrincipal.USER_TYPE, username)
     val host = InetAddress.getByName("192.168.2.1")

@@ -117,4 +117,12 @@ public class StandardAclTest {
             }
         }
     }
+
+    @Test
+    public void testCanonicalHostIsDerivedFromHost() {
+        StandardAcl acl = new StandardAcl(ResourceType.TOPIC, "foo", PatternType.LITERAL, "User:alice",
+            "010.0.0.1", AclOperation.READ, AclPermissionType.ALLOW);
+        assertEquals("10.0.0.1", acl.canonicalHost());
+        assertEquals("010.0.0.1", acl.host());
+    }
 }

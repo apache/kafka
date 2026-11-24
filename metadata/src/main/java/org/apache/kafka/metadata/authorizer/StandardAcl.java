@@ -26,6 +26,7 @@ import org.apache.kafka.common.resource.PatternType;
 import org.apache.kafka.common.resource.ResourcePattern;
 import org.apache.kafka.common.resource.ResourceType;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
+import org.apache.kafka.server.authorizer.internals.HostPatterns;
 
 import java.util.Objects;
 
@@ -63,6 +64,7 @@ public final class StandardAcl implements Comparable<StandardAcl> {
     private final String host;
     private final AclOperation operation;
     private final AclPermissionType permissionType;
+    private final String canonicalHost;
 
     public StandardAcl(
                 ResourceType resourceType,
@@ -79,6 +81,7 @@ public final class StandardAcl implements Comparable<StandardAcl> {
         this.host = host;
         this.operation = operation;
         this.permissionType = permissionType;
+        this.canonicalHost = HostPatterns.canonicalize(host);
     }
 
     public ResourceType resourceType() {
@@ -110,6 +113,10 @@ public final class StandardAcl implements Comparable<StandardAcl> {
 
     public String host() {
         return host;
+    }
+
+    public String canonicalHost() {
+        return canonicalHost;
     }
 
     public AclOperation operation() {
