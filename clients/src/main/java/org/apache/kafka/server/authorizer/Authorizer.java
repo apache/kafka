@@ -30,6 +30,7 @@ import org.apache.kafka.common.resource.ResourcePatternFilter;
 import org.apache.kafka.common.resource.ResourceType;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.common.utils.SecurityUtils;
+import org.apache.kafka.server.authorizer.internals.HostPatterns;
 
 import java.io.Closeable;
 import java.util.Collections;
@@ -216,10 +217,11 @@ public interface Authorizer extends Configurable, Closeable {
         KafkaPrincipal principal = new KafkaPrincipal(
             requestContext.principal().getPrincipalType(),
             requestContext.principal().getName());
-        String hostAddr = requestContext.clientAddress().getHostAddress();
+        String hostAddr = HostPatterns.canonicalize(requestContext.clientAddress());
 
         for (AclBinding binding : acls(aclFilter)) {
-            if (!binding.entry().host().equals(hostAddr) && !binding.entry().host().equals("*"))
+            String aclHost = HostPatterns.canonicalize(binding.entry().host());
+            if (!aclHost.equals(hostAddr) && !aclHost.equals("*"))
                 continue;
 
             if (!SecurityUtils.parseKafkaPrincipal(binding.entry().principal()).equals(principal)
