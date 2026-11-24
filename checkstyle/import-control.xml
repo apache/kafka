@@ -256,6 +256,10 @@
     <!-- This is required to make AlterConfigPolicyTest work. -->
     <allow pkg="org.apache.kafka.server.policy" />
 
+    <subpackage name="authorizer">
+      <allow pkg="org.apache.kafka.server.authorizer" />
+    </subpackage>
+
     <subpackage name="telemetry">
       <allow class="org.apache.kafka.server.authorizer.AuthorizableRequestContext" />
     </subpackage>
