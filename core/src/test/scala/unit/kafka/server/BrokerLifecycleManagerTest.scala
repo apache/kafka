@@ -395,7 +395,7 @@ class BrokerLifecycleManagerTest {
   @Test
   def testBrokerRegistrationRequestVersionFollowsRequestHeaderVersionChange(): Unit = {
     val ctx = new RegistrationTestContext(configProperties)
-    val requestHeaderVersion = new AtomicReference[java.lang.Short](oldestRegistrationRequestHeaderVersion)
+    val requestHeaderVersion = new AtomicReference[Short](oldestRegistrationRequestHeaderVersion)
     manager = new BrokerLifecycleManager(ctx.config, ctx.time, "registration-request-header-version-", logDirs,
       () => {}, () => false, () => requestHeaderVersion.get, () => latestHeartbeatRequestHeaderVersion)
     val controllerNode = new Node(3000, "localhost", 8021)
@@ -406,23 +406,21 @@ class BrokerLifecycleManagerTest {
     manager.start(() => ctx.highestMetadataOffset.get(),
       ctx.mockChannelManager, ctx.clusterId, ctx.advertisedListeners,
       Collections.emptyMap(), OptionalLong.empty())
-    var requestVersion = poll(ctx, manager, failedRegistration).version
-    assertEquals(ApiKeys.BROKER_REGISTRATION.latestVersionForRequestHeader(oldestRegistrationRequestHeaderVersion), requestVersion)
-    assertEquals(oldestRegistrationRequestHeaderVersion, ApiKeys.BROKER_REGISTRATION.requestHeaderVersion(requestVersion))
+    assertRequestVersion(ApiKeys.BROKER_REGISTRATION, poll(ctx, manager, failedRegistration).version,
+      oldestRegistrationRequestHeaderVersion)
 
     // The registration failed, so it is retried
     requestHeaderVersion.set(latestRegistrationRequestHeaderVersion)
     val registration = prepareResponse[BrokerRegistrationRequest](ctx, new BrokerRegistrationResponse(
       new BrokerRegistrationResponseData().setBrokerEpoch(1000)))
-    requestVersion = poll(ctx, manager, registration).version
-    assertEquals(ApiKeys.BROKER_REGISTRATION.latestVersionForRequestHeader(latestRegistrationRequestHeaderVersion), requestVersion)
-    assertEquals(latestRegistrationRequestHeaderVersion, ApiKeys.BROKER_REGISTRATION.requestHeaderVersion(requestVersion))
+    assertRequestVersion(ApiKeys.BROKER_REGISTRATION, poll(ctx, manager, registration).version,
+      latestRegistrationRequestHeaderVersion)
   }
 
   @Test
   def testBrokerHeartbeatRequestVersionFollowsRequestHeaderVersionChange(): Unit = {
     val ctx = new RegistrationTestContext(configProperties)
-    val requestHeaderVersion = new AtomicReference[java.lang.Short](oldestHeartbeatRequestHeaderVersion)
+    val requestHeaderVersion = new AtomicReference[Short](oldestHeartbeatRequestHeaderVersion)
     manager = new BrokerLifecycleManager(ctx.config, ctx.time, "heartbeat-request-header-version-", logDirs,
       () => {}, () => false, () => latestRegistrationRequestHeaderVersion, () => requestHeaderVersion.get)
     val controllerNode = new Node(3000, "localhost", 8021)
@@ -437,13 +435,14 @@ class BrokerLifecycleManagerTest {
     def nextHeartbeatVersion(): Short =
       poll(ctx, manager, prepareResponse[BrokerHeartbeatRequest](ctx, new BrokerHeartbeatResponse(new BrokerHeartbeatResponseData()))).version
 
-    var requestVersion = nextHeartbeatVersion()
-    assertEquals(ApiKeys.BROKER_HEARTBEAT.latestVersionForRequestHeader(oldestHeartbeatRequestHeaderVersion), requestVersion)
-    assertEquals(oldestHeartbeatRequestHeaderVersion, ApiKeys.BROKER_HEARTBEAT.requestHeaderVersion(requestVersion))
+    assertRequestVersion(ApiKeys.BROKER_HEARTBEAT, nextHeartbeatVersion(), oldestHeartbeatRequestHeaderVersion)
 
     requestHeaderVersion.set(latestHeartbeatRequestHeaderVersion)
-    requestVersion = nextHeartbeatVersion()
-    assertEquals(ApiKeys.BROKER_HEARTBEAT.latestVersionForRequestHeader(latestHeartbeatRequestHeaderVersion), requestVersion)
-    assertEquals(latestHeartbeatRequestHeaderVersion, ApiKeys.BROKER_HEARTBEAT.requestHeaderVersion(requestVersion))
+    assertRequestVersion(ApiKeys.BROKER_HEARTBEAT, nextHeartbeatVersion(), latestHeartbeatRequestHeaderVersion)
+  }
+
+  private def assertRequestVersion(apiKey: ApiKeys, requestVersion: Short, requestHeaderVersion: Short): Unit = {
+    assertEquals(apiKey.latestVersionForRequestHeader(requestHeaderVersion), requestVersion)
+    assertEquals(requestHeaderVersion, apiKey.requestHeaderVersion(requestVersion))
   }
 }
