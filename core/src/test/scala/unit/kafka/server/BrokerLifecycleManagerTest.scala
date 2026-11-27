@@ -24,7 +24,7 @@ import kafka.utils.TestUtils
 import org.apache.kafka.common.Node
 import org.apache.kafka.common.Uuid
 import org.apache.kafka.common.message.{BrokerHeartbeatResponseData, BrokerRegistrationResponseData}
-import org.apache.kafka.common.protocol.Errors
+import org.apache.kafka.common.protocol.{ApiKeys, Errors}
 import org.apache.kafka.common.requests.{AbstractRequest, AbstractResponse, BrokerHeartbeatRequest, BrokerHeartbeatResponse, BrokerRegistrationRequest, BrokerRegistrationResponse}
 import org.apache.kafka.metadata.BrokerState
 import org.apache.kafka.raft.{KRaftConfigs, QuorumConfig}
@@ -34,6 +34,7 @@ import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.{AfterEach, Test, Timeout}
 
 import java.util.concurrent.{CompletableFuture, Future}
+import java.util.concurrent.atomic.AtomicReference
 import scala.jdk.CollectionConverters._
 
 @Timeout(value = 12)
@@ -43,6 +44,14 @@ class BrokerLifecycleManagerTest {
     "/var/data",
     Uuid.fromString("oFoTeS9QT0aAyCyH41v45A")
   )
+  private val oldestRegistrationRequestHeaderVersion =
+    ApiKeys.BROKER_REGISTRATION.requestHeaderVersion(ApiKeys.BROKER_REGISTRATION.oldestVersion)
+  private val latestRegistrationRequestHeaderVersion =
+    ApiKeys.BROKER_REGISTRATION.requestHeaderVersion(ApiKeys.BROKER_REGISTRATION.latestVersion)
+  private val oldestHeartbeatRequestHeaderVersion =
+    ApiKeys.BROKER_HEARTBEAT.requestHeaderVersion(ApiKeys.BROKER_HEARTBEAT.oldestVersion)
+  private val latestHeartbeatRequestHeaderVersion =
+    ApiKeys.BROKER_HEARTBEAT.requestHeaderVersion(ApiKeys.BROKER_HEARTBEAT.latestVersion)
 
   @AfterEach
   def tearDown(): Unit = {
@@ -315,7 +324,8 @@ class BrokerLifecycleManagerTest {
     val ctx = new RegistrationTestContext(props)
     val logDirIdsByAbsolutePath = util.Map.of(new File(relativeLogDir).getAbsolutePath, logDirId)
     manager = new BrokerLifecycleManager(ctx.config, ctx.time, "relative-cordoned-dirs-sent-in-heartbeat-",
-      logDirIdsByAbsolutePath, () => {}, () => true)
+      logDirIdsByAbsolutePath, () => {}, () => true,
+      () => latestRegistrationRequestHeaderVersion, () => latestHeartbeatRequestHeaderVersion)
     val controllerNode = new Node(3000, "localhost", 8021)
     ctx.controllerNodeProvider.node.set(controllerNode)
 
@@ -344,7 +354,8 @@ class BrokerLifecycleManagerTest {
       enabled
     }
     manager = new BrokerLifecycleManager(ctx.config, ctx.time, "cordoned-dirs-sent-in-heartbeat-", logDirs,
-      () => {}, () => cordonedLogDirsEnabled())
+      () => {}, () => cordonedLogDirsEnabled(),
+      () => latestRegistrationRequestHeaderVersion, () => latestHeartbeatRequestHeaderVersion)
     val controllerNode = new Node(3000, "localhost", 8021)
     ctx.controllerNodeProvider.node.set(controllerNode)
 
@@ -379,5 +390,60 @@ class BrokerLifecycleManagerTest {
     assertEquals(Set(dir1, dir2), nextHeartbeatDirs())
     manager.propagateDirectoryCordoned(util.Set.of())
     assertEquals(Set(), nextHeartbeatDirs())
+  }
+
+  @Test
+  def testBrokerRegistrationRequestVersionFollowsRequestHeaderVersionChange(): Unit = {
+    val ctx = new RegistrationTestContext(configProperties)
+    val requestHeaderVersion = new AtomicReference[java.lang.Short](oldestRegistrationRequestHeaderVersion)
+    manager = new BrokerLifecycleManager(ctx.config, ctx.time, "registration-request-header-version-", logDirs,
+      () => {}, () => false, () => requestHeaderVersion.get, () => latestHeartbeatRequestHeaderVersion)
+    val controllerNode = new Node(3000, "localhost", 8021)
+    ctx.controllerNodeProvider.node.set(controllerNode)
+
+    val failedRegistration = prepareResponse[BrokerRegistrationRequest](ctx, new BrokerRegistrationResponse(
+      new BrokerRegistrationResponseData().setErrorCode(Errors.DUPLICATE_BROKER_REGISTRATION.code())))
+    manager.start(() => ctx.highestMetadataOffset.get(),
+      ctx.mockChannelManager, ctx.clusterId, ctx.advertisedListeners,
+      Collections.emptyMap(), OptionalLong.empty())
+    var requestVersion = poll(ctx, manager, failedRegistration).version
+    assertEquals(ApiKeys.BROKER_REGISTRATION.latestVersionForRequestHeader(oldestRegistrationRequestHeaderVersion), requestVersion)
+    assertEquals(oldestRegistrationRequestHeaderVersion, ApiKeys.BROKER_REGISTRATION.requestHeaderVersion(requestVersion))
+
+    // The registration failed, so it is retried
+    requestHeaderVersion.set(latestRegistrationRequestHeaderVersion)
+    val registration = prepareResponse[BrokerRegistrationRequest](ctx, new BrokerRegistrationResponse(
+      new BrokerRegistrationResponseData().setBrokerEpoch(1000)))
+    requestVersion = poll(ctx, manager, registration).version
+    assertEquals(ApiKeys.BROKER_REGISTRATION.latestVersionForRequestHeader(latestRegistrationRequestHeaderVersion), requestVersion)
+    assertEquals(latestRegistrationRequestHeaderVersion, ApiKeys.BROKER_REGISTRATION.requestHeaderVersion(requestVersion))
+  }
+
+  @Test
+  def testBrokerHeartbeatRequestVersionFollowsRequestHeaderVersionChange(): Unit = {
+    val ctx = new RegistrationTestContext(configProperties)
+    val requestHeaderVersion = new AtomicReference[java.lang.Short](oldestHeartbeatRequestHeaderVersion)
+    manager = new BrokerLifecycleManager(ctx.config, ctx.time, "heartbeat-request-header-version-", logDirs,
+      () => {}, () => false, () => latestRegistrationRequestHeaderVersion, () => requestHeaderVersion.get)
+    val controllerNode = new Node(3000, "localhost", 8021)
+    ctx.controllerNodeProvider.node.set(controllerNode)
+
+    val registration = prepareResponse(ctx, new BrokerRegistrationResponse(new BrokerRegistrationResponseData().setBrokerEpoch(1000)))
+    manager.start(() => ctx.highestMetadataOffset.get(),
+      ctx.mockChannelManager, ctx.clusterId, ctx.advertisedListeners,
+      Collections.emptyMap(), OptionalLong.empty())
+    poll(ctx, manager, registration)
+
+    def nextHeartbeatVersion(): Short =
+      poll(ctx, manager, prepareResponse[BrokerHeartbeatRequest](ctx, new BrokerHeartbeatResponse(new BrokerHeartbeatResponseData()))).version
+
+    var requestVersion = nextHeartbeatVersion()
+    assertEquals(ApiKeys.BROKER_HEARTBEAT.latestVersionForRequestHeader(oldestHeartbeatRequestHeaderVersion), requestVersion)
+    assertEquals(oldestHeartbeatRequestHeaderVersion, ApiKeys.BROKER_HEARTBEAT.requestHeaderVersion(requestVersion))
+
+    requestHeaderVersion.set(latestHeartbeatRequestHeaderVersion)
+    requestVersion = nextHeartbeatVersion()
+    assertEquals(ApiKeys.BROKER_HEARTBEAT.latestVersionForRequestHeader(latestHeartbeatRequestHeaderVersion), requestVersion)
+    assertEquals(latestHeartbeatRequestHeaderVersion, ApiKeys.BROKER_HEARTBEAT.requestHeaderVersion(requestVersion))
   }
 }

@@ -124,9 +124,12 @@ public class ApiMessageTypeTest {
         assertEquals((short) 3, ApiMessageType.ENVELOPE.requestHeaderVersion((short) 1));
         assertEquals((short) 1, ApiMessageType.ENVELOPE.responseHeaderVersion((short) 1));
 
-        // WriteTxnMarkers is flexible across its valid versions (1-2): header v2 request / v1 response.
+        // WriteTxnMarkers v1-2: header v2 request / v1 response.
+        // WriteTxnMarkers v3: header v3 request / v1 response (KIP-1313).
         assertEquals((short) 2, ApiMessageType.WRITE_TXN_MARKERS.requestHeaderVersion((short) 1));
         assertEquals((short) 1, ApiMessageType.WRITE_TXN_MARKERS.responseHeaderVersion((short) 1));
+        assertEquals((short) 3, ApiMessageType.WRITE_TXN_MARKERS.requestHeaderVersion((short) 3));
+        assertEquals((short) 1, ApiMessageType.WRITE_TXN_MARKERS.responseHeaderVersion((short) 3));
     }
 
     /**

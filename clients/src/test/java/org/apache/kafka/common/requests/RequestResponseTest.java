@@ -2968,7 +2968,7 @@ public class RequestResponseTest {
     private WriteTxnMarkersRequest createWriteTxnMarkersRequest(short version) {
         List<TopicPartition> partitions = singletonList(new TopicPartition("topic", 73));
         WriteTxnMarkersRequest.TxnMarkerEntry txnMarkerEntry = new WriteTxnMarkersRequest.TxnMarkerEntry(21L, (short) 42, 73, TransactionResult.ABORT, partitions, (short) 0);
-        return new WriteTxnMarkersRequest.Builder(singletonList(txnMarkerEntry)).build(version);
+        return new WriteTxnMarkersRequest.Builder(singletonList(txnMarkerEntry), ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(version)).build(version);
     }
 
     private WriteTxnMarkersResponse createWriteTxnMarkersResponse() {
@@ -3658,7 +3658,7 @@ public class RequestResponseTest {
                 .setCurrentMetadataOffset(1)
                 .setWantFence(false)
                 .setWantShutDown(false);
-        return new BrokerHeartbeatRequest.Builder(data).build(v);
+        return new BrokerHeartbeatRequest.Builder(data, ApiKeys.BROKER_HEARTBEAT.requestHeaderVersion(v)).build(v);
     }
 
     private BrokerHeartbeatResponse createBrokerHeartbeatResponse() {
@@ -3681,7 +3681,7 @@ public class RequestResponseTest {
                 .setIncarnationId(Uuid.randomUuid())
                 .setLogDirs(singletonList(Uuid.fromString("qaJjNJ05Q36kEgeTBDcj0Q")))
                 .setPreviousBrokerEpoch(123L);
-        return new BrokerRegistrationRequest.Builder(data).build(v);
+        return new BrokerRegistrationRequest.Builder(data, ApiKeys.BROKER_REGISTRATION.requestHeaderVersion(v)).build(v);
     }
 
     private BrokerRegistrationResponse createBrokerRegistrationResponse() {

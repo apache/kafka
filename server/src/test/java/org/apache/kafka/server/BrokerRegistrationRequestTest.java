@@ -25,6 +25,7 @@ import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.message.BrokerRegistrationRequestData;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.network.ListenerName;
+import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AbstractRequest;
 import org.apache.kafka.common.requests.AbstractResponse;
@@ -204,7 +205,7 @@ class BrokerRegistrationRequestTest {
 
         BrokerRegistrationResponse resp = this.sendAndReceive(
                 channelManager,
-                new BrokerRegistrationRequest.Builder(req)
+                new BrokerRegistrationRequest.Builder(req, ApiKeys.BROKER_REGISTRATION.requestHeaderVersion(ApiKeys.BROKER_REGISTRATION.latestVersion()))
         );
         return Errors.forCode(resp.data().errorCode());
     }

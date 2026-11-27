@@ -119,7 +119,8 @@ class TransactionCoordinatorConcurrencyTest extends AbstractCoordinatorConcurren
       metadataCache,
       networkClient,
       txnStateManager,
-      time)
+      time,
+      () => ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion))
 
     val transactionStateTopicId = Uuid.randomUuid()
     when(replicaManager.metadataCache.getTopicName(transactionStateTopicId)).thenReturn(Optional.of(Topic.TRANSACTION_STATE_TOPIC_NAME))

@@ -19,6 +19,7 @@ package kafka.coordinator.transaction
 import java.util
 import java.util.Optional
 import java.util.concurrent.{Callable, Executors, Future}
+import java.util.concurrent.atomic.AtomicReference
 import kafka.server.KafkaConfig
 import kafka.utils.TestUtils
 import org.apache.kafka.clients.{ClientResponse, NetworkClient}
@@ -79,13 +80,16 @@ class TransactionMarkerChannelManagerTest {
 
   private val capturedErrorsCallback: ArgumentCaptor[Errors => Unit] = ArgumentCaptor.forClass(classOf[Errors => Unit])
   private val time = new MockTime
+  private val oldestRequestHeaderVersion = ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.oldestVersion)
+  private val latestRequestHeaderVersion = ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion)
 
   private val channelManager = new TransactionMarkerChannelManager(
     KafkaConfig.fromProps(TestUtils.createBrokerConfig(1)),
     metadataCache,
     networkClient,
     txnStateManager,
-    time)
+    time,
+    () => latestRequestHeaderVersion)
 
   private def mockCache(): Unit = {
     when(txnStateManager.partitionFor(transactionalId1))
@@ -109,7 +113,8 @@ class TransactionMarkerChannelManagerTest {
         metadataCache,
         networkClient,
         txnStateManager,
-        time)
+        time,
+        () => latestRequestHeaderVersion)
       transactionMarkerChannelManager.shutdown()
       val mockMetricsGroup = mockMetricsGroupCtor.constructed.get(0)
       TransactionMarkerChannelManager.MetricNames.foreach(metricName => verify(mockMetricsGroup).newGauge(ArgumentMatchers.eq(metricName), any()))
@@ -309,12 +314,14 @@ class TransactionMarkerChannelManagerTest {
       util.List.of(
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId1, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition1), TransactionVersion.TV_2.featureLevel()),
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId2, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition1), TransactionVersion.TV_2.featureLevel())
-      )
+      ),
+      latestRequestHeaderVersion
     ).build()
     val expectedBroker2Request = new WriteTxnMarkersRequest.Builder(
       util.List.of(
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId1, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition2), TransactionVersion.TV_2.featureLevel())
-      )
+      ),
+      latestRequestHeaderVersion
     ).build()
 
     val requests: Map[Node, WriteTxnMarkersRequest] = channelManager.generateRequests().asScala.map { handler =>
@@ -323,6 +330,35 @@ class TransactionMarkerChannelManagerTest {
 
     assertEquals(Map(broker1 -> expectedBroker1Request, broker2 -> expectedBroker2Request), requests)
     assertTrue(channelManager.generateRequests().isEmpty)
+  }
+
+  @Test
+  def testRequestVersionFollowsRequestHeaderVersionChange(): Unit = {
+    mockCache()
+    when(metadataCache.getPartitionLeaderEndpoint(any(), any(), any())).thenReturn(Optional.of(broker1))
+    val requestHeaderVersion = new AtomicReference[Short](oldestRequestHeaderVersion)
+    val gatedChannelManager = new TransactionMarkerChannelManager(
+      KafkaConfig.fromProps(TestUtils.createBrokerConfig(1)),
+      metadataCache,
+      networkClient,
+      txnStateManager,
+      time,
+      () => requestHeaderVersion.get)
+    try {
+      gatedChannelManager.addTxnMarkersToSend(coordinatorEpoch, txnResult, txnMetadata1, txnMetadata1.prepareComplete(time.milliseconds()))
+      assertRequestVersion(gatedChannelManager.generateRequests().asScala.head.request.latestAllowedVersion, oldestRequestHeaderVersion)
+
+      requestHeaderVersion.set(latestRequestHeaderVersion)
+      gatedChannelManager.addTxnMarkersToSend(coordinatorEpoch, txnResult, txnMetadata2, txnMetadata2.prepareComplete(time.milliseconds()))
+      assertRequestVersion(gatedChannelManager.generateRequests().asScala.head.request.latestAllowedVersion, latestRequestHeaderVersion)
+    } finally {
+      gatedChannelManager.shutdown()
+    }
+  }
+
+  private def assertRequestVersion(requestVersion: Short, requestHeaderVersion: Short): Unit = {
+    assertEquals(ApiKeys.WRITE_TXN_MARKERS.latestVersionForRequestHeader(requestHeaderVersion), requestVersion)
+    assertEquals(requestHeaderVersion, ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(requestVersion))
   }
 
   @Test
@@ -385,12 +421,14 @@ class TransactionMarkerChannelManagerTest {
       util.List.of(
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId1, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition1), TransactionVersion.TV_2.featureLevel()),
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId2, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition1), TransactionVersion.TV_2.featureLevel())
-      )
+      ),
+      latestRequestHeaderVersion
     ).build()
     val expectedBroker2Request = new WriteTxnMarkersRequest.Builder(
       util.List.of(
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId1, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition2), TransactionVersion.TV_2.featureLevel())
-      )
+      ),
+      latestRequestHeaderVersion
     ).build()
 
     val firstDrainedRequests: Map[Node, WriteTxnMarkersRequest] = channelManager.generateRequests().asScala.map { handler =>
@@ -426,7 +464,8 @@ class TransactionMarkerChannelManagerTest {
     ))
 
     val manager = new TransactionMarkerChannelManager(
-      KafkaConfig.fromProps(TestUtils.createBrokerConfig(1)), cache, networkClient, txnStateManager, time)
+      KafkaConfig.fromProps(TestUtils.createBrokerConfig(1)), cache, networkClient, txnStateManager, time,
+      () => latestRequestHeaderVersion)
     try {
       manager.addTxnMarkersToSend(coordinatorEpoch, result, txnMetadata2, expectedTransition)
 
@@ -776,7 +815,8 @@ class TransactionMarkerChannelManagerTest {
         metadataCache,
         txnStateManager,
         time,
-        logContext
+        logContext,
+        () => latestRequestHeaderVersion
       )
       try {
         val field = classOf[InterBrokerSendThread].getDeclaredField("networkClient")
