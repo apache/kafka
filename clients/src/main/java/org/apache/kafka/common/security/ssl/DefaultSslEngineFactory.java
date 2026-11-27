@@ -226,9 +226,25 @@ public class DefaultSslEngineFactory implements SslEngineFactory {
         }
 
         Set<String> supportedCiphers = new HashSet<>(Arrays.asList(supported));
-        List<String> accepted = configured.stream()
-            .filter(supportedCiphers::contains)
-            .collect(Collectors.toList());
+        List<String> accepted = new ArrayList<>();
+        List<String> unavailable = new ArrayList<>();
+        List<String> unrecognized = new ArrayList<>();
+        for (String cipher : configured) {
+            if (supportedCiphers.contains(cipher)) {
+                accepted.add(cipher);
+            } else if (CipherSuite.isKnown(cipher)) {
+                unavailable.add(cipher);
+            } else {
+                unrecognized.add(cipher);
+            }
+        }
+
+        // Fail-fast on unsupported and unrecognized cipher suites.
+        if (!unrecognized.isEmpty()) {
+            throw new InvalidConfigurationException(
+                "The configured cipher suites " + unrecognized + " are neither supported by the JDK security provider " +
+                    "nor valid IANA cipher suite names.");
+        }
 
         if (accepted.isEmpty()) {
             throw new InvalidConfigurationException(
@@ -237,11 +253,9 @@ public class DefaultSslEngineFactory implements SslEngineFactory {
                     "Supported cipher suites are: " + supportedCiphers);
         }
 
-        if (accepted.size() < configured.size()) {
-            List<String> differences = new ArrayList<>(configured);
-            differences.removeAll(accepted);
+        if (!unavailable.isEmpty()) {
             log.warn("Configured cipher suites filtered from {} to {} based on JDK support. Unsupported cipher suites: {}. Effective cipher suites: {}",
-                configured.size(), accepted.size(), differences, accepted);
+                configured.size(), accepted.size(), unavailable, accepted);
         }
         return accepted.toArray(new String[0]);
     }
