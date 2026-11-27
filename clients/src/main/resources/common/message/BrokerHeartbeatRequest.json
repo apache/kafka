@@ -15,15 +15,17 @@
 
 // Version 1 adds the OfflineLogDirs flexible field
 // Version 2 adds the CordonedLogDirs flexible field
+// Version 3 uses the v3 request header (KIP-1313).
 {
   "apiKey": 63,
   "type": "request",
   "listeners": ["controller"],
   "name": "BrokerHeartbeatRequest",
-  "validVersions": "0-2",
+  "validVersions": "0-3",
   "flexibleVersions": "0+",
   "headerVersions": {
-    "0+": "2"
+    "0-2": "2",
+    "3+": "3"
   },
   "fields": [
     { "name": "BrokerId", "type": "int32", "versions": "0+", "entityType": "brokerId",

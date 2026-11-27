@@ -58,7 +58,8 @@ object TransactionMarkerChannelManager {
             metadataCache: MetadataCache,
             txnStateManager: TransactionStateManager,
             time: Time,
-            logContext: LogContext): TransactionMarkerChannelManager = {
+            logContext: LogContext,
+            requestHeaderVersionSupplier: () => Short): TransactionMarkerChannelManager = {
     val channelBuilder = ChannelBuilders.clientChannelBuilder(
       config.interBrokerSecurityProtocol,
       JaasContext.Type.SERVER,
@@ -108,7 +109,8 @@ object TransactionMarkerChannelManager {
       metadataCache,
       networkClient,
       txnStateManager,
-      time
+      time,
+      requestHeaderVersionSupplier
     )
   }
 
@@ -119,7 +121,8 @@ class TransactionMarkerChannelManager(
   metadataCache: MetadataCache,
   networkClient: NetworkClient,
   txnStateManager: TransactionStateManager,
-  time: Time
+  time: Time,
+  requestHeaderVersionSupplier: () => Short
 ) extends InterBrokerSendThread("TxnMarkerSenderThread-" + config.brokerId, networkClient, config.requestTimeoutMs, time)
   with Logging {
   // Changing the package or class name may cause incompatibility with existing code and metrics configuration
@@ -207,6 +210,7 @@ class TransactionMarkerChannelManager(
     }
 
     val currentTimeMs = time.milliseconds()
+    val requestHeaderVersion = requestHeaderVersionSupplier()
     markersQueuePerBroker.values.map { brokerRequestQueue =>
       val pendingCompleteTxnAndMarkerEntries = new util.ArrayList[PendingCompleteTxnAndMarkerEntry]()
       brokerRequestQueue.forEachTxnTopicPartition { (_, queue) =>
@@ -216,7 +220,7 @@ class TransactionMarkerChannelManager(
     }.filter { case (_, entries) => !entries.isEmpty }.map { case (node, entries) =>
       val markersToSend = entries.asScala.map(_.txnMarkerEntry).asJava
       val requestCompletionHandler = new TransactionMarkerRequestCompletionHandler(node.id, txnStateManager, this, entries)
-      val request = new WriteTxnMarkersRequest.Builder(markersToSend)
+      val request = new WriteTxnMarkersRequest.Builder(markersToSend, requestHeaderVersion)
 
       new RequestAndCompletionHandler(
         currentTimeMs,

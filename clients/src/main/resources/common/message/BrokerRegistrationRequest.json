@@ -17,15 +17,17 @@
 // Version 2 adds LogDirs for KIP-858
 // Version 3 adds the PreviousBrokerEpoch for the KIP-966
 // Version 4 fixes KAFKA-17011, which blocked SupportedFeatures.MinVersion in the response from being 0.
+// Version 5 uses the v3 request header (KIP-1313).
 {
   "apiKey":62,
   "type": "request",
   "listeners": ["controller"],
   "name": "BrokerRegistrationRequest",
-  "validVersions": "0-4",
+  "validVersions": "0-5",
   "flexibleVersions": "0+",
   "headerVersions": {
-    "0+": "2"
+    "0-4": "2",
+    "5+": "3"
   },
   "fields": [
     { "name": "BrokerId", "type": "int32", "versions": "0+", "entityType": "brokerId",

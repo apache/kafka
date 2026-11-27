@@ -27,8 +27,14 @@ public class BrokerRegistrationRequest extends AbstractRequest {
     public static class Builder extends AbstractRequest.Builder<BrokerRegistrationRequest> {
         private final BrokerRegistrationRequestData data;
 
-        public Builder(BrokerRegistrationRequestData data) {
-            super(ApiKeys.BROKER_REGISTRATION);
+        /**
+         * @param data                 the request data
+         * @param requestHeaderVersion the latest request header version which may be used
+         */
+        public Builder(BrokerRegistrationRequestData data, short requestHeaderVersion) {
+            super(ApiKeys.BROKER_REGISTRATION,
+                ApiKeys.BROKER_REGISTRATION.oldestVersion(),
+                ApiKeys.BROKER_REGISTRATION.latestVersionForRequestHeader(requestHeaderVersion));
             this.data = data;
         }
 

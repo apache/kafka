@@ -27,8 +27,14 @@ public class BrokerHeartbeatRequest extends AbstractRequest {
     public static class Builder extends AbstractRequest.Builder<BrokerHeartbeatRequest> {
         private final BrokerHeartbeatRequestData data;
 
-        public Builder(BrokerHeartbeatRequestData data) {
-            super(ApiKeys.BROKER_HEARTBEAT);
+        /**
+         * @param data                 the request data
+         * @param requestHeaderVersion the latest request header version which may be used
+         */
+        public Builder(BrokerHeartbeatRequestData data, short requestHeaderVersion) {
+            super(ApiKeys.BROKER_HEARTBEAT,
+                ApiKeys.BROKER_HEARTBEAT.oldestVersion(),
+                ApiKeys.BROKER_HEARTBEAT.latestVersionForRequestHeader(requestHeaderVersion));
             this.data = data;
         }
 

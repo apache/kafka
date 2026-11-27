@@ -242,7 +242,9 @@ class BrokerServer(
         s"broker-${config.nodeId}-",
         logManager.directoryIds,
         () => new Thread(() => shutdown(), "kafka-shutdown-thread").start(),
-        () => metadataCache.metadataVersion().isCordonedLogDirsSupported)
+        () => metadataCache.metadataVersion().isCordonedLogDirsSupported,
+        () => requestHeaderVersion(_.brokerRegistrationRequestHeaderVersion),
+        () => requestHeaderVersion(_.brokerHeartbeatRequestHeaderVersion))
 
       // Enable delegation token cache for all SCRAM mechanisms to simplify dynamic update.
       // This keeps the cache up-to-date if new SCRAM mechanisms are enabled dynamically.
@@ -424,7 +426,8 @@ class BrokerServer(
       // Hardcode Time.SYSTEM for now as some Streams tests fail otherwise, it would be good to fix the underlying issue
       transactionCoordinator = TransactionCoordinator(config, replicaManager,
         new KafkaScheduler(1, true, "transaction-log-manager-"),
-        producerIdManagerSupplier, metrics, metadataCache, Time.SYSTEM)
+        producerIdManagerSupplier, metrics, metadataCache, Time.SYSTEM,
+        () => requestHeaderVersion(_.writeTxnMarkersRequestHeaderVersion))
 
       autoTopicCreationManager = new DefaultAutoTopicCreationManager(
         config,
