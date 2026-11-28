@@ -1077,29 +1077,29 @@ public class GroupMetadataManager {
      *                          created if it does not exist.
      *
      * @return A ConsumerGroup.
-     * @throws GroupIdNotFoundException if createIfNotExists is false and the group is absent or has another type.
+     * @throws GroupIdNotFoundException if the group does not exist and createIfNotExists is false.
+     * @throws IllegalStateException    if the group does not have the expected type.
      * Package private for testing.
      */
     ConsumerGroup getOrMaybeCreatePersistedConsumerGroup(
         String groupId,
         boolean createIfNotExists
-    ) throws GroupIdNotFoundException {
+    ) throws GroupIdNotFoundException, IllegalStateException {
         Group group = groups.get(groupId);
-        if (group != null && group.type() != CONSUMER) {
-            // Compaction may have removed the previous group's tombstones.
-            removeGroup(groupId);
-            group = null;
+
+        if (group == null && !createIfNotExists) {
+            throw new GroupIdNotFoundException(String.format("Consumer group %s not found.", groupId));
         }
 
         if (group == null) {
-            if (!createIfNotExists) {
-                throw new GroupIdNotFoundException(String.format("Consumer group %s not found.", groupId));
-            }
             ConsumerGroup consumerGroup = new ConsumerGroup(logContext, snapshotRegistry, groupId);
             groups.put(groupId, consumerGroup);
             return consumerGroup;
+        } else if (group.type() == CONSUMER) {
+            return (ConsumerGroup) group;
+        } else {
+            throw new IllegalStateException(String.format("Group %s is not a consumer group", groupId));
         }
-        return (ConsumerGroup) group;
     }
 
     /**
@@ -1111,29 +1111,31 @@ public class GroupMetadataManager {
      *                          created if it does not exist.
      *
      * @return A StreamsGroup.
-     * @throws GroupIdNotFoundException if createIfNotExists is false and the group is absent or has another type.
+     * @throws GroupIdNotFoundException if the group does not exist and createIfNotExists is false.
+     * @throws IllegalStateException    if the group does not have the expected type.
      * Package private for testing.
      */
     StreamsGroup getOrMaybeCreatePersistedStreamsGroup(
         String groupId,
         boolean createIfNotExists
-    ) throws GroupIdNotFoundException {
+    ) throws GroupIdNotFoundException, IllegalStateException {
         Group group = groups.get(groupId);
-        if (group != null && group.type() != STREAMS) {
-            // Compaction may have removed the previous group's tombstones.
-            removeGroup(groupId);
-            group = null;
+
+        if (group == null && !createIfNotExists) {
+            throw new GroupIdNotFoundException(String.format("Streams group %s not found.", groupId));
         }
 
         if (group == null) {
-            if (!createIfNotExists) {
-                throw new GroupIdNotFoundException(String.format("Streams group %s not found.", groupId));
-            }
             StreamsGroup streamsGroup = new StreamsGroup(logContext, snapshotRegistry, groupId);
             groups.put(groupId, streamsGroup);
             return streamsGroup;
+        } else if (group.type() == STREAMS) {
+            return (StreamsGroup) group;
+        } else {
+            // We don't support upgrading/downgrading between protocols at the moment, so
+            // we throw an exception if a group exists with the wrong type.
+            throw new IllegalStateException(String.format("Group %s is not a streams group.", groupId));
         }
-        return (StreamsGroup) group;
     }
 
     /**
@@ -1240,7 +1242,8 @@ public class GroupMetadataManager {
      *                          created if it does not exist.
      *
      * @return A ShareGroup.
-     * @throws GroupIdNotFoundException if createIfNotExists is false and the group is absent or has another type.
+     * @throws GroupIdNotFoundException if the group does not exist and createIfNotExists is false.
+     * @throws IllegalStateException    if the group does not have the expected type.
      *
      * Package private for testing.
      */
@@ -1249,21 +1252,24 @@ public class GroupMetadataManager {
         boolean createIfNotExists
     ) throws GroupIdNotFoundException {
         Group group = groups.get(groupId);
-        if (group != null && group.type() != SHARE) {
-            // Compaction may have removed the previous group's tombstones.
-            removeGroup(groupId);
-            group = null;
+
+        if (group == null && !createIfNotExists) {
+            throw new GroupIdNotFoundException(String.format("Share group %s not found.", groupId));
         }
 
         if (group == null) {
-            if (!createIfNotExists) {
-                throw new GroupIdNotFoundException(String.format("Share group %s not found.", groupId));
-            }
             ShareGroup shareGroup = new ShareGroup(snapshotRegistry, groupId);
             groups.put(groupId, shareGroup);
             return shareGroup;
+        } else {
+            if (group.type() == SHARE) {
+                return (ShareGroup) group;
+            } else {
+                // We don't support upgrading/downgrading between protocols at the moment so
+                // we throw an exception if a group exists with the wrong type.
+                throw new IllegalStateException(String.format("Group %s is not a share group.", groupId));
+            }
         }
-        return (ShareGroup) group;
     }
 
     /**
@@ -1549,6 +1555,30 @@ public class GroupMetadataManager {
         }
         if (group instanceof ShareGroup) {
             shareGroupStatePartitionMetadata.remove(groupId);
+        }
+    }
+
+    /**
+     * Removes the group with this id if it has another type than the replayed record.
+     *
+     * The coordinator writes the tombstones of a group before it writes any record of a group
+     * of another type with the same id. A group of another type was therefore deleted, and
+     * compaction removed some of its tombstones. This also covers the simple classic group that
+     * the replay of offset commits creates when no group exists.
+     *
+     * @param groupId The group id.
+     * @param type    The group type of the record being replayed.
+     */
+    private void maybeRemovePreviousGroup(
+        String groupId,
+        Group.GroupType type
+    ) {
+        Group group = groups.get(groupId);
+        if (group != null && group.type() != type) {
+            log.info("[GroupId {}] Removed the {} group while replaying a record of a {} group;"
+                + " its tombstones were likely removed by compaction.",
+                groupId, group.type(), type);
+            removeGroup(groupId);
         }
     }
 
@@ -6378,6 +6408,9 @@ public class GroupMetadataManager {
         StreamsGroupTopologyValue value
     ) {
         String groupId = key.groupId();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, STREAMS);
         StreamsGroup streamsGroup;
         try {
             streamsGroup = getOrMaybeCreatePersistedStreamsGroup(groupId, value != null);
@@ -6603,6 +6636,9 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, CONSUMER);
 
         ConsumerGroup consumerGroup;
         try {
@@ -6737,6 +6773,9 @@ public class GroupMetadataManager {
         ConsumerGroupMetadataValue value
     ) {
         String groupId = key.groupId();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, CONSUMER);
 
         if (value != null) {
             ConsumerGroup consumerGroup = getOrMaybeCreatePersistedConsumerGroup(groupId, true);
@@ -6785,6 +6824,9 @@ public class GroupMetadataManager {
         ConsumerGroupPartitionMetadataValue value
     ) {
         String groupId = key.groupId();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, CONSUMER);
 
         ConsumerGroup group;
         try {
@@ -6812,6 +6854,9 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, CONSUMER);
 
         if (value != null) {
             ConsumerGroup group = getOrMaybeCreatePersistedConsumerGroup(groupId, true);
@@ -6841,6 +6886,9 @@ public class GroupMetadataManager {
         ConsumerGroupTargetAssignmentMetadataValue value
     ) {
         String groupId = key.groupId();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, CONSUMER);
 
         if (value != null) {
             ConsumerGroup group = getOrMaybeCreatePersistedConsumerGroup(groupId, true);
@@ -6876,6 +6924,9 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, CONSUMER);
 
         if (value != null) {
             ConsumerGroup group = getOrMaybeCreatePersistedConsumerGroup(groupId, true);
@@ -6924,6 +6975,9 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String regex = key.regularExpression();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, CONSUMER);
 
         ConsumerGroup consumerGroup;
         try {
@@ -6964,6 +7018,9 @@ public class GroupMetadataManager {
         StreamsGroupMetadataValue value
     ) {
         String groupId = key.groupId();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, STREAMS);
 
         if (value != null) {
             StreamsGroup streamsGroup = getOrMaybeCreatePersistedStreamsGroup(groupId, true);
@@ -7021,6 +7078,9 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, SHARE);
 
         ShareGroup shareGroup;
         ShareGroupMember oldMember;
@@ -7074,6 +7134,9 @@ public class GroupMetadataManager {
         ShareGroupMetadataValue value
     ) {
         String groupId = key.groupId();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, SHARE);
 
         ShareGroup shareGroup;
         try {
@@ -7121,6 +7184,9 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, STREAMS);
 
         StreamsGroup streamsGroup;
         try {
@@ -7174,6 +7240,9 @@ public class GroupMetadataManager {
         StreamsGroupTargetAssignmentMetadataValue value
     ) {
         String groupId = key.groupId();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, STREAMS);
 
         if (value != null) {
             StreamsGroup streamsGroup = getOrMaybeCreatePersistedStreamsGroup(groupId, true);
@@ -7210,6 +7279,9 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, STREAMS);
 
         if (value != null) {
             StreamsGroup streamsGroup = getOrMaybeCreatePersistedStreamsGroup(groupId, true);
@@ -7240,6 +7312,9 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, STREAMS);
 
         if (value != null) {
             StreamsGroup streamsGroup = getOrMaybeCreatePersistedStreamsGroup(groupId, true);
@@ -7288,6 +7363,9 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, SHARE);
 
         ShareGroup group;
         try {
@@ -7317,6 +7395,9 @@ public class GroupMetadataManager {
         ShareGroupTargetAssignmentMetadataValue value
     ) {
         String groupId = key.groupId();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, SHARE);
 
         ShareGroup group;
         try {
@@ -7352,6 +7433,9 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, SHARE);
 
         ShareGroup group;
         ShareGroupMember oldMember;
@@ -7394,6 +7478,9 @@ public class GroupMetadataManager {
         ShareGroupStatePartitionMetadataValue value
     ) {
         String groupId = key.groupId();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, SHARE);
 
         // Update timeline structures with info about initialized/deleted topics.
         try {
@@ -7666,6 +7753,9 @@ public class GroupMetadataManager {
         GroupMetadataValue value
     ) {
         String groupId = key.group();
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, CLASSIC);
 
         if (value == null)  {
             // Tombstone. Group should be removed.
@@ -7711,10 +7801,6 @@ public class GroupMetadataManager {
             );
 
             loadedMembers.forEach(member -> classicGroup.add(member, null));
-            Group group = groups.get(groupId);
-            if (group != null && group.type() != CLASSIC) {
-                removeGroup(groupId);
-            }
             groups.put(groupId, classicGroup);
 
             classicGroup.setSubscribedTopics(

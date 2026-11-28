@@ -508,6 +508,51 @@ public class GroupCoordinatorShardCompactionReplayTest {
     }
 
     /**
+     * Classic -> streams offline upgrade, then streams -> classic offline downgrade.
+     *
+     * Scenario:
+     *  Classic group created, commits an offset and is shut down
+     *  Group restarts with the streams protocol, tombstoning the classic group
+     *  Streams group is shut down (all members leave), leaving an empty streams group
+     *  Group restarts with the classic protocol, tombstoning the streams group
+     */
+    @Test
+    public void testClassicGroupOfflineUpgradeToStreamsGroupAndBack() throws Exception {
+        CompactionReplayTestContext context = newContext();
+        String groupId = "classic-streams-classic-group";
+
+        // A classic group is created, commits an offset and is shut down.
+        JoinGroupResponseData joinResponseA = context.joinFirstClassicMember(groupId);
+        String classicMemberA = joinResponseA.memberId();
+        context.syncClassicMember(groupId, classicMemberA, joinResponseA.generationId(), Map.of(
+            classicMemberA, List.of(new TopicPartition(FOO_TOPIC_NAME, 0))
+        ));
+        context.commitOffset(groupId, FOO_TOPIC_NAME, 0, 10L);
+        context.leaveClassicMember(groupId, classicMemberA);
+
+        // Group restarts with the streams protocol and is shut down again.
+        String streamsMemberA = Uuid.randomUuid().toString();
+        context.prepareStreamsAssignment(Map.of(streamsMemberA, context.tasks(0, 1, 2, 3, 4, 5)));
+        Map<String, StreamsMemberState> members = new LinkedHashMap<>();
+        context.joinStreamsMember(groupId, streamsMemberA, "process-a", members);
+        context.completeStreamsGroupRebalance(groupId, members);
+        assertEquals(GroupType.STREAMS, context.groupType(groupId));
+        context.leaveStreamsMember(groupId, streamsMemberA, members);
+
+        // Group restarts with the classic protocol. The leftover streams group is tombstoned.
+        JoinGroupResponseData joinResponseB = context.joinFirstClassicMember(groupId);
+        assertEquals(GroupType.CLASSIC, context.groupType(groupId));
+        String classicMemberB = joinResponseB.memberId();
+        context.syncClassicMember(groupId, classicMemberB, joinResponseB.generationId(), Map.of(
+            classicMemberB, List.of(new TopicPartition(FOO_TOPIC_NAME, 0))
+        ));
+        context.commitOffset(groupId, FOO_TOPIC_NAME, 1, 20L);
+
+        // Verify partitions can be reloaded cleanly from log.
+        assertCompactedVariantsLoadCleanly(context);
+    }
+
+    /**
      * Replays every compacted variant of the captured log through a fresh group coordinator
      * and asserts that each one loads without throwing. Each variant cleans a single contiguous
      * window of record batches, modelling the three ways a load can observe compaction:

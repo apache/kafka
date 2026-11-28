@@ -6826,15 +6826,21 @@ public class GroupMetadataManagerTest {
     @ParameterizedTest
     @ValueSource(strings = {"consumer", "share", "streams"})
     public void testReplayGroupMetadataWithOtherGroupType(String previousGroupType) {
-        assertReplayWithOtherGroupType(previousGroupType, "classic",
-            groupReplayRecords("classic", "new-topic").findFirst().orElseThrow());
+        assertReplayWithOtherGroupType(
+            previousGroupType,
+            "classic",
+            groupReplayRecords("classic", "new-topic").findFirst().orElseThrow()
+        );
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"consumer", "share", "streams"})
     public void testReplayGroupMetadataTombstoneWithOtherGroupType(String previousGroupType) {
-        assertReplayWithOtherGroupType(previousGroupType, "classic",
-            GroupCoordinatorRecordHelpers.newGroupMetadataTombstoneRecord("group-id"));
+        assertReplayWithOtherGroupType(
+            previousGroupType,
+            "classic",
+            GroupCoordinatorRecordHelpers.newGroupMetadataTombstoneRecord("group-id")
+        );
     }
 
     @Test
@@ -29225,8 +29231,10 @@ public class GroupMetadataManagerTest {
         String groupId = "group-id";
         String memberId = "member-id";
         return switch (groupType) {
-            case "classic" -> Stream.of(GroupMetadataManagerTestContext.newGroupMetadataRecord(groupId,
-                new GroupMetadataValue().setProtocolType("consumer").setGeneration(1)));
+            case "classic" -> Stream.of(GroupMetadataManagerTestContext.newGroupMetadataRecord(
+                groupId,
+                new GroupMetadataValue().setProtocolType("consumer").setGeneration(1)
+            ));
             case "consumer" -> {
                 ConsumerGroupMember member = new ConsumerGroupMember.Builder(memberId)
                     .setSubscribedTopicNames(List.of(topicName))
@@ -29235,13 +29243,18 @@ public class GroupMetadataManagerTest {
                 yield Stream.of(
                     GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionRecord(groupId, member),
                     GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 10, 0),
-                    CoordinatorRecord.record(new ConsumerGroupPartitionMetadataKey().setGroupId(groupId),
-                        new ApiMessageAndVersion(new ConsumerGroupPartitionMetadataValue(), (short) 0)),
+                    CoordinatorRecord.record(
+                        new ConsumerGroupPartitionMetadataKey().setGroupId(groupId),
+                        new ApiMessageAndVersion(new ConsumerGroupPartitionMetadataValue(), (short) 0)
+                    ),
                     GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentRecord(groupId, memberId, Map.of()),
                     GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentMetadataRecord(groupId, 10, 12345L),
                     GroupCoordinatorRecordHelpers.newConsumerGroupCurrentAssignmentRecord(groupId, member),
                     GroupCoordinatorRecordHelpers.newConsumerGroupRegularExpressionRecord(
-                        groupId, topicName + ".*", new ResolvedRegularExpression(Set.of(topicName), 1, 12345L))
+                        groupId,
+                        topicName + ".*",
+                        new ResolvedRegularExpression(Set.of(topicName), 1, 12345L)
+                    )
                 );
             }
             case "share" -> {
@@ -29255,8 +29268,12 @@ public class GroupMetadataManagerTest {
                     GroupCoordinatorRecordHelpers.newShareGroupTargetAssignmentRecord(groupId, memberId, Map.of()),
                     GroupCoordinatorRecordHelpers.newShareGroupTargetAssignmentMetadataRecord(groupId, 10, 12345L),
                     GroupCoordinatorRecordHelpers.newShareGroupCurrentAssignmentRecord(groupId, member),
-                    GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(groupId, Map.of(),
-                        Map.of(Uuid.ZERO_UUID, new InitMapValue(topicName, Set.of(0), 1)), Map.of())
+                    GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+                        groupId,
+                        Map.of(),
+                        Map.of(Uuid.ZERO_UUID, new InitMapValue(topicName, Set.of(0), 1)),
+                        Map.of()
+                    )
                 );
             }
             case "streams" -> {
@@ -29268,14 +29285,20 @@ public class GroupMetadataManagerTest {
                     StreamsCoordinatorRecordHelpers.newStreamsGroupMemberRecord(groupId, member),
                     StreamsCoordinatorRecordHelpers.newStreamsGroupMetadataRecord(groupId, 10, 0, 0, AssignmentConfigsImpl.DEFAULT, 0, 0),
                     StreamsCoordinatorRecordHelpers.newStreamsGroupTargetAssignmentRecord(
-                        groupId, memberId, new TasksTuple(Map.of(), Map.of(), Map.of())),
+                        groupId,
+                        memberId,
+                        new TasksTuple(Map.of(), Map.of(), Map.of())
+                    ),
                     StreamsCoordinatorRecordHelpers.newStreamsGroupTargetAssignmentMetadataRecord(groupId, 10, 12345L),
                     StreamsCoordinatorRecordHelpers.newStreamsGroupCurrentAssignmentRecord(groupId, member),
-                    StreamsCoordinatorRecordHelpers.newStreamsGroupTopologyRecord(groupId, new StreamsGroupTopologyValue()
-                        .setEpoch(10)
-                        .setSubtopologies(List.of(new StreamsGroupTopologyValue.Subtopology()
-                            .setSubtopologyId("subtopology")
-                            .setSourceTopics(List.of(topicName)))))
+                    StreamsCoordinatorRecordHelpers.newStreamsGroupTopologyRecord(
+                        groupId,
+                        new StreamsGroupTopologyValue()
+                            .setEpoch(10)
+                            .setSubtopologies(List.of(new StreamsGroupTopologyValue.Subtopology()
+                                .setSubtopologyId("subtopology")
+                                .setSourceTopics(List.of(topicName))))
+                    )
                 );
             }
             default -> throw new IllegalArgumentException("Unexpected group type " + groupType);
