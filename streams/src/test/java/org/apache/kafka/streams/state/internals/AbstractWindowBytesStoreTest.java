@@ -29,6 +29,9 @@ import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.streams.KeyValue;
 import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.kstream.Windowed;
+import org.apache.kafka.streams.processor.CommitCallback;
+import org.apache.kafka.streams.processor.StateRestoreCallback;
+import org.apache.kafka.streams.processor.StateStore;
 import org.apache.kafka.streams.processor.internals.MockStreamsMetrics;
 import org.apache.kafka.streams.processor.internals.ProcessorRecordContext;
 import org.apache.kafka.streams.state.KeyValueIterator;
@@ -53,6 +56,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static java.time.Instant.ofEpochMilli;
 import static java.util.Arrays.asList;
@@ -1187,5 +1191,42 @@ public abstract class AbstractWindowBytesStoreTest {
 
     private ProcessorRecordContext createRecordContext(final long time) {
         return new ProcessorRecordContext(time, 0, 0, "topic", new RecordHeaders());
+    }
+
+    @Test
+    public void shouldBeOpenWhenRegisteredWithContext() {
+        final Properties streamsConfig = StreamsTestUtils.getStreamsConfig();
+        if (transactional()) {
+            streamsConfig.put(StreamsConfig.TRANSACTIONAL_STATE_STORES_CONFIG, true);
+        }
+        final AtomicBoolean openWhenRegistered = new AtomicBoolean(false);
+        final InternalMockProcessorContext<Object, Object> registeringContext = new InternalMockProcessorContext<>(
+            TestUtils.tempDirectory(),
+            Serdes.String(),
+            Serdes.Integer(),
+            new MockRecordCollector(),
+            new ThreadCache(
+                new LogContext("testCache"),
+                0,
+                new MockStreamsMetrics(new Metrics())),
+            new StreamsConfig(streamsConfig)) {
+            @Override
+            public void register(final StateStore store,
+                                 final StateRestoreCallback stateRestoreCallback,
+                                 final CommitCallback checkpoint) {
+                openWhenRegistered.set(store.isOpen());
+                super.register(store, stateRestoreCallback, checkpoint);
+            }
+        };
+        registeringContext.setTime(1L);
+
+        final WindowStore<Integer, String> store =
+            buildWindowStore(RETENTION_PERIOD, WINDOW_SIZE, false, Serdes.Integer(), Serdes.String());
+        try {
+            store.init(registeringContext, store);
+            assertTrue(openWhenRegistered.get(), "store should be open when it registers itself");
+        } finally {
+            store.close();
+        }
     }
 }

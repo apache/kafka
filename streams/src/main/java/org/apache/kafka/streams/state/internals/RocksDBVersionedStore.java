@@ -486,14 +486,15 @@ public class RocksDBVersionedStore implements VersionedKeyValueStore<Bytes, byte
         this.position = segmentStores.position;
         StoreQueryUtils.maybeMigrateExistingPositionFile(stateStoreContext.stateDir(), name(), this.position);
 
+        // mark the store open before registering it, consistent with RocksDBStore and InMemoryKeyValueStore
+        open = true;
+
         // register and possibly restore the state from the logs
         stateStoreContext.register(
                 root,
                 (RecordBatchingStateRestoreCallback) RocksDBVersionedStore.this::restoreBatch,
                 segmentStores::writePosition
         );
-
-        open = true;
 
         consistencyEnabled = StreamsConfig.InternalConfig.getBoolean(
                 stateStoreContext.appConfigs(),

@@ -130,6 +130,9 @@ public class InMemorySessionStore implements SessionStore<Bytes, byte[]>, WithRe
             expiredRecordSensor = null;
         }
 
+        // mark the store open before registering it, consistent with RocksDBStore and InMemoryKeyValueStore
+        open = true;
+
         if (root != null) {
             final boolean consistencyEnabled = StreamsConfig.InternalConfig.getBoolean(
                 stateStoreContext.appConfigs(),
@@ -168,7 +171,6 @@ public class InMemorySessionStore implements SessionStore<Bytes, byte[]>, WithRe
                 }
             );
         }
-        open = true;
 
         final boolean transactional = StreamsConfig.InternalConfig.getBoolean(
             stateStoreContext.appConfigs(),

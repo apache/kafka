@@ -29,6 +29,9 @@ import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.streams.StreamsConfig;
+import org.apache.kafka.streams.processor.CommitCallback;
+import org.apache.kafka.streams.processor.StateRestoreCallback;
+import org.apache.kafka.streams.processor.StateStore;
 import org.apache.kafka.streams.query.Position;
 import org.apache.kafka.streams.query.ResultOrder;
 import org.apache.kafka.streams.state.VersionedKeyValueStore;
@@ -49,6 +52,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.apache.kafka.common.utils.Utils.mkEntry;
 import static org.apache.kafka.common.utils.Utils.mkMap;
@@ -57,6 +61,7 @@ import static org.apache.kafka.streams.state.VersionedKeyValueStore.PUT_RETURN_C
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class RocksDBVersionedStoreTest {
 
@@ -1073,6 +1078,34 @@ public class RocksDBVersionedStoreTest {
             this.key = key;
             this.value = value;
             this.timestamp = timestamp;
+        }
+    }
+
+    @Test
+    public void shouldBeOpenWhenRegisteredWithContext() {
+        final AtomicBoolean openWhenRegistered = new AtomicBoolean(false);
+        final InternalMockProcessorContext<Object, Object> registeringContext = new InternalMockProcessorContext<>(
+            TestUtils.tempDirectory(),
+            Serdes.String(),
+            Serdes.String(),
+            new StreamsConfig(StreamsTestUtils.getStreamsConfig())) {
+            @Override
+            public void register(final StateStore store,
+                                 final StateRestoreCallback stateRestoreCallback,
+                                 final CommitCallback checkpoint) {
+                openWhenRegistered.set(store.isOpen());
+                super.register(store, stateRestoreCallback, checkpoint);
+            }
+        };
+        registeringContext.setTime(BASE_TIMESTAMP);
+
+        final RocksDBVersionedStore versionedStore =
+            new RocksDBVersionedStore(STORE_NAME, METRICS_SCOPE, HISTORY_RETENTION, SEGMENT_INTERVAL);
+        try {
+            versionedStore.init(registeringContext, versionedStore);
+            assertTrue(openWhenRegistered.get(), "store should be open when it registers itself");
+        } finally {
+            versionedStore.close();
         }
     }
 }

@@ -236,9 +236,10 @@ public final class InMemoryTimeOrderedKeyValueChangeBuffer<K, V, T> implements T
             streamsMetrics
         );
 
+        // mark the store open before registering it, consistent with RocksDBStore and InMemoryKeyValueStore
+        open = true;
         this.context.register(root, (RecordBatchingStateRestoreCallback) this::restoreBatch);
         updateBufferMetrics();
-        open = true;
         partition = context.taskId().partition();
     }
 
