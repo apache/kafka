@@ -267,15 +267,15 @@ def command_release_blog():
     if os.path.exists(blog_path):
         fail(f"The release blog post {blog_path} already exists. Remove it first to regenerate the skeleton.")
     author = preferences.get('blog_author', lambda: prompt("Enter your name as it should appear as the blog author: "))
-    num_commits = git.commit_count(previous_release_version_num, release_version_num)
-    people, _ = contributors.of_release(previous_release_version_num, release_version_num, report=print)
-
     today = datetime.date.today()
     release_date_str = prompt(f"Enter the release date (YYYY-MM-DD, blank for today {today}): ") or today.isoformat()
     try:
         release_date = datetime.datetime.strptime(release_date_str, "%Y-%m-%d").date()
     except ValueError:
         fail(f"Invalid release date: {release_date_str}, expected YYYY-MM-DD")
+
+    num_commits = git.commit_count(previous_release_version_num, release_version_num)
+    people, ais = contributors.of_release(previous_release_version_num, release_version_num, report=print)
 
     # prepare the update of downloads.md
     downloads_path = os.path.join(kafka_site_repo_path, "content", "en", "community", "downloads.md")
@@ -292,7 +292,7 @@ def command_release_blog():
     downloads = downloads[:insert_at] + downloads_section + downloads[insert_at:]
 
     # write release blog
-    textfiles.write(blog_path, templates.release_blog_post(release_version_num, previous_release_version_num, release_date, author, num_commits, people))
+    textfiles.write(blog_path, templates.release_blog_post(release_version_num, previous_release_version_num, release_date, author, num_commits, people, ais))
     print(f"Wrote the release announcement blog post skeleton to: {blog_path}")
 
     # update downloads.md
