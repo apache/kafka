@@ -107,8 +107,10 @@ public class MockProducer<K, V> implements Producer<K, V> {
      *        {@link #send(ProducerRecord) send()} to complete the call and unblock the {@link
      *        java.util.concurrent.Future Future&lt;RecordMetadata&gt;} that is returned.
      * @param partitioner The partition strategy
-     * @param keySerializer The serializer for key that implements {@link Serializer}.
-     * @param valueSerializer The serializer for value that implements {@link Serializer}.
+     * @param keySerializer The serializer for key that implements {@link Serializer}. Can be null, in which case
+     *        keys are not serialized.
+     * @param valueSerializer The serializer for value that implements {@link Serializer}. Can be null, in which case
+     *        values are not serialized.
      */
     public MockProducer(final Cluster cluster,
                         final boolean autoComplete,
