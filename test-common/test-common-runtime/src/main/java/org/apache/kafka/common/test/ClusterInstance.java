@@ -17,7 +17,6 @@
 
 package org.apache.kafka.common.test;
 
-import kafka.server.BrokerServer;
 import kafka.server.ControllerServer;
 import kafka.server.KafkaBroker;
 
@@ -25,7 +24,6 @@ import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.NewTopic;
-import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.GroupProtocol;
@@ -295,7 +293,7 @@ public interface ClusterInstance {
                 broker -> broker.metadataCache().numPartitions(topic).isEmpty()),
                 60000L, topic + " metadata not propagated after 60000 ms");
 
-        ensureConsistentMetadata(brokers, controllers().values());
+        ensureConsistentMetadata();
 
         TopicPartition topicPartition = new TopicPartition(topic, 0);
 
@@ -386,21 +384,13 @@ public interface ClusterInstance {
             () -> brokers.stream().allMatch(broker -> broker.metadataCache().numPartitions(topic).filter(p -> p == partitions).isPresent()),
                 60000L, topic + " metadata not propagated after 60000 ms");
 
-        ensureConsistentMetadata(brokers, controllers().values());
+        ensureConsistentMetadata();
     }
 
-    default void ensureConsistentMetadata() throws InterruptedException  {
-        ensureConsistentMetadata(aliveBrokers().values(), controllers().values());
-    }
-
-    default void ensureConsistentMetadata(Collection<KafkaBroker> brokers, Collection<ControllerServer> controllers) throws InterruptedException  {
-        for (ControllerServer controller : controllers) {
-            long controllerOffset = controller.raftManager().raftLog().endOffset().offset() - 1;
-            TestUtils.waitForCondition(
-                () -> brokers.stream().allMatch(broker -> ((BrokerServer) broker).sharedServer().loader().lastAppliedOffset() >= controllerOffset),
-                60000L, "Timeout waiting for controller metadata propagating to brokers");
-        }
-    }
+    /**
+     * Waits until every broker in {@link #aliveBrokers()} has applied all metadata records in the controllers' logs.
+     */
+    void ensureConsistentMetadata() throws InterruptedException;
 
     default List<Authorizer> authorizers() {
         List<Authorizer> authorizers = new ArrayList<>();
@@ -422,22 +412,6 @@ public interface ClusterInstance {
                 actualEntries.set(accessControlEntrySet);
                 return accessControlEntrySet.containsAll(entries) && entries.containsAll(accessControlEntrySet);
             }, "expected acls: " + entries + ", actual acls: " + actualEntries.get());
-        }
-    }
-
-    /**
-     * Returns the broker id of leader partition.
-     */
-    default int getLeaderBrokerId(TopicPartition topicPartition) throws ExecutionException, InterruptedException {
-        try (var admin = admin()) {
-            String topic = topicPartition.topic();
-            TopicDescription description = admin.describeTopics(List.of(topic)).topicNameValues().get(topic).get();
-
-            return description.partitions().stream()
-                    .filter(tp -> tp.partition() == topicPartition.partition())
-                    .mapToInt(tp -> tp.leader().id())
-                    .findFirst()
-                    .orElseThrow(() -> new RuntimeException("Leader not found for tp " + topicPartition));
         }
     }
 }
