@@ -310,14 +310,25 @@ Note that all substitutions are annotated with <> around them.
 """
 
 
-def release_blog_post(release_version, previous_version, release_date, author, num_commits, contributors):
+def release_blog_post(release_version, previous_version, release_date, author, num_commits, people, ais):
     """
     Skeleton of the release announcement blog post (content/en/blog/releases/ak-X.Y.Z.md in kafka-site).
     Anything the release manager has to write is marked with TODO.
     """
     is_patch_release = not release_version.endswith(".0")
     body = _patch_release_blog_body if is_patch_release else _minor_release_blog_body
-    return _release_blog_header(release_version, release_date, author) + body(release_version, previous_version, num_commits, contributors)
+    return _release_blog_header(release_version, release_date, author) + body(release_version, previous_version, num_commits, _blog_contributors(people, ais))
+
+
+def _blog_contributors(people, ais):
+    """
+    The thanked contributors, e.g. "147 contributors (and 3 AIs): A, B, Claude, ...", with the
+    people and the AI tools sorted together.
+    """
+    text = f"{len(people)} contributors"
+    if ais:
+        text += f" (and {len(ais)} AIs)"
+    return f"{text}: {', '.join(sorted(people + ais, key=str.casefold))}"
 
 
 def _release_blog_header(release_version, release_date, author):
@@ -352,8 +363,6 @@ def _minor_release_blog_body(release_version, previous_version, num_commits, con
     major, minor, _ = release_version.split(".")
     docs_slot = f"{major}{minor}"
     upgrade_anchor = release_version.replace(".", "")
-    contributors_str = ", ".join(contributors)
-    num_contributors = len(contributors)
     return f"""We are proud to announce the release of Apache Kafka® {release_version}. This release contains many new features and improvements. This blog post will highlight some of the more prominent ones. For a full list of changes, be sure to check the [release notes](https://archive.apache.org/dist/kafka/{release_version}/RELEASE_NOTES.html).
 
 With <!-- TODO: number of KIPs --> KIPs and {num_commits} commits since {previous_version}, this release introduces many new features, improvements and bug fixes to all the components.
@@ -379,7 +388,7 @@ See the [Upgrading to {major}.{minor}](https://kafka.apache.org/{docs_slot}/gett
 Ready to get started with Apache Kafka {release_version}? Check out all the details in the [upgrade notes](https://kafka.apache.org/{docs_slot}/getting-started/upgrade/#upgrading-to-{upgrade_anchor}) and the [release notes](https://archive.apache.org/dist/kafka/{release_version}/RELEASE_NOTES.html), and [download](https://kafka.apache.org/downloads) Apache Kafka {release_version}.
 
 <!-- TODO: check the contributor list -->
-This was a community effort, so thank you to everyone who contributed to this release, including all our users and our {num_contributors} contributors: {contributors_str}
+This was a community effort, so thank you to everyone who contributed to this release, including all our users and our {contributors}
 """
 
 
@@ -387,8 +396,6 @@ def _patch_release_blog_body(release_version, previous_version, num_commits, con
     major, minor, _ = release_version.split(".")
     docs_slot = f"{major}{minor}"
     upgrade_anchor = release_version.replace(".", "")
-    contributors_str = ", ".join(contributors)
-    num_contributors = len(contributors)
     return f"""We are proud to announce the release of Apache Kafka {release_version}. This is a bugfix release that fixes around <!-- TODO: number of issues --> issues since the {previous_version} release, most notably <!-- TODO: most notable fixes -->. For a full list of changes, be sure to check the [release notes](https://downloads.apache.org/kafka/{release_version}/RELEASE_NOTES.html).
 
 See the [Upgrading to {release_version}](https://kafka.apache.org/{docs_slot}/getting-started/upgrade/#upgrading-to-{upgrade_anchor}) section in the documentation for the list of notable changes and detailed upgrade steps.
@@ -400,7 +407,7 @@ See the [Upgrading to {release_version}](https://kafka.apache.org/{docs_slot}/ge
 ## Summary
 
 <!-- TODO: check the contributor list -->
-This was a community effort, so thank you to everyone who contributed to this release, including all our users and our {num_contributors} contributors: {contributors_str}
+This was a community effort, so thank you to everyone who contributed to this release, including all our users and our {contributors}
 """
 
 
