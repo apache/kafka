@@ -1549,10 +1549,24 @@ public class GroupMetadataManagerTest {
         assertRecordsEquals(expectedRecords, result.records());
     }
 
-    @Test
-    public void testUpdatingRackIdTriggersEpochBump() {
+    @ParameterizedTest
+    @CsvSource(value = {
+        "null,   null,   null,   false",
+        "null,   rack-a, rack-a, true",
+        "rack-a, null,   rack-a, false",
+        "rack-a, rack-a, rack-a, false",
+        "rack-a, rack-b, rack-b, true"
+    }, nullValues = "null")
+    public void testStaticMemberRejoinsWithRackId(
+        String previousRackId,
+        String newRackId,
+        String appliedRackId,
+        boolean epochBump
+    ) {
         String groupId = "fooup";
         String memberId = Uuid.randomUuid().toString();
+        String newMemberId = Uuid.randomUuid().toString();
+        String instanceId = "instance-id";
         Uuid fooTopicId = Uuid.randomUuid();
         String fooTopicName = "foo";
 
@@ -1560,6 +1574,22 @@ public class GroupMetadataManagerTest {
             .addTopic(fooTopicId, fooTopicName, 1)
             .addRacks()
             .buildCoordinatorMetadataImage();
+
+        long groupMetadataHash = computeGroupHash(Map.of(fooTopicName, computeTopicHash(fooTopicName, metadataImage)));
+        ConsumerGroupMember previousMember = new ConsumerGroupMember.Builder(memberId)
+            .setState(MemberState.STABLE)
+            .setInstanceId(instanceId)
+            .setMemberEpoch(LEAVE_GROUP_STATIC_MEMBER_EPOCH)
+            .setPreviousMemberEpoch(9)
+            .setRebalanceTimeoutMs(5000)
+            .setClientId(DEFAULT_CLIENT_ID)
+            .setClientHost(DEFAULT_CLIENT_ADDRESS.toString())
+            .setRackId(previousRackId)
+            .setSubscribedTopicNames(List.of(fooTopicName))
+            .setServerAssignorName("range")
+            .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(
+                mkTopicAssignment(fooTopicId, 0)), 0))
+            .build();
 
         MockPartitionAssignor assignor = new MockPartitionAssignor("range");
         GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
@@ -1567,101 +1597,60 @@ public class GroupMetadataManagerTest {
             .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNORS_CONFIG, List.of(assignor))
             .withMetadataImage(metadataImage)
             .withConsumerGroup(new ConsumerGroupBuilder(groupId, 10)
-                .withMember(new ConsumerGroupMember.Builder(memberId)
-                    .setState(MemberState.STABLE)
-                    .setMemberEpoch(10)
-                    .setPreviousMemberEpoch(9)
-                    .setClientId(DEFAULT_CLIENT_ID)
-                    .setClientHost(DEFAULT_CLIENT_ADDRESS.toString())
-                    .setRackId("rack-a")
-                    .setSubscribedTopicNames(List.of(fooTopicName))
-                    .setServerAssignorName("range")
-                    .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(
-                        mkTopicAssignment(fooTopicId, 0)), 10))
-                    .build())
+                .withMember(previousMember)
                 .withAssignment(memberId, mkAssignment(mkTopicAssignment(fooTopicId, 0)))
                 .withAssignmentEpoch(10)
-                .withMetadataHash(computeGroupHash(Map.of(
-                    fooTopicName, computeTopicHash(fooTopicName, metadataImage)))))
+                .withMetadataHash(groupMetadataHash))
             .build();
 
         assignor.prepareGroupAssignment(new GroupAssignment(
-            Map.of(memberId, new MemberAssignmentImpl(mkAssignment(mkTopicAssignment(fooTopicId, 0))))
+            Map.of(newMemberId, new MemberAssignmentImpl(mkAssignment(mkTopicAssignment(fooTopicId, 0))))
         ));
 
         CoordinatorResult<ConsumerGroupHeartbeatResponseData, CoordinatorRecord> result = context.consumerGroupHeartbeat(
             new ConsumerGroupHeartbeatRequestData()
                 .setGroupId(groupId)
-                .setMemberId(memberId)
-                .setMemberEpoch(10)
-                .setRackId("rack-b"));
-
-        assertResponseEquals(
-            new ConsumerGroupHeartbeatResponseData()
-                .setMemberId(memberId)
-                .setMemberEpoch(11)
-                .setHeartbeatIntervalMs(5000),
-            result.response()
-        );
-    }
-
-    @ParameterizedTest
-    @CsvSource(value = {
-        "null, null",
-        "rack-a, null",
-        "rack-a, rack-a"
-    }, nullValues = "null")
-    public void testSameRackIdDoesNotTriggerEpochBump(String oldRackId, String newRackId) {
-        String groupId = "fooup";
-        String memberId = Uuid.randomUuid().toString();
-        Uuid fooTopicId = Uuid.randomUuid();
-        String fooTopicName = "foo";
-
-        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
-            .addTopic(fooTopicId, fooTopicName, 1)
-            .addRacks()
-            .buildCoordinatorMetadataImage();
-
-        MockPartitionAssignor assignor = new MockPartitionAssignor("range");
-        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
-            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNORS_CONFIG, List.of(assignor))
-            .withMetadataImage(metadataImage)
-            .withConsumerGroup(new ConsumerGroupBuilder(groupId, 10)
-                .withMember(new ConsumerGroupMember.Builder(memberId)
-                    .setState(MemberState.STABLE)
-                    .setMemberEpoch(10)
-                    .setPreviousMemberEpoch(9)
-                    .setClientId(DEFAULT_CLIENT_ID)
-                    .setClientHost(DEFAULT_CLIENT_ADDRESS.toString())
-                    .setRackId(oldRackId)
-                    .setSubscribedTopicNames(List.of(fooTopicName))
-                    .setServerAssignorName("range")
-                    .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(
-                        mkTopicAssignment(fooTopicId, 0)), 10))
-                    .build())
-                .withAssignment(memberId, mkAssignment(mkTopicAssignment(fooTopicId, 0)))
-                .withAssignmentEpoch(10)
-                .withMetadataHash(computeGroupHash(Map.of(
-                    fooTopicName, computeTopicHash(fooTopicName, metadataImage)))))
-            .build();
-
-        assignor.prepareGroupAssignment(new GroupAssignment(
-            Map.of(memberId, new MemberAssignmentImpl(mkAssignment(mkTopicAssignment(fooTopicId, 0))))
-        ));
-
-        CoordinatorResult<ConsumerGroupHeartbeatResponseData, CoordinatorRecord> result = context.consumerGroupHeartbeat(
-            new ConsumerGroupHeartbeatRequestData()
-                .setGroupId(groupId)
-                .setMemberId(memberId)
-                .setMemberEpoch(10)
+                .setMemberId(newMemberId)
+                .setInstanceId(instanceId)
+                .setMemberEpoch(0)
+                .setRebalanceTimeoutMs(5000)
+                .setServerAssignor("range")
+                .setSubscribedTopicNames(List.of(fooTopicName))
+                .setTopicPartitions(List.of())
                 .setRackId(newRackId));
 
-        assertResponseEquals(
-            new ConsumerGroupHeartbeatResponseData()
-                .setMemberId(memberId)
-                .setMemberEpoch(10)
-                .setHeartbeatIntervalMs(5000),
-            result.response()
+        int expectedEpoch = epochBump ? 11 : 10;
+        ConsumerGroupMember copiedMember = new ConsumerGroupMember.Builder(previousMember, newMemberId)
+            .setMemberEpoch(0)
+            .setPreviousMemberEpoch(0)
+            .build();
+        ConsumerGroupMember rejoinedMember = new ConsumerGroupMember.Builder(copiedMember)
+            .setRackId(appliedRackId)
+            .setMemberEpoch(expectedEpoch)
+            .build();
+
+        List<CoordinatorRecord> expectedRecords = new ArrayList<>(List.of(
+            GroupCoordinatorRecordHelpers.newConsumerGroupCurrentAssignmentTombstoneRecord(groupId, memberId),
+            GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentTombstoneRecord(groupId, memberId),
+            GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionTombstoneRecord(groupId, memberId),
+
+            GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionRecord(groupId, copiedMember),
+            GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentRecord(groupId, newMemberId,
+                mkAssignment(mkTopicAssignment(fooTopicId, 0))),
+            GroupCoordinatorRecordHelpers.newConsumerGroupCurrentAssignmentRecord(groupId, copiedMember)
+        ));
+        if (epochBump) {
+            expectedRecords.add(GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionRecord(groupId, rejoinedMember));
+            expectedRecords.add(GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, expectedEpoch, groupMetadataHash));
+            expectedRecords.add(GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentMetadataRecord(
+                groupId, expectedEpoch, context.time.milliseconds()));
+        }
+        expectedRecords.add(GroupCoordinatorRecordHelpers.newConsumerGroupCurrentAssignmentRecord(groupId, rejoinedMember));
+
+        assertRecordsEquals(expectedRecords, result.records());
+        assertEquals(
+            appliedRackId,
+            context.groupMetadataManager.consumerGroup(groupId).getOrMaybeCreateMember(newMemberId, false).rackId()
         );
     }
 
@@ -18807,8 +18796,9 @@ public class GroupMetadataManagerTest {
     }
 
     @Test
-    public void testJoiningConsumerGroupWithUpdatedRackId() {
+    public void testStaticMemberRejoinsWithNewRackIdUsingClassicProtocol() {
         String groupId = "group-id";
+        String instanceId = "instance-id";
         String memberId = Uuid.randomUuid().toString();
         String oldRackId = "rack-a";
         String newRackId = "rack-b";
@@ -18827,6 +18817,7 @@ public class GroupMetadataManagerTest {
             .withConsumerGroup(new ConsumerGroupBuilder(groupId, 10)
                 .withMember(new ConsumerGroupMember.Builder(memberId)
                     .setState(MemberState.STABLE)
+                    .setInstanceId(instanceId)
                     .setMemberEpoch(10)
                     .setPreviousMemberEpoch(9)
                     .setRackId(oldRackId)
@@ -18850,13 +18841,17 @@ public class GroupMetadataManagerTest {
             ))));
         JoinGroupRequestData request = new GroupMetadataManagerTestContext.JoinGroupRequestBuilder()
             .withGroupId(groupId)
-            .withMemberId(memberId)
+            .withGroupInstanceId(instanceId)
+            .withMemberId(UNKNOWN_MEMBER_ID)
             .withProtocols(protocols)
             .build();
         GroupMetadataManagerTestContext.JoinResult joinResult = context.sendClassicGroupJoin(request);
         joinResult.appendFuture.complete(null);
 
-        assertEquals(newRackId, group.getOrMaybeCreateMember(memberId, false).rackId());
+        String newMemberId = joinResult.joinFuture.join().memberId();
+        assertNotEquals(memberId, newMemberId);
+        assertEquals(newMemberId, group.staticMember(instanceId).memberId());
+        assertEquals(newRackId, group.staticMember(instanceId).rackId());
         assertEquals(11, group.groupEpoch());
         assertEquals(11, group.assignmentEpoch());
     }
@@ -31026,8 +31021,9 @@ public class GroupMetadataManagerTest {
         );
     }
 
-    @Test
-    public void testConsumerGroupMemberJoinsWithNewRegex() {
+    @ParameterizedTest
+    @CsvSource(value = {"null", "instance-id"}, nullValues = "null")
+    public void testConsumerGroupMemberJoinsWithNewRegex(String instanceId) {
         String groupId = "fooup";
         String memberId1 = Uuid.randomUuid().toString();
         String memberId2 = Uuid.randomUuid().toString();
@@ -31072,6 +31068,8 @@ public class GroupMetadataManagerTest {
                 .setMemberId(memberId2)
                 .setMemberEpoch(0)
                 .setRebalanceTimeoutMs(5000)
+                .setInstanceId(instanceId)
+                .setRackId("rack-a")
                 .setSubscribedTopicRegex("foo*")
                 .setServerAssignor("range")
                 .setTopicPartitions(List.of()));
@@ -31092,6 +31090,8 @@ public class GroupMetadataManagerTest {
             .setClientId(DEFAULT_CLIENT_ID)
             .setClientHost(DEFAULT_CLIENT_ADDRESS.toString())
             .setRebalanceTimeoutMs(5000)
+            .setInstanceId(instanceId)
+            .setRackId("rack-a")
             .setSubscribedTopicRegex("foo*")
             .setServerAssignorName("range")
             .build();
