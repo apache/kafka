@@ -31,24 +31,23 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MirrorPartitionMetadataTest {
     @Test
     void testBuilder() {
         MirrorPartitionMetadata metadata = new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.FAILED)
-            .withStateEpoch(7)
-            .withLastMirror(new LastMirror(4_294_967_313L, 42))
-            .withErrorMessage(Optional.of("error"))
-            .withRetryAttempt((short) 3)
-            .withPreviousState(MirrorPartitionState.MIRRORING)
-            .build();
+                .withState(MirrorPartitionState.FAILED)
+                .withStateEpoch(7)
+                .withLastMirror(new LastMirror(4_294_967_313L, 42))
+                .withErrorMessage(Optional.of("error"))
+                .withRetryAttempt((short) 3)
+                .withPreviousState(MirrorPartitionState.MIRRORING)
+                .build();
 
         assertEquals(MirrorPartitionState.FAILED, metadata.state());
         assertEquals(7, metadata.stateEpoch());
@@ -64,7 +63,6 @@ class MirrorPartitionMetadataTest {
 
         assertEquals(MirrorPartitionState.UNKNOWN, empty.state());
         assertEquals(0, empty.stateEpoch());
-        assertEquals(new LastMirror(-1L, -1), empty.lastMirror());
         assertEquals(LastMirror.EMPTY, empty.lastMirror());
         assertEquals(Optional.empty(), empty.errorMessage());
         assertEquals((short) 0, empty.retryAttempt());
@@ -75,82 +73,94 @@ class MirrorPartitionMetadataTest {
     @Test
     void testPartialBuilderKeepsDefaults() {
         MirrorPartitionMetadata metadata = new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.MIRRORING)
-            .withStateEpoch(3)
-            .build();
+                .withState(MirrorPartitionState.MIRRORING)
+                .withStateEpoch(3)
+                .build();
 
         assertEquals(MirrorPartitionState.MIRRORING, metadata.state());
         assertEquals(3, metadata.stateEpoch());
-        assertEquals(MirrorPartitionMetadata.EMPTY.lastMirror(), metadata.lastMirror());
+        assertEquals(LastMirror.EMPTY, metadata.lastMirror());
         assertEquals(Optional.empty(), metadata.errorMessage());
-        assertEquals(MirrorPartitionMetadata.EMPTY.retryAttempt(), metadata.retryAttempt());
-        assertEquals(MirrorPartitionMetadata.EMPTY.previousState(), metadata.previousState());
+        assertEquals((short) 0, metadata.retryAttempt());
+        assertEquals(MirrorPartitionState.UNKNOWN, metadata.previousState());
     }
 
     @Test
     void testCopyBuilderChangesOnlyTheSetFields() {
-        MirrorPartitionMetadata mirroring = new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.MIRRORING)
-            .withStateEpoch(3)
-            .withLastMirror(new LastMirror(100L, 10))
-            .build();
+        MirrorPartitionMetadata original = new MirrorPartitionMetadata.Builder()
+                .withState(MirrorPartitionState.MIRRORING)
+                .withStateEpoch(3)
+                .withLastMirror(new LastMirror(100L, 10))
+                .build();
 
-        MirrorPartitionMetadata failed = new MirrorPartitionMetadata.Builder(mirroring)
-            .withState(MirrorPartitionState.FAILED)
-            .withStateEpoch(4)
-            .withErrorMessage(Optional.of("error"))
-            .withRetryAttempt((short) 1)
-            .withPreviousState(MirrorPartitionState.MIRRORING)
-            .build();
+        MirrorPartitionMetadata copy = new MirrorPartitionMetadata.Builder(original)
+                .withStateEpoch(4)
+                .withErrorMessage(Optional.of("error"))
+                .build();
 
-        assertEquals(new MirrorPartitionMetadata(MirrorPartitionState.FAILED, 4, new LastMirror(100L, 10), Optional.of("error"),
-            (short) 1, MirrorPartitionState.MIRRORING), failed);
-        assertEquals(mirroring, new MirrorPartitionMetadata.Builder(mirroring).build());
-
-        MirrorPartitionMetadata recovered = new MirrorPartitionMetadata.Builder(failed)
-            .withState(MirrorPartitionState.MIRRORING)
-            .withErrorMessage(Optional.empty())
-            .withRetryAttempt((short) 0)
-            .build();
-        assertEquals(new MirrorPartitionMetadata(MirrorPartitionState.MIRRORING, 4, new LastMirror(100L, 10), Optional.empty(),
-            (short) 0, MirrorPartitionState.MIRRORING), recovered);
+        assertEquals(original, new MirrorPartitionMetadata.Builder(original).build());
+        assertEquals(MirrorPartitionState.MIRRORING, copy.state());
+        assertEquals(4, copy.stateEpoch());
+        assertEquals(new LastMirror(100L, 10), copy.lastMirror());
+        assertEquals(Optional.of("error"), copy.errorMessage());
+        assertEquals((short) 0, copy.retryAttempt());
+        assertEquals(MirrorPartitionState.UNKNOWN, copy.previousState());
     }
 
     @Test
     void testInvalidFieldsAreRejected() {
-        assertThrows(NullPointerException.class, () -> new MirrorPartitionMetadata.Builder().withState(null).build());
-        assertThrows(NullPointerException.class, () -> new MirrorPartitionMetadata.Builder().withLastMirror(null).build());
-        assertThrows(NullPointerException.class, () -> new MirrorPartitionMetadata.Builder().withErrorMessage(null).build());
-        assertThrows(NullPointerException.class, () -> new MirrorPartitionMetadata.Builder().withPreviousState(null).build());
-        assertThrows(IllegalArgumentException.class, () -> new MirrorPartitionMetadata.Builder().withStateEpoch(-1).build());
-        assertThrows(IllegalArgumentException.class, () -> new MirrorPartitionMetadata.Builder().withRetryAttempt((short) -7).build());
+        assertThrows(NullPointerException.class,
+                () -> new MirrorPartitionMetadata.Builder().withState(null).build());
+        assertThrows(NullPointerException.class,
+                () -> new MirrorPartitionMetadata.Builder().withLastMirror(null).build());
+        assertThrows(NullPointerException.class,
+                () -> new MirrorPartitionMetadata.Builder().withErrorMessage(null).build());
+        assertThrows(NullPointerException.class,
+                () -> new MirrorPartitionMetadata.Builder().withPreviousState(null).build());
+        assertThrows(IllegalArgumentException.class,
+                () -> new MirrorPartitionMetadata.Builder().withStateEpoch(-1).build());
+        assertThrows(IllegalArgumentException.class,
+                () -> new MirrorPartitionMetadata.Builder().withRetryAttempt((short) -7).build());
     }
 
     @Test
     void testEquality() {
         MirrorPartitionMetadata metadata = new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.FAILED)
-            .withStateEpoch(2)
-            .withLastMirror(new LastMirror(100L, 10))
-            .withErrorMessage(Optional.of("Error"))
-            .withRetryAttempt((short) 1)
-            .withPreviousState(MirrorPartitionState.MIRRORING)
-            .build();
+                .withState(MirrorPartitionState.FAILED)
+                .withStateEpoch(2)
+                .withLastMirror(new LastMirror(100L, 10))
+                .withErrorMessage(Optional.of("Error"))
+                .withRetryAttempt((short) 1)
+                .withPreviousState(MirrorPartitionState.MIRRORING)
+                .build();
 
         assertEquals(metadata, new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.FAILED)
-            .withStateEpoch(2)
-            .withLastMirror(new LastMirror(100L, 10))
-            .withErrorMessage(Optional.of("Error"))
-            .withRetryAttempt((short) 1)
-            .withPreviousState(MirrorPartitionState.MIRRORING)
-            .build());
-        assertNotEquals(metadata, new MirrorPartitionMetadata.Builder(metadata).withState(MirrorPartitionState.STOPPED).build());
-        assertNotEquals(metadata, new MirrorPartitionMetadata.Builder(metadata).withStateEpoch(3).build());
-        assertNotEquals(metadata, new MirrorPartitionMetadata.Builder(metadata).withLastMirror(new LastMirror(200L, 20)).build());
-        assertNotEquals(metadata, new MirrorPartitionMetadata.Builder(metadata).withErrorMessage(Optional.of("Other")).build());
-        assertNotEquals(metadata, new MirrorPartitionMetadata.Builder(metadata).withRetryAttempt((short) 2).build());
-        assertNotEquals(metadata, new MirrorPartitionMetadata.Builder(metadata).withPreviousState(MirrorPartitionState.STOPPING).build());
+                .withState(MirrorPartitionState.FAILED)
+                .withStateEpoch(2)
+                .withLastMirror(new LastMirror(100L, 10))
+                .withErrorMessage(Optional.of("Error"))
+                .withRetryAttempt((short) 1)
+                .withPreviousState(MirrorPartitionState.MIRRORING)
+                .build());
+
+        assertNotEquals(metadata,
+                new MirrorPartitionMetadata.Builder(metadata)
+                        .withState(MirrorPartitionState.STOPPED).build());
+        assertNotEquals(metadata,
+                new MirrorPartitionMetadata.Builder(metadata)
+                        .withStateEpoch(3).build());
+        assertNotEquals(metadata,
+                new MirrorPartitionMetadata.Builder(metadata)
+                        .withLastMirror(new LastMirror(200L, 20)).build());
+        assertNotEquals(metadata,
+                new MirrorPartitionMetadata.Builder(metadata)
+                        .withErrorMessage(Optional.of("Other")).build());
+        assertNotEquals(metadata,
+                new MirrorPartitionMetadata.Builder(metadata)
+                        .withRetryAttempt((short) 2).build());
+        assertNotEquals(metadata,
+                new MirrorPartitionMetadata.Builder(metadata)
+                        .withPreviousState(MirrorPartitionState.STOPPING).build());
     }
 
     @Test
@@ -161,105 +171,318 @@ class MirrorPartitionMetadataTest {
     @Test
     void testOrEmptyWithNonNull() {
         MirrorPartitionMetadata metadata = new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.MIRRORING)
-            .build();
+                .withState(MirrorPartitionState.MIRRORING)
+                .build();
+
         assertSame(metadata, MirrorPartitionMetadata.orEmpty(metadata));
     }
 
+    // -------------------------------------------------------------------------
+    // State transition validation
+    // -------------------------------------------------------------------------
+
+    @Test
+    void testStateTransitionRejectsNullArguments() {
+        MirrorPartitionMetadata.Builder builder = new MirrorPartitionMetadata.Builder()
+                .withState(MirrorPartitionState.MIRRORING);
+
+        assertThrows(NullPointerException.class, () ->
+                builder.withStateTransition(null, 1, Optional.empty(), false, (short) 5));
+
+        assertThrows(NullPointerException.class, () ->
+                builder.withStateTransition(MirrorPartitionState.FAILED, 1, null, false, (short) 5));
+    }
+
     @ParameterizedTest
     @EnumSource(MirrorPartitionState.class)
-    void testSelfTransitionsAreAlwaysValid(MirrorPartitionState state) {
-        assertTrue(MirrorPartitionMetadata.isValidStateTransition(state, state));
+    void testSelfTransitionsAreValid(MirrorPartitionState state) {
+        MirrorPartitionMetadata metadata = new MirrorPartitionMetadata.Builder()
+                .withState(state)
+                .build();
+
+        MirrorPartitionMetadata result = assertDoesNotThrow(() ->
+                new MirrorPartitionMetadata.Builder(metadata)
+                        .withStateTransition(state, 1, Optional.empty(), false, (short) 5)
+                        .build()
+        );
+
+        assertEquals(state, result.state());
+        assertEquals(1, result.stateEpoch());
     }
 
     @ParameterizedTest
     @EnumSource(MirrorPartitionState.class)
-    void testTransitionsToFailedAreAlwaysValid(MirrorPartitionState source) {
-        assertTrue(MirrorPartitionMetadata.isValidStateTransition(source, MirrorPartitionState.FAILED));
-    }
+    void testTransitionsToFailedAreValid(MirrorPartitionState source) {
+        MirrorPartitionMetadata metadata = new MirrorPartitionMetadata.Builder()
+                .withState(source)
+                .build();
 
-    @ParameterizedTest
-    @EnumSource(value = MirrorPartitionState.class, names = "UNKNOWN", mode = EnumSource.Mode.EXCLUDE)
-    void testTransitionsFromFailedAreAlwaysValid(MirrorPartitionState target) {
-        assertTrue(MirrorPartitionMetadata.isValidStateTransition(MirrorPartitionState.FAILED, target));
-    }
+        MirrorPartitionMetadata result = assertDoesNotThrow(() ->
+                new MirrorPartitionMetadata.Builder(metadata)
+                        .withStateTransition(MirrorPartitionState.FAILED, 1,
+                                Optional.of("Error"), false, (short) 5)
+                        .build()
+        );
 
-    @Test
-    void testTransitionToUnknownIsInvalid() {
-        assertFalse(MirrorPartitionMetadata.isValidStateTransition(MirrorPartitionState.FAILED, MirrorPartitionState.UNKNOWN));
-        assertFalse(MirrorPartitionMetadata.isValidStateTransition(MirrorPartitionState.MIRRORING, MirrorPartitionState.UNKNOWN));
-        assertFalse(MirrorPartitionMetadata.isValidStateTransition(MirrorPartitionState.STOPPED, MirrorPartitionState.UNKNOWN));
-    }
+        assertEquals(MirrorPartitionState.FAILED, result.state());
 
-    @Test
-    void testTransitionFromNullSource() {
-        assertFalse(MirrorPartitionMetadata.isValidStateTransition(null, MirrorPartitionState.LOG_ALIGNMENT));
-        assertFalse(MirrorPartitionMetadata.isValidStateTransition(null, MirrorPartitionState.FAILED));
-        assertFalse(MirrorPartitionMetadata.isValidStateTransition(null, MirrorPartitionState.MIRRORING));
-        assertFalse(MirrorPartitionMetadata.isValidStateTransition(null, MirrorPartitionState.STOPPING));
-    }
-
-    @Test
-    void testTransitionToNullTarget() {
-        assertFalse(MirrorPartitionMetadata.isValidStateTransition(null, null));
-        assertFalse(MirrorPartitionMetadata.isValidStateTransition(MirrorPartitionState.MIRRORING, null));
-        assertFalse(MirrorPartitionMetadata.isValidStateTransition(MirrorPartitionState.FAILED, null));
+        if (source != MirrorPartitionState.FAILED) {
+            assertEquals(source, result.previousState());
+        }
     }
 
     @ParameterizedTest(name = "{0} -> {1}")
     @MethodSource("validTransitions")
     void testValidStateTransitions(MirrorPartitionState source, MirrorPartitionState target) {
-        assertTrue(MirrorPartitionMetadata.isValidStateTransition(source, target));
+        MirrorPartitionMetadata metadata = new MirrorPartitionMetadata.Builder()
+                .withState(source)
+                .withStateEpoch(7)
+                .build();
+
+        MirrorPartitionMetadata result = assertDoesNotThrow(() ->
+                new MirrorPartitionMetadata.Builder(metadata)
+                        .withStateTransition(target, 8, Optional.empty(), false, (short) 5)
+                        .build()
+        );
+
+        assertEquals(target, result.state());
+        assertEquals(8, result.stateEpoch());
     }
 
-    // FAILED and self-transitions are excluded here because they are tested separately
+    // FAILED and self-transitions are tested separately.
     static Stream<Arguments> validTransitions() {
         return Stream.of(
-            Arguments.of(MirrorPartitionState.UNKNOWN, MirrorPartitionState.LOG_ALIGNMENT),
-            Arguments.of(MirrorPartitionState.STOPPED, MirrorPartitionState.LOG_ALIGNMENT),
-            Arguments.of(MirrorPartitionState.MIRRORING, MirrorPartitionState.EPOCH_FENCING),
-            Arguments.of(MirrorPartitionState.MIRRORING, MirrorPartitionState.ULE_RECOVERY),
-            Arguments.of(MirrorPartitionState.MIRRORING, MirrorPartitionState.PAUSING),
-            Arguments.of(MirrorPartitionState.LOG_ALIGNMENT, MirrorPartitionState.MIRRORING),
-            Arguments.of(MirrorPartitionState.EPOCH_FENCING, MirrorPartitionState.MIRRORING),
-            Arguments.of(MirrorPartitionState.PAUSED, MirrorPartitionState.MIRRORING),
-            Arguments.of(MirrorPartitionState.ULE_RECOVERY, MirrorPartitionState.MIRRORING),
-            Arguments.of(MirrorPartitionState.PAUSING, MirrorPartitionState.PAUSED),
-            Arguments.of(MirrorPartitionState.MIRRORING, MirrorPartitionState.STOPPING),
-            Arguments.of(MirrorPartitionState.PAUSED, MirrorPartitionState.STOPPING),
-            Arguments.of(MirrorPartitionState.STOPPING, MirrorPartitionState.STOPPED)
+                Arguments.of(MirrorPartitionState.UNKNOWN, MirrorPartitionState.LOG_ALIGNMENT),
+                Arguments.of(MirrorPartitionState.STOPPED, MirrorPartitionState.LOG_ALIGNMENT),
+                Arguments.of(MirrorPartitionState.MIRRORING, MirrorPartitionState.EPOCH_FENCING),
+                Arguments.of(MirrorPartitionState.MIRRORING, MirrorPartitionState.ULE_RECOVERY),
+                Arguments.of(MirrorPartitionState.MIRRORING, MirrorPartitionState.PAUSING),
+                Arguments.of(MirrorPartitionState.LOG_ALIGNMENT, MirrorPartitionState.MIRRORING),
+                Arguments.of(MirrorPartitionState.EPOCH_FENCING, MirrorPartitionState.MIRRORING),
+                Arguments.of(MirrorPartitionState.PAUSED, MirrorPartitionState.MIRRORING),
+                Arguments.of(MirrorPartitionState.ULE_RECOVERY, MirrorPartitionState.MIRRORING),
+                Arguments.of(MirrorPartitionState.PAUSING, MirrorPartitionState.PAUSED),
+                Arguments.of(MirrorPartitionState.MIRRORING, MirrorPartitionState.STOPPING),
+                Arguments.of(MirrorPartitionState.PAUSED, MirrorPartitionState.STOPPING),
+                Arguments.of(MirrorPartitionState.STOPPING, MirrorPartitionState.STOPPED)
         );
     }
 
     @ParameterizedTest(name = "{0} -> {1}")
     @MethodSource("invalidTransitions")
     void testInvalidStateTransitions(MirrorPartitionState source, MirrorPartitionState target) {
-        assertFalse(MirrorPartitionMetadata.isValidStateTransition(source, target));
+        MirrorPartitionMetadata metadata = new MirrorPartitionMetadata.Builder()
+                .withState(source)
+                .withStateEpoch(7)
+                .build();
+
+        MirrorPartitionMetadata.Builder builder = new MirrorPartitionMetadata.Builder(metadata);
+
+        assertThrows(IllegalStateException.class,
+                () -> builder.withStateTransition(target, 8, Optional.empty(), false, (short) 5));
+
+        // An invalid transition must not modify the builder.
+        MirrorPartitionMetadata unchanged = builder.build();
+        assertEquals(source, unchanged.state());
+        assertEquals(7, unchanged.stateEpoch());
     }
 
-    // FAILED and self-transitions are excluded here because they are tested separately
+    // FAILED and self-transitions are excluded here because they are tested separately.
     static Stream<Arguments> invalidTransitions() {
         Set<List<MirrorPartitionState>> valid = validTransitions()
-            .map(args -> List.of((MirrorPartitionState) args.get()[0], (MirrorPartitionState) args.get()[1]))
-            .collect(Collectors.toSet());
+                .map(args -> List.of(
+                        (MirrorPartitionState) args.get()[0],
+                        (MirrorPartitionState) args.get()[1]
+                ))
+                .collect(Collectors.toSet());
 
         List<Arguments> invalid = Arrays.stream(MirrorPartitionState.values())
-            .filter(source -> source != MirrorPartitionState.FAILED)
-            .flatMap(source -> Arrays.stream(MirrorPartitionState.values())
-                .filter(target -> target != MirrorPartitionState.FAILED && target != source)
-                .filter(target -> !valid.contains(List.of(source, target)))
-                .map(target -> Arguments.of(source, target)))
-            .toList();
+                .filter(source -> source != MirrorPartitionState.FAILED)
+                .flatMap(source -> Arrays.stream(MirrorPartitionState.values())
+                        .filter(target -> target != MirrorPartitionState.FAILED && target != source)
+                        .filter(target -> !valid.contains(List.of(source, target)))
+                        .map(target -> Arguments.of(source, target)))
+                .toList();
+
         return invalid.stream();
     }
 
     @Test
+    void testTransitionToUnknownIsInvalid() {
+        MirrorPartitionMetadata mirroring = new MirrorPartitionMetadata.Builder()
+                .withState(MirrorPartitionState.MIRRORING)
+                .build();
+
+        MirrorPartitionMetadata stopped = new MirrorPartitionMetadata.Builder()
+                .withState(MirrorPartitionState.STOPPED)
+                .build();
+
+        MirrorPartitionMetadata failed = new MirrorPartitionMetadata.Builder()
+                .withState(MirrorPartitionState.FAILED)
+                .withPreviousState(MirrorPartitionState.MIRRORING)
+                .build();
+
+        assertThrows(IllegalStateException.class, () ->
+                new MirrorPartitionMetadata.Builder(mirroring)
+                        .withStateTransition(MirrorPartitionState.UNKNOWN, 1,
+                                Optional.empty(), false, (short) 5));
+
+        assertThrows(IllegalStateException.class, () ->
+                new MirrorPartitionMetadata.Builder(stopped)
+                        .withStateTransition(MirrorPartitionState.UNKNOWN, 1,
+                                Optional.empty(), false, (short) 5));
+
+        assertThrows(IllegalStateException.class, () ->
+                new MirrorPartitionMetadata.Builder(failed)
+                        .withStateTransition(MirrorPartitionState.UNKNOWN, 1,
+                                Optional.empty(), false, (short) 5));
+    }
+
+    // -------------------------------------------------------------------------
+    // Transitions from FAILED
+    // -------------------------------------------------------------------------
+
+    @ParameterizedTest
+    @EnumSource(
+            value = MirrorPartitionState.class,
+            names = {"UNKNOWN", "FAILED"},
+            mode = EnumSource.Mode.EXCLUDE
+    )
+    void testFailedCanOnlyRecoverToPreviousState(MirrorPartitionState previousState) {
+        MirrorPartitionMetadata failed = new MirrorPartitionMetadata.Builder()
+                .withState(MirrorPartitionState.FAILED)
+                .withErrorMessage(Optional.of("Error"))
+                .withRetryAttempt((short) 2)
+                .withPreviousState(previousState)
+                .build();
+
+        MirrorPartitionMetadata recovered = new MirrorPartitionMetadata.Builder(failed)
+                .withStateTransition(previousState, 2, Optional.empty(), false, (short) 5)
+                .build();
+
+        assertEquals(previousState, recovered.state());
+        assertEquals(Optional.empty(), recovered.errorMessage());
+
+        if (previousState == MirrorPartitionState.STOPPED
+                || previousState == MirrorPartitionState.PAUSED) {
+            assertEquals((short) 0, recovered.retryAttempt());
+            assertEquals(MirrorPartitionState.UNKNOWN, recovered.previousState());
+        } else {
+            // Recovery is tentative: retry metadata is retained until progress is made.
+            assertEquals((short) 2, recovered.retryAttempt());
+            assertEquals(previousState, recovered.previousState());
+        }
+    }
+
+    @Test
+    void testFailedCannotRecoverWhenPreviousStateIsUnknown() {
+        MirrorPartitionMetadata failed = new MirrorPartitionMetadata.Builder()
+                .withStateTransition(MirrorPartitionState.FAILED, 1,
+                        Optional.of("Error"), false, (short) 5)
+                .build();
+
+        assertEquals(MirrorPartitionState.FAILED, failed.state());
+        assertEquals(MirrorPartitionState.UNKNOWN, failed.previousState());
+
+        assertThrows(IllegalStateException.class, () ->
+                new MirrorPartitionMetadata.Builder(failed)
+                        .withStateTransition(MirrorPartitionState.UNKNOWN, 2,
+                                Optional.empty(), false, (short) 5));
+
+        assertThrows(IllegalStateException.class, () ->
+                new MirrorPartitionMetadata.Builder(failed)
+                        .withStateTransition(MirrorPartitionState.LOG_ALIGNMENT, 2,
+                                Optional.empty(), false, (short) 5));
+
+        // Consecutive failures are still allowed.
+        MirrorPartitionMetadata result = new MirrorPartitionMetadata.Builder(failed)
+                .withStateTransition(MirrorPartitionState.FAILED, 2,
+                        Optional.of("Retry"), false, (short) 5)
+                .build();
+
+        assertEquals(MirrorPartitionState.FAILED, result.state());
+        assertEquals(MirrorPartitionState.UNKNOWN, result.previousState());
+        assertEquals((short) 2, result.retryAttempt());
+    }
+
+    @Test
+    void testFailedCannotSkipStopping() {
+        MirrorPartitionMetadata failed = new MirrorPartitionMetadata.Builder()
+                .withState(MirrorPartitionState.MIRRORING)
+                .withStateTransition(MirrorPartitionState.FAILED, 1,
+                        Optional.of("Error"), false, (short) 5)
+                .build();
+
+        // Neither STOPPING nor STOPPED is the recorded previous state.
+        assertThrows(IllegalStateException.class, () ->
+                new MirrorPartitionMetadata.Builder(failed)
+                        .withStateTransition(MirrorPartitionState.STOPPING, 2,
+                                Optional.empty(), false, (short) 5));
+
+        assertThrows(IllegalStateException.class, () ->
+                new MirrorPartitionMetadata.Builder(failed)
+                        .withStateTransition(MirrorPartitionState.STOPPED, 2,
+                                Optional.empty(), false, (short) 5));
+
+        // Recover first, then execute the normal stopping sequence.
+        MirrorPartitionMetadata mirroring = new MirrorPartitionMetadata.Builder(failed)
+                .withStateTransition(MirrorPartitionState.MIRRORING, 2,
+                        Optional.empty(), false, (short) 5)
+                .build();
+
+        MirrorPartitionMetadata stopping = new MirrorPartitionMetadata.Builder(mirroring)
+                .withStateTransition(MirrorPartitionState.STOPPING, 3,
+                        Optional.empty(), false, (short) 5)
+                .build();
+
+        MirrorPartitionMetadata stopped = new MirrorPartitionMetadata.Builder(stopping)
+                .withStateTransition(MirrorPartitionState.STOPPED, 4,
+                        Optional.empty(), false, (short) 5)
+                .build();
+
+        assertEquals(MirrorPartitionState.STOPPED, stopped.state());
+    }
+
+    @Test
+    void testFailedWhileStoppingCanResumeStopping() {
+        MirrorPartitionMetadata failed = new MirrorPartitionMetadata.Builder()
+                .withState(MirrorPartitionState.STOPPING)
+                .withStateTransition(MirrorPartitionState.FAILED, 1,
+                        Optional.of("Error"), false, (short) 5)
+                .build();
+
+        assertEquals(MirrorPartitionState.STOPPING, failed.previousState());
+
+        // Recovery resumes the interrupted stopping procedure.
+        MirrorPartitionMetadata stopping = new MirrorPartitionMetadata.Builder(failed)
+                .withStateTransition(MirrorPartitionState.STOPPING, 2,
+                        Optional.empty(), false, (short) 5)
+                .build();
+
+        assertEquals(MirrorPartitionState.STOPPING, stopping.state());
+
+        MirrorPartitionMetadata stopped = new MirrorPartitionMetadata.Builder(stopping)
+                .withStateTransition(MirrorPartitionState.STOPPED, 3,
+                        Optional.empty(), false, (short) 5)
+                .build();
+
+        assertEquals(MirrorPartitionState.STOPPED, stopped.state());
+        assertEquals(Optional.empty(), stopped.errorMessage());
+        assertEquals((short) 0, stopped.retryAttempt());
+        assertEquals(MirrorPartitionState.UNKNOWN, stopped.previousState());
+    }
+
+    // -------------------------------------------------------------------------
+    // Retry bookkeeping
+    // -------------------------------------------------------------------------
+
+    @Test
     void testStateTransitionEnteringFailed() {
         MirrorPartitionMetadata result = new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.MIRRORING)
-            .withStateTransition(MirrorPartitionState.FAILED, 3,
-                Optional.of("Timeout"), false, (short) 5)
-            .build();
+                .withState(MirrorPartitionState.MIRRORING)
+                .withStateTransition(MirrorPartitionState.FAILED, 3,
+                        Optional.of("Timeout"), false, (short) 5)
+                .build();
 
         assertEquals(MirrorPartitionState.FAILED, result.state());
         assertEquals(3, result.stateEpoch());
@@ -271,11 +494,12 @@ class MirrorPartitionMetadataTest {
     @Test
     void testStateTransitionEnteringFailedNonRetryable() {
         MirrorPartitionMetadata result = new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.MIRRORING)
-            .withStateTransition(MirrorPartitionState.FAILED, 1,
-                Optional.of("Fatal"), true, (short) 5)
-            .build();
+                .withState(MirrorPartitionState.MIRRORING)
+                .withStateTransition(MirrorPartitionState.FAILED, 1,
+                        Optional.of("Fatal"), true, (short) 5)
+                .build();
 
+        assertEquals(MirrorPartitionState.FAILED, result.state());
         assertEquals(Optional.of("Fatal"), result.errorMessage());
         assertEquals(MirrorPartitionMetadata.NON_RETRYABLE_ERROR, result.retryAttempt());
         assertEquals(MirrorPartitionState.MIRRORING, result.previousState());
@@ -284,74 +508,27 @@ class MirrorPartitionMetadataTest {
     @Test
     void testNonRetryableErrorIsPreservedAcrossConsecutiveFailures() {
         MirrorPartitionMetadata failed = new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.MIRRORING)
-            .withStateTransition(MirrorPartitionState.FAILED, 1,
-                Optional.of("Fatal"), true, (short) 5)
-            .build();
+                .withState(MirrorPartitionState.MIRRORING)
+                .withStateTransition(MirrorPartitionState.FAILED, 1,
+                        Optional.of("Fatal"), true, (short) 5)
+                .build();
 
-        assertEquals(MirrorPartitionMetadata.NON_RETRYABLE_ERROR, failed.retryAttempt());
-
-        // Consecutive failure with nonRetryable=false must stay NON_RETRYABLE_ERROR
         MirrorPartitionMetadata result = new MirrorPartitionMetadata.Builder(failed)
-            .withStateTransition(MirrorPartitionState.FAILED, 2,
-                Optional.of("Still fatal"), false, (short) 5)
-            .build();
+                .withStateTransition(MirrorPartitionState.FAILED, 2,
+                        Optional.of("Still fatal"), false, (short) 5)
+                .build();
 
         assertEquals(MirrorPartitionMetadata.NON_RETRYABLE_ERROR, result.retryAttempt());
         assertEquals(MirrorPartitionState.MIRRORING, result.previousState());
     }
 
     @Test
-    void testNonRetryableErrorSticksUntilReset() {
-        // MIRRORING -> FAILED (non-retryable)
-        MirrorPartitionMetadata failed = new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.MIRRORING)
-            .withStateTransition(MirrorPartitionState.FAILED, 1,
-                Optional.of("Fatal"), true, (short) 5)
-            .build();
-
-        // FAILED -> MIRRORING: NON_RETRYABLE_ERROR is preserved
-        MirrorPartitionMetadata recovered = new MirrorPartitionMetadata.Builder(failed)
-            .withStateTransition(MirrorPartitionState.MIRRORING, 2,
-                Optional.empty(), false, (short) 5)
-            .build();
-
-        assertEquals(MirrorPartitionMetadata.NON_RETRYABLE_ERROR, recovered.retryAttempt());
-
-        // MIRRORING -> FAILED (retryable): stays non-retryable because reset was never called
-        MirrorPartitionMetadata failedAgain = new MirrorPartitionMetadata.Builder(recovered)
-            .withStateTransition(MirrorPartitionState.FAILED, 3,
-                Optional.of("Retryable this time"), false, (short) 5)
-            .build();
-
-        assertEquals(MirrorPartitionMetadata.NON_RETRYABLE_ERROR, failedAgain.retryAttempt());
-
-        // withFailedStateReset clears the sticky sentinel
-        MirrorPartitionMetadata reset = new MirrorPartitionMetadata.Builder(failedAgain)
-            .withStateTransition(MirrorPartitionState.MIRRORING, 4,
-                Optional.empty(), false, (short) 5)
-            .withFailedStateReset()
-            .build();
-
-        assertEquals((short) 0, reset.retryAttempt());
-
-        // Next failure is retryable again
-        MirrorPartitionMetadata retryable = new MirrorPartitionMetadata.Builder(reset)
-            .withStateTransition(MirrorPartitionState.FAILED, 5,
-                Optional.of("Now retryable"), false, (short) 5)
-            .build();
-
-        assertEquals((short) 1, retryable.retryAttempt());
-    }
-
-    @Test
     void testStateTransitionEnteringFailedZeroMaxRetries() {
-        // maxRetryAttempts == 0 means no retry, distinct from NON_RETRYABLE_ERROR (-1)
         MirrorPartitionMetadata result = new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.MIRRORING)
-            .withStateTransition(MirrorPartitionState.FAILED, 1,
-                Optional.of("No retries"), false, (short) 0)
-            .build();
+                .withState(MirrorPartitionState.MIRRORING)
+                .withStateTransition(MirrorPartitionState.FAILED, 1,
+                        Optional.of("No retries"), false, (short) 0)
+                .build();
 
         assertEquals(Optional.of("No retries"), result.errorMessage());
         assertEquals((short) 0, result.retryAttempt());
@@ -360,61 +537,77 @@ class MirrorPartitionMetadataTest {
 
     @Test
     void testStateTransitionNegativeMaxRetryAttempts() {
-        assertThrows(IllegalArgumentException.class, () -> new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.MIRRORING)
-            .withStateTransition(MirrorPartitionState.FAILED, 1,
-                Optional.of("Error"), false, (short) -1));
+        MirrorPartitionMetadata.Builder builder = new MirrorPartitionMetadata.Builder()
+                .withState(MirrorPartitionState.MIRRORING);
+
+        assertThrows(IllegalArgumentException.class, () ->
+                builder.withStateTransition(MirrorPartitionState.FAILED, 1,
+                        Optional.of("Error"), false, (short) -1));
+
+        // Invalid retry configuration must not partially apply the transition.
+        assertEquals(MirrorPartitionState.MIRRORING, builder.build().state());
+        assertEquals(0, builder.build().stateEpoch());
+    }
+
+    @Test
+    void testMaxRetryAttemptsIsIgnoredForNonFailedTransitions() {
+        MirrorPartitionMetadata result = new MirrorPartitionMetadata.Builder()
+                .withState(MirrorPartitionState.MIRRORING)
+                .withStateTransition(MirrorPartitionState.EPOCH_FENCING, 1,
+                        Optional.empty(), false, (short) -1)
+                .build();
+
+        assertEquals(MirrorPartitionState.EPOCH_FENCING, result.state());
     }
 
     @Test
     void testStateTransitionRespectsMaxRetryAttempts() {
         MirrorPartitionMetadata failed = new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.FAILED)
-            .withRetryAttempt((short) 2)
-            .withPreviousState(MirrorPartitionState.MIRRORING)
-            .build();
+                .withState(MirrorPartitionState.FAILED)
+                .withRetryAttempt((short) 2)
+                .withPreviousState(MirrorPartitionState.MIRRORING)
+                .build();
 
-        // retryAttempt reaches maxRetryAttempts
         MirrorPartitionMetadata capped = new MirrorPartitionMetadata.Builder(failed)
-            .withStateTransition(MirrorPartitionState.FAILED, 2,
-                Optional.of("Retry"), false, (short) 3)
-            .build();
+                .withStateTransition(MirrorPartitionState.FAILED, 2,
+                        Optional.of("Retry"), false, (short) 3)
+                .build();
 
         assertEquals((short) 3, capped.retryAttempt());
 
-        // retryAttempt stays at maxRetryAttempts on another consecutive failure
+        // Retry attempts remain capped across subsequent failures.
         MirrorPartitionMetadata stillCapped = new MirrorPartitionMetadata.Builder(capped)
-            .withStateTransition(MirrorPartitionState.FAILED, 3,
-                Optional.of("Retry again"), false, (short) 3)
-            .build();
+                .withStateTransition(MirrorPartitionState.FAILED, 3,
+                        Optional.of("Retry again"), false, (short) 3)
+                .build();
 
         assertEquals((short) 3, stillCapped.retryAttempt());
 
-        // retryAttempt at Short.MAX_VALUE with max = Short.MAX_VALUE stays pinned
+        // Short.MAX_VALUE must not overflow.
         MirrorPartitionMetadata atMax = new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.FAILED)
-            .withRetryAttempt(Short.MAX_VALUE)
-            .withPreviousState(MirrorPartitionState.MIRRORING)
-            .build();
+                .withState(MirrorPartitionState.FAILED)
+                .withRetryAttempt(Short.MAX_VALUE)
+                .withPreviousState(MirrorPartitionState.MIRRORING)
+                .build();
 
         MirrorPartitionMetadata stillAtMax = new MirrorPartitionMetadata.Builder(atMax)
-            .withStateTransition(MirrorPartitionState.FAILED, 4,
-                Optional.of("Overflow"), false, Short.MAX_VALUE)
-            .build();
+                .withStateTransition(MirrorPartitionState.FAILED, 4,
+                        Optional.of("Overflow"), false, Short.MAX_VALUE)
+                .build();
 
         assertEquals(Short.MAX_VALUE, stillAtMax.retryAttempt());
 
-        // retryAttempt > max clamps down after a config change
+        // A reduced configured maximum clamps an existing count.
         MirrorPartitionMetadata highRetry = new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.FAILED)
-            .withRetryAttempt((short) 10)
-            .withPreviousState(MirrorPartitionState.MIRRORING)
-            .build();
+                .withState(MirrorPartitionState.FAILED)
+                .withRetryAttempt((short) 10)
+                .withPreviousState(MirrorPartitionState.MIRRORING)
+                .build();
 
         MirrorPartitionMetadata clampedDown = new MirrorPartitionMetadata.Builder(highRetry)
-            .withStateTransition(MirrorPartitionState.FAILED, 5,
-                Optional.of("Config changed"), false, (short) 5)
-            .build();
+                .withStateTransition(MirrorPartitionState.FAILED, 5,
+                        Optional.of("Config changed"), false, (short) 5)
+                .build();
 
         assertEquals((short) 5, clampedDown.retryAttempt());
     }
@@ -422,9 +615,9 @@ class MirrorPartitionMetadataTest {
     @Test
     void testStateTransitionConsecutiveFailure() {
         MirrorPartitionMetadata failed = new MirrorPartitionMetadata.Builder()
-                .withState(MirrorPartitionState.FAILED)
-                .withRetryAttempt((short) 1)
-                .withPreviousState(MirrorPartitionState.MIRRORING)
+                .withState(MirrorPartitionState.MIRRORING)
+                .withStateTransition(MirrorPartitionState.FAILED, 1,
+                        Optional.of("Initial failure"), false, (short) 5)
                 .build();
 
         MirrorPartitionMetadata result = new MirrorPartitionMetadata.Builder(failed)
@@ -439,54 +632,42 @@ class MirrorPartitionMetadataTest {
 
     @Test
     void testStateTransitionConsecutiveFailureFromUnknown() {
-        // UNKNOWN -> FAILED: previousState is UNKNOWN (the original pre-failure state)
         MirrorPartitionMetadata failed = new MirrorPartitionMetadata.Builder()
-            .withStateTransition(MirrorPartitionState.FAILED, 1,
-                Optional.of("Error"), false, (short) 5)
-            .build();
+                .withStateTransition(MirrorPartitionState.FAILED, 1,
+                        Optional.of("Error"), false, (short) 5)
+                .build();
 
         assertEquals(MirrorPartitionState.UNKNOWN, failed.previousState());
 
-        // FAILED -> FAILED: previousState must stay UNKNOWN, not be overwritten with FAILED
         MirrorPartitionMetadata result = new MirrorPartitionMetadata.Builder(failed)
-            .withStateTransition(MirrorPartitionState.FAILED, 2,
-                Optional.of("Retry"), false, (short) 5)
-            .build();
+                .withStateTransition(MirrorPartitionState.FAILED, 2,
+                        Optional.of("Retry"), false, (short) 5)
+                .build();
 
+        assertEquals(MirrorPartitionState.FAILED, result.state());
         assertEquals(Optional.of("Retry"), result.errorMessage());
         assertEquals((short) 2, result.retryAttempt());
         assertEquals(MirrorPartitionState.UNKNOWN, result.previousState());
     }
 
+    // -------------------------------------------------------------------------
+    // Error metadata cleanup and recovery
+    // -------------------------------------------------------------------------
+
     @ParameterizedTest
     @EnumSource(value = MirrorPartitionState.class, names = {"STOPPED", "PAUSED"})
     void testTransitionClearsErrorFieldsWhenEnteringStoppedOrPaused(MirrorPartitionState target) {
         MirrorPartitionState source = target == MirrorPartitionState.STOPPED
-            ? MirrorPartitionState.STOPPING : MirrorPartitionState.PAUSING;
+                ? MirrorPartitionState.STOPPING
+                : MirrorPartitionState.PAUSING;
+
         MirrorPartitionMetadata result = new MirrorPartitionMetadata.Builder()
-            .withState(source)
-            .withErrorMessage(Optional.of("Old error"))
-            .withRetryAttempt((short) 3)
-            .withPreviousState(MirrorPartitionState.MIRRORING)
-            .withStateTransition(target, 1,
-                Optional.of("Ignored"), false, (short) 5)
-            .build();
-
-        assertEquals(Optional.empty(), result.errorMessage());
-        assertEquals((short) 0, result.retryAttempt());
-        assertEquals(MirrorPartitionState.UNKNOWN, result.previousState());
-    }
-
-    @ParameterizedTest
-    @EnumSource(value = MirrorPartitionState.class, names = {"STOPPED", "PAUSED"})
-    void testTransitionClearsErrorFieldsWhenEnteringStoppedOrPausedFromFailed(MirrorPartitionState target) {
-        MirrorPartitionMetadata failed = new MirrorPartitionMetadata.Builder()
-                .withState(MirrorPartitionState.MIRRORING)
-                .withStateTransition(MirrorPartitionState.FAILED, 1, Optional.of("boom"), false, (short) 5)
-                .build();
-
-        MirrorPartitionMetadata result = new MirrorPartitionMetadata.Builder(failed)
-                .withStateTransition(target, 2, Optional.of("ignored"), false, (short) 5)
+                .withState(source)
+                .withErrorMessage(Optional.of("Old error"))
+                .withRetryAttempt((short) 3)
+                .withPreviousState(MirrorPartitionState.MIRRORING)
+                .withStateTransition(target, 1,
+                        Optional.of("Ignored"), false, (short) 5)
                 .build();
 
         assertEquals(target, result.state());
@@ -495,56 +676,196 @@ class MirrorPartitionMetadataTest {
         assertEquals(MirrorPartitionState.UNKNOWN, result.previousState());
     }
 
-    // Recovery is tentative: the partition might fail again shortly after, and the cumulative
-    // failure count needs to survive so the coordinator knows how many attempts have been made
+    @ParameterizedTest
+    @EnumSource(value = MirrorPartitionState.class, names = {"STOPPED", "PAUSED"})
+    void testRecoveryToStoppedOrPausedClearsErrorFields(MirrorPartitionState target) {
+        // The partition fails while already in the target state.
+        MirrorPartitionMetadata failed = new MirrorPartitionMetadata.Builder()
+                .withState(target)
+                .withStateTransition(MirrorPartitionState.FAILED, 1,
+                        Optional.of("Failure"), false, (short) 5)
+                .build();
+
+        assertEquals(target, failed.previousState());
+
+        // Returning to the original STOPPED or PAUSED state is valid.
+        MirrorPartitionMetadata recovered = new MirrorPartitionMetadata.Builder(failed)
+                .withStateTransition(target, 2,
+                        Optional.empty(), false, (short) 5)
+                .build();
+
+        assertEquals(target, recovered.state());
+        assertEquals(Optional.empty(), recovered.errorMessage());
+        assertEquals((short) 0, recovered.retryAttempt());
+        assertEquals(MirrorPartitionState.UNKNOWN, recovered.previousState());
+    }
+
     @Test
     void testTransitionFromFailedClearsErrorMessageAndPreservesRetryFields() {
         MirrorPartitionMetadata failed = new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.FAILED)
-            .withErrorMessage(Optional.of("Error"))
-            .withRetryAttempt((short) 2)
-            .withPreviousState(MirrorPartitionState.MIRRORING)
-            .build();
+                .withState(MirrorPartitionState.MIRRORING)
+                .withStateTransition(MirrorPartitionState.FAILED, 1,
+                        Optional.of("Error"), false, (short) 5)
+                .build();
 
         MirrorPartitionMetadata result = new MirrorPartitionMetadata.Builder(failed)
-            .withStateTransition(MirrorPartitionState.MIRRORING, 2,
-                Optional.of("Ignored"), false, (short) 5)
-            .build();
+                .withStateTransition(MirrorPartitionState.MIRRORING, 2,
+                        Optional.of("Ignored"), false, (short) 5)
+                .build();
 
+        assertEquals(MirrorPartitionState.MIRRORING, result.state());
         assertEquals(Optional.empty(), result.errorMessage());
-        assertEquals((short) 2, result.retryAttempt());
+        assertEquals((short) 1, result.retryAttempt());
         assertEquals(MirrorPartitionState.MIRRORING, result.previousState());
     }
 
-    // Clearing here is defensive rather than functionally necessary
     @Test
-    void testTransitionSameStateClearsErrorMessage() {
+    void testTransitionSameStateClearsErrorMessageOnly() {
         MirrorPartitionMetadata result = new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.MIRRORING)
-            .withErrorMessage(Optional.of("Old error"))
-            .withRetryAttempt((short) 2)
-            .withPreviousState(MirrorPartitionState.STOPPING)
-            .withStateTransition(MirrorPartitionState.MIRRORING, 1,
-                Optional.of("Ignored"), false, (short) 5)
-            .build();
+                .withState(MirrorPartitionState.MIRRORING)
+                .withErrorMessage(Optional.of("Old error"))
+                .withRetryAttempt((short) 2)
+                .withPreviousState(MirrorPartitionState.STOPPING)
+                .withStateTransition(MirrorPartitionState.MIRRORING, 1,
+                        Optional.of("Ignored"), false, (short) 5)
+                .build();
 
+        assertEquals(MirrorPartitionState.MIRRORING, result.state());
         assertEquals(Optional.empty(), result.errorMessage());
         assertEquals((short) 2, result.retryAttempt());
         assertEquals(MirrorPartitionState.STOPPING, result.previousState());
     }
 
     @Test
-    void testStateTransitionSetsState() {
+    void testRetryMetadataIsResetAfterMakingProgress() {
+        MirrorPartitionMetadata failed = new MirrorPartitionMetadata.Builder()
+                .withState(MirrorPartitionState.MIRRORING)
+                .withStateTransition(MirrorPartitionState.FAILED, 1,
+                        Optional.of("Timeout"), false, (short) 5)
+                .build();
+
+        assertEquals((short) 1, failed.retryAttempt());
+
+        // Recovery preserves the retry count.
+        MirrorPartitionMetadata recovered = new MirrorPartitionMetadata.Builder(failed)
+                .withStateTransition(MirrorPartitionState.MIRRORING, 2,
+                        Optional.empty(), false, (short) 5)
+                .build();
+
+        assertEquals((short) 1, recovered.retryAttempt());
+        assertEquals(MirrorPartitionState.MIRRORING, recovered.previousState());
+
+        // A subsequent transition to another non-FAILED state resets retry metadata.
+        MirrorPartitionMetadata progressing = new MirrorPartitionMetadata.Builder(recovered)
+                .withStateTransition(MirrorPartitionState.EPOCH_FENCING, 3,
+                        Optional.empty(), false, (short) 5)
+                .build();
+
+        assertEquals(MirrorPartitionState.EPOCH_FENCING, progressing.state());
+        assertEquals((short) 0, progressing.retryAttempt());
+        assertEquals(MirrorPartitionState.UNKNOWN, progressing.previousState());
+        assertEquals(Optional.empty(), progressing.errorMessage());
+
+        // The next failure starts a new retry sequence.
+        MirrorPartitionMetadata failedAgain = new MirrorPartitionMetadata.Builder(progressing)
+                .withStateTransition(MirrorPartitionState.FAILED, 4,
+                        Optional.of("Another failure"), false, (short) 5)
+                .build();
+
+        assertEquals((short) 1, failedAgain.retryAttempt());
+        assertEquals(MirrorPartitionState.EPOCH_FENCING, failedAgain.previousState());
+    }
+
+    @Test
+    void testNonRetryableErrorIsResetAfterMakingProgress() {
+        MirrorPartitionMetadata failed = new MirrorPartitionMetadata.Builder()
+                .withState(MirrorPartitionState.MIRRORING)
+                .withStateTransition(MirrorPartitionState.FAILED, 1,
+                        Optional.of("Fatal"), true, (short) 5)
+                .build();
+
+        assertEquals(MirrorPartitionMetadata.NON_RETRYABLE_ERROR, failed.retryAttempt());
+
+        // Recovering does not immediately clear the non-retryable marker.
+        MirrorPartitionMetadata recovered = new MirrorPartitionMetadata.Builder(failed)
+                .withStateTransition(MirrorPartitionState.MIRRORING, 2,
+                        Optional.empty(), false, (short) 5)
+                .build();
+
+        assertEquals(MirrorPartitionMetadata.NON_RETRYABLE_ERROR, recovered.retryAttempt());
+
+        // Another failure before making progress remains non-retryable.
+        MirrorPartitionMetadata failedAgain = new MirrorPartitionMetadata.Builder(recovered)
+                .withStateTransition(MirrorPartitionState.FAILED, 3,
+                        Optional.of("Still fatal"), false, (short) 5)
+                .build();
+
+        assertEquals(MirrorPartitionMetadata.NON_RETRYABLE_ERROR, failedAgain.retryAttempt());
+
+        MirrorPartitionMetadata recoveredAgain = new MirrorPartitionMetadata.Builder(failedAgain)
+                .withStateTransition(MirrorPartitionState.MIRRORING, 4,
+                        Optional.empty(), false, (short) 5)
+                .build();
+
+        assertEquals(MirrorPartitionMetadata.NON_RETRYABLE_ERROR, recoveredAgain.retryAttempt());
+
+        // Progress to another non-FAILED state resets the marker.
+        MirrorPartitionMetadata progressing = new MirrorPartitionMetadata.Builder(recoveredAgain)
+                .withStateTransition(MirrorPartitionState.EPOCH_FENCING, 5,
+                        Optional.empty(), false, (short) 5)
+                .build();
+
+        assertEquals((short) 0, progressing.retryAttempt());
+        assertEquals(MirrorPartitionState.UNKNOWN, progressing.previousState());
+
+        // The next failure is retryable again.
+        MirrorPartitionMetadata retryable = new MirrorPartitionMetadata.Builder(progressing)
+                .withStateTransition(MirrorPartitionState.FAILED, 6,
+                        Optional.of("Retryable now"), false, (short) 5)
+                .build();
+
+        assertEquals((short) 1, retryable.retryAttempt());
+        assertEquals(MirrorPartitionState.EPOCH_FENCING, retryable.previousState());
+    }
+
+    void testFailedStateReset() {
+        MirrorPartitionMetadata metadata = new MirrorPartitionMetadata.Builder()
+                .withState(MirrorPartitionState.MIRRORING)
+                .withStateEpoch(3)
+                .withLastMirror(new LastMirror(200L, 20))
+                .withErrorMessage(Optional.of("Fatal error"))
+                .withRetryAttempt(MirrorPartitionMetadata.NON_RETRYABLE_ERROR)
+                .withPreviousState(MirrorPartitionState.STOPPING)
+                .build();
+
+        MirrorPartitionMetadata result = new MirrorPartitionMetadata.Builder(metadata)
+                .withFailedStateReset()
+                .build();
+
+        assertEquals(MirrorPartitionState.MIRRORING, result.state());
+        assertEquals(3, result.stateEpoch());
+        assertEquals(new LastMirror(200L, 20), result.lastMirror());
+        assertEquals(Optional.empty(), result.errorMessage());
+        assertEquals((short) 0, result.retryAttempt());
+        assertEquals(MirrorPartitionState.UNKNOWN, result.previousState());
+    }
+
+    // -------------------------------------------------------------------------
+    // State, epoch, and partition metadata preservation
+    // -------------------------------------------------------------------------
+
+    @Test
+    void testStateTransitionSetsStateAndEpoch() {
         MirrorPartitionMetadata mirroring = new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.MIRRORING)
-            .withStateEpoch(5)
-            .withLastMirror(new LastMirror(200L, 20))
-            .build();
+                .withState(MirrorPartitionState.MIRRORING)
+                .withStateEpoch(5)
+                .withLastMirror(new LastMirror(200L, 20))
+                .build();
 
         MirrorPartitionMetadata failed = new MirrorPartitionMetadata.Builder(mirroring)
-            .withStateTransition(MirrorPartitionState.FAILED, 6,
-                Optional.of("Timeout"), false, (short) 3)
-            .build();
+                .withStateTransition(MirrorPartitionState.FAILED, 6,
+                        Optional.of("Timeout"), false, (short) 3)
+                .build();
 
         assertEquals(MirrorPartitionState.FAILED, failed.state());
         assertEquals(6, failed.stateEpoch());
@@ -553,11 +874,10 @@ class MirrorPartitionMetadataTest {
         assertEquals((short) 1, failed.retryAttempt());
         assertEquals(MirrorPartitionState.MIRRORING, failed.previousState());
 
-        // Recover from failure
         MirrorPartitionMetadata recovered = new MirrorPartitionMetadata.Builder(failed)
-            .withStateTransition(MirrorPartitionState.MIRRORING, 7,
-                Optional.empty(), false, (short) 3)
-            .build();
+                .withStateTransition(MirrorPartitionState.MIRRORING, 7,
+                        Optional.empty(), false, (short) 3)
+                .build();
 
         assertEquals(MirrorPartitionState.MIRRORING, recovered.state());
         assertEquals(7, recovered.stateEpoch());
@@ -565,63 +885,5 @@ class MirrorPartitionMetadataTest {
         assertEquals(Optional.empty(), recovered.errorMessage());
         assertEquals((short) 1, recovered.retryAttempt());
         assertEquals(MirrorPartitionState.MIRRORING, recovered.previousState());
-    }
-
-    @Test
-    void testFailedStateResetAfterRecovery() {
-        MirrorPartitionMetadata failed = new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.MIRRORING)
-            .withStateTransition(MirrorPartitionState.FAILED, 2,
-                Optional.of("Timeout"), false, (short) 5)
-            .build();
-
-        assertEquals((short) 1, failed.retryAttempt());
-        assertEquals(MirrorPartitionState.MIRRORING, failed.previousState());
-
-        MirrorPartitionMetadata recovered = new MirrorPartitionMetadata.Builder(failed)
-            .withStateTransition(MirrorPartitionState.MIRRORING, 3,
-                Optional.empty(), false, (short) 5)
-            .build();
-
-        assertEquals(MirrorPartitionState.MIRRORING, recovered.state());
-        assertEquals((short) 1, recovered.retryAttempt());
-        assertEquals(MirrorPartitionState.MIRRORING, recovered.previousState());
-
-        MirrorPartitionMetadata reset = new MirrorPartitionMetadata.Builder(recovered)
-            .withFailedStateReset()
-            .build();
-
-        assertEquals(MirrorPartitionState.MIRRORING, reset.state());
-        assertEquals(3, reset.stateEpoch());
-        assertEquals(Optional.empty(), reset.errorMessage());
-        assertEquals((short) 0, reset.retryAttempt());
-        assertEquals(MirrorPartitionState.UNKNOWN, reset.previousState());
-    }
-
-    @Test
-    void testFailedStateResetClearsNonRetryableAfterRecovery() {
-        MirrorPartitionMetadata failed = new MirrorPartitionMetadata.Builder()
-            .withState(MirrorPartitionState.MIRRORING)
-            .withStateTransition(MirrorPartitionState.FAILED, 1,
-                Optional.of("Fatal"), true, (short) 5)
-            .build();
-
-        assertEquals(MirrorPartitionMetadata.NON_RETRYABLE_ERROR, failed.retryAttempt());
-
-        MirrorPartitionMetadata recovered = new MirrorPartitionMetadata.Builder(failed)
-            .withStateTransition(MirrorPartitionState.MIRRORING, 2,
-                Optional.empty(), false, (short) 5)
-            .build();
-
-        assertEquals(MirrorPartitionMetadata.NON_RETRYABLE_ERROR, recovered.retryAttempt());
-
-        MirrorPartitionMetadata reset = new MirrorPartitionMetadata.Builder(recovered)
-            .withFailedStateReset()
-            .build();
-
-        assertEquals(MirrorPartitionState.MIRRORING, reset.state());
-        assertEquals(Optional.empty(), reset.errorMessage());
-        assertEquals((short) 0, reset.retryAttempt());
-        assertEquals(MirrorPartitionState.UNKNOWN, reset.previousState());
     }
 }

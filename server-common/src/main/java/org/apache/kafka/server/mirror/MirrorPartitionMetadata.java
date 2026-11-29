@@ -36,12 +36,12 @@ import java.util.Optional;
  *                       or {@link MirrorPartitionState#UNKNOWN} if not recorded.
  */
 public record MirrorPartitionMetadata(
-    MirrorPartitionState state,
-    int stateEpoch,
-    LastMirror lastMirror,
-    Optional<String> errorMessage,
-    short retryAttempt,
-    MirrorPartitionState previousState
+        MirrorPartitionState state,
+        int stateEpoch,
+        LastMirror lastMirror,
+        Optional<String> errorMessage,
+        short retryAttempt,
+        MirrorPartitionState previousState
 ) {
     /**
      * The retry attempt of a partition which failed with a non-retryable error.
@@ -52,7 +52,7 @@ public record MirrorPartitionMetadata(
      * The metadata of a partition with no recorded state, with the default value of every field.
      */
     public static final MirrorPartitionMetadata EMPTY = new MirrorPartitionMetadata(
-        MirrorPartitionState.UNKNOWN, 0, LastMirror.EMPTY, Optional.empty(), (short) 0, MirrorPartitionState.UNKNOWN);
+            MirrorPartitionState.UNKNOWN, 0, LastMirror.EMPTY, Optional.empty(), (short) 0, MirrorPartitionState.UNKNOWN);
 
     /**
      * Returns the given metadata if non-null, or {@link #EMPTY} otherwise.
@@ -135,19 +135,7 @@ public record MirrorPartitionMetadata(
         }
 
         /**
-         * Clears all failure-related fields: sets the error message to empty, the retry attempt count to zero,
-         * and the previous state to {@link MirrorPartitionState#UNKNOWN}. Use this after a successful recovery
-         * from {@link MirrorPartitionState#FAILED} to reset the failure/retry sequence.
-         */
-        public Builder withFailedStateReset() {
-            this.errorMessage = Optional.empty();
-            this.retryAttempt = (short) 0;
-            this.previousState = MirrorPartitionState.UNKNOWN;
-            return this;
-        }
-
-        /**
-         * Transitions to the given state and computes error-related fields.
+         * Transitions metadata to the given state and computes error-related fields.
          *
          * <p>When entering {@link MirrorPartitionState#FAILED}, sets the error message, computes the next retry attempt
          * count, and records the previous state. If the partition is already in FAILED, the previous state is
@@ -156,29 +144,46 @@ public record MirrorPartitionMetadata(
          * <p>When entering {@link MirrorPartitionState#STOPPED} or {@link MirrorPartitionState#PAUSED}, or when
          * transitioning between non-FAILED states, clears all error fields.
          *
-         * <p>Otherwise, clears the error message.
+         * <p>When recovering from FAILED, preserves the retry count and previous state, and clears the error message.
          *
-         * @param targetState      the target state of the transition.
-         * @param newStateEpoch    the state epoch for the transition.
-         * @param newErrorMessage  the error message to record, or empty if none.
-         * @param nonRetryable     whether the error is non-retryable (only relevant when entering FAILED).
-         * @param maxRetryAttempts the upper bound for the retry attempt count (only relevant when entering FAILED).
+         * @param targetState        the target state of the transition.
+         * @param targetStateEpoch   the state epoch for the transition.
+         * @param errorMessage       the error message to record, or empty if none.
+         * @param nonRetryable       whether the error is non-retryable (only relevant when entering FAILED).
+         * @param maxRetryAttempts   the upper bound for the retry attempt count (only relevant when entering FAILED).
+         * @throws IllegalStateException if the transition is invalid.
+         * @throws IllegalArgumentException if maxRetryAttempts is negative when entering FAILED.
          */
         public Builder withStateTransition(MirrorPartitionState targetState,
-                                           int newStateEpoch,
-                                           Optional<String> newErrorMessage,
+                                           int targetStateEpoch,
+                                           Optional<String> errorMessage,
                                            boolean nonRetryable,
                                            short maxRetryAttempts) {
+            Objects.requireNonNull(targetState);
+            Objects.requireNonNull(errorMessage);
+
+            if (!isValidStateTransition(this.previousState, this.state, targetState)) {
+                throw new IllegalStateException(
+                        "Invalid mirror partition state transition: " + this.state + " -> " + targetState +
+                                (this.state == MirrorPartitionState.FAILED
+                                        ? " (previousState=" + this.previousState + ")"
+                                        : "")
+                );
+            }
+
             if (targetState == MirrorPartitionState.FAILED) {
                 if (maxRetryAttempts < 0) {
                     throw new IllegalArgumentException("maxRetryAttempts must be non-negative");
                 }
-                this.errorMessage = newErrorMessage;
+
+                this.errorMessage = errorMessage;
+
                 if (nonRetryable || this.retryAttempt == NON_RETRYABLE_ERROR) {
                     this.retryAttempt = NON_RETRYABLE_ERROR;
                 } else {
                     this.retryAttempt = (short) Math.min(maxRetryAttempts, this.retryAttempt + 1);
                 }
+
                 if (this.state != MirrorPartitionState.FAILED) {
                     this.previousState = this.state;
                 }
@@ -189,8 +194,19 @@ public record MirrorPartitionMetadata(
             } else {
                 this.errorMessage = Optional.empty();
             }
+
             this.state = targetState;
-            this.stateEpoch = newStateEpoch;
+            this.stateEpoch = targetStateEpoch;
+            return this;
+        }
+
+        /**
+         * Clears all error-related fields.
+         */
+        public Builder withFailedStateReset() {
+            this.errorMessage = Optional.empty();
+            this.retryAttempt = (short) 0;
+            this.previousState = MirrorPartitionState.UNKNOWN;
             return this;
         }
 
@@ -201,45 +217,55 @@ public record MirrorPartitionMetadata(
     }
 
     /**
-     * Checks whether a transition from {@code source} to {@code target} is valid according to the
-     * mirror partition state machine defined in KIP-1279. Self-transitions are always valid, the
-     * {@link MirrorPartitionState#FAILED} state is reachable from any state, and any transition
-     * out of {@link MirrorPartitionState#FAILED} is permitted to allow retries.
-     * {@link MirrorPartitionState#UNKNOWN} is not a valid target (self-transition aside) because it
-     * represents the absence of cached state, not a reachable lifecycle state.
+     * Checks whether a transition from {@code currentState} to {@code targetState} is valid according to the
+     * mirror partition state machine defined in KIP-1279.
      *
-     * @param source the current state.
-     * @param target the desired target state.
+     * <p>Self-transitions are always valid, and any state can transition to {@link MirrorPartitionState#FAILED}.
+     * A transition out of FAILED is only permitted to the recorded previous state, provided that the
+     * previous state is known. If the previous state is {@link MirrorPartitionState#UNKNOWN}, no
+     * transition out of FAILED is allowed, except a self-transition.
+     *
+     * <p>In particular, a partition cannot transition directly from FAILED to STOPPED unless its
+     * previous state was already STOPPED. Otherwise, it must recover to its previous state and follow
+     * the normal stopping sequence through {@link MirrorPartitionState#STOPPING}.
+     *
+     * @param previousState   the state recorded before entering FAILED.
+     * @param currentState    the current state.
+     * @param targetState     the desired target state.
      * @return {@code true} if the transition is valid, {@code false} otherwise.
      */
     @SuppressWarnings("cyclomaticComplexity")
-    public static boolean isValidStateTransition(MirrorPartitionState source,
-                                                 MirrorPartitionState target) {
-        if (source == null || target == null) {
+    private static boolean isValidStateTransition(MirrorPartitionState previousState,
+                                                  MirrorPartitionState currentState,
+                                                  MirrorPartitionState targetState) {
+        if (currentState == null || targetState == null) {
             return false;
         }
-        // Re-asserting the current state triggers side effects (e.g. re-creating fetchers after failover)
-        if (source == target) {
+
+        if (currentState == targetState) {
             return true;
         }
-        if (source == MirrorPartitionState.FAILED) {
-            return target != MirrorPartitionState.UNKNOWN;
+
+        if (currentState == MirrorPartitionState.FAILED) {
+            return previousState != null
+                    && previousState != MirrorPartitionState.UNKNOWN
+                    && targetState == previousState;
         }
-        // No default, so a new enum constant is a compile error here
-        return switch (target) {
-            case LOG_ALIGNMENT -> source == MirrorPartitionState.UNKNOWN
-                    || source == MirrorPartitionState.STOPPED;
-            case EPOCH_FENCING, ULE_RECOVERY, PAUSING -> source == MirrorPartitionState.MIRRORING;
-            case MIRRORING -> source == MirrorPartitionState.LOG_ALIGNMENT
-                    || source == MirrorPartitionState.EPOCH_FENCING
-                    || source == MirrorPartitionState.PAUSED
-                    || source == MirrorPartitionState.ULE_RECOVERY;
-            case PAUSED -> source == MirrorPartitionState.PAUSING;
-            case STOPPING -> source == MirrorPartitionState.MIRRORING
-                    || source == MirrorPartitionState.PAUSED;
-            case STOPPED -> source == MirrorPartitionState.STOPPING;
+
+        return switch (targetState) {
+            case LOG_ALIGNMENT -> currentState == MirrorPartitionState.UNKNOWN
+                    || currentState == MirrorPartitionState.STOPPED;
+            case EPOCH_FENCING, ULE_RECOVERY, PAUSING -> currentState == MirrorPartitionState.MIRRORING;
+            case MIRRORING -> currentState == MirrorPartitionState.LOG_ALIGNMENT
+                    || currentState == MirrorPartitionState.EPOCH_FENCING
+                    || currentState == MirrorPartitionState.PAUSED
+                    || currentState == MirrorPartitionState.ULE_RECOVERY;
+            case PAUSED -> currentState == MirrorPartitionState.PAUSING;
+            case STOPPING -> currentState == MirrorPartitionState.MIRRORING
+                    || currentState == MirrorPartitionState.PAUSED;
+            case STOPPED -> currentState == MirrorPartitionState.STOPPING;
             case FAILED -> true;
-            case UNKNOWN -> false;
+            default -> false;
         };
     }
 }
