@@ -2426,6 +2426,14 @@ public class GroupMetadataManager {
         // from a settled group, so it also holds for the target assignment of the bumped epoch, which a refinement
         // step leaves unchanged; if we did not, it matches every member's assigned tasks.
         if (refinedGroupAssignment == null) {
+            Map<String, TasksTuple> cached = group.refinedAssignment(updateTargetAssignmentResult.targetAssignmentEpoch());
+            if (cached != null) {
+                maybeRelabelRefinedAssignmentForStaticMemberReplacement(
+                    group,
+                    replaceStaticOldMember,
+                    updatedMember.memberId()
+                );
+            }
             refinedGroupAssignment = refinedAssignmentForEpoch(
                 group,
                 updateTargetAssignmentResult.targetAssignmentEpoch(),
@@ -3725,15 +3733,6 @@ public class GroupMetadataManager {
             .build();
 
         replaceStreamsMember(records, group, previousStaticMemberOrNull, newMember);
-
-        // Replacing a static member relabels its target assignment from the old to the new member ID without
-        // bumping the assignment epoch, so an intermediate assignment derived for this epoch no longer matches
-        // the members it was derived for. Re-key it rather than dropping it: the replacement copies the old
-        // member's state, so the decisions of this epoch still hold, and deriving a new one here would re-plan
-        // mid-epoch and could revise the slice of a member that already reconciled and is therefore not
-        // reconciled again within this epoch. This must only happen once the replacement is certain, because
-        // the cache is mutated directly and is not rolled back if the request is rejected.
-        group.relabelRefinedAssignment(previousStaticMemberOrNull.memberId(), memberId);
 
         log.info("[GroupId {}][MemberId {}] Static member with instance id {} re-joins the streams group " +
                 "using the streams protocol. Created a new member {} to replace the existing member {}.",
@@ -10712,6 +10711,22 @@ public class GroupMetadataManager {
         Optional<GroupConfig> groupConfig = groupConfigManager.groupConfig(groupId);
         return groupConfig.flatMap(GroupConfig::streamsInitialRebalanceDelayMs)
             .orElse(config.streamsGroupInitialRebalanceDelayMs());
+    }
+
+    private void maybeRelabelRefinedAssignmentForStaticMemberReplacement(StreamsGroup group,
+                                                                         StreamsGroupMember maybeOldStaticMember,
+                                                                         String newStaticMemberId) {
+        if (maybeOldStaticMember == null) {
+            return;
+        }
+        // Replacing a static member relabels its target assignment from the old to the new member ID without
+        // bumping the assignment epoch, so an intermediate assignment derived for this epoch no longer matches
+        // the members it was derived for. Re-key it rather than dropping it: the replacement copies the old
+        // member's state, so the decisions of this epoch still hold, and deriving a new one here would re-plan
+        // mid-epoch and could revise the slice of a member that already reconciled and is therefore not
+        // reconciled again within this epoch. This must only happen once the replacement is certain, because
+        // the cache is mutated directly and is not rolled back if the request is rejected.
+        group.relabelRefinedAssignment(maybeOldStaticMember.memberId(), newStaticMemberId);
     }
 
     /**
