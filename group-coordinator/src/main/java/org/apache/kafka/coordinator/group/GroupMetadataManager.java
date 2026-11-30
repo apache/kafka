@@ -147,6 +147,7 @@ import org.apache.kafka.coordinator.group.modern.MemberState;
 import org.apache.kafka.coordinator.group.modern.ModernGroup;
 import org.apache.kafka.coordinator.group.modern.SubscriptionCount;
 import org.apache.kafka.coordinator.group.modern.TargetAssignmentBuilder;
+import org.apache.kafka.coordinator.group.modern.consumer.ClassicGroupConverter;
 import org.apache.kafka.coordinator.group.modern.consumer.ConsumerGroup;
 import org.apache.kafka.coordinator.group.modern.consumer.ConsumerGroupMember;
 import org.apache.kafka.coordinator.group.modern.consumer.CurrentAssignmentBuilder;
@@ -1506,13 +1507,11 @@ public class GroupMetadataManager {
 
         ConsumerGroup consumerGroup;
         try {
-            consumerGroup = ConsumerGroup.fromClassicGroup(
-                logContext,
-                snapshotRegistry,
-                classicGroup,
-                topicHashCache,
-                metadataImage
-            );
+            consumerGroup = new ClassicGroupConverter(logContext, snapshotRegistry)
+                .withClassicGroup(classicGroup)
+                .withTopicHashCache(topicHashCache)
+                .withMetadataImage(metadataImage)
+                .build();
         } catch (SchemaException e) {
             log.warn("[GroupId {}] Cannot upgrade the classic group to consumer group because the embedded consumer protocol is malformed: {}.",
                 classicGroup.groupId(), e.getMessage(), e);
