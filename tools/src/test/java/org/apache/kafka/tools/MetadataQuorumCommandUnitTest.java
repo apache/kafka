@@ -301,6 +301,25 @@ public class MetadataQuorumCommandUnitTest {
     }
 
     @Test
+    public void testAddControllerByIdWithCommandConfigDryRun() throws Exception {
+        try (MetadataQuorumCommandUnitTestEnv testEnv =
+                 new MetadataQuorumCommandUnitTestEnv(Optional.
+                     of(Uuid.fromString("wZoXPqWoSu6F6c8MkmdyAg")))) {
+            // When --controller-id is provided, --command-config is only used to configure the
+            // Admin client, so the controller properties in the file (node.id=5) are ignored.
+            File propsFile = testEnv.writePropertiesFile();
+            List<String> outputs = List.of(
+                ToolsTestUtils.captureStandardOut(() ->
+                    assertEquals(0, MetadataQuorumCommand.mainNoExit("--bootstrap-server", "localhost:9092",
+                        "--command-config", propsFile.getAbsolutePath(),
+                        "add-controller",
+                        "--controller-id", "7",
+                        "--dry-run"))).split("\n"));
+            assertEquals(List.of("DRY RUN of adding KRaft controller 7"), outputs);
+        }
+    }
+
+    @Test
     public void testRemoveControllerWithoutDirectoryIdDryRun() {
         List<String> outputs = List.of(
             ToolsTestUtils.captureStandardOut(() ->
