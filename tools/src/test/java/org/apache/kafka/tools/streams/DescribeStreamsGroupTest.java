@@ -16,11 +16,21 @@
  */
 package org.apache.kafka.tools.streams;
 
+import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.clients.admin.ListStreamsGroupOffsetsSpec;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.GroupState;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.serialization.Serdes;
+import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.common.utils.Exit;
+import org.apache.kafka.streams.CloseOptions;
 import org.apache.kafka.streams.GroupProtocol;
 import org.apache.kafka.streams.KafkaStreams;
 import org.apache.kafka.streams.StreamsBuilder;
@@ -38,12 +48,14 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Map.Entry;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -244,6 +256,82 @@ public class DescribeStreamsGroupTest {
 
         streams2.close();
         streams2.cleanUp();
+    }
+
+    @Test
+    public void testDescribeEmptyStreamsGroupShowsCommittedOffsets() throws Exception {
+        final String appId = "streams-group-command-test-empty";
+        final String inputTopic = "emptyGroupInputTopic";
+        final String outputTopic = "emptyGroupOutputTopic";
+        final TopicPartition tp0 = new TopicPartition(inputTopic, 0);
+        final TopicPartition tp1 = new TopicPartition(inputTopic, 1);
+        cluster.createTopic(inputTopic, 2, 1);
+        final Properties producerProps = new Properties();
+        producerProps.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);
+        producerProps.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+        producerProps.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+        try (KafkaProducer<String, String> producer = new KafkaProducer<>(producerProps)) {
+            for (int partition = 0; partition < 2; partition++) {
+                producer.send(new ProducerRecord<>(inputTopic, partition, "key", "value")).get();
+            }
+        }
+
+        try (Admin admin = cluster.createAdminClient()) {
+            final Properties props = streamsProp(appId);
+            props.put(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, 100);
+            final KafkaStreams emptyGroupStreams = new KafkaStreams(topology(inputTopic, outputTopic), props);
+            try {
+                startApplicationAndWaitUntilRunning(emptyGroupStreams);
+                TestUtils.waitForCondition(() -> {
+                    Map<TopicPartition, OffsetAndMetadata> committed = admin.listStreamsGroupOffsets(
+                        Map.of(appId, new ListStreamsGroupOffsetsSpec())).partitionsToOffsetAndMetadata(appId).get();
+                    return committed.get(tp0) != null && committed.get(tp0).offset() == 1
+                        && committed.get(tp1) != null && committed.get(tp1).offset() == 1;
+                }, "The streams application did not commit the input offsets.");
+            } finally {
+                emptyGroupStreams.close(CloseOptions.timeout(Duration.ofSeconds(30))
+                    .withGroupMembershipOperation(CloseOptions.GroupMembershipOperation.LEAVE_GROUP));
+            }
+            TestUtils.waitForCondition(
+                () -> admin.describeStreamsGroups(List.of(appId)).all().get().get(appId).groupState() == GroupState.EMPTY,
+                "The group did not become empty.");
+        }
+
+        final String[] args = {"--bootstrap-server", bootstrapServers, "--describe", "--offsets", "--verbose", "--group", appId};
+        final Entry<String, String> outputAndError = ToolsTestUtils.grabConsoleOutputAndError(
+            () -> assertEquals(0, StreamsGroupCommand.execute(args)));
+        final String output = outputAndError.getKey();
+
+        assertTrue(outputAndError.getValue().contains("Streams group '" + appId + "' has no active members."), outputAndError.getValue());
+        final String[] lines = output.trim().split("\n");
+        assertEquals(List.of("GROUP", "TOPIC", "PARTITION", "CURRENT-OFFSET", "LEADER-EPOCH", "LOG-END-OFFSET", "OFFSET-LAG"),
+            List.of(lines[0].trim().split("\\s+")), output);
+        // The topology is still known for the empty group, so the committed input offsets are shown.
+        // The leader epoch is not deterministic, so it is not checked.
+        final Set<List<String>> inputRows = Arrays.stream(lines)
+            .map(line -> new ArrayList<>(List.of(line.trim().split("\\s+"))))
+            .filter(row -> row.size() == 7 && row.get(1).equals(inputTopic))
+            .peek(row -> row.set(4, ""))
+            .collect(Collectors.toSet());
+        assertEquals(Set.of(
+            List.of(appId, inputTopic, "0", "1", "", "1", "0"),
+            List.of(appId, inputTopic, "1", "1", "", "1", "0")), inputRows, output);
+
+        // --members: the notice goes to stderr and there are no member rows to print.
+        final Entry<String, String> membersOutputAndError = ToolsTestUtils.grabConsoleOutputAndError(() -> assertEquals(0, StreamsGroupCommand.execute(
+            new String[]{"--bootstrap-server", bootstrapServers, "--describe", "--members", "--group", appId})));
+        assertTrue(membersOutputAndError.getValue().contains("Streams group '" + appId + "' has no active members."), membersOutputAndError.getValue());
+        assertEquals("", membersOutputAndError.getKey().trim());
+
+        // --state: the notice goes to stderr without the "Error:" prefix, and stdout only has the state table.
+        final Entry<String, String> stateOutputAndError = ToolsTestUtils.grabConsoleOutputAndError(() -> assertEquals(0, StreamsGroupCommand.execute(
+            new String[]{"--bootstrap-server", bootstrapServers, "--describe", "--state", "--group", appId})));
+        assertEquals("Streams group '" + appId + "' has no active members.", stateOutputAndError.getValue().trim());
+        final String[] stateLines = stateOutputAndError.getKey().trim().split("\n");
+        assertEquals(2, stateLines.length, stateOutputAndError.getKey());
+        final List<String> stateRow = List.of(stateLines[1].trim().split("\\s+"));
+        assertEquals(appId, stateRow.get(0), stateOutputAndError.getKey());
+        assertEquals(List.of("Empty", "0"), stateRow.subList(stateRow.size() - 2, stateRow.size()), stateOutputAndError.getKey());
     }
 
     @Test
