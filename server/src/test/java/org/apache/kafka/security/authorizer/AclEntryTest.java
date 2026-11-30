@@ -37,8 +37,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 
 public class AclEntryTest {
 
-    // Catches a new ResourceType added without a supportedOperations case, which would otherwise only fail at runtime
-    // (e.g. in AuthHelper or AclCommand). authorizationError is not checked here since USER has no authorization error.
     @ParameterizedTest
     @EnumSource(value = ResourceType.class, mode = EnumSource.Mode.EXCLUDE, names = {"UNKNOWN", "ANY"})
     public void testEveryConcreteResourceTypeHasSupportedOperations(ResourceType resourceType) {

@@ -35,7 +35,6 @@ import org.apache.kafka.common.resource.ResourceType;
 
 import java.nio.ByteBuffer;
 import java.util.Iterator;
-import java.util.Map;
 import java.util.Optional;
 import java.util.function.Predicate;
 
@@ -43,17 +42,18 @@ public final class RequestUtils {
 
     private RequestUtils() {}
 
-    // Resource types that need a newer CreateAcls, DescribeAcls and DeleteAcls version than the baseline.
-    static final Map<Byte, Short> MIN_ACLS_VERSIONS = Map.of(ResourceType.CLUSTER_MIRROR.code(), (short) 4);
+    // The first CreateAcls, DescribeAcls and DeleteAcls version that supports the CLUSTER_MIRROR resource type.
+    static final short MIN_CLUSTER_MIRROR_ACLS_VERSION = 4;
 
     /**
-     * Throws {@link UnsupportedProtocolFieldException} if the given ACL resource type is not supported by the given
-     * CreateAcls, DescribeAcls or DeleteAcls version.
+     * Throws {@link UnsupportedProtocolFieldException} if the given ACL resource type is CLUSTER_MIRROR and the given
+     * CreateAcls, DescribeAcls or DeleteAcls version is below {@link #MIN_CLUSTER_MIRROR_ACLS_VERSION}. Other resource
+     * types are not checked because every version supports them, except USER (version 3+), which was never checked
+     * when it was added.
      */
     static void validateAclsResourceType(byte resourceType, ApiKeys apiKey, short version) {
-        Short minVersion = MIN_ACLS_VERSIONS.get(resourceType);
-        if (minVersion != null && version < minVersion)
-            throw new UnsupportedProtocolFieldException(ResourceType.fromCode(resourceType).name(), apiKey.name(), version, minVersion);
+        if (resourceType == ResourceType.CLUSTER_MIRROR.code() && version < MIN_CLUSTER_MIRROR_ACLS_VERSION)
+            throw new UnsupportedProtocolFieldException(ResourceType.CLUSTER_MIRROR.name(), apiKey.name(), version, MIN_CLUSTER_MIRROR_ACLS_VERSION);
     }
 
     public static Optional<Integer> getLeaderEpoch(int leaderEpoch) {

@@ -80,6 +80,8 @@ public class DescribeAclsRequest extends AbstractRequest {
             }
         }
 
+        // Rejects CLUSTER_MIRROR below version 4. Other resource types are not checked because every version supports
+        // them, except USER (version 3+), which was never checked when it was added.
         RequestUtils.validateAclsResourceType(data.resourceTypeFilter(), apiKey(), version);
 
         if (data.patternTypeFilter() == PatternType.UNKNOWN.code()
