@@ -27,6 +27,7 @@ import java.nio.ByteBuffer;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Tests that a tagged field which is known, but which is not valid for the version being read,
@@ -45,7 +46,7 @@ public class TaggedVersionsMessageTest {
             .setTaggedLong(7L);
 
         // Tag 2 is only valid from version 2, so in version 1 it is an unknown tagged field.
-        TaggedVersionsMessageData deserialized = testRoundTrip(message, (short) 1);
+        TaggedVersionsMessageData deserialized = roundTripMessageData(message, (short) 1);
         assertEquals("abc", deserialized.taggedString());
         assertEquals(5, deserialized.taggedInt());
         assertEquals(0L, deserialized.taggedLong());
@@ -60,11 +61,35 @@ public class TaggedVersionsMessageTest {
             .setTaggedLong(7L);
 
         // Tags 1 and 2 are not valid in version 0, so they are both unknown tagged fields.
-        TaggedVersionsMessageData deserialized = testRoundTrip(message, (short) 0);
+        TaggedVersionsMessageData deserialized = roundTripMessageData(message, (short) 0);
         assertEquals("abc", deserialized.taggedString());
         assertEquals(0, deserialized.taggedInt());
         assertEquals(0L, deserialized.taggedLong());
         assertEquals(List.of(RAW_TAGGED_INT, RAW_TAGGED_LONG), deserialized.unknownTaggedFields());
+    }
+
+    @Test
+    public void testUnknownTaggedFieldCannotBeWrittenUsingVersionInWhichTheTagIsValid() {
+        TaggedVersionsMessageData message = new TaggedVersionsMessageData()
+            .setTaggedString("abc")
+            .setTaggedInt(5)
+            .setTaggedLong(7L);
+        ByteBuffer buf = serialize(message, (short) 2);
+
+        // Tag 2 is read as an unknown tagged field in version 1. Writing it in version 2 would
+        // write tag 2 twice if the field was also set, so the message cannot be written at all.
+        TaggedVersionsMessageData deserialized = deserialize(buf, (short) 1);
+        RuntimeException e = assertThrows(RuntimeException.class,
+            () -> MessageUtil.toByteBufferAccessor(deserialized, (short) 2));
+        assertEquals("Attempted to use tag 2 as an undefined tag.", e.getMessage());
+
+        deserialized.setTaggedLong(9L);
+        e = assertThrows(RuntimeException.class,
+            () -> MessageUtil.toByteBufferAccessor(deserialized, (short) 2));
+        assertEquals("Attempted to use tag 2 as an undefined tag.", e.getMessage());
+
+        // It can still be written in version 1, in which tag 2 is not valid.
+        assertEquals(buf, MessageUtil.toByteBufferAccessor(deserialized, (short) 1).buffer());
     }
 
     /**
@@ -72,7 +97,7 @@ public class TaggedVersionsMessageTest {
      * provided, and checks that the result can be serialized again using the earlier version
      * without losing any information.
      */
-    private TaggedVersionsMessageData testRoundTrip(TaggedVersionsMessageData message, short earlierVersion) {
+    private TaggedVersionsMessageData roundTripMessageData(TaggedVersionsMessageData message, short earlierVersion) {
         ByteBuffer buf = serialize(message, TaggedVersionsMessageData.HIGHEST_SUPPORTED_VERSION);
         TaggedVersionsMessageData deserialized = deserialize(buf, earlierVersion);
         ByteBuffer reserialized = serialize(deserialized, earlierVersion);

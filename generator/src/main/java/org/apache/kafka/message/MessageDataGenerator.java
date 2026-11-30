@@ -832,13 +832,20 @@ public final class MessageDataGenerator implements MessageClassGenerator {
                 buffer.printf("_writable.writeUnsignedVarint(_numTaggedFields);%n");
                 int prevTag = -1;
                 for (FieldSpec field : taggedFields.values()) {
-                    if (prevTag + 1 != field.tag().get()) {
-                        buffer.printf("_rawWriter.writeRawTags(_writable, %d);%n", field.tag().get());
-                    }
+                    // A tagged field which is not valid for the version being read is treated as an
+                    // unknown tagged field, so the raw tags can include this tag is the message was
+                    // read using an earlier version. Writing the raw tages up to this tag, in the
+                    // version for which this tag is valid, ensures that an exception is thrown instead
+                    // of writing the same tag twice. (KAFKA-21863)
+                    Versions validTaggedVersions = field.taggedVersions().intersect(field.versions());
+                    boolean writeRawTags = prevTag + 1 != field.tag().get() || !validTaggedVersions.contains(flexibleVersions);
                     VersionConditional.
                         forVersions(field.taggedVersions().intersect(field.versions()), flexibleVersions).
                         allowMembershipCheckAlwaysFalse(false).
                         ifMember(presentAndTaggedVersions -> {
+                            if (writeRawTags) {
+                                buffer.printf("_rawWriter.writeRawTags(_writable, %d);%n", field.tag().get());
+                            }
                             IsNullConditional cond = IsNullConditional.forName(field.camelCaseName()).
                                 nullableVersions(field.nullableVersions()).
                                 possibleVersions(presentAndTaggedVersions).
