@@ -799,9 +799,11 @@ class KafkaApis(val requestChannel: RequestChannel,
     }
 
     val (authorizedRequestInfo, unauthorizedRequestInfo) =
-      if (offsetRequest.replicaId != ListOffsetsRequest.CONSUMER_REPLICA_ID &&
-          !authHelper.authorize(request.context, CLUSTER_ACTION, CLUSTER, CLUSTER_NAME)) {
-        (Seq.empty[ListOffsetsRequestData.ListOffsetsTopic], offsetRequest.topics.asScala.toSeq)
+      if (offsetRequest.replicaId != ListOffsetsRequest.CONSUMER_REPLICA_ID) {
+        if (authHelper.authorize(request.context, CLUSTER_ACTION, CLUSTER, CLUSTER_NAME))
+          (offsetRequest.topics.asScala.toSeq, Seq.empty[ListOffsetsRequestData.ListOffsetsTopic])
+        else
+          (Seq.empty[ListOffsetsRequestData.ListOffsetsTopic], offsetRequest.topics.asScala.toSeq)
       } else {
         val partitionResult = authHelper.partitionByAuthorized(request.context,
           DESCRIBE, TOPIC, offsetRequest.topics, (t: ListOffsetsRequestData.ListOffsetsTopic) => t.name)
