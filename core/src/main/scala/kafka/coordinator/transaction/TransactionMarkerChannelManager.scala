@@ -35,7 +35,7 @@ import org.apache.kafka.common.utils.internals.LogContext
 import org.apache.kafka.common.{Node, Reconfigurable, TopicPartition}
 import org.apache.kafka.coordinator.transaction.{PendingCompleteTxn, PendingCompleteTxnAndMarkerEntry, TransactionMetadata, TxnMarkerQueue, TxnTransitMetadata}
 import org.apache.kafka.metadata.MetadataCache
-import org.apache.kafka.server.common.RequestLocal
+import org.apache.kafka.server.common.{MetadataVersion, RequestLocal}
 import org.apache.kafka.server.metrics.KafkaMetricsGroup
 import org.apache.kafka.server.util.{InterBrokerSendThread, RequestAndCompletionHandler}
 
@@ -58,8 +58,7 @@ object TransactionMarkerChannelManager {
             metadataCache: MetadataCache,
             txnStateManager: TransactionStateManager,
             time: Time,
-            logContext: LogContext,
-            requestHeaderVersionSupplier: () => Short): TransactionMarkerChannelManager = {
+            logContext: LogContext): TransactionMarkerChannelManager = {
     val channelBuilder = ChannelBuilders.clientChannelBuilder(
       config.interBrokerSecurityProtocol,
       JaasContext.Type.SERVER,
@@ -109,8 +108,7 @@ object TransactionMarkerChannelManager {
       metadataCache,
       networkClient,
       txnStateManager,
-      time,
-      requestHeaderVersionSupplier
+      time
     )
   }
 
@@ -121,8 +119,7 @@ class TransactionMarkerChannelManager(
   metadataCache: MetadataCache,
   networkClient: NetworkClient,
   txnStateManager: TransactionStateManager,
-  time: Time,
-  requestHeaderVersionSupplier: () => Short
+  time: Time
 ) extends InterBrokerSendThread("TxnMarkerSenderThread-" + config.brokerId, networkClient, config.requestTimeoutMs, time)
   with Logging {
   // Changing the package or class name may cause incompatibility with existing code and metrics configuration
@@ -210,7 +207,12 @@ class TransactionMarkerChannelManager(
     }
 
     val currentTimeMs = time.milliseconds()
-    val requestHeaderVersion = requestHeaderVersionSupplier()
+    val requestHeaderVersion = try {
+      metadataCache.metadataVersion().writeTxnMarkersRequestHeaderVersion
+    } catch {
+      // The metadata version is unknown until the first metadata image is loaded.
+      case _: IllegalStateException => MetadataVersion.MINIMUM_VERSION.writeTxnMarkersRequestHeaderVersion
+    }
     markersQueuePerBroker.values.map { brokerRequestQueue =>
       val pendingCompleteTxnAndMarkerEntries = new util.ArrayList[PendingCompleteTxnAndMarkerEntry]()
       brokerRequestQueue.forEachTxnTopicPartition { (_, queue) =>

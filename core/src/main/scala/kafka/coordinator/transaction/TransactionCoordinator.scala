@@ -49,8 +49,7 @@ object TransactionCoordinator {
             createProducerIdGenerator: () => ProducerIdManager,
             metrics: Metrics,
             metadataCache: MetadataCache,
-            time: Time,
-            requestHeaderVersionSupplier: () => Short): TransactionCoordinator = {
+            time: Time): TransactionCoordinator = {
 
     val transactionLogConfig = new TransactionLogConfig(config)
     val transactionStateManagerConfig = new TransactionStateManagerConfig(config)
@@ -71,7 +70,7 @@ object TransactionCoordinator {
 
     val logContext = new LogContext(s"[TransactionCoordinator id=${config.brokerId}] ")
     val txnMarkerChannelManager = TransactionMarkerChannelManager(config, metrics, metadataCache, txnStateManager,
-      time, logContext, requestHeaderVersionSupplier)
+      time, logContext)
 
     new TransactionCoordinator(txnConfig, scheduler, createProducerIdGenerator, txnStateManager, txnMarkerChannelManager,
       time, logContext)
