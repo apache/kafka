@@ -52,6 +52,8 @@ public class StreamsGroupCommandOptions extends CommandDefaultOptions {
     private static final String TOPOLOGY_DOC = "Describe the topology of the streams group, as recorded by the broker's topology description plugin. " +
         "This option may be used with the '--describe' option only.";
     private static final String RESET_OFFSETS_DOC = "Reset offsets of streams group. The instances should be inactive." + NL +
+        "To initialize offsets before the first application start, reserve an unused group ID. " +
+        "After a successful --execute, wait for the application to start and stop before resetting again." + NL +
         "Has 2 execution options: --dry-run to plan which offsets to reset, and --execute to update the offsets." + NL +
         "Internal topics are deleted only if you specify --delete-internal-topic or " +
         "--delete-all-internal-topics with --execute." + NL +

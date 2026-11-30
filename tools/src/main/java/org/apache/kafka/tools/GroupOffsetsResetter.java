@@ -95,11 +95,15 @@ public class GroupOffsetsResetter {
     }
 
     public Optional<Map<String, Map<TopicPartition, OffsetAndMetadata>>> resetPlanFromFile() {
+        return resetPlanFromFile(Optional.empty());
+    }
+
+    private Optional<Map<String, Map<TopicPartition, OffsetAndMetadata>>> resetPlanFromFile(Optional<String> selectedGroup) {
         if (opts.resetFromFileOpt() != null && !opts.resetFromFileOpt().isEmpty()) {
             try {
                 String resetPlanPath = opts.resetFromFileOpt().get(0);
                 String resetPlanCsv = Utils.readFileAsString(resetPlanPath);
-                Map<String, Map<TopicPartition, OffsetAndMetadata>> resetPlan = parseResetPlan(resetPlanCsv);
+                Map<String, Map<TopicPartition, OffsetAndMetadata>> resetPlan = parseResetPlan(resetPlanCsv, selectedGroup);
                 return Optional.of(resetPlan);
             } catch (IOException e) {
                 throw new RuntimeException(e);
@@ -107,7 +111,7 @@ public class GroupOffsetsResetter {
         } else return Optional.empty();
     }
 
-    private Map<String, Map<TopicPartition, OffsetAndMetadata>> parseResetPlan(String resetPlanCsv) {
+    private Map<String, Map<TopicPartition, OffsetAndMetadata>> parseResetPlan(String resetPlanCsv, Optional<String> selectedGroup) {
         ObjectReader csvReader = CsvUtils.readerFor(CsvUtils.CsvRecordNoGroup.class);
         String[] lines = resetPlanCsv.split("\n");
         boolean isSingleGroupQuery = opts.groupOpt().size() == 1;
@@ -136,6 +140,9 @@ public class GroupOffsetsResetter {
                 csvReader = CsvUtils.readerFor(CsvUtils.CsvRecordWithGroup.class);
                 for (String line : lines) {
                     CsvUtils.CsvRecordWithGroup rec = csvReader.readValue(line, CsvUtils.CsvRecordWithGroup.class);
+                    if (selectedGroup.isPresent() && !selectedGroup.get().equals(rec.getGroup())) {
+                        continue;
+                    }
                     dataMap.computeIfAbsent(rec.getGroup(), k -> new HashMap<>())
                         .put(new TopicPartition(rec.getTopic(), rec.getPartition()), new OffsetAndMetadata(rec.getOffset()));
                 }
@@ -204,7 +211,7 @@ public class GroupOffsetsResetter {
                 .collect(Collectors.toMap(Map.Entry::getKey, e -> new LogOffset(e.getValue().offset())));
 
             unsuccessfulOffsetsForTimes.forEach((tp, offsetResultInfo) ->
-                System.out.println("\nWarn: Partition " + tp.partition() + " from topic " + tp.topic() +
+                System.err.println("\nWarn: Partition " + tp.partition() + " from topic " + tp.topic() +
                     " is empty. Falling back to latest known offset."));
 
             successfulLogTimestampOffsets.putAll(getLogEndOffsets(unsuccessfulOffsetsForTimes.keySet()));
@@ -386,7 +393,18 @@ public class GroupOffsetsResetter {
     }
 
     public Map<TopicPartition, OffsetAndMetadata> resetFromFile(String groupId) {
-        return resetPlanFromFile().map(resetPlan -> {
+        return resetFromFile(groupId, resetPlanFromFile());
+    }
+
+    public Map<TopicPartition, OffsetAndMetadata> resetFromFileForGroup(String groupId) {
+        return resetFromFile(groupId, resetPlanFromFile(Optional.of(groupId)));
+    }
+
+    private Map<TopicPartition, OffsetAndMetadata> resetFromFile(
+        String groupId,
+        Optional<Map<String, Map<TopicPartition, OffsetAndMetadata>>> plan
+    ) {
+        return plan.map(resetPlan -> {
             Map<TopicPartition, OffsetAndMetadata> resetPlanForGroup = resetPlan.get(groupId);
 
             if (resetPlanForGroup == null) {
@@ -494,7 +512,7 @@ public class GroupOffsetsResetter {
     }
 
     private static void printError(String msg, Optional<Throwable> e) {
-        System.out.println("\nError: " + msg);
+        System.err.println("\nError: " + msg);
         e.ifPresent(Throwable::printStackTrace);
     }
 
