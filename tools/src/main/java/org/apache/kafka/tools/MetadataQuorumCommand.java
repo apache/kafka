@@ -446,7 +446,18 @@ public class MetadataQuorumCommand {
             throw new TerseException("Invalid negative --controller-id: " + controllerId);
         }
         if (!dryRun) {
-            admin.addRaftVoter(controllerId).all().get();
+            try {
+                admin.addRaftVoter(controllerId).all().get();
+            } catch (ExecutionException e) {
+                if (e.getCause() instanceof UnsupportedVersionException) {
+                    throw new TerseException("Failed to add KRaft controller " + controllerId
+                        + ": " + e.getCause().getMessage()
+                        + ". The active controller does not support adding a controller by "
+                        + "--controller-id only. Use --command-config with the configuration "
+                        + "file of the controller you are adding instead.");
+                }
+                throw e;
+            }
         }
         System.out.printf("%s KRaft controller %d%n",
             dryRun ? "DRY RUN of adding" : "Added",
@@ -575,6 +586,12 @@ public class MetadataQuorumCommand {
             ).all().get();
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
+            if (directoryId == null && cause instanceof UnsupportedVersionException) {
+                throw new TerseException("Failed to remove KRaft voter " + controllerId
+                    + ": " + cause.getMessage()
+                    + ". The active controller does not support removing a controller without "
+                    + "its directory ID. Specify --controller-directory-id and retry.");
+            }
             if (unregister && (cause instanceof UnsupportedVersionException ||
                 cause instanceof VoterNotFoundException)) {
                 throw new TerseException("Failed to remove KRaft voter " + controllerId

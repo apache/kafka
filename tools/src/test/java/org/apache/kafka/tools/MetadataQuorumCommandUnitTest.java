@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.tools;
 
+import org.apache.kafka.clients.admin.AddRaftVoterResult;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.RaftVoterEndpoint;
 import org.apache.kafka.clients.admin.RemoveRaftVoterOptions;
@@ -392,6 +393,36 @@ public class MetadataQuorumCommandUnitTest {
         assertTrue(e.getMessage().contains("kafka-cluster.sh unregister-controller --id "
                 + REMOVE_CONTROLLER_ID),
             "Expected kafka-cluster.sh hint; got: " + e.getMessage());
+    }
+
+    @Test
+    public void testRemoveControllerWithoutDirectoryIdFailsWithUnsupportedVersion() {
+        Admin admin = mock(Admin.class);
+        RemoveRaftVoterResult removeResult = mock(RemoveRaftVoterResult.class);
+        when(removeResult.all()).thenReturn(
+            failedFuture(new UnsupportedVersionException("zero voterDirectoryId is not supported")));
+        when(admin.removeRaftVoter(REMOVE_CONTROLLER_ID, new RemoveRaftVoterOptions()))
+            .thenReturn(removeResult);
+        TerseException e = assertThrows(TerseException.class,
+            () -> MetadataQuorumCommand.handleRemoveController(admin, REMOVE_CONTROLLER_ID,
+                null, false, true));
+        assertTrue(e.getMessage().contains("Specify --controller-directory-id and retry"),
+            "Expected --controller-directory-id hint; got: " + e.getMessage());
+        assertTrue(!e.getMessage().contains("kafka-cluster.sh unregister-controller"),
+            "Unexpected kafka-cluster.sh hint; got: " + e.getMessage());
+    }
+
+    @Test
+    public void testAddControllerByIdFailsWithUnsupportedVersion() {
+        Admin admin = mock(Admin.class);
+        AddRaftVoterResult addResult = mock(AddRaftVoterResult.class);
+        when(addResult.all()).thenReturn(
+            failedFuture(new UnsupportedVersionException("zero voterDirectoryId is not supported")));
+        when(admin.addRaftVoter(5)).thenReturn(addResult);
+        TerseException e = assertThrows(TerseException.class,
+            () -> MetadataQuorumCommand.handleAddControllerById(admin, false, 5));
+        assertTrue(e.getMessage().contains("Use --command-config"),
+            "Expected --command-config hint; got: " + e.getMessage());
     }
 
     @Test

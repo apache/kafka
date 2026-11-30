@@ -573,6 +573,44 @@ public class KafkaRaftClientReconfigTest {
         context.assertSentAddVoterResponse(Errors.NONE);
     }
 
+    @Test
+    public void testAddVoterWithoutDirectoryIdWithExistingVoter() throws Exception {
+        ReplicaKey local = replicaKey(randomReplicaId(), true);
+        ReplicaKey follower = replicaKey(local.id() + 1, true);
+        VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower));
+
+        RaftClientTestContext context = new RaftClientTestContext.Builder(
+            local.id(),
+            local.directoryId().get()
+        )
+            .withRaftProtocol(RaftProtocol.KIP_1141_PROTOCOL)
+            .withBootstrapSnapshot(Optional.of(voters))
+            .withUnknownLeader(3)
+            .build();
+
+        context.unattachedToLeader();
+        int epoch = context.currentEpoch();
+
+        // Establish a HWM and fence previous leaders
+        deliverCaughtUpFetch(context, epoch, local, follower);
+
+        // The follower is already a voter, so it is not tracked as an observer
+        context.deliverRequest(
+            context.addVoterRequest(
+                Integer.MAX_VALUE,
+                ReplicaKey.of(follower.id(), Uuid.ZERO_UUID),
+                Endpoints.empty()
+            )
+        );
+        context.pollUntilResponse();
+        String errorMsg = context.assertSentAddVoterResponse(Errors.DUPLICATE_VOTER)
+            .errorMessage();
+        assertTrue(errorMsg.startsWith(String.format(
+            "The voter id for %s is already part of the set of voters",
+            follower
+        )), errorMsg);
+    }
+
     private void deliverCaughtUpFetch(
         RaftClientTestContext context,
         int epoch,
@@ -803,7 +841,14 @@ public class KafkaRaftClientReconfigTest {
         // Attempt to add new voter to the quorum
         context.deliverRequest(context.addVoterRequest(Integer.MAX_VALUE, newVoter, newListeners));
         context.pollUntilResponse();
-        context.assertSentAddVoterResponse(Errors.INVALID_REQUEST);
+        assertEquals(
+            String.format(
+                "Add voter request didn't include the endpoint (%s) for the default listener %s",
+                newListeners,
+                context.channel.listenerName()
+            ),
+            context.assertSentAddVoterResponse(Errors.INVALID_REQUEST).errorMessage()
+        );
     }
 
     @Test
@@ -1438,7 +1483,7 @@ public class KafkaRaftClientReconfigTest {
     }
 
     @Test
-    public void testRemoveVoterFailsToDeriveDirectoryId() throws Exception {
+    public void testRemoveVoterWithoutDirectoryIdWithUnknownVoter() throws Exception {
         ReplicaKey local = replicaKey(randomReplicaId(), true);
         ReplicaKey follower1 = replicaKey(local.id() + 1, true);
         ReplicaKey follower2 = replicaKey(local.id() + 2, true);
@@ -1470,14 +1515,12 @@ public class KafkaRaftClientReconfigTest {
         );
 
         context.pollUntilResponse();
-        assertEquals(
-            String.format(
-                "Could not find voter with node ID %d in the current voter set " +
-                    "to derive its directory ID",
-                unknownVoterId
-            ),
-            context.assertSentRemoveVoterResponse(Errors.INVALID_REQUEST).errorMessage()
-        );
+        String errorMsg = context.assertSentRemoveVoterResponse(Errors.VOTER_NOT_FOUND)
+            .errorMessage();
+        assertTrue(errorMsg.startsWith(String.format(
+            "Cannot remove voter with node ID %d from the set of voters",
+            unknownVoterId
+        )), errorMsg);
         assertTrue(context.client.quorum().isVoter(follower2));
     }
 

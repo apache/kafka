@@ -219,15 +219,19 @@ class MetadataQuorumCommandTest {
         }
 
         int addedControllerId = controllerId.get();
-        String addOutput = ToolsTestUtils.captureStandardOut(() ->
-            MetadataQuorumCommand.mainNoExit(
-                "--bootstrap-controller", cluster.bootstrapControllers(),
-                "add-controller",
-                "--controller-id", String.valueOf(addedControllerId)
-            )
-        );
-        assertTrue(addOutput.contains("Added KRaft controller " + addedControllerId),
-            "Expected output to contain 'Added KRaft controller " + addedControllerId + "' but was: " + addOutput);
+        // Retry until the leader has seen the controller's registration, from which it derives
+        // the endpoints.
+        TestUtils.retryOnExceptionWithTimeout(30_000, 1_000, () -> {
+            String addOutput = ToolsTestUtils.captureStandardOut(() ->
+                assertEquals(0, MetadataQuorumCommand.mainNoExit(
+                    "--bootstrap-controller", cluster.bootstrapControllers(),
+                    "add-controller",
+                    "--controller-id", String.valueOf(addedControllerId)
+                ))
+            );
+            assertTrue(addOutput.contains("Added KRaft controller " + addedControllerId),
+                "Expected output to contain 'Added KRaft controller " + addedControllerId + "' but was: " + addOutput);
+        });
 
         try (Admin admin = cluster.admin(Map.of(), true)) {
             TestUtils.retryOnExceptionWithTimeout(30_000, () -> {
@@ -237,11 +241,11 @@ class MetadataQuorumCommandTest {
         }
 
         String removeOutput = ToolsTestUtils.captureStandardOut(() ->
-            MetadataQuorumCommand.mainNoExit(
+            assertEquals(0, MetadataQuorumCommand.mainNoExit(
                 "--bootstrap-controller", cluster.bootstrapControllers(),
                 "remove-controller",
                 "--controller-id", String.valueOf(addedControllerId)
-            )
+            ))
         );
         assertTrue(removeOutput.contains("Removed KRaft controller " + addedControllerId),
             "Expected output to contain 'Removed KRaft controller " + addedControllerId + "' but was: " + removeOutput);

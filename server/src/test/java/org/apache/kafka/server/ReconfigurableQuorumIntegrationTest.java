@@ -44,7 +44,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import static org.apache.kafka.test.TestUtils.assertFutureThrows;
@@ -357,25 +357,23 @@ public class ReconfigurableQuorumIntegrationTest {
     public void testAddAndRemoveVoterById(ClusterInstance clusterInstance) throws Exception {
         try (Admin admin = clusterInstance.admin(Map.of(), true)) {
             Set<Integer> initialVoters = voterIds(admin.describeMetadataQuorum().quorumInfo().get());
-            AtomicInteger voterId = new AtomicInteger();
-            retryOnExceptionWithTimeout(30_000, () ->
-                voterId.set(controllerObserver(clusterInstance, admin).replicaId()));
+            int voterId = waitForControllerObserver(clusterInstance, admin).replicaId();
 
             Set<Integer> votersAfterAdd = new HashSet<>(initialVoters);
-            votersAfterAdd.add(voterId.get());
+            votersAfterAdd.add(voterId);
             // Retry until the leader has seen the controller's registration, from which it
             // derives the endpoints.
             retryOnExceptionWithTimeout(30_000, 1_000, () ->
-                admin.addRaftVoter(voterId.get()).all().get());
+                admin.addRaftVoter(voterId).all().get());
             retryOnExceptionWithTimeout(30_000, () -> assertEquals(votersAfterAdd,
                 voterIds(admin.describeMetadataQuorum().quorumInfo().get())));
 
-            admin.removeRaftVoter(voterId.get()).all().get();
+            admin.removeRaftVoter(voterId).all().get();
             retryOnExceptionWithTimeout(30_000, () -> {
                 QuorumInfo quorumInfo = admin.describeMetadataQuorum().quorumInfo().get();
                 assertEquals(initialVoters, voterIds(quorumInfo));
-                assertTrue(quorumInfo.observers().stream().anyMatch(o -> o.replicaId() == voterId.get()),
-                    "Controller " + voterId.get() + " has not yet transitioned back to observer state");
+                assertTrue(quorumInfo.observers().stream().anyMatch(o -> o.replicaId() == voterId),
+                    "Controller " + voterId + " has not yet transitioned back to observer state");
             });
         }
     }
@@ -383,7 +381,7 @@ public class ReconfigurableQuorumIntegrationTest {
     @ClusterTest(types = {Type.KRAFT}, controllers = 2, standalone = true)
     public void testAddVoterWithIncorrectEndpoint(ClusterInstance clusterInstance) throws Exception {
         try (Admin admin = clusterInstance.admin(Map.of(), true)) {
-            QuorumInfo.ReplicaState observer = controllerObserver(clusterInstance, admin);
+            QuorumInfo.ReplicaState observer = waitForControllerObserver(clusterInstance, admin);
             RaftVoterEndpoint wrongEndpoint = new RaftVoterEndpoint("CONTROLLER", "bar", 8000);
             assertFutureThrowsWithMessageContaining(
                 TimeoutException.class,
@@ -399,7 +397,7 @@ public class ReconfigurableQuorumIntegrationTest {
     @ClusterTest(types = {Type.KRAFT}, controllers = 2, standalone = true)
     public void testAddVoterWithIncorrectDirectoryId(ClusterInstance clusterInstance) throws Exception {
         try (Admin admin = clusterInstance.admin(Map.of(), true)) {
-            QuorumInfo.ReplicaState observer = controllerObserver(clusterInstance, admin);
+            QuorumInfo.ReplicaState observer = waitForControllerObserver(clusterInstance, admin);
             Uuid incorrectDirectoryId = Uuid.randomUuid();
             // The directory ID is part of the voter identity. Even though the derived endpoint belongs
             // to the correct observer, the requested ReplicaKey uses a different directory ID. Since
@@ -418,15 +416,19 @@ public class ReconfigurableQuorumIntegrationTest {
         }
     }
 
-    private static QuorumInfo.ReplicaState controllerObserver(
+    private static QuorumInfo.ReplicaState waitForControllerObserver(
         ClusterInstance clusterInstance,
         Admin admin
     ) throws Exception {
-        QuorumInfo quorumInfo = admin.describeMetadataQuorum().quorumInfo().get();
-        return quorumInfo.observers().stream()
-            .filter(replicaState -> clusterInstance.controllerIds().contains(replicaState.replicaId()))
-            .findFirst()
-            .orElseThrow(() -> new AssertionError("Expected at least one controller observer in quorum info " + quorumInfo));
+        AtomicReference<QuorumInfo.ReplicaState> observer = new AtomicReference<>();
+        retryOnExceptionWithTimeout(30_000, () -> {
+            QuorumInfo quorumInfo = admin.describeMetadataQuorum().quorumInfo().get();
+            observer.set(quorumInfo.observers().stream()
+                .filter(replicaState -> clusterInstance.controllerIds().contains(replicaState.replicaId()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Expected at least one controller observer in quorum info " + quorumInfo)));
+        });
+        return observer.get();
     }
 
     private static Set<Integer> voterIds(QuorumInfo quorumInfo) {
