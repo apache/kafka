@@ -663,7 +663,7 @@ public class WorkerTest {
     @ValueSource(booleans = {true, false})
     public void testAddRemoveSinkTask(boolean enableTopicCreation) {
         setup(enableTopicCreation);
-        SinkTask task = startTestSinkTask();
+        SinkTask task = startTestSinkTask(Map.of(), noneConnectorClientConfigOverridePolicy);
         assertStatistics(worker, 0, 1);
         assertEquals(Set.of(TASK_ID), worker.taskIds());
         worker.stopAndAwaitTask(TASK_ID);
@@ -683,21 +683,27 @@ public class WorkerTest {
 
     @ParameterizedTest
     @CsvSource({
-        "true, consumer, true",
-        "false, consumer, true",
-        "true, classic, false",
-        "false, classic, false"
+        "true, consumer, , true",
+        "false, consumer, , true",
+        "true, classic, , false",
+        "false, classic, , false",
+        "true, classic, consumer, true",
+        "true, consumer, classic, false"
     })
     public void testWarnWhenStartingSinkTaskWithConsumerGroupProtocol(
             boolean enableTopicCreation,
-            String groupProtocol,
+            String workerGroupProtocol,
+            String connectorGroupProtocol,
             boolean expectWarning) {
         setup(enableTopicCreation);
-        workerProps.put("consumer." + ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol);
+        workerProps.put("consumer." + ConsumerConfig.GROUP_PROTOCOL_CONFIG, workerGroupProtocol);
         config = new StandaloneConfig(workerProps);
+        Map<String, String> connectorOverrides = connectorGroupProtocol == null ? Map.of() : Map.of(
+                ConnectorConfig.CONNECTOR_CLIENT_CONSUMER_OVERRIDES_PREFIX + ConsumerConfig.GROUP_PROTOCOL_CONFIG,
+                connectorGroupProtocol);
         boolean warningLogged;
         try (LogCaptureAppender appender = LogCaptureAppender.createAndRegister(Worker.class)) {
-            startTestSinkTask();
+            startTestSinkTask(connectorOverrides, allConnectorClientConfigOverridePolicy);
             warningLogged = appender.getMessages(Level.WARN).stream().anyMatch(message -> message.contains("group.protocol=CONSUMER")
                     && message.contains("not been fully tested for production")
                     && message.contains(TASK_ID.toString()));
@@ -707,7 +713,9 @@ public class WorkerTest {
         assertEquals(expectWarning, warningLogged, "Production-readiness warning should only be logged for group.protocol=CONSUMER");
     }
 
-    private SinkTask startTestSinkTask() {
+    private SinkTask startTestSinkTask(
+            Map<String, String> connectorOverrides,
+            ConnectorClientConfigOverridePolicy overridePolicy) {
         SinkTask task = mock(TestSinkTask.class);
         mockKafkaClusterId();
         mockVersionedTaskIsolation(SampleSinkConnector.class, TestSinkTask.class, null, sinkConnector, task);
@@ -719,7 +727,7 @@ public class WorkerTest {
         Map<String, String> origProps = Map.of(TaskConfig.TASK_CLASS_CONFIG, TestSinkTask.class.getName());
 
         worker = new Worker(WORKER_ID, new MockTime(), plugins, config, offsetBackingStore, executorService,
-                noneConnectorClientConfigOverridePolicy, null);
+                overridePolicy, null);
         worker.herder = herder;
         worker.start();
 
@@ -728,6 +736,7 @@ public class WorkerTest {
         Map<String, String> connectorConfigs = anyConnectorConfigMap();
         connectorConfigs.put(TOPICS_CONFIG, "t1");
         connectorConfigs.put(CONNECTOR_CLASS_CONFIG, SampleSinkConnector.class.getName());
+        connectorConfigs.putAll(connectorOverrides);
 
         ClusterConfigState configState = new ClusterConfigState(
                 0,
