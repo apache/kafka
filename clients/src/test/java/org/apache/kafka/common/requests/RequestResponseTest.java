@@ -18,6 +18,7 @@ package org.apache.kafka.common.requests;
 
 import org.apache.kafka.common.ElectionType;
 import org.apache.kafka.common.GroupState;
+import org.apache.kafka.common.GroupType;
 import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicIdPartition;
@@ -717,12 +718,6 @@ public class RequestResponseTest {
     }
 
     @Test
-    public void testCreateTopicRequestV0FailsIfValidateOnly() {
-        assertThrows(UnsupportedVersionException.class,
-            () -> createCreateTopicRequest((short) 0, true));
-    }
-
-    @Test
     public void testCreateTopicRequestV3FailsIfNoPartitionsOrReplicas() {
         final UnsupportedProtocolFieldException exception = assertThrows(
             UnsupportedProtocolFieldException.class, () -> {
@@ -863,6 +858,20 @@ public class RequestResponseTest {
         ListGroupsRequestData data = new ListGroupsRequestData()
                 .setStatesFilter(singletonList(GroupState.STABLE.name()));
         assertThrows(UnsupportedVersionException.class, () -> new ListGroupsRequest.Builder(data).build((short) 3));
+    }
+
+    @Test
+    public void testListGroupRequestV5FailsWithRequireCommittedOffsets() {
+        ListGroupsRequestData data = new ListGroupsRequestData().setRequireCommittedOffsets(true);
+        assertThrows(UnsupportedVersionException.class, () -> new ListGroupsRequest.Builder(data).build((short) 5));
+    }
+
+    @Test
+    public void testListGroupRequestV4FailsWithRequireCommittedOffsetsAndDowngradableTypes() {
+        ListGroupsRequestData data = new ListGroupsRequestData()
+                .setTypesFilter(List.of(GroupType.CLASSIC.toString(), GroupType.CONSUMER.toString()))
+                .setRequireCommittedOffsets(true);
+        assertThrows(UnsupportedVersionException.class, () -> new ListGroupsRequest.Builder(data).build((short) 4));
     }
 
     @Test
@@ -1200,10 +1209,10 @@ public class RequestResponseTest {
             case ALTER_CLIENT_QUOTAS: return createAlterClientQuotasResponse();
             case DESCRIBE_USER_SCRAM_CREDENTIALS: return createDescribeUserScramCredentialsResponse();
             case ALTER_USER_SCRAM_CREDENTIALS: return createAlterUserScramCredentialsResponse();
-            case VOTE: return createVoteResponse();
-            case BEGIN_QUORUM_EPOCH: return createBeginQuorumEpochResponse();
-            case END_QUORUM_EPOCH: return createEndQuorumEpochResponse();
-            case DESCRIBE_QUORUM: return createDescribeQuorumResponse();
+            case VOTE: return createVoteResponse(version);
+            case BEGIN_QUORUM_EPOCH: return createBeginQuorumEpochResponse(version);
+            case END_QUORUM_EPOCH: return createEndQuorumEpochResponse(version);
+            case DESCRIBE_QUORUM: return createDescribeQuorumResponse(version);
             case ALTER_PARTITION: return createAlterPartitionResponse();
             case UPDATE_FEATURES: return createUpdateFeaturesResponse();
             case ENVELOPE: return createEnvelopeResponse();
@@ -1219,7 +1228,7 @@ public class RequestResponseTest {
             case CONSUMER_GROUP_HEARTBEAT: return createConsumerGroupHeartbeatResponse();
             case CONSUMER_GROUP_DESCRIBE: return createConsumerGroupDescribeResponse();
             case CONTROLLER_REGISTRATION: return createControllerRegistrationResponse();
-            case GET_TELEMETRY_SUBSCRIPTIONS: return createGetTelemetrySubscriptionsResponse();
+            case GET_TELEMETRY_SUBSCRIPTIONS: return createGetTelemetrySubscriptionsResponse(version);
             case PUSH_TELEMETRY: return createPushTelemetryResponse();
             case ASSIGN_REPLICAS_TO_DIRS: return createAssignReplicasToDirsResponse();
             case LIST_CONFIG_RESOURCES: return createListConfigResourcesResponse();
@@ -1299,7 +1308,7 @@ public class RequestResponseTest {
                                                 ))
                                 ))
                 ));
-        return new AssignReplicasToDirsRequest.Builder(data).build(version);
+        return new AssignReplicasToDirsRequest.Builder(data, ApiKeys.ASSIGN_REPLICAS_TO_DIRS.requestHeaderVersion(version)).build(version);
     }
 
     private AssignReplicasToDirsResponse createAssignReplicasToDirsResponse() {
@@ -1647,7 +1656,8 @@ public class RequestResponseTest {
         return new EnvelopeRequest.Builder(
                 ByteBuffer.wrap("data".getBytes(StandardCharsets.UTF_8)),
                 "principal".getBytes(StandardCharsets.UTF_8),
-                "address".getBytes(StandardCharsets.UTF_8))
+                "address".getBytes(StandardCharsets.UTF_8),
+                ApiKeys.ENVELOPE.requestHeaderVersion(version))
                 .build(version);
     }
 
@@ -1667,9 +1677,40 @@ public class RequestResponseTest {
         return new DescribeQuorumRequest.Builder(data).build(version);
     }
 
-    private DescribeQuorumResponse createDescribeQuorumResponse() {
+    private DescribeQuorumResponse createDescribeQuorumResponse(short version) {
+        DescribeQuorumResponseData.ReplicaState replicaState = new DescribeQuorumResponseData.ReplicaState()
+                .setReplicaId(1);
+        if (version >= 1) {
+            replicaState.setLastFetchTimestamp(123L)
+                .setLastCaughtUpTimestamp(123L);
+        }
+        if (version >= 2) {
+            replicaState.setReplicaDirectoryId(Uuid.randomUuid());
+        }
+        DescribeQuorumResponseData.PartitionData partitionData = new DescribeQuorumResponseData.PartitionData()
+                .setPartitionIndex(0)
+                .setCurrentVoters(singletonList(replicaState))
+                .setObservers(singletonList(replicaState));
+        DescribeQuorumResponseData.TopicData topicData = new DescribeQuorumResponseData.TopicData()
+                .setTopicName("__cluster_metadata")
+                .setPartitions(singletonList(partitionData));
         DescribeQuorumResponseData data = new DescribeQuorumResponseData()
-                .setErrorCode(Errors.NONE.code());
+                .setErrorCode(Errors.NONE.code())
+                .setTopics(singletonList(topicData));
+        if (version >= 2) {
+            partitionData.setErrorMessage("error message");
+            data.setErrorMessage("error message");
+            DescribeQuorumResponseData.NodeCollection nodes = new DescribeQuorumResponseData.NodeCollection(1);
+            DescribeQuorumResponseData.ListenerCollection listeners = new DescribeQuorumResponseData.ListenerCollection(1);
+            listeners.add(new DescribeQuorumResponseData.Listener()
+                    .setName("CONTROLLER")
+                    .setHost("localhost")
+                    .setPort(9012));
+            nodes.add(new DescribeQuorumResponseData.Node()
+                    .setNodeId(1)
+                    .setListeners(listeners));
+            data.setNodes(nodes);
+        }
         return new DescribeQuorumResponse(data);
     }
 
@@ -1686,14 +1727,25 @@ public class RequestResponseTest {
         return new EndQuorumEpochRequest.Builder(data).build(version);
     }
 
-    private EndQuorumEpochResponse createEndQuorumEpochResponse() {
+    private EndQuorumEpochResponse createEndQuorumEpochResponse(short version) {
         EndQuorumEpochResponseData data = new EndQuorumEpochResponseData()
                 .setErrorCode(Errors.NONE.code())
                 .setTopics(singletonList(new EndQuorumEpochResponseData.TopicData()
                         .setPartitions(singletonList(new EndQuorumEpochResponseData.PartitionData()
                                 .setErrorCode(Errors.NONE.code())
+                                .setLeaderId(1)
                                 .setLeaderEpoch(1)))
                         .setTopicName("topic1")));
+        if (version >= 1) {
+            EndQuorumEpochResponseData.NodeEndpointCollection nodeEndpoints = new EndQuorumEpochResponseData.NodeEndpointCollection(1);
+            nodeEndpoints.add(
+                new EndQuorumEpochResponseData.NodeEndpoint()
+                        .setNodeId(1)
+                        .setHost("localhost")
+                        .setPort(9092)
+            );
+            data.setNodeEndpoints(nodeEndpoints);
+        }
         return new EndQuorumEpochResponse(data);
     }
 
@@ -1708,7 +1760,7 @@ public class RequestResponseTest {
         return new BeginQuorumEpochRequest.Builder(data).build(version);
     }
 
-    private BeginQuorumEpochResponse createBeginQuorumEpochResponse() {
+    private BeginQuorumEpochResponse createBeginQuorumEpochResponse(short version) {
         BeginQuorumEpochResponseData data = new BeginQuorumEpochResponseData()
                 .setErrorCode(Errors.NONE.code())
                 .setTopics(singletonList(new BeginQuorumEpochResponseData.TopicData()
@@ -1717,6 +1769,17 @@ public class RequestResponseTest {
                                 .setLeaderEpoch(0)
                                 .setLeaderId(1)
                                 .setPartitionIndex(2)))));
+        if (version >= 1) {
+            BeginQuorumEpochResponseData.NodeEndpointCollection nodeEndpoints = new BeginQuorumEpochResponseData.NodeEndpointCollection(1);
+            nodeEndpoints.add(
+                new BeginQuorumEpochResponseData.NodeEndpoint()
+                        .setNodeId(1)
+                        .setHost("localhost")
+                        .setPort(9092)
+            );
+
+            data.setNodeEndpoints(nodeEndpoints);
+        }
         return new BeginQuorumEpochResponse(data);
     }
 
@@ -1738,7 +1801,7 @@ public class RequestResponseTest {
         return new VoteRequest.Builder(data).build(version);
     }
 
-    private VoteResponse createVoteResponse() {
+    private VoteResponse createVoteResponse(short version) {
         VoteResponseData.PartitionData partitionData = new VoteResponseData.PartitionData()
             .setErrorCode(Errors.NONE.code())
             .setLeaderEpoch(0)
@@ -1749,6 +1812,16 @@ public class RequestResponseTest {
                 .setErrorCode(Errors.NONE.code())
                 .setTopics(singletonList(new VoteResponseData.TopicData()
                         .setPartitions(singletonList(partitionData))));
+        if (version >= 1) {
+            VoteResponseData.NodeEndpointCollection nodeEndpoints = new VoteResponseData.NodeEndpointCollection(1);
+            nodeEndpoints.add(
+                new VoteResponseData.NodeEndpoint()
+                        .setNodeId(2)
+                        .setHost("localhost")
+                        .setPort(9092)
+            );
+            data.setNodeEndpoints(nodeEndpoints);
+        }
         return new VoteResponse(data);
     }
 
@@ -1810,7 +1883,7 @@ public class RequestResponseTest {
             .setTopics(singletonList(new AlterPartitionRequestData.TopicData()
                 .setTopicId(Uuid.randomUuid())
                 .setPartitions(singletonList(partitionData))));
-        return new AlterPartitionRequest.Builder(data).build(version);
+        return new AlterPartitionRequest.Builder(data, ApiKeys.ALTER_PARTITION.requestHeaderVersion(version)).build(version);
     }
 
     private AlterPartitionResponse createAlterPartitionResponse() {
@@ -1861,7 +1934,7 @@ public class RequestResponseTest {
         AllocateProducerIdsRequestData data = new AllocateProducerIdsRequestData()
                 .setBrokerEpoch(123L)
                 .setBrokerId(2);
-        return new AllocateProducerIdsRequest.Builder(data).build(version);
+        return new AllocateProducerIdsRequest.Builder(data, ApiKeys.ALLOCATE_PRODUCER_IDS.requestHeaderVersion(version)).build(version);
     }
 
     private AllocateProducerIdsResponse createAllocateProducerIdsResponse() {
@@ -2298,6 +2371,8 @@ public class RequestResponseTest {
         ListGroupsRequestData data = new ListGroupsRequestData();
         if (version >= 4)
             data.setStatesFilter(singletonList("Stable"));
+        if (version >= 6)
+            data.setRequireCommittedOffsets(true);
         return new ListGroupsRequest.Builder(data).build(version);
     }
 
@@ -2679,13 +2754,9 @@ public class RequestResponseTest {
     }
 
     private CreateTopicsRequest createCreateTopicRequest(short version) {
-        return createCreateTopicRequest(version, version >= 1);
-    }
-
-    private CreateTopicsRequest createCreateTopicRequest(short version, boolean validateOnly) {
         CreateTopicsRequestData data = new CreateTopicsRequestData()
             .setTimeoutMs(123)
-            .setValidateOnly(validateOnly);
+            .setValidateOnly(true);
         data.topics().add(new CreatableTopic()
             .setNumPartitions(3)
             .setReplicationFactor((short) 5));
@@ -3710,9 +3781,12 @@ public class RequestResponseTest {
         ).build(version);
     }
 
-    private GetTelemetrySubscriptionsResponse createGetTelemetrySubscriptionsResponse() {
+    private GetTelemetrySubscriptionsResponse createGetTelemetrySubscriptionsResponse(short version) {
         GetTelemetrySubscriptionsResponseData response = new GetTelemetrySubscriptionsResponseData();
-        response.setClientInstanceId(Uuid.randomUuid());
+        // Only the v0 response has the client instance ID field.
+        if (version == 0) {
+            response.setClientInstanceId(Uuid.randomUuid());
+        }
         response.setSubscriptionId(1);
         response.setAcceptedCompressionTypes(Collections.singletonList(CompressionType.GZIP.id));
         response.setPushIntervalMs(60 * 1000);
@@ -3762,7 +3836,7 @@ public class RequestResponseTest {
                     .setPartition(0)
                     .setStateEpoch(0)
                     .setStartOffset(0)))));
-        return new InitializeShareGroupStateRequest.Builder(data).build(version);
+        return new InitializeShareGroupStateRequest.Builder(data, ApiKeys.INITIALIZE_SHARE_GROUP_STATE.requestHeaderVersion(version)).build(version);
     }
 
     private InitializeShareGroupStateResponse createInitializeShareGroupStateResponse() {
@@ -3782,7 +3856,7 @@ public class RequestResponseTest {
                 .setTopicId(Uuid.randomUuid())
                 .setPartitions(Collections.singletonList(new ReadShareGroupStateRequestData.PartitionData()
                     .setPartition(0)))));
-        return new ReadShareGroupStateRequest.Builder(data).build(version);
+        return new ReadShareGroupStateRequest.Builder(data, ApiKeys.READ_SHARE_GROUP_STATE.requestHeaderVersion(version)).build(version);
     }
 
     private ReadShareGroupStateResponse createReadShareGroupStateResponse() {
@@ -3817,7 +3891,7 @@ public class RequestResponseTest {
                         .setLastOffset(0)
                         .setDeliveryState((byte) 0x0)
                         .setDeliveryCount((short) 0)))))));
-        return new WriteShareGroupStateRequest.Builder(data).build(version);
+        return new WriteShareGroupStateRequest.Builder(data, ApiKeys.WRITE_SHARE_GROUP_STATE.requestHeaderVersion(version)).build(version);
     }
 
     private WriteShareGroupStateResponse createWriteShareGroupStateResponse() {
@@ -3837,7 +3911,7 @@ public class RequestResponseTest {
                 .setTopicId(Uuid.randomUuid())
                 .setPartitions(Collections.singletonList(new DeleteShareGroupStateRequestData.PartitionData()
                     .setPartition(0)))));
-        return new DeleteShareGroupStateRequest.Builder(data).build(version);
+        return new DeleteShareGroupStateRequest.Builder(data, ApiKeys.DELETE_SHARE_GROUP_STATE.requestHeaderVersion(version)).build(version);
     }
 
     private DeleteShareGroupStateResponse createDeleteShareGroupStateResponse() {
@@ -3857,7 +3931,7 @@ public class RequestResponseTest {
                 .setTopicId(Uuid.randomUuid())
                 .setPartitions(Collections.singletonList(new ReadShareGroupStateSummaryRequestData.PartitionData()
                     .setPartition(0)))));
-        return new ReadShareGroupStateSummaryRequest.Builder(data).build(version);
+        return new ReadShareGroupStateSummaryRequest.Builder(data, ApiKeys.READ_SHARE_GROUP_STATE_SUMMARY.requestHeaderVersion(version)).build(version);
     }
 
     private ReadShareGroupStateSummaryResponse createReadShareGroupStateSummaryResponse() {
