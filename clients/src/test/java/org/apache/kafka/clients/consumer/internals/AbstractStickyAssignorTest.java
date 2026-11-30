@@ -202,14 +202,16 @@ public abstract class AbstractStickyAssignorTest {
         initializeRacks(rackConfig);
         Map<String, List<PartitionInfo>> partitionsPerTopic = new HashMap<>();
         partitionsPerTopic.put(topic, partitionInfos(topic, 4));
-        // The empty subscription must be the first one the assignor reads
+        // Empty subscriptions first, as only the ones read before any non-empty subscription were skipped
         subscriptions = new LinkedHashMap<>();
         subscriptions.put(consumer1, subscription(Collections.emptyList(), 0));
-        subscriptions.put(consumer2, subscription(topics(topic), 1));
+        subscriptions.put(consumer2, subscription(Collections.emptyList(), 1));
+        subscriptions.put(consumer3, subscription(topics(topic), 2));
 
         Map<String, List<TopicPartition>> assignment = assignor.assignPartitions(partitionsPerTopic, subscriptions);
         assertEquals(Collections.emptyList(), assignment.get(consumer1));
-        assertEquals(partitions(tp(topic, 0), tp(topic, 1), tp(topic, 2), tp(topic, 3)), assignment.get(consumer2));
+        assertEquals(Collections.emptyList(), assignment.get(consumer2));
+        assertEquals(partitions(tp(topic, 0), tp(topic, 1), tp(topic, 2), tp(topic, 3)), assignment.get(consumer3));
 
         verifyValidityAndBalance(subscriptions, assignment, partitionsPerTopic);
     }
