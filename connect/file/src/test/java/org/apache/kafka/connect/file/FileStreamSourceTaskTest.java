@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.connect.file;
 
+import org.apache.kafka.connect.errors.ConnectException;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.apache.kafka.connect.source.SourceTaskContext;
 import org.apache.kafka.connect.storage.OffsetStorageReader;
@@ -29,6 +30,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -36,6 +38,8 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -216,6 +220,41 @@ public class FileStreamSourceTaskTest {
         // Currently the task retries indefinitely if the file isn't found, but shouldn't return any data.
         for (int i = 0; i < 3; i++)
             assertNull(task.poll());
+    }
+
+    @Test
+    public void testResumeFromStoredOffset() throws InterruptedException, IOException {
+        Files.write(tempFile, "line1\nline2\nline3\n".getBytes());
+        expectOffsetLookupReturn(6L);
+
+        task.start(config);
+
+        List<SourceRecord> records = task.poll();
+        assertEquals(2, records.size());
+        assertEquals("line2", records.get(0).value());
+        assertEquals("line3", records.get(1).value());
+        assertEquals(Map.of(FileStreamSourceTask.POSITION_FIELD, 18L), records.get(1).sourceOffset());
+
+        task.stop();
+    }
+
+    @Test
+    public void testStoredOffsetBeyondEndOfFile() throws IOException {
+        Files.write(tempFile, "short\n".getBytes());
+        expectOffsetLookupReturn(100L);
+
+        task.start(config);
+
+        // The skip to the stored offset can never complete, so poll() must fail instead of looping forever
+        assertTimeoutPreemptively(Duration.ofSeconds(10),
+                () -> assertThrows(ConnectException.class, () -> task.poll()));
+
+        task.stop();
+    }
+
+    private void expectOffsetLookupReturn(long position) {
+        when(context.offsetStorageReader()).thenReturn(offsetStorageReader);
+        when(offsetStorageReader.offset(anyMap())).thenReturn(Map.of(FileStreamSourceTask.POSITION_FIELD, position));
     }
 
     private void expectOffsetLookupReturnNone() {

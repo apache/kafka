@@ -101,7 +101,17 @@ public class FileStreamSourceTask extends SourceTask {
                         while (skipLeft > 0) {
                             try {
                                 long skipped = stream.skip(skipLeft);
-                                skipLeft -= skipped;
+                                if (skipped > 0) {
+                                    skipLeft -= skipped;
+                                } else if (stream.read() == -1) {
+                                    // skip() returns 0 at the end of the stream, so the file is shorter than the stored offset
+                                    throw new ConnectException("Stored offset " + lastRecordedOffset + " for file " + filename
+                                            + " is beyond the end of the file, which has only " + ((Long) lastRecordedOffset - skipLeft)
+                                            + " bytes. The file may have been truncated or replaced. Reset the connector's offsets"
+                                            + " to resume reading it from the beginning.");
+                                } else {
+                                    skipLeft--;
+                                }
                             } catch (IOException e) {
                                 log.error("Error while trying to seek to previous offset in file {}: ", filename, e);
                                 throw new ConnectException(e);
