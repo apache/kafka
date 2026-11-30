@@ -16,12 +16,14 @@
  */
 package kafka.server
 
+import kafka.utils.TestUtils
 import org.apache.kafka.clients.consumer.ConsumerPartitionAssignor
 import org.apache.kafka.clients.consumer.internals.ConsumerProtocol
 import org.apache.kafka.common.{TopicPartition, Uuid}
-import org.apache.kafka.common.message.{ConsumerGroupHeartbeatResponseData, JoinGroupResponseData, ListGroupsResponseData, OffsetFetchRequestData, OffsetFetchResponseData, SyncGroupResponseData}
+import org.apache.kafka.common.message.{ConsumerGroupHeartbeatResponseData, HeartbeatRequestData, HeartbeatResponseData, JoinGroupResponseData, ListGroupsResponseData, OffsetFetchRequestData, OffsetFetchResponseData, SyncGroupRequestData, SyncGroupResponseData}
 import org.apache.kafka.common.test.api.{ClusterConfigProperty, ClusterTest, ClusterTestDefaults, Type}
 import org.apache.kafka.common.protocol.{ApiKeys, Errors}
+import org.apache.kafka.common.requests.{HeartbeatRequest, HeartbeatResponse}
 import org.apache.kafka.common.test.ClusterInstance
 import org.apache.kafka.coordinator.group.{Group, GroupCoordinatorConfig}
 import org.apache.kafka.coordinator.group.classic.ClassicGroupState
@@ -30,6 +32,9 @@ import org.junit.jupiter.api.Assertions.{assertEquals, assertTrue}
 
 import java.nio.ByteBuffer
 import java.util.Collections
+import scala.concurrent.ExecutionContext.Implicits.global
+import scala.concurrent.duration.Duration
+import scala.concurrent.{Await, Future}
 import scala.jdk.CollectionConverters._
 
 
@@ -44,6 +49,29 @@ object ConsumerProtocolMigrationTest {
   )
   class WithAssignmentBatchingDisabledTest(cluster: ClusterInstance) extends ConsumerProtocolMigrationTest(cluster) {
   }
+
+  @ClusterTestDefaults(
+    types = Array(Type.KRAFT),
+    serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.OFFSETS_TOPIC_PARTITIONS_CONFIG, value = "1"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG, value = "1"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "false")
+    )
+  )
+  class WithAssignorOffloadDisabledTest(cluster: ClusterInstance) extends ConsumerProtocolMigrationTest(cluster) {
+  }
+
+  @ClusterTestDefaults(
+    types = Array(Type.KRAFT),
+    serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.OFFSETS_TOPIC_PARTITIONS_CONFIG, value = "1"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG, value = "1"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "0"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "false")
+    )
+  )
+  class WithAssignmentBatchingAndAssignorOffloadDisabledTest(cluster: ClusterInstance) extends ConsumerProtocolMigrationTest(cluster) {
+  }
 }
 
 @ClusterTestDefaults(
@@ -57,6 +85,10 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
 
   protected def isConsumerAssignmentBatchingEnabled: Boolean = {
     cluster.brokers.values.stream.allMatch(b => b.config.groupCoordinatorConfig.consumerGroupAssignmentIntervalMs > 0)
+  }
+
+  protected def isConsumerAssignorOffloadEnabled: Boolean = {
+    cluster.brokers.values.stream.allMatch(b => b.config.groupCoordinatorConfig.consumerGroupAssignorOffloadEnable)
   }
 
   @ClusterTest(
@@ -129,6 +161,69 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
   )
   def testDowngradeFromEmptyConsumerToClassicGroupWithDisabledPolicy(): Unit = {
     testDowngradeFromEmptyConsumerToClassicGroup()
+  }
+
+  @ClusterTest
+  def testClassicMemberJoinToEmptyConsumerGroupWithKnownMemberId(): Unit = {
+    // Creates the __consumer_offsets topics because it won't be created automatically
+    // in this test because it does not use FindCoordinator API.
+    createOffsetsTopic()
+
+    // Create the topic.
+    val topicName = "foo"
+    val topicId = createTopic(
+      topic = topicName,
+      numPartitions = 3
+    )
+
+    // Create a consumer group by joining a member.
+    val groupId = "grp"
+    val (memberId, _) = joinConsumerGroupWithNewProtocol(groupId, Uuid.randomUuid.toString)
+
+    // The member leaves the group.
+    leaveGroup(
+      groupId = groupId,
+      memberId = memberId,
+      useNewProtocol = true,
+      version = ApiKeys.CONSUMER_GROUP_HEARTBEAT.latestVersion(isUnstableApiEnabled)
+    )
+
+    // A classic member joining with a member id that the group does not know is rejected.
+    assertEquals(
+      Errors.UNKNOWN_MEMBER_ID.code,
+      sendJoinRequest(groupId = groupId, memberId = memberId).errorCode
+    )
+
+    // An offset commit of another group writes to the same __consumer_offsets partition.
+    commitOffset(
+      groupId = "other-grp",
+      memberId = "",
+      memberEpoch = -1,
+      topic = topicName,
+      topicId = topicId,
+      partition = 0,
+      offset = 1000L,
+      expectedError = Errors.NONE
+    )
+
+    // The empty consumer group is still there once that write is committed.
+    assertEquals(
+      List(
+        new ListGroupsResponseData.ListedGroup()
+          .setGroupId(groupId)
+          .setProtocolType("consumer")
+          .setGroupState(ConsumerGroupState.EMPTY.toString)
+          .setGroupType(Group.GroupType.CONSUMER.toString)
+      ),
+      listGroups(
+        statesFilter = List.empty,
+        typesFilter = List(Group.GroupType.CONSUMER.toString)
+      )
+    )
+    assertEquals(
+      List((groupId, Errors.NONE.code, ConsumerGroupState.EMPTY.toString)),
+      consumerGroupDescribe(List(groupId)).map(group => (group.groupId, group.errorCode, group.groupState))
+    )
   }
 
   @ClusterTest(
@@ -208,6 +303,93 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
       new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "upgrade")
     )
   )
+  def testUpgradeFromClassicGroupRebalancingFromCompletingRebalance(): Unit = {
+    // Creates the __consumer_offsets topics because it won't be created automatically
+    // in this test because it does not use FindCoordinator API.
+    createOffsetsTopic()
+
+    // Create the topic.
+    createTopic(topic = "foo", numPartitions = 3)
+
+    // Classic member 1 joins the classic group and gets foo-0, foo-1 and foo-2 at generation 1.
+    val groupId = "grp"
+    val (memberId1, _) = joinDynamicConsumerGroupWithOldProtocol(
+      groupId = groupId,
+      metadata = metadata(List.empty),
+      assignment = assignment(List(0, 1, 2))
+    )
+
+    // Member 1 rejoins with the partitions that it owns, which starts a rebalance. The group
+    // waits for the assignment of member 1 at generation 2.
+    assertEquals(
+      2,
+      sendJoinRequest(
+        groupId = groupId,
+        memberId = memberId1,
+        metadata = metadata(List(0, 1, 2))
+      ).generationId
+    )
+
+    // Classic member 2 joins before member 1 sends its assignment, which starts a rebalance.
+    val memberId2 = sendJoinRequest(
+      groupId = groupId,
+      metadata = metadata(List.empty)
+    ).memberId
+
+    // The JoinGroup of member 2 is answered only when the join phase completes. Member 1 does not
+    // rejoin, so the request waits until the conversion below answers it. It is sent in a Future so
+    // that the test can go on meanwhile.
+    val joinFuture2 = Future {
+      sendJoinRequest(
+        groupId = groupId,
+        memberId = memberId2,
+        metadata = metadata(List.empty)
+      )
+    }
+
+    TestUtils.waitUntilTrue(() => {
+      val described = describeGroups(groupIds = List(groupId))
+      ClassicGroupState.PREPARING_REBALANCE.toString == described.head.groupState
+    }, msg = s"The group is not in PREPARING_REBALANCE state.")
+
+    // The joining request with a consumer group member 3 is accepted and converts the group.
+    val memberId3 = Uuid.randomUuid.toString
+    consumerGroupHeartbeat(
+      groupId = groupId,
+      memberId = memberId3,
+      rebalanceTimeoutMs = 5 * 60 * 1000,
+      subscribedTopicNames = List("foo"),
+      topicPartitions = List.empty,
+      expectedError = Errors.NONE
+    )
+
+    // The pending join request of classic member 2 is asked to rejoin.
+    assertEquals(
+      new JoinGroupResponseData()
+        .setMemberId(memberId2)
+        .setErrorCode(Errors.REBALANCE_IN_PROGRESS.code)
+        .setProtocolName(null),
+      Await.result(joinFuture2, Duration.Inf)
+    )
+
+    // The group has become a consumer group. Member 1 keeps the partitions that it owns, and the
+    // other members get none of them until member 1 revokes them.
+    assertEquals(
+      Map(memberId1 -> List(0, 1, 2), memberId2 -> List.empty, memberId3 -> List.empty),
+      consumerGroupDescribe(List(groupId)).head.members.asScala.map { member =>
+        member.memberId -> member.assignment.topicPartitions.asScala
+          .flatMap(_.partitions.asScala.map(_.toInt))
+          .toList
+          .sorted
+      }.toMap
+    )
+  }
+
+  @ClusterTest(
+    serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "upgrade")
+    )
+  )
   def testUpgradeMigrationPolicy(): Unit = {
     // Creates the __consumer_offsets topics because it won't be created automatically
     // in this test because it does not use FindCoordinator API.
@@ -229,14 +411,28 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
     )
 
     // The joining request with a consumer group member 2 is accepted.
-    val memberId2 = consumerGroupHeartbeat(
+    val memberId2 = Uuid.randomUuid.toString
+    var consumerGroupHeartbeatResponse = consumerGroupHeartbeat(
       groupId = groupId,
-      memberId = Uuid.randomUuid.toString,
+      memberId = memberId2,
       rebalanceTimeoutMs = 5 * 60 * 1000,
       subscribedTopicNames = List("foo"),
       topicPartitions = List.empty,
       expectedError = Errors.NONE
-    ).memberId
+    )
+
+    // When assignor offload is enabled, the initial assignment is available in a later heartbeat.
+    if (isConsumerAssignorOffloadEnabled) {
+      TestUtils.waitUntilTrue(() => {
+        consumerGroupHeartbeatResponse = consumerGroupHeartbeat(
+          groupId = groupId,
+          memberId = memberId2,
+          memberEpoch = consumerGroupHeartbeatResponse.memberEpoch,
+          expectedError = Errors.NONE
+        )
+        consumerGroupHeartbeatResponse.memberEpoch > 1
+      }, msg = s"Did not receive initial assignment. Last response $consumerGroupHeartbeatResponse.")
+    }
 
     // The group has become a consumer group.
     assertEquals(
@@ -277,6 +473,144 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
 
   @ClusterTest(
     serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "upgrade")
+    )
+  )
+  def testClassicHeartbeatTriggersRebalanceWithOnlyClassicMembers(): Unit = {
+    // Creates the __consumer_offsets topics because it won't be created automatically
+    // in this test because it does not use FindCoordinator API.
+    createOffsetsTopic()
+
+    // Create the topics.
+    createTopic(
+      topic = "foo",
+      numPartitions = 3
+    )
+    createTopic(
+      topic = "bar",
+      numPartitions = 3
+    )
+
+    // Classic member 1 joins the classic group.
+    val groupId = "grp"
+
+    val (memberId1, _) = joinDynamicConsumerGroupWithOldProtocol(
+      groupId = groupId,
+      metadata = metadata(List.empty),
+      assignment = assignment(List(0, 1, 2))
+    )
+
+    // The joining request with a consumer group member 2 is accepted. Member 2 subscribes to a
+    // different topic so that member 1 keeps its partitions.
+    val memberId2 = Uuid.randomUuid.toString
+    var consumerGroupHeartbeatResponse = consumerGroupHeartbeat(
+      groupId = groupId,
+      memberId = memberId2,
+      rebalanceTimeoutMs = 5 * 60 * 1000,
+      subscribedTopicNames = List("bar"),
+      topicPartitions = List.empty,
+      expectedError = Errors.NONE
+    )
+
+    // When assignor offload is enabled, the initial assignment is available in a later heartbeat.
+    if (isConsumerAssignorOffloadEnabled) {
+      TestUtils.waitUntilTrue(() => {
+        consumerGroupHeartbeatResponse = consumerGroupHeartbeat(
+          groupId = groupId,
+          memberId = memberId2,
+          memberEpoch = consumerGroupHeartbeatResponse.memberEpoch,
+          expectedError = Errors.NONE
+        )
+        consumerGroupHeartbeatResponse.memberEpoch > 1
+      }, msg = s"Did not receive initial assignment. Last response $consumerGroupHeartbeatResponse.")
+    }
+
+    // Member 1 rejoins and syncs to catch up with the new target assignment.
+    val rejoinGroupResponseData = sendJoinRequest(
+      groupId = groupId,
+      memberId = memberId1,
+      metadata = metadata(List(0, 1, 2))
+    )
+    assertEquals(Errors.NONE.code, rejoinGroupResponseData.errorCode)
+    assertEquals(2, rejoinGroupResponseData.generationId)
+
+    verifySyncGroupWithOldProtocol(
+      groupId = groupId,
+      memberId = memberId1,
+      generationId = 2,
+      expectedAssignment = assignment(List(0, 1, 2))
+    )
+
+    // Member 2 leaves the group. The group is not downgraded because the migration policy
+    // does not allow it, so all the remaining members use the classic protocol. The new target
+    // assignment has not been computed yet.
+    leaveGroupWithNewProtocol(
+      groupId = groupId,
+      memberId = memberId2
+    )
+
+    assertEquals(
+      List(
+        new ListGroupsResponseData.ListedGroup()
+          .setGroupId(groupId)
+          .setProtocolType("consumer")
+          .setGroupState(ConsumerGroupState.ASSIGNING.toString)
+          .setGroupType(Group.GroupType.CONSUMER.toString)
+      ),
+      listGroups(
+        statesFilter = List.empty,
+        typesFilter = List(Group.GroupType.CONSUMER.toString)
+      )
+    )
+
+    // Member 1 heartbeats until the new target assignment is computed and it is told to
+    // rebalance. When assignment batching is enabled, this waits for the assignment interval.
+    var heartbeatResponseData: HeartbeatResponseData = null
+    TestUtils.waitUntilTrue(() => {
+      heartbeatResponseData = connectAndReceive[HeartbeatResponse](
+        new HeartbeatRequest.Builder(
+          new HeartbeatRequestData()
+            .setGroupId(groupId)
+            .setGenerationId(2)
+            .setMemberId(memberId1)
+        ).build()
+      ).data
+      heartbeatResponseData.errorCode == Errors.REBALANCE_IN_PROGRESS.code
+    }, msg = s"Member 1 was not told to rebalance. Last response $heartbeatResponseData.")
+
+    // Member 1 rejoins and syncs. The group is stable again.
+    val rejoinGroupResponseData2 = sendJoinRequest(
+      groupId = groupId,
+      memberId = memberId1,
+      metadata = metadata(List(0, 1, 2))
+    )
+    assertEquals(Errors.NONE.code, rejoinGroupResponseData2.errorCode)
+    assertEquals(3, rejoinGroupResponseData2.generationId)
+
+    verifySyncGroupWithOldProtocol(
+      groupId = groupId,
+      memberId = memberId1,
+      generationId = 3,
+      expectedAssignment = assignment(List(0, 1, 2))
+    )
+
+    assertEquals(
+      List(
+        new ListGroupsResponseData.ListedGroup()
+          .setGroupId(groupId)
+          .setProtocolType("consumer")
+          .setGroupState(ConsumerGroupState.STABLE.toString)
+          .setGroupType(Group.GroupType.CONSUMER.toString)
+      ),
+      listGroups(
+        statesFilter = List.empty,
+        typesFilter = List(Group.GroupType.CONSUMER.toString)
+      )
+    )
+  }
+
+  @ClusterTest(
+    serverProperties = Array(
       new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "downgrade")
     )
   )
@@ -300,25 +634,41 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
     val joinGroupResponseData = sendJoinRequest(
       groupId = groupId
     )
-    val memberId2 = sendJoinRequest(
+    val joinGroupResponseData2 = sendJoinRequest(
       groupId = groupId,
       memberId = joinGroupResponseData.memberId,
       metadata = metadata(List.empty)
-    ).memberId
+    )
+    val memberId2 = joinGroupResponseData2.memberId
+    val generationId2 = joinGroupResponseData2.generationId
 
     // Member 2 syncs. The assigned partition is empty.
-    assertEquals(
-      new SyncGroupResponseData()
-        .setErrorCode(Errors.NONE.code)
-        .setProtocolType("consumer")
-        .setProtocolName("consumer-range")
-        .setAssignment(assignment(List.empty)),
-      syncGroupWithOldProtocol(
-        groupId = groupId,
-        memberId = memberId2,
-        generationId = if (isConsumerAssignmentBatchingEnabled) 2 else 3
-      )
+    val syncGroupResponseData = syncGroupWithOldProtocol(
+      groupId = groupId,
+      memberId = memberId2,
+      generationId = generationId2
     )
+    if (isConsumerAssignorOffloadEnabled &&
+        syncGroupResponseData.errorCode == Errors.REBALANCE_IN_PROGRESS.code) {
+      // When assignor offload is enabled, the target assignment may be updated any time after the
+      // first consumer join. When the target assignment is updated before the classic sync, it
+      // triggers a classic rebalance. Regardless of ordering, the group should downgrade to classic
+      // once the consumer member leaves.
+      assertEquals(
+        new SyncGroupResponseData()
+          .setErrorCode(Errors.REBALANCE_IN_PROGRESS.code),
+        syncGroupResponseData
+      )
+    } else {
+      assertEquals(
+        new SyncGroupResponseData()
+          .setErrorCode(Errors.NONE.code)
+          .setProtocolType("consumer")
+          .setProtocolName("consumer-range")
+          .setAssignment(assignment(List.empty)),
+        syncGroupResponseData
+      )
+    }
 
     // Downgrade the group by leaving member 1.
     leaveGroupWithNewProtocol(
@@ -408,15 +758,30 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
     val instanceId = "instance-id"
 
     // A static member using the consumer protocol joins the group.
-    consumerGroupHeartbeat(
+    val memberId = Uuid.randomUuid.toString
+    var consumerGroupHeartbeatResponse = consumerGroupHeartbeat(
       groupId = groupId,
-      memberId = Uuid.randomUuid.toString,
+      memberId = memberId,
       instanceId = instanceId,
       rebalanceTimeoutMs = 5 * 60 * 1000,
       subscribedTopicNames = List("foo"),
       topicPartitions = List.empty,
       expectedError = Errors.NONE
     )
+
+    // When assignor offload is enabled, the initial assignment is available in a later heartbeat.
+    if (isConsumerAssignorOffloadEnabled) {
+      TestUtils.waitUntilTrue(() => {
+        consumerGroupHeartbeatResponse = consumerGroupHeartbeat(
+          groupId = groupId,
+          memberId = memberId,
+          memberEpoch = consumerGroupHeartbeatResponse.memberEpoch,
+          instanceId = instanceId,
+          expectedError = Errors.NONE
+        )
+        consumerGroupHeartbeatResponse.memberEpoch > 1
+      }, msg = s"Did not receive initial assignment. Last response $consumerGroupHeartbeatResponse.")
+    }
 
     val rejectedResponse = new JoinGroupResponseData()
       .setProtocolName(null)
@@ -555,14 +920,28 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
     )
 
     // The joining request with a consumer group member is accepted.
-    consumerGroupHeartbeat(
+    val memberId2 = Uuid.randomUuid.toString
+    var consumerGroupHeartbeatResponse = consumerGroupHeartbeat(
       groupId = groupId,
-      memberId = Uuid.randomUuid.toString,
+      memberId = memberId2,
       rebalanceTimeoutMs = 5 * 60 * 1000,
       subscribedTopicNames = List("foo"),
       topicPartitions = List.empty,
       expectedError = Errors.NONE
     )
+
+    // When assignor offload is enabled, the initial assignment is available in a later heartbeat.
+    if (isConsumerAssignorOffloadEnabled) {
+      TestUtils.waitUntilTrue(() => {
+        consumerGroupHeartbeatResponse = consumerGroupHeartbeat(
+          groupId = groupId,
+          memberId = memberId2,
+          memberEpoch = consumerGroupHeartbeatResponse.memberEpoch,
+          expectedError = Errors.NONE
+        )
+        consumerGroupHeartbeatResponse.memberEpoch > 1
+      }, msg = s"Did not receive initial assignment. Last response $consumerGroupHeartbeatResponse.")
+    }
 
     // The group has become a consumer group.
     assertEquals(
@@ -577,6 +956,441 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
         statesFilter = List.empty,
         typesFilter = List(Group.GroupType.CONSUMER.toString)
       )
+    )
+  }
+
+  @ClusterTest(
+    serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "upgrade")
+    )
+  )
+  def testUpgradeFromPreparingRebalanceClassicGroup(): Unit = {
+    testUpgradeFromClassicGroup(ClassicGroupState.PREPARING_REBALANCE)
+  }
+
+  @ClusterTest(
+    serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "upgrade")
+    )
+  )
+  def testUpgradeFromCompletingRebalanceClassicGroup(): Unit = {
+    testUpgradeFromClassicGroup(ClassicGroupState.COMPLETING_REBALANCE)
+  }
+
+  @ClusterTest(
+    serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "upgrade")
+    )
+  )
+  def testUpgradeFromStableClassicGroup(): Unit = {
+    testUpgradeFromClassicGroup(ClassicGroupState.STABLE)
+  }
+
+  /**
+   * Tests the upgrade of a classic group at generation 0 when a new member joins with the consumer
+   * protocol.
+   *
+   * No generation has completed, so like a new group, the upgraded group starts with an empty target
+   * assignment at epoch 1 and no member gets epoch 0, which is reserved for joining members. The
+   * classic group is rebalancing, so the upgraded group epoch is bumped to 2 before the new member
+   * bumps it to 3. No protocol has been selected yet, so the classic members take their subscriptions
+   * from their first protocol.
+   *
+   * @see testUpgradeFromClassicGroupAtGenerationZeroFromExistingStaticMember
+   * @see testUpgradeFromClassicGroupAtGenerationZeroFromNewMemberWithEmptyResolvedRegex
+   * @see GroupMetadataManagerTest#testConsumerGroupHeartbeatWithClassicGroupAtGenerationZero()
+   */
+  @ClusterTest(
+    serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "upgrade"),
+      // The initial rebalance of the classic group does not complete during the test.
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.GROUP_INITIAL_REBALANCE_DELAY_MS_CONFIG, value = "600000")
+    )
+  )
+  def testUpgradeFromClassicGroupAtGenerationZero(): Unit = {
+    // Creates the __consumer_offsets topics because it won't be created automatically
+    // in this test because it does not use FindCoordinator API.
+    createOffsetsTopic()
+
+    // Create the topic.
+    createTopic(topic = "foo", numPartitions = 3)
+
+    // Classic member 1 joins the classic group.
+    val groupId = "grp"
+    val protocolNames = List("consumer-range", "consumer-cooperative-sticky")
+    val memberId1 = sendJoinRequest(
+      groupId = groupId,
+      protocolNames = protocolNames,
+      metadata = metadata(List.empty)
+    ).memberId
+    val joinFuture1 = Future {
+      sendJoinRequest(
+        groupId = groupId,
+        memberId = memberId1,
+        protocolNames = protocolNames,
+        metadata = metadata(List.empty)
+      )
+    }
+
+    // The group is in PreparingRebalance until the initial rebalance completes, and it has not
+    // selected a protocol yet.
+    TestUtils.waitUntilTrue(() => {
+      val described = describeGroups(groupIds = List(groupId))
+      ClassicGroupState.PREPARING_REBALANCE.toString == described.head.groupState
+    }, msg = s"The group is not in PREPARING_REBALANCE state.")
+
+    // The joining request with a consumer group member 2 is accepted.
+    val memberId2 = Uuid.randomUuid.toString
+    var response = consumerGroupHeartbeat(
+      groupId = groupId,
+      memberId = memberId2,
+      rebalanceTimeoutMs = 5 * 60 * 1000,
+      subscribedTopicNames = List("foo"),
+      topicPartitions = List.empty,
+      expectedError = Errors.NONE
+    )
+    assertEquals(if (isConsumerAssignorOffloadEnabled) 1 else 3, response.memberEpoch)
+
+    // When assignor offload is enabled, the initial assignment is available in a later heartbeat.
+    if (isConsumerAssignorOffloadEnabled) {
+      TestUtils.waitUntilTrue(() => {
+        response = consumerGroupHeartbeat(
+          groupId = groupId,
+          memberId = memberId2,
+          memberEpoch = response.memberEpoch,
+          expectedError = Errors.NONE
+        )
+        response.memberEpoch > 1
+      }, msg = s"Did not receive initial assignment. Last response $response.")
+    }
+
+    // The pending join request of the classic member is asked to rejoin.
+    assertEquals(Errors.REBALANCE_IN_PROGRESS.code, Await.result(joinFuture1, Duration.Inf).errorCode)
+
+    // The group has become a consumer group.
+    assertEquals(
+      List(
+        new ListGroupsResponseData.ListedGroup()
+          .setGroupId(groupId)
+          .setProtocolType("consumer")
+          .setGroupState(ConsumerGroupState.RECONCILING.toString)
+          .setGroupType(Group.GroupType.CONSUMER.toString)
+      ),
+      listGroups(
+        statesFilter = List.empty,
+        typesFilter = List(Group.GroupType.CONSUMER.toString)
+      )
+    )
+
+    // The classic member keeps its subscription.
+    assertEquals(
+      Map(memberId1 -> List("foo"), memberId2 -> List("foo")),
+      consumerGroupDescribe(List(groupId)).head.members.asScala
+        .map(member => member.memberId -> member.subscribedTopicNames.asScala.toList)
+        .toMap
+    )
+  }
+
+  /**
+   * Tests the upgrade of a classic group at generation 0 by a static member that restarts with the
+   * consumer protocol.
+   *
+   * No generation has completed, so like a new group, the upgraded group starts with an empty target
+   * assignment at epoch 1 and no member gets epoch 0, which is reserved for joining members. The
+   * classic group is rebalancing, so the upgraded group epoch is bumped to 2. The static member
+   * replaces itself with the same subscription, so nothing else bumps the group epoch. No protocol
+   * has been selected yet, so the classic members take their subscriptions from their first protocol.
+   *
+   * @see testUpgradeFromClassicGroupAtGenerationZero
+   * @see GroupMetadataManagerTest#testConsumerGroupHeartbeatWithClassicGroupAtGenerationZeroFromExistingStaticMember()
+   */
+  @ClusterTest(
+    serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "upgrade"),
+      // The initial rebalance of the classic group does not complete during the test.
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.GROUP_INITIAL_REBALANCE_DELAY_MS_CONFIG, value = "600000")
+    )
+  )
+  def testUpgradeFromClassicGroupAtGenerationZeroFromExistingStaticMember(): Unit = {
+    // Creates the __consumer_offsets topics because it won't be created automatically
+    // in this test because it does not use FindCoordinator API.
+    createOffsetsTopic()
+
+    // Create the topic.
+    createTopic(topic = "foo", numPartitions = 3)
+
+    // Static classic member 1 joins the classic group.
+    val groupId = "grp"
+    val instanceId1 = "instance-id-1"
+    val protocolNames = List("consumer-range", "consumer-cooperative-sticky")
+    val joinFuture1 = Future {
+      sendJoinRequest(
+        groupId = groupId,
+        groupInstanceId = instanceId1,
+        protocolNames = protocolNames,
+        metadata = metadata(List.empty)
+      )
+    }
+
+    // The group is in PreparingRebalance until the initial rebalance completes, and it has not
+    // selected a protocol yet.
+    TestUtils.waitUntilTrue(() => {
+      val described = describeGroups(groupIds = List(groupId))
+      ClassicGroupState.PREPARING_REBALANCE.toString == described.head.groupState
+    }, msg = s"The group is not in PREPARING_REBALANCE state.")
+
+    // Static member 1 restarts with the consumer protocol and the same subscription.
+    val newMemberId1 = Uuid.randomUuid.toString
+    var response = consumerGroupHeartbeat(
+      groupId = groupId,
+      memberId = newMemberId1,
+      instanceId = instanceId1,
+      rebalanceTimeoutMs = 5 * 60 * 1000,
+      subscribedTopicNames = List("foo"),
+      topicPartitions = List.empty,
+      expectedError = Errors.NONE
+    )
+    assertEquals(if (isConsumerAssignorOffloadEnabled) 1 else 2, response.memberEpoch)
+
+    // When assignor offload is enabled, the new assignment is available in a later heartbeat.
+    if (isConsumerAssignorOffloadEnabled) {
+      TestUtils.waitUntilTrue(() => {
+        response = consumerGroupHeartbeat(
+          groupId = groupId,
+          memberId = newMemberId1,
+          memberEpoch = response.memberEpoch,
+          instanceId = instanceId1,
+          expectedError = Errors.NONE
+        )
+        response.memberEpoch > 1
+      }, msg = s"Did not receive new assignment. Last response $response.")
+    }
+
+    // The pending join request of the replaced classic member is asked to rejoin.
+    assertEquals(Errors.REBALANCE_IN_PROGRESS.code, Await.result(joinFuture1, Duration.Inf).errorCode)
+
+    // The group has become a consumer group.
+    assertEquals(
+      List(
+        new ListGroupsResponseData.ListedGroup()
+          .setGroupId(groupId)
+          .setProtocolType("consumer")
+          .setGroupState(ConsumerGroupState.STABLE.toString)
+          .setGroupType(Group.GroupType.CONSUMER.toString)
+      ),
+      listGroups(
+        statesFilter = List.empty,
+        typesFilter = List(Group.GroupType.CONSUMER.toString)
+      )
+    )
+
+    // The static member keeps its subscription.
+    assertEquals(
+      Map(newMemberId1 -> List("foo")),
+      consumerGroupDescribe(List(groupId)).head.members.asScala
+        .map(member => member.memberId -> member.subscribedTopicNames.asScala.toList)
+        .toMap
+    )
+  }
+
+  /**
+   * Tests the upgrade of a classic group at generation 0 by a new member that joins with a regex
+   * that resolves to no topics.
+   *
+   * No generation has completed, so like a new group, the upgraded group starts with an empty target
+   * assignment at epoch 1 and no member gets epoch 0, which is reserved for joining members. The
+   * classic group is rebalancing, so the upgraded group epoch is bumped to 2. Neither the join nor
+   * the resolution of the regex bumps the group epoch. No protocol has been selected yet, so the
+   * classic members take their subscriptions from their first protocol.
+   *
+   * @see testUpgradeFromClassicGroupAtGenerationZero
+   * @see GroupMetadataManagerTest#testConsumerGroupHeartbeatWithClassicGroupAtGenerationZeroFromNewMemberWithEmptyResolvedRegex()
+   */
+  @ClusterTest(
+    serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "upgrade"),
+      // The initial rebalance of the classic group does not complete during the test.
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.GROUP_INITIAL_REBALANCE_DELAY_MS_CONFIG, value = "600000")
+    )
+  )
+  def testUpgradeFromClassicGroupAtGenerationZeroFromNewMemberWithEmptyResolvedRegex(): Unit = {
+    // Creates the __consumer_offsets topics because it won't be created automatically
+    // in this test because it does not use FindCoordinator API.
+    createOffsetsTopic()
+
+    // Create the topic.
+    createTopic(topic = "foo", numPartitions = 3)
+
+    // Classic member 1 joins the classic group.
+    val groupId = "grp"
+    val protocolNames = List("consumer-range", "consumer-cooperative-sticky")
+    val memberId1 = sendJoinRequest(
+      groupId = groupId,
+      protocolNames = protocolNames,
+      metadata = metadata(List.empty)
+    ).memberId
+    val joinFuture1 = Future {
+      sendJoinRequest(
+        groupId = groupId,
+        memberId = memberId1,
+        protocolNames = protocolNames,
+        metadata = metadata(List.empty)
+      )
+    }
+
+    // The group is in PreparingRebalance until the initial rebalance completes, and it has not
+    // selected a protocol yet.
+    TestUtils.waitUntilTrue(() => {
+      val described = describeGroups(groupIds = List(groupId))
+      ClassicGroupState.PREPARING_REBALANCE.toString == described.head.groupState
+    }, msg = s"The group is not in PREPARING_REBALANCE state.")
+
+    // The joining request with a consumer group member 2 with a regex that resolves to no topics is
+    // accepted.
+    val memberId2 = Uuid.randomUuid.toString
+    var response = consumerGroupHeartbeat(
+      groupId = groupId,
+      memberId = memberId2,
+      rebalanceTimeoutMs = 5 * 60 * 1000,
+      subscribedTopicRegex = "baz",
+      topicPartitions = List.empty,
+      expectedError = Errors.NONE
+    )
+    assertEquals(if (isConsumerAssignorOffloadEnabled) 1 else 2, response.memberEpoch)
+
+    // When assignor offload is enabled, the initial assignment is available in a later heartbeat.
+    if (isConsumerAssignorOffloadEnabled) {
+      TestUtils.waitUntilTrue(() => {
+        response = consumerGroupHeartbeat(
+          groupId = groupId,
+          memberId = memberId2,
+          memberEpoch = response.memberEpoch,
+          expectedError = Errors.NONE
+        )
+        response.memberEpoch > 1
+      }, msg = s"Did not receive initial assignment. Last response $response.")
+    }
+
+    // The pending join request of the classic member is asked to rejoin.
+    assertEquals(Errors.REBALANCE_IN_PROGRESS.code, Await.result(joinFuture1, Duration.Inf).errorCode)
+
+    // The group has become a consumer group.
+    assertEquals(
+      List(
+        new ListGroupsResponseData.ListedGroup()
+          .setGroupId(groupId)
+          .setProtocolType("consumer")
+          .setGroupState(ConsumerGroupState.RECONCILING.toString)
+          .setGroupType(Group.GroupType.CONSUMER.toString)
+      ),
+      listGroups(
+        statesFilter = List.empty,
+        typesFilter = List(Group.GroupType.CONSUMER.toString)
+      )
+    )
+
+    // The classic member keeps its subscription.
+    assertEquals(
+      Map(memberId1 -> List("foo"), memberId2 -> List.empty),
+      consumerGroupDescribe(List(groupId)).head.members.asScala
+        .map(member => member.memberId -> member.subscribedTopicNames.asScala.toList)
+        .toMap
+    )
+  }
+
+  @ClusterTest(
+    serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "upgrade")
+    )
+  )
+  def testUpgradeFromClassicGroupWithMemberNotSupportingSelectedProtocol(): Unit = {
+    // Creates the __consumer_offsets topics because it won't be created automatically
+    // in this test because it does not use FindCoordinator API.
+    createOffsetsTopic()
+
+    // Create the topic.
+    createTopic(topic = "foo", numPartitions = 3)
+
+    // Classic member 1 joins the classic group, which becomes stable on "consumer-range".
+    val groupId = "grp"
+    val (memberId1, generationId1) = joinDynamicConsumerGroupWithOldProtocol(
+      groupId = groupId,
+      protocolNames = List("consumer-range", "consumer-cooperative-sticky"),
+      metadata = metadata(List.empty),
+      assignment = assignment(List(0, 1, 2))
+    )
+
+    // Classic member 2, which only supports "consumer-cooperative-sticky", joins the group. The
+    // group is in PreparingRebalance, and it still has "consumer-range" as its selected protocol.
+    val protocolNames2 = List("consumer-cooperative-sticky")
+    val memberId2 = sendJoinRequest(
+      groupId = groupId,
+      protocolNames = protocolNames2,
+      metadata = metadata(List.empty)
+    ).memberId
+    val joinFuture2 = Future {
+      sendJoinRequest(
+        groupId = groupId,
+        memberId = memberId2,
+        protocolNames = protocolNames2,
+        metadata = metadata(List.empty)
+      )
+    }
+
+    TestUtils.waitUntilTrue(() => {
+      val described = describeGroups(groupIds = List(groupId))
+      ClassicGroupState.PREPARING_REBALANCE.toString == described.head.groupState
+    }, msg = s"The group is not in PREPARING_REBALANCE state.")
+
+    // The joining request with a consumer group member 3 is accepted.
+    val memberId3 = Uuid.randomUuid.toString
+    var response = consumerGroupHeartbeat(
+      groupId = groupId,
+      memberId = memberId3,
+      rebalanceTimeoutMs = 5 * 60 * 1000,
+      subscribedTopicNames = List("foo"),
+      topicPartitions = List.empty,
+      expectedError = Errors.NONE
+    )
+    assertEquals(if (isConsumerAssignorOffloadEnabled) generationId1 else generationId1 + 2, response.memberEpoch)
+
+    // When assignor offload is enabled, the initial assignment is available in a later heartbeat.
+    if (isConsumerAssignorOffloadEnabled) {
+      TestUtils.waitUntilTrue(() => {
+        response = consumerGroupHeartbeat(
+          groupId = groupId,
+          memberId = memberId3,
+          memberEpoch = response.memberEpoch,
+          expectedError = Errors.NONE
+        )
+        response.memberEpoch > generationId1
+      }, msg = s"Did not receive initial assignment. Last response $response.")
+    }
+
+    // The pending join request of classic member 2 is asked to rejoin.
+    assertEquals(Errors.REBALANCE_IN_PROGRESS.code, Await.result(joinFuture2, Duration.Inf).errorCode)
+
+    // The group has become a consumer group.
+    assertEquals(
+      List(
+        new ListGroupsResponseData.ListedGroup()
+          .setGroupId(groupId)
+          .setProtocolType("consumer")
+          .setGroupState(ConsumerGroupState.RECONCILING.toString)
+          .setGroupType(Group.GroupType.CONSUMER.toString)
+      ),
+      listGroups(
+        statesFilter = List.empty,
+        typesFilter = List(Group.GroupType.CONSUMER.toString)
+      )
+    )
+
+    // Both classic members keep their subscriptions.
+    assertEquals(
+      Map(memberId1 -> List("foo"), memberId2 -> List("foo"), memberId3 -> List("foo")),
+      consumerGroupDescribe(List(groupId)).head.members.asScala
+        .map(member => member.memberId -> member.subscribedTopicNames.asScala.toList)
+        .toMap
     )
   }
 
@@ -619,7 +1433,7 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
     )
 
     // The joining request with a consumer group member is accepted.
-    consumerGroupHeartbeat(
+    var consumerGroupHeartbeatResponse = consumerGroupHeartbeat(
       groupId = groupId,
       memberId = memberId,
       rebalanceTimeoutMs = 5 * 60 * 1000,
@@ -627,6 +1441,19 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
       topicPartitions = List.empty,
       expectedError = Errors.NONE
     )
+
+    // When assignor offload is enabled, the initial assignment is available in a later heartbeat.
+    if (isConsumerAssignorOffloadEnabled) {
+      TestUtils.waitUntilTrue(() => {
+        consumerGroupHeartbeatResponse = consumerGroupHeartbeat(
+          groupId = groupId,
+          memberId = memberId,
+          memberEpoch = consumerGroupHeartbeatResponse.memberEpoch,
+          expectedError = Errors.NONE
+        )
+        consumerGroupHeartbeatResponse.memberEpoch > 1
+      }, msg = s"Did not receive initial assignment. Last response $consumerGroupHeartbeatResponse.")
+    }
 
     // The group has become a consumer group.
     assertEquals(
@@ -742,14 +1569,28 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
     )
 
     // The joining request with a consumer group member is accepted.
-    consumerGroupHeartbeat(
+    val memberId = Uuid.randomUuid.toString
+    var consumerGroupHeartbeatResponse = consumerGroupHeartbeat(
       groupId = groupId,
-      memberId = Uuid.randomUuid.toString,
+      memberId = memberId,
       rebalanceTimeoutMs = 5 * 60 * 1000,
       subscribedTopicNames = List(topicName),
       topicPartitions = List.empty,
       expectedError = Errors.NONE
     )
+
+    // When assignor offload is enabled, the initial assignment is available in a later heartbeat.
+    if (isConsumerAssignorOffloadEnabled) {
+      TestUtils.waitUntilTrue(() => {
+        consumerGroupHeartbeatResponse = consumerGroupHeartbeat(
+          groupId = groupId,
+          memberId = memberId,
+          memberEpoch = consumerGroupHeartbeatResponse.memberEpoch,
+          expectedError = Errors.NONE
+        )
+        consumerGroupHeartbeatResponse.memberEpoch > 1
+      }, msg = s"Did not receive initial assignment. Last response $consumerGroupHeartbeatResponse.")
+    }
 
     // The group has become a consumer group.
     assertEquals(
@@ -816,7 +1657,7 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
       new ConsumerGroupHeartbeatResponseData()
         .setErrorCode(Errors.NONE.code)
         .setMemberId(memberId2)
-        .setMemberEpoch(2)
+        .setMemberEpoch(if (isConsumerAssignorOffloadEnabled) 1 else 2)
         .setHeartbeatIntervalMs(5000)
         .setAssignment(new ConsumerGroupHeartbeatResponseData.Assignment()
           .setTopicPartitions(List.empty.asJava)),
@@ -830,6 +1671,21 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
         expectedError = Errors.NONE
       )
     )
+
+    // When assignor offload is enabled, the assignment is available in a later heartbeat.
+    if (isConsumerAssignorOffloadEnabled) {
+      var consumerGroupHeartbeatResponse: ConsumerGroupHeartbeatResponseData = null
+      TestUtils.waitUntilTrue(() => {
+        consumerGroupHeartbeatResponse = consumerGroupHeartbeat(
+          groupId = groupId,
+          memberId = memberId2,
+          memberEpoch = 1,
+          instanceId = if (useStaticMembers) instanceId2 else null,
+          expectedError = Errors.NONE
+        )
+        consumerGroupHeartbeatResponse.memberEpoch > 1
+      }, msg = s"Did not receive assignment. Last response $consumerGroupHeartbeatResponse.")
+    }
 
     // The group has become a consumer group.
     assertEquals(
@@ -979,7 +1835,7 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
         groupId = groupId,
         memberId = "new-member",
         metadata = metadata(List.empty),
-        protocolName = "consumer-roundrobin"
+        protocolNames = List("consumer-roundrobin")
       )
     )
 
@@ -1175,7 +2031,7 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
       new ConsumerGroupHeartbeatResponseData()
         .setErrorCode(Errors.NONE.code)
         .setMemberId(memberId2)
-        .setMemberEpoch(2)
+        .setMemberEpoch(if (isConsumerAssignorOffloadEnabled) 1 else 2)
         .setHeartbeatIntervalMs(5000)
         .setAssignment(new ConsumerGroupHeartbeatResponseData.Assignment()
           .setTopicPartitions(List.empty.asJava)),
@@ -1189,6 +2045,21 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
         expectedError = Errors.NONE
       )
     )
+
+    // When assignor offload is enabled, the assignment is available in a later heartbeat.
+    if (isConsumerAssignorOffloadEnabled) {
+      var consumerGroupHeartbeatResponse: ConsumerGroupHeartbeatResponseData = null
+      TestUtils.waitUntilTrue(() => {
+        consumerGroupHeartbeatResponse = consumerGroupHeartbeat(
+          groupId = groupId,
+          memberId = memberId2,
+          memberEpoch = 1,
+          instanceId = if (useStaticMembers) instanceId2 else null,
+          expectedError = Errors.NONE
+        )
+        consumerGroupHeartbeatResponse.memberEpoch > 1
+      }, msg = s"Did not receive assignment. Last response $consumerGroupHeartbeatResponse.")
+    }
 
     // The group has become a consumer group.
     assertEquals(
@@ -1403,6 +2274,151 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
         typesFilter = List(Group.GroupType.CLASSIC.toString)
       )
     )
+  }
+
+  /**
+   * Tests the upgrade of a classic group at different stages of a rebalance. The classic group is advanced
+   * from Stable at generation 1 to the given state, then a new member joins with the consumer protocol.
+   *
+   * @param state The state of the classic group when it is upgraded.
+   * @see GroupMetadataManagerTest#testConsumerGroupHeartbeatWithClassicGroup(ClassicGroupState)
+   */
+  private def testUpgradeFromClassicGroup(state: ClassicGroupState): Unit = {
+    // Creates the __consumer_offsets topics because it won't be created automatically
+    // in this test because it does not use FindCoordinator API.
+    createOffsetsTopic()
+
+    // Create the topic.
+    createTopic(topic = "foo", numPartitions = 3)
+
+    // Classic member 1 joins the classic group, which becomes stable at generation 1.
+    val groupId = "grp"
+    val (memberId1, generationId1) = joinDynamicConsumerGroupWithOldProtocol(
+      groupId = groupId,
+      metadata = metadata(List.empty),
+      assignment = assignment(List(0, 1, 2))
+    )
+    assertEquals(1, generationId1)
+
+    // The expected generation of the classic group in the target state.
+    val generationId = state match {
+      case ClassicGroupState.PREPARING_REBALANCE => 1
+      case ClassicGroupState.COMPLETING_REBALANCE => 2 // The generation is bumped after all members rejoin, before they sync.
+      case ClassicGroupState.STABLE => 2
+      case _ => throw new IllegalArgumentException(s"Unexpected state $state")
+    }
+    // The expected group epoch of the upgraded group, before the new member joins and bumps it again.
+    val groupEpoch = state match {
+      case ClassicGroupState.PREPARING_REBALANCE => 2 // Bumped by the upgrade of a rebalancing group.
+      case ClassicGroupState.COMPLETING_REBALANCE => 3 // Bumped by the new generation, then by the upgrade of a rebalancing group.
+      case ClassicGroupState.STABLE => 2
+      case _ => throw new IllegalArgumentException(s"Unexpected state $state")
+    }
+
+    // Advance the group to the target state. Classic member 2 joins, triggering a rebalance.
+    val memberId2 = sendJoinRequest(
+      groupId = groupId,
+      metadata = metadata(List.empty)
+    ).memberId
+    val joinFuture2 = Future {
+      sendJoinRequest(
+        groupId = groupId,
+        memberId = memberId2,
+        metadata = metadata(List.empty)
+      )
+    }
+
+    TestUtils.waitUntilTrue(() => {
+      val described = describeGroups(groupIds = List(groupId))
+      ClassicGroupState.PREPARING_REBALANCE.toString == described.head.groupState
+    }, msg = s"The group is not in PREPARING_REBALANCE state.")
+
+    var syncFuture2: Future[SyncGroupResponseData] = null
+    if (state == ClassicGroupState.COMPLETING_REBALANCE || state == ClassicGroupState.STABLE) {
+      // The leader rejoins. All members have rejoined so the group transitions to COMPLETING_REBALANCE state.
+      val joinResponse1 = sendJoinRequest(
+        groupId = groupId,
+        memberId = memberId1,
+        metadata = metadata(List.empty)
+      )
+      assertEquals(Errors.NONE.code, joinResponse1.errorCode)
+      assertEquals(2, joinResponse1.generationId)
+      assertEquals(Errors.NONE.code, Await.result(joinFuture2, Duration.Inf).errorCode)
+
+      // The follower syncs and waits for the leader's assignment.
+      syncFuture2 = Future {
+        syncGroupWithOldProtocol(
+          groupId = groupId,
+          memberId = memberId2,
+          generationId = 2
+        )
+      }
+    }
+
+    if (state == ClassicGroupState.STABLE) {
+      // The leader syncs with the same assignment.
+      verifySyncGroupWithOldProtocol(
+        groupId = groupId,
+        memberId = memberId1,
+        generationId = 2,
+        assignments = List(
+          new SyncGroupRequestData.SyncGroupRequestAssignment()
+            .setMemberId(memberId1)
+            .setAssignment(assignment(List(0, 1, 2))),
+          new SyncGroupRequestData.SyncGroupRequestAssignment()
+            .setMemberId(memberId2)
+            .setAssignment(assignment(List.empty))
+        ),
+        expectedAssignment = assignment(List(0, 1, 2))
+      )
+      assertEquals(Errors.NONE.code, Await.result(syncFuture2, Duration.Inf).errorCode)
+    }
+
+    assertEquals(state.toString, describeGroups(groupIds = List(groupId)).head.groupState)
+
+    // The joining request with a consumer group member 3 is accepted.
+    val memberId3 = Uuid.randomUuid.toString
+    var response = consumerGroupHeartbeat(
+      groupId = groupId,
+      memberId = memberId3,
+      rebalanceTimeoutMs = 5 * 60 * 1000,
+      subscribedTopicNames = List("foo"),
+      topicPartitions = List.empty,
+      expectedError = Errors.NONE
+    )
+    assertEquals(if (isConsumerAssignorOffloadEnabled) generationId else groupEpoch + 1, response.memberEpoch)
+
+    // When assignor offload is enabled, the initial assignment is available in a later heartbeat.
+    if (isConsumerAssignorOffloadEnabled) {
+      TestUtils.waitUntilTrue(() => {
+        response = consumerGroupHeartbeat(
+          groupId = groupId,
+          memberId = memberId3,
+          memberEpoch = response.memberEpoch,
+          expectedError = Errors.NONE
+        )
+        response.memberEpoch > generationId
+      }, msg = s"Did not receive initial assignment. Last response $response.")
+    }
+
+    // The classic members with pending requests are asked to rejoin.
+    if (state == ClassicGroupState.PREPARING_REBALANCE) {
+      assertEquals(Errors.REBALANCE_IN_PROGRESS.code, Await.result(joinFuture2, Duration.Inf).errorCode)
+    }
+    if (state == ClassicGroupState.COMPLETING_REBALANCE) {
+      assertEquals(Errors.REBALANCE_IN_PROGRESS.code, Await.result(syncFuture2, Duration.Inf).errorCode)
+
+      // The leader received generation 2 in its join response. It syncs after the upgrade and is
+      // asked to rejoin.
+      assertEquals(
+        Errors.REBALANCE_IN_PROGRESS.code,
+        syncGroupWithOldProtocol(
+          groupId = groupId,
+          memberId = memberId1,
+          generationId = 2
+        ).errorCode
+      )
+    }
   }
 
   private def metadata(ownedPartitions: List[Int]): Array[Byte] = {
