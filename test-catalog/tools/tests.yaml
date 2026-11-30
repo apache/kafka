@@ -1072,6 +1072,7 @@ org.apache.kafka.tools.streams.DeleteStreamsGroupTest:
 - testDeleteWithUnrecognizedOption
 - testDeleteWithoutGroupOption
 org.apache.kafka.tools.streams.DescribeStreamsGroupTest:
+- testDescribeEmptyStreamsGroupShowsCommittedOffsets
 - testDescribeNonExistingStreamsGroup
 - testDescribeStreamsGroups
 - testDescribeWithUnrecognizedOption
@@ -1094,6 +1095,8 @@ org.apache.kafka.tools.streams.StreamsGroupCommandTest:
 - testAdminRequestsForResetOffsets
 - testDeleteNonStreamsGroup
 - testDeleteStreamsGroup
+- testDescribeEmptyStreamsGroupShowsCommittedOffsets
+- testDescribeStableStreamsGroupIncludesCommittedUnassignedPartitions
 - testDescribeStreamsGroups
 - testDescribeStreamsGroupsGetOffsets
 - testDescribeStreamsGroupsWithTopologyAvailable
