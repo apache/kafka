@@ -130,7 +130,7 @@ versions += [
   mockOAuth2Server: "2.3.0",
   zinc: "1.12.1",
   // When updating zstd, make sure the compression levels in org.apache.kafka.common.record.CompressionType are still valid
-  zstd: "1.5.7-17",
+  zstd: "1.6.0-1",
   junitPlatform: "1.14.4",
   hdrHistogram: "2.2.2",
   hash4j: "0.22.0"
