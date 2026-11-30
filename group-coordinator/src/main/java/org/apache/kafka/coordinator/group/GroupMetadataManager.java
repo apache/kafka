@@ -1132,8 +1132,7 @@ public class GroupMetadataManager {
         } else if (group.type() == STREAMS) {
             return (StreamsGroup) group;
         } else {
-            // We don't support upgrading/downgrading between protocols at the moment, so
-            // we throw an exception if a group exists with the wrong type.
+            // The replay methods remove a group of another type first, see maybeRemovePreviousGroup.
             throw new IllegalStateException(String.format("Group %s is not a streams group.", groupId));
         }
     }
@@ -1261,14 +1260,11 @@ public class GroupMetadataManager {
             ShareGroup shareGroup = new ShareGroup(snapshotRegistry, groupId);
             groups.put(groupId, shareGroup);
             return shareGroup;
+        } else if (group.type() == SHARE) {
+            return (ShareGroup) group;
         } else {
-            if (group.type() == SHARE) {
-                return (ShareGroup) group;
-            } else {
-                // We don't support upgrading/downgrading between protocols at the moment so
-                // we throw an exception if a group exists with the wrong type.
-                throw new IllegalStateException(String.format("Group %s is not a share group.", groupId));
-            }
+            // The replay methods remove a group of another type first, see maybeRemovePreviousGroup.
+            throw new IllegalStateException(String.format("Group %s is not a share group.", groupId));
         }
     }
 
@@ -6408,9 +6404,11 @@ public class GroupMetadataManager {
         StreamsGroupTopologyValue value
     ) {
         String groupId = key.groupId();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, STREAMS);
+
         StreamsGroup streamsGroup;
         try {
             streamsGroup = getOrMaybeCreatePersistedStreamsGroup(groupId, value != null);
@@ -6636,6 +6634,7 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, CONSUMER);
@@ -6773,6 +6772,7 @@ public class GroupMetadataManager {
         ConsumerGroupMetadataValue value
     ) {
         String groupId = key.groupId();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, CONSUMER);
@@ -6824,6 +6824,7 @@ public class GroupMetadataManager {
         ConsumerGroupPartitionMetadataValue value
     ) {
         String groupId = key.groupId();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, CONSUMER);
@@ -6854,6 +6855,7 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, CONSUMER);
@@ -6886,6 +6888,7 @@ public class GroupMetadataManager {
         ConsumerGroupTargetAssignmentMetadataValue value
     ) {
         String groupId = key.groupId();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, CONSUMER);
@@ -6924,6 +6927,7 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, CONSUMER);
@@ -6975,6 +6979,7 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String regex = key.regularExpression();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, CONSUMER);
@@ -7018,6 +7023,7 @@ public class GroupMetadataManager {
         StreamsGroupMetadataValue value
     ) {
         String groupId = key.groupId();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, STREAMS);
@@ -7078,6 +7084,7 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, SHARE);
@@ -7134,6 +7141,7 @@ public class GroupMetadataManager {
         ShareGroupMetadataValue value
     ) {
         String groupId = key.groupId();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, SHARE);
@@ -7184,6 +7192,7 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, STREAMS);
@@ -7240,6 +7249,7 @@ public class GroupMetadataManager {
         StreamsGroupTargetAssignmentMetadataValue value
     ) {
         String groupId = key.groupId();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, STREAMS);
@@ -7279,6 +7289,7 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, STREAMS);
@@ -7312,6 +7323,7 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, STREAMS);
@@ -7363,6 +7375,7 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, SHARE);
@@ -7395,6 +7408,7 @@ public class GroupMetadataManager {
         ShareGroupTargetAssignmentMetadataValue value
     ) {
         String groupId = key.groupId();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, SHARE);
@@ -7433,6 +7447,7 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, SHARE);
@@ -7478,6 +7493,7 @@ public class GroupMetadataManager {
         ShareGroupStatePartitionMetadataValue value
     ) {
         String groupId = key.groupId();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, SHARE);
@@ -7753,6 +7769,7 @@ public class GroupMetadataManager {
         GroupMetadataValue value
     ) {
         String groupId = key.group();
+
         // A group of another type with this id was deleted before this record was written,
         // and compaction may have removed its tombstones.
         maybeRemovePreviousGroup(groupId, CLASSIC);

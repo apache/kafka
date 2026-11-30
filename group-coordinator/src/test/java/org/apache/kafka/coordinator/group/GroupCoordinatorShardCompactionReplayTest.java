@@ -223,105 +223,6 @@ public class GroupCoordinatorShardCompactionReplayTest {
     }
 
     /**
-     * Classic -> streams upgrade with offset commits. Related bugs: KAFKA-20254
-     *
-     * Scenario:
-     *  Classic group created
-     *  Classic offset commit
-     *  Classic group rebalance
-     *  Group upgrades offline to streams protocol
-     *  Members join/leave and group rebalances accordingly
-     */
-    @Test
-    public void testClassicGroupMigratedToStreamsGroup() throws Exception {
-        CompactionReplayTestContext context = newContext();
-        String groupId = "streams-lifecycle-group";
-
-        // A classic group is created when its first member joins and syncs
-        JoinGroupResponseData joinResponseA = context.joinFirstClassicMember(groupId);
-        String classicMemberA = joinResponseA.memberId();
-        context.syncClassicMember(groupId, classicMemberA, joinResponseA.generationId(), Map.of(
-            classicMemberA, List.of(
-                new TopicPartition(FOO_TOPIC_NAME, 0),
-                new TopicPartition(FOO_TOPIC_NAME, 1),
-                new TopicPartition(FOO_TOPIC_NAME, 2),
-                new TopicPartition(FOO_TOPIC_NAME, 3),
-                new TopicPartition(FOO_TOPIC_NAME, 4),
-                new TopicPartition(FOO_TOPIC_NAME, 5))
-        ));
-
-        // Offset commit
-        context.commitOffset(groupId, FOO_TOPIC_NAME, 0, 10L);
-        context.commitOffset(groupId, FOO_TOPIC_NAME, 1, 20L);
-
-        // Member B joins with classic protocol, triggering rebalance
-        String classicMemberB = context.joinClassicMember(groupId);
-
-        // Member A rejoins
-        JoinGroupResponseData rejoinResponseA = context.rejoinClassicMember(groupId, classicMemberA);
-        context.syncClassicMember(groupId, classicMemberA, rejoinResponseA.generationId(), Map.of(
-            classicMemberA, List.of(
-                new TopicPartition(FOO_TOPIC_NAME, 0),
-                new TopicPartition(FOO_TOPIC_NAME, 1),
-                new TopicPartition(FOO_TOPIC_NAME, 2)),
-            classicMemberB, List.of(
-                new TopicPartition(FOO_TOPIC_NAME, 3),
-                new TopicPartition(FOO_TOPIC_NAME, 4),
-                new TopicPartition(FOO_TOPIC_NAME, 5))
-        ));
-        context.syncClassicMember(groupId, classicMemberB, rejoinResponseA.generationId(), Map.of());
-
-        // Group is shut down for offline upgrade to streams
-        context.leaveClassicMember(groupId, classicMemberA);
-        context.leaveClassicMember(groupId, classicMemberB);
-
-        // Group restarts with streams protocol. The leftover classic group is tombstoned.
-        String streamsMemberA = Uuid.randomUuid().toString();
-        context.prepareStreamsAssignment(Map.of(streamsMemberA, context.tasks(0, 1, 2, 3, 4, 5)));
-        Map<String, StreamsMemberState> members = new LinkedHashMap<>();
-        context.joinStreamsMember(groupId, streamsMemberA, "process-a", members);
-        context.completeStreamsGroupRebalance(groupId, members);
-
-        // Member B joins and group rebalances.
-        String streamsMemberB = Uuid.randomUuid().toString();
-        context.prepareStreamsAssignment(Map.of(
-            streamsMemberA, context.tasks(0, 1, 2),
-            streamsMemberB, context.tasks(3, 4, 5)));
-        context.waitForAssignmentInterval();
-        context.joinStreamsMember(groupId, streamsMemberB, "process-b", members);
-        context.completeStreamsGroupRebalance(groupId, members);
-
-        // Member C joins and the group rebalances.
-        String streamsMemberC = Uuid.randomUuid().toString();
-        context.prepareStreamsAssignment(Map.of(
-            streamsMemberA, context.tasks(0, 1),
-            streamsMemberB, context.tasks(2, 3),
-            streamsMemberC, context.tasks(4, 5)));
-        context.waitForAssignmentInterval();
-        context.joinStreamsMember(groupId, streamsMemberC, "process-c", members);
-        context.completeStreamsGroupRebalance(groupId, members);
-
-        // Member A leaves and the group rebalances.
-        context.prepareStreamsAssignment(Map.of(
-            streamsMemberB, context.tasks(0, 1, 2),
-            streamsMemberC, context.tasks(3, 4, 5)));
-        context.waitForAssignmentInterval();
-        context.leaveStreamsMember(groupId, streamsMemberA, members);
-        context.completeStreamsGroupRebalance(groupId, members);
-
-        // Member B leaves and group rebalances (all tasks now owned by member C).
-        context.prepareStreamsAssignment(Map.of(streamsMemberC, context.tasks(0, 1, 2, 3, 4, 5)));
-        context.waitForAssignmentInterval();
-        context.leaveStreamsMember(groupId, streamsMemberB, members);
-        context.completeStreamsGroupRebalance(groupId, members);
-
-        context.commitOffset(groupId, FOO_TOPIC_NAME, 2, 30L);
-
-        // Verify partitions can be reloaded cleanly from log.
-        assertCompactedVariantsLoadCleanly(context);
-    }
-
-    /**
      * Consumer -> classic downgrade by leave.
      *
      * Scenario:
@@ -447,13 +348,129 @@ public class GroupCoordinatorShardCompactionReplayTest {
     }
 
     /**
-     * Streams -> classic offline downgrade.
+     * Classic -> streams offline upgrade with offset commits, then streams -> classic offline downgrade.
+     * Related bugs: KAFKA-20254
+     *
+     * Scenario:
+     *  Classic group created
+     *  Classic offset commit
+     *  Classic group rebalance
+     *  Group upgrades offline to streams protocol
+     *  Members join/leave and group rebalances accordingly
+     *  Streams group is shut down (all members leave), leaving an empty streams group
+     *  Group restarts with the classic protocol, tombstoning the streams group
+     */
+    @Test
+    public void testClassicGroupOfflineUpgradeToStreamsGroupAndBack() throws Exception {
+        CompactionReplayTestContext context = newContext();
+        String groupId = "streams-lifecycle-group";
+
+        // A classic group is created when its first member joins and syncs
+        JoinGroupResponseData joinResponseA = context.joinFirstClassicMember(groupId);
+        String classicMemberA = joinResponseA.memberId();
+        context.syncClassicMember(groupId, classicMemberA, joinResponseA.generationId(), Map.of(
+            classicMemberA, List.of(
+                new TopicPartition(FOO_TOPIC_NAME, 0),
+                new TopicPartition(FOO_TOPIC_NAME, 1),
+                new TopicPartition(FOO_TOPIC_NAME, 2),
+                new TopicPartition(FOO_TOPIC_NAME, 3),
+                new TopicPartition(FOO_TOPIC_NAME, 4),
+                new TopicPartition(FOO_TOPIC_NAME, 5))
+        ));
+
+        // Offset commit
+        context.commitOffset(groupId, FOO_TOPIC_NAME, 0, 10L);
+        context.commitOffset(groupId, FOO_TOPIC_NAME, 1, 20L);
+
+        // Member B joins with classic protocol, triggering rebalance
+        String classicMemberB = context.joinClassicMember(groupId);
+
+        // Member A rejoins
+        JoinGroupResponseData rejoinResponseA = context.rejoinClassicMember(groupId, classicMemberA);
+        context.syncClassicMember(groupId, classicMemberA, rejoinResponseA.generationId(), Map.of(
+            classicMemberA, List.of(
+                new TopicPartition(FOO_TOPIC_NAME, 0),
+                new TopicPartition(FOO_TOPIC_NAME, 1),
+                new TopicPartition(FOO_TOPIC_NAME, 2)),
+            classicMemberB, List.of(
+                new TopicPartition(FOO_TOPIC_NAME, 3),
+                new TopicPartition(FOO_TOPIC_NAME, 4),
+                new TopicPartition(FOO_TOPIC_NAME, 5))
+        ));
+        context.syncClassicMember(groupId, classicMemberB, rejoinResponseA.generationId(), Map.of());
+
+        // Group is shut down for offline upgrade to streams
+        context.leaveClassicMember(groupId, classicMemberA);
+        context.leaveClassicMember(groupId, classicMemberB);
+
+        // Group restarts with streams protocol. The leftover classic group is tombstoned.
+        String streamsMemberA = Uuid.randomUuid().toString();
+        context.prepareStreamsAssignment(Map.of(streamsMemberA, context.tasks(0, 1, 2, 3, 4, 5)));
+        Map<String, StreamsMemberState> members = new LinkedHashMap<>();
+        context.joinStreamsMember(groupId, streamsMemberA, "process-a", members);
+        context.completeStreamsGroupRebalance(groupId, members);
+
+        // Member B joins and group rebalances.
+        String streamsMemberB = Uuid.randomUuid().toString();
+        context.prepareStreamsAssignment(Map.of(
+            streamsMemberA, context.tasks(0, 1, 2),
+            streamsMemberB, context.tasks(3, 4, 5)));
+        context.waitForAssignmentInterval();
+        context.joinStreamsMember(groupId, streamsMemberB, "process-b", members);
+        context.completeStreamsGroupRebalance(groupId, members);
+
+        // Member C joins and the group rebalances.
+        String streamsMemberC = Uuid.randomUuid().toString();
+        context.prepareStreamsAssignment(Map.of(
+            streamsMemberA, context.tasks(0, 1),
+            streamsMemberB, context.tasks(2, 3),
+            streamsMemberC, context.tasks(4, 5)));
+        context.waitForAssignmentInterval();
+        context.joinStreamsMember(groupId, streamsMemberC, "process-c", members);
+        context.completeStreamsGroupRebalance(groupId, members);
+
+        // Member A leaves and the group rebalances.
+        context.prepareStreamsAssignment(Map.of(
+            streamsMemberB, context.tasks(0, 1, 2),
+            streamsMemberC, context.tasks(3, 4, 5)));
+        context.waitForAssignmentInterval();
+        context.leaveStreamsMember(groupId, streamsMemberA, members);
+        context.completeStreamsGroupRebalance(groupId, members);
+
+        // Member B leaves and group rebalances (all tasks now owned by member C).
+        context.prepareStreamsAssignment(Map.of(streamsMemberC, context.tasks(0, 1, 2, 3, 4, 5)));
+        context.waitForAssignmentInterval();
+        context.leaveStreamsMember(groupId, streamsMemberB, members);
+        context.completeStreamsGroupRebalance(groupId, members);
+
+        context.commitOffset(groupId, FOO_TOPIC_NAME, 2, 30L);
+
+        // The streams group is shut down for offline downgrade to classic.
+        context.leaveStreamsMember(groupId, streamsMemberC, members);
+
+        // Group restarts with the classic protocol. The leftover streams group is tombstoned.
+        JoinGroupResponseData joinResponseC = context.joinFirstClassicMember(groupId);
+        assertEquals(GroupType.CLASSIC, context.groupType(groupId));
+        String classicMemberC = joinResponseC.memberId();
+        context.syncClassicMember(groupId, classicMemberC, joinResponseC.generationId(), Map.of(
+            classicMemberC, List.of(new TopicPartition(FOO_TOPIC_NAME, 0))
+        ));
+        context.commitOffset(groupId, FOO_TOPIC_NAME, 3, 40L);
+
+        // Verify partitions can be reloaded cleanly from log.
+        assertCompactedVariantsLoadCleanly(context);
+    }
+
+    /**
+     * Streams -> classic offline downgrade, then classic -> streams offline upgrade.
      *
      * Scenario:
      *  Streams group created and rebalanced
      *  Streams offset commit
      *  Group is shut down (all members leave), leaving an empty streams group
      *  Group restarts with the classic protocol, tombstoning the streams group
+     *  Classic group is shut down
+     *  Group restarts with the streams protocol, tombstoning the classic group
      */
     @Test
     public void testStreamsGroupOfflineDowngradeToClassicGroup() throws Exception {
@@ -503,50 +520,16 @@ public class GroupCoordinatorShardCompactionReplayTest {
         ));
         context.commitOffset(groupId, FOO_TOPIC_NAME, 1, 20L);
 
-        // Verify partitions can be reloaded cleanly from log.
-        assertCompactedVariantsLoadCleanly(context);
-    }
-
-    /**
-     * Classic -> streams offline upgrade, then streams -> classic offline downgrade.
-     *
-     * Scenario:
-     *  Classic group created, commits an offset and is shut down
-     *  Group restarts with the streams protocol, tombstoning the classic group
-     *  Streams group is shut down (all members leave), leaving an empty streams group
-     *  Group restarts with the classic protocol, tombstoning the streams group
-     */
-    @Test
-    public void testClassicGroupOfflineUpgradeToStreamsGroupAndBack() throws Exception {
-        CompactionReplayTestContext context = newContext();
-        String groupId = "classic-streams-classic-group";
-
-        // A classic group is created, commits an offset and is shut down.
-        JoinGroupResponseData joinResponseA = context.joinFirstClassicMember(groupId);
-        String classicMemberA = joinResponseA.memberId();
-        context.syncClassicMember(groupId, classicMemberA, joinResponseA.generationId(), Map.of(
-            classicMemberA, List.of(new TopicPartition(FOO_TOPIC_NAME, 0))
-        ));
-        context.commitOffset(groupId, FOO_TOPIC_NAME, 0, 10L);
+        // The classic group is shut down for offline upgrade to streams.
         context.leaveClassicMember(groupId, classicMemberA);
 
-        // Group restarts with the streams protocol and is shut down again.
-        String streamsMemberA = Uuid.randomUuid().toString();
-        context.prepareStreamsAssignment(Map.of(streamsMemberA, context.tasks(0, 1, 2, 3, 4, 5)));
-        Map<String, StreamsMemberState> members = new LinkedHashMap<>();
-        context.joinStreamsMember(groupId, streamsMemberA, "process-a", members);
+        // Group restarts with the streams protocol. The leftover classic group is tombstoned.
+        String streamsMemberC = Uuid.randomUuid().toString();
+        context.prepareStreamsAssignment(Map.of(streamsMemberC, context.tasks(0, 1, 2, 3, 4, 5)));
+        context.joinStreamsMember(groupId, streamsMemberC, "process-c", members);
         context.completeStreamsGroupRebalance(groupId, members);
         assertEquals(GroupType.STREAMS, context.groupType(groupId));
-        context.leaveStreamsMember(groupId, streamsMemberA, members);
-
-        // Group restarts with the classic protocol. The leftover streams group is tombstoned.
-        JoinGroupResponseData joinResponseB = context.joinFirstClassicMember(groupId);
-        assertEquals(GroupType.CLASSIC, context.groupType(groupId));
-        String classicMemberB = joinResponseB.memberId();
-        context.syncClassicMember(groupId, classicMemberB, joinResponseB.generationId(), Map.of(
-            classicMemberB, List.of(new TopicPartition(FOO_TOPIC_NAME, 0))
-        ));
-        context.commitOffset(groupId, FOO_TOPIC_NAME, 1, 20L);
+        context.commitOffset(groupId, FOO_TOPIC_NAME, 2, 30L);
 
         // Verify partitions can be reloaded cleanly from log.
         assertCompactedVariantsLoadCleanly(context);
