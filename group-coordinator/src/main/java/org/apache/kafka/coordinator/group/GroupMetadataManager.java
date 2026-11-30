@@ -7829,6 +7829,7 @@ public class GroupMetadataManager {
 
         String groupId = request.groupId();
         String memberId = request.memberId();
+        String groupInstanceId = request.groupInstanceId();
 
         boolean isUnknownMember = memberId.equals(UNKNOWN_MEMBER_ID);
         // Group is created if it does not exist and the member id is UNKNOWN. If the member id
@@ -7856,7 +7857,7 @@ public class GroupMetadataManager {
             return EMPTY_RESULT;
         }
 
-        if (!acceptJoiningMember(group, memberId)) {
+        if (!acceptJoiningMember(group, memberId, groupInstanceId)) {
             group.remove(memberId);
             timer.cancel(classicGroupHeartbeatKey(groupId, memberId));
             responseFuture.complete(new JoinGroupResponseData()
@@ -8862,12 +8863,20 @@ public class GroupMetadataManager {
     /**
      * Checks whether the group can accept a joining member.
      *
-     * @param group      The group.
-     * @param memberId   The member.
+     * @param group             The group.
+     * @param memberId          The member.
+     * @param groupInstanceId   The group instance id.
      *
      * @return whether the group can accept a joining member.
      */
-    private boolean acceptJoiningMember(ClassicGroup group, String memberId) {
+    private boolean acceptJoiningMember(ClassicGroup group, String memberId, String groupInstanceId) {
+        // A member that joins with the group instance id of an existing static member rejoins
+        // as that member, replaces it or is fenced. The group does not grow, so the group size
+        // is not checked.
+        if (group.hasStaticMember(groupInstanceId)) {
+            return true;
+        }
+
         return switch (group.currentState()) {
             case EMPTY, DEAD ->
                 // Always accept the request when the group is empty or dead
@@ -8879,7 +8888,7 @@ public class GroupMetadataManager {
                 // 1) the group size is not reliable as it could already be above the max group size
                 //    if the max group size was reduced.
                 // 2) using the number of awaiting members allows to kick out the last rejoining
-                //    members of the group.
+                //    dynamic members of the group.
                 (group.hasMember(memberId) && group.member(memberId).isAwaitingJoin()) ||
                         group.numAwaitingJoinResponse() < config.classicGroupMaxSize();
             case COMPLETING_REBALANCE, STABLE ->
