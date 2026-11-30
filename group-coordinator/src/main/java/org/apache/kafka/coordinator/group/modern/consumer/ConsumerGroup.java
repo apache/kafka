@@ -62,6 +62,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 import static org.apache.kafka.coordinator.group.Utils.toOptional;
 import static org.apache.kafka.coordinator.group.Utils.toTopicPartitionMap;
@@ -613,38 +614,71 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
      * on {@link ConsumerGroup#serverAssignors} persisted structure
      * but it does not update it.
      *
-     * @param oldMember The old member.
-     * @param newMember The new member.
+     * @param oldMember               The old member.
+     * @param newMember               The new member.
+     * @param configuredAssignorNames The names of the configured assignors in order of preference.
      *
-     * @return An Optional containing the preferred assignor.
+     * @return The preferred assignor.
      */
-    public Optional<String> computePreferredServerAssignor(
+    public String computePreferredServerAssignor(
         ConsumerGroupMember oldMember,
-        ConsumerGroupMember newMember
+        ConsumerGroupMember newMember,
+        List<String> configuredAssignorNames
     ) {
         // Copy the current count and update it.
         Map<String, Integer> counts = new HashMap<>(this.serverAssignors);
         maybeUpdateServerAssignors(counts, oldMember, newMember);
 
-        return counts.entrySet().stream()
-            .max(Map.Entry.comparingByValue())
-            .map(Map.Entry::getKey);
+        return selectPreferredServerAssignor(configuredAssignorNames, counts::get);
     }
 
     /**
+     * @param configuredAssignorNames The names of the configured assignors in order of preference.
+     *
      * @return The preferred assignor for the group.
      */
-    public Optional<String> preferredServerAssignor() {
-        return preferredServerAssignor(Long.MAX_VALUE);
+    public String preferredServerAssignor(List<String> configuredAssignorNames) {
+        return preferredServerAssignor(Long.MAX_VALUE, configuredAssignorNames);
     }
 
     /**
+     * @param committedOffset         The committed offset.
+     * @param configuredAssignorNames The names of the configured assignors in order of preference.
+     *
      * @return The preferred assignor for the group with given offset.
      */
-    public Optional<String> preferredServerAssignor(long committedOffset) {
-        return serverAssignors.entrySet(committedOffset).stream()
-            .max(Map.Entry.comparingByValue())
-            .map(Map.Entry::getKey);
+    public String preferredServerAssignor(long committedOffset, List<String> configuredAssignorNames) {
+        return selectPreferredServerAssignor(
+            configuredAssignorNames,
+            assignorName -> serverAssignors.get(assignorName, committedOffset)
+        );
+    }
+
+    /**
+     * Selects the preferred assignor among the configured assignors. The assignor
+     * with the most votes wins. When several assignors have the same number of
+     * votes, the one that comes first in the configured assignors wins. When none
+     * of them has a vote, the first configured assignor is the default.
+     *
+     * @param configuredAssignorNames The names of the configured assignors in order of preference.
+     * @param votes                   The number of votes of an assignor, or null if it has none.
+     *
+     * @return The preferred assignor.
+     */
+    private static String selectPreferredServerAssignor(
+        List<String> configuredAssignorNames,
+        Function<String, Integer> votes
+    ) {
+        String preferredAssignorName = configuredAssignorNames.get(0);
+        int maxVotes = 0;
+        for (String assignorName : configuredAssignorNames) {
+            Integer assignorVotes = votes.apply(assignorName);
+            if (assignorVotes != null && assignorVotes > maxVotes) {
+                preferredAssignorName = assignorName;
+                maxVotes = assignorVotes;
+            }
+        }
+        return preferredAssignorName;
     }
 
     /**
@@ -1223,12 +1257,12 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
 
     public ConsumerGroupDescribeResponseData.DescribedGroup asDescribedGroup(
         long committedOffset,
-        String defaultAssignor,
+        List<String> configuredAssignorNames,
         CoordinatorMetadataImage image
     ) {
         ConsumerGroupDescribeResponseData.DescribedGroup describedGroup = new ConsumerGroupDescribeResponseData.DescribedGroup()
             .setGroupId(groupId)
-            .setAssignorName(preferredServerAssignor(committedOffset).orElse(defaultAssignor))
+            .setAssignorName(preferredServerAssignor(committedOffset, configuredAssignorNames))
             .setGroupEpoch(groupEpoch.get(committedOffset))
             .setGroupState(state.get(committedOffset).toString())
             .setAssignmentEpoch(targetAssignmentMetadata.get(committedOffset).assignmentEpoch());
@@ -1265,8 +1299,26 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
     ) {
         String groupId = classicGroup.groupId();
         ConsumerGroup consumerGroup = new ConsumerGroup(logContext, snapshotRegistry, groupId);
-        consumerGroup.setGroupEpoch(classicGroup.generationId());
-        consumerGroup.setTargetAssignmentMetadata(classicGroup.generationId(), 0L);
+        // When the classic group is at generation 0, the target assignment epoch is bumped to 1, to keep
+        // new members out of epoch 0 when the assignor is offloaded and the new target assignment is not
+        // ready yet. Epoch 0 is reserved to signal a joining member in consumer group heartbeats and
+        // cannot be given to a member.
+        int targetAssignmentEpoch = Math.max(classicGroup.generationId(), 1);
+        int groupEpoch = switch (classicGroup.currentState()) {
+            case EMPTY, STABLE, DEAD -> targetAssignmentEpoch;
+            case PREPARING_REBALANCE -> targetAssignmentEpoch + 1; // We are expecting a new assignment.
+            case COMPLETING_REBALANCE -> {
+                // We are expecting a new assignment. The generation was already bumped when the join
+                // phase completed, but the members have not received its assignment yet. The members
+                // may have already observed the bumped generation id in their JoinGroup responses and
+                // will send it in their SyncGroup and Heartbeat requests. We must keep the generation id
+                // as their member epoch and the target assignment epoch, and bump the group epoch
+                // a second time to compute a new target assignment.
+                yield targetAssignmentEpoch + 1;
+            }
+        };
+        consumerGroup.setGroupEpoch(groupEpoch);
+        consumerGroup.setTargetAssignmentMetadata(targetAssignmentEpoch, 0L);
 
         classicGroup.allMembers().forEach(classicGroupMember -> {
             // The assigned partition can be empty if the member just joined and has never synced.
@@ -1296,16 +1348,16 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
             // group was in Preparing Rebalance or Completing Rebalance states, the classic members are
             // asked to rejoin the group to re-trigger a rebalance or collect their assignments.
             ConsumerGroupMember newMember = new ConsumerGroupMember.Builder(classicGroupMember.memberId())
-                .setMemberEpoch(classicGroup.generationId())
+                .setMemberEpoch(targetAssignmentEpoch)
                 .setState(MemberState.STABLE)
-                .setPreviousMemberEpoch(classicGroup.generationId())
+                .setPreviousMemberEpoch(targetAssignmentEpoch)
                 .setInstanceId(classicGroupMember.groupInstanceId().orElse(null))
                 .setRackId(toOptional(subscription.rackId()).orElse(null))
                 .setRebalanceTimeoutMs(classicGroupMember.rebalanceTimeoutMs())
                 .setClientId(classicGroupMember.clientId())
                 .setClientHost(classicGroupMember.clientHost())
                 .setSubscribedTopicNames(subscription.topics())
-                .setAssignedPartitions(Utils.toAssignmentWithEpochs(assignedPartitions, classicGroup.generationId()))
+                .setAssignedPartitions(Utils.toAssignmentWithEpochs(assignedPartitions, targetAssignmentEpoch))
                 .setClassicMemberMetadata(
                     new ConsumerGroupMemberMetadataValue.ClassicMemberMetadata()
                         .setSessionTimeoutMs(classicGroupMember.sessionTimeoutMs())
