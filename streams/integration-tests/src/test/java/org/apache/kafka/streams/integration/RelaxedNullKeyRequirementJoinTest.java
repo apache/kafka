@@ -140,11 +140,13 @@ public class RelaxedNullKeyRequirementJoinTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void testRelaxedJoinReachedThroughDiamondKeepsNullKeyRecords(final boolean withHeaders) {
+    void testRelaxedJoinReachedFromTwoRepartitionNodesKeepsNullKeyRecords(final boolean withHeaders) {
         this.withHeaders = withHeaders;
+        // Both repartition nodes reach the join through the shared merge node, so the second one to be finalized
+        // sees an already visited child and must still be kept from dropping null-key records.
         leftStream
-            .mapValues(v -> v)
-            .merge(leftStream.mapValues(v -> v))
+            .repartition()
+            .merge(leftStream.repartition())
             .leftJoin(rightStream.toTable(), JOINER)
             .to(OUT);
         initTopology();
