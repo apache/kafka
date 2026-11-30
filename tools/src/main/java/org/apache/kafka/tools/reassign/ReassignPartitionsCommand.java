@@ -1359,14 +1359,14 @@ public class ReassignPartitionsCommand {
     }
 
     private static List<String> parseTopicsData(String jsonData) throws JsonMappingException {
-        Optional<JsonValue> parsed = Json.parseFull(jsonData);
-        if (parsed.isPresent()) {
-            JsonValue js = parsed.get();
-            Optional<JsonValue> version = js.asJsonObject().get("version");
-            return parseTopicsData(version.isPresent() ? version.get().to(INT) : EARLIEST_TOPICS_JSON_VERSION, js);
-        } else {
+        JsonValue js;
+        try {
+            js = Json.tryParseFull(jsonData);
+        } catch (JsonProcessingException e) {
             throw new AdminOperationException("The input string is not a valid JSON");
         }
+        Optional<JsonValue> version = js.asJsonObject().get("version");
+        return parseTopicsData(version.isPresent() ? version.get().to(INT) : EARLIEST_TOPICS_JSON_VERSION, js);
     }
 
     private static List<String> parseTopicsData(int version, JsonValue js) throws JsonMappingException {

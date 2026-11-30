@@ -32,6 +32,7 @@ import org.apache.kafka.server.util.json.DecodeJson;
 import org.apache.kafka.server.util.json.JsonObject;
 import org.apache.kafka.server.util.json.JsonValue;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonMappingException;
 
 import org.slf4j.Logger;
@@ -195,17 +196,17 @@ public class LeaderElectionCommand {
     }
 
     private static Set<TopicPartition> parseReplicaElectionData(String path) {
-        Optional<JsonValue> jsonFile;
+        JsonValue js;
         try {
-            jsonFile = Json.parseFull(Utils.readFileAsString(path));
-            return jsonFile.map(js -> {
-                try {
-                    return topicPartitions(js);
-                } catch (JsonMappingException e) {
-                    throw new RuntimeException(e);
-                }
-            }).orElseThrow(() -> new AdminOperationException("Replica election data is empty"));
+            js = Json.tryParseFull(Utils.readFileAsString(path));
+        } catch (JsonProcessingException e) {
+            throw new AdminOperationException("Replica election data is empty");
         } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+        try {
+            return topicPartitions(js);
+        } catch (JsonMappingException e) {
             throw new RuntimeException(e);
         }
     }

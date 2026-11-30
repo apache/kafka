@@ -33,8 +33,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Function;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -57,8 +55,8 @@ public class JsonTest {
             "  \"null\": null\n" +
             "}";
 
-    private JsonValue parse(String s) {
-        return Json.parseFull(s).orElseThrow(() -> new RuntimeException("Failed to parse json: " + s));
+    private JsonValue parse(String s) throws JsonProcessingException {
+        return Json.tryParseFull(s);
     }
 
     @Test
@@ -110,14 +108,12 @@ public class JsonTest {
         List<JsonValue> results = new ArrayList<>();
         parse(JSON).asJsonObject().apply("array").asJsonArray().iterator().forEachRemaining(results::add);
 
-        List<JsonValue> expected = Stream.of("4.0", "11.1", "44.5")
-                .map(this::parse)
-                .collect(Collectors.toList());
+        List<JsonValue> expected = List.of(parse("4.0"), parse("11.1"), parse("44.5"));
         assertEquals(expected, results);
     }
 
     @Test
-    public void testJsonValueEquals() {
+    public void testJsonValueEquals() throws JsonProcessingException {
         assertEquals(parse(JSON), parse(JSON));
         assertEquals(parse("{\"blue\": true, \"red\": false}"), parse("{\"red\": false, \"blue\": true}"));
         assertNotEquals(parse("{\"blue\": true, \"red\": true}"), parse("{\"red\": false, \"blue\": true}"));
@@ -135,20 +131,20 @@ public class JsonTest {
     }
 
     @Test
-    public void testJsonValueToString() {
+    public void testJsonValueToString() throws JsonProcessingException {
         String js = "{\"boolean\":false,\"int\":1234,\"array\":[4.0,11.1,44.5],\"object\":{\"a\":true,\"b\":false}}";
         assertEquals(js, parse(js).toString());
     }
 
     @Test
-    public void testDecodeBoolean() throws JsonMappingException {
+    public void testDecodeBoolean() throws JsonProcessingException {
         DecodeJson.DecodeBoolean decodeJson = new DecodeJson.DecodeBoolean();
         assertTo(false, decodeJson, jsonObject -> jsonObject.get("boolean").get());
         assertToFails(decodeJson, jsonObject -> jsonObject.get("int").get());
     }
 
     @Test
-    public void testDecodeString() throws JsonMappingException {
+    public void testDecodeString() throws JsonProcessingException {
         DecodeJson.DecodeString decodeJson = new DecodeJson.DecodeString();
         assertTo("string", decodeJson, jsonObject -> jsonObject.get("string").get());
         assertTo("123", decodeJson, jsonObject -> jsonObject.get("number_as_string").get());
@@ -157,14 +153,14 @@ public class JsonTest {
     }
 
     @Test
-    public void testDecodeInt() throws JsonMappingException {
+    public void testDecodeInt() throws JsonProcessingException {
         DecodeJson.DecodeInteger decodeJson = new DecodeJson.DecodeInteger();
         assertTo(1234, decodeJson, jsonObject -> jsonObject.get("int").get());
         assertToFails(decodeJson, jsonObject -> jsonObject.get("long").get());
     }
 
     @Test
-    public void testDecodeLong() throws JsonMappingException {
+    public void testDecodeLong() throws JsonProcessingException {
         DecodeJson.DecodeLong decodeJson = new DecodeJson.DecodeLong();
         assertTo(3000000000L, decodeJson, jsonObject -> jsonObject.get("long").get());
         assertTo(1234L, decodeJson, jsonObject -> jsonObject.get("int").get());
@@ -172,7 +168,7 @@ public class JsonTest {
     }
 
     @Test
-    public void testDecodeDouble() throws JsonMappingException {
+    public void testDecodeDouble() throws JsonProcessingException {
         DecodeJson.DecodeDouble decodeJson = new DecodeJson.DecodeDouble();
         assertTo(16.244355, decodeJson, jsonObject -> jsonObject.get("double").get());
         assertTo(1234.0, decodeJson, jsonObject -> jsonObject.get("int").get());
@@ -181,7 +177,7 @@ public class JsonTest {
     }
 
     @Test
-    public void testDecodeSeq() throws JsonMappingException {
+    public void testDecodeSeq() throws JsonProcessingException {
         DecodeJson<List<Double>> decodeJson = DecodeJson.decodeList(new DecodeJson.DecodeDouble());
         assertTo(List.of(4.0, 11.1, 44.5), decodeJson, jsonObject -> jsonObject.get("array").get());
         assertToFails(decodeJson, jsonObject -> jsonObject.get("string").get());
@@ -190,7 +186,7 @@ public class JsonTest {
     }
 
     @Test
-    public void testDecodeMap() throws JsonMappingException {
+    public void testDecodeMap() throws JsonProcessingException {
         DecodeJson<Map<String, Boolean>> decodeJson = DecodeJson.decodeMap(new DecodeJson.DecodeBoolean());
         HashMap<String, Boolean> stringBooleanMap = new HashMap<>();
         stringBooleanMap.put("a", true);
@@ -202,18 +198,18 @@ public class JsonTest {
     }
 
     @Test
-    public void testDecodeOptional() throws JsonMappingException {
+    public void testDecodeOptional() throws JsonProcessingException {
         DecodeJson<Optional<Integer>> decodeJson = DecodeJson.decodeOptional(new DecodeJson.DecodeInteger());
         assertTo(Optional.empty(), decodeJson, jsonObject -> jsonObject.get("null").get());
         assertTo(Optional.of(1234), decodeJson, jsonObject -> jsonObject.get("int").get());
         assertToFails(DecodeJson.decodeOptional(new DecodeJson.DecodeString()), jsonObject -> jsonObject.get("int").get());
     }
-    private <T> void assertTo(T expected, DecodeJson<T> decodeJson, Function<JsonObject, JsonValue> jsonValue) throws JsonMappingException {
+    private <T> void assertTo(T expected, DecodeJson<T> decodeJson, Function<JsonObject, JsonValue> jsonValue) throws JsonProcessingException {
         JsonValue parsed = jsonValue.apply(parse(JSON).asJsonObject());
         assertEquals(expected, parsed.to(decodeJson));
     }
 
-    private <T> void assertToFails(DecodeJson<T> decoder, Function<JsonObject, JsonValue> jsonValue) throws JsonMappingException {
+    private <T> void assertToFails(DecodeJson<T> decoder, Function<JsonObject, JsonValue> jsonValue) throws JsonProcessingException {
         JsonObject obj = parse(JSON).asJsonObject();
         JsonValue parsed = jsonValue.apply(obj);
         assertThrows(JsonMappingException.class, () -> parsed.to(decoder));
