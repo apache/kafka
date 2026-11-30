@@ -53,6 +53,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -156,28 +157,6 @@ public class TierStateMachine {
         }
     }
 
-    private byte[] readProducerSnapshot(RemoteLogManager rlm,
-                                        RemoteLogSegmentMetadata remoteLogSegmentMetadata) throws IOException, RemoteStorageException {
-        try (InputStream inputStream = rlm.storageManager().fetchIndex(remoteLogSegmentMetadata, RemoteStorageManager.IndexType.PRODUCER_SNAPSHOT)) {
-            return inputStream.readAllBytes();
-        }
-    }
-
-    private void buildProducerSnapshotFile(UnifiedLog unifiedLog,
-                                           long nextOffset,
-                                           byte[] producerSnapshot) throws IOException {
-        // Restore producer snapshot
-        File snapshotFile = LogFileUtils.producerSnapshotFile(unifiedLog.dir(), nextOffset);
-        Path tmpSnapshotFile = Paths.get(snapshotFile.getAbsolutePath() + ".tmp");
-        // Write it to the snapshot file in atomic manner.
-        Files.write(tmpSnapshotFile, producerSnapshot);
-        Utils.atomicMoveWithFallback(tmpSnapshotFile, snapshotFile.toPath(), false);
-
-        // Reload producer snapshots.
-        unifiedLog.producerStateManager().truncateFullyAndReloadSnapshots();
-        unifiedLog.loadProducerState(nextOffset);
-    }
-
     /**
      * It tries to build the required state for this partition from leader and remote storage so that it can start
      * fetching records from the leader. The return value is the next offset to fetch from the leader, which is the
@@ -249,7 +228,12 @@ public class TierStateMachine {
         // Read everything needed from remote storage before modifying the local log, so that a failed read
         // leaves the local log and its leader epoch cache untouched and the next fetch retries this state machine.
         List<EpochEntry> epochs = readLeaderEpochCheckpoint(rlm, remoteLogSegmentMetadata);
-        byte[] producerSnapshot = readProducerSnapshot(rlm, remoteLogSegmentMetadata);
+        // Download the producer snapshot to a temp file. It is moved to the snapshot file after the truncation.
+        File snapshotFile = LogFileUtils.producerSnapshotFile(unifiedLog.dir(), nextOffset);
+        Path tmpSnapshotFile = Paths.get(snapshotFile.getAbsolutePath() + ".tmp");
+        try (InputStream inputStream = rlm.storageManager().fetchIndex(remoteLogSegmentMetadata, RemoteStorageManager.IndexType.PRODUCER_SNAPSHOT)) {
+            Files.copy(inputStream, tmpSnapshotFile, StandardCopyOption.REPLACE_EXISTING);
+        }
 
         // Truncate the existing local log, then restore the leader epoch cache and the producer snapshot.
         Partition partition = replicaMgr.getPartitionOrException(topicPartition);
@@ -263,7 +247,12 @@ public class TierStateMachine {
 
         log.info("Updated the epoch cache from remote tier till offset: {} with size: {} for {}", leaderLocalLogStartOffset, epochs.size(), partition);
 
-        buildProducerSnapshotFile(unifiedLog, nextOffset, producerSnapshot);
+        // Restore producer snapshot. Move it to the snapshot file in atomic manner.
+        Utils.atomicMoveWithFallback(tmpSnapshotFile, snapshotFile.toPath(), false);
+
+        // Reload producer snapshots.
+        unifiedLog.producerStateManager().truncateFullyAndReloadSnapshots();
+        unifiedLog.loadProducerState(nextOffset);
 
         log.debug("Built the leader epoch cache and producer snapshots from remote tier for {}, " +
                         "with active producers size: {}, leaderLogStartOffset: {}, and logEndOffset: {}",
