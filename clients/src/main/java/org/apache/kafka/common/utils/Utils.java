@@ -109,8 +109,8 @@ public final class Utils {
     private static final Pattern VALID_HOST_CHARACTERS = Pattern.compile("([0-9a-zA-Z\\-%._:]*)");
 
     // Prints up to 2 decimal digits. Used for human-readable printing
-    private static final DecimalFormat TWO_DIGIT_FORMAT = new DecimalFormat("0.##",
-        DecimalFormatSymbols.getInstance(Locale.ENGLISH));
+    private static final ThreadLocal<DecimalFormat> TWO_DIGIT_FORMAT = ThreadLocal.withInitial(
+        () -> new DecimalFormat("0.##", DecimalFormatSymbols.getInstance(Locale.ENGLISH)));
 
     private static final String[] BYTE_SCALE_SUFFIXES = new String[] {"B", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"};
 
@@ -602,7 +602,7 @@ public final class Utils {
         int ordinal = (int) Math.floor(Math.log(asDouble) / Math.log(1024.0));
         double scale = Math.pow(1024.0, ordinal);
         double scaled = asDouble / scale;
-        String formatted = TWO_DIGIT_FORMAT.format(scaled);
+        String formatted = TWO_DIGIT_FORMAT.get().format(scaled);
         try {
             return formatted + " " + BYTE_SCALE_SUFFIXES[ordinal];
         } catch (IndexOutOfBoundsException e) {
@@ -952,47 +952,40 @@ public final class Utils {
             }
         } finally {
             if (needFlushParentDir) {
-                flushDir(target.toAbsolutePath().normalize().getParent());
+                flushPath(target.toAbsolutePath().normalize().getParent());
             }
         }
     }
 
     /**
-     * Flushes dirty directories to guarantee crash consistency.
+     * Flushes the dirty file or directory at the given path to guarantee crash consistency.
      * <p>
-     * Note: We don't fsync directories on Windows OS because otherwise it'll throw AccessDeniedException (KAFKA-13391)
+     * This is a no-op if the path is {@code null}.
+     * <p>
+     * Note: We don't fsync on Windows OS and z/OS because otherwise it'll throw AccessDeniedException (KAFKA-13391)
      *
-     * @throws IOException if flushing the directory fails.
+     * @throws NoSuchFileException if the path does not exist.
+     * @throws IOException if flushing the path fails.
      */
-    public static void flushDir(Path path) throws IOException {
+    public static void flushPath(Path path) throws IOException {
         if (path != null && !OperatingSystem.IS_WINDOWS && !OperatingSystem.IS_ZOS) {
-            try (FileChannel dir = FileChannel.open(path, StandardOpenOption.READ)) {
-                dir.force(true);
+            try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ)) {
+                channel.force(true);
             }
         }
     }
 
     /**
-     * Flushes dirty directories to guarantee crash consistency with swallowing {@link NoSuchFileException}
+     * Flushes the dirty file or directory at the given path to guarantee crash consistency,
+     * swallowing {@link NoSuchFileException} if the path does not exist.
      *
-     * @throws IOException if flushing the directory fails.
+     * @throws IOException if flushing the path fails.
      */
-    public static void flushDirIfExists(Path path) throws IOException {
+    public static void flushPathIfExists(Path path) throws IOException {
         try {
-            flushDir(path);
+            flushPath(path);
         } catch (NoSuchFileException e) {
-            log.warn("Failed to flush directory {}", path);
-        }
-    }
-
-    /**
-     * Flushes dirty file with swallowing {@link NoSuchFileException}
-     */
-    public static void flushFileIfExists(Path path) throws IOException {
-        try (FileChannel fileChannel = FileChannel.open(path, StandardOpenOption.READ)) {
-            fileChannel.force(true);
-        } catch (NoSuchFileException e) {
-            log.warn("Failed to flush file {}", path, e);
+            log.debug("Skipped flushing {} since it no longer exists", path);
         }
     }
 
@@ -1025,15 +1018,15 @@ public final class Utils {
     }
 
     public static void swallow(final SwallowAction code) {
-        swallow(log, Level.WARN, "Exception while execution the action", code, null);
+        swallow(log, Level.WARN, "Exception while executing the action", code, null);
     }
 
     public static void swallow(final Logger log, final SwallowAction code) {
-        swallow(log, Level.WARN, "Exception while execution the action", code, null);
+        swallow(log, Level.WARN, "Exception while executing the action", code, null);
     }
 
     public static void swallow(final Logger log, final Level level, final SwallowAction code) {
-        swallow(log, level, "Exception while execution the action", code, null);
+        swallow(log, level, "Exception while executing the action", code, null);
     }
 
     public static void swallow(final Logger log, final Level level, final String errorMessage, final SwallowAction code) {

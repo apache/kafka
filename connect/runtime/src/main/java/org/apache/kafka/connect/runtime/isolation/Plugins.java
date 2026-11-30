@@ -20,7 +20,6 @@ import org.apache.kafka.common.Configurable;
 import org.apache.kafka.common.config.AbstractConfig;
 import org.apache.kafka.common.config.provider.ConfigProvider;
 import org.apache.kafka.common.utils.Utils;
-import org.apache.kafka.connect.components.ConnectPlugin;
 import org.apache.kafka.connect.components.Versioned;
 import org.apache.kafka.connect.connector.Connector;
 import org.apache.kafka.connect.connector.Task;
@@ -474,6 +473,9 @@ public class Plugins {
                 Converter.class, classLoaderUsage, scanResult.converters());
         try (LoaderSwap loaderSwap = safeLoaderSwapper().apply(plugin.getClass().getClassLoader())) {
             plugin.configure(converterConfig, isKeyConverter);
+        } catch (RuntimeException | Error e) {
+            Utils.closeQuietly(plugin, "converter");
+            throw e;
         }
         return plugin;
     }
@@ -497,10 +499,13 @@ public class Plugins {
             throw new ConnectException("Failed to load internal converter class " + className);
         }
 
-        Converter plugin;
+        Converter plugin = null;
         try (LoaderSwap loaderSwap = withClassLoader(klass.getClassLoader())) {
             plugin = newPlugin(klass);
             plugin.configure(converterConfig, isKey);
+        } catch (RuntimeException | Error e) {
+            Utils.closeQuietly(plugin, "converter");
+            throw e;
         }
         return plugin;
     }
@@ -549,6 +554,9 @@ public class Plugins {
 
         try (LoaderSwap loaderSwap = safeLoaderSwapper().apply(plugin.getClass().getClassLoader())) {
             plugin.configure(converterConfig);
+        } catch (RuntimeException | Error e) {
+            Utils.closeQuietly(plugin, "header converter");
+            throw e;
         }
         return plugin;
     }
@@ -628,18 +636,21 @@ public class Plugins {
         Map<String, Object> configProviderConfig = config.originalsWithPrefix(configPrefix);
         try (LoaderSwap loaderSwap = safeLoaderSwapper().apply(plugin.getClass().getClassLoader())) {
             plugin.configure(configProviderConfig);
+        } catch (RuntimeException | Error e) {
+            Utils.closeQuietly(plugin, "config provider");
+            throw e;
         }
         return plugin;
     }
 
     /**
      * If the given class names are available in the classloader, return a list of new configured
-     * instances. If the instances implement {@link Configurable}, they are configured with provided {@param config}
+     * instances. If the instances implement {@link Configurable}, they are configured with provided {@code config}
      *
      * @param klassNames         the list of class names of plugins that needs to instantiated and configured
      * @param config             the configuration containing the {@link org.apache.kafka.connect.runtime.Worker}'s configuration; may not be {@code null}
      * @param pluginKlass        the type of the plugin class that is being instantiated
-     * @return the instantiated and configured list of plugins of type <T>; empty list if the {@param klassNames} is {@code null} or empty
+     * @return the instantiated and configured list of plugins of type <T>; empty list if the {@code klassNames} is {@code null} or empty
      * @throws ConnectException if the implementation class could not be found
      */
     public <T> List<T> newPlugins(List<String> klassNames, AbstractConfig config, Class<T> pluginKlass) {
@@ -666,11 +677,6 @@ public class Plugins {
             plugin = newPlugin(klass);
             if (plugin instanceof Versioned versionedPlugin) {
                 if (Utils.isBlank(versionedPlugin.version())) {
-                    throw new ConnectException("Version not defined for '" + klassName + "'");
-                }
-            }
-            if (plugin instanceof ConnectPlugin connectPlugin) {
-                if (Utils.isBlank(connectPlugin.version())) {
                     throw new ConnectException("Version not defined for '" + klassName + "'");
                 }
             }

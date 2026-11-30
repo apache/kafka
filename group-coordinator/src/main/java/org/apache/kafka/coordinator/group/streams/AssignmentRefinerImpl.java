@@ -16,11 +16,14 @@
  */
 package org.apache.kafka.coordinator.group.streams;
 
+import org.apache.kafka.common.utils.internals.PrimitiveRef;
+import org.apache.kafka.coordinator.group.Utils;
 import org.apache.kafka.coordinator.group.streams.assignor.TaskId;
 import org.apache.kafka.coordinator.group.streams.topics.ConfiguredSubtopology;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -39,8 +42,10 @@ import java.util.function.Consumer;
  * behind a warm-up task, so that the task keeps running on its current owner while its target owner restores the
  * state.
  *
- * <p>{@link #refine} returns the target assignment unchanged, like {@link NoOpAssignmentRefiner} for now,
- * because this class is still a work in progress and not used yet.
+ * <p>{@link #refine} runs the derivation in five passes: index what the members hold today and how loaded their
+ * processes are, decide per task whether its migration completes now or waits behind a warm-up task, spend the
+ * warm-up budget on the migrations that wait, hold back the standby placements that collide with those decisions,
+ * and assemble the result as the target assignment plus the patches all of that implies.
  */
 public class AssignmentRefinerImpl implements AssignmentRefiner {
 
@@ -49,11 +54,46 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         Map<String, StreamsGroupMember> members,
         Map<String, TasksTuple> targetAssignment,
         Map<String, MemberTaskOffsets> taskOffsets,
+        Map<String, Integer> heartbeatVersions,
+        boolean keepActiveTasks,
         SortedMap<String, ConfiguredSubtopology> subtopologies,
         int numWarmupReplicas,
         long acceptableRecoveryLag
     ) {
-        return targetAssignment;
+        if (numWarmupReplicas == 0) {
+            return targetAssignment;
+        }
+
+        final Set<String> statefulSubtopologies = statefulSubtopologies(subtopologies);
+        final CurrentAssignmentIndex currentAssignment =
+            indexCurrentAssignment(members, taskOffsets, statefulSubtopologies, acceptableRecoveryLag);
+        final TargetStandbyHolders targetStandbyHolders =
+            new TargetStandbyHolders(targetAssignment, statefulSubtopologies);
+        final TaskDecisions decisions = analyzeTasks(
+            currentAssignment,
+            targetAssignment,
+            targetStandbyHolders,
+            members,
+            heartbeatVersions,
+            keepActiveTasks,
+            statefulSubtopologies
+        );
+        if (decisions.stagedMigrations().isEmpty()) {
+            // Nothing is held back, so the remaining passes would patch nothing: warm-up tasks and withheld standbys
+            // only ever follow from a staged migration, and a granted task needs no patch (see assemble).
+            return targetAssignment;
+        }
+        final WarmupPlan warmupPlan = planWarmups(
+            decisions,
+            currentAssignment,
+            members,
+            heartbeatVersions.keySet().containsAll(members.keySet()),
+            numWarmupReplicas
+        );
+        final SortedMap<String, SortedSet<TaskId>> withheldStandbys = filterStandbys(
+            targetAssignment, targetStandbyHolders, currentAssignment, decisions, warmupPlan, members, statefulSubtopologies);
+
+        return assemble(targetAssignment, currentAssignment, decisions, warmupPlan, withheldStandbys);
     }
 
     /**
@@ -68,49 +108,94 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      * already under way. The process it occupies until the revocation completes needs no tracking either, because the
      * reconciler refuses to grant a role for a task the process still holds.
      *
+     * <p>A member also reports offsets for tasks it holds no role for, from the state directories an earlier
+     * incarnation left on disk. Those reports are indexed per process as {@link CurrentAssignmentIndex#onDiskByProcess}
+     * and are what lets the case analysis hand such a task straight back to the process that can reopen it.
+     *
+     * <p>The same pass counts each process's load ({@link CurrentAssignmentIndex#processLoad}), from the same tasks.
+     *
      * @param members
      *        All members of the group.
      * @param taskOffsets
      *        The latest changelog offsets/end-offsets reported by the members.
-     * @param subtopologies
-     *        The resolved subtopologies, which tell whether a subtopology is stateful.
+     * @param statefulSubtopologies
+     *        The IDs of the stateful subtopologies.
      * @param acceptableRecoveryLag
-     *        The lag at or below which a copy counts as caught up.
+     *        The lag at or below which a task's state counts as caught up.
      *
      * @return The current assignment, indexed by task.
      */
     static CurrentAssignmentIndex indexCurrentAssignment(
         final Map<String, StreamsGroupMember> members,
         final Map<String, MemberTaskOffsets> taskOffsets,
-        final SortedMap<String, ConfiguredSubtopology> subtopologies,
+        final Set<String> statefulSubtopologies,
         final long acceptableRecoveryLag
     ) {
         final Map<TaskId, ActiveHolder> activeHolder = new HashMap<>();
         final Map<TaskId, List<TaskCopy>> taskCopies = new HashMap<>();
+        final Map<String, Set<TaskId>> reportedByProcess = new HashMap<>();
+        final Map<String, Set<TaskId>> heldByProcess = new HashMap<>();
+        final Map<String, ProcessLoad> processLoad = new HashMap<>();
 
         for (final StreamsGroupMember member : members.values()) {
             final MemberTaskOffsets offsets = taskOffsets.getOrDefault(member.memberId(), MemberTaskOffsets.EMPTY);
+            final Set<TaskId> heldOnProcess = heldByProcess.computeIfAbsent(member.processId(), __ -> new HashSet<>());
+            // Counted rather than read off heldOnProcess, so that the load does not depend on the invariant that
+            // a process never holds two copies of one task.
+            final PrimitiveRef.IntRef statefulTaskCount = PrimitiveRef.ofInt(0);
 
             forEachStatefulActiveTask(
                 member.assignedTasks().activeTasksWithEpochs(),
-                subtopologies,
-                task -> activeHolder.put(task, new ActiveHolder(member.memberId(), !isRestoring(offsets, task)))
+                statefulSubtopologies,
+                task -> {
+                    activeHolder.put(task, new ActiveHolder(
+                        member.memberId(),
+                        isRestoring(offsets, task),
+                        isCaughtUp(offsets, task, acceptableRecoveryLag)
+                    ));
+                    heldOnProcess.add(task);
+                    statefulTaskCount.value++;
+                }
             );
 
             forEachStatefulTask(
                 member.assignedTasks().standbyTasks(),
-                subtopologies,
-                task -> addTaskCopy(taskCopies, task, member, TaskRole.STANDBY, offsets, acceptableRecoveryLag)
+                statefulSubtopologies,
+                task -> {
+                    addTaskCopy(taskCopies, task, member, TaskRole.STANDBY, offsets, acceptableRecoveryLag);
+                    heldOnProcess.add(task);
+                    statefulTaskCount.value++;
+                }
             );
 
             forEachStatefulTask(
                 member.assignedTasks().warmupTasks(),
-                subtopologies,
-                task -> addTaskCopy(taskCopies, task, member, TaskRole.WARMUP, offsets, acceptableRecoveryLag)
+                statefulSubtopologies,
+                task -> {
+                    addTaskCopy(taskCopies, task, member, TaskRole.WARMUP, offsets, acceptableRecoveryLag);
+                    heldOnProcess.add(task);
+                    statefulTaskCount.value++;
+                }
             );
+
+            forEachStatefulReportedTask(
+                offsets.taskOffsets(),
+                statefulSubtopologies,
+                task -> reportedByProcess.computeIfAbsent(member.processId(), __ -> new HashSet<>()).add(task)
+            );
+
+            processLoad.merge(member.processId(), new ProcessLoad(statefulTaskCount.value, 1), ProcessLoad::plus);
         }
 
-        return new CurrentAssignmentIndex(activeHolder, taskCopies);
+        final Map<String, Set<TaskId>> onDiskByProcess = Utils.newHashMap(reportedByProcess.size());
+        reportedByProcess.forEach((processId, reported) -> {
+            reported.removeAll(heldByProcess.getOrDefault(processId, Set.of()));
+            if (!reported.isEmpty()) {
+                onDiskByProcess.put(processId, reported);
+            }
+        });
+
+        return new CurrentAssignmentIndex(activeHolder, taskCopies, onDiskByProcess, processLoad);
     }
 
     /**
@@ -130,80 +215,50 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
     }
 
     /**
-     * Indexes how loaded each process is, for the order in which the warmup budget pass funds warm-up tasks.
-     * The load of a process is its stateful task count over the number of members it runs -- the same shape as the task
-     * assignor's own {@code ProcessState.load()}, so that both layers rank processes comparably.
-     *
-     * <p><b>Only stateful tasks are counted.</b>
-     *
-     * <p>A process running nothing but stateless tasks therefore has a load of zero, which is the right answer:
-     * the target assignment has already chosen every target owner, and this order only decides which of those
-     * migrations is funded first, never where a task goes.
-     *
-     * <p>The count covers the tasks a member has been granted ({@link StreamsGroupMember#assignedTasks()}).
-     * A task on its way out ({@link StreamsGroupMember#tasksPendingRevocation()}) is no part of the load.
-     *
-     * @param members
-     *        All members of the group.
-     * @param subtopologies
-     *        The resolved subtopologies, which tell whether a subtopology is stateful.
-     *
-     * @return The load of every process running at least one member, indexed by process ID.
-     */
-    static Map<String, ProcessLoad> indexProcessLoad(
-        final Map<String, StreamsGroupMember> members,
-        final SortedMap<String, ConfiguredSubtopology> subtopologies
-    ) {
-        final Map<String, Integer> memberCounts = new HashMap<>();
-        final Map<String, Integer> statefulTaskCounts = new HashMap<>();
-
-        for (final StreamsGroupMember member : members.values()) {
-            final String processId = member.processId();
-            memberCounts.merge(processId, 1, Integer::sum);
-
-            final Consumer<TaskId> count = task -> statefulTaskCounts.merge(processId, 1, Integer::sum);
-            forEachStatefulActiveTask(member.assignedTasks().activeTasksWithEpochs(), subtopologies, count);
-            forEachStatefulTask(member.assignedTasks().standbyTasks(), subtopologies, count);
-            forEachStatefulTask(member.assignedTasks().warmupTasks(), subtopologies, count);
-        }
-
-        final Map<String, ProcessLoad> processLoad = new HashMap<>(memberCounts.size());
-        memberCounts.forEach((processId, memberCount) ->
-            processLoad.put(processId, new ProcessLoad(statefulTaskCounts.getOrDefault(processId, 0), memberCount)));
-        return processLoad;
-    }
-
-    /**
      * Decides, for every stateful task which does not match its target assignment owner yet, whether
      * the migration has to be staged behind a warm-up task or can be completed in this step.
      *
-     * <p>A task is <b>staged</b> only when all of the following hold: somebody is <em>processing</em> it today, the
-     * target owner is somebody else, and the target is still not caught up. Everything else completes the task
-     * migration right away (no target assignment patch needed).
+     * <p>A migration is <b>staged</b> when there is caught-up state for the task away from the target owner's
+     * process: (1) either the old owner of the task keeps running it, or (2) caught-up copy which we temporarily
+     * promote as active is running it.
      *
-     * <p>A task is only staged if the old owner <em>processes</em> the task, but not when it's only restoring it.
-     * For the restore case, we migrate the task to the target owner right away.
+     * <p>Only an active-running or caught-up copy is ever promoted, with one exception: the standby task of a task
+     * that no member holds as an active task, on a member that does not report its restore progress, see
+     * {@link #unobservableStandbyToPromote}.
+     *
+     * <p>A task whose target owner is {@link WarmupSupport#NOT_SUPPORTED} is never staged: its target owner never
+     * reports its restore progress, so no warm-up task could ever be seen to complete the migration.
+     *
+     * <p>If {@code keepActiveTasks} is set, every active task stays with the member that holds it, and only tasks that
+     * no member holds as an active task are placed.
      *
      * @param currentAssignment
      *        The indexed current assignment, from {@link #indexCurrentAssignment}.
      * @param targetAssignment
      *        All members' target assignments, as computed by the task assignor.
+     * @param targetStandbyHolders
+     *        The members the target assignment names as standby holders of each task.
      * @param members
      *        All members of the group, used to resolve which process a member runs in.
-     * @param subtopologies
-     *        The resolved subtopologies, which tell whether a subtopology is stateful.
+     * @param heartbeatVersions
+     *        The version of the latest heartbeat of each member, which tells whether a member can be warmed up.
+     * @param keepActiveTasks
+     *        Whether every active task has to stay with the member that holds it, see {@link AssignmentRefiner#refine}.
+     * @param statefulSubtopologies
+     *        The IDs of the stateful subtopologies.
      *
      * @return What was decided for the tasks that are not already in place.
      */
     static TaskDecisions analyzeTasks(
         final CurrentAssignmentIndex currentAssignment,
         final Map<String, TasksTuple> targetAssignment,
+        final TargetStandbyHolders targetStandbyHolders,
         final Map<String, StreamsGroupMember> members,
-        final SortedMap<String, ConfiguredSubtopology> subtopologies
+        final Map<String, Integer> heartbeatVersions,
+        final boolean keepActiveTasks,
+        final Set<String> statefulSubtopologies
     ) {
-        // The map is sorted, which gives the canonical task order that makes a derivation reproducible and leaves the
-        // warmup budget pass that follows a deterministic tie-break to fall back on.
-        final SortedMap<TaskId, String> targetOwners = statefulActiveOwners(targetAssignment, subtopologies);
+        final Map<TaskId, String> targetOwners = statefulActiveOwners(targetAssignment, statefulSubtopologies);
 
         final List<StagedMigration> stagedMigrations = new ArrayList<>();
         final List<TaskGrant> grantedTasks = new ArrayList<>();
@@ -222,44 +277,183 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
             // was removed from the group in the meantime. For this case, all previously owned tasks of this member
             // (which were not moved to a new owner) will be dangling, which the next assignor run fixes.
             // Furthermore, we stage all tasks the assignor moves to this member on their old owners to keep them
-            // "online".
+            // "online". A task nobody holds as an active task is put on a caught-up copy holder instead, or on a
+            // standby holder that does not report its progress, which is the only way it runs at all before the next
+            // assignor run.
             final StreamsGroupMember targetMember = members.get(targetOwner);
             if (targetMember == null) {
-                if (holder != null) {
-                    stagedMigrations.add(new StagedMigration(
-                        task,
-                        holder.memberId(),
-                        targetOwner,
-                        Optional.empty(),
-                        Optional.empty()
-                    ));
-                }
+                final Optional<String> currentOwner = holder != null
+                    ? Optional.of(holder.memberId())
+                    : bestCopyToPromote(currentAssignment, task, targetStandbyHolders)
+                        .or(() -> unobservableStandbyToPromote(
+                            currentAssignment, task, null, targetStandbyHolders, heartbeatVersions));
+                currentOwner.ifPresent(owner -> stagedMigrations.add(
+                    stagedMigration(currentAssignment, task, owner, targetOwner, Optional.empty())));
                 continue;
             }
 
             final String targetProcessId = targetMember.processId();
 
-            // The task moves now, for any of three reasons.
-            //   1. Nobody holds it.
-            //   2. Somebody holds it but is still restoring it.
-            //   3. Somebody is processing it and the target owner is caught up
-            if (holder == null
-                || !holder.processing()
-                || isReady(currentAssignment, task, members.get(holder.memberId()).processId(), targetProcessId)) {
+            // A task that a member holds as an active task stays with it. Its move waits for the next epoch, which every
+            // member reconciles to. Tasks that no member holds as an active task are placed below as usual.
+            if (holder != null && keepActiveTasks) {
+                // A process can't hold a warm-up task next to the active task, so a move within it can't be warmed up.
+                final boolean sameProcess = members.get(holder.memberId()).processId().equals(targetProcessId);
+                stagedMigrations.add(stagedMigration(
+                    currentAssignment, task, holder.memberId(), targetOwner,
+                    sameProcess ? Optional.empty() : Optional.of(targetProcessId)));
+                continue;
+            }
+
+            final Optional<String> currentProcessId = Optional.ofNullable(holder)
+                .map(activeHolder -> members.get(activeHolder.memberId()).processId());
+
+            if (isReady(currentAssignment, task, currentProcessId, targetProcessId)) {
                 grantedTasks.add(new TaskGrant(task, targetOwner));
                 continue;
             }
 
-            stagedMigrations.add(new StagedMigration(
-                task,
-                holder.memberId(),
-                targetOwner,
-                Optional.of(targetProcessId),
-                findCopyOnProcess(currentAssignment, task, targetProcessId)
-            ));
+            // A target owner that never reports its restore progress could not be seen to finish warming up, so the
+            // task is handed to it right away, cold unless its own process still holds the state. A caught-up copy on
+            // another process is not worth a detour either: promoting it would only postpone the same grant and add
+            // a second hand-over. This is the price of a group that is part-way through a client upgrade.
+            if (WarmupSupport.of(heartbeatVersions.get(targetOwner)) == WarmupSupport.NOT_SUPPORTED) {
+                grantedTasks.add(new TaskGrant(task, targetOwner));
+                continue;
+            }
+
+            final Optional<String> currentOwner = keepRunningOn(
+                currentAssignment, task, holder, targetProcessId, targetStandbyHolders, heartbeatVersions);
+
+            if (currentOwner.isEmpty()) {
+                grantedTasks.add(new TaskGrant(task, targetOwner));
+            } else {
+                stagedMigrations.add(stagedMigration(
+                    currentAssignment, task, currentOwner.get(), targetOwner, Optional.of(targetProcessId)));
+            }
         }
 
+        // Sorting gives the canonical task order that makes a derivation reproducible.
+        stagedMigrations.sort(Comparator.comparing(StagedMigration::task));
+        grantedTasks.sort(Comparator.comparing(TaskGrant::task));
         return new TaskDecisions(List.copyOf(stagedMigrations), List.copyOf(grantedTasks));
+    }
+
+    /**
+     * Which member the task keeps running on until the target owner is warm. 'Empty' hands the task to the target
+     * owner in this step instead, cold unless its own process still has the state on disk.
+     */
+    private static Optional<String> keepRunningOn(
+        final CurrentAssignmentIndex currentAssignment,
+        final TaskId task,
+        final ActiveHolder holder,
+        final String targetProcessId,
+        final TargetStandbyHolders targetStandbyHolders,
+        final Map<String, Integer> heartbeatVersions
+    ) {
+        if (holder != null && holder.hot()) {
+            return Optional.of(holder.memberId());
+        }
+        if (holder == null && onDisk(currentAssignment, targetProcessId, task)) {
+            // The target owner's process still has this task's state on disk and reopens it, so the task goes
+            // there rather than onto a copy holder: the usual way into this branch is a member that restarted
+            // inside the session timeout and got its own tasks back, where that state is exact. A stale disk
+            // state is not told apart from a fresh one -- a process reports an end offset only for a task it
+            // is restoring -- and the copy-holder detour would cost a second restore, a slot and a hand-over.
+            return Optional.empty();
+        }
+        return bestCopyToPromote(currentAssignment, task, targetStandbyHolders)
+            .or(() -> unobservableStandbyToPromote(
+                currentAssignment, task, targetProcessId, targetStandbyHolders, heartbeatVersions));
+    }
+
+    /**
+     * The caught-up copy of the task that is the best one to promote to an active task, if the group holds one.
+     *
+     * <p>A copy the target assignment does not name as a standby holder of the task is promoted first, which leaves
+     * the target assignment's own standby placements intact for as long as possible. Among equals, the least loaded
+     * process wins, so that the member taking over the task is the one with the most room to run it.
+     *
+     * <p>If there was a caught-up copy on the target owner's process, it makes the task ready to move, so the case
+     * analysis grants it upfront. Thus, all candidates that reach this step always sit on another process, and we
+     * don't need to filter on processId.
+     */
+    private static Optional<String> bestCopyToPromote(
+        final CurrentAssignmentIndex currentAssignment,
+        final TaskId task,
+        final TargetStandbyHolders targetStandbyHolders
+    ) {
+        final Set<String> designatedStandbyHolders = targetStandbyHolders.holdersOf(task);
+        return currentAssignment.taskCopies().getOrDefault(task, List.of()).stream()
+            .filter(TaskCopy::caughtUp)
+            .min(Comparator
+                .comparingInt((TaskCopy copy) -> designatedStandbyHolders.contains(copy.memberId()) ? 1 : 0)
+                .thenComparingDouble(copy -> currentAssignment.processLoad().get(copy.processId()).load())
+                .thenComparing(TaskCopy::memberId))
+            .map(TaskCopy::memberId);
+    }
+
+    /**
+     * The standby holder of the task to promote although its lag is unknown, because the holder is not
+     * {@link WarmupSupport#SUPPORTED}. Only if no member holds the task as an active task, the target owner's process
+     * holds no copy of the task, and the target assignment keeps the standby task on its holder; among several, the
+     * least loaded process wins. A standby task that is behind restores before it processes, which it has to do as a
+     * standby task anyway.
+     *
+     * @param targetProcessId The process of the target owner, or {@code null} if the target owner has left the group.
+     */
+    private static Optional<String> unobservableStandbyToPromote(
+        final CurrentAssignmentIndex currentAssignment,
+        final TaskId task,
+        final String targetProcessId,
+        final TargetStandbyHolders targetStandbyHolders,
+        final Map<String, Integer> heartbeatVersions
+    ) {
+        if (currentAssignment.activeHolder().containsKey(task)
+            || targetProcessId != null && findCopyOnProcess(currentAssignment, task, targetProcessId).isPresent()) {
+            return Optional.empty();
+        }
+        final Set<String> designatedStandbyHolders = targetStandbyHolders.holdersOf(task);
+        return currentAssignment.taskCopies().getOrDefault(task, List.of()).stream()
+            .filter(copy -> copy.role() == TaskRole.STANDBY
+                && designatedStandbyHolders.contains(copy.memberId())
+                && WarmupSupport.of(heartbeatVersions.get(copy.memberId())) != WarmupSupport.SUPPORTED)
+            .min(Comparator
+                .comparingDouble((TaskCopy copy) -> currentAssignment.processLoad().get(copy.processId()).load())
+                .thenComparing(TaskCopy::memberId))
+            .map(TaskCopy::memberId);
+    }
+
+    /**
+     * Whether the process reports state for the task on disk without holding a copy of it.
+     */
+    private static boolean onDisk(
+        final CurrentAssignmentIndex currentAssignment,
+        final String processId,
+        final TaskId task
+    ) {
+        return currentAssignment.onDiskByProcess().getOrDefault(processId, Set.of()).contains(task);
+    }
+
+    /**
+     * Builds the staged migration that keeps the task on {@code currentOwner}. An empty {@code targetProcessId} means
+     * the migration cannot be warmed up, which is the case when the target assignment names a member the group no
+     * longer has, or when the task moves between two members of one process.
+     */
+    private static StagedMigration stagedMigration(
+        final CurrentAssignmentIndex currentAssignment,
+        final TaskId task,
+        final String currentOwner,
+        final String targetOwner,
+        final Optional<String> targetProcessId
+    ) {
+        return new StagedMigration(
+            task,
+            currentOwner,
+            targetOwner,
+            targetProcessId,
+            targetProcessId.flatMap(processId -> findCopyOnProcess(currentAssignment, task, processId))
+        );
     }
 
     /**
@@ -278,10 +472,10 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
     private static boolean isReady(
         final CurrentAssignmentIndex currentAssignment,
         final TaskId task,
-        final String currentProcessId,
+        final Optional<String> currentProcessId,
         final String targetProcessId
     ) {
-        if (targetProcessId.equals(currentProcessId)) {
+        if (currentProcessId.isPresent() && targetProcessId.equals(currentProcessId.get())) {
             return true;
         }
         return currentAssignment.taskCopies().getOrDefault(task, List.of()).stream()
@@ -295,25 +489,33 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      * <ul>
      *     <li>A warm-up task already restoring keeps its warm-up slot if the target assignment didn't change, and the
      *     warm-up task is not caught up yet. It could also get revoked if the warmup budget was reduced and keeping
-     *     the warmup would now exceed the budget.
+     *     the warmup would now exceed the budget.</li>
      *     <li>A <b>fresh plant</b> puts a warm-up task on a target owner whose process holds nothing for the task,
      *     and spends a warm-up slot.</li>
      *     <li>When the target owner <em>itself</em> already holds a standby of the task we can <b>borrow</b> it,
      *     and no warmup budget is used: that standby warms-up the task anyway.</li>
-     *     <li>If a target member's <em>sibling</em> hold a standby, we cannot borrow but, but need to move the
+     *     <li>If a target member's <em>sibling</em> holds a standby, we cannot borrow, but need to move the
      *     standby to its new owner, and putting a warmup on the target member, spending a warm-up slot.
-     *     (Cf case (2) of {@link #isReady(CurrentAssignmentIndex, TaskId, String, String)} </li>
+     *     (Cf case (2) of {@link #isReady(CurrentAssignmentIndex, TaskId, Optional, String)})</li>
      * </ul>
      *
      * <p>Everything else <b>parks</b> -- the task keeps running on its current owner with nothing warming up, and a
      * later refinement step picks it up once a warm-up slot frees.
      *
+     * <p>A warm-up task only makes progress on a member that is not restoring an active task, thus we only want to
+     * assign a new warm-up to such a member with the lowest priority. If a member with an existing warm-up (and
+     * non-zero warm-up restore progress) is active-restoring, we keep the warm-up there and accept the warm-up stall,
+     * to avoid throwing away restore work. See {@link #fundingTier}.
+     *
      * @param decisions
      *        What the case analysis decided, from {@link #analyzeTasks}.
+     * @param currentAssignment
+     *        The indexed current assignment, from {@link #indexCurrentAssignment}.
      * @param members
      *        All members of the group, used to resolve which process a task's current owner runs in.
-     * @param processLoad
-     *        The load of each process, from {@link #indexProcessLoad}.
+     * @param everyMemberHeardFrom
+     *        Whether every member has heartbeated since the coordinator loaded the group. If not, no new warm-up task
+     *        is funded.
      * @param numWarmupReplicas
      *        How many copies beyond the target assignment may exist at once, group-wide.
      *
@@ -321,8 +523,9 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      */
     static WarmupPlan planWarmups(
         final TaskDecisions decisions,
+        final CurrentAssignmentIndex currentAssignment,
         final Map<String, StreamsGroupMember> members,
-        final Map<String, ProcessLoad> processLoad,
+        final boolean everyMemberHeardFrom,
         final int numWarmupReplicas
     ) {
         if (numWarmupReplicas == 0) {
@@ -333,51 +536,53 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         final SortedSet<TaskId> borrowedMigrations = new TreeSet<>();
         final SortedSet<TaskId> parkedMigrations = new TreeSet<>();
 
-        final List<FundingCandidate> keptWarmups = new ArrayList<>();
-        final List<FundingCandidate> newWarmupCandidates = new ArrayList<>();
+        final Set<String> restoringAnActive = membersRestoringAnActive(currentAssignment, decisions, members);
+        final Map<String, ProcessLoad> loadAfterGrants =
+            loadAfterGrants(currentAssignment, decisions, members);
+        final List<FundingCandidate> candidates = new ArrayList<>();
 
+        // Fund no new warm-up task until every member has heartbeated after a coordinator failover. Before that, the
+        // members' restore progress is unknown, so we can't tell which target owner is best to warm up. We wait for all
+        // members, not only for the target owner, because a warm-up task stays once placed: otherwise the members that
+        // heartbeat first would get the warm-up tasks. Warm-up tasks that members already hold are kept. A sibling's
+        // standby task that would move onto the target owner is borrowed where it sits instead, which costs no warm-up
+        // slot.
         for (final StagedMigration migration : decisions.stagedMigrations()) {
             final Warming warming = warmingOf(migration);
             switch (warming) {
                 case PARK -> parkedMigrations.add(migration.task());
                 case BORROW -> borrowedMigrations.add(migration.task());
-                case KEEP -> keptWarmups.add(fundingCandidate(migration, members, warming));
-                // Both put a warm-up task on the target owner and both cost a warm-up slot, so they share one
-                // candidate list -- but a plant is funded ahead of a sibling move (see comparePriority).
-                case PLANT, SIBLING_MOVE ->
-                    newWarmupCandidates.add(fundingCandidate(migration, members, warming));
+                // The rest all put a warm-up task on the target owner and all cost a warm-up slot, so they compete
+                // in one list -- a warm-up task kept from an earlier step included, because a kept one that cannot
+                // make progress gives way to a fresh plant that can (see fundingTier).
+                case KEEP -> candidates.add(fundingCandidate(migration, members, warming, restoringAnActive));
+                case PLANT, SIBLING_MOVE -> {
+                    if (everyMemberHeardFrom) {
+                        candidates.add(fundingCandidate(migration, members, warming, restoringAnActive));
+                    } else if (warming == Warming.SIBLING_MOVE) {
+                        borrowedMigrations.add(migration.task());
+                    } else {
+                        parkedMigrations.add(migration.task());
+                    }
+                }
             }
         }
 
-        // Warm-up tasks already restoring are funded first. If {@code num.warmup.replicas} config was reduced, we might
-        // be over warmup budget and have to give up some warmup tasks. Evicting in reverse funding order
-        // keeps which ones deterministic rather than dependent on iteration order.
-        // Note: revocation of warmup task happens implicitly by not adding them to the assignment patch again
-        keptWarmups.sort((left, right) -> comparePriority(left, right, processLoad, Map.of()));
-        for (int i = 0; i < keptWarmups.size(); i++) {
-            final FundingCandidate keptWarmup = keptWarmups.get(i);
-            if (i < numWarmupReplicas) {
-                warmupTasks.put(keptWarmup.task(), keptWarmup.targetOwner());
-            } else {
-                parkedMigrations.add(keptWarmup.task());
-            }
-        }
-
-        // A warm-up task new to its target process raises that process's load, so we need to update it while we go,
-        // and find a new `best` from scratch each time. A sibling move relocates the copy the process already holds,
-        // which the load counts where that copy sits today, so it leaves the load unchanged.
-        // note: this nested-loop is bounded by the number of unused warm-up slots; so while it's O(unused * candidate)
-        // it's effectively not quadratic (we can consider `unused` a constant)
+        // Funding a warm-up task changes the order of what is left -- a plant raises its target process's load
+        // before the next pick, which spreads concurrent restores instead of stacking them on whichever process
+        // started out emptiest -- so the best candidate is found from scratch each time rather than sorted once.
+        // note: this nested-loop is bounded by the warm-up budget; so while it's O(budget * candidate)
+        // it's effectively not quadratic (we can consider `budget` a constant)
         final Map<String, Integer> newWarmupsByProcess = new HashMap<>();
-        int used = Math.min(keptWarmups.size(), numWarmupReplicas);
+        int used = 0;
 
-        while (used < numWarmupReplicas && !newWarmupCandidates.isEmpty()) {
+        while (used < numWarmupReplicas && !candidates.isEmpty()) {
             int best = 0;
-            for (int candidate = 1; candidate < newWarmupCandidates.size(); candidate++) {
+            for (int candidate = 1; candidate < candidates.size(); candidate++) {
                 final int comparison = comparePriority(
-                    newWarmupCandidates.get(candidate),
-                    newWarmupCandidates.get(best),
-                    processLoad,
+                    candidates.get(candidate),
+                    candidates.get(best),
+                    loadAfterGrants,
                     newWarmupsByProcess
                 );
                 if (comparison < 0) {
@@ -385,7 +590,7 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
                 }
             }
 
-            final FundingCandidate funded = newWarmupCandidates.remove(best);
+            final FundingCandidate funded = candidates.remove(best);
             warmupTasks.put(funded.task(), funded.targetOwner());
             newWarmupsByProcess.merge(funded.targetProcessId(), funded.newWarmupsOnTargetProcess(), Integer::sum);
             used++;
@@ -393,7 +598,7 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
 
         // Unfunded task migrations are parked, until warmup budget frees up again later.
         // For SIBLING_MOVE, we can apply an optimization and convert to a BORROW, which does not require a warm-up slot
-        newWarmupCandidates.forEach(candidate -> {
+        candidates.forEach(candidate -> {
             if (candidate.warming() == Warming.SIBLING_MOVE) {
                 borrowedMigrations.add(candidate.task());
             } else {
@@ -409,20 +614,122 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
     }
 
     /**
+     * {@link CurrentAssignmentIndex#processLoad}'s counts with this step's grants applied: minus one for the process
+     * running the task today, plus one for the target owner's process unless that process already holds a copy of the
+     * task, since the grant then promotes that copy and starts no restore.
+     */
+    private static Map<String, ProcessLoad> loadAfterGrants(
+        final CurrentAssignmentIndex currentAssignment,
+        final TaskDecisions decisions,
+        final Map<String, StreamsGroupMember> members
+    ) {
+        final Map<String, ProcessLoad> processLoad = currentAssignment.processLoad();
+        if (decisions.grantedTasks().isEmpty()) {
+            return processLoad;
+        }
+
+        final Map<String, Integer> byProcess = new HashMap<>();
+        for (final TaskGrant grant : decisions.grantedTasks()) {
+            final ActiveHolder holder = currentAssignment.activeHolder().get(grant.task());
+            if (holder != null) {
+                byProcess.merge(members.get(holder.memberId()).processId(), -1, Integer::sum);
+            }
+            final String targetProcessId = members.get(grant.targetOwner()).processId();
+            if (findCopyOnProcess(currentAssignment, grant.task(), targetProcessId).isEmpty()) {
+                byProcess.merge(targetProcessId, 1, Integer::sum);
+            }
+        }
+
+        final Map<String, ProcessLoad> updatedLoad = new HashMap<>(processLoad);
+        byProcess.forEach((processId, change) -> updatedLoad.computeIfPresent(
+            processId,
+            (__, load) -> new ProcessLoad(load.statefulTaskCount() + change, load.memberCount())
+        ));
+        return updatedLoad;
+    }
+
+    /**
      * Builds the {@link FundingCandidate} for a staged migration.
      */
     private static FundingCandidate fundingCandidate(
         final StagedMigration migration,
         final Map<String, StreamsGroupMember> members,
-        final Warming warming
+        final Warming warming,
+        final Set<String> restoringAnActive
     ) {
         return new FundingCandidate(
             migration.task(),
             migration.targetOwner(),
             migration.targetProcessId().orElseThrow(),
             members.get(migration.currentOwner()).processId(),
-            warming
+            warming,
+            fundingTier(migration, warming, restoringAnActive)
         );
+    }
+
+    /**
+     * The round of funding a candidate competes in, lowest (highest priority) first: an in-flight warm-up task (0),
+     * a new one (1), and on a member that is restoring an active task -- where a warm-up task makes no progress,
+     * because that restore pauses every warm-up partition the member holds -- an in-flight one that has restored
+     * nothing (2) and a new one (3). An in-flight warm-up task that has restored something stays at 0, since dropping
+     * it would discard that work to start another restore from scratch.
+     */
+    private static int fundingTier(
+        final StagedMigration migration,
+        final Warming warming,
+        final Set<String> restoringAnActive
+    ) {
+        final boolean canProgress = !restoringAnActive.contains(migration.targetOwner());
+        if (warming == Warming.KEEP) {
+            final boolean restoredSomething =
+                migration.copyOnTargetProcess().map(TaskCopy::restoreStarted).orElse(false);
+            return canProgress || restoredSomething ? 0 : 2;
+        }
+        return canProgress ? 1 : 3;
+    }
+
+    /**
+     * Members that are restoring an active task: the ones already restoring one, plus the ones this step grants a task
+     * they have to restore.
+     */
+    private static Set<String> membersRestoringAnActive(
+        final CurrentAssignmentIndex currentAssignment,
+        final TaskDecisions decisions,
+        final Map<String, StreamsGroupMember> members
+    ) {
+        final Set<String> restoringAnActive = new HashSet<>();
+        currentAssignment.activeHolder().forEach((task, holder) -> {
+            if (holder.restoring()) {
+                restoringAnActive.add(holder.memberId());
+            }
+        });
+
+        for (final TaskGrant grant : decisions.grantedTasks()) {
+            if (startsARestore(currentAssignment, grant, members)) {
+                restoringAnActive.add(grant.targetOwner());
+            }
+        }
+
+        return restoringAnActive;
+    }
+
+    /**
+     * Whether granting the task makes its new owner restore it, as opposed to taking over state its own process
+     * already holds -- where the reconciler relabels a copy, or a sibling hands the task over through the state
+     * directory, and no changelog reading happens at all.
+     */
+    private static boolean startsARestore(
+        final CurrentAssignmentIndex currentAssignment,
+        final TaskGrant grant,
+        final Map<String, StreamsGroupMember> members
+    ) {
+        final String targetProcessId = members.get(grant.targetOwner()).processId();
+        if (findCopyOnProcess(currentAssignment, grant.task(), targetProcessId).isPresent()) {
+            return false;
+        }
+
+        final ActiveHolder holder = currentAssignment.activeHolder().get(grant.task());
+        return holder == null || !targetProcessId.equals(members.get(holder.memberId()).processId());
     }
 
     /**
@@ -481,6 +788,11 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         final Map<String, ProcessLoad> processLoad,
         final Map<String, Integer> newWarmupsByProcess
     ) {
+        final int byTier = Integer.compare(left.tier(), right.tier());
+        if (byTier != 0) {
+            return byTier;
+        }
+
         final int byWarming = Integer.compare(fundingRank(left.warming()), fundingRank(right.warming()));
         if (byWarming != 0) {
             return byWarming;
@@ -538,6 +850,8 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      *
      * @param targetAssignment
      *        All members' target assignments, as computed by the task assignor.
+     * @param targetStandbyHolders
+     *        The members the target assignment names as standby holders of each task.
      * @param currentAssignment
      *        The indexed current assignment, from {@link #indexCurrentAssignment}.
      * @param decisions
@@ -546,27 +860,27 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      *        How each staged migration is being warmed, from {@link #planWarmups}.
      * @param members
      *        All members of the group, used to resolve which process a member runs in.
-     * @param subtopologies
-     *        The resolved subtopologies, which tell whether a subtopology is stateful.
+     * @param statefulSubtopologies
+     *        The IDs of the stateful subtopologies.
      *
      * @return The standby placements to withhold, as the tasks to drop from each member's target assignment, in
      *         canonical order. A member with nothing withheld does not appear.
      */
     static SortedMap<String, SortedSet<TaskId>> filterStandbys(
         final Map<String, TasksTuple> targetAssignment,
+        final TargetStandbyHolders targetStandbyHolders,
         final CurrentAssignmentIndex currentAssignment,
         final TaskDecisions decisions,
         final WarmupPlan warmupPlan,
         final Map<String, StreamsGroupMember> members,
-        final SortedMap<String, ConfiguredSubtopology> subtopologies
+        final Set<String> statefulSubtopologies
     ) {
         final StandbyConflicts conflicts = indexStandbyConflicts(
-            targetAssignment,
+            targetStandbyHolders,
             currentAssignment,
             decisions,
             warmupPlan,
-            members,
-            subtopologies
+            members
         );
         final SortedMap<String, SortedSet<TaskId>> withheld = new TreeMap<>();
 
@@ -578,7 +892,7 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
                 return;
             }
 
-            forEachStatefulTask(tasks.standbyTasks(), subtopologies, task -> {
+            forEachStatefulTask(tasks.standbyTasks(), statefulSubtopologies, task -> {
                 if (isStandbyWithheld(memberId, member.processId(), task, conflicts)) {
                     withheld.computeIfAbsent(memberId, __ -> new TreeSet<>()).add(task);
                 }
@@ -594,12 +908,11 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      * on its current owner to fulfill its role of being borrowed.
      */
     private static StandbyConflicts indexStandbyConflicts(
-        final Map<String, TasksTuple> targetAssignment,
+        final TargetStandbyHolders targetStandbyHolders,
         final CurrentAssignmentIndex currentAssignment,
         final TaskDecisions decisions,
         final WarmupPlan warmupPlan,
-        final Map<String, StreamsGroupMember> members,
-        final SortedMap<String, ConfiguredSubtopology> subtopologies
+        final Map<String, StreamsGroupMember> members
     ) {
         // Conflicts from staged migrations
         final Map<TaskId, String> activeStagedOnProcess = new HashMap<>();
@@ -617,19 +930,18 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         final BinaryOperator<String> firstInMemberOrder = (left, right) -> left.compareTo(right) <= 0 ? left : right;
         final Map<TaskId, String> standbyKeptOnMember = new HashMap<>();
         final Set<TaskId> alreadyUndelivered = new HashSet<>();
-        targetAssignment.forEach((targetMemberId, tasks) ->
-            forEachStatefulTask(tasks.standbyTasks(), subtopologies, task -> {
-                if (warmupPlan.borrowedMigrations().contains(task)) {
-                    final StreamsGroupMember targetMember = members.get(targetMemberId);
-                    final String currentOwnerProcessId = activeStagedOnProcess.get(task);
-                    if (targetMember == null // dropped out of the group
-                        || targetMember.processId().equals(currentOwnerProcessId)) { // stage migration; tracked above
-                        alreadyUndelivered.add(task);
-                    } else if (findCopyOnProcess(currentAssignment, task, targetMember.processId()).isEmpty()) { // only withhold if not a sibling move
-                        standbyKeptOnMember.merge(task, targetMemberId, firstInMemberOrder);
-                    }
+        for (final TaskId task : warmupPlan.borrowedMigrations()) {
+            for (final String targetMemberId : targetStandbyHolders.holdersOf(task)) {
+                final StreamsGroupMember targetMember = members.get(targetMemberId);
+                final String currentOwnerProcessId = activeStagedOnProcess.get(task);
+                if (targetMember == null // dropped out of the group
+                    || targetMember.processId().equals(currentOwnerProcessId)) { // stage migration; tracked above
+                    alreadyUndelivered.add(task);
+                } else if (findCopyOnProcess(currentAssignment, task, targetMember.processId()).isEmpty()) { // only withhold if not a sibling move
+                    standbyKeptOnMember.merge(task, targetMemberId, firstInMemberOrder);
                 }
-            }));
+            }
+        }
         alreadyUndelivered.forEach(standbyKeptOnMember::remove);
 
         return new StandbyConflicts(activeStagedOnProcess, standbyKeptOnMember);
@@ -739,9 +1051,11 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      * own predicate, so that both ends agree on when a warm-up task is caught up.
      *
      * <p>The lag is the distance between the reported end offset and the reported offset, and a lag that is not known
-     * is never within the threshold: an offset missing on either side, or capped at {@link Long#MAX_VALUE} to say that
-     * the restore has not started, counts as not caught up. A slightly negative lag does count, because the offset is a
-     * position while the end offset is the last offset, so a fully restored task reports a lag of -1.
+     * is never within the threshold: an offset missing on either side, or reported as {@link Long#MAX_VALUE}, counts as
+     * not caught up. The client reports an end offset of {@link Long#MAX_VALUE} while it does not know a changelog's end
+     * offset yet, and either offset as {@link Long#MAX_VALUE} when its sum over the changelogs overflows. A negative
+     * lag counts too: the client reports a changelog's end offset either as the next offset, like the offset, or as the
+     * last offset, one less, so a fully restored task reports a lag of 0 or below.
      *
      * @param memberTaskOffsets
      *        The offsets the member reported, {@link MemberTaskOffsets#EMPTY} if it reported none.
@@ -761,6 +1075,16 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
             return false;
         }
         return endOffset - offset <= acceptableRecoveryLag;
+    }
+
+    /**
+     * Whether the member has restored any of the task: the position it reports for the task, the sum over the task's
+     * changelogs, is above 0. The client counts a changelog it has restored nothing from as 0, and reports
+     * {@link Long#MAX_VALUE} when the sum overflows.
+     */
+    private static boolean hasRestoredSomething(final MemberTaskOffsets memberTaskOffsets, final TaskId task) {
+        final Long offset = offsetOf(memberTaskOffsets.taskOffsets(), task);
+        return offset != null && offset > 0;
     }
 
     private static Long offsetOf(final Map<String, Map<Integer, Long>> offsets, final TaskId task) {
@@ -784,13 +1108,13 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
     /**
      * Inverts the target assignment into a lookup from stateful task to the member that is to run it as an active task.
      */
-    private static SortedMap<TaskId, String> statefulActiveOwners(
+    private static Map<TaskId, String> statefulActiveOwners(
         final Map<String, TasksTuple> targetAssignment,
-        final SortedMap<String, ConfiguredSubtopology> subtopologies
+        final Set<String> statefulSubtopologies
     ) {
-        final SortedMap<TaskId, String> owners = new TreeMap<>();
+        final Map<TaskId, String> owners = new HashMap<>();
         targetAssignment.forEach((memberId, tasks) ->
-            forEachStatefulTask(tasks.activeTasks(), subtopologies, task -> owners.put(task, memberId)));
+            forEachStatefulTask(tasks.activeTasks(), statefulSubtopologies, task -> owners.put(task, memberId)));
         return owners;
     }
 
@@ -806,18 +1130,32 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
             member.memberId(),
             member.processId(),
             role,
-            isCaughtUp(offsets, task, acceptableRecoveryLag)
+            isCaughtUp(offsets, task, acceptableRecoveryLag),
+            hasRestoredSomething(offsets, task)
         ));
     }
 
     private static void forEachStatefulActiveTask(
         final Map<String, Map<Integer, Integer>> activeTasksWithEpochs,
-        final SortedMap<String, ConfiguredSubtopology> subtopologies,
+        final Set<String> statefulSubtopologies,
         final Consumer<TaskId> action
     ) {
         activeTasksWithEpochs.forEach((subtopologyId, partitionsWithEpochs) -> {
-            if (isStateful(subtopologies, subtopologyId)) {
+            if (statefulSubtopologies.contains(subtopologyId)) {
                 partitionsWithEpochs.keySet()
+                    .forEach(partitionId -> action.accept(new TaskId(subtopologyId, partitionId)));
+            }
+        });
+    }
+
+    private static void forEachStatefulReportedTask(
+        final Map<String, Map<Integer, Long>> reportedOffsets,
+        final Set<String> statefulSubtopologies,
+        final Consumer<TaskId> action
+    ) {
+        reportedOffsets.forEach((subtopologyId, offsetsByPartition) -> {
+            if (statefulSubtopologies.contains(subtopologyId)) {
+                offsetsByPartition.keySet()
                     .forEach(partitionId -> action.accept(new TaskId(subtopologyId, partitionId)));
             }
         });
@@ -825,18 +1163,19 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
 
     private static void forEachStatefulTask(
         final Map<String, Set<Integer>> tasks,
-        final SortedMap<String, ConfiguredSubtopology> subtopologies,
+        final Set<String> statefulSubtopologies,
         final Consumer<TaskId> action
     ) {
         tasks.forEach((subtopologyId, partitionIds) -> {
-            if (isStateful(subtopologies, subtopologyId)) {
+            if (statefulSubtopologies.contains(subtopologyId)) {
                 partitionIds.forEach(partitionId -> action.accept(new TaskId(subtopologyId, partitionId)));
             }
         });
     }
 
     /**
-     * Whether the subtopology has state the coordinator can reason about, which here means state with a changelog.
+     * The IDs of the subtopologies that have state the coordinator can reason about, which here means state with a
+     * changelog.
      *
      * <p>A changelog is the <em>only</em> signal of state that reaches the coordinator -- the topology metadata carries
      * changelog topics and nothing about stores -- so the two are not merely equal in effect, the broker has no way to
@@ -845,12 +1184,14 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      * exactly like a stateless task. This is narrower than "stateful" client-side, where a task can have state and no
      * changelog.
      */
-    private static boolean isStateful(
-        final SortedMap<String, ConfiguredSubtopology> subtopologies,
-        final String subtopologyId
-    ) {
-        final ConfiguredSubtopology subtopology = subtopologies.get(subtopologyId);
-        return subtopology != null && !subtopology.stateChangelogTopics().isEmpty();
+    static Set<String> statefulSubtopologies(final SortedMap<String, ConfiguredSubtopology> subtopologies) {
+        final Set<String> stateful = new HashSet<>();
+        subtopologies.forEach((subtopologyId, subtopology) -> {
+            if (!subtopology.stateChangelogTopics().isEmpty()) {
+                stateful.add(subtopologyId);
+            }
+        });
+        return stateful;
     }
 
     /**
@@ -862,10 +1203,25 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      *        placement to preserve.
      * @param taskCopies
      *        The standby and warm-up holders of each task.
+     * @param onDiskByProcess
+     *        Per process, the tasks it reports state for while holding no copy of them: state in its state directory
+     *        that no role it has been granted accounts for. How far behind that state is cannot be measured, because
+     *        a member reports an end offset only for a task it is restoring. A process with no such task has no
+     *        entry.
+     * @param processLoad
+     *        How loaded each process is. The load of a process is its stateful task count over the number of members
+     *        it runs -- the same shape as the task assignor's own {@code ProcessState.load()}, so that both layers
+     *        rank processes comparably.
+     *        <b>Only stateful tasks are counted.</b> A process running nothing but stateless tasks therefore has a
+     *        load of zero.
+     *        The count covers the tasks a member has been granted ({@link StreamsGroupMember#assignedTasks()}); a task
+     *        on its way out ({@link StreamsGroupMember#tasksPendingRevocation()}) is no part of the load.
      */
     record CurrentAssignmentIndex(
         Map<TaskId, ActiveHolder> activeHolder,
-        Map<TaskId, List<TaskCopy>> taskCopies
+        Map<TaskId, List<TaskCopy>> taskCopies,
+        Map<String, Set<TaskId>> onDiskByProcess,
+        Map<String, ProcessLoad> processLoad
     ) {
     }
 
@@ -878,12 +1234,16 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      *
      * @param statefulTaskCount
      *        How many stateful tasks the process has been granted, counting every role. See
-     *        {@link #indexProcessLoad} for why stateless tasks are left out.
+     *        {@link CurrentAssignmentIndex#processLoad} for why stateless tasks are left out.
      * @param memberCount
      *        How many members the process runs. Each member is one stream thread, so this is the process's
      *        capacity for running tasks.
      */
     record ProcessLoad(int statefulTaskCount, int memberCount) {
+
+        ProcessLoad plus(final ProcessLoad other) {
+            return new ProcessLoad(statefulTaskCount + other.statefulTaskCount, memberCount + other.memberCount);
+        }
 
         double load() {
             return loadWith(0);
@@ -898,20 +1258,34 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
     }
 
     /**
-     * The member holding a task as an active task, and whether it is processing the task or still restoring it.
+     * The member holding a task as an active task, and how usable the state it holds is.
      *
-     * <p>Only a member that is <em>processing</em> a task has something a staged migration could protect, so the
-     * flag is recorded alongside the member ID. The identity matters for a member that is only restoring too: it is
-     * what tells the case analysis the task is already in the right place, and what lets a task be kept where it is
-     * when the target assignment names a member the group no longer has.
+     * <p>Only a {@link #hot()} holder has state a staged migration can use, so the two flags it is derived
+     * from are recorded alongside the member ID.
+     *
+     * <p>The identity matters even for a holder that is not hot: it is what tells the case analysis the task is
+     * already in the right place, and what lets a task be kept where it is when the target assignment names a member
+     * the group no longer has.
      *
      * @param memberId
      *        The member holding the task.
-     * @param processing
-     *        Whether the member is processing the task, as opposed to still restoring it. See {@link #isRestoring}
+     * @param restoring
+     *        Whether the member is still restoring the task, as opposed to processing it. See {@link #isRestoring}
      *        for how this is determined, and for why a member the coordinator has not heard from reads as processing.
+     * @param caughtUp
+     *        Whether the member has restored the task to within {@code acceptable.recovery.lag}. Only meaningful
+     *        while it is {@code restoring}: a member that is processing the task reports no offsets for it, so this
+     *        reads false there.
      */
-    record ActiveHolder(String memberId, boolean processing) {
+    record ActiveHolder(String memberId, boolean restoring, boolean caughtUp) {
+
+        /**
+         * Whether the holder's state is usable for running the task right now: it is either processing the task
+         * already, or has restored it to within {@code acceptable.recovery.lag}.
+         */
+        boolean hot() {
+            return !restoring || caughtUp;
+        }
     }
 
     /**
@@ -930,8 +1304,10 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      *        The role the member holds the task in.
      * @param caughtUp
      *        Whether the member's reported lag for the task is within the acceptable recovery lag.
+     * @param restoreStarted
+     *        Whether the member has restored any of the task.
      */
-    record TaskCopy(String memberId, String processId, TaskRole role, boolean caughtUp) {
+    record TaskCopy(String memberId, String processId, TaskRole role, boolean caughtUp, boolean restoreStarted) {
     }
 
     /**
@@ -946,8 +1322,12 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      * @param task
      *        The task being migrated.
      * @param currentOwner
-     *        The member the task stays with for now. Normally the member processing it; when the target assignment
-     *        names a member the group no longer has, it can also be one that is still restoring the task.
+     *        The member the task runs on for now: the member holding it as an active task, or, when that member is
+     *        too far behind to run it or there is none, the caught-up copy holder promoted to run it. For a task that
+     *        no member holds as an active task, it can also be a standby holder that does not report its restore
+     *        progress, see {@link #unobservableStandbyToPromote}. When the target assignment names a member the group
+     *        no longer has, it can also be a holder that is still restoring the task, which is better than taking the
+     *        task away from a restore that is part-way through.
      * @param targetOwner
      *        The member the target assignment moves the task to.
      * @param targetProcessId
@@ -975,11 +1355,11 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      * assignment says what the target assignment says for it.
      *
      * <p>That happens for any of three reasons: no achievable warming improvement remains -- the target owner's
-     * process already holds the task's state, or the move is within a single process, where warming up is impossible;
-     * or nobody holds the task at all, which covers a brand-new task as much as one whose owner departed; or the
-     * member holding it is still restoring it, so nothing is being processed and staging would protect nothing. A
-     * migration the warm-up budget could not fund is not among them: it stays a {@link StagedMigration}, with its
-     * task still running on its current owner.
+     * process already holds caught-up state for the task, or the move is within a single process, where warming up
+     * is impossible; or the target owner's process has the task's state on disk and reopens it from there; or
+     * nothing in the group can run the task at all, neither the member holding it nor any copy of it being caught
+     * up, so the target owner restores it from the changelog. A migration the warm-up budget could not fund is not
+     * among them: it stays a {@link StagedMigration}, with its task still running on its current owner.
      *
      * <p>Granting is the refiner's decision that the hand-over may proceed, not the hand-over itself. The reconciler
      * still serializes it, so a task granted here can still spend a step in {@code UNRELEASED_TASKS} while its
@@ -1062,20 +1442,25 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      *        What this migration needs from the budget, decided once when the migration is classified. The funding
      *        order reads it, as does the fall-back: a {@link Warming#SIBLING_MOVE} that does not get a warm-up slot
      *        falls back to borrowing the standby where it sits, everything else parks.
+     * @param tier
+     *        The round of funding this migration competes in, lowest first, as decided by
+     *        {@link AssignmentRefinerImpl#fundingTier}.
      */
     private record FundingCandidate(
         TaskId task,
         String targetOwner,
         String targetProcessId,
         String currentProcessId,
-        Warming warming
+        Warming warming,
+        int tier
     ) {
 
         /**
          * How many warm-up tasks funding this migration adds to the target process, which is what raises that
          * process's load for the picks that follow. A plant adds one, to a process that holds no copy of the task.
          * A sibling move adds none: the copy it moves onto the target owner is one the process already holds, and
-         * the process load counts it where it sits today.
+         * the process load counts it where it sits today. A kept warm-up task adds none either, for the same
+         * reason -- it is the copy that process is already restoring.
          */
         int newWarmupsOnTargetProcess() {
             return warming == Warming.PLANT ? 1 : 0;
@@ -1097,6 +1482,45 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         Map<TaskId, String> activeStagedOnProcess,
         Map<TaskId, String> standbyKeptOnMember
     ) {
+    }
+
+    /**
+     * The members the target assignment names as standby holders of each stateful task.
+     *
+     * <p>The lookup is built lazily, because building it walks every member's target standbys and a refinement may
+     * not need it at all.
+     */
+    static final class TargetStandbyHolders {
+
+        private final Map<String, TasksTuple> targetAssignment;
+        private final Set<String> statefulSubtopologies;
+        private Map<TaskId, Set<String>> holders;
+
+        TargetStandbyHolders(
+            final Map<String, TasksTuple> targetAssignment,
+            final Set<String> statefulSubtopologies
+        ) {
+            this.targetAssignment = targetAssignment;
+            this.statefulSubtopologies = statefulSubtopologies;
+        }
+
+        /**
+         * The members the target assignment names as standby holders of the task; empty if it names none.
+         */
+        Set<String> holdersOf(final TaskId task) {
+            if (holders == null) {
+                holders = statefulStandbyHolders();
+            }
+            return holders.getOrDefault(task, Set.of());
+        }
+
+        private Map<TaskId, Set<String>> statefulStandbyHolders() {
+            final Map<TaskId, Set<String>> lookup = new HashMap<>();
+            targetAssignment.forEach((memberId, tasks) ->
+                forEachStatefulTask(tasks.standbyTasks(), statefulSubtopologies,
+                    task -> lookup.computeIfAbsent(task, __ -> new HashSet<>()).add(memberId)));
+            return lookup;
+        }
     }
 
     /**
