@@ -394,8 +394,16 @@ public class SharePartitionManagerTest {
                     () -> sharePartitionManager.newContext(groupId, reqData,
                         EMPTY_PART_LIST, memberId, ShareRequestMetadata.INITIAL_EPOCH, false,
                         connectionB));
-                futureA.get(10, TimeUnit.SECONDS);
-                futureB.get(10, TimeUnit.SECONDS);
+                int rejected = 0;
+                for (Future<?> future : List.of(futureA, futureB)) {
+                    try {
+                        future.get(10, TimeUnit.SECONDS);
+                    } catch (ExecutionException e) {
+                        assertInstanceOf(ShareSessionNotFoundException.class, e.getCause());
+                        rejected++;
+                    }
+                }
+                assertEquals(1, rejected);
 
                 cache.connectionDisconnectListener().onDisconnect(connectionA);
                 cache.connectionDisconnectListener().onDisconnect(connectionB);
@@ -628,6 +636,8 @@ public class SharePartitionManagerTest {
         String memberId = Uuid.randomUuid().toString();
         sharePartitionManager.newContext(groupId, List.of(tp0), EMPTY_PART_LIST, memberId, ShareRequestMetadata.INITIAL_EPOCH, false, CONNECTION_ID);
 
+        assertThrows(ShareSessionNotFoundException.class, () -> sharePartitionManager.newContext(groupId, List.of(tp0), EMPTY_PART_LIST,
+            memberId, ShareRequestMetadata.INITIAL_EPOCH, false, "id-2"));
         assertThrows(ShareSessionNotFoundException.class, () -> sharePartitionManager.newContext(groupId, EMPTY_PART_LIST, EMPTY_PART_LIST,
             memberId, 1, false, "id-2"));
         assertThrows(ShareSessionNotFoundException.class, () -> sharePartitionManager.newContext(groupId, EMPTY_PART_LIST, EMPTY_PART_LIST,
@@ -688,7 +698,6 @@ public class SharePartitionManagerTest {
         TopicIdPartition tp0 = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0));
         String groupId = "grp";
         String memberId = Uuid.randomUuid().toString();
-        sharePartitionManager.newContext(groupId, List.of(tp0), EMPTY_PART_LIST, memberId, ShareRequestMetadata.INITIAL_EPOCH, false, CONNECTION_ID);
         sharePartitionManager.newContext(groupId, List.of(tp0), EMPTY_PART_LIST, memberId, ShareRequestMetadata.INITIAL_EPOCH, false, "id-2");
 
         CompletableFuture<Map<TopicIdPartition, ShareAcknowledgeResponseData.PartitionData>> resultFuture =

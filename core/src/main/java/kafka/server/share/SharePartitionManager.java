@@ -441,8 +441,9 @@ public class SharePartitionManager implements AutoCloseable {
         synchronized (cache) {
             if (clientConnectionId.isPresent()) {
                 ShareSession shareSession = cache.get(key);
-                if (shareSession == null || !shareSession.connectionId().equals(clientConnectionId.get())) {
-                    log.error("Share session error for {}: no such share session found", key);
+                if (shareSession != null && !shareSession.connectionId().equals(clientConnectionId.get())) {
+                    log.error("Share session error for {}: the share session belongs to connection {}, but the request came from connection {}",
+                        key, shareSession.connectionId(), clientConnectionId.get());
                     return CompletableFuture.failedFuture(Errors.SHARE_SESSION_NOT_FOUND.exception());
                 }
             }
@@ -559,8 +560,13 @@ public class SharePartitionManager implements AutoCloseable {
             ShareSessionKey key = shareSessionKey(groupId, memberId);
             if (shareSessionEpoch == ShareRequestMetadata.FINAL_EPOCH) {
                 ShareSession shareSession = cache.get(key);
-                if (shareSession == null || !shareSession.connectionId().equals(clientConnectionId)) {
+                if (shareSession == null) {
                     log.error("Share session error for {}: no such share session found", key);
+                    throw Errors.SHARE_SESSION_NOT_FOUND.exception();
+                }
+                if (!shareSession.connectionId().equals(clientConnectionId)) {
+                    log.error("Share session error for {}: the share session belongs to connection {}, but the request came from connection {}",
+                        key, shareSession.connectionId(), clientConnectionId);
                     throw Errors.SHARE_SESSION_NOT_FOUND.exception();
                 }
                 context = new FinalContext();
@@ -572,6 +578,12 @@ public class SharePartitionManager implements AutoCloseable {
                 // The remove and the subsequent create must happen atomically under the cache's lock.
                 ShareSessionKey responseShareSessionKey;
                 synchronized (cache) {
+                    ShareSession existingSession = cache.get(key);
+                    if (existingSession != null && !existingSession.connectionId().equals(clientConnectionId)) {
+                        log.debug("Share session error for {}: the share session belongs to connection {}, but the request came from connection {}",
+                            key, existingSession.connectionId(), clientConnectionId);
+                        throw Errors.SHARE_SESSION_NOT_FOUND.exception();
+                    }
                     if (cache.remove(key) != null) {
                         log.debug("Removed share session with key {}", key);
                     }
@@ -597,8 +609,13 @@ public class SharePartitionManager implements AutoCloseable {
             synchronized (cache) {
                 ShareSessionKey key = shareSessionKey(groupId, memberId);
                 ShareSession shareSession = cache.get(key);
-                if (shareSession == null || !shareSession.connectionId().equals(clientConnectionId)) {
+                if (shareSession == null) {
                     log.error("Share session error for {}: no such share session found", key);
+                    throw Errors.SHARE_SESSION_NOT_FOUND.exception();
+                }
+                if (!shareSession.connectionId().equals(clientConnectionId)) {
+                    log.error("Share session error for {}: the share session belongs to connection {}, but the request came from connection {}",
+                        key, shareSession.connectionId(), clientConnectionId);
                     throw Errors.SHARE_SESSION_NOT_FOUND.exception();
                 }
                 if (shareSession.epoch != shareSessionEpoch) {
@@ -639,8 +656,13 @@ public class SharePartitionManager implements AutoCloseable {
             synchronized (cache) {
                 ShareSessionKey key = shareSessionKey(groupId, memberId);
                 ShareSession shareSession = cache.get(key);
-                if (shareSession == null || !shareSession.connectionId().equals(clientConnectionId)) {
+                if (shareSession == null) {
                     log.debug("Share session error for {}: no such share session found", key);
+                    throw Errors.SHARE_SESSION_NOT_FOUND.exception();
+                }
+                if (!shareSession.connectionId().equals(clientConnectionId)) {
+                    log.debug("Share session error for {}: the share session belongs to connection {}, but the request came from connection {}",
+                        key, shareSession.connectionId(), clientConnectionId);
                     throw Errors.SHARE_SESSION_NOT_FOUND.exception();
                 }
 
@@ -662,7 +684,7 @@ public class SharePartitionManager implements AutoCloseable {
         ShareSessionKey key = shareSessionKey(groupId, memberId);
         ShareSessionKey connectionKey = cache.connectionShareSessionKey(clientConnectionId);
         if (connectionKey != null && !connectionKey.equals(key)) {
-            log.debug("Share session error for {}: the connection is used by share session {}", key, connectionKey);
+            log.debug("Share session error for {}: the connection {} is used by share session {}", key, clientConnectionId, connectionKey);
             throw Errors.SHARE_SESSION_NOT_FOUND.exception();
         }
     }
