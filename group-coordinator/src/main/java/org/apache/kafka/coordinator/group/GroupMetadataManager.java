@@ -2366,7 +2366,7 @@ public class GroupMetadataManager {
             // into an intermediate assignment (with warm-up tasks) the member should be reconciled towards.
             // No active task needs to stay with its holder: if the intermediate assignment differs from the assigned
             // tasks, it starts a new epoch that every member reconciles to, and otherwise it moves nothing.
-            refinedGroupAssignment = refineAssignment(group, group.targetAssignment(), updatedConfiguredTopology, false);
+            refinedGroupAssignment = refineAssignment(group, group.members(), group.targetAssignment(), updatedConfiguredTopology, false);
             if (differsFromAssignedTasks(refinedGroupAssignment, group)) {
                 assignmentUpdate = AssignmentUpdate.REFINED;
             }
@@ -2428,6 +2428,7 @@ public class GroupMetadataManager {
         if (refinedGroupAssignment == null) {
             refinedGroupAssignment = refinedAssignmentForEpoch(
                 group,
+                membersWithReplacement(group, replaceStaticOldMember, updatedMember),
                 updateTargetAssignmentResult.targetAssignmentEpoch(),
                 updateTargetAssignmentResult.targetAssignment,
                 updatedConfiguredTopology
@@ -5209,6 +5210,8 @@ public class GroupMetadataManager {
      * {@link #refinedAssignmentForEpoch}).
      *
      * @param group              The streams group.
+     * @param members            The members to derive the intermediate assignment for, see
+     *                           {@link #membersWithReplacement}.
      * @param targetAssignment   All members' target assignments.
      * @param configuredTopology The configured topology.
      * @param keepActiveTasks    Whether every active task has to stay with the member that holds it, see
@@ -5218,6 +5221,7 @@ public class GroupMetadataManager {
      */
     private Map<String, TasksTuple> refineAssignment(
         final StreamsGroup group,
+        final Map<String, StreamsGroupMember> members,
         final Map<String, TasksTuple> targetAssignment,
         final ConfiguredTopology configuredTopology,
         final boolean keepActiveTasks
@@ -5238,7 +5242,7 @@ public class GroupMetadataManager {
             return targetAssignment;
         }
         final Map<String, TasksTuple> refinedAssignment = streamsGroupAssignmentRefiner.refine(
-            group.members(),
+            members,
             targetAssignment,
             group.taskOffsets(),
             group.heartbeatVersions(),
@@ -5290,6 +5294,8 @@ public class GroupMetadataManager {
      * its epoch is minted and do not change while the members reconcile toward it.
      *
      * @param group              The streams group.
+     * @param members            The members to derive the intermediate assignment for if it is not cached, see
+     *                           {@link #membersWithReplacement}.
      * @param assignmentEpoch    The assignment epoch the members are being reconciled to.
      * @param targetAssignment   All members' target assignments.
      * @param configuredTopology The configured topology.
@@ -5298,6 +5304,7 @@ public class GroupMetadataManager {
      */
     private Map<String, TasksTuple> refinedAssignmentForEpoch(
         final StreamsGroup group,
+        final Map<String, StreamsGroupMember> members,
         final int assignmentEpoch,
         final Map<String, TasksTuple> targetAssignment,
         final ConfiguredTopology configuredTopology
@@ -5311,9 +5318,36 @@ public class GroupMetadataManager {
         // to this epoch, and a member that has is not asked to release any task until the next epoch. No active task can
         // move to another member before then, so every active task stays with the member that holds it.
         final Map<String, TasksTuple> refinedAssignment = refineAssignment(
-            group, targetAssignment, configuredTopology, group.isAssignmentEpochFromBeforeLoad(assignmentEpoch));
+            group, members, targetAssignment, configuredTopology, group.isAssignmentEpochFromBeforeLoad(assignmentEpoch));
         maybeCacheRefinedAssignment(group, assignmentEpoch, refinedAssignment);
         return refinedAssignment;
+    }
+
+    /**
+     * The members to derive the intermediate assignment for while a heartbeat is handled whose member may replace a
+     * static member. The records of the heartbeat are not replayed yet, so the group still holds the replaced member,
+     * whereas the target assignment already gives its tasks to the replacing member. The replacing member starts with
+     * the assigned tasks of the replaced member, so it takes the place of the replaced member. Otherwise, the refiner
+     * would find no member for the target owner of the replaced member's tasks and keep them with the replaced member.
+     *
+     * @param group            The streams group.
+     * @param replacedMember   The static member that the member of the heartbeat replaces, or null if it replaces none.
+     * @param replacingMember  The member of the heartbeat.
+     *
+     * @return The members of the group, with the replaced member swapped for the replacing member.
+     */
+    private static Map<String, StreamsGroupMember> membersWithReplacement(
+        final StreamsGroup group,
+        final StreamsGroupMember replacedMember,
+        final StreamsGroupMember replacingMember
+    ) {
+        if (replacedMember == null) {
+            return group.members();
+        }
+        final Map<String, StreamsGroupMember> members = new HashMap<>(group.members());
+        members.remove(replacedMember.memberId());
+        members.put(replacingMember.memberId(), replacingMember);
+        return Collections.unmodifiableMap(members);
     }
 
     /**
