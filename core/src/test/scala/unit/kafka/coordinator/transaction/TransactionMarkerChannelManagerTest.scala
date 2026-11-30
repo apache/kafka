@@ -19,7 +19,6 @@ package kafka.coordinator.transaction
 import java.util
 import java.util.Optional
 import java.util.concurrent.{Callable, Executors, Future}
-import java.util.concurrent.atomic.AtomicReference
 import kafka.server.KafkaConfig
 import kafka.utils.TestUtils
 import org.apache.kafka.clients.{ClientResponse, NetworkClient}
@@ -88,8 +87,7 @@ class TransactionMarkerChannelManagerTest {
     metadataCache,
     networkClient,
     txnStateManager,
-    time,
-    () => latestRequestHeaderVersion)
+    time)
 
   private def mockCache(): Unit = {
     when(txnStateManager.partitionFor(transactionalId1))
@@ -113,8 +111,7 @@ class TransactionMarkerChannelManagerTest {
         metadataCache,
         networkClient,
         txnStateManager,
-        time,
-        () => latestRequestHeaderVersion)
+        time)
       transactionMarkerChannelManager.shutdown()
       val mockMetricsGroup = mockMetricsGroupCtor.constructed.get(0)
       TransactionMarkerChannelManager.MetricNames.foreach(metricName => verify(mockMetricsGroup).newGauge(ArgumentMatchers.eq(metricName), any()))
@@ -281,6 +278,8 @@ class TransactionMarkerChannelManagerTest {
 
   @Test
   def shouldGenerateEmptyMapWhenNoRequestsOutstanding(): Unit = {
+    when(metadataCache.metadataVersion())
+      .thenReturn(MetadataVersion.latestProduction())
     assertTrue(channelManager.generateRequests().isEmpty)
   }
 
@@ -333,27 +332,26 @@ class TransactionMarkerChannelManagerTest {
   }
 
   @Test
-  def testRequestVersionFollowsRequestHeaderVersionChange(): Unit = {
+  def testRequestVersionFollowsMetadataVersionChange(): Unit = {
     mockCache()
     when(metadataCache.getPartitionLeaderEndpoint(any(), any(), any())).thenReturn(Optional.of(broker1))
-    val requestHeaderVersion = new AtomicReference[Short](oldestRequestHeaderVersion)
-    val gatedChannelManager = new TransactionMarkerChannelManager(
-      KafkaConfig.fromProps(TestUtils.createBrokerConfig(1)),
-      metadataCache,
-      networkClient,
-      txnStateManager,
-      time,
-      () => requestHeaderVersion.get)
-    try {
-      gatedChannelManager.addTxnMarkersToSend(coordinatorEpoch, txnResult, txnMetadata1, txnMetadata1.prepareComplete(time.milliseconds()))
-      assertRequestVersion(gatedChannelManager.generateRequests().asScala.head.request.latestAllowedVersion, oldestRequestHeaderVersion)
+    when(metadataCache.metadataVersion()).thenReturn(MetadataVersion.IBP_4_4_IV2)
+    channelManager.addTxnMarkersToSend(coordinatorEpoch, txnResult, txnMetadata1, txnMetadata1.prepareComplete(time.milliseconds()))
+    assertRequestVersion(channelManager.generateRequests().asScala.head.request.latestAllowedVersion, oldestRequestHeaderVersion)
 
-      requestHeaderVersion.set(latestRequestHeaderVersion)
-      gatedChannelManager.addTxnMarkersToSend(coordinatorEpoch, txnResult, txnMetadata2, txnMetadata2.prepareComplete(time.milliseconds()))
-      assertRequestVersion(gatedChannelManager.generateRequests().asScala.head.request.latestAllowedVersion, latestRequestHeaderVersion)
-    } finally {
-      gatedChannelManager.shutdown()
-    }
+    when(metadataCache.metadataVersion()).thenReturn(MetadataVersion.IBP_4_5_IV0)
+    channelManager.addTxnMarkersToSend(coordinatorEpoch, txnResult, txnMetadata2, txnMetadata2.prepareComplete(time.milliseconds()))
+    assertRequestVersion(channelManager.generateRequests().asScala.head.request.latestAllowedVersion, latestRequestHeaderVersion)
+  }
+
+  @Test
+  def testRequestVersionFallsBackToMinimumMetadataVersion(): Unit = {
+    mockCache()
+    when(metadataCache.getPartitionLeaderEndpoint(any(), any(), any())).thenReturn(Optional.of(broker1))
+    when(metadataCache.metadataVersion()).thenThrow(new IllegalStateException("Unknown metadata version"))
+    channelManager.addTxnMarkersToSend(coordinatorEpoch, txnResult, txnMetadata1, txnMetadata1.prepareComplete(time.milliseconds()))
+    assertRequestVersion(channelManager.generateRequests().asScala.head.request.latestAllowedVersion,
+      MetadataVersion.MINIMUM_VERSION.writeTxnMarkersRequestHeaderVersion)
   }
 
   private def assertRequestVersion(requestVersion: Short, requestHeaderVersion: Short): Unit = {
@@ -464,8 +462,7 @@ class TransactionMarkerChannelManagerTest {
     ))
 
     val manager = new TransactionMarkerChannelManager(
-      KafkaConfig.fromProps(TestUtils.createBrokerConfig(1)), cache, networkClient, txnStateManager, time,
-      () => latestRequestHeaderVersion)
+      KafkaConfig.fromProps(TestUtils.createBrokerConfig(1)), cache, networkClient, txnStateManager, time)
     try {
       manager.addTxnMarkersToSend(coordinatorEpoch, result, txnMetadata2, expectedTransition)
 
@@ -638,6 +635,8 @@ class TransactionMarkerChannelManagerTest {
       producerEpoch, lastProducerEpoch, RecordBatch.NO_PRODUCER_EPOCH, txnTimeoutMs, prepareState, util.Set.of, 0L, 0L, TransactionVersion.TV_2)
     when(txnStateManager.getTransactionState(ArgumentMatchers.eq(transactionalId1)))
       .thenReturn(Right(Some(new CoordinatorEpochAndTxnMetadata(coordinatorEpoch, txnMetadata))))
+    when(metadataCache.metadataVersion())
+      .thenReturn(MetadataVersion.latestProduction())
 
     val txnTransitionMetadata = txnMetadata.prepareComplete(time.milliseconds())
 
@@ -815,8 +814,7 @@ class TransactionMarkerChannelManagerTest {
         metadataCache,
         txnStateManager,
         time,
-        logContext,
-        () => latestRequestHeaderVersion
+        logContext
       )
       try {
         val field = classOf[InterBrokerSendThread].getDeclaredField("networkClient")
