@@ -44,7 +44,7 @@ public class AddRaftVoterOptions extends AbstractOptions<AddRaftVoterOptions> {
     private Set<RaftVoterEndpoint> endpoints = Set.of();
 
     public AddRaftVoterOptions setClusterId(Optional<String> clusterId) {
-        this.clusterId = clusterId;
+        this.clusterId = Objects.requireNonNull(clusterId);
         return this;
     }
 
@@ -53,7 +53,7 @@ public class AddRaftVoterOptions extends AbstractOptions<AddRaftVoterOptions> {
     }
 
     public AddRaftVoterOptions setVoterDirectoryId(Optional<Uuid> voterDirectoryId) {
-        this.voterDirectoryId = voterDirectoryId;
+        this.voterDirectoryId = Objects.requireNonNull(voterDirectoryId);
         return this;
     }
 
@@ -62,7 +62,7 @@ public class AddRaftVoterOptions extends AbstractOptions<AddRaftVoterOptions> {
     }
 
     public AddRaftVoterOptions setEndpoints(Set<RaftVoterEndpoint> endpoints) {
-        this.endpoints = endpoints;
+        this.endpoints = Set.copyOf(Objects.requireNonNull(endpoints));
         return this;
     }
 

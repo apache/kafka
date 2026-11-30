@@ -1970,10 +1970,24 @@ public interface Admin extends AutoCloseable {
      * {@link AddRaftVoterOptions#setVoterDirectoryId(Optional)} and
      * {@link AddRaftVoterOptions#setEndpoints(Set)}.
      *
+     * <p>
+     * The default implementation delegates to the deprecated
+     * {@link #addRaftVoter(int, Uuid, Set, AddRaftVoterOptions)}, passing {@link Uuid#ZERO_UUID}
+     * when the directory ID is omitted and an empty set when the endpoints are omitted, so
+     * that existing {@link Admin} implementations keep working without changes.
+     *
      * @param voterId  The node ID of the voter to add.
      * @param options  Additional options for the operation.
      */
-    AddRaftVoterResult addRaftVoter(int voterId, AddRaftVoterOptions options);
+    @SuppressWarnings("removal")
+    default AddRaftVoterResult addRaftVoter(int voterId, AddRaftVoterOptions options) {
+        return addRaftVoter(
+            voterId,
+            options.voterDirectoryId().orElse(Uuid.ZERO_UUID),
+            options.endpoints(),
+            options
+        );
+    }
 
     /**
      * Add a new voter node to the KRaft metadata quorum.
@@ -1990,12 +2004,7 @@ public interface Admin extends AutoCloseable {
         Uuid voterDirectoryId,
         Set<RaftVoterEndpoint> endpoints
     ) {
-        return addRaftVoter(
-            voterId,
-            new AddRaftVoterOptions()
-                .setVoterDirectoryId(Optional.of(voterDirectoryId))
-                .setEndpoints(endpoints)
-        );
+        return addRaftVoter(voterId, voterDirectoryId, endpoints, new AddRaftVoterOptions());
     }
 
     /**
@@ -2013,21 +2022,12 @@ public interface Admin extends AutoCloseable {
      * This method will be removed in Apache Kafka 5.0.
      */
     @Deprecated(since = "4.5", forRemoval = true)
-    default AddRaftVoterResult addRaftVoter(
+    AddRaftVoterResult addRaftVoter(
         int voterId,
         Uuid voterDirectoryId,
         Set<RaftVoterEndpoint> endpoints,
         AddRaftVoterOptions options
-    ) {
-        return addRaftVoter(
-            voterId,
-            new AddRaftVoterOptions()
-                .setClusterId(options.clusterId())
-                .setVoterDirectoryId(Optional.of(voterDirectoryId))
-                .setEndpoints(endpoints)
-                .timeoutMs(options.timeoutMs())
-        );
-    }
+    );
 
     /**
      * Remove a voter node from the KRaft metadata quorum.
@@ -2065,10 +2065,23 @@ public interface Admin extends AutoCloseable {
      * must be shutdown before removing the controller from the voter set to prevent the removed
      * controller from automatically joining again.
      *
+     * <p>
+     * The default implementation delegates to the deprecated
+     * {@link #removeRaftVoter(int, Uuid, RemoveRaftVoterOptions)}, passing {@link Uuid#ZERO_UUID}
+     * when the directory ID is omitted, so that existing {@link Admin} implementations keep
+     * working without changes.
+     *
      * @param voterId  The node ID of the voter to remove.
      * @param options  Additional options for the operation.
      */
-    RemoveRaftVoterResult removeRaftVoter(int voterId, RemoveRaftVoterOptions options);
+    @SuppressWarnings("removal")
+    default RemoveRaftVoterResult removeRaftVoter(int voterId, RemoveRaftVoterOptions options) {
+        return removeRaftVoter(
+            voterId,
+            options.voterDirectoryId().orElse(Uuid.ZERO_UUID),
+            options
+        );
+    }
 
     /**
      * Remove a voter node from the KRaft metadata quorum.
@@ -2083,10 +2096,7 @@ public interface Admin extends AutoCloseable {
         int voterId,
         Uuid voterDirectoryId
     ) {
-        return removeRaftVoter(
-            voterId,
-            new RemoveRaftVoterOptions().setVoterDirectoryId(Optional.of(voterDirectoryId))
-        );
+        return removeRaftVoter(voterId, voterDirectoryId, new RemoveRaftVoterOptions());
     }
 
     /**
@@ -2107,19 +2117,11 @@ public interface Admin extends AutoCloseable {
      * This method will be removed in Apache Kafka 5.0.
      */
     @Deprecated(since = "4.5", forRemoval = true)
-    default RemoveRaftVoterResult removeRaftVoter(
+    RemoveRaftVoterResult removeRaftVoter(
         int voterId,
         Uuid voterDirectoryId,
         RemoveRaftVoterOptions options
-    ) {
-        return removeRaftVoter(
-            voterId,
-            new RemoveRaftVoterOptions()
-                .setClusterId(options.clusterId())
-                .setVoterDirectoryId(Optional.of(voterDirectoryId))
-                .timeoutMs(options.timeoutMs())
-        );
-    }
+    );
 
     /**
      * Describe some share groups in the cluster.

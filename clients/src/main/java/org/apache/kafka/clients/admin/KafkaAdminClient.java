@@ -5154,6 +5154,25 @@ public class KafkaAdminClient extends AdminClient {
     }
 
     @Override
+    @SuppressWarnings("removal")
+    @Deprecated(since = "4.5", forRemoval = true)
+    public AddRaftVoterResult addRaftVoter(
+        int voterId,
+        Uuid voterDirectoryId,
+        Set<RaftVoterEndpoint> endpoints,
+        AddRaftVoterOptions options
+    ) {
+        return addRaftVoter(
+            voterId,
+            new AddRaftVoterOptions()
+                .setClusterId(options.clusterId())
+                .setVoterDirectoryId(Optional.of(voterDirectoryId))
+                .setEndpoints(endpoints)
+                .timeoutMs(options.timeoutMs())
+        );
+    }
+
+    @Override
     public AddRaftVoterResult addRaftVoter(
         int voterId,
         AddRaftVoterOptions options
@@ -5203,6 +5222,23 @@ public class KafkaAdminClient extends AdminClient {
         };
         runnable.call(call, now);
         return new AddRaftVoterResult(future);
+    }
+
+    @Override
+    @SuppressWarnings("removal")
+    @Deprecated(since = "4.5", forRemoval = true)
+    public RemoveRaftVoterResult removeRaftVoter(
+        int voterId,
+        Uuid voterDirectoryId,
+        RemoveRaftVoterOptions options
+    ) {
+        return removeRaftVoter(
+            voterId,
+            new RemoveRaftVoterOptions()
+                .setClusterId(options.clusterId())
+                .setVoterDirectoryId(Optional.of(voterDirectoryId))
+                .timeoutMs(options.timeoutMs())
+        );
     }
 
     @Override

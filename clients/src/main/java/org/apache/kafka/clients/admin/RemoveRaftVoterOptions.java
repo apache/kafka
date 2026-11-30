@@ -42,7 +42,7 @@ public class RemoveRaftVoterOptions extends AbstractOptions<RemoveRaftVoterOptio
     private Optional<Uuid> voterDirectoryId = Optional.empty();
 
     public RemoveRaftVoterOptions setClusterId(Optional<String> clusterId) {
-        this.clusterId = clusterId;
+        this.clusterId = Objects.requireNonNull(clusterId);
         return this;
     }
 
@@ -51,7 +51,7 @@ public class RemoveRaftVoterOptions extends AbstractOptions<RemoveRaftVoterOptio
     }
 
     public RemoveRaftVoterOptions setVoterDirectoryId(Optional<Uuid> voterDirectoryId) {
-        this.voterDirectoryId = voterDirectoryId;
+        this.voterDirectoryId = Objects.requireNonNull(voterDirectoryId);
         return this;
     }
 
