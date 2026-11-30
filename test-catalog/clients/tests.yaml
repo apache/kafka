@@ -978,6 +978,8 @@ org.apache.kafka.clients.consumer.KafkaConsumerTest:
 - testPollWithNoSubscription
 - testPreventMultiThread
 - testRebalanceException
+- testRebalanceListenerNotInvokedWithManualAssignment
+- testRebalanceListenerRegisteredWithoutGroupId
 - testRegexSubscription
 - testResetToCommittedOffset
 - testResetUsingAutoResetPolicy
