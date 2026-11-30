@@ -16,7 +16,11 @@
  */
 package org.apache.kafka.tools.consumer;
 
+import org.apache.kafka.clients.admin.AlterConfigOp;
+import org.apache.kafka.clients.admin.ConfigEntry;
+import org.apache.kafka.clients.admin.MockAdminClient;
 import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.GroupProtocol;
@@ -27,7 +31,9 @@ import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.MessageFormatter;
+import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.internals.Topic;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
@@ -65,11 +71,14 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.ExecutionException;
 import java.util.regex.Pattern;
 
 import static org.apache.kafka.clients.CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG;
@@ -87,6 +96,7 @@ import static org.apache.kafka.clients.producer.ProducerConfig.TRANSACTIONAL_ID_
 import static org.apache.kafka.clients.producer.ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG;
 import static org.apache.kafka.coordinator.group.GroupCoordinatorConfig.OFFSETS_TOPIC_PARTITIONS_CONFIG;
 import static org.apache.kafka.coordinator.group.GroupCoordinatorConfig.OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -112,6 +122,123 @@ public class ConsoleConsumerTest {
     @BeforeEach
     public void setup() {
         ConsoleConsumer.messageCount = 0;
+    }
+
+    @Test
+    public void warnsWhenReplicationFactorExceedsBrokerCount() throws Exception {
+        try (MockAdminClient admin = singleBrokerMockAdminClient()) {
+            setOffsetsTopicReplicationFactor(admin, admin.brokers().get(0).id(), (short) 3);
+
+            String stderr = captureStderr(() ->
+                ConsoleConsumer.warnIfOffsetsTopicReplicationFactorUnsatisfiable(admin));
+
+            assertTrue(stderr.contains("offsets.topic.replication.factor=3"),
+                "Expected a warning naming the misconfigured value, got: " + stderr);
+            assertTrue(stderr.contains("1 broker"),
+                "Expected the warning to state the actual broker count, got: " + stderr);
+        }
+    }
+
+    @Test
+    public void staysSilentWhenReplicationFactorFitsBrokerCount() throws Exception {
+        try (MockAdminClient admin = singleBrokerMockAdminClient()) {
+            setOffsetsTopicReplicationFactor(admin, admin.brokers().get(0).id(), (short) 1);
+
+            String stderr = captureStderr(() ->
+                ConsoleConsumer.warnIfOffsetsTopicReplicationFactorUnsatisfiable(admin));
+
+            assertEquals("", stderr, "A correctly-sized cluster must not print any warning");
+        }
+    }
+
+    @Test
+    public void staysSilentOnMultiBrokerClusterWithDefaultReplicationFactor() throws Exception {
+        List<Node> nodes = List.of(
+            new Node(0, "localhost", 9092),
+            new Node(1, "localhost", 9093),
+            new Node(2, "localhost", 9094));
+        try (MockAdminClient admin = new MockAdminClient(nodes, nodes.get(0))) {
+            setOffsetsTopicReplicationFactor(admin, 0, (short) 3);
+
+            String stderr = captureStderr(() ->
+                ConsoleConsumer.warnIfOffsetsTopicReplicationFactorUnsatisfiable(admin));
+
+            assertEquals("", stderr, "A healthy 3-broker cluster with RF=3 must not print any warning");
+        }
+    }
+
+    @Test
+    public void staysSilentWhenReplicationFactorConfigIsUnavailable() throws Exception {
+        try (MockAdminClient admin = singleBrokerMockAdminClient()) {
+            String stderr = captureStderr(() ->
+                ConsoleConsumer.warnIfOffsetsTopicReplicationFactorUnsatisfiable(admin));
+
+            assertEquals("", stderr, "A missing config reading must not be treated as a hard failure");
+        }
+    }
+
+    @Test
+    public void propagatesTimeoutFromDescribeClusterToCaller() {
+        try (MockAdminClient admin = singleBrokerMockAdminClient()) {
+            admin.timeoutNextRequest(1);
+
+            ExecutionException e = assertThrows(ExecutionException.class, () ->
+                ConsoleConsumer.warnIfOffsetsTopicReplicationFactorUnsatisfiable(admin));
+            assertTrue(e.getCause() instanceof TimeoutException,
+                "Expected the cause to be a Kafka TimeoutException, got: " + e.getCause());
+        }
+    }
+
+    @Test
+    public void adminOverloadRejectsNullAdmin() {
+        assertThrows(NullPointerException.class, () ->
+            ConsoleConsumer.warnIfOffsetsTopicReplicationFactorUnsatisfiable((org.apache.kafka.clients.admin.Admin) null));
+    }
+
+    @Test
+    public void propertiesOverloadRejectsNullProps() {
+        assertThrows(NullPointerException.class, () ->
+            ConsoleConsumer.warnIfOffsetsTopicReplicationFactorUnsatisfiable((Properties) null));
+    }
+
+    @Test
+    public void propertiesOverloadNeverThrowsWhenClusterIsUnreachable() {
+        Properties props = new Properties();
+        props.put(BOOTSTRAP_SERVERS_CONFIG, "localhost:0");
+        props.put(ConsumerConfig.REQUEST_TIMEOUT_MS_CONFIG, "1000");
+
+        assertDoesNotThrow(() ->
+            ConsoleConsumer.warnIfOffsetsTopicReplicationFactorUnsatisfiable(props));
+    }
+
+    private MockAdminClient singleBrokerMockAdminClient() {
+        Node node = new Node(0, "localhost", 9092);
+        return new MockAdminClient(List.of(node), node);
+    }
+
+    private void setOffsetsTopicReplicationFactor(MockAdminClient admin, int brokerId, short replicationFactor)
+            throws Exception {
+        ConfigResource brokerResource = new ConfigResource(ConfigResource.Type.BROKER, String.valueOf(brokerId));
+        AlterConfigOp op = new AlterConfigOp(
+            new ConfigEntry(OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG, String.valueOf(replicationFactor)),
+            AlterConfigOp.OpType.SET);
+        admin.incrementalAlterConfigs(Map.of(brokerResource, Collections.singleton(op))).all().get();
+    }
+
+    private interface ThrowingRunnable {
+        void run() throws Exception;
+    }
+
+    private String captureStderr(ThrowingRunnable runnable) throws Exception {
+        PrintStream originalErr = System.err;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        System.setErr(new PrintStream(captured, true, StandardCharsets.UTF_8));
+        try {
+            runnable.run();
+        } finally {
+            System.setErr(originalErr);
+        }
+        return captured.toString(StandardCharsets.UTF_8);
     }
 
     @Test

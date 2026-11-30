@@ -16,13 +16,19 @@
  */
 package org.apache.kafka.tools.consumer;
 
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.Config;
+import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.GroupProtocol;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.MessageFormatter;
+import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.errors.AuthenticationException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.errors.WakeupException;
@@ -36,13 +42,18 @@ import org.slf4j.LoggerFactory;
 
 import java.io.PrintStream;
 import java.time.Duration;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 
@@ -53,6 +64,13 @@ public class ConsoleConsumer {
 
     private static final Logger LOG = LoggerFactory.getLogger(ConsoleConsumer.class);
     private static final CountDownLatch SHUTDOWN_LATCH = new CountDownLatch(1);
+
+    // Broker-side config name for the internal __consumer_offsets topic's replication factor.
+    private static final String OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG = "offsets.topic.replication.factor";
+
+    // Bound on each admin call made by the startup precondition check, so a broken cluster fails
+    // fast instead of making the user wait on the (effectively infinite) default consumer poll timeout.
+    private static final long PRECONDITION_CHECK_TIMEOUT_MS = 5_000L;
 
     static int messageCount = 0;
 
@@ -71,6 +89,7 @@ public class ConsoleConsumer {
 
     public static void run(ConsoleConsumerOptions opts) {
         messageCount = 0;
+        warnIfOffsetsTopicReplicationFactorUnsatisfiable(opts.consumerProps());
         Consumer<byte[], byte[]> consumer = new KafkaConsumer<>(opts.consumerProps(), new ByteArrayDeserializer(), new ByteArrayDeserializer());
         maybePrintConsumerProtocolMessage(opts);
         ConsumerWrapper consumerWrapper = new ConsumerWrapper(opts, consumer);
@@ -85,6 +104,107 @@ public class ConsoleConsumer {
             reportRecordCount();
 
             SHUTDOWN_LATCH.countDown();
+        }
+    }
+
+    /**
+     * Best-effort startup check for a specific, deterministic cause of KAFKA-5666: a cluster whose
+     * {@code offsets.topic.replication.factor} is higher than its current broker count can never
+     * create the internal {@code __consumer_offsets} topic, so the consumer group coordinator never
+     * becomes available. Without this check the console consumer simply blocks forever in its poll
+     * loop with no output and no explanation, since its default {@code --timeout-ms} is unbounded.
+     * <p>
+     * This method only ever prints a single warning line to {@code System.err} when the
+     * misconfiguration is unambiguous; it never throws, never exits the process, and never changes
+     * consumption behavior. Any failure to complete the check (unreachable cluster, missing
+     * {@code DescribeCluster}/{@code DescribeConfigs} authorization, timeout, and so on) is treated
+     * as inconclusive and silently ignored, so that users without the extra ACLs needed for this
+     * diagnostic are not blocked from consuming as they could before this check existed.
+     *
+     * @param consumerProps properties used to build the real {@link KafkaConsumer}; reused here so the
+     *                       admin client used for the check inherits the same bootstrap servers and
+     *                       security configuration, rather than requiring separate credentials
+     */
+    static void warnIfOffsetsTopicReplicationFactorUnsatisfiable(Properties consumerProps) {
+        Objects.requireNonNull(consumerProps, "consumerProps must not be null");
+
+        Admin admin = null;
+        try {
+            admin = Admin.create(consumerProps);
+            warnIfOffsetsTopicReplicationFactorUnsatisfiable(admin);
+        } catch (ExecutionException | InterruptedException | java.util.concurrent.TimeoutException | KafkaException e) {
+            logPreconditionCheckFailure(e);
+        } finally {
+            if (admin != null) {
+                admin.close(Duration.ofMillis(PRECONDITION_CHECK_TIMEOUT_MS));
+            }
+        }
+    }
+
+    static void warnIfOffsetsTopicReplicationFactorUnsatisfiable(Admin admin)
+            throws ExecutionException, InterruptedException, java.util.concurrent.TimeoutException {
+        Objects.requireNonNull(admin, "admin must not be null");
+
+        Collection<Node> nodes = admin.describeCluster().nodes()
+                .get(PRECONDITION_CHECK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        if (nodes == null || nodes.isEmpty()) {
+            return;
+        }
+        int brokerCount = nodes.size();
+
+        Node firstNode = nodes.iterator().next();
+        if (firstNode == null) {
+            return;
+        }
+
+        Short replicationFactor = fetchOffsetsTopicReplicationFactor(admin, firstNode.id());
+        if (replicationFactor == null) {
+            return;
+        }
+
+        if (replicationFactor > brokerCount) {
+            System.err.printf(
+                "Warning: this cluster currently has %d broker(s), but %s=%d. The internal "
+                    + "__consumer_offsets topic can never be created with that replication factor, "
+                    + "so this consumer may appear to hang with no output while waiting for the "
+                    + "group coordinator. Lower %s to at most %d, or add more brokers.%n",
+                brokerCount, OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG, replicationFactor,
+                OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG, brokerCount);
+        }
+    }
+
+    private static Short fetchOffsetsTopicReplicationFactor(Admin admin, int brokerId)
+            throws ExecutionException, InterruptedException, java.util.concurrent.TimeoutException {
+        ConfigResource brokerResource = new ConfigResource(ConfigResource.Type.BROKER, String.valueOf(brokerId));
+
+        Map<ConfigResource, Config> configs = admin.describeConfigs(Collections.singleton(brokerResource))
+                .all()
+                .get(PRECONDITION_CHECK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        if (configs == null) {
+            return null;
+        }
+
+        Config brokerConfig = configs.get(brokerResource);
+        if (brokerConfig == null) {
+            return null;
+        }
+
+        ConfigEntry entry = brokerConfig.get(OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG);
+        if (entry == null || entry.value() == null) {
+            return null;
+        }
+
+        try {
+            return Short.parseShort(entry.value());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static void logPreconditionCheckFailure(Exception e) {
+        LOG.debug("Could not verify offsets topic replication factor before starting consumer", e);
+        if (e instanceof InterruptedException) {
+            Thread.currentThread().interrupt();
         }
     }
 
