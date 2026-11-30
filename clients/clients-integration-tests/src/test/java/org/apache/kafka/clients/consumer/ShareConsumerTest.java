@@ -2143,9 +2143,12 @@ public class ShareConsumerTest extends ShareConsumerTestBase {
                 "Unexpected acknowledgement failure: " + ackException);
             assertTrue(partitionOffsetsMap.get(tp).contains(0L));
         }
-        // Closing the consumer releases the share session with the final epoch, which also leaves no members.
+        // Closing the consumer releases the share session with the final epoch, which leaves the group with no
+        // members. The broker removes the empty group from the cache only once it processes the disconnect of the
+        // closed consumer, which happens asynchronously after close returns.
         assertEquals(0, shareSessionCache.size());
-        assertNull(shareSessionCache.numMembers(groupId));
+        waitForCondition(() -> shareSessionCache.numMembers(groupId) == null,
+            DEFAULT_MAX_WAIT_MS, "Empty share group was not removed from the cache on client disconnect");
     }
 
     @ClusterTest
