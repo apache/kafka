@@ -54,7 +54,6 @@ public class TaskExecutionMetadata {
 
     public boolean canProcessTask(final Task task, final long now) {
         final boolean taskWasReady = !taskToLastNotReadyLogTime.containsKey(task.id());
-        // TODO implement error handling/backoff for non-named topologies (needs KIP)
         final boolean canProcess = !pausedTopologies.contains(UNNAMED_TOPOLOGY);
         // KAFKA-21372: called for every task on every loop iteration, so build the message only when it's logged
         final Supplier<String> logMessage;
