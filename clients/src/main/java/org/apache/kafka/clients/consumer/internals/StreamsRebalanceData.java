@@ -181,7 +181,11 @@ public class StreamsRebalanceData {
 
         private final Set<TaskId> warmupTasks;
 
-        private final Set<TopicPartition> assignedPartitions;
+        private final Set<TopicPartition> assignedActivePartitions;
+
+        private final Set<TopicPartition> assignedStandbyPartitions;
+
+        private final Set<TopicPartition> assignedWarmupPartitions;
 
         private final boolean isGroupReady;
 
@@ -191,7 +195,9 @@ public class StreamsRebalanceData {
             this.activeTasks = Set.of();
             this.standbyTasks = Set.of();
             this.warmupTasks = Set.of();
-            this.assignedPartitions = Set.of();
+            this.assignedActivePartitions = Set.of();
+            this.assignedStandbyPartitions = Set.of();
+            this.assignedWarmupPartitions = Set.of();
             this.localEpoch = -1L;
             this.isGroupReady = false;
         }
@@ -199,13 +205,17 @@ public class StreamsRebalanceData {
         public Assignment(final Set<TaskId> activeTasks,
                           final Set<TaskId> standbyTasks,
                           final Set<TaskId> warmupTasks,
-                          final Set<TopicPartition> assignedPartitions,
+                          final Set<TopicPartition> assignedActivePartitions,
+                          final Set<TopicPartition> assignedStandbyPartitions,
+                          final Set<TopicPartition> assignedWarmupPartitions,
                           final long localEpoch,
                           final boolean isGroupReady) {
             this.activeTasks = Set.copyOf(Objects.requireNonNull(activeTasks, "Active tasks cannot be null"));
             this.standbyTasks = Set.copyOf(Objects.requireNonNull(standbyTasks, "Standby tasks cannot be null"));
             this.warmupTasks = Set.copyOf(Objects.requireNonNull(warmupTasks, "Warmup tasks cannot be null"));
-            this.assignedPartitions = Set.copyOf(Objects.requireNonNull(assignedPartitions, "assigned partitions cannot be null"));
+            this.assignedActivePartitions = Set.copyOf(Objects.requireNonNull(assignedActivePartitions, "assigned active partitions cannot be null"));
+            this.assignedStandbyPartitions = Set.copyOf(Objects.requireNonNull(assignedStandbyPartitions, "assigned standby partitions cannot be null"));
+            this.assignedWarmupPartitions = Set.copyOf(Objects.requireNonNull(assignedWarmupPartitions, "assigned warmup partitions cannot be null"));
             this.localEpoch = localEpoch;
             this.isGroupReady = isGroupReady;
         }
@@ -222,8 +232,16 @@ public class StreamsRebalanceData {
             return warmupTasks;
         }
 
-        public Set<TopicPartition> assignedPartitions() {
-            return assignedPartitions;
+        public Set<TopicPartition> assignedActivePartitions() {
+            return assignedActivePartitions;
+        }
+
+        public Set<TopicPartition> assignedStandbyPartitions() {
+            return assignedStandbyPartitions;
+        }
+
+        public Set<TopicPartition> assignedWarmupPartitions() {
+            return assignedWarmupPartitions;
         }
 
         public boolean isGroupReady() {
@@ -246,18 +264,20 @@ public class StreamsRebalanceData {
             return Objects.equals(activeTasks, that.activeTasks)
                 && Objects.equals(standbyTasks, that.standbyTasks)
                 && Objects.equals(warmupTasks, that.warmupTasks)
-                && Objects.equals(assignedPartitions, that.assignedPartitions)
+                && Objects.equals(assignedActivePartitions, that.assignedActivePartitions)
+                && Objects.equals(assignedStandbyPartitions, that.assignedStandbyPartitions)
+                && Objects.equals(assignedWarmupPartitions, that.assignedWarmupPartitions)
                 && localEpoch == that.localEpoch
                 && isGroupReady == that.isGroupReady;
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(activeTasks, standbyTasks, warmupTasks, assignedPartitions, localEpoch, isGroupReady);
+            return Objects.hash(activeTasks, standbyTasks, warmupTasks, assignedActivePartitions, assignedStandbyPartitions, assignedWarmupPartitions, localEpoch, isGroupReady);
         }
 
         public Assignment copy() {
-            return new Assignment(activeTasks, standbyTasks, warmupTasks, assignedPartitions, localEpoch, isGroupReady);
+            return new Assignment(activeTasks, standbyTasks, warmupTasks, assignedActivePartitions, assignedStandbyPartitions, assignedWarmupPartitions, localEpoch, isGroupReady);
         }
 
         @Override
@@ -266,7 +286,9 @@ public class StreamsRebalanceData {
                 "activeTasks=" + activeTasks +
                 ", standbyTasks=" + standbyTasks +
                 ", warmupTasks=" + warmupTasks +
-                ", assignedPartitions=" + assignedPartitions +
+                ", assignedActivePartitions=" + assignedActivePartitions +
+                ", assignedStandbyPartitions=" + assignedStandbyPartitions +
+                ", assignedWarmupPartitions=" + assignedWarmupPartitions +
                 ", localEpoch=" + localEpoch +
                 ", isGroupReady=" + isGroupReady +
                 '}';
