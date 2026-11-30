@@ -70,8 +70,11 @@ public class DefaultStreamsRebalanceListener implements StreamsRebalanceListener
     public void onTasksRevoked(final Set<StreamsRebalanceData.TaskId> tasks) {
         final Map<TaskId, Set<TopicPartition>> activeTasksToRevokeWithPartitions =
             pairWithTopicPartitions(tasks.stream());
+
+        final StreamsRebalanceData.Assignment assignment = streamsRebalanceData.reconciledAssignment();
         final Set<TopicPartition> partitionsToRevoke = activeTasksToRevokeWithPartitions.values().stream()
             .flatMap(Collection::stream)
+            .filter(topicPartitions -> assignment.assignedActivePartitions().contains(topicPartitions))
             .collect(Collectors.toSet());
 
         final long start = time.milliseconds();
@@ -96,12 +99,17 @@ public class DefaultStreamsRebalanceListener implements StreamsRebalanceListener
         final StreamsRebalanceData.Assignment runningAssignment = deduplicateTasks(assignment);
         final Map<TaskId, Set<TopicPartition>> activeTasksWithPartitions =
             pairWithTopicPartitions(runningAssignment.activeTasks().stream());
-        activeTasksWithPartitions.values().forEach(partitions -> partitions.retainAll(assignment.assignedPartitions()));
+        activeTasksWithPartitions.values().forEach(partitions -> partitions.retainAll(assignment.assignedActivePartitions()));
         final Map<TaskId, Set<TopicPartition>> standbyTasksWithPartitions =
             pairWithTopicPartitions(Stream.concat(
                 runningAssignment.standbyTasks().stream(),
                 runningAssignment.warmupTasks().stream()
             ));
+
+        final Set<TopicPartition> standbyAndWarmupAssignedPartitions = new HashSet<>();
+        standbyAndWarmupAssignedPartitions.addAll(assignment.assignedStandbyPartitions());
+        standbyAndWarmupAssignedPartitions.addAll(assignment.assignedWarmupPartitions());
+        standbyTasksWithPartitions.values().forEach(partitions -> partitions.retainAll(standbyAndWarmupAssignedPartitions));
 
         log.info("Processing new assignment {} from Streams Rebalance Protocol", runningAssignment);
 
@@ -159,7 +167,9 @@ public class DefaultStreamsRebalanceListener implements StreamsRebalanceListener
             assignment.activeTasks(),
             standbyTasks,
             warmupTasks,
-            assignment.assignedPartitions(),
+            assignment.assignedActivePartitions(),
+            assignment.assignedStandbyPartitions(),
+            assignment.assignedWarmupPartitions(),
             assignment.localEpoch(),
             assignment.isGroupReady()
         );
