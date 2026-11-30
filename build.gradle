@@ -168,7 +168,8 @@ allprojects {
           // Force the slf4j stack to 1.7.x to keep broker logging functional.
           libs.slf4jApi,
           libs.slf4jReload4j,
-          libs.commonsLang
+          // jackson-module-jaxb-annotations 2.18 depends on jaxb-api 2.2.12; keep a single jaxb-api version
+          libs.jaxbApi
         )
       }
     }
