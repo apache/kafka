@@ -17,6 +17,8 @@
 
 package org.apache.kafka.common.requests;
 
+import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.internals.UnsupportedProtocolFieldException;
 import org.apache.kafka.common.message.RemoveRaftVoterRequestData;
 import org.apache.kafka.common.message.RemoveRaftVoterResponseData;
 import org.apache.kafka.common.protocol.ApiKeys;
@@ -34,6 +36,9 @@ public class RemoveRaftVoterRequest extends AbstractRequest {
 
         @Override
         public RemoveRaftVoterRequest build(short version) {
+            if (version < 1 && data.voterDirectoryId().equals(Uuid.ZERO_UUID)) {
+                throw new UnsupportedProtocolFieldException("zero voterDirectoryId", apiKey().name(), version, 1);
+            }
             return new RemoveRaftVoterRequest(data, version);
         }
 

@@ -2289,7 +2289,9 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             newVoter = resolveAddVoterKey(data, requestMetadata.apiVersion(), currentTimeMs);
             newVoterEndpoints = resolveAddVoterEndpoints(data, requestMetadata.apiVersion());
         } catch (IllegalArgumentException e) {
-            return completedFuture(RaftUtil.addVoterResponse(Errors.INVALID_REQUEST, e.getMessage()));
+            return completedFuture(
+                RaftUtil.addVoterResponse(Errors.INVALID_REQUEST, e.getMessage())
+            );
         }
 
         return addVoterHandler.handleAddVoterRequest(
@@ -2307,37 +2309,55 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         long currentTimeMs
     ) {
         if (apiVersion >= 2 && data.voterDirectoryId().equals(Uuid.ZERO_UUID)) {
-            List<ReplicaKey> matchingObservers = quorum.leaderStateOrThrow()
+            List<Map.Entry<ReplicaKey, LeaderState.ReplicaState>> matchingObservers = quorum
+                .leaderStateOrThrow()
                 .observerStates(currentTimeMs)
-                .keySet()
+                .entrySet()
                 .stream()
-                .filter(key -> key.id() == data.voterId())
+                .filter(entry -> entry.getKey().id() == data.voterId())
                 .toList();
             if (matchingObservers.size() > 1) {
+                String observers = matchingObservers.stream()
+                    .map(entry -> String.format(
+                        "%s (observer session expires in %d ms)",
+                        entry.getKey(),
+                        Math.max(
+                            0,
+                            LeaderState.OBSERVER_SESSION_TIMEOUT_MS -
+                                (currentTimeMs - entry.getValue().lastFetchTimestamp())
+                        )
+                    ))
+                    .collect(Collectors.joining(", ", "[", "]"));
                 throw new IllegalArgumentException(String.format(
                     "Multiple observers with node ID %d were found: %s. " +
-                        "This can happen if the node restarted with a new log directory while a previous " +
-                        "observer remained inactive. Remove stale or inactive observer entries so that " +
-                        "only one observer remains for this node ID, then try again.",
+                        "This can happen if the node restarted with a new log directory " +
+                        "while a previous observer remained active. An observer entry is " +
+                        "removed once its session expires or the leader changes. Retry " +
+                        "after the stale observer session expires, or specify the voter " +
+                        "directory ID explicitly.",
                     data.voterId(),
-                    matchingObservers
+                    observers
                 ));
-            } else if (matchingObservers.isEmpty() || matchingObservers.get(0).directoryId().isEmpty()) {
+            } else if (matchingObservers.isEmpty() ||
+                matchingObservers.get(0).getKey().directoryId().isEmpty()) {
                 throw new IllegalArgumentException(
                     String.format(
-                        "Could not find a unique observer with node ID %d to derive its directory ID. " +
-                            "Ensure the node is running and fetching before adding it as a voter",
+                        "Could not find a unique observer with node ID %d to derive its " +
+                            "directory ID. Ensure the node is running and fetching before " +
+                            "adding it as a voter",
                         data.voterId()
                     )
                 );
             } else {
-                return matchingObservers.get(0);
+                return matchingObservers.get(0).getKey();
             }
         }
 
         return RaftUtil.addVoterRequestVoterKey(data)
             .filter(voterKey -> voterKey.directoryId().isPresent())
-            .orElseThrow(() -> new IllegalArgumentException("Add voter request didn't include a valid voter"));
+            .orElseThrow(() ->
+                new IllegalArgumentException("Add voter request didn't include a valid voter")
+            );
     }
 
     private Endpoints resolveAddVoterEndpoints(
@@ -2489,7 +2509,9 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         try {
             oldVoter = resolveRemoveVoterKey(data, requestMetadata.apiVersion());
         } catch (IllegalArgumentException e) {
-            return completedFuture(RaftUtil.removeVoterResponse(Errors.INVALID_REQUEST, e.getMessage()));
+            return completedFuture(
+                RaftUtil.removeVoterResponse(Errors.INVALID_REQUEST, e.getMessage())
+            );
         }
 
         return removeVoterHandler.handleRemoveVoterRequest(
@@ -2506,7 +2528,8 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
                 .filter(voterKey -> voterKey.directoryId().isPresent())
                 .orElseThrow(() -> new IllegalArgumentException(
                     String.format(
-                        "Could not find voter with node ID %d in the current voter set to derive its directory ID",
+                        "Could not find voter with node ID %d in the current voter set " +
+                            "to derive its directory ID",
                         data.voterId()
                     )
                 ));
@@ -2514,7 +2537,9 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
 
         return RaftUtil.removeVoterRequestVoterKey(data)
             .filter(voterKey -> voterKey.directoryId().isPresent())
-            .orElseThrow(() -> new IllegalArgumentException("Remove voter request didn't include a valid voter"));
+            .orElseThrow(() ->
+                new IllegalArgumentException("Remove voter request didn't include a valid voter")
+            );
     }
 
     private boolean handleRemoveVoterResponse(

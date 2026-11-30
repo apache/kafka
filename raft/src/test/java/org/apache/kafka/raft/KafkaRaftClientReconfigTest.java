@@ -372,7 +372,10 @@ public class KafkaRaftClientReconfigTest {
 
     @ParameterizedTest
     @CsvSource({"true, true", "true, false", "false, true", "false, false"})
-    public void testAddVoterDerivesMissingDirectoryIdAndEndpoints(boolean omitDirectoryId, boolean omitEndpoints) throws Exception {
+    public void testAddVoterDerivesMissingDirectoryIdAndEndpoints(
+        boolean omitDirectoryId,
+        boolean omitEndpoints
+    ) throws Exception {
         ReplicaKey local = replicaKey(randomReplicaId(), true);
         ReplicaKey follower = replicaKey(local.id() + 1, true);
         VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower));
@@ -385,10 +388,15 @@ public class KafkaRaftClientReconfigTest {
             Map.of(MockNetworkChannel.LISTENER_NAME, newAddress)
         );
 
-        RaftClientTestContext context = new RaftClientTestContext.Builder(local.id(), local.directoryId().get())
+        RaftClientTestContext context = new RaftClientTestContext.Builder(
+            local.id(),
+            local.directoryId().get()
+        )
             .withRaftProtocol(RaftProtocol.KIP_1141_PROTOCOL)
             .withBootstrapSnapshot(Optional.of(voters))
-            .withNodeEndpointProvider(nodeId -> nodeId == newVoter.id() ? newListeners : Endpoints.empty())
+            .withNodeEndpointProvider(nodeId ->
+                nodeId == newVoter.id() ? newListeners : Endpoints.empty()
+            )
             .withUnknownLeader(3)
             .build();
 
@@ -425,7 +433,10 @@ public class KafkaRaftClientReconfigTest {
         ReplicaKey follower = replicaKey(local.id() + 1, true);
         VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower));
 
-        RaftClientTestContext context = new RaftClientTestContext.Builder(local.id(), local.directoryId().get())
+        RaftClientTestContext context = new RaftClientTestContext.Builder(
+            local.id(),
+            local.directoryId().get()
+        )
             .withRaftProtocol(RaftProtocol.KIP_1141_PROTOCOL)
             .withBootstrapSnapshot(Optional.of(voters))
             .withNodeEndpointProvider(nodeId -> Endpoints.empty()) // no endpoint is registered
@@ -459,26 +470,31 @@ public class KafkaRaftClientReconfigTest {
     }
 
     @Test
-    public void testAddVoterRejectsDuplicateObserverIdWhenDerivingDirectoryId() throws Exception {
+    public void testAddVoterRejectsDuplicateObserverIdUntilStaleObserverExpires()
+        throws Exception {
         ReplicaKey local = replicaKey(randomReplicaId(), true);
         ReplicaKey follower = replicaKey(local.id() + 1, true);
 
         VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower));
-        ReplicaKey newVoter = replicaKey(local.id() + 2, true);
-        ReplicaKey duplicateObserver = replicaKey(newVoter.id(), true);
+        // The same node before and after its log directory was replaced
+        ReplicaKey oldIncarnation = replicaKey(local.id() + 2, true);
+        ReplicaKey newIncarnation = replicaKey(oldIncarnation.id(), true);
         InetSocketAddress newAddress = InetSocketAddress.createUnresolved(
             "localhost",
-            9990 + newVoter.id()
+            9990 + newIncarnation.id()
         );
         Endpoints newListeners = Endpoints.fromInetSocketAddresses(
             Map.of(MockNetworkChannel.LISTENER_NAME, newAddress)
         );
 
-        RaftClientTestContext context = new RaftClientTestContext.Builder(local.id(), local.directoryId().get())
+        RaftClientTestContext context = new RaftClientTestContext.Builder(
+            local.id(),
+            local.directoryId().get()
+        )
             .withRaftProtocol(RaftProtocol.KIP_1141_PROTOCOL)
             .withBootstrapSnapshot(Optional.of(voters))
             .withNodeEndpointProvider(nodeId ->
-                nodeId == newVoter.id() ? newListeners : Endpoints.empty()
+                nodeId == newIncarnation.id() ? newListeners : Endpoints.empty()
             )
             .withUnknownLeader(3)
             .build();
@@ -486,29 +502,88 @@ public class KafkaRaftClientReconfigTest {
         context.unattachedToLeader();
         int epoch = context.currentEpoch();
 
-        // Add two caught-up observer replica keys with the same node ID, making derivation ambiguous.
-        prepareLeaderToReceiveAddVoter(context, epoch, local, follower, newVoter);
+        // The old incarnation fetches from the leader
+        prepareLeaderToReceiveAddVoter(context, epoch, local, follower, oldIncarnation);
+        long oldIncarnationFetchTimeMs = context.time.milliseconds();
 
-        context.deliverRequest(
-            context.fetchRequest(epoch, duplicateObserver, context.log.endOffset().offset(), epoch, 0)
-        );
-        context.pollUntilResponse();
-        context.assertSentFetchPartitionResponse(Errors.NONE, epoch, OptionalInt.of(local.id()));
+        // The node's log directory is replaced, and the new incarnation fetches from the leader
+        long elapsedMs = 1000;
+        context.time.sleep(elapsedMs);
+        deliverCaughtUpFetch(context, epoch, local, newIncarnation);
 
+        // Deriving the directory ID fails while both observers are active
         context.deliverRequest(
             context.addVoterRequest(
                 Integer.MAX_VALUE,
-                ReplicaKey.of(newVoter.id(), Uuid.ZERO_UUID),
+                ReplicaKey.of(newIncarnation.id(), Uuid.ZERO_UUID),
                 Endpoints.empty()
             )
         );
 
         context.pollUntilResponse();
-        String errorMsg = context.assertSentAddVoterResponse(Errors.INVALID_REQUEST).errorMessage();
-        assertTrue(errorMsg.startsWith(String.format("Multiple observers with node ID %d were found:", newVoter.id())));
+        String errorMsg = context.assertSentAddVoterResponse(Errors.INVALID_REQUEST)
+            .errorMessage();
+        assertTrue(errorMsg.startsWith(
+            String.format("Multiple observers with node ID %d were found:", newIncarnation.id())
+        ), errorMsg);
+        assertTrue(errorMsg.contains(String.format("%s (observer session expires in %d ms)",
+            oldIncarnation,
+            LeaderState.OBSERVER_SESSION_TIMEOUT_MS - elapsedMs
+        )), errorMsg);
+        assertTrue(errorMsg.contains(String.format("%s (observer session expires in %d ms)",
+            newIncarnation,
+            LeaderState.OBSERVER_SESSION_TIMEOUT_MS
+        )), errorMsg);
         assertTrue(errorMsg.endsWith(
-            "Remove stale or inactive observer entries so that only one observer remains for this node ID, then try again."
-        ));
+            "Retry after the stale observer session expires, " +
+                "or specify the voter directory ID explicitly."
+        ), errorMsg);
+
+        // Advance time until the old incarnation's observer session expires. The follower
+        // and the new incarnation keep fetching so the leader keeps its leadership and the
+        // new incarnation's observer session stays active.
+        while (context.time.milliseconds() - oldIncarnationFetchTimeMs <
+            LeaderState.OBSERVER_SESSION_TIMEOUT_MS) {
+            context.time.sleep(context.fetchTimeoutMs / 2);
+            deliverCaughtUpFetch(context, epoch, local, follower);
+            deliverCaughtUpFetch(context, epoch, local, newIncarnation);
+        }
+
+        // Deriving the directory ID now resolves to the new incarnation
+        context.deliverRequest(
+            context.addVoterRequest(
+                Integer.MAX_VALUE,
+                ReplicaKey.of(newIncarnation.id(), Uuid.ZERO_UUID),
+                Endpoints.empty()
+            )
+        );
+
+        completeApiVersions(context, newIncarnation, newAddress);
+
+        // Handle the API_VERSIONS response
+        context.client.poll();
+        // Append new VotersRecord to log
+        context.client.poll();
+
+        commitNewVoterSetForAddVoter(context, local, follower, newIncarnation, epoch);
+        assertFalse(context.client.quorum().isVoter(oldIncarnation));
+
+        // Expect reply for AddVoter request
+        context.pollUntilResponse();
+        context.assertSentAddVoterResponse(Errors.NONE);
+    }
+
+    private void deliverCaughtUpFetch(
+        RaftClientTestContext context,
+        int epoch,
+        ReplicaKey leader,
+        ReplicaKey replica
+    ) throws Exception {
+        context.deliverRequest(
+            context.fetchRequest(epoch, replica, context.log.endOffset().offset(), epoch, 0)
+        );
+        context.pollUntilResponse();
+        context.assertSentFetchPartitionResponse(Errors.NONE, epoch, OptionalInt.of(leader.id()));
     }
 
     @Test
@@ -1315,7 +1390,10 @@ public class KafkaRaftClientReconfigTest {
 
         VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower1, follower2));
 
-        RaftClientTestContext context = new RaftClientTestContext.Builder(local.id(), local.directoryId().get())
+        RaftClientTestContext context = new RaftClientTestContext.Builder(
+            local.id(),
+            local.directoryId().get()
+        )
             .withRaftProtocol(RaftProtocol.KIP_1141_PROTOCOL)
             .withBootstrapSnapshot(Optional.of(voters))
             .withUnknownLeader(3)
@@ -1367,7 +1445,10 @@ public class KafkaRaftClientReconfigTest {
 
         VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower1, follower2));
 
-        RaftClientTestContext context = new RaftClientTestContext.Builder(local.id(), local.directoryId().get())
+        RaftClientTestContext context = new RaftClientTestContext.Builder(
+            local.id(),
+            local.directoryId().get()
+        )
             .withRaftProtocol(RaftProtocol.KIP_1141_PROTOCOL)
             .withBootstrapSnapshot(Optional.of(voters))
             .withUnknownLeader(3)
@@ -1391,7 +1472,8 @@ public class KafkaRaftClientReconfigTest {
         context.pollUntilResponse();
         assertEquals(
             String.format(
-                "Could not find voter with node ID %d in the current voter set to derive its directory ID",
+                "Could not find voter with node ID %d in the current voter set " +
+                    "to derive its directory ID",
                 unknownVoterId
             ),
             context.assertSentRemoveVoterResponse(Errors.INVALID_REQUEST).errorMessage()

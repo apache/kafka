@@ -4300,11 +4300,10 @@ public class RequestResponseTest {
                 .setListeners(new AddRaftVoterRequestData.ListenerCollection())
         );
 
-        String errorMsg = "Version 2 or later is required to omit voterDirectoryId";
-        assertEquals(errorMsg,
-                assertThrows(UnsupportedVersionException.class, () -> builder.build((short) 0)).getMessage());
-        assertEquals(errorMsg,
-                assertThrows(UnsupportedVersionException.class, () -> builder.build((short) 1)).getMessage());
+        assertEquals(new UnsupportedProtocolFieldException("zero voterDirectoryId", "ADD_RAFT_VOTER", 0, 2).getMessage(),
+            assertThrows(UnsupportedProtocolFieldException.class, () -> builder.build((short) 0)).getMessage());
+        assertEquals(new UnsupportedProtocolFieldException("zero voterDirectoryId", "ADD_RAFT_VOTER", 1, 2).getMessage(),
+            assertThrows(UnsupportedProtocolFieldException.class, () -> builder.build((short) 1)).getMessage());
         assertDoesNotThrow(() -> builder.build((short) 2));
     }
 
@@ -4319,11 +4318,24 @@ public class RequestResponseTest {
                 .setListeners(new AddRaftVoterRequestData.ListenerCollection())
         );
 
-        String errorMsg = "Version 2 or later is required to omit listeners";
-        assertEquals(errorMsg,
-            assertThrows(UnsupportedVersionException.class, () -> builder.build((short) 0)).getMessage());
-        assertEquals(errorMsg,
-            assertThrows(UnsupportedVersionException.class, () -> builder.build((short) 1)).getMessage());
+        assertEquals(new UnsupportedProtocolFieldException("empty listeners", "ADD_RAFT_VOTER", 0, 2).getMessage(),
+            assertThrows(UnsupportedProtocolFieldException.class, () -> builder.build((short) 0)).getMessage());
+        assertEquals(new UnsupportedProtocolFieldException("empty listeners", "ADD_RAFT_VOTER", 1, 2).getMessage(),
+            assertThrows(UnsupportedProtocolFieldException.class, () -> builder.build((short) 1)).getMessage());
         assertDoesNotThrow(() -> builder.build((short) 2));
+    }
+
+    @Test
+    public void testRemoveRaftVoterRequestBeforeV1RejectsZeroUUID() {
+        RemoveRaftVoterRequest.Builder builder = new RemoveRaftVoterRequest.Builder(
+            new RemoveRaftVoterRequestData()
+                .setClusterId("cluster-id")
+                .setVoterId(1)
+                .setVoterDirectoryId(Uuid.ZERO_UUID)
+        );
+
+        assertEquals(new UnsupportedProtocolFieldException("zero voterDirectoryId", "REMOVE_RAFT_VOTER", 0, 1).getMessage(),
+            assertThrows(UnsupportedProtocolFieldException.class, () -> builder.build((short) 0)).getMessage());
+        assertDoesNotThrow(() -> builder.build((short) 1));
     }
 }

@@ -25,9 +25,13 @@ import org.apache.kafka.clients.admin.RaftVoterEndpoint;
 import org.apache.kafka.clients.admin.RemoveRaftVoterOptions;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.InconsistentClusterIdException;
+import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.KafkaClusterTestKit;
 import org.apache.kafka.common.test.TestKitNodes;
+import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.TestKitDefaults;
+import org.apache.kafka.common.test.api.Type;
 import org.apache.kafka.raft.QuorumConfig;
 import org.apache.kafka.server.common.KRaftVersion;
 
@@ -35,12 +39,16 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 import static org.apache.kafka.test.TestUtils.assertFutureThrows;
+import static org.apache.kafka.test.TestUtils.assertFutureThrowsWithMessageContaining;
 import static org.apache.kafka.test.TestUtils.retryOnExceptionWithTimeout;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -343,6 +351,88 @@ public class ReconfigurableQuorumIntegrationTest {
                 assertFutureThrows(InconsistentClusterIdException.class, addFuture);
             }
         }
+    }
+
+    @ClusterTest(types = {Type.KRAFT}, controllers = 3, standalone = true)
+    public void testAddAndRemoveVoterById(ClusterInstance clusterInstance) throws Exception {
+        try (Admin admin = clusterInstance.admin(Map.of(), true)) {
+            Set<Integer> initialVoters = voterIds(admin.describeMetadataQuorum().quorumInfo().get());
+            AtomicInteger voterId = new AtomicInteger();
+            retryOnExceptionWithTimeout(30_000, () ->
+                voterId.set(controllerObserver(clusterInstance, admin).replicaId()));
+
+            Set<Integer> votersAfterAdd = new HashSet<>(initialVoters);
+            votersAfterAdd.add(voterId.get());
+            // Retry until the leader has seen the controller's registration, from which it
+            // derives the endpoints.
+            retryOnExceptionWithTimeout(30_000, 1_000, () ->
+                admin.addRaftVoter(voterId.get()).all().get());
+            retryOnExceptionWithTimeout(30_000, () -> assertEquals(votersAfterAdd,
+                voterIds(admin.describeMetadataQuorum().quorumInfo().get())));
+
+            admin.removeRaftVoter(voterId.get()).all().get();
+            retryOnExceptionWithTimeout(30_000, () -> {
+                QuorumInfo quorumInfo = admin.describeMetadataQuorum().quorumInfo().get();
+                assertEquals(initialVoters, voterIds(quorumInfo));
+                assertTrue(quorumInfo.observers().stream().anyMatch(o -> o.replicaId() == voterId.get()),
+                    "Controller " + voterId.get() + " has not yet transitioned back to observer state");
+            });
+        }
+    }
+
+    @ClusterTest(types = {Type.KRAFT}, controllers = 2, standalone = true)
+    public void testAddVoterWithIncorrectEndpoint(ClusterInstance clusterInstance) throws Exception {
+        try (Admin admin = clusterInstance.admin(Map.of(), true)) {
+            QuorumInfo.ReplicaState observer = controllerObserver(clusterInstance, admin);
+            RaftVoterEndpoint wrongEndpoint = new RaftVoterEndpoint("CONTROLLER", "bar", 8000);
+            assertFutureThrowsWithMessageContaining(
+                TimeoutException.class,
+                admin.addRaftVoter(
+                    observer.replicaId(),
+                    new AddRaftVoterOptions().setEndpoints(Set.of(wrongEndpoint))
+                ).all(),
+                "API_VERSIONS returned an error BROKER_NOT_AVAILABLE"
+            );
+        }
+    }
+
+    @ClusterTest(types = {Type.KRAFT}, controllers = 2, standalone = true)
+    public void testAddVoterWithIncorrectDirectoryId(ClusterInstance clusterInstance) throws Exception {
+        try (Admin admin = clusterInstance.admin(Map.of(), true)) {
+            QuorumInfo.ReplicaState observer = controllerObserver(clusterInstance, admin);
+            Uuid incorrectDirectoryId = Uuid.randomUuid();
+            // The directory ID is part of the voter identity. Even though the derived endpoint belongs
+            // to the correct observer, the requested ReplicaKey uses a different directory ID. Since
+            // ReplicaKey(nodeId, wrongDirectoryId) has never fetched, it is treated as lagging behind.
+            // Retry until the leader has seen the controller's registration, from which it derives
+            // the endpoints.
+            retryOnExceptionWithTimeout(30_000, 1_000, () -> assertFutureThrows(
+                TimeoutException.class,
+                admin.addRaftVoter(
+                    observer.replicaId(),
+                    new AddRaftVoterOptions().setVoterDirectoryId(Optional.of(incorrectDirectoryId))
+                ).all(),
+                "Aborted add voter operation for ReplicaKey(id=" + observer.replicaId() +
+                    ", directoryId=" + incorrectDirectoryId + ") since it is lagging behind"
+            ));
+        }
+    }
+
+    private static QuorumInfo.ReplicaState controllerObserver(
+        ClusterInstance clusterInstance,
+        Admin admin
+    ) throws Exception {
+        QuorumInfo quorumInfo = admin.describeMetadataQuorum().quorumInfo().get();
+        return quorumInfo.observers().stream()
+            .filter(replicaState -> clusterInstance.controllerIds().contains(replicaState.replicaId()))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("Expected at least one controller observer in quorum info " + quorumInfo));
+    }
+
+    private static Set<Integer> voterIds(QuorumInfo quorumInfo) {
+        return quorumInfo.voters().stream()
+            .map(QuorumInfo.ReplicaState::replicaId)
+            .collect(Collectors.toSet());
     }
 
     private static int port(Admin admin, int nodeId) throws Exception {
