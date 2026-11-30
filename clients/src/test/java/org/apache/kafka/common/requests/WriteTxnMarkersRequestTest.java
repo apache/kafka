@@ -38,8 +38,6 @@ public class WriteTxnMarkersRequestTest {
     private static final int COORDINATOR_EPOCH = 1;
     private static final TransactionResult RESULT = TransactionResult.COMMIT;
     private static final TopicPartition TOPIC_PARTITION = new TopicPartition("topic", 73);
-    private static final short LATEST_REQUEST_HEADER_VERSION =
-        ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion());
 
     protected static int throttleTimeMs = 10;
 
@@ -67,7 +65,7 @@ public class WriteTxnMarkersRequestTest {
         );
 
         // Build with request version 1.
-        WriteTxnMarkersRequest.Builder builder = new WriteTxnMarkersRequest.Builder(markersWithVersion, LATEST_REQUEST_HEADER_VERSION);
+        WriteTxnMarkersRequest.Builder builder = new WriteTxnMarkersRequest.Builder(markersWithVersion, ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion()));
         WriteTxnMarkersRequest request = builder.build((short) 1);
         assertEquals(1, request.data().markers().size());
         WriteTxnMarkersRequestData.WritableTxnMarker dataMarker = request.data().markers().get(0);
@@ -82,7 +80,7 @@ public class WriteTxnMarkersRequestTest {
         assertEquals((byte) 2, dataMarker.transactionVersion());
 
         // Build with request version 2
-        WriteTxnMarkersRequest.Builder builderWithVersions = new WriteTxnMarkersRequest.Builder(markersWithVersion, LATEST_REQUEST_HEADER_VERSION);
+        WriteTxnMarkersRequest.Builder builderWithVersions = new WriteTxnMarkersRequest.Builder(markersWithVersion, ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion()));
         WriteTxnMarkersRequest requestWithVersion = builderWithVersions.build((short) 2);
         assertEquals(1, requestWithVersion.data().markers().size());
         WriteTxnMarkersRequestData.WritableTxnMarker dataMarkerWithVersion = requestWithVersion.data().markers().get(0);
@@ -99,7 +97,7 @@ public class WriteTxnMarkersRequestTest {
 
     @Test
     public void testGetErrorResponse() {
-        WriteTxnMarkersRequest.Builder builder = new WriteTxnMarkersRequest.Builder(markers, LATEST_REQUEST_HEADER_VERSION);
+        WriteTxnMarkersRequest.Builder builder = new WriteTxnMarkersRequest.Builder(markers, ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion()));
         for (short version : ApiKeys.WRITE_TXN_MARKERS.allVersions()) {
             WriteTxnMarkersRequest request = builder.build(version);
             WriteTxnMarkersResponse errorResponse =
@@ -121,7 +119,7 @@ public class WriteTxnMarkersRequestTest {
                 PRODUCER_ID, PRODUCER_EPOCH, COORDINATOR_EPOCH,
                 RESULT, Collections.singletonList(TOPIC_PARTITION), (short) 2)
         );
-        WriteTxnMarkersRequest.Builder builder = new WriteTxnMarkersRequest.Builder(markersWithVersion, LATEST_REQUEST_HEADER_VERSION);
+        WriteTxnMarkersRequest.Builder builder = new WriteTxnMarkersRequest.Builder(markersWithVersion, ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion()));
 
         // Test request version 2 - TransactionVersion should be included.
         WriteTxnMarkersRequest requestV2 = builder.build((short) 2);
@@ -194,7 +192,7 @@ public class WriteTxnMarkersRequestTest {
                 RESULT, Collections.singletonList(topicPartition2), (short) 2)  // tv2
         );
 
-        WriteTxnMarkersRequest.Builder builder = new WriteTxnMarkersRequest.Builder(markersWithDifferentVersions, LATEST_REQUEST_HEADER_VERSION);
+        WriteTxnMarkersRequest.Builder builder = new WriteTxnMarkersRequest.Builder(markersWithDifferentVersions, ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion()));
         WriteTxnMarkersRequest request = builder.build((short) 2);
 
         assertNotNull(request);
