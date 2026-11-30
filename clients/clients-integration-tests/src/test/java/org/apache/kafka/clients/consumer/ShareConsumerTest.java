@@ -2117,7 +2117,10 @@ public class ShareConsumerTest extends ShareConsumerTestBase {
             // The next poll implicitly acknowledges the delivered record, but the acknowledgement is sent with a
             // share fetch for a session the broker has already evicted, hence it fails and the consumer establishes
             // a new share session. The acquired record must have been released on the disconnect, hence it is
-            // redelivered over the new share session.
+            // redelivered over the new share session. Note that the reconnect deliberately happens after the
+            // disconnect has been processed: the test covers the end-to-end behaviour on a disconnect, whereas the
+            // race between the handling of a disconnect and a concurrent reconnect of the member cannot be
+            // triggered from a client and is covered by the unit tests of the cache and the share partition manager.
             records = waitedPoll(shareConsumer, 2500L, 1);
             assertEquals(1, records.count());
             assertEquals(0, records.iterator().next().offset());

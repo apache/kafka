@@ -194,7 +194,7 @@ public class ShareSessionCache {
      * @param session The session.
      * @return The removed session, or None if there was no such session.
      */
-    public synchronized ShareSession remove(ShareSession session) {
+    private synchronized ShareSession remove(ShareSession session) {
         ShareSession removeResult = sessions.remove(session.key());
         if (removeResult != null) {
             numPartitions = numPartitions - session.cachedSize();
