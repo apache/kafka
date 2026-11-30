@@ -473,7 +473,7 @@ public class GroupCoordinatorShardCompactionReplayTest {
      *  Group restarts with the streams protocol, tombstoning the classic group
      */
     @Test
-    public void testStreamsGroupOfflineDowngradeToClassicGroup() throws Exception {
+    public void testStreamsGroupOfflineDowngradeToClassicGroupAndBack() throws Exception {
         CompactionReplayTestContext context = newContext();
         String groupId = "streams-downgrade-group";
 
