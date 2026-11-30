@@ -26,7 +26,7 @@
   //
   // Version 5 introduces ClusterId and NodeId checking and REBOOTSTRAP_REQUIRED error (KIP-1242).
   //
-  // Version 6 uses the v3 request header (KIP-1313).
+  // Version 6 uses the v3 request header (KIP-1313) and introduces client framework fields (KIP-1368).
   "latestVersionUnstable": true,
   "validVersions": "0-6",
   "flexibleVersions": "3+",
@@ -40,6 +40,12 @@
       "ignorable": true, "about": "The name of the client." },
     { "name": "ClientSoftwareVersion", "type": "string", "versions": "3+",
       "ignorable": true, "about": "The version of the client." },
+    { "name": "ClientFrameworkName", "type": "string", "nullableVersions": "6+", "default": "null", "taggedVersions": "6+", "tag": 0,
+      "about": "If the client is embedded in a framework, the name of the framework."},
+    { "name": "ClientFrameworkVersion", "type": "string", "nullableVersions": "6+", "default": "null", "taggedVersions": "6+", "tag": 1,
+      "about": "If the client is embedded in a framework, the version of the framework."},
+    { "name": "ClientFrameworkId", "type": "string", "nullableVersions": "6+", "default": "null", "taggedVersions": "6+", "tag": 2,
+      "about": "If the client is embedded in a framework, an optional framework-specific ID."},
     { "name": "ClusterId", "type": "string", "versions": "5+", "nullableVersions": "5+", "default": "null",
       "ignorable": true, "about": "The cluster ID the client intends to connect to. Provide both ClusterId and NodeId, if known." },
     { "name": "NodeId", "type": "int32", "versions": "5+", "default": -1,
