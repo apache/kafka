@@ -543,8 +543,13 @@ public final class MessageDataGenerator implements MessageClassGenerator {
                                 }
                                 buffer.printf("break;%n");
                             }).
-                            ifNotMember(__ -> buffer.printf("throw new RuntimeException(\"Tag %d is not " +
-                                "valid for version \" + _version);%n", field.tag().get())).
+                            ifNotMember(__ -> {
+                                // A tagged field which is not valid for this version is treated in the same way as
+                                // a tagged field which is entirely unknown. This ensures that the behavior matches
+                                // that of releases which did not know about the tag at all. (KAFKA-21683)
+                                buffer.printf("this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);%n");
+                                buffer.printf("break;%n");
+                            }).
                             generate(buffer);
                         buffer.decrementIndent();
                         buffer.printf("}%n");
