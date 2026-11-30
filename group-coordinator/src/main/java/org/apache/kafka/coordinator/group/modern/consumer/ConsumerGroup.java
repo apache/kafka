@@ -24,10 +24,7 @@ import org.apache.kafka.common.errors.StaleMemberEpochException;
 import org.apache.kafka.common.errors.UnknownMemberIdException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.ConsumerGroupDescribeResponseData;
-import org.apache.kafka.common.message.ConsumerProtocolAssignment;
-import org.apache.kafka.common.message.ConsumerProtocolSubscription;
 import org.apache.kafka.common.protocol.Errors;
-import org.apache.kafka.common.protocol.types.SchemaException;
 import org.apache.kafka.common.requests.JoinGroupRequest;
 import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorMetadataImage;
@@ -38,8 +35,6 @@ import org.apache.kafka.coordinator.group.OffsetExpirationCondition;
 import org.apache.kafka.coordinator.group.OffsetExpirationConditionImpl;
 import org.apache.kafka.coordinator.group.Utils;
 import org.apache.kafka.coordinator.group.api.assignor.SubscriptionType;
-import org.apache.kafka.coordinator.group.classic.ClassicGroup;
-import org.apache.kafka.coordinator.group.generated.ConsumerGroupMemberMetadataValue;
 import org.apache.kafka.coordinator.group.modern.Assignment;
 import org.apache.kafka.coordinator.group.modern.MemberState;
 import org.apache.kafka.coordinator.group.modern.ModernGroup;
@@ -52,8 +47,6 @@ import org.apache.kafka.timeline.TimelineObject;
 
 import org.slf4j.Logger;
 
-import java.nio.ByteBuffer;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -65,11 +58,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 
-import static org.apache.kafka.coordinator.group.Utils.toOptional;
-import static org.apache.kafka.coordinator.group.Utils.toTopicPartitionMap;
 import static org.apache.kafka.coordinator.group.api.assignor.SubscriptionType.HETEROGENEOUS;
 import static org.apache.kafka.coordinator.group.api.assignor.SubscriptionType.HOMOGENEOUS;
-import static org.apache.kafka.coordinator.group.classic.ClassicGroupMember.EMPTY_ASSIGNMENT;
 import static org.apache.kafka.coordinator.group.modern.consumer.ConsumerGroup.ConsumerGroupState.ASSIGNING;
 import static org.apache.kafka.coordinator.group.modern.consumer.ConsumerGroup.ConsumerGroupState.EMPTY;
 import static org.apache.kafka.coordinator.group.modern.consumer.ConsumerGroup.ConsumerGroupState.RECONCILING;
@@ -1235,108 +1225,6 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
             )
         );
         return describedGroup;
-    }
-
-    /**
-     * Create a new consumer group according to the given classic group.
-     *
-     * @param logContext        The log context.
-     * @param snapshotRegistry  The SnapshotRegistry.
-     * @param classicGroup      The converted classic group.
-     * @param topicHashCache    The cache for topic hashes.
-     * @param metadataImage     The current metadata image for the Kafka cluster.
-     * @return  The created ConsumerGroup.
-     *
-     * @throws SchemaException if any member's subscription or assignment cannot be deserialized.
-     * @throws UnsupportedVersionException if userData from a custom assignor would be lost.
-     */
-    public static ConsumerGroup fromClassicGroup(
-        LogContext logContext,
-        SnapshotRegistry snapshotRegistry,
-        ClassicGroup classicGroup,
-        Map<String, Long> topicHashCache,
-        CoordinatorMetadataImage metadataImage
-    ) {
-        String groupId = classicGroup.groupId();
-        ConsumerGroup consumerGroup = new ConsumerGroup(logContext, snapshotRegistry, groupId);
-        // When the classic group is at generation 0, the target assignment epoch is bumped to 1, to keep
-        // new members out of epoch 0 when the assignor is offloaded and the new target assignment is not
-        // ready yet. Epoch 0 is reserved to signal a joining member in consumer group heartbeats and
-        // cannot be given to a member.
-        int targetAssignmentEpoch = Math.max(classicGroup.generationId(), 1);
-        int groupEpoch = switch (classicGroup.currentState()) {
-            case EMPTY, STABLE, DEAD -> targetAssignmentEpoch;
-            case PREPARING_REBALANCE -> targetAssignmentEpoch + 1; // We are expecting a new assignment.
-            case COMPLETING_REBALANCE -> {
-                // We are expecting a new assignment. The generation was already bumped when the join
-                // phase completed, but the members have not received its assignment yet. The members
-                // may have already observed the bumped generation id in their JoinGroup responses and
-                // will send it in their SyncGroup and Heartbeat requests. We must keep the generation id
-                // as their member epoch and the target assignment epoch, and bump the group epoch
-                // a second time to compute a new target assignment.
-                yield targetAssignmentEpoch + 1;
-            }
-        };
-        consumerGroup.setGroupEpoch(groupEpoch);
-        consumerGroup.setTargetAssignmentMetadata(targetAssignmentEpoch, 0L);
-
-        classicGroup.allMembers().forEach(classicGroupMember -> {
-            // The assigned partition can be empty if the member just joined and has never synced.
-            // We should accept the empty assignment.
-            Map<Uuid, Set<Integer>> assignedPartitions;
-            if (Arrays.equals(classicGroupMember.assignment(), EMPTY_ASSIGNMENT)) {
-                assignedPartitions = Map.of();
-            } else {
-                ConsumerProtocolAssignment assignment = ConsumerProtocol.deserializeConsumerProtocolAssignment(
-                    ByteBuffer.wrap(classicGroupMember.assignment())
-                );
-                if (assignment.userData() != null && assignment.userData().hasRemaining()) {
-                    throw new UnsupportedVersionException("userData from a custom assignor would be lost");
-                }
-                assignedPartitions = toTopicPartitionMap(assignment, metadataImage);
-            }
-
-            // Every member is guaranteed to have metadata set when it joins, so we don't check for
-            // empty subscription here. All the protocols of a member have the same subscription,
-            // so the first one is used.
-            ConsumerProtocolSubscription subscription = ConsumerProtocol.deserializeConsumerProtocolSubscription(
-                ByteBuffer.wrap(classicGroupMember.supportedProtocols().iterator().next().metadata())
-            );
-
-            // The target assignment and the assigned partitions of each member are set based on the last
-            // assignment of the classic group. All the members are put in the Stable state. If the classic
-            // group was in Preparing Rebalance or Completing Rebalance states, the classic members are
-            // asked to rejoin the group to re-trigger a rebalance or collect their assignments.
-            ConsumerGroupMember newMember = new ConsumerGroupMember.Builder(classicGroupMember.memberId())
-                .setMemberEpoch(targetAssignmentEpoch)
-                .setState(MemberState.STABLE)
-                .setPreviousMemberEpoch(targetAssignmentEpoch)
-                .setInstanceId(classicGroupMember.groupInstanceId().orElse(null))
-                .setRackId(toOptional(subscription.rackId()).orElse(null))
-                .setRebalanceTimeoutMs(classicGroupMember.rebalanceTimeoutMs())
-                .setClientId(classicGroupMember.clientId())
-                .setClientHost(classicGroupMember.clientHost())
-                .setSubscribedTopicNames(subscription.topics())
-                .setAssignedPartitions(Utils.toAssignmentWithEpochs(assignedPartitions, targetAssignmentEpoch))
-                .setClassicMemberMetadata(
-                    new ConsumerGroupMemberMetadataValue.ClassicMemberMetadata()
-                        .setSessionTimeoutMs(classicGroupMember.sessionTimeoutMs())
-                        .setSupportedProtocols(ConsumerGroupMember.classicProtocolListFromJoinRequestProtocolCollection(
-                            classicGroupMember.supportedProtocols()
-                        ))
-                )
-                .build();
-            consumerGroup.updateTargetAssignment(newMember.memberId(), new Assignment(assignedPartitions));
-            consumerGroup.updateMember(newMember);
-        });
-
-        consumerGroup.setMetadataHash(ModernGroup.computeMetadataHash(
-            consumerGroup.subscribedTopicNames(),
-            topicHashCache,
-            metadataImage
-        ));
-
-        return consumerGroup;
     }
 
     /**
