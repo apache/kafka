@@ -5891,8 +5891,12 @@ public class GroupMetadataManagerTest {
             )))
         ));
 
-        replayInitializedSharePartitions(context, groupId, List.of(
-            mkShareGroupStateMetadataEntry(fooTopicId, fooTopicName, List.of(0, 1, 2, 3, 4, 5))
+        // The share partitions are initialized.
+        context.replay(GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+            groupId,
+            Map.of(),
+            Map.of(fooTopicId, new InitMapValue(fooTopicName, Set.of(0, 1, 2, 3, 4, 5), 1)),
+            Map.of()
         ));
 
         // Session timer is scheduled on first heartbeat.
@@ -19745,8 +19749,6 @@ public class GroupMetadataManagerTest {
             true
         );
 
-        // The share partitions of group-id-2 are not initialized yet, so its target assignment
-        // has not been computed and the member stays at the initial assignment epoch.
         List<ShareGroupDescribeResponseData.DescribedGroup> expected = List.of(
             new ShareGroupDescribeResponseData.DescribedGroup()
                 .setGroupEpoch(100)
@@ -19756,11 +19758,11 @@ public class GroupMetadataManagerTest {
                 .setAssignorName("share-range"),
             new ShareGroupDescribeResponseData.DescribedGroup()
                 .setGroupEpoch(16)
-                .setAssignmentEpoch(1)
+                .setAssignmentEpoch(16)
                 .setGroupId(groupIds.get(1))
                 .setMembers(List.of(
                     new ShareGroupMember.Builder(memberId)
-                        .setMemberEpoch(1)
+                        .setMemberEpoch(16)
                         .setClientId("client")
                         .setClientHost("localhost/127.0.0.1")
                         .setSubscribedTopicNames(List.of(topicName))
@@ -19830,13 +19832,13 @@ public class GroupMetadataManagerTest {
             "MemberId should remain unchanged, as the server does not generate a new one since the consumer generates its own."
         );
 
-        // The response contains an empty assignment because no share partitions have been
-        // initialized yet. The target assignment is not computed until they are, so the
-        // member stays at the initial assignment epoch.
+        // The response should get a bumped epoch and should not
+        // contain any assignment because we did not provide
+        // topics metadata.
         assertEquals(
             new ShareGroupHeartbeatResponseData()
                 .setMemberId(memberId)
-                .setMemberEpoch(1)
+                .setMemberEpoch(2)
                 .setHeartbeatIntervalMs(5000)
                 .setAssignment(new ShareGroupHeartbeatResponseData.Assignment()),
             result.response().getKey()
@@ -19979,34 +19981,35 @@ public class GroupMetadataManagerTest {
             true
         );
 
-        // The share partitions are not initialized yet, so the target assignment is not computed
-        // and the member gets an empty assignment.
+        // The share partitions are not initialized yet, so the assignor does not run and the
+        // member gets an empty assignment.
         assertResponseEquals(
             new ShareGroupHeartbeatResponseData()
                 .setMemberId(memberId)
-                .setMemberEpoch(1)
+                .setMemberEpoch(2)
                 .setHeartbeatIntervalMs(5000)
                 .setAssignment(new ShareGroupHeartbeatResponseData.Assignment()
                     .setTopicPartitions(List.of())),
             result.response().getKey()
         );
 
-        ShareGroupMember expectedJoinedMember = new ShareGroupMember.Builder(memberId)
+        ShareGroupMember expectedMember = new ShareGroupMember.Builder(memberId)
             .setClientId(DEFAULT_CLIENT_ID)
             .setClientHost(DEFAULT_CLIENT_ADDRESS.toString())
-            .setMemberEpoch(1)
+            .setMemberEpoch(2)
             .setPreviousMemberEpoch(0)
             .setSubscribedTopicNames(List.of("foo", "bar"))
             .setAssignedPartitions(Map.of())
             .build();
 
         List<CoordinatorRecord> expectedRecords = List.of(
-            GroupCoordinatorRecordHelpers.newShareGroupMemberSubscriptionRecord(groupId, expectedJoinedMember),
+            GroupCoordinatorRecordHelpers.newShareGroupMemberSubscriptionRecord(groupId, expectedMember),
             GroupCoordinatorRecordHelpers.newShareGroupEpochRecord(groupId, 2, computeGroupHash(Map.of(
                 fooTopicName, computeTopicHash(fooTopicName, coordinatorMetadataImage),
                 barTopicName, computeTopicHash(barTopicName, coordinatorMetadataImage)
             ))),
-            GroupCoordinatorRecordHelpers.newShareGroupCurrentAssignmentRecord(groupId, expectedJoinedMember),
+            GroupCoordinatorRecordHelpers.newShareGroupTargetAssignmentMetadataRecord(groupId, 2, 0L),
+            GroupCoordinatorRecordHelpers.newShareGroupCurrentAssignmentRecord(groupId, expectedMember),
             GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(groupId, mkShareGroupStateMap(List.of(
                     mkShareGroupStateMetadataEntry(fooTopicId, fooTopicName, List.of(0, 1, 2, 3, 4, 5)),
                     mkShareGroupStateMetadataEntry(barTopicId, barTopicName, List.of(0, 1, 2))
@@ -20018,39 +20021,49 @@ public class GroupMetadataManagerTest {
 
         assertRecordsEquals(expectedRecords, result.records());
 
-        // The share partitions are initialized, which schedules a timer that computes the target assignment.
-        context.groupMetadataManager.initializeShareGroupState(groupId, Map.of(
-                fooTopicId, Set.of(0, 1, 2, 3, 4, 5),
-                barTopicId, Set.of(0, 1, 2)
-            ))
-            .records()
-            .forEach(context::replay);
+        // The share partitions are initialized. The group epoch is bumped and the target assignment
+        // is computed.
+        CoordinatorResult<Void, CoordinatorRecord> initializeResult = context.groupMetadataManager.initializeShareGroupState(groupId, Map.of(
+            fooTopicId, Set.of(0, 1, 2, 3, 4, 5),
+            barTopicId, Set.of(0, 1, 2)
+        ));
 
-        assertEquals(
-            List.of(new ExpiredTimeout<>(
-                GroupMetadataManager.shareGroupTargetAssignmentAfterInitializationKey(groupId),
-                new CoordinatorResult<>(List.of(
-                    GroupCoordinatorRecordHelpers.newShareGroupTargetAssignmentRecord(groupId, memberId, mkAssignment(
-                        mkTopicAssignment(fooTopicId, 0, 1, 2, 3, 4, 5),
-                        mkTopicAssignment(barTopicId, 0, 1, 2)
-                    )),
-                    GroupCoordinatorRecordHelpers.newShareGroupTargetAssignmentMetadataRecord(groupId, 2, context.time.milliseconds())
-                ))
-            )),
-            context.sleep(0)
+        assertRecordsEquals(
+            List.of(
+                GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+                    groupId,
+                    Map.of(),
+                    Map.of(
+                        fooTopicId, new InitMapValue(fooTopicName, Set.of(0, 1, 2, 3, 4, 5), context.time.milliseconds()),
+                        barTopicId, new InitMapValue(barTopicName, Set.of(0, 1, 2), context.time.milliseconds())
+                    ),
+                    Map.of()
+                ),
+                GroupCoordinatorRecordHelpers.newShareGroupEpochRecord(groupId, 3, computeGroupHash(Map.of(
+                    fooTopicName, computeTopicHash(fooTopicName, coordinatorMetadataImage),
+                    barTopicName, computeTopicHash(barTopicName, coordinatorMetadataImage)
+                ))),
+                GroupCoordinatorRecordHelpers.newShareGroupTargetAssignmentRecord(groupId, memberId, mkAssignment(
+                    mkTopicAssignment(fooTopicId, 0, 1, 2, 3, 4, 5),
+                    mkTopicAssignment(barTopicId, 0, 1, 2)
+                )),
+                GroupCoordinatorRecordHelpers.newShareGroupTargetAssignmentMetadataRecord(groupId, 3, context.time.milliseconds())
+            ),
+            initializeResult.records()
         );
+        initializeResult.records().forEach(context::replay);
 
         // The member heartbeats again and receives the assignment.
         result = context.shareGroupHeartbeat(
             new ShareGroupHeartbeatRequestData()
                 .setGroupId(groupId)
                 .setMemberId(memberId)
-                .setMemberEpoch(1));
+                .setMemberEpoch(2));
 
         assertResponseEquals(
             new ShareGroupHeartbeatResponseData()
                 .setMemberId(memberId)
-                .setMemberEpoch(2)
+                .setMemberEpoch(3)
                 .setHeartbeatIntervalMs(5000)
                 .setAssignment(new ShareGroupHeartbeatResponseData.Assignment()
                     .setTopicPartitions(List.of(
@@ -20063,6 +20076,7 @@ public class GroupMetadataManagerTest {
                     ))),
             result.response().getKey()
         );
+        verify(context.metrics, times(2)).record(SHARE_GROUP_REBALANCES_SENSOR_NAME);
     }
 
     private Map<Uuid, InitMapValue> mkShareGroupStateMap(List<Map.Entry<Uuid, Map.Entry<String, Set<Integer>>>> entries) {
@@ -20078,19 +20092,6 @@ public class GroupMetadataManagerTest {
             topicId,
             Map.entry(topicName, new LinkedHashSet<>(partitions))
         );
-    }
-
-    /**
-     * Sets the initialized share partitions of a share group, replacing any existing state
-     * metadata. The assignor does not run for a share group without a target assignment until
-     * some of its share partitions have been initialized.
-     */
-    private void replayInitializedSharePartitions(
-        GroupMetadataManagerTestContext context,
-        String groupId,
-        List<Map.Entry<Uuid, Map.Entry<String, Set<Integer>>>> entries
-    ) {
-        context.replay(newShareGroupStatePartitionMetadataRecord(groupId, Map.of(), mkShareGroupStateMap(entries), Map.of()));
     }
 
     @Test
@@ -20234,9 +20235,7 @@ public class GroupMetadataManagerTest {
                 .setMemberId(memberId1)
                 .setMemberEpoch(0)
                 .setSubscribedTopicNames(List.of(fooTopicName, barTopicName)));
-        // The share partitions are not initialized yet, so the member stays at the initial
-        // assignment epoch.
-        assertEquals(1, result.response().getKey().memberEpoch());
+        assertEquals(101, result.response().getKey().memberEpoch());
 
         verifyShareGroupHeartbeatInitializeRequest(
             result.response().getValue(),
@@ -20285,8 +20284,12 @@ public class GroupMetadataManagerTest {
                 .buildCoordinatorMetadataImage())
             .build();
 
-        replayInitializedSharePartitions(context, groupId, List.of(
-            mkShareGroupStateMetadataEntry(fooTopicId, "foo", List.of(0))
+        // The share partitions are initialized.
+        context.replay(GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+            groupId,
+            Map.of(),
+            Map.of(fooTopicId, new InitMapValue("foo", Set.of(0), 1)),
+            Map.of()
         ));
 
         // Member 1 joins the group.
@@ -26689,9 +26692,7 @@ public class GroupMetadataManagerTest {
                     .setMemberId(memberId)
                     .setMemberEpoch(0)
                     .setSubscribedTopicNames(List.of("foo")));
-        // The share partitions are not initialized yet, so the member stays at the initial
-        // assignment epoch.
-        assertEquals(1, result.response().getKey().memberEpoch());
+        assertEquals(2, result.response().getKey().memberEpoch());
 
         verifyShareGroupHeartbeatInitializeRequest(
             result.response().getValue(),
@@ -26735,13 +26736,14 @@ public class GroupMetadataManagerTest {
                 .setDeletingTopics(List.of())
         );
 
-        // Session timer is rescheduled on second heartbeat.
+        // Session timer is rescheduled on second heartbeat. The group epoch is bumped to assign
+        // the initialized share partitions.
         result = context.shareGroupHeartbeat(
             new ShareGroupHeartbeatRequestData()
                 .setGroupId(groupId)
                 .setMemberId(memberId)
                 .setMemberEpoch(result.response().getKey().memberEpoch()));
-        assertEquals(2, result.response().getKey().memberEpoch());
+        assertEquals(3, result.response().getKey().memberEpoch());
 
         verifyShareGroupHeartbeatInitializeRequest(
             result.response().getValue(),
@@ -27115,9 +27117,7 @@ public class GroupMetadataManagerTest {
                     .setMemberId(memberId)
                     .setMemberEpoch(0)
                     .setSubscribedTopicNames(List.of("foo")));
-        // The share partitions are not initialized yet, so the member stays at the initial
-        // assignment epoch.
-        assertEquals(1, result.response().getKey().memberEpoch());
+        assertEquals(2, result.response().getKey().memberEpoch());
 
         // Verify default heartbeat interval and session timeout before config update.
         assertEquals(GroupCoordinatorConfig.SHARE_GROUP_HEARTBEAT_INTERVAL_MS_DEFAULT,
@@ -27152,13 +27152,14 @@ public class GroupMetadataManagerTest {
                 .setDeletingTopics(List.of())
         );
 
-        // Session timer is rescheduled on second heartbeat.
+        // Session timer is rescheduled on second heartbeat. The group epoch is bumped to assign
+        // the initialized share partitions.
         result = context.shareGroupHeartbeat(
             new ShareGroupHeartbeatRequestData()
                 .setGroupId(groupId)
                 .setMemberId(memberId)
                 .setMemberEpoch(result.response().getKey().memberEpoch()));
-        assertEquals(2, result.response().getKey().memberEpoch());
+        assertEquals(3, result.response().getKey().memberEpoch());
 
         // Verify heartbeat interval is evaluated to min.
         assertEquals(GroupCoordinatorConfig.SHARE_GROUP_MIN_HEARTBEAT_INTERVAL_MS_DEFAULT,
@@ -31842,13 +31843,11 @@ public class GroupMetadataManagerTest {
             )
         ));
 
-        // The member is still at the initial assignment epoch because its share partitions were
-        // not initialized when it joined.
         result = context.shareGroupHeartbeat(
             new ShareGroupHeartbeatRequestData()
                 .setGroupId(groupId)
                 .setMemberId(memberId.toString())
-                .setMemberEpoch(1)
+                .setMemberEpoch(2)
                 .setSubscribedTopicNames(null));
 
         expected = newShareGroupStatePartitionMetadataRecord(
@@ -31869,8 +31868,7 @@ public class GroupMetadataManagerTest {
         assertRecordEquals(expected, actual.get());
 
         // t1 is already initialized, so its newly added partitions (2, 3) must start at offset 0
-        // to avoid losing records produced before initialization completes. The group epoch is not
-        // bumped again because the target assignment for epoch 2 had not been computed yet.
+        // to avoid losing records produced before initialization completes.
         verifyShareGroupHeartbeatInitializeRequest(
             result.response().getValue(),
             Map.of(
@@ -31879,12 +31877,12 @@ public class GroupMetadataManagerTest {
             ),
             Map.of(t1Uuid, 0L),
             groupId,
-            2,
+            3,
             true
         );
 
         assertEquals(Map.of(t1Uuid, Set.of(0, 1), t2Uuid, Set.of(0, 1)), context.groupMetadataManager.initializedShareGroupPartitions(groupId));
-        verify(context.metrics, times(1)).record(SHARE_GROUP_REBALANCES_SENSOR_NAME);
+        verify(context.metrics, times(2)).record(SHARE_GROUP_REBALANCES_SENSOR_NAME);
     }
 
     @Test
@@ -31974,13 +31972,11 @@ public class GroupMetadataManagerTest {
             )
         ));
 
-        // The member is still at the initial assignment epoch because its share partitions were
-        // not initialized when it joined.
         result = context.shareGroupHeartbeat(
             new ShareGroupHeartbeatRequestData()
                 .setGroupId(groupId)
                 .setMemberId(memberId.toString())
-                .setMemberEpoch(1)
+                .setMemberEpoch(2)
                 .setSubscribedTopicNames(List.of(t1Name, t2Name, t3Name)));
 
         // Single request: t1's new partitions {2,3} (already-initialized topic) start at 0, while
@@ -33059,22 +33055,18 @@ public class GroupMetadataManagerTest {
                 ShareGroup group = mock(ShareGroup.class);
                 when(group.isEmpty()).thenReturn(true);
                 return new PendingAssignmentCase("Group is empty", groupId1, group, false, () -> {
-                    verify(group, times(0)).groupId();
                     verify(group).isEmpty();
                 });
             },
             (GroupMetadataManagerTestContext context) -> {
                 ShareGroup group = mock(ShareGroup.class);
-                when(group.groupId()).thenReturn(groupId1);
                 when(group.isEmpty()).thenReturn(false);
                 return new PendingAssignmentCase("Group not in metadata", groupId1, group, false, () -> {
-                    verify(group).groupId();
                     verify(group).isEmpty();
                 });
             },
             (GroupMetadataManagerTestContext context) -> {
                 ShareGroup group = mock(ShareGroup.class);
-                when(group.groupId()).thenReturn(groupId1);
                 when(group.isEmpty()).thenReturn(false);
                 context.groupMetadataManager.replay(
                     new ShareGroupStatePartitionMetadataKey()
@@ -33083,13 +33075,11 @@ public class GroupMetadataManagerTest {
                 );
                 context.commit();
                 return new PendingAssignmentCase("Group metadata initialized topics empty", groupId1, group, false, () -> {
-                    verify(group).groupId();
                     verify(group).isEmpty();
                 });
             },
             (GroupMetadataManagerTestContext context) -> {
                 ShareGroup group = mock(ShareGroup.class);
-                when(group.groupId()).thenReturn(groupId1);
                 when(group.isEmpty()).thenReturn(false);
                 when(group.subscribedTopicNames()).thenReturn(Map.of());
                 context.groupMetadataManager.replay(
@@ -33105,14 +33095,12 @@ public class GroupMetadataManagerTest {
                 );
                 context.commit();
                 return new PendingAssignmentCase("Empty group subscription", groupId1, group, false, () -> {
-                    verify(group).groupId();
                     verify(group).isEmpty();
                     verify(group).subscribedTopicNames();
                 });
             },
             (GroupMetadataManagerTestContext context) -> {
                 ShareGroup group = mock(ShareGroup.class);
-                when(group.groupId()).thenReturn(groupId1);
                 when(group.isEmpty()).thenReturn(false);
                 when(group.subscribedTopicNames()).thenReturn(Map.of(tName2, new SubscriptionCount(1, 1)));
                 when(group.targetAssignment()).thenReturn(Map.of());
@@ -33129,7 +33117,6 @@ public class GroupMetadataManagerTest {
                 );
                 context.commit();
                 return new PendingAssignmentCase("Subscribed topics not in metadata and empty assignment.", groupId1, group, false, () -> {
-                    verify(group).groupId();
                     verify(group).isEmpty();
                     verify(group).subscribedTopicNames();
                     verify(group).targetAssignment();
@@ -33137,7 +33124,6 @@ public class GroupMetadataManagerTest {
             },
             (GroupMetadataManagerTestContext context) -> {
                 ShareGroup group = mock(ShareGroup.class);
-                when(group.groupId()).thenReturn(groupId1);
                 when(group.isEmpty()).thenReturn(false);
                 when(group.subscribedTopicNames()).thenReturn(Map.of(tName1, new SubscriptionCount(1, 1)));
                 when(group.targetAssignment()).thenReturn(Map.of(tName1, new Assignment(Map.of(tid1, Set.of(0, 1)))));
@@ -33154,7 +33140,6 @@ public class GroupMetadataManagerTest {
                 );
                 context.commit();
                 return new PendingAssignmentCase("Subscribed topics in metadata and assigned partitions match.", groupId1, group, false, () -> {
-                    verify(group).groupId();
                     verify(group).isEmpty();
                     verify(group).subscribedTopicNames();
                     verify(group).targetAssignment();
@@ -33162,7 +33147,6 @@ public class GroupMetadataManagerTest {
             },
             (GroupMetadataManagerTestContext context) -> {
                 ShareGroup group = mock(ShareGroup.class);
-                when(group.groupId()).thenReturn(groupId1);
                 when(group.isEmpty()).thenReturn(false);
                 when(group.subscribedTopicNames()).thenReturn(Map.of(tName1, new SubscriptionCount(1, 1)));
                 when(group.targetAssignment()).thenReturn(Map.of(tName1, new Assignment(Map.of(tid1, Set.of(0)))));
@@ -33179,7 +33163,6 @@ public class GroupMetadataManagerTest {
                 );
                 context.commit();
                 return new PendingAssignmentCase("Subscribed topics in metadata but assigned partitions differ.", groupId1, group, true, () -> {
-                    verify(group).groupId();
                     verify(group).isEmpty();
                     verify(group).subscribedTopicNames();
                     verify(group).targetAssignment();
@@ -33187,7 +33170,6 @@ public class GroupMetadataManagerTest {
             },
             (GroupMetadataManagerTestContext context) -> {
                 ShareGroup group = mock(ShareGroup.class);
-                when(group.groupId()).thenReturn(groupId1);
                 when(group.isEmpty()).thenReturn(false);
                 when(group.subscribedTopicNames()).thenReturn(Map.of(tName1, new SubscriptionCount(1, 1)));
                 when(group.targetAssignment()).thenReturn(Map.of(
@@ -33211,7 +33193,6 @@ public class GroupMetadataManagerTest {
                 );
                 context.commit();
                 return new PendingAssignmentCase("Subscribed topics in metadata but assigned has other topics too.", groupId1, group, false, () -> {
-                    verify(group).groupId();
                     verify(group).isEmpty();
                     verify(group).subscribedTopicNames();
                     verify(group).targetAssignment();
@@ -33231,7 +33212,14 @@ public class GroupMetadataManagerTest {
             .build();
 
         PendingAssignmentCase test = testCase.apply(context);
-        assertEquals(test.expectedValue, context.groupMetadataManager.initializedAssignmentPending(test.group), test.description);
+        assertEquals(
+            test.expectedValue,
+            context.groupMetadataManager.initializedAssignmentPending(
+                test.group,
+                context.groupMetadataManager.shareGroupStatePartitionMetadata().getOrDefault(test.groupId, ShareGroup.ShareGroupStatePartitionMetadataInfo.EMPTY)
+            ),
+            test.description
+        );
         test.assertions.run();
     }
 
@@ -35625,8 +35613,12 @@ public class GroupMetadataManagerTest {
             .withMetadataImage(metadataImage)
             .build();
 
-        replayInitializedSharePartitions(context, groupId, List.of(
-            mkShareGroupStateMetadataEntry(fooTopicId, fooTopicName, List.of(0, 1, 2, 3, 4, 5))
+        // The share partitions are initialized.
+        context.replay(GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+            groupId,
+            Map.of(),
+            Map.of(fooTopicId, new InitMapValue(fooTopicName, Set.of(0, 1, 2, 3, 4, 5), 1)),
+            Map.of()
         ));
 
         // Member 1 joins the group and gets an assignment immediately.
@@ -35798,8 +35790,12 @@ public class GroupMetadataManagerTest {
             .withMetadataImage(metadataImage)
             .build();
 
-        replayInitializedSharePartitions(context, groupId, List.of(
-            mkShareGroupStateMetadataEntry(fooTopicId, fooTopicName, List.of(0, 1, 2, 3, 4, 5))
+        // The share partitions are initialized.
+        context.replay(GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+            groupId,
+            Map.of(),
+            Map.of(fooTopicId, new InitMapValue(fooTopicName, Set.of(0, 1, 2, 3, 4, 5), 1)),
+            Map.of()
         ));
 
         // Member 1 joins the group and gets no assignment yet.
@@ -35972,8 +35968,12 @@ public class GroupMetadataManagerTest {
             .withMetadataImage(metadataImage)
             .build();
 
-        replayInitializedSharePartitions(context, groupId, List.of(
-            mkShareGroupStateMetadataEntry(fooTopicId, fooTopicName, List.of(0, 1, 2, 3, 4, 5))
+        // The share partitions are initialized.
+        context.replay(GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+            groupId,
+            Map.of(),
+            Map.of(fooTopicId, new InitMapValue(fooTopicName, Set.of(0, 1, 2, 3, 4, 5), 1)),
+            Map.of()
         ));
 
         // Member 1 joins the group and gets no assignment yet.
@@ -36165,13 +36165,6 @@ public class GroupMetadataManagerTest {
         assertTrue(context.executor.isScheduled(GroupMetadataManager.groupTargetAssignmentUpdateKey(groupId)));
     }
 
-    /**
-     * Tests a fresh share group whose share partitions finish initializing before the member's
-     * next heartbeat (the acknowledgement heartbeat). The empty first assignment is skipped, and
-     * the assignor run is triggered when the share partitions are initialized. The offloaded
-     * assignment is installed before the next heartbeat, so that heartbeat returns the initialized
-     * partitions.
-     */
     @Test
     public void testShareGroupAsyncTargetAssignmentWithPartitionInitializationBeforeNextHeartbeat() {
         String groupId = "fooup";
@@ -36180,38 +36173,107 @@ public class GroupMetadataManagerTest {
         Uuid fooTopicId = Uuid.randomUuid();
         String fooTopicName = "foo";
 
-        GroupMetadataManagerTestContext context = shareGroupPartitionInitializationContext(fooTopicId, fooTopicName);
+        SimpleAssignor assignor = new SimpleAssignor();
+
+        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
+            .addTopic(fooTopicId, fooTopicName, 6)
+            .buildCoordinatorMetadataImage();
+
+        // The default assignment interval must not delay the first assignment of initialized
+        // partitions.
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.SHARE_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, true)
+            .withShareGroupAssignor(assignor)
+            .withMetadataImage(metadataImage)
+            .build();
 
         // The member joins the group and gets no assignment yet. The share partitions start
         // initializing and the assignor run is skipped since nothing can be assigned yet.
-        joinShareGroupBeforePartitionInitialization(context, groupId, memberId, fooTopicId, fooTopicName);
+        CoordinatorResult<Map.Entry<ShareGroupHeartbeatResponseData, Optional<InitializeShareGroupStateParameters>>, CoordinatorRecord> result1 = context.shareGroupHeartbeat(
+            new ShareGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId)
+                .setMemberEpoch(0)
+                .setSubscribedTopicNames(List.of(fooTopicName)));
 
-        // The share partitions are initialized, which schedules a timer that triggers the assignor run.
-        context.groupMetadataManager.initializeShareGroupState(groupId, Map.of(fooTopicId, Set.of(0, 1, 2, 3, 4, 5)))
-            .records()
-            .forEach(context::replay);
+        assertResponseEquals(
+            new ShareGroupHeartbeatResponseData()
+                .setMemberId(memberId)
+                .setMemberEpoch(2)
+                .setHeartbeatIntervalMs(5000)
+                .setAssignment(new ShareGroupHeartbeatResponseData.Assignment()
+                    .setTopicPartitions(List.of())),
+            result1.response().getKey()
+        );
+        verifyShareGroupHeartbeatInitializeRequest(
+            result1.response().getValue(),
+            Map.of(fooTopicId, Set.of(0, 1, 2, 3, 4, 5)),
+            groupId,
+            2,
+            true
+        );
         assertFalse(context.executor.isScheduled(GroupMetadataManager.groupTargetAssignmentUpdateKey(groupId)));
-        context.sleep(0);
 
-        // Assignor for epoch 2 is scheduled on executor and assigns the initialized share partitions.
-        processTasksAndAssertInitializedPartitionsAssigned(context, groupId, memberId, fooTopicId);
+        // The share partitions are initialized. The group epoch is bumped to assign them.
+        CoordinatorResult<Void, CoordinatorRecord> initializeResult = context.groupMetadataManager.initializeShareGroupState(groupId, Map.of(fooTopicId, Set.of(0, 1, 2, 3, 4, 5)));
+
+        assertRecordsEquals(
+            List.of(
+                GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+                    groupId,
+                    Map.of(),
+                    Map.of(fooTopicId, new InitMapValue(fooTopicName, Set.of(0, 1, 2, 3, 4, 5), context.time.milliseconds())),
+                    Map.of()
+                ),
+                GroupCoordinatorRecordHelpers.newShareGroupEpochRecord(groupId, 3, computeGroupHash(Map.of(
+                    fooTopicName, computeTopicHash(fooTopicName, metadataImage)
+                )))
+            ),
+            initializeResult.records()
+        );
+        initializeResult.records().forEach(context::replay);
+
+        // Assignor for epoch 3 is scheduled on executor.
+        assertTrue(context.executor.isScheduled(GroupMetadataManager.groupTargetAssignmentUpdateKey(groupId)));
+
+        // Assignor completes on executor and assigns the initialized share partitions.
+        assertEquals(
+            List.of(
+                new MockCoordinatorExecutor.ExecutorResult<>(
+                    GroupMetadataManager.groupTargetAssignmentUpdateKey(groupId),
+                    new CoordinatorResult<>(List.of(
+                        GroupCoordinatorRecordHelpers.newShareGroupTargetAssignmentRecord(groupId, memberId, mkAssignment(
+                            mkTopicAssignment(fooTopicId, 0, 1, 2, 3, 4, 5)
+                        )),
+                        GroupCoordinatorRecordHelpers.newShareGroupTargetAssignmentMetadataRecord(groupId, 3, context.time.milliseconds())
+                    ))
+                )
+            ),
+            context.processTasks()
+        );
 
         // The member heartbeats again and receives the assignment.
         CoordinatorResult<Map.Entry<ShareGroupHeartbeatResponseData, Optional<InitializeShareGroupStateParameters>>, CoordinatorRecord> result2 = context.shareGroupHeartbeat(
             new ShareGroupHeartbeatRequestData()
                 .setGroupId(groupId)
                 .setMemberId(memberId)
-                .setMemberEpoch(1));
+                .setMemberEpoch(2));
 
-        assertShareGroupHeartbeatReceivesInitializedPartitions(result2, memberId, fooTopicId);
+        assertResponseEquals(
+            new ShareGroupHeartbeatResponseData()
+                .setMemberId(memberId)
+                .setMemberEpoch(3)
+                .setHeartbeatIntervalMs(5000)
+                .setAssignment(new ShareGroupHeartbeatResponseData.Assignment()
+                    .setTopicPartitions(List.of(
+                        new ShareGroupHeartbeatResponseData.TopicPartitions()
+                            .setTopicId(fooTopicId)
+                            .setPartitions(List.of(0, 1, 2, 3, 4, 5))
+                    ))),
+            result2.response().getKey()
+        );
     }
 
-    /**
-     * Tests a fresh share group whose share partitions finish initializing after the member's
-     * next heartbeat (the acknowledgement heartbeat). That heartbeat skips the assignor run again,
-     * and the run is triggered when the share partitions are initialized instead of waiting for
-     * another heartbeat.
-     */
     @Test
     public void testShareGroupAsyncTargetAssignmentWithPartitionInitializationAfterNextHeartbeat() {
         String groupId = "fooup";
@@ -36220,55 +36282,124 @@ public class GroupMetadataManagerTest {
         Uuid fooTopicId = Uuid.randomUuid();
         String fooTopicName = "foo";
 
-        GroupMetadataManagerTestContext context = shareGroupPartitionInitializationContext(fooTopicId, fooTopicName);
+        SimpleAssignor assignor = new SimpleAssignor();
+
+        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
+            .addTopic(fooTopicId, fooTopicName, 6)
+            .buildCoordinatorMetadataImage();
+
+        // The default assignment interval must not delay the first assignment of initialized
+        // partitions.
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.SHARE_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, true)
+            .withShareGroupAssignor(assignor)
+            .withMetadataImage(metadataImage)
+            .build();
 
         // The member joins the group and gets no assignment yet. The share partitions start
         // initializing and the assignor run is skipped since nothing can be assigned yet.
-        joinShareGroupBeforePartitionInitialization(context, groupId, memberId, fooTopicId, fooTopicName);
-
-        // The member heartbeats again before the share partitions are initialized. The assignor
-        // run is skipped again.
-        CoordinatorResult<Map.Entry<ShareGroupHeartbeatResponseData, Optional<InitializeShareGroupStateParameters>>, CoordinatorRecord> result2 = context.shareGroupHeartbeat(
+        CoordinatorResult<Map.Entry<ShareGroupHeartbeatResponseData, Optional<InitializeShareGroupStateParameters>>, CoordinatorRecord> result1 = context.shareGroupHeartbeat(
             new ShareGroupHeartbeatRequestData()
                 .setGroupId(groupId)
                 .setMemberId(memberId)
-                .setMemberEpoch(1));
+                .setMemberEpoch(0)
+                .setSubscribedTopicNames(List.of(fooTopicName)));
 
         assertResponseEquals(
             new ShareGroupHeartbeatResponseData()
                 .setMemberId(memberId)
-                .setMemberEpoch(1)
+                .setMemberEpoch(2)
+                .setHeartbeatIntervalMs(5000)
+                .setAssignment(new ShareGroupHeartbeatResponseData.Assignment()
+                    .setTopicPartitions(List.of())),
+            result1.response().getKey()
+        );
+        verifyShareGroupHeartbeatInitializeRequest(
+            result1.response().getValue(),
+            Map.of(fooTopicId, Set.of(0, 1, 2, 3, 4, 5)),
+            groupId,
+            2,
+            true
+        );
+        assertFalse(context.executor.isScheduled(GroupMetadataManager.groupTargetAssignmentUpdateKey(groupId)));
+
+        // The member heartbeats again before the share partitions are initialized and gets no
+        // assignment yet.
+        CoordinatorResult<Map.Entry<ShareGroupHeartbeatResponseData, Optional<InitializeShareGroupStateParameters>>, CoordinatorRecord> result2 = context.shareGroupHeartbeat(
+            new ShareGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId)
+                .setMemberEpoch(2));
+
+        assertResponseEquals(
+            new ShareGroupHeartbeatResponseData()
+                .setMemberId(memberId)
+                .setMemberEpoch(2)
                 .setHeartbeatIntervalMs(5000),
             result2.response().getKey()
         );
         assertFalse(context.executor.isScheduled(GroupMetadataManager.groupTargetAssignmentUpdateKey(groupId)));
 
-        // The share partitions are initialized, which schedules a timer that triggers the assignor run.
-        context.groupMetadataManager.initializeShareGroupState(groupId, Map.of(fooTopicId, Set.of(0, 1, 2, 3, 4, 5)))
-            .records()
-            .forEach(context::replay);
-        assertFalse(context.executor.isScheduled(GroupMetadataManager.groupTargetAssignmentUpdateKey(groupId)));
-        context.sleep(0);
+        // The share partitions are initialized. The group epoch is bumped to assign them.
+        CoordinatorResult<Void, CoordinatorRecord> initializeResult = context.groupMetadataManager.initializeShareGroupState(groupId, Map.of(fooTopicId, Set.of(0, 1, 2, 3, 4, 5)));
 
-        // Assignor for epoch 2 is scheduled on executor and assigns the initialized share partitions.
-        processTasksAndAssertInitializedPartitionsAssigned(context, groupId, memberId, fooTopicId);
+        assertRecordsEquals(
+            List.of(
+                GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+                    groupId,
+                    Map.of(),
+                    Map.of(fooTopicId, new InitMapValue(fooTopicName, Set.of(0, 1, 2, 3, 4, 5), context.time.milliseconds())),
+                    Map.of()
+                ),
+                GroupCoordinatorRecordHelpers.newShareGroupEpochRecord(groupId, 3, computeGroupHash(Map.of(
+                    fooTopicName, computeTopicHash(fooTopicName, metadataImage)
+                )))
+            ),
+            initializeResult.records()
+        );
+        initializeResult.records().forEach(context::replay);
+
+        // Assignor for epoch 3 is scheduled on executor.
+        assertTrue(context.executor.isScheduled(GroupMetadataManager.groupTargetAssignmentUpdateKey(groupId)));
+
+        // Assignor completes on executor and assigns the initialized share partitions.
+        assertEquals(
+            List.of(
+                new MockCoordinatorExecutor.ExecutorResult<>(
+                    GroupMetadataManager.groupTargetAssignmentUpdateKey(groupId),
+                    new CoordinatorResult<>(List.of(
+                        GroupCoordinatorRecordHelpers.newShareGroupTargetAssignmentRecord(groupId, memberId, mkAssignment(
+                            mkTopicAssignment(fooTopicId, 0, 1, 2, 3, 4, 5)
+                        )),
+                        GroupCoordinatorRecordHelpers.newShareGroupTargetAssignmentMetadataRecord(groupId, 3, context.time.milliseconds())
+                    ))
+                )
+            ),
+            context.processTasks()
+        );
 
         // The member heartbeats again and receives the assignment.
         CoordinatorResult<Map.Entry<ShareGroupHeartbeatResponseData, Optional<InitializeShareGroupStateParameters>>, CoordinatorRecord> result3 = context.shareGroupHeartbeat(
             new ShareGroupHeartbeatRequestData()
                 .setGroupId(groupId)
                 .setMemberId(memberId)
-                .setMemberEpoch(1));
+                .setMemberEpoch(2));
 
-        assertShareGroupHeartbeatReceivesInitializedPartitions(result3, memberId, fooTopicId);
+        assertResponseEquals(
+            new ShareGroupHeartbeatResponseData()
+                .setMemberId(memberId)
+                .setMemberEpoch(3)
+                .setHeartbeatIntervalMs(5000)
+                .setAssignment(new ShareGroupHeartbeatResponseData.Assignment()
+                    .setTopicPartitions(List.of(
+                        new ShareGroupHeartbeatResponseData.TopicPartitions()
+                            .setTopicId(fooTopicId)
+                            .setPartitions(List.of(0, 1, 2, 3, 4, 5))
+                    ))),
+            result3.response().getKey()
+        );
     }
 
-    /**
-     * Tests a new member that joins an existing share group with an extra topic subscription. The
-     * target assignment for the member's join is installed before the extra topic's share partitions
-     * are initialized, so initialization does not trigger an assignor run. The next heartbeat bumps
-     * the group epoch to assign the newly initialized share partitions.
-     */
     @Test
     public void testShareGroupNewMemberWithExtraTopicJoinsExistingGroup() {
         String groupId = "fooup";
@@ -36281,18 +36412,25 @@ public class GroupMetadataManagerTest {
         String barTopicName = "bar";
 
         MockPartitionAssignor assignor = new MockPartitionAssignor("range");
+
+        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
+            .addTopic(fooTopicId, fooTopicName, 6)
+            .addTopic(barTopicId, barTopicName, 3)
+            .buildCoordinatorMetadataImage();
+
         GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
             .withConfig(GroupCoordinatorConfig.SHARE_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, 0)
             .withConfig(GroupCoordinatorConfig.SHARE_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
             .withShareGroupAssignor(assignor)
-            .withMetadataImage(new MetadataImageBuilder()
-                .addTopic(fooTopicId, fooTopicName, 6)
-                .addTopic(barTopicId, barTopicName, 3)
-                .buildCoordinatorMetadataImage())
+            .withMetadataImage(metadataImage)
             .build();
 
-        replayInitializedSharePartitions(context, groupId, List.of(
-            mkShareGroupStateMetadataEntry(fooTopicId, fooTopicName, List.of(0, 1, 2, 3, 4, 5))
+        // The share partitions are initialized.
+        context.replay(GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+            groupId,
+            Map.of(),
+            Map.of(fooTopicId, new InitMapValue(fooTopicName, Set.of(0, 1, 2, 3, 4, 5), 1)),
+            Map.of()
         ));
 
         // Member 1 joins the group subscribed to foo.
@@ -36347,12 +36485,8 @@ public class GroupMetadataManagerTest {
             true
         );
 
-        // The share partitions of bar are initialized. The target assignment is already up to
-        // date with the group epoch, so the timer does not trigger an assignor run.
-        context.groupMetadataManager.initializeShareGroupState(groupId, Map.of(barTopicId, Set.of(0, 1, 2)))
-            .records()
-            .forEach(context::replay);
-
+        // The share partitions of bar are initialized. The group epoch is bumped and the target
+        // assignment is computed.
         assignor.prepareGroupAssignment(new GroupAssignment(Map.of(
             memberId1, new MemberAssignmentImpl(mkAssignment(
                 mkTopicAssignment(fooTopicId, 0, 1, 2)
@@ -36362,17 +36496,34 @@ public class GroupMetadataManagerTest {
                 mkTopicAssignment(barTopicId, 0, 1, 2)
             ))
         )));
+        CoordinatorResult<Void, CoordinatorRecord> initializeResult = context.groupMetadataManager.initializeShareGroupState(groupId, Map.of(barTopicId, Set.of(0, 1, 2)));
 
-        List<ExpiredTimeout<CoordinatorRecord>> timeouts = context.sleep(0);
-        assertEquals(1, timeouts.size());
-        assertEquals(GroupMetadataManager.shareGroupTargetAssignmentAfterInitializationKey(groupId), timeouts.get(0).key());
-        assertEquals(List.of(), timeouts.get(0).result().records());
+        assertRecordsEquals(
+            List.of(
+                GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+                    groupId,
+                    Map.of(),
+                    Map.of(
+                        fooTopicId, new InitMapValue(fooTopicName, Set.of(0, 1, 2, 3, 4, 5), 1),
+                        barTopicId, new InitMapValue(barTopicName, Set.of(0, 1, 2), context.time.milliseconds())
+                    ),
+                    Map.of()
+                ),
+                GroupCoordinatorRecordHelpers.newShareGroupEpochRecord(groupId, 4, computeGroupHash(Map.of(
+                    fooTopicName, computeTopicHash(fooTopicName, metadataImage),
+                    barTopicName, computeTopicHash(barTopicName, metadataImage)
+                ))),
+                GroupCoordinatorRecordHelpers.newShareGroupTargetAssignmentRecord(groupId, memberId2, mkAssignment(
+                    mkTopicAssignment(fooTopicId, 3, 4, 5),
+                    mkTopicAssignment(barTopicId, 0, 1, 2)
+                )),
+                GroupCoordinatorRecordHelpers.newShareGroupTargetAssignmentMetadataRecord(groupId, 4, context.time.milliseconds())
+            ),
+            initializeResult.records()
+        );
+        initializeResult.records().forEach(context::replay);
 
-        ShareGroup group = context.groupMetadataManager.shareGroup(groupId);
-        assertEquals(3, group.groupEpoch());
-        assertEquals(3, group.assignmentEpoch());
-
-        // Member 2 heartbeats again. The group epoch is bumped to assign the share partitions of bar.
+        // Member 2 heartbeats again and receives the share partitions of bar.
         result = context.shareGroupHeartbeat(
             new ShareGroupHeartbeatRequestData()
                 .setGroupId(groupId)
@@ -36397,175 +36548,155 @@ public class GroupMetadataManagerTest {
         );
     }
 
-    /**
-     * Tests a share group without members whose share partitions are initialized after its
-     * offsets are altered. Altering the offsets bumps the group epoch but not the assignment
-     * epoch. The timer does not trigger an assignor run for the empty group.
-     */
     @Test
-    public void testShareGroupPartitionInitializationTimerWithEmptyGroup() {
+    public void testShareGroupPartitionInitializationWithPendingAssignment() {
         String groupId = "fooup";
+        String memberId = Uuid.randomUuid().toString();
 
         Uuid fooTopicId = Uuid.randomUuid();
         String fooTopicName = "foo";
+        Uuid barTopicId = Uuid.randomUuid();
+        String barTopicName = "bar";
 
-        GroupMetadataManagerTestContext context = shareGroupPartitionInitializationContext(fooTopicId, fooTopicName);
+        SimpleAssignor assignor = new SimpleAssignor();
 
-        // The offsets of a new group are altered, which creates the group without any members.
-        context.groupMetadataManager.alterShareGroupOffsets(
-                groupId,
-                new AlterShareGroupOffsetsRequestData.AlterShareGroupOffsetsRequestTopicCollection(List.of(
-                    new AlterShareGroupOffsetsRequestData.AlterShareGroupOffsetsRequestTopic()
-                        .setTopicName(fooTopicName)
-                        .setPartitions(List.of(
-                            new AlterShareGroupOffsetsRequestData.AlterShareGroupOffsetsRequestPartition()
-                                .setPartitionIndex(0)
-                                .setStartOffset(10L)
-                        ))
-                )))
-            .records()
-            .forEach(context::replay);
+        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
+            .addTopic(fooTopicId, fooTopicName, 3)
+            .addTopic(barTopicId, barTopicName, 3)
+            .buildCoordinatorMetadataImage();
 
-        // The share partition is initialized, which schedules the timer.
-        context.groupMetadataManager.initializeShareGroupState(groupId, Map.of(fooTopicId, Set.of(0)))
-            .records()
-            .forEach(context::replay);
+        long groupMetadataHash = computeGroupHash(Map.of(
+            fooTopicName, computeTopicHash(fooTopicName, metadataImage),
+            barTopicName, computeTopicHash(barTopicName, metadataImage)));
 
-        ShareGroup group = context.groupMetadataManager.shareGroup(groupId);
-        assertTrue(group.isEmpty());
-        assertEquals(2, group.groupEpoch());
-        assertEquals(1, group.assignmentEpoch());
+        ShareGroupMember member = new ShareGroupMember.Builder(memberId)
+            .setMemberEpoch(10)
+            .setPreviousMemberEpoch(10)
+            .setClientId(DEFAULT_CLIENT_ID)
+            .setClientHost(DEFAULT_CLIENT_ADDRESS.toString())
+            .setSubscribedTopicNames(List.of(fooTopicName, barTopicName))
+            .setAssignedPartitions(mkAssignment(mkTopicAssignment(fooTopicId, 0, 1, 2)))
+            .build();
 
-        // The timer fires and does nothing.
-        List<ExpiredTimeout<CoordinatorRecord>> timeouts = context.sleep(0);
-        assertEquals(1, timeouts.size());
-        assertEquals(GroupMetadataManager.shareGroupTargetAssignmentAfterInitializationKey(groupId), timeouts.get(0).key());
-        assertEquals(List.of(), timeouts.get(0).result().records());
+        // The group epoch is ahead of the assignment epoch.
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.SHARE_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, 0)
+            .withConfig(GroupCoordinatorConfig.SHARE_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, true)
+            .withShareGroupAssignor(assignor)
+            .withMetadataImage(metadataImage)
+            .withShareGroup(new ShareGroupBuilder(groupId, 11)
+                .withMember(member)
+                .withAssignment(memberId, mkAssignment(mkTopicAssignment(fooTopicId, 0, 1, 2)))
+                .withAssignmentEpoch(10)
+                .withMetadataHash(groupMetadataHash))
+            .build();
+
+        // The share partitions of foo are initialized.
+        context.replay(GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+            groupId,
+            Map.of(),
+            Map.of(fooTopicId, new InitMapValue(fooTopicName, Set.of(0, 1, 2), 1)),
+            Map.of()
+        ));
+
+        // The share partitions of bar are initialized. The group epoch is not bumped and no
+        // assignor run is scheduled.
+        CoordinatorResult<Void, CoordinatorRecord> initializeResult = context.groupMetadataManager.initializeShareGroupState(groupId, Map.of(barTopicId, Set.of(0, 1, 2)));
+
+        assertRecordsEquals(
+            List.of(
+                GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+                    groupId,
+                    Map.of(),
+                    Map.of(
+                        fooTopicId, new InitMapValue(fooTopicName, Set.of(0, 1, 2), 1),
+                        barTopicId, new InitMapValue(barTopicName, Set.of(0, 1, 2), context.time.milliseconds())
+                    ),
+                    Map.of()
+                )
+            ),
+            initializeResult.records()
+        );
+        initializeResult.records().forEach(context::replay);
         assertFalse(context.executor.isScheduled(GroupMetadataManager.groupTargetAssignmentUpdateKey(groupId)));
+
+        // The member heartbeats. Assignor for epoch 11 is scheduled on executor.
+        context.shareGroupHeartbeat(
+            new ShareGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId)
+                .setMemberEpoch(10));
+
+        assertTrue(context.executor.isScheduled(GroupMetadataManager.groupTargetAssignmentUpdateKey(groupId)));
+        assertEquals(11, context.groupMetadataManager.shareGroup(groupId).groupEpoch());
     }
 
-    /**
-     * Tests a fresh share group that is deleted after its share partitions are initialized but
-     * before the timer fires. The timer does not trigger an assignor run for the deleted group.
-     */
     @Test
-    public void testShareGroupPartitionInitializationTimerWithDeletedGroup() {
+    public void testShareGroupPartitionInitializationWithAssignorFailure() {
         String groupId = "fooup";
         String memberId = Uuid.randomUuid().toString();
 
         Uuid fooTopicId = Uuid.randomUuid();
         String fooTopicName = "foo";
 
-        GroupMetadataManagerTestContext context = shareGroupPartitionInitializationContext(fooTopicId, fooTopicName);
+        ShareGroupPartitionAssignor assignor = mock(ShareGroupPartitionAssignor.class);
+        when(assignor.name()).thenReturn("share");
+        when(assignor.assign(any(), any()))
+            .thenThrow(new PartitionAssignorException("Assignment failed."))
+            .thenReturn(new GroupAssignment(Map.of(
+                memberId, new MemberAssignmentImpl(mkAssignment(
+                    mkTopicAssignment(fooTopicId, 0, 1, 2, 3, 4, 5)
+                ))
+            )));
 
-        joinShareGroupBeforePartitionInitialization(context, groupId, memberId, fooTopicId, fooTopicName);
-
-        // The share partitions are initialized, which schedules the timer.
-        context.groupMetadataManager.initializeShareGroupState(groupId, Map.of(fooTopicId, Set.of(0, 1, 2, 3, 4, 5)))
-            .records()
-            .forEach(context::replay);
-
-        // The member leaves and the group is deleted before the timer fires.
-        context.shareGroupHeartbeat(
-            new ShareGroupHeartbeatRequestData()
-                .setGroupId(groupId)
-                .setMemberId(memberId)
-                .setMemberEpoch(LEAVE_GROUP_MEMBER_EPOCH));
-        List<CoordinatorRecord> records = new ArrayList<>();
-        context.groupMetadataManager.createGroupTombstoneRecordsAndCancelTimers(groupId, records);
-        records.forEach(context::replay);
-        context.commit();
-        assertThrows(GroupIdNotFoundException.class, () -> context.groupMetadataManager.shareGroup(groupId));
-
-        // The timer fires and does nothing.
-        List<ExpiredTimeout<CoordinatorRecord>> timeouts = context.sleep(0);
-        assertEquals(1, timeouts.size());
-        assertEquals(GroupMetadataManager.shareGroupTargetAssignmentAfterInitializationKey(groupId), timeouts.get(0).key());
-        assertEquals(List.of(), timeouts.get(0).result().records());
-        assertFalse(context.executor.isScheduled(GroupMetadataManager.groupTargetAssignmentUpdateKey(groupId)));
-    }
-
-    private static GroupMetadataManagerTestContext shareGroupPartitionInitializationContext(
-        Uuid fooTopicId,
-        String fooTopicName
-    ) {
         CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
             .addTopic(fooTopicId, fooTopicName, 6)
             .buildCoordinatorMetadataImage();
 
-        // Use the default assignment interval to show that it does not delay the first assignment.
-        return new GroupMetadataManagerTestContext.Builder()
-            .withConfig(GroupCoordinatorConfig.SHARE_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, true)
-            .withShareGroupAssignor(new SimpleAssignor())
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.SHARE_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
+            .withShareGroupAssignor(assignor)
             .withMetadataImage(metadataImage)
             .build();
-    }
 
-    private void joinShareGroupBeforePartitionInitialization(
-        GroupMetadataManagerTestContext context,
-        String groupId,
-        String memberId,
-        Uuid fooTopicId,
-        String fooTopicName
-    ) {
+        // The member joins the group. The share partitions start initializing.
         CoordinatorResult<Map.Entry<ShareGroupHeartbeatResponseData, Optional<InitializeShareGroupStateParameters>>, CoordinatorRecord> result = context.shareGroupHeartbeat(
             new ShareGroupHeartbeatRequestData()
                 .setGroupId(groupId)
                 .setMemberId(memberId)
                 .setMemberEpoch(0)
                 .setSubscribedTopicNames(List.of(fooTopicName)));
+        assertEquals(2, result.response().getKey().memberEpoch());
 
-        assertResponseEquals(
-            new ShareGroupHeartbeatResponseData()
-                .setMemberId(memberId)
-                .setMemberEpoch(1)
-                .setHeartbeatIntervalMs(5000)
-                .setAssignment(new ShareGroupHeartbeatResponseData.Assignment()
-                    .setTopicPartitions(List.of())),
-            result.response().getKey()
-        );
-        verifyShareGroupHeartbeatInitializeRequest(
-            result.response().getValue(),
-            Map.of(fooTopicId, Set.of(0, 1, 2, 3, 4, 5)),
-            groupId,
-            2,
-            true
-        );
-        assertFalse(context.executor.isScheduled(GroupMetadataManager.groupTargetAssignmentUpdateKey(groupId)));
-    }
+        // The share partitions are initialized and the assignor fails. Only the initialized share
+        // partitions are recorded.
+        CoordinatorResult<Void, CoordinatorRecord> initializeResult = context.groupMetadataManager.initializeShareGroupState(groupId, Map.of(fooTopicId, Set.of(0, 1, 2, 3, 4, 5)));
 
-    private static void processTasksAndAssertInitializedPartitionsAssigned(
-        GroupMetadataManagerTestContext context,
-        String groupId,
-        String memberId,
-        Uuid fooTopicId
-    ) {
-        assertTrue(context.executor.isScheduled(GroupMetadataManager.groupTargetAssignmentUpdateKey(groupId)));
-        assertEquals(
+        assertRecordsEquals(
             List.of(
-                new MockCoordinatorExecutor.ExecutorResult<>(
-                    GroupMetadataManager.groupTargetAssignmentUpdateKey(groupId),
-                    new CoordinatorResult<>(List.of(
-                        GroupCoordinatorRecordHelpers.newShareGroupTargetAssignmentRecord(groupId, memberId, mkAssignment(
-                            mkTopicAssignment(fooTopicId, 0, 1, 2, 3, 4, 5)
-                        )),
-                        GroupCoordinatorRecordHelpers.newShareGroupTargetAssignmentMetadataRecord(groupId, 2, context.time.milliseconds())
-                    ))
+                GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+                    groupId,
+                    Map.of(),
+                    Map.of(fooTopicId, new InitMapValue(fooTopicName, Set.of(0, 1, 2, 3, 4, 5), context.time.milliseconds())),
+                    Map.of()
                 )
             ),
-            context.processTasks()
+            initializeResult.records()
         );
-    }
+        initializeResult.records().forEach(context::replay);
 
-    private static void assertShareGroupHeartbeatReceivesInitializedPartitions(
-        CoordinatorResult<Map.Entry<ShareGroupHeartbeatResponseData, Optional<InitializeShareGroupStateParameters>>, CoordinatorRecord> result,
-        String memberId,
-        Uuid fooTopicId
-    ) {
+        // The member heartbeats again. The group epoch is bumped and the member receives the
+        // assignment.
+        result = context.shareGroupHeartbeat(
+            new ShareGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId)
+                .setMemberEpoch(2));
+
         assertResponseEquals(
             new ShareGroupHeartbeatResponseData()
                 .setMemberId(memberId)
-                .setMemberEpoch(2)
+                .setMemberEpoch(3)
                 .setHeartbeatIntervalMs(5000)
                 .setAssignment(new ShareGroupHeartbeatResponseData.Assignment()
                     .setTopicPartitions(List.of(
@@ -37107,8 +37238,12 @@ public class GroupMetadataManagerTest {
                 .withAssignmentEpoch(10))
             .build();
 
-        replayInitializedSharePartitions(context, groupId, List.of(
-            mkShareGroupStateMetadataEntry(fooTopicId, fooTopicName, List.of(0, 1, 2, 3, 4, 5))
+        // The share partitions are initialized.
+        context.replay(GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+            groupId,
+            Map.of(),
+            Map.of(fooTopicId, new InitMapValue(fooTopicName, Set.of(0, 1, 2, 3, 4, 5), 1)),
+            Map.of()
         ));
 
         // Member joins the group and gets no assignment yet.
@@ -37140,6 +37275,78 @@ public class GroupMetadataManagerTest {
             )));
 
         assertEquals(List.of(GroupMetadataManager.groupTargetAssignmentUpdateKey(groupId)), context.executor.cancelledTasks());
+    }
+
+    @Test
+    public void testShareGroupAsyncTargetAssignmentCancelledOnRollbackAfterPartitionInitialization() {
+        String groupId = "fooup";
+        String memberId = Uuid.randomUuid().toString();
+
+        Uuid fooTopicId = Uuid.randomUuid();
+        String fooTopicName = "foo";
+        Uuid barTopicId = Uuid.randomUuid();
+        String barTopicName = "bar";
+
+        MockPartitionAssignor assignor = new MockPartitionAssignor("range");
+
+        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
+            .addTopic(fooTopicId, fooTopicName, 6)
+            .addTopic(barTopicId, barTopicName, 3)
+            .buildCoordinatorMetadataImage();
+
+        long groupMetadataHash = computeGroupHash(Map.of(
+            fooTopicName, computeTopicHash(fooTopicName, metadataImage),
+            barTopicName, computeTopicHash(barTopicName, metadataImage)));
+
+        ShareGroupMember member = new ShareGroupMember.Builder(memberId)
+            .setMemberEpoch(10)
+            .setPreviousMemberEpoch(10)
+            .setClientId(DEFAULT_CLIENT_ID)
+            .setClientHost(DEFAULT_CLIENT_ADDRESS.toString())
+            .setSubscribedTopicNames(List.of(fooTopicName, barTopicName))
+            .setAssignedPartitions(mkAssignment(mkTopicAssignment(fooTopicId, 0, 1, 2, 3, 4, 5)))
+            .build();
+
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.SHARE_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, 0)
+            .withConfig(GroupCoordinatorConfig.SHARE_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, true)
+            .withShareGroupAssignor(assignor)
+            .withMetadataImage(metadataImage)
+            .withShareGroup(new ShareGroupBuilder(groupId, 10)
+                .withMember(member)
+                .withAssignment(memberId, mkAssignment(mkTopicAssignment(fooTopicId, 0, 1, 2, 3, 4, 5)))
+                .withAssignmentEpoch(10)
+                .withMetadataHash(groupMetadataHash))
+            .build();
+
+        // The share partitions of foo are initialized.
+        context.replay(GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+            groupId,
+            Map.of(),
+            Map.of(fooTopicId, new InitMapValue(fooTopicName, Set.of(0, 1, 2, 3, 4, 5), 1)),
+            Map.of()
+        ));
+        context.commit();
+
+        // The share partitions of bar are initialized, which bumps the group epoch.
+        context.groupMetadataManager.initializeShareGroupState(groupId, Map.of(barTopicId, Set.of(0, 1, 2)))
+            .records()
+            .forEach(context::replay);
+
+        // Assignor is scheduled on executor.
+        assertTrue(context.executor.isScheduled(GroupMetadataManager.groupTargetAssignmentUpdateKey(groupId)));
+
+        // Simulate a failed write to the log.
+        context.rollback();
+
+        // The share partitions of bar are initialized again, re-bumping the group epoch to the same value.
+        // The stale assignor run is cancelled and replaced.
+        context.groupMetadataManager.initializeShareGroupState(groupId, Map.of(barTopicId, Set.of(0, 1, 2)))
+            .records()
+            .forEach(context::replay);
+
+        assertEquals(List.of(GroupMetadataManager.groupTargetAssignmentUpdateKey(groupId)), context.executor.cancelledTasks());
+        assertTrue(context.executor.isScheduled(GroupMetadataManager.groupTargetAssignmentUpdateKey(groupId)));
     }
 
     @Test
@@ -37282,8 +37489,12 @@ public class GroupMetadataManagerTest {
             .withMetadataImage(metadataImage)
             .build();
 
-        replayInitializedSharePartitions(context, groupId, List.of(
-            mkShareGroupStateMetadataEntry(fooTopicId, fooTopicName, List.of(0, 1, 2, 3, 4, 5))
+        // The share partitions are initialized.
+        context.replay(GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+            groupId,
+            Map.of(),
+            Map.of(fooTopicId, new InitMapValue(fooTopicName, Set.of(0, 1, 2, 3, 4, 5), 1)),
+            Map.of()
         ));
 
         // Member joins the group and gets no assignment yet.
@@ -37537,8 +37748,12 @@ public class GroupMetadataManagerTest {
             .withMetadataImage(metadataImage)
             .build();
 
-        replayInitializedSharePartitions(context, groupId, List.of(
-            mkShareGroupStateMetadataEntry(fooTopicId, fooTopicName, List.of(0, 1, 2, 3, 4, 5))
+        // The share partitions are initialized.
+        context.replay(GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+            groupId,
+            Map.of(),
+            Map.of(fooTopicId, new InitMapValue(fooTopicName, Set.of(0, 1, 2, 3, 4, 5), 1)),
+            Map.of()
         ));
 
         // Member 1 joins the group and gets no assignment yet.
@@ -37683,8 +37898,12 @@ public class GroupMetadataManagerTest {
             .withMetadataImage(metadataImage)
             .build();
 
-        replayInitializedSharePartitions(context, groupId, List.of(
-            mkShareGroupStateMetadataEntry(fooTopicId, fooTopicName, List.of(0, 1, 2, 3, 4, 5))
+        // The share partitions are initialized.
+        context.replay(GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+            groupId,
+            Map.of(),
+            Map.of(fooTopicId, new InitMapValue(fooTopicName, Set.of(0, 1, 2, 3, 4, 5), 1)),
+            Map.of()
         ));
 
         // Member joins the group and gets no assignment yet.

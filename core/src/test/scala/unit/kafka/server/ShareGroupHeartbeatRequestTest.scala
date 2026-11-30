@@ -118,9 +118,7 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
         shareGroupHeartbeatResponse = connectAndReceive(shareGroupHeartbeatRequest)
         shareGroupHeartbeatResponse.data.errorCode == Errors.NONE.code
       }, msg = s"Could not join the group successfully. Last response $shareGroupHeartbeatResponse.")
-      // The assignor does not run until share partitions are initialized, so the member stays
-      // at the initial assignment epoch.
-      var expectedMemberEpoch = 1
+      var expectedMemberEpoch = 2
 
       // Verify the response.
       assertNotNull(shareGroupHeartbeatResponse.data.memberId)
@@ -155,8 +153,7 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
         shareGroupHeartbeatResponse.data.errorCode == Errors.NONE.code &&
           shareGroupHeartbeatResponse.data.assignment == expectedAssignment
       }, msg = s"Could not get partitions assigned. Last response $shareGroupHeartbeatResponse.")
-      // The group epoch is bumped by the join and by the metadata update. The first assignment is
-      // computed for that epoch once the share partitions are initialized.
+      // The group epoch is bumped by the metadata update and share partition initialization.
       expectedMemberEpoch += 2
 
       // Verify the response.
@@ -235,9 +232,7 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
         shareGroupHeartbeatResponse = connectAndReceive(shareGroupHeartbeatRequest)
         shareGroupHeartbeatResponse.data.errorCode == Errors.NONE.code
       }, msg = s"Could not join the group successfully. Last response $shareGroupHeartbeatResponse.")
-      // The assignor does not run until share partitions are initialized, so the member stays
-      // at the initial assignment epoch.
-      var expectedMemberEpoch = 1
+      var expectedMemberEpoch = 2
 
       // Verify the response for member 1.
       val memberId1 = shareGroupHeartbeatResponse.data.memberId
@@ -261,7 +256,9 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
         shareGroupHeartbeatResponse.data.errorCode == Errors.NONE.code
       }, msg = s"Could not join the group successfully. Last response $shareGroupHeartbeatResponse.")
 
-      // Verify the response for member 2. It also stays at the initial assignment epoch.
+      expectedMemberEpoch += 1
+
+      // Verify the response for member 2.
       val memberId2 = shareGroupHeartbeatResponse.data.memberId
       val memberEpoch2 = shareGroupHeartbeatResponse.data.memberEpoch
       assertNotNull(memberId2)
@@ -303,9 +300,8 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
         }
       }, msg = s"Could not get partitions assigned. Last response $shareGroupHeartbeatResponse.")
       // Verify the response.
-      // The group epoch is bumped by both joins and by the metadata update. The first assignment is
-      // computed for that epoch once the share partitions are initialized.
-      expectedMemberEpoch += 3
+      // The group epoch is bumped by the metadata update and share partition initialization.
+      expectedMemberEpoch += 2
 
       val topicPartitionsAssignedToMember1 = shareGroupHeartbeatResponse.data.assignment.topicPartitions()
       memberEpoch1 = shareGroupHeartbeatResponse.data.memberEpoch
@@ -419,9 +415,7 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
         shareGroupHeartbeatResponse = connectAndReceive(shareGroupHeartbeatRequest)
         shareGroupHeartbeatResponse.data.errorCode == Errors.NONE.code
       }, msg = s"Could not join the group successfully. Last response $shareGroupHeartbeatResponse.")
-      // The assignor does not run until share partitions are initialized, so the member stays
-      // at the initial assignment epoch.
-      var expectedMemberEpoch = 1
+      var expectedMemberEpoch = 2
 
       // Verify the response for member.
       val memberId = shareGroupHeartbeatResponse.data.memberId
@@ -456,8 +450,7 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
         shareGroupHeartbeatResponse.data.errorCode == Errors.NONE.code &&
           shareGroupHeartbeatResponse.data.assignment == expectedAssignment
       }, msg = s"Could not get partitions assigned. Last response $shareGroupHeartbeatResponse.")
-      // The group epoch is bumped by the join and by the metadata update. The first assignment is
-      // computed for that epoch once the share partitions are initialized.
+      // The group epoch is bumped by the metadata update and share partition initialization.
       expectedMemberEpoch += 2
 
       // Verify the response.
@@ -559,9 +552,7 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
         shareGroupHeartbeatResponse = connectAndReceive(shareGroupHeartbeatRequest)
         shareGroupHeartbeatResponse.data.errorCode == Errors.NONE.code
       }, msg = s"Could not join the group successfully. Last response $shareGroupHeartbeatResponse.")
-      // The assignor does not run until share partitions are initialized, so the member stays
-      // at the initial assignment epoch.
-      var expectedMemberEpoch = 1
+      var expectedMemberEpoch = 2
 
       // Verify the response for member.
       val memberId = shareGroupHeartbeatResponse.data.memberId
@@ -609,8 +600,7 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
           expectedAssignment.topicPartitions.containsAll(shareGroupHeartbeatResponse.data.assignment.topicPartitions) &&
           shareGroupHeartbeatResponse.data.assignment.topicPartitions.containsAll(expectedAssignment.topicPartitions)
       }, msg = s"Could not get partitions for topic foo and bar assigned. Last response $shareGroupHeartbeatResponse.")
-      // The group epoch is bumped by the join and by the metadata update. The first assignment is
-      // computed for that epoch once the share partitions are initialized.
+      // The group epoch is bumped by the metadata update and share partition initialization.
       expectedMemberEpoch += 2
 
       // Verify the response.
@@ -880,8 +870,7 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
       val memberId = shareGroupHeartbeatResponse.data.memberId
       var memberEpoch = shareGroupHeartbeatResponse.data.memberEpoch
       assertNotNull(memberId)
-      // The assignor does not run until share partitions are initialized.
-      assertEquals(1, memberEpoch)
+      assertEquals(2, memberEpoch)
       assertEquals(new ShareGroupHeartbeatResponseData.Assignment(), shareGroupHeartbeatResponse.data.assignment)
 
       // Create the topic.
@@ -1069,9 +1058,7 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
         shareGroupHeartbeatResponse = connectAndReceive(shareGroupHeartbeatRequest)
         shareGroupHeartbeatResponse.data.errorCode == Errors.NONE.code
       }, msg = s"Could not join the group successfully. Last response $shareGroupHeartbeatResponse.")
-      // The assignor does not run until share partitions are initialized, so the member stays
-      // at the initial assignment epoch.
-      var expectedMemberEpoch = 1
+      var expectedMemberEpoch = 2
 
       // Verify the response for member.
       val memberId = shareGroupHeartbeatResponse.data.memberId
@@ -1104,8 +1091,7 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
         shareGroupHeartbeatResponse.data.errorCode == Errors.NONE.code &&
           shareGroupHeartbeatResponse.data.assignment == expectedAssignment
       }, msg = s"Could not get partitions assigned. Last response $shareGroupHeartbeatResponse.")
-      // The group epoch is bumped by the join and by the metadata update. The first assignment is
-      // computed for that epoch once the share partitions are initialized.
+      // The group epoch is bumped by the metadata update and share partition initialization.
       expectedMemberEpoch += 2
 
       // Verify the response.
@@ -1177,8 +1163,7 @@ class ShareGroupHeartbeatRequestTest(cluster: ClusterInstance) {
 
       // Verify initial join success.
       assertNotNull(shareGroupHeartbeatResponse.data.memberId)
-      // The assignor does not run until share partitions are initialized.
-      assertEquals(1, shareGroupHeartbeatResponse.data.memberEpoch)
+      assertEquals(2, shareGroupHeartbeatResponse.data.memberEpoch)
 
       // Create the topic to trigger partition assignment.
       val topicId = TestUtils.createTopicWithAdminRaw(

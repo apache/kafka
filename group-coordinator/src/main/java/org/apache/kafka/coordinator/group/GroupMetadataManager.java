@@ -3111,11 +3111,16 @@ public class GroupMetadataManager {
             records
         );
 
+        ShareGroupStatePartitionMetadataInfo statePartitionMetadata = shareGroupStatePartitionMetadata.getOrDefault(
+            groupId,
+            ShareGroupStatePartitionMetadataInfo.EMPTY
+        );
+
         int groupEpoch = group.groupEpoch();
         if (group.assignmentEpoch() >= groupEpoch) {
             // A new assignment is needed if no assignment is pending and there are unassigned
             // initialized partitions.
-            bumpGroupEpoch |= initializedAssignmentPending(group);
+            bumpGroupEpoch |= initializedAssignmentPending(group, statePartitionMetadata);
         }
 
         Map<String, SubscriptionCount> subscribedTopicNamesMap = group.subscribedTopicNames();
@@ -3166,6 +3171,7 @@ public class GroupMetadataManager {
             groupEpoch,
             Optional.of(updatedMember),
             subscriptionType,
+            statePartitionMetadata,
             records
         );
 
@@ -3208,16 +3214,13 @@ public class GroupMetadataManager {
     }
 
     // Visibility for testing
-    boolean initializedAssignmentPending(ShareGroup group) {
+    boolean initializedAssignmentPending(ShareGroup group, ShareGroupStatePartitionMetadataInfo info) {
         if (group.isEmpty()) {
             // No members then no point in computing assignment.
             return false;
         }
 
-        String groupId = group.groupId();
-
-        ShareGroupStatePartitionMetadataInfo info = shareGroupStatePartitionMetadata.get(groupId);
-        if (info == null || info.initializedTopics().isEmpty()) {
+        if (info.initializedTopics().isEmpty()) {
             // No initialized share partitions for the group so nothing can be assigned.
             return false;
         }
@@ -4698,20 +4701,21 @@ public class GroupMetadataManager {
      * the last target assignment. The new target assignment is installed later by
      * {@link #handleOffloadedShareTargetAssignmentResult}.
      *
-     * @param group            The ShareGroup.
-     * @param groupEpoch       The group epoch.
-     * @param updatedMember    The updated member, or empty when no member triggered the update.
-     * @param subscriptionType The group subscription type.
-     * @param records          The list to accumulate any new records.
-     * @return The new target assignment of the updated member if it was computed in this call,
-     *         otherwise its last target assignment. If no member is supplied, the member
-     *         assignment is empty.
+     * @param group                  The ShareGroup.
+     * @param groupEpoch             The group epoch.
+     * @param updatedMember          The updated member (optional).
+     * @param subscriptionType       The group subscription type.
+     * @param statePartitionMetadata The share group state partition metadata.
+     * @param records                The list to accumulate any new records.
+     * @return The new target assignment if it was computed in this call, otherwise the last
+     *         target assignment.
      */
     private UpdateTargetAssignmentResult<Assignment> maybeUpdateTargetAssignment(
         ShareGroup group,
         int groupEpoch,
         Optional<ShareGroupMember> updatedMember,
         SubscriptionType subscriptionType,
+        ShareGroupStatePartitionMetadataInfo statePartitionMetadata,
         List<CoordinatorRecord> records
     ) {
         if (group.assignmentEpoch() >= groupEpoch) {
@@ -4738,20 +4742,16 @@ public class GroupMetadataManager {
             return UpdateTargetAssignmentResult.fromLastTargetAssignment(group, updatedMember);
         }
 
-        ShareGroupStatePartitionMetadataInfo statePartitionMetadata = shareGroupStatePartitionMetadata.getOrDefault(
-            groupId,
-            ShareGroupStatePartitionMetadataInfo.EMPTY
-        );
-
         if (group.targetAssignment().isEmpty() && statePartitionMetadata.initializedTopics().isEmpty()) {
             // The group has no target assignment, so there is nothing to revoke, and none of its
             // share partitions are initialized, so the assignor could only compute an empty
-            // assignment. Skip the run so that no assignment timestamp is recorded and the assignment
-            // interval does not delay the assignment once share partitions are initialized.
-            // initializeShareGroupState triggers a run at that point.
-            log.debug("[GroupId {}] Skipping the target assignment update for epoch {} until share partitions are initialized.",
+            // assignment. Skip the run and only update the assignment epoch to match the group
+            // epoch. The assignment timestamp is left unchanged so that the assignment interval
+            // does not delay the assignment once share partitions are initialized.
+            log.debug("[GroupId {}] Skipping the assignor for epoch {} because no share partitions are initialized.",
                 groupId, groupEpoch);
-            return UpdateTargetAssignmentResult.fromLastTargetAssignment(group, updatedMember);
+            records.add(newShareGroupTargetAssignmentMetadataRecord(groupId, groupEpoch, group.assignmentTimestamp()));
+            return new UpdateTargetAssignmentResult<>(groupEpoch, Assignment.EMPTY);
         }
 
         boolean offloadAssignor = shareGroupAssignorOffloadEnable(groupId);
@@ -6327,13 +6327,15 @@ public class GroupMetadataManager {
 
     /**
      * Handles an initialize share group state request. This is usually part of
-     * shareGroupHeartbeat code flow. It also schedules a timer that triggers a target assignment
-     * update once the returned records have been replayed.
+     * shareGroupHeartbeat code flow. If the initialized share partitions need to be assigned and
+     * no assignment is pending, the group epoch is also bumped and the coordinator attempts to
+     * update the target assignment without waiting for the next heartbeat.
      * @param groupId The group id corresponding to the share group whose share partitions have been initialized.
      * @param topicPartitionMap Map representing topic partition data to be added to the share state partition metadata.
      *
-     * @return A Result containing ShareGroupStatePartitionMetadata records and Void response. The result
-     *         is empty if the group does not exist or is not a share group.
+     * @return A Result containing ShareGroupStatePartitionMetadata records, any group epoch and
+     *         target assignment records, and Void response. The result is empty if the group does
+     *         not exist or is not a share group.
      */
     public CoordinatorResult<Void, CoordinatorRecord> initializeShareGroupState(
         String groupId,
@@ -6351,24 +6353,11 @@ public class GroupMetadataManager {
             return new CoordinatorResult<>(List.of(), null);
         }
 
-        // The initialized share partitions can only be assigned once the records below have been
-        // replayed, so the assignor run is triggered from a timer rather than from here.
-        timer.schedule(
-            shareGroupTargetAssignmentAfterInitializationKey(groupId),
-            0,
-            TimeUnit.MILLISECONDS,
-            false,
-            () -> maybeUpdateShareGroupTargetAssignmentAfterInitialization(groupId)
+        ShareGroupStatePartitionMetadataInfo currentMap = shareGroupStatePartitionMetadata.getOrDefault(
+            groupId,
+            ShareGroupStatePartitionMetadataInfo.EMPTY
         );
-
-        ShareGroupStatePartitionMetadataInfo currentMap = shareGroupStatePartitionMetadata.get(groupId);
         Map<Uuid, InitMapValue> enrichedTopicPartitionMap = attachInitValue(topicPartitionMap);
-        if (currentMap == null) {
-            return new CoordinatorResult<>(
-                List.of(newShareGroupStatePartitionMetadataRecord(group.groupId(), Map.of(), enrichedTopicPartitionMap, Map.of())),
-                null
-            );
-        }
 
         // We must combine the existing information in the record with the topicPartitionMap argument so that the final
         // record has up-to-date information.
@@ -6389,52 +6378,51 @@ public class GroupMetadataManager {
             }
         }
 
-        return new CoordinatorResult<>(List.of(
-            newShareGroupStatePartitionMetadataRecord(
-                group.groupId(),
-                finalInitializingMap,
-                finalInitializedMap,
-                attachTopicName(currentMap.deletingTopics())
-            )),
-            null
-        );
-    }
-
-    /**
-     * Starts a target assignment update for a share group after share partitions have been
-     * initialized, if the group has members and the group epoch is ahead of the assignment epoch.
-     * This lets the coordinator start computing a new share group's first assignment without
-     * waiting for another heartbeat. The usual checks for an in-flight run and the assignment
-     * interval still apply.
-     *
-     * @param groupId The group id.
-     * @return A CoordinatorResult with the target assignment records if the assignor ran
-     *         synchronously, otherwise no records.
-     */
-    private CoordinatorResult<Void, CoordinatorRecord> maybeUpdateShareGroupTargetAssignmentAfterInitialization(
-        String groupId
-    ) {
-        ShareGroup group;
-        try {
-            group = shareGroup(groupId);
-        } catch (GroupIdNotFoundException ex) {
-            log.debug("[GroupId {}] Skipping the target assignment after share partition initialization: {}",
-                groupId, ex.getMessage());
-            return EMPTY_RESULT;
-        }
-
-        if (group.isEmpty()) {
-            return EMPTY_RESULT;
-        }
-
         List<CoordinatorRecord> records = new ArrayList<>();
-        maybeUpdateTargetAssignment(
-            group,
-            group.groupEpoch(),
-            Optional.empty(),
-            group.subscriptionType(),
-            records
+        records.add(newShareGroupStatePartitionMetadataRecord(
+            group.groupId(),
+            finalInitializingMap,
+            finalInitializedMap,
+            attachTopicName(currentMap.deletingTopics())
+        ));
+
+        // The record above has not been replayed yet, so the updated state partition metadata is
+        // passed explicitly.
+        ShareGroupStatePartitionMetadataInfo statePartitionMetadata = new ShareGroupStatePartitionMetadataInfo(
+            finalInitializingMap,
+            finalInitializedMap,
+            currentMap.deletingTopics()
         );
+
+        // Bump the group epoch if initialized partitions need an assignment and none is pending.
+        // If this write is rolled back, the new epoch lets the coordinator discard an offloaded
+        // assignment computed from initialization records that were rolled back with it.
+        if (group.assignmentEpoch() >= group.groupEpoch() && initializedAssignmentPending(group, statePartitionMetadata)) {
+            int groupEpoch = group.groupEpoch() + 1;
+            List<CoordinatorRecord> assignmentRecords = new ArrayList<>();
+            assignmentRecords.add(newShareGroupEpochRecord(groupId, groupEpoch, group.metadataHash()));
+            maybeCancelStaleTargetAssignmentUpdate(groupId, groupEpoch);
+
+            try {
+                maybeUpdateTargetAssignment(
+                    group,
+                    groupEpoch,
+                    Optional.empty(),
+                    group.subscriptionType(),
+                    statePartitionMetadata,
+                    assignmentRecords
+                );
+                records.addAll(assignmentRecords);
+                log.info("[GroupId {}] Bumped group epoch to {} with metadata hash {}.", groupId, groupEpoch, group.metadataHash());
+                metrics.record(SHARE_GROUP_REBALANCES_SENSOR_NAME);
+            } catch (UnknownServerException ex) {
+                // Return the initialization record so the caller can persist it despite the assignor
+                // failure. A later heartbeat can retry the assignment.
+                log.warn("[GroupId {}] Continuing share partition initialization after the target assignment failed.",
+                    groupId);
+            }
+        }
+
         return new CoordinatorResult<>(records, null);
     }
 
@@ -10769,20 +10757,6 @@ public class GroupMetadataManager {
      */
     static String consumerGroupSyncKey(String groupId, String memberId) {
         return "sync-" + groupId + "-" + memberId;
-    }
-
-    /**
-     * Generate a share group key for the timer that updates the target assignment after share
-     * partitions have been initialized.
-     *
-     * Package private for testing.
-     *
-     * @param groupId   The group id.
-     *
-     * @return the timer key.
-     */
-    static String shareGroupTargetAssignmentAfterInitializationKey(String groupId) {
-        return "share-assignment-after-initialization-" + groupId;
     }
 
     /**
