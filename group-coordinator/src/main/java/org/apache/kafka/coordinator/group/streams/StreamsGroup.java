@@ -225,6 +225,8 @@ public class StreamsGroup implements Group {
      * The mapping is of the form <code>subtopology -> partition -> memberId</code>.
      * When a member revokes a partition, it removes its process ID from this map.
      * When a member gets a partition, it adds its process ID to this map.
+     * The sets of process IDs of standby and warm-up tasks are replaced rather than changed in place, because
+     * reverting to a snapshot restores the map entries but not the contents of the values.
      */
     private final TimelineHashMap<String, TimelineHashMap<Integer, String>> currentActiveTaskToProcessId;
     private final TimelineHashMap<String, TimelineHashMap<Integer, Set<String>>> currentStandbyTaskToProcessIds;
@@ -1456,9 +1458,16 @@ public class StreamsGroup implements Group {
             currentTasksProcessId.compute(subtopologyId, (__, partitionsOrNull) -> {
                 if (partitionsOrNull != null) {
                     assignedPartitions.forEach(partitionId -> {
-                        if (!partitionsOrNull.containsKey(partitionId) || !partitionsOrNull.get(partitionId).remove(processIdToRemove)) {
+                        Set<String> processIds = partitionsOrNull.get(partitionId);
+                        if (processIds == null || !processIds.contains(processIdToRemove)) {
                             log.debug("[GroupId {}] Cannot remove the process ID {} from task {}_{} because the task is " +
                                     "not owned by this process ID", groupId, processIdToRemove, subtopologyId, partitionId);
+                        } else if (processIds.size() == 1) {
+                            partitionsOrNull.remove(partitionId);
+                        } else {
+                            Set<String> remainingProcessIds = new HashSet<>(processIds);
+                            remainingProcessIds.remove(processIdToRemove);
+                            partitionsOrNull.put(partitionId, remainingProcessIds);
                         }
                     });
                     if (partitionsOrNull.isEmpty()) {
@@ -1526,7 +1535,9 @@ public class StreamsGroup implements Group {
                     partitionsOrNull = new TimelineHashMap<>(snapshotRegistry, assignedTaskPartitions.size());
                 }
                 for (Integer partitionId : assignedTaskPartitions) {
-                    partitionsOrNull.computeIfAbsent(partitionId, ___ -> new HashSet<>()).add(processId);
+                    Set<String> processIds = new HashSet<>(partitionsOrNull.getOrDefault(partitionId, Set.of()));
+                    processIds.add(processId);
+                    partitionsOrNull.put(partitionId, processIds);
                 }
                 return partitionsOrNull;
             });

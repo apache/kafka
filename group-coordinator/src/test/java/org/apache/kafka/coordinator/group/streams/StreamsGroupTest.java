@@ -613,6 +613,41 @@ public class StreamsGroupTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(value = TaskRole.class, names = {"STANDBY", "WARMUP"})
+    public void testRevertToSnapshotRestoresProcessIdsOfStandbyAndWarmupTasks(TaskRole taskRole) {
+        String fooSubtopologyId = "foo-sub";
+        SnapshotRegistry snapshotRegistry = new SnapshotRegistry(LOG_CONTEXT);
+        StreamsGroup streamsGroup = new StreamsGroup(LOG_CONTEXT, snapshotRegistry, "foo");
+
+        StreamsGroupMember m1 = new StreamsGroupMember.Builder("m1")
+            .setProcessId("process1")
+            .setAssignedTasks(TaskAssignmentTestUtil.mkTasksTupleWithCommonEpoch(taskRole, 10, mkTasks(fooSubtopologyId, 1)))
+            .build();
+        streamsGroup.updateMember(m1);
+        snapshotRegistry.idempotentCreateSnapshot(1);
+
+        // The task moves from process1 to process2.
+        streamsGroup.updateMember(new StreamsGroupMember.Builder("m2")
+            .setProcessId("process2")
+            .setAssignedTasks(TaskAssignmentTestUtil.mkTasksTupleWithCommonEpoch(taskRole, 10, mkTasks(fooSubtopologyId, 1)))
+            .build());
+        streamsGroup.updateMember(new StreamsGroupMember.Builder(m1).setAssignedTasks(TasksTupleWithEpochs.EMPTY).build());
+        assertEquals(Set.of("process2"), processIdsOfTask(streamsGroup, taskRole, fooSubtopologyId, 1));
+
+        snapshotRegistry.revertToSnapshot(1);
+
+        assertEquals(Set.of("process1"), processIdsOfTask(streamsGroup, taskRole, fooSubtopologyId, 1));
+    }
+
+    private static Set<String> processIdsOfTask(StreamsGroup streamsGroup, TaskRole taskRole, String subtopologyId, int taskId) {
+        return switch (taskRole) {
+            case STANDBY -> streamsGroup.currentStandbyTaskProcessIds(subtopologyId, taskId);
+            case WARMUP -> streamsGroup.currentWarmupTaskProcessIds(subtopologyId, taskId);
+            case ACTIVE -> throw new IllegalArgumentException("An active task has a single process ID");
+        };
+    }
+
     @Test
     public void testAddTaskProcessIds() {
         String fooSubtopologyId = "foo-sub";
