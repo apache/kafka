@@ -16,7 +16,7 @@
  */
 package org.apache.kafka.common.requests;
 
-import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.internals.UnsupportedProtocolFieldException;
 import org.apache.kafka.common.message.CreateTopicsRequestData;
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopic;
 import org.apache.kafka.common.message.CreateTopicsResponseData;
@@ -38,10 +38,6 @@ public class CreateTopicsRequest extends AbstractRequest {
 
         @Override
         public CreateTopicsRequest build(short version) {
-            if (data.validateOnly() && version == 0)
-                throw new UnsupportedVersionException("validateOnly is not supported in version 0 of " +
-                        "CreateTopicsRequest");
-
             final List<String> topicsWithDefaults = data.topics()
                 .stream()
                 .filter(topic -> topic.assignments().isEmpty())
@@ -52,10 +48,9 @@ public class CreateTopicsRequest extends AbstractRequest {
                 .collect(Collectors.toList());
 
             if (!topicsWithDefaults.isEmpty() && version < 4) {
-                throw new UnsupportedVersionException("Creating topics with default "
-                    + "partitions/replication factor are only supported in CreateTopicRequest "
-                    + "version 4+. The following topics need values for partitions and replicas: "
-                    + topicsWithDefaults);
+                throw new UnsupportedProtocolFieldException(
+                    "default partitions/replication for topics [" + String.join(",", topicsWithDefaults) + "]",
+                    apiKey().name(), version, 4);
             }
 
             return new CreateTopicsRequest(data, version);
@@ -95,9 +90,7 @@ public class CreateTopicsRequest extends AbstractRequest {
     @Override
     public AbstractResponse getErrorResponse(int throttleTimeMs, Throwable e) {
         CreateTopicsResponseData response = new CreateTopicsResponseData();
-        if (version() >= 2) {
-            response.setThrottleTimeMs(throttleTimeMs);
-        }
+        response.setThrottleTimeMs(throttleTimeMs);
         ApiError apiError = ApiError.fromThrowable(e);
         for (CreatableTopic topic : data.topics()) {
             response.topics().add(new CreatableTopicResult().

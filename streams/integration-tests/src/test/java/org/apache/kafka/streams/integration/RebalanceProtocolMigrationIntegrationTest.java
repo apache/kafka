@@ -51,8 +51,7 @@ import java.util.Properties;
 import static java.util.Collections.singletonList;
 import static org.apache.kafka.streams.integration.utils.IntegrationTestUtils.waitForEmptyConsumerGroup;
 import static org.apache.kafka.streams.utils.TestUtils.safeUniqueTestName;
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.core.Is.is;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @Tag("integration")
 public class RebalanceProtocolMigrationIntegrationTest {
@@ -76,6 +75,27 @@ public class RebalanceProtocolMigrationIntegrationTest {
             final Properties props = new Properties();
             props.putAll(super.brokerConfig());
             props.put(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, "0");
+            return props;
+        }
+    }
+
+    public static class WithAssignorOffloadDisabledTest extends RebalanceProtocolMigrationIntegrationTest {
+        @Override
+        protected Properties brokerConfig() {
+            final Properties props = new Properties();
+            props.putAll(super.brokerConfig());
+            props.put(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, "false");
+            return props;
+        }
+    }
+
+    public static class WithAssignmentBatchingAndAssignorOffloadDisabledTest extends RebalanceProtocolMigrationIntegrationTest {
+        @Override
+        protected Properties brokerConfig() {
+            final Properties props = new Properties();
+            props.putAll(super.brokerConfig());
+            props.put(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, "0");
+            props.put(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, "false");
             return props;
         }
     }
@@ -219,7 +239,7 @@ public class RebalanceProtocolMigrationIntegrationTest {
                 expected.size(),
                 60 * 1000);
 
-        assertThat(actual, is(expected));
+        assertEquals(expected, actual);
 
     }
 }

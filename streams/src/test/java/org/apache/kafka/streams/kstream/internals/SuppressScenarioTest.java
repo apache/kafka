@@ -31,9 +31,11 @@ import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.TestInputTopic;
 import org.apache.kafka.streams.Topology;
 import org.apache.kafka.streams.TopologyTestDriver;
+import org.apache.kafka.streams.TopologyTestDriverBuilder;
 import org.apache.kafka.streams.kstream.Consumed;
 import org.apache.kafka.streams.kstream.Grouped;
 import org.apache.kafka.streams.kstream.KGroupedStream;
+import org.apache.kafka.streams.kstream.KStream;
 import org.apache.kafka.streams.kstream.KTable;
 import org.apache.kafka.streams.kstream.Materialized;
 import org.apache.kafka.streams.kstream.Named;
@@ -43,8 +45,13 @@ import org.apache.kafka.streams.kstream.SlidingWindows;
 import org.apache.kafka.streams.kstream.Suppressed;
 import org.apache.kafka.streams.kstream.TimeWindows;
 import org.apache.kafka.streams.kstream.Windowed;
+import org.apache.kafka.streams.processor.api.Processor;
+import org.apache.kafka.streams.processor.api.ProcessorContext;
+import org.apache.kafka.streams.processor.api.Record;
 import org.apache.kafka.streams.state.KeyValueStore;
 import org.apache.kafka.streams.state.SessionStore;
+import org.apache.kafka.streams.state.TimestampedWindowStore;
+import org.apache.kafka.streams.state.ValueAndTimestamp;
 import org.apache.kafka.streams.state.WindowStore;
 import org.apache.kafka.streams.test.TestRecord;
 import org.apache.kafka.test.TestUtils;
@@ -67,8 +74,7 @@ import static org.apache.kafka.streams.kstream.Suppressed.BufferConfig.maxRecord
 import static org.apache.kafka.streams.kstream.Suppressed.BufferConfig.unbounded;
 import static org.apache.kafka.streams.kstream.Suppressed.untilTimeLimit;
 import static org.apache.kafka.streams.kstream.Suppressed.untilWindowCloses;
-import static org.hamcrest.CoreMatchers.equalTo;
-import static org.hamcrest.MatcherAssert.assertThat;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @SuppressWarnings("deprecation")
 public class SuppressScenarioTest {
@@ -106,7 +112,7 @@ public class SuppressScenarioTest {
 
         final Topology topology = builder.build();
 
-        try (final TopologyTestDriver driver = new TopologyTestDriver(topology, config)) {
+        try (final TopologyTestDriver driver = new TopologyTestDriverBuilder(topology).withConfig(config).build()) {
             final TestInputTopic<String, String> inputTopic =
                     driver.createInputTopic("input", STRING_SERIALIZER, STRING_SERIALIZER);
             inputTopic.pipeInput("k1", "v1", 0L);
@@ -182,7 +188,7 @@ public class SuppressScenarioTest {
             .toStream()
             .to("output-raw", Produced.with(STRING_SERDE, Serdes.Long()));
         final Topology topology = builder.build();
-        try (final TopologyTestDriver driver = new TopologyTestDriver(topology, config)) {
+        try (final TopologyTestDriver driver = new TopologyTestDriverBuilder(topology).withConfig(config).build()) {
             final TestInputTopic<String, String> inputTopic =
                     driver.createInputTopic("input", STRING_SERIALIZER, STRING_SERIALIZER);
             inputTopic.pipeInput("k1", "v1", 0L);
@@ -252,7 +258,7 @@ public class SuppressScenarioTest {
             .to("output-raw", Produced.with(STRING_SERDE, Serdes.Long()));
         final Topology topology = builder.build();
         System.out.println(topology.describe());
-        try (final TopologyTestDriver driver = new TopologyTestDriver(topology, config)) {
+        try (final TopologyTestDriver driver = new TopologyTestDriverBuilder(topology).withConfig(config).build()) {
             final TestInputTopic<String, String> inputTopic =
                     driver.createInputTopic("input", STRING_SERIALIZER, STRING_SERIALIZER);
             inputTopic.pipeInput("k1", "v1", 0L);
@@ -316,7 +322,7 @@ public class SuppressScenarioTest {
             .to("output-raw", Produced.with(STRING_SERDE, Serdes.Long()));
         final Topology topology = builder.build();
         System.out.println(topology.describe());
-        try (final TopologyTestDriver driver = new TopologyTestDriver(topology, config)) {
+        try (final TopologyTestDriver driver = new TopologyTestDriverBuilder(topology).withConfig(config).build()) {
             final TestInputTopic<String, String> inputTopic =
                     driver.createInputTopic("input", STRING_SERIALIZER, STRING_SERIALIZER);
             inputTopic.pipeInput("k1", "v1", 0L);
@@ -376,7 +382,7 @@ public class SuppressScenarioTest {
             .to("output-raw", Produced.with(STRING_SERDE, Serdes.Long()));
         final Topology topology = builder.build();
         System.out.println(topology.describe());
-        try (final TopologyTestDriver driver = new TopologyTestDriver(topology, config)) {
+        try (final TopologyTestDriver driver = new TopologyTestDriverBuilder(topology).withConfig(config).build()) {
             final TestInputTopic<String, String> inputTopic =
                     driver.createInputTopic("input", STRING_SERIALIZER, STRING_SERIALIZER);
             inputTopic.pipeInput("k1", "v1", 0L);
@@ -409,6 +415,66 @@ public class SuppressScenarioTest {
     }
 
     @Test
+    public void shouldNotEmitStaleValueWhenDownstreamUpdatesUpstreamStoreDuringEviction() {
+        final StreamsBuilder builder = new StreamsBuilder();
+        // A downstream processor that writes into the (cached) upstream window store while the suppress buffer is
+        // evicting re-enters the buffer: the store flushes the update right away into suppress again.
+        final KTable<Windowed<String>, Long> valueCounts = builder
+            .stream("input", Consumed.with(STRING_SERDE, STRING_SERDE))
+            .groupByKey(Grouped.with(STRING_SERDE, STRING_SERDE))
+            .windowedBy(TimeWindows.ofSizeAndGrace(ofMillis(10L), ZERO))
+            .count(Materialized.<String, Long, WindowStore<Bytes, byte[]>>as("win-store"));
+        final KStream<Windowed<String>, Long> suppressed = valueCounts
+            .suppress(untilWindowCloses(unbounded()))
+            .toStream();
+        suppressed
+            .map((final Windowed<String> k, final Long v) -> new KeyValue<>(k.toString(), v))
+            .to("output-suppressed", Produced.with(STRING_SERDE, Serdes.Long()));
+        suppressed.process(
+            () -> new Processor<Windowed<String>, Long, Void, Void>() {
+                private TimestampedWindowStore<String, Long> store;
+                private boolean updated = false;
+
+                @Override
+                public void init(final ProcessorContext<Void, Void> context) {
+                    store = context.getStateStore("win-store");
+                }
+
+                @Override
+                public void process(final Record<Windowed<String>, Long> record) {
+                    if (!updated) {
+                        updated = true;
+                        // while "A" is emitted, update the window of "B" that is about to be evicted as well
+                        store.put("B", ValueAndTimestamp.make(99L, 1L), 0L);
+                    }
+                }
+            },
+            "win-store"
+        );
+
+        final Properties cacheConfig = new Properties();
+        cacheConfig.putAll(config);
+        // a cache of 1 byte flushes (and thereby forwards) every update to the window store right away
+        cacheConfig.put(StreamsConfig.STATESTORE_CACHE_MAX_BYTES_CONFIG, 1L);
+
+        try (final TopologyTestDriver driver = new TopologyTestDriverBuilder(builder.build()).withConfig(cacheConfig).build()) {
+            final TestInputTopic<String, String> inputTopic =
+                driver.createInputTopic("input", STRING_SERIALIZER, STRING_SERIALIZER);
+            inputTopic.pipeInput("A", "v", 0L);
+            inputTopic.pipeInput("B", "v", 1L);
+            // closes both windows at once, so a single evictWhile call evicts "A" and "B"
+            inputTopic.pipeInput("C", "v", 20L);
+            verify(
+                drainProducerRecords(driver, "output-suppressed", STRING_DESERIALIZER, LONG_DESERIALIZER),
+                asList(
+                    new KeyValueTimestamp<>("[A@0/10]", 1L, 0L),
+                    new KeyValueTimestamp<>("[B@0/10]", 99L, 1L)
+                )
+            );
+        }
+    }
+
+    @Test
     public void shouldSupportFinalResultsForTimeWindowsWithLargeJump() {
         final StreamsBuilder builder = new StreamsBuilder();
         final KTable<Windowed<String>, Long> valueCounts = builder
@@ -427,7 +493,7 @@ public class SuppressScenarioTest {
             .to("output-raw", Produced.with(STRING_SERDE, Serdes.Long()));
         final Topology topology = builder.build();
         System.out.println(topology.describe());
-        try (final TopologyTestDriver driver = new TopologyTestDriver(topology, config)) {
+        try (final TopologyTestDriver driver = new TopologyTestDriverBuilder(topology).withConfig(config).build()) {
             final TestInputTopic<String, String> inputTopic =
                     driver.createInputTopic("input", STRING_SERIALIZER, STRING_SERIALIZER);
             inputTopic.pipeInput("k1", "v1", 0L);
@@ -483,7 +549,7 @@ public class SuppressScenarioTest {
                 .to("output-raw", Produced.with(STRING_SERDE, Serdes.Long()));
         final Topology topology = builder.build();
         System.out.println(topology.describe());
-        try (final TopologyTestDriver driver = new TopologyTestDriver(topology, config)) {
+        try (final TopologyTestDriver driver = new TopologyTestDriverBuilder(topology).withConfig(config).build()) {
             final TestInputTopic<String, String> inputTopic =
                     driver.createInputTopic("input", STRING_SERIALIZER, STRING_SERIALIZER);
             inputTopic.pipeInput("k1", "v1", 10L);
@@ -573,7 +639,7 @@ public class SuppressScenarioTest {
             .to("output-raw", Produced.with(STRING_SERDE, Serdes.Long()));
         final Topology topology = builder.build();
         System.out.println(topology.describe());
-        try (final TopologyTestDriver driver = new TopologyTestDriver(topology, config)) {
+        try (final TopologyTestDriver driver = new TopologyTestDriverBuilder(topology).withConfig(config).build()) {
             final TestInputTopic<String, String> inputTopic =
                     driver.createInputTopic("input", STRING_SERIALIZER, STRING_SERIALIZER);
             // first window
@@ -621,7 +687,7 @@ public class SuppressScenarioTest {
             .toStream()
             .to("output", Produced.with(Serdes.String(), Serdes.Long()));
 
-        try (final TopologyTestDriver driver = new TopologyTestDriver(builder.build(), config)) {
+        try (final TopologyTestDriver driver = new TopologyTestDriverBuilder(builder.build()).withConfig(config).build()) {
             final TestInputTopic<String, String> inputTopic =
                 driver.createInputTopic("topic", STRING_SERIALIZER, STRING_SERIALIZER);
 
@@ -651,7 +717,7 @@ public class SuppressScenarioTest {
             .toStream()
             .to("output", Produced.with(Serdes.String(), Serdes.String()));
 
-        try (final TopologyTestDriver driver = new TopologyTestDriver(builder.build(), config)) {
+        try (final TopologyTestDriver driver = new TopologyTestDriverBuilder(builder.build()).withConfig(config).build()) {
             final TestInputTopic<String, String> inputTopicRight =
                 driver.createInputTopic("right", STRING_SERIALIZER, STRING_SERIALIZER);
             final TestInputTopic<String, String> inputTopicLeft =
@@ -739,7 +805,7 @@ public class SuppressScenarioTest {
             .to("output", Produced.with(Serdes.String(), Serdes.String()));
 
         final Topology topology = builder.build();
-        try (final TopologyTestDriver driver = new TopologyTestDriver(topology, config)) {
+        try (final TopologyTestDriver driver = new TopologyTestDriverBuilder(topology).withConfig(config).build()) {
             final TestInputTopic<String, String> inputTopicRight =
                 driver.createInputTopic("right", STRING_SERIALIZER, STRING_SERIALIZER);
             final TestInputTopic<String, String> inputTopicLeft =
@@ -857,7 +923,7 @@ public class SuppressScenarioTest {
         for (final TestRecord<K, V> result : results) {
             final KeyValueTimestamp<K, V> expected = expectedIterator.next();
             try {
-                assertThat(result, equalTo(new TestRecord<>(expected.key(), expected.value(), null, expected.timestamp())));
+                assertEquals(new TestRecord<>(expected.key(), expected.value(), null, expected.timestamp()), result);
             } catch (final AssertionError e) {
                 throw new AssertionError(printRecords(results) + " != " + expectedResults, e);
             }

@@ -14,25 +14,31 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+
 package org.apache.kafka.clients.consumer;
 
+import org.apache.kafka.common.annotation.InterfaceAudience;
+
+import java.time.Duration;
 import java.util.Locale;
 
 /**
  * The acknowledge type is used with {@link KafkaShareConsumer#acknowledge(ConsumerRecord, AcknowledgeType)} to indicate
  * whether the record was consumed successfully.
  */
+@InterfaceAudience.Public
 public enum AcknowledgeType {
     /** The record was consumed successfully. */
     ACCEPT((byte) 1),
 
-    /** The record was not consumed successfully. Release it for another delivery attempt. */
+    /** The record was not consumed successfully, and is released for another delivery attempt. */
     RELEASE((byte) 2),
 
-    /** The record was not consumed successfully. Reject it and do not release it for another delivery attempt. */
+    /** The record was not consumed successfully, and is rejected without further delivery attempts. */
     REJECT((byte) 3),
 
-    /** The record is still being processed. Renew the acquisition lock so processing can continue. */
+    /** The record is still being processed, and the acquisition lock is renewed so processing can continue. When
+     *  a record is renewed successfully, it is returned again by the {@link ShareConsumer#poll(Duration)} call. */
     RENEW((byte) 4);
 
     /** The unique identifier for this acknowledge type. */
