@@ -710,8 +710,6 @@ public class StreamsMembershipManager implements RequestManager {
     private void clearTaskAndPartitionAssignment() {
         subscriptionState.assignFromSubscribed(Collections.emptySet());
         notifyAssignmentChange(Collections.emptySet());
-        final Set<String> inputTopics = assignedInputTopics(currentAssignment);
-        topicPartitionsCache.keySet().retainAll(inputTopics);
         currentAssignment = LocalAssignment.NONE;
         topicPartitionsCache.clear();
         targetAssignment = LocalAssignment.NONE;
