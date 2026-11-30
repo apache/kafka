@@ -4095,17 +4095,14 @@ org.apache.kafka.common.internals.UnsupportedProtocolFieldExceptionTest:
 - testFieldConstructorFormatsMessage
 - testIsUnsupportedVersionException
 - testMessageConstructorPassesMessageThrough
-org.apache.kafka.common.memory.GarbageCollectedMemoryPoolTest:
+org.apache.kafka.common.memory.SimpleMemoryPoolTest:
 - testAllocationBound
 - testAllocationNegative
 - testAllocationOverMaxAllocation
 - testAllocationZero
-- testBuffersGarbageCollected
-- testDoubleFree
 - testMaxAllocationLargerThanSize
 - testNegativeMaxAllocation
 - testNegativeSize
-- testReleaseForeignBuffer
 - testReleaseNull
 - testZeroMaxAllocation
 - testZeroSize

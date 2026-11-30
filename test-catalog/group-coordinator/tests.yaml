@@ -1540,6 +1540,9 @@ org.apache.kafka.coordinator.group.modern.TopicIdsTest:
 - testTopicNamesCannotBeNull
 - testTopicResolverCannotBeNull
 - testTopicsImageCannotBeNull
+org.apache.kafka.coordinator.group.modern.consumer.ClassicGroupConverterTest:
+- testBuild
+- testBuildAfterTopicRecreatedWithFewerPartitions
 org.apache.kafka.coordinator.group.modern.consumer.ConsumerGroupMemberTest:
 - testAsConsumerGroupDescribeMember
 - testAsConsumerGroupDescribeMemberWithSameTopicPendingRevocation
@@ -1570,8 +1573,6 @@ org.apache.kafka.coordinator.group.modern.consumer.ConsumerGroupTest:
 - testCreateGroupTombstoneRecords
 - testCreateGroupTombstoneRecordsWithReplacedMember
 - testDeletingMemberRemovesPartitionEpoch
-- testFromClassicGroup
-- testFromClassicGroupAfterTopicRecreatedWithFewerPartitions
 - testGetOrCreateMember
 - testGetStaticMemberByInstanceId
 - testGroupState
