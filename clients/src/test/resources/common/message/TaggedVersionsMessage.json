@@ -20,9 +20,9 @@
   "fields": [
     { "name": "TaggedString", "type": "string", "versions": "0+", "default": "",
       "taggedVersions": "0+", "tag": 0 },
-    { "name": "TaggedInt", "type": "int32", "versions": "1+", "default": "0", "ignorable": "true",
+    { "name": "TaggedInt", "type": "int32", "versions": "1+", "default": "0", "ignorable": true,
       "taggedVersions": "1+", "tag": 1 },
-    { "name": "TaggedLong", "type": "int64", "versions": "2+", "default": "0", "ignorable": "true",
+    { "name": "TaggedLong", "type": "int64", "versions": "2+", "default": "0", "ignorable": true,
       "taggedVersions": "2+", "tag": 2 }
   ]
 }
