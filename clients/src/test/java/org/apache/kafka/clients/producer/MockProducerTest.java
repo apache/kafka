@@ -36,6 +36,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 
@@ -741,22 +742,26 @@ public class MockProducerTest {
     }
 
     @Test
-    public void testNoNpeWithDefaultConstructor() {
-        // KAFKA-12861: default constructor passes null serializers
-        MockProducer<byte[], byte[]> producer = new MockProducer<>();
-        assertDoesNotThrow(() -> producer.send(new ProducerRecord<>("topic", null, null)));
-        producer.close();
+    public void testSendWithDefaultConstructor() {
+        // KAFKA-12861: the default constructor passes null serializers
+        try (var producer = new MockProducer<String, String>()) {
+            var record = new ProducerRecord<>("topic", "key", "value");
+            producer.send(record);
+            assertEquals(List.of(record), producer.history());
+        }
     }
 
     @Test
-    public void testNoNpeInPartitionMethodWithNullSerializers() {
-        // KAFKA-12861: partition() method accesses serializers when computing partition
-        PartitionInfo info = new PartitionInfo("topic", 0, null, null, null);
-        Cluster cluster = new Cluster(null, new ArrayList<>(0),
-            Collections.singletonList(info), Collections.emptySet(), Collections.emptySet());
-        MockProducer<byte[], byte[]> producer = new MockProducer<>(cluster, false, null, null, null);
-        assertDoesNotThrow(() -> producer.send(new ProducerRecord<>("topic", null, null)));
-        producer.close();
+    public void testSendToKnownTopicWithNullSerializers() throws Exception {
+        // KAFKA-12861: partition() is only reached when the topic has partitions
+        var cluster = new Cluster(null, List.of(),
+                List.of(new PartitionInfo("topic", 0, null, null, null)), Set.of(), Set.of());
+        try (var producer = new MockProducer<String, String>(cluster, true, null, null, null)) {
+            var record = new ProducerRecord<>("topic", "key", "value");
+            var metadata = producer.send(record).get();
+            assertEquals(0, metadata.partition());
+            assertEquals(List.of(record), producer.history());
+        }
     }
 
     private boolean isError(Future<?> future) {
