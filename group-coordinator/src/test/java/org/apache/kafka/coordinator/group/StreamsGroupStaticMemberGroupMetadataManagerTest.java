@@ -1786,8 +1786,10 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
         GroupMetadataManagerTestContext context = streamsGroupWithLeftStaticMemberRunningStatefulTask(
             groupId, oldMemberId, instanceId, new MockTaskAssignor("sticky"));
 
-        // No intermediate assignment is cached for the epoch, as after a coordinator failover, so the rejoining
-        // heartbeat refines the relabelled target assignment of the unchanged epoch.
+        // The coordinator has just loaded the group, as after a failover. No intermediate assignment is cached for
+        // the epoch, so the rejoining heartbeat refines the relabelled target assignment of the unchanged epoch, and
+        // every active task has to stay with the member that holds it.
+        context.groupMetadataManager.onLoaded();
         StreamsGroup streamsGroup = context.groupMetadataManager.streamsGroup(groupId);
         assertNull(streamsGroup.refinedAssignment(DEFAULT_GROUP_EPOCH));
 
@@ -1801,7 +1803,8 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
 
     /**
      * A streams group at the default epoch with one stateful task, whose static member has left the group with
-     * epoch -2. Warm-up tasks are enabled, as by default, and the real refiner is used.
+     * epoch -2. Warm-up tasks are enabled, as by default, and the real refiner is used. The assignor is not
+     * offloaded, so a new target assignment is computed in the heartbeat that asks for it.
      */
     private static GroupMetadataManagerTestContext streamsGroupWithLeftStaticMemberRunningStatefulTask(
         String groupId,
@@ -1826,6 +1829,7 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
         return new GroupMetadataManagerTestContext.Builder()
             .withStreamsGroupTaskAssignors(List.of(assignor))
             .withStreamsGroupAssignmentRefiner(new AssignmentRefinerImpl())
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
             .withMetadataImage(metadataImage)
             .withStreamsGroup(new StreamsGroupBuilder(groupId, DEFAULT_GROUP_EPOCH)
                 .withMember(streamsGroupMemberBuilderWithDefaults(memberId, instanceId)
