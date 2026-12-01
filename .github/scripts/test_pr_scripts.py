@@ -51,16 +51,20 @@ else:
 '''
 
 TITLE = "KAFKA-12345: A title that passes the linter"
+NEW = "New Person <new@example.com>"
+APPROVED = [{"authorAssociation": "MEMBER", "state": "APPROVED"}]
+MISPLACED = ("\u274c 'Reviewers:' must be in the last paragraph, with only trailers in it. "
+             "Move other text above, and leave an empty line.")
 
 
 class FakeGh:
-    def __init__(self, body, reviews=None):
+    def __init__(self, body, reviews=None, title=TITLE):
         self.dir = tempfile.mkdtemp()
         gh = os.path.join(self.dir, "gh")
         with open(gh, "w") as f:
             f.write(FAKE_GH.format(python=sys.executable))
         os.chmod(gh, os.stat(gh).st_mode | stat.S_IEXEC)
-        pr = {"title": TITLE, "body": body, "author": {"login": "author"}, "reviews": reviews or []}
+        pr = {"title": title, "body": body, "author": {"login": "author"}, "reviews": reviews or []}
         with open(os.path.join(self.dir, "pr.json"), "w") as f:
             json.dump(pr, f)
 
@@ -82,17 +86,23 @@ class FakeGh:
             return f.read().decode()
 
 
-def add_reviewer(body):
+def update_trailer(body, mode):
+    """Run pr-reviewers-trailer.py. REVIEW is a review by "newperson". EDIT is an edit of the description."""
     gh = FakeGh(body)
-    result = gh.run("pr-reviewers-trailer.py", REVIEWER_LOGIN="newperson")
-    assert result.returncode == 0, result.stderr
-    return gh
+    env = {"REVIEWER_LOGIN": "newperson"} if mode == REVIEW else {}
+    return gh, gh.run("pr-reviewers-trailer.py", **env)
 
 
-def parsed_trailers(body):
+def git_trailers(body):
     message = (TITLE + "\n\n" + body).encode()
     out = subprocess.run(["git", "interpret-trailers", "--no-divider", "--parse"], input=message, capture_output=True)
     return [" ".join(line.split()) for line in out.stdout.decode().split("\n") if line]
+
+
+def person(letter, length):
+    """A reviewer whose text is exactly `length` characters long."""
+    email = " <%s@example.com>" % letter.lower()
+    return letter * (length - len(email)) + email
 
 
 # What a contributor may write. The tools must leave all of it alone.
@@ -119,309 +129,252 @@ AUTHOR_TEXT = (
 )
 
 
+REVIEW = "review"
+EDIT = "edit"
+UNCHANGED = None
+
+# (name, event, description, description after the script ran)
+TRAILER_CASES = [
+    # The text of the author
+    ("no trailer yet", REVIEW,
+     "Fix the thing.\n",
+     "Fix the thing.\n\nReviewers: " + NEW + "\n"),
+    ("author text is kept byte for byte", REVIEW,
+     AUTHOR_TEXT + "\n",
+     AUTHOR_TEXT + "\n\nReviewers: " + NEW + "\n"),
+    ("author text with CRLF is kept byte for byte", REVIEW,
+     AUTHOR_TEXT.replace("\n", "\r\n") + "\r\n",
+     AUTHOR_TEXT.replace("\n", "\r\n") + "\r\n\r\nReviewers: " + NEW + "\r\n"),
+    ("leading indentation is kept", REVIEW,
+     "    indented first line\n\nmore text\n",
+     "    indented first line\n\nmore text\n\nReviewers: " + NEW + "\n"),
+    ("a Markdown rule is not a patch divider", REVIEW,
+     "Intro\n\n---\n\nMore text\n",
+     "Intro\n\n---\n\nMore text\n\nReviewers: " + NEW + "\n"),
+    ("last paragraph ends with a hard break", REVIEW,
+     "Text\n\nText with a hard break  \n",
+     "Text\n\nText with a hard break  \n\nReviewers: " + NEW + "\n"),
+    ("last paragraph is a link, which git reads as a trailer", REVIEW,
+     "Text\n\nhttps://issues.apache.org/jira/browse/KAFKA-1\n",
+     "Text\n\nhttps://issues.apache.org/jira/browse/KAFKA-1\nReviewers: " + NEW + "\n"),
+    ("the description is only a Reviewers trailer", REVIEW,
+     "Reviewers: A <a@example.com>\n",
+     "Reviewers: A <a@example.com>, " + NEW + "\n"),
+    ("an edit of the description adds no trailer", EDIT,
+     "Fix the thing.\n",
+     UNCHANGED),
+
+    # How the trailer is written
+    ("lower case", REVIEW,
+     "Text\n\nreviewers: A <a@example.com>\n",
+     "Text\n\nReviewers: A <a@example.com>, " + NEW + "\n"),
+    ("space before the colon", REVIEW,
+     "Text\n\nReviewers : A <a@example.com>\n",
+     "Text\n\nReviewers: A <a@example.com>, " + NEW + "\n"),
+    ("blank lines with spaces below the trailer", REVIEW,
+     "Text\n\nReviewers: A <a@example.com>\n   \n\t\n\n",
+     "Text\n\nReviewers: A <a@example.com>, " + NEW + "\n"),
+    ("blank lines with spaces below the trailer, CRLF", REVIEW,
+     "Text\r\n\r\nReviewers: A <a@example.com>\r\n\r\n\t\r\n",
+     "Text\r\n\r\nReviewers: A <a@example.com>, " + NEW + "\r\n"),
+    ("comma at the end", REVIEW,
+     "Fix the thing.\n\nReviewers: A <a@example.com>,\n",
+     "Fix the thing.\n\nReviewers: A <a@example.com>, " + NEW + "\n"),
+    ("comma at the end", EDIT,
+     "Fix the thing.\n\nReviewers: A <a@example.com>,\n",
+     "Fix the thing.\n\nReviewers: A <a@example.com>\n"),
+    ("empty Reviewers line", REVIEW,
+     "Fix the thing.\n\nReviewers:\n",
+     "Fix the thing.\n\nReviewers: " + NEW + "\n"),
+    ("empty Reviewers line above a Reviewers trailer", REVIEW,
+     "Fix the thing.\n\nReviewers:\nReviewers: A <a@example.com>\n",
+     "Fix the thing.\n\nReviewers: A <a@example.com>, " + NEW + "\n"),
+    ("the reviewer is already present", REVIEW,
+     "Fix the thing.\n\nReviewers: " + NEW + "\n",
+     UNCHANGED),
+    ("a trailer in the standard format", EDIT,
+     "Fix the thing.\n\nReviewers: A <a@example.com>\n",
+     UNCHANGED),
+
+    # Lines of at most 72 characters, broken after a comma
+    ("first line of 72 characters", EDIT,
+     "Text\n\nReviewers: " + person("A", 30) + ", " + person("B", 29) + "\n",
+     UNCHANGED),
+    ("first line of 73 characters", EDIT,
+     "Text\n\nReviewers: " + person("A", 30) + ", " + person("B", 30) + "\n",
+     "Text\n\nReviewers: " + person("A", 30) + ",\n " + person("B", 30) + "\n"),
+    ("second line of 72 characters", EDIT,
+     "Text\n\nReviewers: " + person("A", 60) + ", " + person("B", 35) + ", " + person("C", 34) + "\n",
+     "Text\n\nReviewers: " + person("A", 60) + ",\n " + person("B", 35) + ", " + person("C", 34) + "\n"),
+    ("second line of 73 characters", EDIT,
+     "Text\n\nReviewers: " + person("A", 60) + ", " + person("B", 35) + ", " + person("C", 35) + "\n",
+     "Text\n\nReviewers: " + person("A", 60) + ",\n " + person("B", 35) + ",\n " + person("C", 35) + "\n"),
+    ("a long trailer typed by hand", EDIT,
+     "Fix the thing.\n\nreviewers : Alice <alice@example.com>, Bob <bob@example.com>, Carol <carol@example.com>\n",
+     "Fix the thing.\n\nReviewers: Alice <alice@example.com>, Bob <bob@example.com>,\n Carol <carol@example.com>\n"),
+    ("a long trailer typed by hand, reviewer already present", REVIEW,
+     "Fix the thing.\n\nReviewers: " + NEW + ", Ada Lovelace <ada@example.com>, Alan Turing <alan@example.com>\n",
+     "Fix the thing.\n\nReviewers: " + NEW + ", Ada Lovelace <ada@example.com>,\n Alan Turing <alan@example.com>\n"),
+    ("a folded trailer gets one more line", REVIEW,
+     "Fix the thing.\n\nReviewers: Ada Lovelace <ada@example.com>,\n"
+     " Alan Turing <alan@example.com>, Grace Hopper <grace@example.com>\n",
+     "Fix the thing.\n\nReviewers: Ada Lovelace <ada@example.com>,\n"
+     " Alan Turing <alan@example.com>, Grace Hopper <grace@example.com>,\n"
+     " " + NEW + "\n"),
+    ("a folded trailer with CRLF", REVIEW,
+     "Text\r\n\r\nReviewers: " + person("A", 38) + ",\r\n " + person("B", 20) + "\r\n",
+     "Text\r\n\r\nReviewers: " + person("A", 38) + ", " + person("B", 20) + ",\r\n " + NEW + "\r\n"),
+    ("a folded trailer in the standard format", EDIT,
+     "Text\n\nReviewers: " + person("A", 38) + ", " + person("B", 20) + ",\n " + NEW + "\n",
+     UNCHANGED),
+    ("a folded trailer in the standard format, CRLF", EDIT,
+     "Text\r\n\r\nReviewers: " + person("A", 38) + ", " + person("B", 20) + ",\r\n " + NEW + "\r\n",
+     UNCHANGED),
+    ("one reviewer longer than a line is broken at a space", REVIEW,
+     "Fix the thing.\n\nReviewers: A Reviewer With A Very Long Display Name Indeed <a.very.long.address@example.com>\n",
+     "Fix the thing.\n\nReviewers: A Reviewer With A Very Long Display Name Indeed\n"
+     " <a.very.long.address@example.com>,\n"
+     " " + NEW + "\n"),
+
+    # Other trailers
+    ("trailer above Reviewers (KAFKA-21579)", REVIEW,
+     "Fix the thing.\n\n"
+     "Co-Authored-By: Some Bot <noreply@example.com>\n"
+     "Reviewers: Ken Huang <ken@example.com>, Federico Valeri <fede@example.com>\n",
+     "Fix the thing.\n\n"
+     "Co-Authored-By: Some Bot <noreply@example.com>\n"
+     "Reviewers: Ken Huang <ken@example.com>,\n"
+     " Federico Valeri <fede@example.com>, " + NEW + "\n"),
+    ("trailer below Reviewers: Reviewers becomes the last line", REVIEW,
+     "Fix the thing.\n\nReviewers: Ada Lovelace <ada@example.com>\nGenerated-by: Some Tool (v1)\n",
+     "Fix the thing.\n\nGenerated-by: Some Tool (v1)\nReviewers: Ada Lovelace <ada@example.com>, " + NEW + "\n"),
+    ("trailer below Reviewers, standard format", EDIT,
+     "Fix the thing.\n\nReviewers: A <a@example.com>\nGenerated-by: Some Tool\n",
+     UNCHANGED),
+
+    # More than one Reviewers trailer
+    ("two Reviewers trailers", REVIEW,
+     "Fix the thing.\n\nReviewers: A <a@example.com>\nReviewers: B <b@example.com>\n",
+     "Fix the thing.\n\nReviewers: A <a@example.com>, B <b@example.com>,\n " + NEW + "\n"),
+    ("two Reviewers trailers, the second one typed by hand", EDIT,
+     "Fix the thing.\n\n"
+     "Reviewers: A <a@example.com>, B <b@example.com>\n"
+     "Reviewers: Carol With A Long Name <carol@example.com>, Dave With A Long Name <dave@example.com>\n",
+     "Fix the thing.\n\n"
+     "Reviewers: A <a@example.com>, B <b@example.com>,\n"
+     " Carol With A Long Name <carol@example.com>,\n"
+     " Dave With A Long Name <dave@example.com>\n"),
+    ("two Reviewers trailers, one folded, around another trailer, CRLF", REVIEW,
+     "Fix the thing.\r\n\r\n"
+     "Reviewers: A <a@example.com>,\r\n"
+     " B <b@example.com>\r\n"
+     "Co-authored-by: X <x@example.com>\r\n"
+     "Reviewers: C <c@example.com>\r\n",
+     "Fix the thing.\r\n\r\n"
+     "Co-authored-by: X <x@example.com>\r\n"
+     "Reviewers: A <a@example.com>, B <b@example.com>, C <c@example.com>,\r\n"
+     " " + NEW + "\r\n"),
+    ("a name written twice is kept once", EDIT,
+     "Fix the thing.\n\nReviewers: A <a@example.com>, B <b@example.com>\nReviewers: B <b@example.com>, C <c@example.com>\n",
+     "Fix the thing.\n\nReviewers: A <a@example.com>, B <b@example.com>, C <c@example.com>\n"),
+    ("a name without an email written twice is kept once", EDIT,
+     "Fix the thing.\n\nReviewers: Chia-Ping Tsai, Ken Huang\nReviewers: Ken Huang\n",
+     "Fix the thing.\n\nReviewers: Chia-Ping Tsai, Ken Huang\n"),
+
+    # git does not read the "Reviewers:" line as a trailer. The PR linter reports it.
+    ("text below Reviewers", REVIEW,
+     "Fix the thing.\n\nReviewers: A <a@example.com>\n\nPlease backport to 4.2.\n",
+     UNCHANGED),
+    ("text below Reviewers", EDIT,
+     "Fix the thing.\n\nReviewers: A <a@example.com>\n\nPlease backport to 4.2.\n",
+     UNCHANGED),
+    ("heading below Reviewers", REVIEW,
+     "Text\n\nReviewers: A <a@example.com>\n\n## Notes\n",
+     UNCHANGED),
+]
+
+# (name, description, reviews, message of the status check)
+LINTER_CASES = [
+    ("author text", AUTHOR_TEXT + "\n", [], "PR format looks good!"),
+    ("approved without Reviewers", "Some body\n", APPROVED,
+     "❌ Pull Request is approved, but no 'Reviewers' found in commit body"),
+    ("approved with Reviewers", "Some body\n\nReviewers: A <a@example.com>\n", APPROVED, "PR format looks good!"),
+    ("trailers below a Markdown rule", "Intro\n\n---\n\nMore text\n\nReviewers: A <a@example.com>\n", APPROVED,
+     "PR format looks good!"),
+    ("folded trailer with CRLF", "Text\r\n\r\nReviewers: A <a@example.com>,\r\n B <b@example.com>\r\n", APPROVED,
+     "PR format looks good!"),
+    ("trailer on the line below Reviewers",
+     "Some body\n\nReviewers: A <a@example.com>\nCo-Authored-By: Bot <b@example.com>\n", [], "PR format looks good!"),
+    ("text below Reviewers, after an empty line",
+     "Some body\n\nReviewers: A <a@example.com>\n\nPlease backport to 4.2.\n", [], MISPLACED),
+    ("text on the line below Reviewers",
+     "Some body\n\nReviewers: A <a@example.com>\nPlease backport to 4.2.\n", [], MISPLACED),
+    ("text on the line above Reviewers",
+     "Some body\n\nOne more note.\nReviewers: A <a@example.com>\n", [], MISPLACED),
+    ("trailer below Reviewers, after an empty line",
+     "Some body\n\nReviewers: A <a@example.com>\n\nCo-Authored-By: Bot <b@example.com>\n", [], MISPLACED),
+    ("heading below Reviewers", "Text\n\nReviewers: A <a@example.com>\n\n## Notes\n", [], MISPLACED),
+]
+
+
 class PrFormatTest(unittest.TestCase):
 
-    def test_linter_never_edits_the_description(self):
-        gh = FakeGh(AUTHOR_TEXT + "\n")
-        result = gh.run("pr-format.py")
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual("PR format looks good!", result.stdout.strip())
-        self.assertEqual([], [c for c in gh.calls() if c[:2] == ["pr", "edit"]])
+    def test_linter(self):
+        for name, body, reviews, message in LINTER_CASES:
+            with self.subTest(name):
+                gh = FakeGh(body, reviews)
+                result = gh.run("pr-format.py")
+                # The message of the status check is one short line.
+                self.assertEqual(message, result.stdout.strip())
+                self.assertLessEqual(len(message), 140)
+                self.assertEqual(0 if message == "PR format looks good!" else 1, result.returncode, result.stderr)
+                # The run page shows an example only when the Reviewers check fails.
+                self.assertEqual(message == MISPLACED,
+                                 "Reviewers: Name &lt;email&gt;, Name &lt;email&gt;" in result.stderr)
+                # The linter never edits the description.
+                self.assertEqual([], [c for c in gh.calls() if c[:2] == ["pr", "edit"]])
 
     def test_linter_still_reports_a_bad_title(self):
-        gh = FakeGh("Some body\n")
-        with open(os.path.join(gh.dir, "pr.json"), "w") as f:
-            json.dump({"title": "No prefix on this title", "body": "Some body\n", "reviews": []}, f)
-        result = gh.run("pr-format.py")
+        result = FakeGh("Some body\n", title="No prefix on this title").run("pr-format.py")
         self.assertEqual(1, result.returncode)
-        self.assertIn("KAFKA-XXXXX or MINOR/HOTFIX", result.stdout)
-
-    def test_linter_requires_reviewers_once_approved(self):
-        approved = [{"authorAssociation": "MEMBER", "state": "APPROVED"}]
-        missing = FakeGh("Some body\n", approved).run("pr-format.py")
-        self.assertEqual(1, missing.returncode)
-        self.assertIn("no 'Reviewers' found", missing.stdout)
-
-        present = FakeGh("Some body\n\nReviewers: A <a@example.com>\n", approved).run("pr-format.py")
-        self.assertEqual(0, present.returncode, present.stderr)
-
-    def test_linter_reports_text_below_the_reviewers_trailer(self):
-        message = "'Reviewers:' must be in the last paragraph, with only trailers in it. Move other text above, and leave an empty line."
-        for below in ("\nPlease backport to 4.2.\n",           # text after a blank line
-                      "Please backport to 4.2.\n",             # text on the next line
-                      "\nCo-Authored-By: Bot <b@example.com>\n"):  # trailer after a blank line
-            result = FakeGh("Some body\n\nReviewers: A <a@example.com>\n" + below).run("pr-format.py")
-            self.assertEqual(1, result.returncode, below)
-            self.assertIn(message, result.stdout)
-
-        # Text directly above the trailers, with no empty line, is in the same paragraph.
-        above = FakeGh("Some body\n\nOne more note.\nReviewers: A <a@example.com>\n").run("pr-format.py")
-        self.assertEqual(1, above.returncode)
-        self.assertIn(message, above.stdout)
-
-        next_line = "Some body\n\nReviewers: A <a@example.com>\nCo-Authored-By: Bot <b@example.com>\n"
-        ok = FakeGh(next_line).run("pr-format.py")
-        self.assertEqual(0, ok.returncode)
-
-        # The run page shows an example only when the check fails.
-        self.assertIn("Reviewers: Name &lt;email&gt;, Name &lt;email&gt;", above.stderr)
-        self.assertNotIn("To fix the", ok.stderr)
-        # The status check message is one short line.
-        self.assertEqual(1, len(above.stdout.strip().split("\n")))
-        self.assertLessEqual(len(above.stdout.strip()), 140)
-
-    def test_linter_reads_trailers_below_a_markdown_rule(self):
-        body = "Intro\n\n---\n\nMore text\n\nReviewers: A <a@example.com>\n"
-        approved = [{"authorAssociation": "MEMBER", "state": "APPROVED"}]
-        self.assertEqual(0, FakeGh(body, approved).run("pr-format.py").returncode)
-
-    def test_linter_reads_a_folded_trailer_with_crlf(self):
-        body = "Text\r\n\r\nReviewers: A <a@example.com>,\r\n B <b@example.com>\r\n"
-        approved = [{"authorAssociation": "MEMBER", "state": "APPROVED"}]
-        result = FakeGh(body, approved).run("pr-format.py")
-        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual("❌ Title is missing KAFKA-XXXXX or MINOR/HOTFIX prefix", result.stdout.strip())
 
 
 class ReviewersTrailerTest(unittest.TestCase):
 
-    def test_markdown_rule_is_not_a_patch_divider(self):
-        body = "Intro\n\n---\n\nMore text\n"
-        self.assertEqual(body + "\nReviewers: New Person <new@example.com>\n", add_reviewer(body).edited_body())
-
-    def test_folded_trailer_with_crlf_is_updated(self):
-        body = "Text\r\n\r\nReviewers: A <a@example.com>,\r\n B <b@example.com>\r\n"
-        edited = add_reviewer(body).edited_body()
-        self.assertTrue(edited.startswith("Text\r\n\r\nReviewers: A <a@example.com>, B <b@example.com>,\r\n"), repr(edited))
-        self.assertEqual(["Reviewers: A <a@example.com>, B <b@example.com>, New Person <new@example.com>"],
-                         parsed_trailers(edited))
-
-    def test_last_paragraph_that_looks_like_trailers_is_kept_byte_for_byte(self):
-        for last in ("https://issues.apache.org/jira/browse/KAFKA-1", "Fixes:#1", "Text with a hard break  "):
-            edited = add_reviewer("Text\n\n" + last + "\n").edited_body()
-            self.assertTrue(edited.startswith("Text\n\n" + last + "\n"), repr(edited))
-            self.assertIn("Reviewers: New Person <new@example.com>", parsed_trailers(edited))
-
-    def test_blank_lines_with_spaces_after_the_trailer_are_ignored(self):
-        for tail in ("   \n", "\t\n\n", "\r\n\t\r\n"):
-            edited = add_reviewer("Text\n\nReviewers: A <a@example.com>\n" + tail).edited_body()
-            self.assertEqual(["Reviewers: A <a@example.com>, New Person <new@example.com>"], parsed_trailers(edited))
-            self.assertEqual(1, edited.count("Reviewers:"))
-
-    def test_space_before_the_colon_is_the_same_trailer(self):
-        first = add_reviewer("Text\n\nReviewers : A <a@example.com>\n").edited_body()
-        self.assertEqual("Text\n\nReviewers: A <a@example.com>, New Person <new@example.com>\n", first)
-        self.assertIsNone(add_reviewer(first).edited_body())
+    def test_reviewers_trailer(self):
+        for name, mode, body, expected in TRAILER_CASES:
+            with self.subTest(name + ", " + mode):
+                gh, result = update_trailer(body, mode)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(expected, gh.edited_body())
+                if mode == EDIT:
+                    # No reviewer is resolved when the description is edited.
+                    self.assertEqual([], [c for c in gh.calls() if c[0] == "api"])
+                if expected is UNCHANGED:
+                    continue
+                # git reads one Reviewers trailer, and no line of it is longer than 72 characters.
+                self.assertEqual(1, len([t for t in git_trailers(expected) if t.startswith("Reviewers:")]))
+                last_paragraph = expected.replace("\r\n", "\n").rstrip("\n").split("\n\n")[-1]
+                trailer = last_paragraph[last_paragraph.index("Reviewers:"):]
+                self.assertLessEqual(max(len(line) for line in trailer.split("\n")), 72)
+                # The script changes nothing when it runs again, on any event.
+                for again in (REVIEW, EDIT) if mode == REVIEW else (EDIT,):
+                    gh, result = update_trailer(expected, again)
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertIsNone(gh.edited_body(), "run again on " + again)
 
     def test_description_is_left_alone_when_git_reads_it_differently(self):
         # git skips "#" lines at the end, so its trailer block is above the heading.
         # Adding the trailer below the heading would make Signed-off-by plain text.
-        gh = FakeGh("Text\n\nSigned-off-by: X <x@example.com>\n\n## Notes\n")
-        result = gh.run("pr-reviewers-trailer.py", REVIEWER_LOGIN="newperson")
+        gh, result = update_trailer("Text\n\nSigned-off-by: X <x@example.com>\n\n## Notes\n", REVIEW)
         self.assertEqual(1, result.returncode)
         self.assertIsNone(gh.edited_body())
-
-    def test_heading_below_reviewers_is_reported_like_other_text(self):
-        body = "Text\n\nReviewers: A <a@example.com>\n\n## Notes\n"
-        self.assertIsNone(add_reviewer(body).edited_body())
-        result = FakeGh(body).run("pr-format.py")
-        self.assertEqual(1, result.returncode)
-        self.assertIn("'Reviewers:' must be in the last paragraph", result.stdout)
-
-    def test_edit_of_the_description_folds_a_hand_written_trailer(self):
-        body = ("Fix the thing.\n\n"
-                "reviewers : Alice <alice@example.com>, Bob <bob@example.com>, Carol <carol@example.com>\n")
-        gh = FakeGh(body)
-        result = gh.run("pr-reviewers-trailer.py")  # no REVIEWER_LOGIN
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(
-            "Fix the thing.\n\n"
-            "Reviewers: Alice <alice@example.com>, Bob <bob@example.com>,\n"
-            " Carol <carol@example.com>\n",
-            gh.edited_body())
-        self.assertEqual([], [c for c in gh.calls() if c[0] == "api"])
-
-    def test_edit_of_the_description_leaves_a_standard_trailer_alone(self):
-        folded = add_reviewer("Fix the thing.\n\nReviewers: Alice <alice@example.com>, Bob <bob@example.com>\n").edited_body()
-        for body in (folded,
-                     folded.replace("\n", "\r\n"),
-                     "Fix the thing.\n\nReviewers: A <a@example.com>\nGenerated-by: Some Tool\n"):
-            gh = FakeGh(body)
-            self.assertEqual(0, gh.run("pr-reviewers-trailer.py").returncode, repr(body))
-            self.assertIsNone(gh.edited_body(), repr(body))
-
-    def test_comma_at_the_end_of_the_trailer_is_dropped(self):
-        edited = add_reviewer("Fix the thing.\n\nReviewers: A <a@example.com>,\n").edited_body()
-        self.assertEqual("Fix the thing.\n\nReviewers: A <a@example.com>, New Person <new@example.com>\n", edited)
-
-    def test_edit_of_the_description_drops_a_comma_at_the_end(self):
-        gh = FakeGh("Fix the thing.\n\nReviewers: A <a@example.com>,\n")
-        self.assertEqual(0, gh.run("pr-reviewers-trailer.py").returncode)
-        self.assertEqual("Fix the thing.\n\nReviewers: A <a@example.com>\n", gh.edited_body())
-
-    def test_empty_reviewers_line_does_not_block_a_review(self):
-        for body in ("Fix the thing.\n\nReviewers:\n",
-                     "Fix the thing.\n\nReviewers:\nReviewers: A <a@example.com>\n"):
-            edited = add_reviewer(body).edited_body()
-            self.assertIsNotNone(edited, body)
-            self.assertIn("New Person <new@example.com>", parsed_trailers(edited)[-1], body)
-            self.assertEqual(1, edited.count("Reviewers:"), body)
-
-    def test_edit_of_the_description_adds_no_trailer(self):
-        for body in ("Fix the thing.\n",
-                     "Fix the thing.\n\nReviewers: A <a@example.com>\n",
-                     "Fix the thing.\n\nReviewers: A <a@example.com>\n\nText below.\n"):
-            gh = FakeGh(body)
-            self.assertEqual(0, gh.run("pr-reviewers-trailer.py").returncode, body)
-            self.assertIsNone(gh.edited_body(), body)
-
-    def test_edit_of_the_description_merges_two_reviewers_trailers(self):
-        # The tool added the first line. A committer typed the second one.
-        body = ("Fix the thing.\n\n"
-                "Reviewers: A <a@example.com>, B <b@example.com>\n"
-                "Reviewers: Carol With A Long Name <carol@example.com>, Dave With A Long Name <dave@example.com>\n")
-        gh = FakeGh(body)
-        self.assertEqual(0, gh.run("pr-reviewers-trailer.py").returncode)
-        self.assertEqual(
-            "Fix the thing.\n\n"
-            "Reviewers: A <a@example.com>, B <b@example.com>,\n"
-            " Carol With A Long Name <carol@example.com>,\n"
-            " Dave With A Long Name <dave@example.com>\n",
-            gh.edited_body())
-
-    def test_review_merges_two_reviewers_trailers(self):
-        edited = add_reviewer("Fix the thing.\n\n"
-                              "Reviewers: A <a@example.com>\n"
-                              "Reviewers: B <b@example.com>\n").edited_body()
-        self.assertEqual(
-            "Fix the thing.\n\n"
-            "Reviewers: A <a@example.com>, B <b@example.com>,\n"
-            " New Person <new@example.com>\n",
-            edited)
-
-    def test_merge_keeps_other_trailers_and_folded_lines(self):
-        edited = add_reviewer("Fix the thing.\r\n\r\n"
-                              "Reviewers: A <a@example.com>,\r\n"
-                              " B <b@example.com>\r\n"
-                              "Co-authored-by: X <x@example.com>\r\n"
-                              "Reviewers: C <c@example.com>\r\n").edited_body()
-        self.assertEqual(
-            "Fix the thing.\r\n\r\n"
-            "Co-authored-by: X <x@example.com>\r\n"
-            "Reviewers: A <a@example.com>, B <b@example.com>, C <c@example.com>,\r\n"
-            " New Person <new@example.com>\r\n",
-            edited)
-
-    def test_a_name_written_twice_is_kept_once(self):
-        gh = FakeGh("Fix the thing.\n\n"
-                    "Reviewers: A <a@example.com>, B <b@example.com>\n"
-                    "Reviewers: B <b@example.com>, C <c@example.com>\n")
-        self.assertEqual(0, gh.run("pr-reviewers-trailer.py").returncode)
-        self.assertEqual(
-            "Fix the thing.\n\nReviewers: A <a@example.com>, B <b@example.com>, C <c@example.com>\n",
-            gh.edited_body())
-
-    def test_lower_case_reviewers_trailer_keeps_its_reviewers(self):
-        edited = add_reviewer("Text\n\nreviewers: A <a@example.com>\n").edited_body()
-        self.assertEqual("Text\n\nReviewers: A <a@example.com>, New Person <new@example.com>\n", edited)
-
-    def test_author_text_is_kept_byte_for_byte(self):
-        edited = add_reviewer(AUTHOR_TEXT + "\n").edited_body()
-        self.assertEqual(AUTHOR_TEXT + "\n\nReviewers: New Person <new@example.com>\n", edited)
-
-    def test_crlf_author_text_is_kept_byte_for_byte(self):
-        crlf = AUTHOR_TEXT.replace("\n", "\r\n")
-        edited = add_reviewer(crlf + "\r\n").edited_body()
-        self.assertTrue(edited.startswith(crlf), edited)
-        self.assertEqual(["Reviewers: New Person <new@example.com>"], parsed_trailers(edited))
-
-    def test_adjacent_trailers_stay_on_separate_lines(self):
-        # KAFKA-21579
-        body = ("Fix the thing.\n\n"
-                "Co-Authored-By: Some Bot <noreply@example.com>\n"
-                "Reviewers: Ken Huang <ken@example.com>, Federico Valeri <fede@example.com>\n")
-        edited = add_reviewer(body).edited_body()
-        self.assertEqual(
-            "Fix the thing.\n\n"
-            "Co-Authored-By: Some Bot <noreply@example.com>\n"
-            "Reviewers: Ken Huang <ken@example.com>,\n"
-            " Federico Valeri <fede@example.com>, New Person <new@example.com>\n",
-            edited)
-        self.assertEqual(
-            ["Co-Authored-By: Some Bot <noreply@example.com>",
-             "Reviewers: Ken Huang <ken@example.com>, Federico Valeri <fede@example.com>, New Person <new@example.com>"],
-            parsed_trailers(edited))
-
-    def test_trailer_after_reviewers_is_kept(self):
-        body = ("Fix the thing.\n\n"
-                "Reviewers: Ada Lovelace <ada@example.com>\n"
-                "Generated-by: Some Tool (v1)\n")
-        edited = add_reviewer(body).edited_body()
-        self.assertEqual(
-            ["Generated-by: Some Tool (v1)",
-             "Reviewers: Ada Lovelace <ada@example.com>, New Person <new@example.com>"],
-            parsed_trailers(edited))
-        self.assertTrue(edited.startswith("Fix the thing.\n\n"), edited)
-
-    def test_long_reviewers_trailer_is_folded_within_72_columns(self):
-        body = ("Fix the thing.\n\n"
-                "Reviewers: Ada Lovelace <ada@example.com>, Alan Turing <alan@example.com>,\n"
-                " Grace Hopper <grace@example.com>\n")
-        edited = add_reviewer(body).edited_body()
-        trailer_lines = edited.split("\n\n")[-1].splitlines()
-        self.assertTrue(all(len(line) <= 72 for line in trailer_lines), trailer_lines)
-        self.assertTrue(all(line.startswith(" ") for line in trailer_lines[1:]), trailer_lines)
-        self.assertEqual(
-            ["Reviewers: Ada Lovelace <ada@example.com>, Alan Turing <alan@example.com>, "
-             "Grace Hopper <grace@example.com>, New Person <new@example.com>"],
-            parsed_trailers(edited))
-
-    def test_a_reviewer_name_stays_next_to_its_email(self):
-        body = ("Fix the thing.\n\n"
-                "Reviewers: Alice <alice@example.com>, Bob <bob@example.com>, Carol <carol@example.com>\n")
-        edited = add_reviewer(body).edited_body()
-        self.assertEqual(
-            "Fix the thing.\n\n"
-            "Reviewers: Alice <alice@example.com>, Bob <bob@example.com>,\n"
-            " Carol <carol@example.com>, New Person <new@example.com>\n",
-            edited)
-
-    def test_one_reviewer_longer_than_72_columns_is_still_folded(self):
-        long_one = "A Reviewer With A Very Long Display Name Indeed <a.very.long.address@example.com>"
-        edited = add_reviewer("Fix the thing.\n\nReviewers: " + long_one + "\n").edited_body()
-        trailer_lines = edited.split("\n\n")[-1].splitlines()
-        self.assertTrue(all(len(line) <= 72 for line in trailer_lines), trailer_lines)
-        self.assertEqual(["Reviewers: " + long_one + ", New Person <new@example.com>"], parsed_trailers(edited))
-
-    def test_leading_indentation_is_kept(self):
-        edited = add_reviewer("    indented first line\n\nmore text\n").edited_body()
-        self.assertEqual("    indented first line\n\nmore text\n\nReviewers: New Person <new@example.com>\n", edited)
-
-    def test_body_with_only_a_reviewers_trailer_gets_no_second_trailer(self):
-        edited = add_reviewer("Reviewers: A <a@example.com>\n").edited_body()
-        self.assertEqual("Reviewers: A <a@example.com>, New Person <new@example.com>\n", edited)
-
-    def test_hand_written_long_trailer_is_folded_even_if_reviewer_is_present(self):
-        body = ("Fix the thing.\n\n"
-                "Reviewers: New Person <new@example.com>, Ada Lovelace <ada@example.com>, Alan Turing <alan@example.com>\n")
-        edited = add_reviewer(body).edited_body()
-        self.assertEqual(
-            "Fix the thing.\n\n"
-            "Reviewers: New Person <new@example.com>, Ada Lovelace <ada@example.com>,\n"
-            " Alan Turing <alan@example.com>\n",
-            edited)
-
-    def test_no_second_trailer_when_text_is_below_reviewers(self):
-        body = "Fix the thing.\n\nReviewers: A <a@example.com>\n\nPlease backport to 4.2.\n"
-        self.assertIsNone(add_reviewer(body).edited_body())
-
-    def test_adding_the_same_reviewer_twice_changes_nothing(self):
-        first = add_reviewer("Fix the thing.\n").edited_body()
-        self.assertIsNone(add_reviewer(first).edited_body())
 
     def test_description_is_read_after_the_reviewer_is_resolved(self):
         # Resolving a reviewer takes several API calls. Reading the description
         # last keeps the window in which a concurrent edit can be lost small.
-        calls = add_reviewer("Fix the thing.\n").calls()
+        calls = update_trailer("Fix the thing.\n", REVIEW)[0].calls()
         last_api = max(i for i, c in enumerate(calls) if c[0] == "api")
         body_reads = [i for i, c in enumerate(calls) if c[:2] == ["pr", "view"] and "body" in c[-1]]
         self.assertEqual(1, len(body_reads))
