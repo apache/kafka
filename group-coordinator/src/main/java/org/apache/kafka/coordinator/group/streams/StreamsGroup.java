@@ -625,6 +625,10 @@ public class StreamsGroup implements Group {
         // the member's target assignment is removed with the member.
         removeTargetAssignment(memberId);
 
+        // A member that rejoins with the same member ID within the assignment epoch is a new member, so it must not get
+        // the intermediate assignment derived for the removed one.
+        removeFromRefinedAssignment(memberId);
+
         maybeRemoveTaskProcessId(oldMember);
         removeStaticMember(oldMember);
         maybeUpdateNumStableMembers(oldMember, null);
@@ -747,6 +751,23 @@ public class StreamsGroup implements Group {
         relabeled.remove(oldMemberId);
         relabeled.put(newMemberId, refinedTasks);
         this.refinedAssignment.set(new RefinedAssignment(cached.assignmentEpoch(), Map.copyOf(relabeled)));
+    }
+
+    /**
+     * Removes the member from the cached intermediate assignment, leaving every other member's entry and the epoch as
+     * derived. A static member that is replaced has already been re-keyed by {@link #relabelRefinedAssignment}, so its
+     * old member ID has no entry left to remove.
+     *
+     * @param memberId The member ID to remove.
+     */
+    private void removeFromRefinedAssignment(String memberId) {
+        final RefinedAssignment cached = refinedAssignment.get();
+        if (!cached.assignment().containsKey(memberId)) {
+            return;
+        }
+        final Map<String, TasksTuple> remaining = new HashMap<>(cached.assignment());
+        remaining.remove(memberId);
+        this.refinedAssignment.set(new RefinedAssignment(cached.assignmentEpoch(), Map.copyOf(remaining)));
     }
 
     /**
