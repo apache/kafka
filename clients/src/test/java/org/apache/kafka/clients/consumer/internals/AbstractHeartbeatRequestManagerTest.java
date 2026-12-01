@@ -319,7 +319,6 @@ abstract class AbstractHeartbeatRequestManagerTest<R extends AbstractResponse> {
         }
         assertErrorEventCause(handlingError);
         verify(membershipManager).transitionToFatal();
-        // Failing the member stopped at the failed transition to FATAL.
         verify(membershipManager, never()).onHeartbeatFailure(false);
     }
 
@@ -336,8 +335,7 @@ abstract class AbstractHeartbeatRequestManagerTest<R extends AbstractResponse> {
      * the handling of it throw the given error.
      */
     private void completeHeartbeatThrowingWhileHandling(boolean successfulResponse, Throwable error) {
-        // Make the handling of the response (or of the request failure) throw from the membership
-        // manager call it makes on that path, standing in for a client bug or an unexpected response.
+        // Simulate an unexpected error handling a response (successful or failed)
         if (successfulResponse) {
             doThrow(error).when(membershipManager).onHeartbeatSuccess(any());
         } else {

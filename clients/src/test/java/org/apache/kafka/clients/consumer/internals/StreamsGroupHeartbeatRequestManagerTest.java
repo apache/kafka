@@ -2444,7 +2444,6 @@ class StreamsGroupHeartbeatRequestManagerTest {
             assertErrorLogged(logAppender, "Unexpected error while failing the member");
             assertErrorEventCause(handlingError);
             verify(membershipManager).transitionToFatal();
-            // Failing the member stopped at the failed transition to FATAL.
             verify(membershipManager, never()).onFatalHeartbeatFailure();
         }
     }
@@ -2480,8 +2479,8 @@ class StreamsGroupHeartbeatRequestManagerTest {
                                                         final boolean successfulResponse,
                                                         final Throwable error) {
         when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
-        // Make the handling of the response (or of the request failure) throw from the membership
-        // manager call it makes on that path, standing in for a client bug or an unexpected response.
+        // Simulate an unexpected error: make the membership manager throw while handling
+        // the successful response or the request failure.
         if (successfulResponse) {
             doThrow(error).when(membershipManager).onHeartbeatSuccess(any());
         } else {
