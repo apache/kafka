@@ -334,7 +334,7 @@ public class ShareGroupDLQRecordFetcher {
     }
 
     private long collectUncompressed(RecordBatch batch, long readFrom) {
-        try (CloseableIterator<Record> iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+        try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
             return collectWithCumulativeCap(iterator, readFrom);
         }
     }

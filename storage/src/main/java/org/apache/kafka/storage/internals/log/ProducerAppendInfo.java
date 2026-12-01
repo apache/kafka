@@ -26,7 +26,6 @@ import org.apache.kafka.common.record.internal.EndTransactionMarker;
 import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.utils.internals.BufferSupplier;
-import org.apache.kafka.common.utils.internals.CloseableIterator;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -216,7 +215,7 @@ public class ProducerAppendInfo {
 
     public Optional<CompletedTxn> append(RecordBatch batch, Optional<LogOffsetMetadata> firstOffsetMetadataOpt, short transactionVersion) {
         if (batch.isControlBatch()) {
-            try (CloseableIterator<Record> recordIterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+            try (var recordIterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
                 if (recordIterator.hasNext()) {
                     Record record = recordIterator.next();
                     EndTransactionMarker endTxnMarker = EndTransactionMarker.deserialize(record);

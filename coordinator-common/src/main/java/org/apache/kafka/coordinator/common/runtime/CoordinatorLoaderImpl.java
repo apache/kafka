@@ -27,7 +27,6 @@ import org.apache.kafka.common.record.internal.Records;
 import org.apache.kafka.common.requests.TransactionResult;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.internals.BufferSupplier;
-import org.apache.kafka.common.utils.internals.CloseableIterator;
 import org.apache.kafka.server.storage.log.FetchIsolation;
 import org.apache.kafka.server.util.KafkaScheduler;
 import org.apache.kafka.storage.internals.log.FetchDataInfo;
@@ -232,7 +231,7 @@ public class CoordinatorLoaderImpl<T> implements CoordinatorLoader<T> {
     ) {
         for (MutableRecordBatch batch : memoryRecords.batches()) {
             if (batch.isControlBatch()) {
-                try (CloseableIterator<Record> iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+                try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
                     while (iterator.hasNext()) {
                         Record record = iterator.next();
                         loadStats.numRecords++;
@@ -264,7 +263,7 @@ public class CoordinatorLoaderImpl<T> implements CoordinatorLoader<T> {
                     }
                 }
             } else {
-                try (CloseableIterator<Record> iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+                try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
                     while (iterator.hasNext()) {
                         Record record = iterator.next();
                         loadStats.numRecords++;

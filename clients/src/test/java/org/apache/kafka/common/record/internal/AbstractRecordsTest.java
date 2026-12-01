@@ -59,7 +59,7 @@ class AbstractRecordsTest {
         MemoryRecords records = MemoryRecords.withRecords(magic, Compression.NONE,
             new SimpleRecord(1L, "key".getBytes(), "value".getBytes()),
             new SimpleRecord(2L, null, "another value".getBytes()));
-        try (CloseableIterator<Record> iterator = records.records()) {
+        try (var iterator = records.records()) {
             assertEquals(records.sizeInBytes(), AbstractRecords.estimateSizeInBytes(magic, 0L,
                 CompressionType.NONE, iterator));
             assertFalse(iterator.hasNext());
@@ -76,7 +76,7 @@ class AbstractRecordsTest {
         ByteBuffer buffer = ByteBuffer.allocate(first.sizeInBytes() + second.sizeInBytes());
         buffer.put(first.buffer()).put(second.buffer()).flip();
 
-        try (CloseableIterator<Record> iterator = MemoryRecords.readableRecords(buffer).records()) {
+        try (var iterator = MemoryRecords.readableRecords(buffer).records()) {
             List<Record> records = Utils.toList(iterator);
             assertEquals(List.of("a", "b", "c"), records.stream()
                 .map(record -> Utils.utf8(record.value())).collect(Collectors.toList()));
@@ -86,12 +86,12 @@ class AbstractRecordsTest {
     @Test
     void testEarlyCloseDoesNotReadRemainingRecordsOrOpenNextBatch() {
         Record firstRecord = mock(Record.class);
-        CloseableIterator<Record> first = spy(CloseableIterator.wrap(
+        var first = spy(CloseableIterator.wrap(
             List.of(firstRecord, mock(Record.class)).iterator()));
         RecordBatch firstBatch = batch(first);
         RecordBatch nextBatch = mock(RecordBatch.class);
 
-        try (CloseableIterator<Record> iterator = records(firstBatch, nextBatch).records()) {
+        try (var iterator = records(firstBatch, nextBatch).records()) {
             verify(firstBatch, never()).streamingIterator(any());
             assertTrue(iterator.hasNext());
             assertSame(firstRecord, iterator.next());
@@ -106,13 +106,13 @@ class AbstractRecordsTest {
     void testClosesExhaustedBatchesAndSkipsEmptyBatches() {
         Record firstRecord = mock(Record.class);
         Record lastRecord = mock(Record.class);
-        CloseableIterator<Record> first = spy(CloseableIterator.wrap(List.of(firstRecord).iterator()));
-        CloseableIterator<Record> empty = spy(CloseableIterator.wrap(Collections.<Record>emptyIterator()));
-        CloseableIterator<Record> last = spy(CloseableIterator.wrap(List.of(lastRecord).iterator()));
+        var first = spy(CloseableIterator.wrap(List.of(firstRecord).iterator()));
+        var empty = spy(CloseableIterator.wrap(Collections.<Record>emptyIterator()));
+        var last = spy(CloseableIterator.wrap(List.of(lastRecord).iterator()));
         RecordBatch emptyBatch = batch(empty);
         RecordBatch lastBatch = batch(last);
 
-        try (CloseableIterator<Record> iterator = records(batch(first), emptyBatch, lastBatch).records()) {
+        try (var iterator = records(batch(first), emptyBatch, lastBatch).records()) {
             assertEquals(List.of(firstRecord, lastRecord), Utils.toList(iterator));
             verify(last).close();
         }
@@ -127,8 +127,8 @@ class AbstractRecordsTest {
 
     @Test
     void testCloseDiscardsPrefetchedRecordAndIsIdempotent() {
-        CloseableIterator<Record> batchIterator = spy(CloseableIterator.wrap(List.of(mock(Record.class)).iterator()));
-        try (CloseableIterator<Record> iterator = records(batch(batchIterator)).records()) {
+        var batchIterator = spy(CloseableIterator.wrap(List.of(mock(Record.class)).iterator()));
+        try (var iterator = records(batch(batchIterator)).records()) {
             assertTrue(iterator.hasNext());
             iterator.close();
             assertFalse(iterator.hasNext());
@@ -140,7 +140,7 @@ class AbstractRecordsTest {
     @Test
     void testCloseBeforeReadingDoesNotOpenBatch() {
         RecordBatch batch = mock(RecordBatch.class);
-        try (CloseableIterator<Record> iterator = records(batch).records()) {
+        try (var iterator = records(batch).records()) {
             iterator.close();
             assertFalse(iterator.hasNext());
         }
@@ -149,12 +149,12 @@ class AbstractRecordsTest {
 
     @Test
     void testReadFailureClosesCurrentBatch() {
-        CloseableIterator<Record> batchIterator = spy(CloseableIterator.wrap(List.of(mock(Record.class)).iterator()));
+        var batchIterator = spy(CloseableIterator.wrap(List.of(mock(Record.class)).iterator()));
         RuntimeException failure = new RuntimeException("Failed to decode record");
         doThrow(failure).when(batchIterator).next();
 
         RuntimeException thrown = assertThrows(RuntimeException.class, () -> {
-            try (CloseableIterator<Record> iterator = records(batch(batchIterator)).records()) {
+            try (var iterator = records(batch(batchIterator)).records()) {
                 iterator.next();
             }
         });

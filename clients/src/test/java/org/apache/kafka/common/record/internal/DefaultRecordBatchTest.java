@@ -411,7 +411,7 @@ public class DefaultRecordBatchTest {
     public void testStreamingIteratorDoesNotOpenStreamForEmptyBatch() {
         DefaultRecordBatch batch = spy(recordsWithInvalidRecordCount(
             RecordBatch.MAGIC_VALUE_V2, 0L, CompressionType.GZIP, 0));
-        try (CloseableIterator<Record> iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+        try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
             assertFalse(iterator.hasNext());
         }
         verify(batch, never()).recordInputStream(any());
