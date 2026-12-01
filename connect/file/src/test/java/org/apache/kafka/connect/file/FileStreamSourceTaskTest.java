@@ -40,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -246,8 +247,11 @@ public class FileStreamSourceTaskTest {
         task.start(config);
 
         // The skip to the stored offset can never complete, so poll() must fail instead of looping forever
-        assertTimeoutPreemptively(Duration.ofSeconds(10),
+        ConnectException e = assertTimeoutPreemptively(Duration.ofSeconds(10),
                 () -> assertThrows(ConnectException.class, () -> task.poll()));
+        // The message must tell the user the stored offset and the actual file size
+        assertTrue(e.getMessage().contains("100"), e.getMessage());
+        assertTrue(e.getMessage().contains("6"), e.getMessage());
 
         task.stop();
     }
