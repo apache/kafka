@@ -167,6 +167,9 @@ public class TierStateMachine {
         try (InputStream inputStream = rlm.storageManager().fetchIndex(remoteLogSegmentMetadata, RemoteStorageManager.IndexType.PRODUCER_SNAPSHOT)) {
             Files.copy(inputStream, tmpSnapshotFile, StandardCopyOption.REPLACE_EXISTING);
         }
+        // The truncation wrote an empty snapshot at nextOffset and the producer state manager tracks it. Remove it
+        // first, otherwise the reload below deletes the restored snapshot because it is moved to the same path.
+        unifiedLog.producerStateManager().truncateFullyAndReloadSnapshots();
         Utils.atomicMoveWithFallback(tmpSnapshotFile, snapshotFile.toPath(), false);
 
         // Reload producer snapshots.
