@@ -447,12 +447,6 @@ public class TopologyMetadata {
         return null;
     }
 
-
-    public Collection<String> fullSourceTopicNamesForTopology(final String topologyName) {
-        Objects.requireNonNull(topologyName, "topology name must not be null");
-        return lookupBuilderForNamedTopology(topologyName).fullSourceTopicNames();
-    }
-
     public Collection<String> allFullSourceTopicNames() {
         final List<String> sourceTopics = new ArrayList<>();
         applyToEachBuilder(b -> sourceTopics.addAll(b.fullSourceTopicNames()));
@@ -518,10 +512,6 @@ public class TopologyMetadata {
         return globalStateStores;
     }
 
-    public Map<String, List<String>> stateStoreNameToSourceTopicsForTopology(final String topologyName) {
-        return lookupBuilderForNamedTopology(topologyName).stateStoreNameToFullSourceTopicNames();
-    }
-
     public Set<String> stateStoreNamesForSubtopology(final String topologyName, final int subtopologyId) {
         return lookupBuilderForNamedTopology(topologyName).stateStoreNamesForSubtopology(subtopologyId);
     }
@@ -545,11 +535,10 @@ public class TopologyMetadata {
 
     /**
      * @param storeName       the name of the state store
-     * @param topologyName    the name of the topology to search for stores within
      * @return topics subscribed from source processors that are connected to these state stores
      */
-    public Collection<String> sourceTopicsForStore(final String storeName, final String topologyName) {
-        return lookupBuilderForNamedTopology(topologyName).sourceTopicsForStore(storeName);
+    public Collection<String> sourceTopicsForStore(final String storeName) {
+        return builders.get(UNNAMED_TOPOLOGY).sourceTopicsForStore(storeName);
     }
 
     public static String getTopologyNameOrElseUnnamed(final String topologyName) {
