@@ -79,6 +79,7 @@ import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.MessageUtil;
+import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.requests.StreamsGroupHeartbeatResponse.Status;
 import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.common.utils.MockTime;
@@ -95,6 +96,7 @@ import org.apache.kafka.coordinator.common.runtime.MockCoordinatorExecutor;
 import org.apache.kafka.coordinator.common.runtime.MockCoordinatorTimer;
 import org.apache.kafka.coordinator.common.runtime.MockCoordinatorTimer.ExpiredTimeout;
 import org.apache.kafka.coordinator.common.runtime.MockCoordinatorTimer.ScheduledTimeout;
+import org.apache.kafka.coordinator.group.Group.GroupType;
 import org.apache.kafka.coordinator.group.StreamsGroupTestUtil.StreamsTopicFixture;
 import org.apache.kafka.coordinator.group.api.assignor.ConsumerGroupPartitionAssignor;
 import org.apache.kafka.coordinator.group.api.assignor.GroupAssignment;
@@ -110,7 +112,10 @@ import org.apache.kafka.coordinator.group.classic.ClassicGroupState;
 import org.apache.kafka.coordinator.group.generated.ConsumerGroupMemberMetadataValue;
 import org.apache.kafka.coordinator.group.generated.ConsumerGroupPartitionMetadataKey;
 import org.apache.kafka.coordinator.group.generated.ConsumerGroupPartitionMetadataValue;
+import org.apache.kafka.coordinator.group.generated.CoordinatorRecordType;
 import org.apache.kafka.coordinator.group.generated.GroupMetadataValue;
+import org.apache.kafka.coordinator.group.generated.OffsetCommitKey;
+import org.apache.kafka.coordinator.group.generated.OffsetCommitValue;
 import org.apache.kafka.coordinator.group.generated.ShareGroupCurrentMemberAssignmentKey;
 import org.apache.kafka.coordinator.group.generated.ShareGroupCurrentMemberAssignmentValue;
 import org.apache.kafka.coordinator.group.generated.ShareGroupMemberMetadataKey;
@@ -183,6 +188,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -6179,6 +6185,26 @@ public class GroupMetadataManagerTest {
         assertEquals(expectedGroup.currentState(), group.currentState());
         assertEquals(expectedGroup.currentStateTimestampOrDefault(), group.currentStateTimestampOrDefault());
         assertEquals(expectedGroup.currentClassicGroupMembers(), group.currentClassicGroupMembers());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"consumer", "share", "streams"})
+    public void testReplayGroupMetadataWithOtherGroupType(String previousGroupType) {
+        assertReplayWithOtherGroupType(
+            previousGroupType,
+            GroupType.CLASSIC,
+            groupReplayRecords(GroupType.CLASSIC, "new-topic").findFirst().orElseThrow()
+        );
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"consumer", "share", "streams"})
+    public void testReplayGroupMetadataTombstoneWithOtherGroupType(String previousGroupType) {
+        assertReplayWithOtherGroupType(
+            previousGroupType,
+            GroupType.CLASSIC,
+            GroupCoordinatorRecordHelpers.newGroupMetadataTombstoneRecord("group-id")
+        );
     }
 
     @Test
@@ -26656,6 +26682,149 @@ public class GroupMetadataManagerTest {
             result.response().data().taskOffsetIntervalMs());
     }
 
+    private static Stream<CoordinatorRecord> groupReplayRecords(GroupType groupType, String topicName) {
+        String groupId = "group-id";
+        String memberId = "member-id";
+        return switch (groupType) {
+            case CLASSIC -> Stream.of(GroupMetadataManagerTestContext.newGroupMetadataRecord(
+                groupId,
+                new GroupMetadataValue().setProtocolType("consumer").setGeneration(1)
+            ));
+            case CONSUMER -> {
+                ConsumerGroupMember member = new ConsumerGroupMember.Builder(memberId)
+                    .setSubscribedTopicNames(List.of(topicName))
+                    .setMemberEpoch(10)
+                    .build();
+                yield Stream.of(
+                    GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionRecord(groupId, member),
+                    GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 10, 0),
+                    CoordinatorRecord.record(
+                        new ConsumerGroupPartitionMetadataKey().setGroupId(groupId),
+                        new ApiMessageAndVersion(new ConsumerGroupPartitionMetadataValue(), (short) 0)
+                    ),
+                    GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentRecord(groupId, memberId, Map.of()),
+                    GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentMetadataRecord(groupId, 10, 12345L),
+                    GroupCoordinatorRecordHelpers.newConsumerGroupCurrentAssignmentRecord(groupId, member),
+                    GroupCoordinatorRecordHelpers.newConsumerGroupRegularExpressionRecord(
+                        groupId,
+                        topicName + ".*",
+                        new ResolvedRegularExpression(Set.of(topicName), 1, 12345L)
+                    )
+                );
+            }
+            case SHARE -> {
+                ShareGroupMember member = new ShareGroupMember.Builder(memberId)
+                    .setSubscribedTopicNames(List.of(topicName))
+                    .setMemberEpoch(10)
+                    .build();
+                yield Stream.of(
+                    GroupCoordinatorRecordHelpers.newShareGroupMemberSubscriptionRecord(groupId, member),
+                    GroupCoordinatorRecordHelpers.newShareGroupEpochRecord(groupId, 10, 0),
+                    GroupCoordinatorRecordHelpers.newShareGroupTargetAssignmentRecord(groupId, memberId, Map.of()),
+                    GroupCoordinatorRecordHelpers.newShareGroupTargetAssignmentMetadataRecord(groupId, 10, 12345L),
+                    GroupCoordinatorRecordHelpers.newShareGroupCurrentAssignmentRecord(groupId, member),
+                    GroupCoordinatorRecordHelpers.newShareGroupStatePartitionMetadataRecord(
+                        groupId,
+                        Map.of(),
+                        Map.of(Uuid.ZERO_UUID, new InitMapValue(topicName, Set.of(0), 1)),
+                        Map.of()
+                    )
+                );
+            }
+            case STREAMS -> {
+                StreamsGroupMember member = GroupMetadataManagerTestContext.streamsGroupMemberBuilderWithDefaults(memberId)
+                    .setMemberEpoch(10)
+                    .setPreviousMemberEpoch(9)
+                    .build();
+                yield Stream.of(
+                    StreamsCoordinatorRecordHelpers.newStreamsGroupMemberRecord(groupId, member),
+                    StreamsCoordinatorRecordHelpers.newStreamsGroupMetadataRecord(groupId, 10, 0, 0, Map.of(), 0, 0),
+                    StreamsCoordinatorRecordHelpers.newStreamsGroupTargetAssignmentRecord(
+                        groupId,
+                        memberId,
+                        new TasksTuple(Map.of(), Map.of(), Map.of())
+                    ),
+                    StreamsCoordinatorRecordHelpers.newStreamsGroupTargetAssignmentMetadataRecord(groupId, 10, 12345L),
+                    StreamsCoordinatorRecordHelpers.newStreamsGroupCurrentAssignmentRecord(groupId, member),
+                    StreamsCoordinatorRecordHelpers.newStreamsGroupTopologyRecord(
+                        groupId,
+                        new StreamsGroupTopologyValue()
+                            .setEpoch(10)
+                            .setSubtopologies(List.of(new StreamsGroupTopologyValue.Subtopology()
+                                .setSubtopologyId("subtopology")
+                                .setSourceTopics(List.of(topicName))))
+                    )
+                );
+            }
+            default -> throw new IllegalArgumentException("Unexpected group type " + groupType);
+        };
+    }
+
+    @Test
+    public void testGroupReplayRecordsExhaustive() {
+        Set<CoordinatorRecordType> expectedRecordTypes = EnumSet.complementOf(EnumSet.of(
+            CoordinatorRecordType.LEGACY_OFFSET_COMMIT,
+            CoordinatorRecordType.OFFSET_COMMIT
+        ));
+        Set<CoordinatorRecordType> recordTypes = Stream.of(
+                GroupType.CLASSIC,
+                GroupType.CONSUMER,
+                GroupType.SHARE,
+                GroupType.STREAMS
+            )
+            .flatMap(groupType -> groupReplayRecords(groupType, "topic"))
+            .map(record -> CoordinatorRecordType.fromId(record.key().apiKey()))
+            .collect(Collectors.toSet());
+        // If this assertion fails, either exclude the missing record type in the set above or add it to
+        // `groupReplayRecords`.
+        assertEquals(expectedRecordTypes, recordTypes);
+    }
+
+    private static Stream<Arguments> groupRecordsWithOtherGroupType(GroupType groupType) {
+        return Stream.of("classic", "simple", "consumer", "share", "streams")
+            .filter(previousGroupType -> !previousGroupType.equals(groupType.toString()))
+            .flatMap(previousGroupType -> groupReplayRecords(groupType, "new-topic")
+                .map(record -> Arguments.of(previousGroupType, record)));
+    }
+
+    private void assertReplayWithOtherGroupType(String previousGroupType, GroupType groupType, CoordinatorRecord record) {
+        String groupId = "group-id";
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder().build();
+        if (previousGroupType.equals("simple")) {
+            OffsetMetadataManager offsets = new OffsetMetadataManager.Builder()
+                .withSnapshotRegistry(context.snapshotRegistry)
+                .withGroupMetadataManager(context.groupMetadataManager)
+                .withGroupCoordinatorConfig(GroupCoordinatorConfig.fromProps(Map.of()))
+                .withGroupCoordinatorMetricsShard(context.metrics)
+                .build();
+            OffsetCommitKey key = new OffsetCommitKey().setGroup(groupId).setTopic("old-topic").setPartition(0);
+            offsets.replay(0, RecordBatch.NO_PRODUCER_ID, key, new OffsetCommitValue().setOffset(10));
+            offsets.replay(1, RecordBatch.NO_PRODUCER_ID, key, null);
+            assertTrue(context.groupMetadataManager.getOrMaybeCreateClassicGroup(groupId, false).isSimpleGroup());
+            context.snapshotRegistry.idempotentCreateSnapshot(++context.lastWrittenOffset);
+        } else {
+            groupReplayRecords(GroupType.parse(previousGroupType), "old-topic").forEach(context::replay);
+        }
+        if (!previousGroupType.equals("classic") && !previousGroupType.equals("simple")) {
+            assertEquals(Set.of(groupId), context.groupMetadataManager.groupsSubscribedToTopic("old-topic"));
+        }
+        if (previousGroupType.equals("share")) {
+            assertNotNull(context.groupMetadataManager.shareGroupStatePartitionMetadata().get(groupId));
+        }
+        context.commit();
+
+        context.replay(record);
+        if (record.value() == null) {
+            assertThrows(GroupIdNotFoundException.class, () -> context.groupMetadataManager.group(groupId));
+        } else {
+            assertEquals(groupType, context.groupMetadataManager.group(groupId).type());
+        }
+        assertEquals(Set.of(), context.groupMetadataManager.groupsSubscribedToTopic("old-topic"));
+        if (previousGroupType.equals("share")) {
+            assertFalse(context.groupMetadataManager.shareGroupStatePartitionMetadata().containsKey(groupId));
+        }
+    }
+
     @Test
     public void testReplayConsumerGroupMemberMetadata() {
         GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
@@ -26941,6 +27110,22 @@ public class GroupMetadataManagerTest {
         assertThrows(GroupIdNotFoundException.class, () -> context.groupMetadataManager.consumerGroup("bar"));
     }
 
+    private static Stream<Arguments> consumerGroupRecordsWithOtherGroupType() {
+        return groupRecordsWithOtherGroupType(GroupType.CONSUMER);
+    }
+
+    @ParameterizedTest
+    @MethodSource("consumerGroupRecordsWithOtherGroupType")
+    public void testReplayConsumerGroupRecordWithOtherGroupType(String previousGroupType, CoordinatorRecord record) {
+        assertReplayWithOtherGroupType(previousGroupType, GroupType.CONSUMER, record);
+    }
+
+    @ParameterizedTest
+    @MethodSource("consumerGroupRecordsWithOtherGroupType")
+    public void testReplayConsumerGroupRecordTombstoneWithOtherGroupType(String previousGroupType, CoordinatorRecord record) {
+        assertReplayWithOtherGroupType(previousGroupType, GroupType.CONSUMER, CoordinatorRecord.tombstone(record.key()));
+    }
+
     @Test
     public void testReplayShareGroupMemberMetadataTombstone() {
         GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
@@ -27124,6 +27309,22 @@ public class GroupMetadataManagerTest {
         // should be a no-op.
         context.replay(GroupCoordinatorRecordHelpers.newShareGroupCurrentAssignmentTombstoneRecord("bar", "m1"));
         assertThrows(GroupIdNotFoundException.class, () -> context.groupMetadataManager.shareGroup("bar"));
+    }
+
+    private static Stream<Arguments> shareGroupRecordsWithOtherGroupType() {
+        return groupRecordsWithOtherGroupType(GroupType.SHARE);
+    }
+
+    @ParameterizedTest
+    @MethodSource("shareGroupRecordsWithOtherGroupType")
+    public void testReplayShareGroupRecordWithOtherGroupType(String previousGroupType, CoordinatorRecord record) {
+        assertReplayWithOtherGroupType(previousGroupType, GroupType.SHARE, record);
+    }
+
+    @ParameterizedTest
+    @MethodSource("shareGroupRecordsWithOtherGroupType")
+    public void testReplayShareGroupRecordTombstoneWithOtherGroupType(String previousGroupType, CoordinatorRecord record) {
+        assertReplayWithOtherGroupType(previousGroupType, GroupType.SHARE, CoordinatorRecord.tombstone(record.key()));
     }
 
     @Test
@@ -27550,6 +27751,22 @@ public class GroupMetadataManagerTest {
         context.replay(StreamsCoordinatorRecordHelpers.newStreamsGroupTopologyRecordTombstone("foo"));
 
         assertTrue(context.groupMetadataManager.streamsGroup("foo").topology().isEmpty());
+    }
+
+    private static Stream<Arguments> streamsGroupRecordsWithOtherGroupType() {
+        return groupRecordsWithOtherGroupType(GroupType.STREAMS);
+    }
+
+    @ParameterizedTest
+    @MethodSource("streamsGroupRecordsWithOtherGroupType")
+    public void testReplayStreamsGroupRecordWithOtherGroupType(String previousGroupType, CoordinatorRecord record) {
+        assertReplayWithOtherGroupType(previousGroupType, GroupType.STREAMS, record);
+    }
+
+    @ParameterizedTest
+    @MethodSource("streamsGroupRecordsWithOtherGroupType")
+    public void testReplayStreamsGroupRecordTombstoneWithOtherGroupType(String previousGroupType, CoordinatorRecord record) {
+        assertReplayWithOtherGroupType(previousGroupType, GroupType.STREAMS, CoordinatorRecord.tombstone(record.key()));
     }
 
     @Test
