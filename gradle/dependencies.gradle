@@ -90,18 +90,19 @@ versions += [
   // gradle/resources/dependencycheck-suppressions.xml
   checkstyle: "8.36.2",
   commonsCli: "1.4",
-  commonsIo: "2.14.0", // ZooKeeper dependency. Do not use, this is going away.
+  commonsIo: "2.17.0", // ZooKeeper dependency. Do not use, this is going away.
+  commonsLang: "3.18.0",
   commonsValidator: "1.10.1",
   dropwizardMetrics: "4.1.12.1",
   gradle: "8.10.2",
   grgit: "4.1.1",
   httpclient: "4.5.14",
-  jackson: "2.18.12",
+  jackson: "2.16.2",
   jacoco: "0.8.10",
   javassist: "3.29.2-GA",
   jetty: "9.4.58.v20250814",
   jersey: "2.47",
-  jline: "3.30.17",
+  jline: "3.25.1",
   jmh: "1.37",
   hamcrest: "2.2",
   scalaLogging: "3.9.5",
@@ -140,8 +141,8 @@ versions += [
   // When updating lz4 make sure the compression levels in org.apache.kafka.common.record.CompressionType are still valid
   // https://github.com/apache/kafka/blob/trunk/clients/src/main/java/org/apache/kafka/common/record/CompressionType.java#L73-L74
   // https://github.com/yawkat/lz4-java/blob/main/src/java/net/jpountz/lz4/LZ4Constants.java#L23-L24
-  lz4: "1.12.1",
-  mavenArtifact: "3.9.16",
+  lz4: "1.10.1",
+  mavenArtifact: "3.9.6",
   metrics: "2.2.0",
   netty: "4.1.140.Final",
   opentelemetryProto: "1.0.0-alpha",
@@ -158,12 +159,13 @@ versions += [
   scalaJava8Compat : "1.0.2",
   scoverage: "2.0.11",
   slf4j: "1.7.36",
-  snappy: "1.1.10.12",
+  snappy: "1.1.10.5",
   spotbugs: "4.8.6",
   zinc: "1.9.2",
   zookeeper: "3.8.8",
-  // When updating zstd, make sure the compression levels in org.apache.kafka.common.record.CompressionType are still valid
-  zstd: "1.5.7-26",
+  // When updating the zstd version, please do as well in docker/native/native-image-configs/resource-config.json
+  // Also make sure the compression levels in org.apache.kafka.common.record.CompressionType are still valid
+  zstd: "1.5.6-4",
   junitPlatform: "1.10.2"
 ]
 
@@ -183,6 +185,7 @@ libs += [
   caffeine: "com.github.ben-manes.caffeine:caffeine:$versions.caffeine",
   commonsCli: "commons-cli:commons-cli:$versions.commonsCli",
   commonsIo: "commons-io:commons-io:$versions.commonsIo",
+  commonsLang: "org.apache.commons:commons-lang3:$versions.commonsLang",
   commonsValidator: "commons-validator:commons-validator:$versions.commonsValidator",
   jacksonAnnotations: "com.fasterxml.jackson.core:jackson-annotations:$versions.jackson",
   jacksonDatabind: "com.fasterxml.jackson.core:jackson-databind:$versions.jackson",
@@ -201,7 +204,7 @@ libs += [
   jettyServlets: "org.eclipse.jetty:jetty-servlets:$versions.jetty",
   jerseyContainerServlet: "org.glassfish.jersey.containers:jersey-container-servlet:$versions.jersey",
   jerseyHk2: "org.glassfish.jersey.inject:jersey-hk2:$versions.jersey",
-  jline: "org.jline:jline-reader:$versions.jline",
+  jline: "org.jline:jline:$versions.jline",
   jmhCore: "org.openjdk.jmh:jmh-core:$versions.jmh",
   jmhCoreBenchmarks: "org.openjdk.jmh:jmh-core-benchmarks:$versions.jmh",
   jmhGeneratorAnnProcess: "org.openjdk.jmh:jmh-generator-annprocess:$versions.jmh",
