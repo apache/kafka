@@ -56,6 +56,18 @@ public class ApiVersionsRequest extends AbstractRequest {
             this.data = data.duplicate();
         }
 
+        public void setClientFrameworkName(String clientFrameworkName) {
+            this.data.setClientFrameworkName(clientFrameworkName);
+        }
+
+        public void setClientFrameworkVersion(String clientFrameworkVersion) {
+            this.data.setClientFrameworkVersion(clientFrameworkVersion);
+        }
+
+        public void setClientFrameworkId(String clientFrameworkId) {
+            this.data.setClientFrameworkId(clientFrameworkId);
+        }
+
         public void setClusterId(String clusterId) {
             this.data.setClusterId(clusterId);
         }
@@ -102,6 +114,19 @@ public class ApiVersionsRequest extends AbstractRequest {
     }
 
     public boolean isValid() {
+        if (version() >= 6) {
+            // All the client framework information is optional, but if specified, it must match the pattern.
+            if (data.clientFrameworkName() != null && !SOFTWARE_NAME_VERSION_PATTERN.matcher(data.clientFrameworkName()).matches()) {
+                return false;
+            }
+            if (data.clientFrameworkVersion() != null && !SOFTWARE_NAME_VERSION_PATTERN.matcher(data.clientFrameworkVersion()).matches()) {
+                return false;
+            }
+            if (data.clientFrameworkId() != null && !SOFTWARE_NAME_VERSION_PATTERN.matcher(data.clientFrameworkId()).matches()) {
+                return false;
+            }
+        }
+
         if (version() >= 5) {
             // Either cluster ID and node ID are both specified, or neither is.
             if ((data.clusterId() == null && data.nodeId() != -1) || (data.clusterId() != null && data.nodeId() == -1)) {
@@ -145,5 +170,4 @@ public class ApiVersionsRequest extends AbstractRequest {
     public static ApiVersionsRequest parse(Readable readable, short version) {
         return new ApiVersionsRequest(new ApiVersionsRequestData(readable, version), version);
     }
-
 }
