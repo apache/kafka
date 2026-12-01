@@ -49,7 +49,6 @@ class EndToEndLatencyService(PerformanceService):
                                                      root=EndToEndLatencyService.PERSISTENT_ROOT)
         self.kafka = kafka
         self.security_config = kafka.security_config.client_config()
-        self.version = ''
         self.settings = settings if settings is not None else {}
 
         self.args = {
@@ -65,7 +64,6 @@ class EndToEndLatencyService(PerformanceService):
 
     def start_cmd(self, node):
         args = self.args.copy()
-        self.version = get_version(node)
         args.update({
             'bootstrap_servers': self.kafka.bootstrap_servers(self.security_config.security_protocol),
             'config_file': EndToEndLatencyService.CONFIG_FILE,
@@ -108,7 +106,7 @@ class EndToEndLatencyService(PerformanceService):
         self.results[idx-1] = results
 
     def java_class_name(self, node):
-        if self.version <= V_3_4_0:
+        if get_version(node) <= V_3_4_0:
             return "kafka.tools.EndToEndLatency"
         else:
             return "org.apache.kafka.tools.EndToEndLatency"
