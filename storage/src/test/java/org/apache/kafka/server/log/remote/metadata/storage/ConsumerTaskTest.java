@@ -33,7 +33,9 @@ import org.apache.kafka.server.log.remote.storage.RemoteLogMetadata;
 import org.apache.kafka.server.log.remote.storage.RemoteLogSegmentId;
 import org.apache.kafka.server.log.remote.storage.RemoteLogSegmentMetadata;
 import org.apache.kafka.server.log.remote.storage.RemoteLogSegmentMetadataUpdate;
+import org.apache.kafka.server.log.remote.storage.RemoteLogSegmentState;
 import org.apache.kafka.server.log.remote.storage.RemotePartitionDeleteMetadata;
+import org.apache.kafka.server.log.remote.storage.RemotePartitionDeleteState;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -421,6 +423,54 @@ public class ConsumerTaskTest {
     }
 
     @Test
+    public void testConsumerShouldSkipRecordsThatCannotBeProcessed() {
+        final TopicIdPartition tpId = getIdPartitions("world", 1).get(0);
+        final int metadataPartition = partitioner.metadataPartition(tpId);
+        consumer.updateEndOffsets(Map.of(toRemoteLogPartition(metadataPartition), 4L));
+        consumerTask.addAssignmentsForPartitions(Set.of(tpId));
+        consumerTask.ingestRecords();
+
+        final RemoteLogSegmentMetadataSnapshot snapshot = new RemoteLogSegmentMetadataSnapshot(Uuid.randomUuid(), 0L, 1L, 0L, 0, 0L, 1,
+            Optional.empty(), RemoteLogSegmentState.COPY_SEGMENT_FINISHED, Map.of(0, 0L), false);
+        consumer.addRecord(new ConsumerRecord<>(TopicBasedRemoteLogMetadataManagerConfig.REMOTE_LOG_METADATA_TOPIC_NAME, metadataPartition, 0L, null, null));
+        addRecord(consumer, metadataPartition, tpId, 1);
+        final RemoteLogSegmentMetadata finished = new RemoteLogSegmentMetadata(new RemoteLogSegmentId(tpId, Uuid.randomUuid()), 0L, 1L, 0L, 0, 0L, 1,
+            Optional.empty(), RemoteLogSegmentState.COPY_SEGMENT_FINISHED, Map.of(0, 0L));
+        consumer.addRecord(new ConsumerRecord<>(TopicBasedRemoteLogMetadataManagerConfig.REMOTE_LOG_METADATA_TOPIC_NAME, metadataPartition, 2L, null, serde.serialize(finished)));
+        consumer.addRecord(new ConsumerRecord<>(TopicBasedRemoteLogMetadataManagerConfig.REMOTE_LOG_METADATA_TOPIC_NAME, metadataPartition, 3L, null, serde.serialize(snapshot)));
+        consumerTask.ingestRecords();
+
+        assertEquals(Optional.of(3L), consumerTask.readOffsetForMetadataPartition(metadataPartition));
+        assertEquals(1, handler.metadataCounter);
+        assertTrue(handler.isPartitionInitialized.get(tpId));
+
+        addRecord(consumer, metadataPartition, tpId, 4);
+        consumerTask.ingestRecords();
+        assertEquals(Optional.of(4L), consumerTask.readOffsetForMetadataPartition(metadataPartition));
+        assertEquals(2, handler.metadataCounter);
+    }
+
+    @Test
+    public void testConsumerShouldContinueAfterPartitionDeleteFinished() {
+        consumerTask = new ConsumerTask(new RemotePartitionMetadataStore(), partitioner, consumer, 10L, 300_000L, Time.SYSTEM);
+        final TopicIdPartition tpId = getIdPartitions("world", 1).get(0);
+        final int metadataPartition = partitioner.metadataPartition(tpId);
+        consumer.updateEndOffsets(Map.of(toRemoteLogPartition(metadataPartition), 2L));
+        consumerTask.addAssignmentsForPartitions(Set.of(tpId));
+        consumerTask.ingestRecords();
+
+        addRecord(consumer, metadataPartition, tpId, 0);
+        final RemotePartitionDeleteMetadata deleteFinished = new RemotePartitionDeleteMetadata(tpId,
+            RemotePartitionDeleteState.DELETE_PARTITION_FINISHED, 0L, 0);
+        consumer.addRecord(new ConsumerRecord<>(TopicBasedRemoteLogMetadataManagerConfig.REMOTE_LOG_METADATA_TOPIC_NAME, metadataPartition, 1L, null, serde.serialize(deleteFinished)));
+        consumerTask.ingestRecords();
+
+        addRecord(consumer, metadataPartition, tpId, 2);
+        consumerTask.ingestRecords();
+        assertEquals(Optional.of(2L), consumerTask.readOffsetForMetadataPartition(metadataPartition));
+    }
+
+    @Test
     public void testConsumerShouldCloseOnNonRetriableError() {
         final TopicIdPartition tpId = getIdPartitions("world", 1).get(0);
         final int metadataPartition = partitioner.metadataPartition(tpId);
@@ -464,6 +514,9 @@ public class ConsumerTaskTest {
 
         @Override
         protected void handleRemoteLogSegmentMetadata(RemoteLogSegmentMetadata remoteLogSegmentMetadata) {
+            if (remoteLogSegmentMetadata.state() != RemoteLogSegmentState.COPY_SEGMENT_STARTED) {
+                throw new IllegalArgumentException("Unexpected state: " + remoteLogSegmentMetadata.state());
+            }
             metadataCounter++;
         }
 
