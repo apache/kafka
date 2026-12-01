@@ -2567,6 +2567,7 @@ org.apache.kafka.clients.consumer.internals.ShareConsumeRequestManagerTest:
 org.apache.kafka.clients.consumer.internals.ShareConsumerImplTest:
 - testAcknowledgementCommitCallbackRegistrationEvent
 - testAcknowledgementCommitCallbackRegistrationEvent_Null
+- testAcknowledgementsSentWhenFetchCollectorThrows
 - testBackgroundError
 - testCloseWithBackgroundQueueErrorsAfterUnsubscribe
 - testCloseWithInvalidTopicException
@@ -3299,6 +3300,8 @@ org.apache.kafka.clients.producer.MockProducerTest:
 - testManualCompletion
 - testMetadataOnException
 - testPartitioner
+- testSendToKnownTopicWithNullSerializers
+- testSendWithDefaultConstructor
 org.apache.kafka.clients.producer.PreparedTxnStateTest:
 - testDefaultConstructor
 - testDeserializationFromString
@@ -4883,6 +4886,7 @@ org.apache.kafka.common.requests.DeleteGroupsResponseTest:
 - testGetThrottleTimeMs
 org.apache.kafka.common.requests.DeleteTopicsRequestTest:
 - testDeleteTopicsRequestNumTopics
+- testGetErrorResponse
 - testNewTopicsField
 - testTopicIdsField
 - testTopicNormalization
