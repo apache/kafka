@@ -612,7 +612,7 @@ public class ClassicGroupConverterTest {
                 Map.of(FOO_TOPIC_ID, Set.of(1)),
                 11
             ),
-            // The member no longer subscribes to bar. bar-0 is in no assignment, but no member
+            // The member no longer subscribes to bar. bar-0 is not in any assignment, but no member
             // subscribes to bar, so the group epoch is not bumped.
             Arguments.of(
                 "a partition pending revocation of a topic that no member subscribes to",
