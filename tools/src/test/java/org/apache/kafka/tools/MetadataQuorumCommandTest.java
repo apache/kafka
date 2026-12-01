@@ -17,7 +17,9 @@
 package org.apache.kafka.tools;
 
 import kafka.test.ClusterInstance;
+import kafka.test.annotation.ClusterConfigProperty;
 import kafka.test.annotation.ClusterTest;
+import kafka.test.annotation.ClusterTestDefaults;
 import kafka.test.annotation.ClusterTests;
 import kafka.test.annotation.Type;
 import kafka.test.junit.ClusterTestExtensions;
@@ -43,6 +45,15 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+// The tests below use two-controller quorums. The default election backoff tops out at one second
+// plus less than 50 ms of jitter. When writing the quorum state takes hundreds of milliseconds,
+// as it does on busy CI machines, two controllers that lose an election together keep starting
+// new elections at the same time, and the brokers fail to register before
+// initial.broker.registration.timeout.ms expires. A larger maximum backoff lets the randomized
+// backoff split them apart.
+@ClusterTestDefaults(serverProperties = {
+    @ClusterConfigProperty(key = "controller.quorum.election.backoff.max.ms", value = "10000")
+})
 @ExtendWith(value = ClusterTestExtensions.class)
 class MetadataQuorumCommandTest {
 
