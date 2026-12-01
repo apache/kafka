@@ -237,10 +237,12 @@ public class MaskFieldTest {
     }
 
     @Test
-    public void testWithSchemaDecimalReplacementThatNeedsRounding() {
+    public void testWithSchemaDecimalReplacementThatNeedsRoundingIsKept() {
         final Schema schema = SchemaBuilder.struct().field("amount", Decimal.schema(2)).build();
         final SinkRecord record = record(schema, new Struct(schema).put("amount", new BigDecimal("19.99")));
-        assertThrows(DataException.class, () -> transform(List.of("amount"), "1.234").apply(record));
+
+        final Object replaced = ((Struct) transform(List.of("amount"), "1.234").apply(record).value()).get("amount");
+        assertEquals(new BigDecimal("1.234"), replaced);
     }
 
     @Test

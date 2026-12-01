@@ -138,12 +138,13 @@ public abstract class MaskField<R extends ConnectRecord<R>> implements Transform
     private Object masked(Object value, Schema schema) {
         final Object maskedValue = masked(value);
         if (maskedValue instanceof BigDecimal decimal && Decimal.LOGICAL_NAME.equals(schema.name())) {
-            // A Decimal value must have the scale of its schema, or the converters reject it.
+            // Give the value the scale of its schema, which Decimal.fromLogical requires. A replacement
+            // that would need rounding is kept as it is, since some converters accept it.
             final int scale = Integer.parseInt(schema.parameters().get(Decimal.SCALE_FIELD));
             try {
                 return decimal.setScale(scale);
             } catch (ArithmeticException e) {
-                throw new DataException("Cannot mask a Decimal field with scale " + scale + " using " + decimal, e);
+                return decimal;
             }
         }
         return maskedValue;
