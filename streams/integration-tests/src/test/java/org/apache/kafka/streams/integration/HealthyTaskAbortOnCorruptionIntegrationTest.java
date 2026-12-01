@@ -295,21 +295,26 @@ public class HealthyTaskAbortOnCorruptionIntegrationTest {
         return offset.get();
     }
 
-    private Set<Long> inputOffsetsInOutput() {
+    private Set<Long> inputOffsetsInOutput() throws Exception {
+        final TopicPartition output = new TopicPartition(OUTPUT, 0);
+        final long end;
+        try (KafkaConsumer<String, String> uncommitted = new KafkaConsumer<>(
+            TestUtils.consumerConfig(cluster.bootstrapServers(), StringDeserializer.class, StringDeserializer.class))) {
+            end = uncommitted.endOffsets(List.of(output)).get(output);
+        }
         final Properties config =
             TestUtils.consumerConfig(cluster.bootstrapServers(), StringDeserializer.class, StringDeserializer.class);
         config.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, "read_committed");
         final Set<Long> offsets = new TreeSet<>();
         try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(config)) {
-            final TopicPartition output = new TopicPartition(OUTPUT, 0);
             consumer.assign(List.of(output));
             consumer.seekToBeginning(List.of(output));
-            final long end = consumer.endOffsets(List.of(output)).get(output);
-            while (consumer.position(output) < end) {
+            TestUtils.waitForCondition(() -> {
                 for (final ConsumerRecord<String, String> record : consumer.poll(Duration.ofMillis(500))) {
                     offsets.add(Long.parseLong(record.value()));
                 }
-            }
+                return consumer.position(output) >= end;
+            }, WAIT_MS, "the read_committed consumer never reached output end offset " + end);
         }
         return offsets;
     }

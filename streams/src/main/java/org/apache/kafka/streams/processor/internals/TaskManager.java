@@ -259,7 +259,7 @@ public class TaskManager {
                     .filter(Task::commitNeeded)
                     .collect(Collectors.toSet());
                 if (!uncommittedActiveTasks.isEmpty()) {
-                    log.info("Could not commit tasks {} during rebalance before aborting the transaction, these will be closed and revived",
+                    log.warn("Could not commit tasks {} during rebalance before aborting the transaction, these will be closed and revived",
                         uncommittedActiveTasks.stream().map(Task::id).collect(Collectors.toSet()));
                     closeDirtyAndRevive(uncommittedActiveTasks, false);
                 }
