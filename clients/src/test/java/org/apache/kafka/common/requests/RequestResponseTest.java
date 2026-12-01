@@ -18,6 +18,7 @@ package org.apache.kafka.common.requests;
 
 import org.apache.kafka.common.ElectionType;
 import org.apache.kafka.common.GroupState;
+import org.apache.kafka.common.GroupType;
 import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicIdPartition;
@@ -716,12 +717,6 @@ public class RequestResponseTest {
     }
 
     @Test
-    public void testCreateTopicRequestV0FailsIfValidateOnly() {
-        assertThrows(UnsupportedVersionException.class,
-            () -> createCreateTopicRequest((short) 0, true));
-    }
-
-    @Test
     public void testCreateTopicRequestV3FailsIfNoPartitionsOrReplicas() {
         final UnsupportedProtocolFieldException exception = assertThrows(
             UnsupportedProtocolFieldException.class, () -> {
@@ -862,6 +857,20 @@ public class RequestResponseTest {
         ListGroupsRequestData data = new ListGroupsRequestData()
                 .setStatesFilter(singletonList(GroupState.STABLE.name()));
         assertThrows(UnsupportedVersionException.class, () -> new ListGroupsRequest.Builder(data).build((short) 3));
+    }
+
+    @Test
+    public void testListGroupRequestV5FailsWithRequireCommittedOffsets() {
+        ListGroupsRequestData data = new ListGroupsRequestData().setRequireCommittedOffsets(true);
+        assertThrows(UnsupportedVersionException.class, () -> new ListGroupsRequest.Builder(data).build((short) 5));
+    }
+
+    @Test
+    public void testListGroupRequestV4FailsWithRequireCommittedOffsetsAndDowngradableTypes() {
+        ListGroupsRequestData data = new ListGroupsRequestData()
+                .setTypesFilter(List.of(GroupType.CLASSIC.toString(), GroupType.CONSUMER.toString()))
+                .setRequireCommittedOffsets(true);
+        assertThrows(UnsupportedVersionException.class, () -> new ListGroupsRequest.Builder(data).build((short) 4));
     }
 
     @Test
@@ -1646,7 +1655,8 @@ public class RequestResponseTest {
         return new EnvelopeRequest.Builder(
                 ByteBuffer.wrap("data".getBytes(StandardCharsets.UTF_8)),
                 "principal".getBytes(StandardCharsets.UTF_8),
-                "address".getBytes(StandardCharsets.UTF_8))
+                "address".getBytes(StandardCharsets.UTF_8),
+                ApiKeys.ENVELOPE.requestHeaderVersion(version))
                 .build(version);
     }
 
@@ -2360,6 +2370,8 @@ public class RequestResponseTest {
         ListGroupsRequestData data = new ListGroupsRequestData();
         if (version >= 4)
             data.setStatesFilter(singletonList("Stable"));
+        if (version >= 6)
+            data.setRequireCommittedOffsets(true);
         return new ListGroupsRequest.Builder(data).build(version);
     }
 
@@ -2439,7 +2451,7 @@ public class RequestResponseTest {
                             .setTimestamp(1000000L)
                             .setCurrentLeaderEpoch(5)));
             return ListOffsetsRequest.Builder
-                    .forConsumer(true, IsolationLevel.READ_UNCOMMITTED)
+                    .forConsumer(IsolationLevel.READ_UNCOMMITTED)
                     .setTargetTimes(singletonList(topic))
                     .build(version);
         } else if (version >= 2 && version <= LIST_OFFSETS.latestVersion()) {
@@ -2452,7 +2464,7 @@ public class RequestResponseTest {
                     .setName("test")
                     .setPartitions(singletonList(partition));
             return ListOffsetsRequest.Builder
-                    .forConsumer(true, IsolationLevel.READ_COMMITTED)
+                    .forConsumer(IsolationLevel.READ_COMMITTED)
                     .setTargetTimes(singletonList(topic))
                     .build(version);
         } else {
@@ -2741,13 +2753,9 @@ public class RequestResponseTest {
     }
 
     private CreateTopicsRequest createCreateTopicRequest(short version) {
-        return createCreateTopicRequest(version, version >= 1);
-    }
-
-    private CreateTopicsRequest createCreateTopicRequest(short version, boolean validateOnly) {
         CreateTopicsRequestData data = new CreateTopicsRequestData()
             .setTimeoutMs(123)
-            .setValidateOnly(validateOnly);
+            .setValidateOnly(true);
         data.topics().add(new CreatableTopic()
             .setNumPartitions(3)
             .setReplicationFactor((short) 5));
