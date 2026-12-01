@@ -531,6 +531,39 @@ public class StickyTaskAssignor implements TaskAssignor {
     }
 
     /**
+     * The previous members to take a rack-aware standby of {@code task}, most preferred first: the previous active
+     * member, then the previous standby members in the order {@link #findPrevMemberWithLeastLoad} finds them, each
+     * only while below the quota.
+     */
+    private static List<Member> prevMembersForRackAwareStandby(final LocalState localState, final TaskId task) {
+        final List<Member> prevMembers = new ArrayList<>();
+        // prev active task
+        final Member prevActiveMember = localState.activeTaskToPrevMember.get(task);
+        if (prevActiveMember != null && hasUnfulfilledTaskQuota(localState, localState.processIdToState.get(prevActiveMember.processId), prevActiveMember)) {
+            prevMembers.add(prevActiveMember);
+        }
+
+        // prev standby tasks; the quota is checked before they are ordered, so that a full prev member does not hide
+        // one with room
+        final ArrayList<Member> prevStandbyMembers = localState.standbyTaskToPrevMember.get(task);
+        if (prevStandbyMembers != null) {
+            final ArrayList<Member> belowQuota = new ArrayList<>(prevStandbyMembers.size());
+            for (final Member prevStandbyMember : prevStandbyMembers) {
+                if (hasUnfulfilledTaskQuota(localState, localState.processIdToState.get(prevStandbyMember.processId), prevStandbyMember)) {
+                    belowQuota.add(prevStandbyMember);
+                }
+            }
+            // the same choice as for a tag-blind standby, repeated over the members that are left
+            while (!belowQuota.isEmpty()) {
+                final Member next = findPrevMemberWithLeastLoad(localState, belowQuota, Optional.empty(), member -> true);
+                prevMembers.add(next);
+                belowQuota.remove(next);
+            }
+        }
+        return prevMembers;
+    }
+
+    /**
      * Assigns the standby tasks. Rack diversity ranks above stickiness: when {@code rack.aware.assignment.tags} is
      * set, steps 1 and 2 place every standby that still makes its task more rack-diverse, using stickiness only to
      * break ties among the most diverse processes; steps 3 and 4 are the tag-blind assignment of the rest. Each pair
@@ -630,32 +663,21 @@ public class StickyTaskAssignor implements TaskAssignor {
         holders.addAll(standbys);
 
         while (standbys.size() < localState.numStandbyReplicas) {
-            final RackAwareStandbyPicker.Pick<ProcessState> pick = picker.pick(holders);
-            if (pick == null) {
-                return;
-            }
-
             // prev active or standby member below the quota on a candidate process, else the least-loaded candidate;
-            // the quota is checked before the least-loaded pick, so that a full prev member does not hide one with room
-            final Member prevMember = findPrevMemberForStandby(
-                localState,
-                task,
-                member -> {
-                    final ProcessState process = localState.processIdToState.get(member.processId);
-                    return pick.isMostRackDiverse(process) && hasUnfulfilledTaskQuota(localState, process, member);
-                }
-            );
-            final ProcessState process;
-            final int newTaskCount;
-            if (prevMember != null) {
-                process = localState.processIdToState.get(prevMember.processId);
-                newTaskCount = process.addTask(prevMember.memberId, task, false, true);
-            } else if (stickyOnly) {
-                return;
-            } else {
-                process = pick.leastLoaded();
-                newTaskCount = process.addTaskToLeastLoadedMember(task, false, true);
+            // a process that holds the task is never a candidate
+            final List<Member> prevMembers = prevMembersForRackAwareStandby(localState, task);
+            final List<ProcessState> preferred = new ArrayList<>(prevMembers.size());
+            for (final Member prevMember : prevMembers) {
+                preferred.add(localState.processIdToState.get(prevMember.processId));
             }
+            final ProcessState process = picker.pick(holders, preferred, stickyOnly);
+            if (process == null) {
+                return;
+            }
+            final int prevMemberIndex = preferred.indexOf(process);
+            final int newTaskCount = prevMemberIndex >= 0
+                ? process.addTask(prevMembers.get(prevMemberIndex).memberId, task, false, true)
+                : process.addTaskToLeastLoadedMember(task, false, true);
 
             final int totalTasksPerMember = localState.totalTasksPerMember;
             maybeUpdateTotalTasksPerMember(localState, newTaskCount);

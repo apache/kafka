@@ -16,7 +16,6 @@
  */
 package org.apache.kafka.coordinator.group.streams.assignor;
 
-import org.apache.kafka.coordinator.group.streams.assignor.RackAwareStandbyPicker.Pick;
 import org.apache.kafka.coordinator.group.streams.assignor.RackAwareStandbyPicker.QueuedProcess;
 import org.apache.kafka.coordinator.group.streams.assignor.RackAwareStandbyPicker.TagKey;
 
@@ -32,6 +31,7 @@ import java.util.Set;
 import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 public class RackAwareStandbyPickerTest {
 
@@ -39,8 +39,6 @@ public class RackAwareStandbyPickerTest {
     private final Set<String> processesWithoutRoom = new HashSet<>();
     private List<String> processes;
     private RackAwareStandbyPicker<String> picker;
-    // The last pick by candidates(), null when nothing is picked.
-    private Pick<String> pick;
 
     @Test
     public void shouldOnlyPickEligibleProcessesWithNewValueForPriorityKey() {
@@ -71,7 +69,25 @@ public class RackAwareStandbyPickerTest {
         ));
 
         assertEquals(Set.of("X", "Z"), candidates(List.of("H")));
-        assertEquals("Z", pick.leastLoaded());
+        assertEquals("Z", picker.pick(List.of("H"), List.of(), false));
+    }
+
+    @Test
+    public void shouldPickFirstPreferredCandidateBeforeLeastLoaded() {
+        // X and Z are the candidates and Z is the lighter one. W is in a used zone, so it is skipped although it is
+        // preferred first.
+        loads.put("X", 1.0);
+        picker(List.of("cluster", "zone"), Map.of(
+            "H", Map.of("cluster", "c1", "zone", "z1"),
+            "W", Map.of("cluster", "c2", "zone", "z1"),
+            "X", Map.of("cluster", "c2", "zone", "z2"),
+            "Z", Map.of("cluster", "c3", "zone", "z2")
+        ));
+
+        assertEquals("X", picker.pick(List.of("H"), List.of("W", "X"), false));
+        assertEquals("Z", picker.pick(List.of("H"), List.of("W"), false));
+        assertNull(picker.pick(List.of("H"), List.of("W"), true));
+        assertNull(picker.pick(List.of("H"), List.of(), true));
     }
 
     @Test
@@ -144,7 +160,7 @@ public class RackAwareStandbyPickerTest {
                     holders.add(processes.get(random.nextInt(processes.size())));
                 }
                 // The queries below read the values the pick records as used.
-                picker.pick(holders);
+                picker.pick(holders, List.of(), false);
 
                 for (int check = 0; check < 3; check++) {
                     assertQueriesMatchScan(tagKeys, clientTags, holders, "round " + round + ", task " + task + ", check " + check);
@@ -185,15 +201,12 @@ public class RackAwareStandbyPickerTest {
         return process;
     }
 
-    /** The candidate processes of a new pick for a task held by {@code holders}, empty when nothing is picked. */
+    /** The candidate processes for a task held by {@code holders}: those picked when they alone are preferred. */
     private Set<String> candidates(final List<String> holders) {
-        pick = picker.pick(holders);
         final Set<String> candidates = new HashSet<>();
-        if (pick != null) {
-            for (final String process : processes) {
-                if (pick.isMostRackDiverse(process)) {
-                    candidates.add(process);
-                }
+        for (final String process : processes) {
+            if (picker.pick(holders, List.of(process), true) != null) {
+                candidates.add(process);
             }
         }
         return candidates;
