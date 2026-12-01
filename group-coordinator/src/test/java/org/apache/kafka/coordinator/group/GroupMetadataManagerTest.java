@@ -1553,14 +1553,14 @@ public class GroupMetadataManagerTest {
     @CsvSource(value = {
         "null,   null,   null,   false",
         "null,   rack-a, rack-a, true",
-        "rack-a, null,   rack-a, false",
+        "rack-a, null,   rack-a, false", // This case is a known bug and it will be addressed by KAFKA-21687.
         "rack-a, rack-a, rack-a, false",
         "rack-a, rack-b, rack-b, true"
     }, nullValues = "null")
     public void testStaticMemberRejoinsWithRackId(
         String previousRackId,
         String newRackId,
-        String appliedRackId,
+        String expectedRackId,
         boolean epochBump
     ) {
         String groupId = "fooup";
@@ -1625,7 +1625,7 @@ public class GroupMetadataManagerTest {
             .setPreviousMemberEpoch(0)
             .build();
         ConsumerGroupMember rejoinedMember = new ConsumerGroupMember.Builder(copiedMember)
-            .setRackId(appliedRackId)
+            .setRackId(expectedRackId)
             .setMemberEpoch(expectedEpoch)
             .build();
 
@@ -1635,21 +1635,27 @@ public class GroupMetadataManagerTest {
             GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionTombstoneRecord(groupId, memberId),
 
             GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionRecord(groupId, copiedMember),
-            GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentRecord(groupId, newMemberId,
-                mkAssignment(mkTopicAssignment(fooTopicId, 0))),
+            GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentRecord(
+                groupId,
+                newMemberId,
+                mkAssignment(mkTopicAssignment(fooTopicId, 0))
+            ),
             GroupCoordinatorRecordHelpers.newConsumerGroupCurrentAssignmentRecord(groupId, copiedMember)
         ));
         if (epochBump) {
             expectedRecords.add(GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionRecord(groupId, rejoinedMember));
             expectedRecords.add(GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, expectedEpoch, groupMetadataHash));
             expectedRecords.add(GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentMetadataRecord(
-                groupId, expectedEpoch, context.time.milliseconds()));
+                groupId,
+                expectedEpoch,
+                context.time.milliseconds())
+            );
         }
         expectedRecords.add(GroupCoordinatorRecordHelpers.newConsumerGroupCurrentAssignmentRecord(groupId, rejoinedMember));
 
         assertRecordsEquals(expectedRecords, result.records());
         assertEquals(
-            appliedRackId,
+            expectedRackId,
             context.groupMetadataManager.consumerGroup(groupId).getOrMaybeCreateMember(newMemberId, false).rackId()
         );
     }
