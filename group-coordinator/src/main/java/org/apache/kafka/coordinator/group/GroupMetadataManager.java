@@ -4584,9 +4584,9 @@ public class GroupMetadataManager {
         final Map<String, TasksTuple> targetAssignment,
         final ConfiguredTopology configuredTopology
     ) {
-        final int numWarmupReplicas = streamsGroupNumWarmupReplicas(group.groupId());
-        if (numWarmupReplicas == 0) {
-            // Warm-up tasks are disabled, so there is nothing to refine and no state to keep for the group.
+        if (!refinesStreamsGroupAssignment(group.groupId())) {
+            // The intermediate assignment is the target assignment, so there is nothing to refine and no state to keep
+            // for the group.
             return targetAssignment;
         }
         if (!configuredTopology.isReady()) {
@@ -4604,7 +4604,7 @@ public class GroupMetadataManager {
             targetAssignment,
             group.taskOffsets(),
             Collections.unmodifiableSortedMap(configuredTopology.subtopologies().get()),
-            numWarmupReplicas,
+            streamsGroupNumWarmupReplicas(group.groupId()),
             streamsGroupAcceptableRecoveryLag(group.groupId())
         );
         if (!AssignmentRefiner.preservesActiveTaskCount(targetAssignment, refinedAssignment)) {
@@ -4652,8 +4652,8 @@ public class GroupMetadataManager {
      * Freezes the given intermediate assignment as the one of the given assignment epoch, so that the decisions of a
      * refinement step do not change while the members reconcile toward it.
      * <p>
-     * Nothing is kept for a group that has warm-up tasks disabled: the intermediate assignment is then just the target
-     * assignment, which the caller has anyway, so there is nothing to freeze.
+     * Nothing is kept unless {@link #refinesStreamsGroupAssignment} holds: the intermediate assignment is then just the
+     * target assignment, which the caller has anyway, so there is nothing to freeze.
      *
      * @param group              The streams group.
      * @param assignmentEpoch    The assignment epoch the intermediate assignment was derived for.
@@ -4664,9 +4664,23 @@ public class GroupMetadataManager {
         final int assignmentEpoch,
         final Map<String, TasksTuple> refinedAssignment
     ) {
-        if (streamsGroupNumWarmupReplicas(group.groupId()) > 0) {
+        if (refinesStreamsGroupAssignment(group.groupId())) {
             group.setRefinedAssignment(assignmentEpoch, refinedAssignment);
         }
+    }
+
+    /**
+     * Whether the intermediate assignment of the streams group can differ from its target assignment: warm-up tasks are
+     * enabled, and the configured refiner is not the {@link NoOpAssignmentRefiner}, which returns the target assignment
+     * unchanged.
+     *
+     * @param groupId The group ID.
+     *
+     * @return True if the target assignment is refined into an intermediate assignment.
+     */
+    private boolean refinesStreamsGroupAssignment(String groupId) {
+        return !(streamsGroupAssignmentRefiner instanceof NoOpAssignmentRefiner)
+            && streamsGroupNumWarmupReplicas(groupId) > 0;
     }
 
     /**

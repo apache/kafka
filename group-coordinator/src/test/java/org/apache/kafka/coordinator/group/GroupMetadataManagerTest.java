@@ -21279,6 +21279,83 @@ public class GroupMetadataManagerTest {
         assertEquals(Map.of(memberId, targetAssignment), group.refinedAssignment(group.assignmentEpoch()));
     }
 
+    @Test
+    public void testStreamsGroupDoesNotCacheAnIntermediateAssignmentWithTheNoOpRefiner() {
+        String groupId = "fooup";
+        String memberId = Uuid.randomUuid().toString();
+        StreamsTopicFixture topic = streamsTopicFixture("subtopology1", "foo", 3);
+
+        // Warm-up tasks are enabled by default, but the default refiner returns the target assignment unchanged.
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withStreamsGroupTaskAssignors(List.of(new MockTaskAssignor("sticky")))
+            .withMetadataImage(topic.metadataImage())
+            .withStreamsGroup(settledStreamsGroup(
+                groupId, topic, Map.of(memberId, List.of(0, 1, 2)), Map.of(memberId, DEFAULT_PROCESS_ID)))
+            .build();
+
+        context.streamsGroupHeartbeat(
+            streamsGroupRefinementHeartbeat(groupId, memberId, DEFAULT_PROCESS_ID, topic, List.of(0, 1, 2)));
+
+        StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
+        assertNull(group.refinedAssignment(group.assignmentEpoch()));
+    }
+
+    @Test
+    public void testStreamsGroupGivesAFencedMemberNoTasksWhenItRejoinsBeforeTheNextAssignment() {
+        String groupId = "fooup";
+        String memberA = Uuid.randomUuid().toString();
+        String memberB = Uuid.randomUuid().toString();
+        StreamsTopicFixture topic = streamsTopicFixture("subtopology1", "foo", 2);
+
+        // The assignment interval outlasts the session timeout, so the target assignment is not computed again between
+        // fencing memberA and memberA rejoining.
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withStreamsGroupTaskAssignors(List.of(new MockTaskAssignor("sticky")))
+            .withMetadataImage(topic.metadataImage())
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_MAX_ASSIGNMENT_INTERVAL_MS_CONFIG, 120_000)
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, 120_000)
+            .withStreamsGroup(settledStreamsGroup(
+                groupId,
+                topic,
+                Map.of(memberA, List.of(0), memberB, List.of(1)),
+                Map.of(memberA, "process-a", memberB, "process-b")
+            ).withTargetAssignmentTimestamp(1000L))
+            .build();
+        StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
+
+        context.streamsGroupHeartbeat(
+            streamsGroupRefinementHeartbeat(groupId, memberA, "process-a", topic, List.of(0)));
+        context.streamsGroupHeartbeat(
+            streamsGroupRefinementHeartbeat(groupId, memberB, "process-b", topic, List.of(1)));
+
+        // memberB keeps heartbeating, memberA's session times out.
+        context.sleep(30_000);
+        context.streamsGroupHeartbeat(
+            streamsGroupRefinementHeartbeat(groupId, memberB, "process-b", topic, List.of(1)));
+        context.sleep(15_001);
+        assertFalse(group.hasMember(memberA));
+        assertEquals(11, group.groupEpoch());
+        assertEquals(10, group.assignmentEpoch());
+
+        // memberA rejoins with its previous member ID while the target assignment of epoch 10 is still the current one,
+        // which no longer has an entry for memberA.
+        CoordinatorResult<StreamsGroupHeartbeatResult, CoordinatorRecord> result = context.streamsGroupHeartbeat(
+            new StreamsGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberA)
+                .setMemberEpoch(0)
+                .setProcessId("process-a")
+                .setRebalanceTimeoutMs(1500)
+                .setTopology(topic.topology())
+                .setActiveTasks(List.of())
+                .setStandbyTasks(List.of())
+                .setWarmupTasks(List.of()));
+
+        assertEquals(10, group.assignmentEpoch());
+        assertEquals(List.of(), result.response().data().activeTasks());
+        assertEquals(TasksTupleWithEpochs.EMPTY, group.getMemberOrThrow(memberA).assignedTasks());
+    }
+
     /**
      * A streams group that is settled at epoch 10 -- every member reconciled to its target assignment -- which is the
      * state a refinement step is derived from.
@@ -21286,6 +21363,23 @@ public class GroupMetadataManagerTest {
     private GroupMetadataManagerTestContext streamsGroupContextForRefinement(
         String groupId,
         MockAssignmentRefiner refiner,
+        StreamsTopicFixture topic,
+        Map<String, List<Integer>> activeTasksByMemberId,
+        Map<String, String> processIdByMemberId
+    ) {
+        return new GroupMetadataManagerTestContext.Builder()
+            .withStreamsGroupTaskAssignors(List.of(new MockTaskAssignor("sticky")))
+            .withStreamsGroupAssignmentRefiner(refiner)
+            .withMetadataImage(topic.metadataImage())
+            .withStreamsGroup(settledStreamsGroup(groupId, topic, activeTasksByMemberId, processIdByMemberId))
+            .build();
+    }
+
+    /**
+     * A streams group that is settled at epoch 10: every member reconciled to its target assignment.
+     */
+    private StreamsGroupBuilder settledStreamsGroup(
+        String groupId,
         StreamsTopicFixture topic,
         Map<String, List<Integer>> activeTasksByMemberId,
         Map<String, String> processIdByMemberId
@@ -21307,13 +21401,7 @@ public class GroupMetadataManagerTest {
                     .build())
                 .withTargetAssignment(memberId, topic.targetAssignment(activeTasks));
         });
-
-        return new GroupMetadataManagerTestContext.Builder()
-            .withStreamsGroupTaskAssignors(List.of(new MockTaskAssignor("sticky")))
-            .withStreamsGroupAssignmentRefiner(refiner)
-            .withMetadataImage(topic.metadataImage())
-            .withStreamsGroup(groupBuilder)
-            .build();
+        return groupBuilder;
     }
 
     private StreamsGroupHeartbeatRequestData streamsGroupRefinementHeartbeat(
