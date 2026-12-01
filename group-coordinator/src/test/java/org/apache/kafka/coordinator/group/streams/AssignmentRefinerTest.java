@@ -3082,8 +3082,9 @@ public class AssignmentRefinerTest {
 
     @Test
     public void shouldKeepASiblingStandbyOfAVersion0TargetOwnerWhenActiveTasksHaveToStay() {
-        // memberB2 heartbeats with version 0 and can't be warmed up, so the standby task of its sibling memberB1 is not
-        // moved onto it but stays where it is, without spending a warm-up slot.
+        // Both members of processB heartbeat with version 0, so the target owner memberB2 can't be warmed up. The
+        // standby task of its sibling memberB1 is not moved onto memberB2 but stays where it is, without spending a
+        // warm-up slot.
         final Map<String, StreamsGroupMember> members = Map.of(
             "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))),
             "memberB1", member("memberB1", "processB", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0))),
@@ -3094,7 +3095,7 @@ public class AssignmentRefinerTest {
             "memberB1", TasksTuple.EMPTY,
             "memberB2", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))
         );
-        final Map<String, Integer> heartbeatVersions = heartbeatVersions(members, Map.of("memberB2", 0));
+        final Map<String, Integer> heartbeatVersions = heartbeatVersions(members, Map.of("memberB1", 0, "memberB2", 0));
 
         assertEquals(
             Map.of(
