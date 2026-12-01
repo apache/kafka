@@ -19,6 +19,7 @@ package org.apache.kafka.connect.transforms;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.common.utils.internals.AppInfoParser;
 import org.apache.kafka.connect.connector.ConnectRecord;
+import org.apache.kafka.connect.data.Decimal;
 import org.apache.kafka.connect.data.Field;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.Struct;
@@ -129,9 +130,23 @@ public abstract class MaskField<R extends ConnectRecord<R>> implements Transform
         final Struct updatedValue = new Struct(value.schema());
         for (Field field : value.schema().fields()) {
             final Object origFieldValue = getFieldValue(value, field);
-            updatedValue.put(field, maskedFields.contains(field.name()) ? masked(origFieldValue) : origFieldValue);
+            updatedValue.put(field, maskedFields.contains(field.name()) ? masked(origFieldValue, field.schema()) : origFieldValue);
         }
         return newRecord(record, updatedValue);
+    }
+
+    private Object masked(Object value, Schema schema) {
+        final Object maskedValue = masked(value);
+        if (maskedValue instanceof BigDecimal decimal && Decimal.LOGICAL_NAME.equals(schema.name())) {
+            // A Decimal value must have the scale of its schema, or the converters reject it.
+            final int scale = Integer.parseInt(schema.parameters().get(Decimal.SCALE_FIELD));
+            try {
+                return decimal.setScale(scale);
+            } catch (ArithmeticException e) {
+                throw new DataException("Cannot mask a Decimal field with scale " + scale + " using " + decimal, e);
+            }
+        }
+        return maskedValue;
     }
 
     private Object getFieldValue(Struct value, Field field) {

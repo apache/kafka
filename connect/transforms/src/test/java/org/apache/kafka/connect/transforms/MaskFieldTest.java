@@ -38,6 +38,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -217,7 +218,29 @@ public class MaskFieldTest {
         checkReplacementWithSchema("float", 123.0f);
         checkReplacementWithSchema("double", 123.0);
         checkReplacementWithSchema("string", "123");
-        checkReplacementWithSchema("decimal", BigDecimal.valueOf(123.0));
+        checkReplacementWithSchema("decimal", new BigDecimal("123"));
+    }
+
+    @Test
+    public void testWithSchemaDecimalKeepsSchemaScale() {
+        final Schema decimalSchema = Decimal.schema(2);
+        final Schema schema = SchemaBuilder.struct().field("amount", decimalSchema).build();
+        final SinkRecord record = record(schema, new Struct(schema).put("amount", new BigDecimal("19.99")));
+
+        final BigDecimal masked = (BigDecimal) ((Struct) transform(List.of("amount"), null).apply(record).value()).get("amount");
+        assertEquals(new BigDecimal("0.00"), masked);
+        assertDoesNotThrow(() -> Decimal.fromLogical(decimalSchema, masked));
+
+        final BigDecimal replaced = (BigDecimal) ((Struct) transform(List.of("amount"), "5").apply(record).value()).get("amount");
+        assertEquals(new BigDecimal("5.00"), replaced);
+        assertDoesNotThrow(() -> Decimal.fromLogical(decimalSchema, replaced));
+    }
+
+    @Test
+    public void testWithSchemaDecimalReplacementThatNeedsRounding() {
+        final Schema schema = SchemaBuilder.struct().field("amount", Decimal.schema(2)).build();
+        final SinkRecord record = record(schema, new Struct(schema).put("amount", new BigDecimal("19.99")));
+        assertThrows(DataException.class, () -> transform(List.of("amount"), "1.234").apply(record));
     }
 
     @Test
