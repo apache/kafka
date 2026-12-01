@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.clients.admin;
 
+import org.apache.kafka.clients.ClientInstanceIdCapture;
 import org.apache.kafka.clients.ClientRequest;
 import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.MetadataRecoveryStrategy;
@@ -141,10 +142,14 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
@@ -1126,7 +1131,7 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
         try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
             ClientTelemetryReporter clientTelemetryReporter = mock(ClientTelemetryReporter.class);
             clientTelemetryReporter.configure(any());
-            mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any())).thenReturn(Optional.of(clientTelemetryReporter));
+            mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
             
             try (AdminClientUnitTestEnv env = mockClientEnv(AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG, "true")) {
                 ClientTelemetrySender clientTelemetrySender = mock(ClientTelemetrySender.class);
@@ -1323,7 +1328,7 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
             doReturn(false).doReturn(true).when(metadataManager).isReady();
 
             // make maybeDrainPendingCall throw UnsupportedVersionException and go to Call#fail
-            doThrow(new UnsupportedVersionException("Unsupported version")).doNothing().when(metadataManager).requestUpdate();
+            doThrow(new UnsupportedVersionException("Unsupported version")).doNothing().when(metadataManager).requestUpdate(false);
 
             // make sure describeCluster handleUnsupportedVersionException doesn't always return false
             doReturn(false).when(metadataManager).usingBootstrapControllers();
@@ -1333,7 +1338,7 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
             mockClient.setNodeApiVersions(NodeApiVersions.create());
 
             try (KafkaAdminClient admin = KafkaAdminClient.createInternal(
-                    new AdminClientConfig(Collections.emptyMap()), metadataManager, mockClient, Time.SYSTEM)) {
+                    new AdminClientConfig(Collections.emptyMap()), metadataManager, mockClient, mockClient.clientInstanceId(), Time.SYSTEM)) {
                 DescribeClusterResult result = admin.describeCluster(new DescribeClusterOptions());
 
                 // make sure maybeDrainPendingCalls doesn't remove duplicate pending calls
@@ -1349,6 +1354,35 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
                 mockClient.respondToRequest(request, prepareMetadataResponse(cluster, Errors.NONE));
                 assertEquals(cluster.clusterResource().clusterId(), assertDoesNotThrow(() -> result.clusterId().get()));
             }
+        }
+    }
+
+    @Test
+    public void testMetadataRefreshBackoffResetsWhenNoPendingCalls() throws Exception {
+        MockTime time = new MockTime();
+        try (MockClient mockClient = new MockClient(time)) {
+            AdminMetadataManager metadataManager = mock(AdminMetadataManager.class);
+            doReturn(true).when(metadataManager).isReady();
+            // avoid sending fetchMetadata request
+            doReturn(1L).when(metadataManager).metadataFetchDelayMs(anyLong());
+
+            try (KafkaAdminClient admin = KafkaAdminClient.createInternal(
+                    new AdminClientConfig(Collections.emptyMap()), metadataManager, mockClient, mockClient.clientInstanceId(), time)) {
+                // the broker is not in the metadata, so both calls stay pending until they time out
+                DescribeLogDirsResult first = admin.describeLogDirs(List.of(0), new DescribeLogDirsOptions().timeoutMs(100));
+                DescribeLogDirsResult second = admin.describeLogDirs(List.of(0), new DescribeLogDirsOptions().timeoutMs(200));
+                TestUtils.waitForCondition(() -> admin.numPendingCalls() == 2, "Timed out waiting for the calls to be pending");
+                clearInvocations(metadataManager);
+
+                time.sleep(101);
+                TestUtils.assertFutureThrows(TimeoutException.class, first.allDescriptions());
+                // the second call is still pending
+                verify(metadataManager, never()).resetEquivalentResponseBackoff();
+
+                time.sleep(100);
+                TestUtils.assertFutureThrows(TimeoutException.class, second.allDescriptions());
+            }
+            verify(metadataManager, atLeastOnce()).resetEquivalentResponseBackoff();
         }
     }
 
@@ -1842,5 +1876,25 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
                 () -> admin.listTopics().names().get());
             assertInstanceOf(BootstrapResolutionException.class, e.getCause());
         }
+    }
+
+    @Test
+    public void testAdminConstructorFailsWithConfigExceptionOnUnresolvableBootstrapWhenTimeoutZero() {
+        // Default bootstrap.resolve.timeout.ms=0 resolves DNS synchronously in the constructor;
+        // any failure surfaces as ConfigException (wrapped in KafkaException by the constructor's
+        // outer try/catch), so no admin client instance is created.
+        String invalidHost = "unresolvable.invalid:9092";
+        Map<String, Object> configs = new HashMap<>();
+        configs.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, invalidHost);
+
+        KafkaException e = assertThrows(KafkaException.class, () -> Admin.create(configs));
+        assertInstanceOf(ConfigException.class, e.getCause());
+    }
+
+    @Test
+    public void testClientInstanceIdIsPassedToTheNetworkClient() {
+        Map<String, Object> configs = new HashMap<>();
+        configs.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9999");
+        ClientInstanceIdCapture.assertGenerated(() -> Admin.create(configs));
     }
 }

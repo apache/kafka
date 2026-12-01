@@ -157,6 +157,15 @@ public class AdminClientConfig extends AbstractConfig {
     public static final String METADATA_CLUSTER_CHECK_ENABLE_CONFIG = CommonClientConfigs.METADATA_CLUSTER_CHECK_ENABLE_CONFIG;
     public static final String METADATA_CLUSTER_CHECK_ENABLE_DOC = CommonClientConfigs.METADATA_CLUSTER_CHECK_ENABLE_DOC;
 
+    /** <code>client.framework.name</code> */
+    public static final String CLIENT_FRAMEWORK_NAME_CONFIG = CommonClientConfigs.CLIENT_FRAMEWORK_NAME_CONFIG;
+
+    /** <code>client.framework.version</code> */
+    public static final String CLIENT_FRAMEWORK_VERSION_CONFIG = CommonClientConfigs.CLIENT_FRAMEWORK_VERSION_CONFIG;
+
+    /** <code>client.framework.id</code> */
+    public static final String CLIENT_FRAMEWORK_ID_CONFIG = CommonClientConfigs.CLIENT_FRAMEWORK_ID_CONFIG;
+
     /**
      * <code>security.providers</code>
      */
@@ -207,7 +216,7 @@ public class AdminClientConfig extends AbstractConfig {
                                 .define(BOOTSTRAP_RESOLVE_TIMEOUT_MS_CONFIG,
                                         Type.LONG,
                                         CommonClientConfigs.DEFAULT_BOOTSTRAP_RESOLVE_TIMEOUT_MS,
-                                        atLeast(1L),
+                                        atLeast(0L),
                                         Importance.HIGH,
                                         BOOTSTRAP_RESOLVE_TIMEOUT_MS_DOC)
                                 .define(ENABLE_METRICS_PUSH_CONFIG,
@@ -307,7 +316,22 @@ public class AdminClientConfig extends AbstractConfig {
                                         true,
                                         Importance.LOW,
                                         METADATA_CLUSTER_CHECK_ENABLE_DOC)
-                                .define(CONFIG_PROVIDERS_CONFIG, 
+                                .define(CLIENT_FRAMEWORK_NAME_CONFIG,
+                                        Type.STRING,
+                                        null,
+                                        Importance.LOW,
+                                        CommonClientConfigs.CLIENT_FRAMEWORK_NAME_DOC)
+                                .define(CLIENT_FRAMEWORK_VERSION_CONFIG,
+                                        Type.STRING,
+                                        null,
+                                        Importance.LOW,
+                                        CommonClientConfigs.CLIENT_FRAMEWORK_VERSION_DOC)
+                                .define(CLIENT_FRAMEWORK_ID_CONFIG,
+                                        Type.STRING,
+                                        null,
+                                        Importance.LOW,
+                                        CommonClientConfigs.CLIENT_FRAMEWORK_ID_DOC)
+                                .define(CONFIG_PROVIDERS_CONFIG,
                                         Type.LIST,
                                         List.of(),
                                         ConfigDef.ValidList.anyNonDuplicateValues(true, false),
