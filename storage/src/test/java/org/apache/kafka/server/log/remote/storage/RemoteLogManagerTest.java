@@ -108,13 +108,13 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
-import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -204,8 +204,7 @@ public class RemoteLogManagerTest {
     private final TopicIdPartition leaderTopicIdPartition = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("Leader", 0));
     private final String leaderTopic = "Leader";
     private final TopicIdPartition followerTopicIdPartition = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("Follower", 0));
-    private final Map<String, Uuid> topicIds = new HashMap<>();
-    private final Function<String, Optional<Uuid>> fetchTopicId = topicName -> Optional.ofNullable(topicIds.get(topicName));
+    private final Map<TopicPartition, UnifiedLog> localLogs = new ConcurrentHashMap<>();
     private final TopicPartition tp = new TopicPartition("TestTopic", 5);
     private final TopicIdPartition tpId = new TopicIdPartition(Uuid.randomUuid(), tp);
     private final EpochEntry epochEntry0 = new EpochEntry(0, 0);
@@ -227,16 +226,15 @@ public class RemoteLogManagerTest {
     @BeforeEach
     void setUp() throws Exception {
         checkpoint = new LeaderEpochCheckpointFile(TestUtils.tempFile(), new LogDirFailureChannel(1));
-        topicIds.put(leaderTopicIdPartition.topicPartition().topic(), leaderTopicIdPartition.topicId());
-        topicIds.put(followerTopicIdPartition.topicPartition().topic(), followerTopicIdPartition.topicId());
+        localLogs.put(leaderTopicIdPartition.topicPartition(), mockLog);
+        localLogs.put(followerTopicIdPartition.topicPartition(), mockPartition(followerTopicIdPartition).unifiedLog().orElseThrow());
         Properties props = new Properties();
         appendRLMConfig(props);
         config = configs(props);
         brokerTopicStats = new BrokerTopicStats(config.isRemoteStorageSystemEnabled());
 
         remoteLogManager = new RemoteLogManager(config, brokerId, logDir, clusterId, time,
-                tp -> Optional.of(mockLog),
-                fetchTopicId,
+                tp -> Optional.ofNullable(localLogs.get(tp)),
                 (topicPartition, offset) -> currentLogStartOffset.set(offset),
                 brokerTopicStats, metrics, endPoint) {
             @Override
@@ -408,7 +406,6 @@ public class RemoteLogManagerTest {
                 clusterId,
                 time,
                 tp -> Optional.of(mockLog),
-                fetchTopicId,
                 (topicPartition, offset) -> { },
                 brokerTopicStats,
                 metrics,
@@ -1071,10 +1068,13 @@ public class RemoteLogManagerTest {
         Mockito.clearInvocations(oldMockLog);
         // simulate altering log dir completes, and the new partition leader changes to the same broker in different log dir (dir2)
         mockLog = mock(UnifiedLog.class);
+        when(mockLog.topicPartition()).thenReturn(leaderTopicIdPartition.topicPartition());
+        when(mockLog.topicId()).thenReturn(Optional.of(leaderTopicIdPartition.topicId()));
         when(mockLog.parentDir()).thenReturn("dir2");
         when(mockLog.leaderEpochCache()).thenReturn(cache);
         when(mockLog.config()).thenReturn(logConfig);
         when(mockLog.logEndOffset()).thenReturn(500L);
+        localLogs.put(leaderTopicIdPartition.topicPartition(), mockLog);
 
         remoteLogManager.onLeadershipChange(Set.of(mockLeaderPartition), Set.of());
 
@@ -1426,7 +1426,6 @@ public class RemoteLogManagerTest {
         try (RemoteLogManager remoteLogManager =
             new RemoteLogManager(config, brokerId, logDir, clusterId, time,
                     t -> Optional.empty(),
-                    fetchTopicId,
                     (topicPartition, offset) -> { },
                     brokerTopicStats, metrics, endPoint) {
                 @Override
@@ -1905,7 +1904,6 @@ public class RemoteLogManagerTest {
         remoteLogManager.close();
         remoteLogManager = new RemoteLogManager(config, brokerId, logDir, clusterId, time,
                 partition -> Optional.of(mockLog),
-                fetchTopicId,
                 (topicPartition, offset) -> currentLogStartOffset.set(offset),
                 brokerTopicStats, metrics, endPoint) {
             @Override
@@ -1962,7 +1960,7 @@ public class RemoteLogManagerTest {
     public void testRemoveMetricsOnClose() throws IOException {
         try (MockedConstruction<KafkaMetricsGroup> mockMetricsGroupCtor = mockConstruction(KafkaMetricsGroup.class)) {
             RemoteLogManager remoteLogManager = new RemoteLogManager(config, brokerId, logDir, clusterId,
-                    time, tp -> Optional.of(mockLog), fetchTopicId, (topicPartition, offset) -> {
+                    time, tp -> Optional.of(mockLog), (topicPartition, offset) -> {
             }, brokerTopicStats, metrics, endPoint) {
                 @Override
                 public RemoteStorageManager createRemoteStorageManager() {
@@ -2543,9 +2541,6 @@ public class RemoteLogManagerTest {
 
     @Test
     public void testStopPartitionsUsesProvidedTopicIdPartition() throws RemoteStorageException {
-        topicIds.remove(leaderTopicIdPartition.topic());
-        assertTrue(fetchTopicId.apply(leaderTopicIdPartition.topic()).isEmpty());
-
         when(remoteLogMetadataManager.listRemoteLogSegments(leaderTopicIdPartition))
             .thenReturn(Collections.emptyIterator());
 
@@ -2625,7 +2620,6 @@ public class RemoteLogManagerTest {
                 });
         try (RemoteLogManager remoteLogManager = new RemoteLogManager(config, brokerId, logDir, clusterId, time,
                 tp -> Optional.of(mockLog),
-                fetchTopicId,
                 (topicPartition, offset) -> { },
                 brokerTopicStats, metrics, endPoint) {
             @Override
@@ -2652,7 +2646,6 @@ public class RemoteLogManagerTest {
 
         try (RemoteLogManager remoteLogManager = new RemoteLogManager(config, brokerId, logDir, clusterId, time,
                 tp -> Optional.of(mockLog),
-                fetchTopicId,
                 (topicPartition, offset) -> { },
                 brokerTopicStats, metrics, endPoint) {
             @Override
@@ -2688,7 +2681,6 @@ public class RemoteLogManagerTest {
         AtomicLong logStartOffset = new AtomicLong(0);
         try (RemoteLogManager remoteLogManager = new RemoteLogManager(config, brokerId, logDir, clusterId, time,
                 tp -> Optional.of(mockLog),
-                fetchTopicId,
                 (topicPartition, offset) ->  logStartOffset.set(offset),
                 brokerTopicStats, metrics, endPoint) {
             @Override
@@ -2745,7 +2737,6 @@ public class RemoteLogManagerTest {
         remoteLogManager.close();
         remoteLogManager = new RemoteLogManager(config, brokerId, logDir, clusterId, time,
                 tp -> Optional.of(mockLog),
-                fetchTopicId,
                 (topicPartition, offset) -> currentLogStartOffset.set(offset),
                 brokerTopicStats, metrics, endPoint) {
             @Override
@@ -3240,7 +3231,7 @@ public class RemoteLogManagerTest {
         verify(remoteStorageManager, never()).deleteLogSegmentData(metadataList.get(1));
 
         // test that the 2nd log segment will be deleted by the new leader
-        RemoteLogManager.RLMExpirationTask newLeaderTask = remoteLogManager.new RLMExpirationTask(followerTopicIdPartition);
+        RemoteLogManager.RLMExpirationTask newLeaderTask = remoteLogManager.new RLMExpirationTask(leaderTopicIdPartition);
 
         Iterator<RemoteLogSegmentMetadata> firstIterator = metadataList.iterator();
         firstIterator.next();
@@ -3249,9 +3240,9 @@ public class RemoteLogManagerTest {
         Iterator<RemoteLogSegmentMetadata> thirdIterator = metadataList.iterator();
         thirdIterator.next();
 
-        when(remoteLogMetadataManager.listRemoteLogSegments(followerTopicIdPartition))
+        when(remoteLogMetadataManager.listRemoteLogSegments(leaderTopicIdPartition))
                 .thenReturn(firstIterator);
-        when(remoteLogMetadataManager.listRemoteLogSegments(followerTopicIdPartition, 0))
+        when(remoteLogMetadataManager.listRemoteLogSegments(leaderTopicIdPartition, 0))
                 .thenReturn(secondIterator)
                 .thenReturn(thirdIterator);
 
@@ -3538,7 +3529,6 @@ public class RemoteLogManagerTest {
         AtomicLong logStartOffset = new AtomicLong(0);
         try (RemoteLogManager remoteLogManager = new RemoteLogManager(config, brokerId, logDir, clusterId, time,
                 tp -> Optional.of(mockLog),
-                fetchTopicId,
                 (topicPartition, offset) -> logStartOffset.set(offset),
                 brokerTopicStats, metrics, endPoint) {
             @Override
@@ -3708,7 +3698,6 @@ public class RemoteLogManagerTest {
                 clusterId,
                 time,
                 tp -> Optional.of(mockLog),
-                fetchTopicId,
                 (topicPartition, offset) -> { },
                 brokerTopicStats,
                 metrics,
@@ -3789,7 +3778,6 @@ public class RemoteLogManagerTest {
                 clusterId,
                 time,
                 tp -> Optional.of(mockLog),
-                fetchTopicId,
                 (topicPartition, offset) -> { },
                 brokerTopicStats,
                 metrics,
@@ -3877,7 +3865,6 @@ public class RemoteLogManagerTest {
                 clusterId,
                 time,
                 tp -> Optional.of(mockLog),
-                fetchTopicId,
                 (topicPartition, offset) -> {
                 },
                 brokerTopicStats,
@@ -4318,7 +4305,6 @@ public class RemoteLogManagerTest {
 
         try (RemoteLogManager remoteLogManager = new RemoteLogManager(config, brokerId, logDir, clusterId, time,
                 tp -> Optional.of(mockLog),
-                fetchTopicId,
                 (topicPartition, offset) -> currentLogStartOffset.set(offset),
                 brokerTopicStats, metrics, endPoint) {
             @Override
@@ -4365,7 +4351,6 @@ public class RemoteLogManagerTest {
 
         remoteLogManager = new RemoteLogManager(config, brokerId, logDir, clusterId, time,
             tp -> Optional.of(mockLog),
-            fetchTopicId,
             (topicPartition, offset) -> currentLogStartOffset.set(offset),
             brokerTopicStats, metrics, endPoint) {
             @Override
@@ -4430,7 +4415,6 @@ public class RemoteLogManagerTest {
                 clusterId,
                 time,
                 tp -> Optional.of(mockLog),
-                fetchTopicId,
                 (topicPartition, offset) -> { },
                 brokerTopicStats,
                 metrics,

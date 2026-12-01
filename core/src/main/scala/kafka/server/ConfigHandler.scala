@@ -24,7 +24,7 @@ import org.apache.kafka.server.config.QuotaConfig
 import org.apache.kafka.common.metrics.Quota._
 import org.apache.kafka.coordinator.group.GroupCoordinator
 import org.apache.kafka.server.ClientMetricsManager
-import org.apache.kafka.common.TopicIdPartition
+import org.apache.kafka.common.{TopicIdPartition, Uuid}
 import org.apache.kafka.server.common.StopPartition
 import org.apache.kafka.server.log.remote.TopicPartitionLog
 import org.apache.kafka.server.quota.ReplicationQuotaManager
@@ -91,12 +91,12 @@ class TopicConfigHandler(private val replicaManager: ReplicaManager,
       val stopPartitions: java.util.HashSet[StopPartition] = new java.util.HashSet[StopPartition]()
       leaderPartitions.foreach(partition => {
         // delete remote logs and stop RemoteLogMetadataManager
-        stopPartitions.add(new StopPartition(new TopicIdPartition(replicaManager.metadataCache.getTopicId(partition.topic), partition.topicPartition), false, true, true))
+        stopPartitions.add(new StopPartition(new TopicIdPartition(partition.topicId.getOrElse(Uuid.ZERO_UUID), partition.topicPartition), false, true, true))
       })
 
       followerPartitions.foreach(partition => {
         // we need to cancel follower tasks and stop RemoteLogMetadataManager
-        stopPartitions.add(new StopPartition(new TopicIdPartition(replicaManager.metadataCache.getTopicId(partition.topic), partition.topicPartition), false, false, true))
+        stopPartitions.add(new StopPartition(new TopicIdPartition(partition.topicId.getOrElse(Uuid.ZERO_UUID), partition.topicPartition), false, false, true))
       })
 
       // update the log start offset to local log start offset for the leader replicas

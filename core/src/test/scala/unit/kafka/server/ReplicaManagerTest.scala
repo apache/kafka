@@ -103,7 +103,7 @@ import java.nio.file.{Files, Paths}
 import java.util
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong, AtomicReference}
 import java.util.concurrent.{Callable, CompletableFuture, ConcurrentHashMap, CountDownLatch, Future, TimeUnit}
-import java.util.function.{BiConsumer, Consumer, Function}
+import java.util.function.{BiConsumer, Consumer}
 import java.util.stream.IntStream
 import java.util.{Collections, Optional, OptionalLong, Properties}
 import scala.collection.{Map, Seq, mutable}
@@ -139,9 +139,6 @@ class ReplicaManagerTest {
   private var addPartitionsToTxnManager: AddPartitionsToTxnManager = _
   private var brokerTopicStats: BrokerTopicStats = _
   private val metadataCache: KRaftMetadataCache = mock(classOf[KRaftMetadataCache])
-  private val fetchTopicId: Function[String, Optional[Uuid]] = (topicName: String) => {
-    Optional.ofNullable(metadataCache.getTopicId(topicName)).filter(_ != Uuid.ZERO_UUID)
-  }
   private val quotaExceededThrottleTime = 1000
   private val quotaAvailableThrottleTime = 0
 
@@ -3505,7 +3502,6 @@ class ReplicaManagerTest {
       "clusterId",
       time,
       _ => Optional.of(mockLog),
-      fetchTopicId,
       (TopicPartition, Long) => {},
       brokerTopicStats,
       metrics,
@@ -3606,7 +3602,6 @@ class ReplicaManagerTest {
       "clusterId",
       time,
       _ => Optional.of(dummyLog),
-      fetchTopicId,
       (TopicPartition, Long) => {},
       brokerTopicStats,
       metrics,

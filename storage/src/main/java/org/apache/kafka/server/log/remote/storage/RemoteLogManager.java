@@ -159,7 +159,6 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
     private final String logDir;
     private final Time time;
     private final Function<TopicPartition, Optional<UnifiedLog>> fetchLog;
-    private final Function<String, Optional<Uuid>> fetchTopicId;
     private final BiConsumer<TopicPartition, Long> updateRemoteLogStartOffset;
     private final BrokerTopicStats brokerTopicStats;
     private final Metrics metrics;
@@ -209,7 +208,6 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
      * @param time      Time instance.
      * @param clusterId The cluster id.
      * @param fetchLog  function to get UnifiedLog instance for a given topic.
-     * @param fetchTopicId function to look up the topic ID for a topic name from the metadata cache.
      * @param updateRemoteLogStartOffset function to update the log-start-offset for a given topic partition.
      * @param brokerTopicStats BrokerTopicStats instance to update the respective metrics.
      * @param metrics  Metrics instance
@@ -221,7 +219,6 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
                             String clusterId,
                             Time time,
                             Function<TopicPartition, Optional<UnifiedLog>> fetchLog,
-                            Function<String, Optional<Uuid>> fetchTopicId,
                             BiConsumer<TopicPartition, Long> updateRemoteLogStartOffset,
                             BrokerTopicStats brokerTopicStats,
                             Metrics metrics,
@@ -232,7 +229,6 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         this.clusterId = clusterId;
         this.time = time;
         this.fetchLog = fetchLog;
-        this.fetchTopicId = fetchTopicId;
         this.updateRemoteLogStartOffset = updateRemoteLogStartOffset;
         this.brokerTopicStats = brokerTopicStats;
         this.metrics = metrics;
@@ -498,17 +494,17 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
     public void stopLeaderCopyRLMTasks(Set<TopicPartitionLog> partitions) {
         for (TopicPartitionLog partition : partitions) {
             TopicPartition tp = partition.topicPartition();
-            var topicIdOpt = fetchTopicId.apply(tp.topic());
-            if (topicIdOpt.isPresent()) {
-                TopicIdPartition tpId = new TopicIdPartition(topicIdOpt.get(), tp);
-                leaderCopyRLMTasks.computeIfPresent(tpId, (topicIdPartition, task) -> {
-                    LOGGER.info("Cancelling the copy RLM task for partition: {}", tpId);
-                    task.cancel();
-                    LOGGER.info("Resetting remote copy lag metrics for partition: {}", tpId);
-                    ((RLMCopyTask) task.rlmTask).resetLagStats();
-                    return null;
-                });
-            }
+            partition.unifiedLog().flatMap(UnifiedLog::topicId)
+                    .ifPresent(topicId -> {
+                        TopicIdPartition tpId = new TopicIdPartition(topicId, tp);
+                        leaderCopyRLMTasks.computeIfPresent(tpId, (topicIdPartition, task) -> {
+                            LOGGER.info("Cancelling the copy RLM task for partition: {}", tpId);
+                            task.cancel();
+                            LOGGER.info("Resetting remote copy lag metrics for partition: {}", tpId);
+                            ((RLMCopyTask) task.rlmTask).resetLagStats();
+                            return null;
+                        });
+                    });
         }
     }
 
@@ -607,14 +603,16 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         return CompletableFuture.allOf(result.toArray(new CompletableFuture<?>[0]));
     }
 
+    private Optional<Uuid> findTopicId(TopicPartition topicPartition) {
+        return fetchLog.apply(topicPartition).flatMap(UnifiedLog::topicId);
+    }
+
     public Optional<RemoteLogSegmentMetadata> fetchRemoteLogSegmentMetadata(TopicPartition topicPartition,
                                                                             int epochForOffset,
                                                                             long offset) throws RemoteStorageException {
-        var topicIdOpt = fetchTopicId.apply(topicPartition.topic());
-        if (topicIdOpt.isEmpty()) {
-            throw new KafkaException("No topic id registered for topic partition: " + topicPartition);
-        }
-        return remoteLogMetadataManagerPlugin.get().remoteLogSegmentMetadata(new TopicIdPartition(topicIdOpt.get(), topicPartition), epochForOffset, offset);
+        var topicId = findTopicId(topicPartition)
+                .orElseThrow(() -> new KafkaException("No topic id registered for topic partition: " + topicPartition));
+        return remoteLogMetadataManagerPlugin.get().remoteLogSegmentMetadata(new TopicIdPartition(topicId, topicPartition), epochForOffset, offset);
     }
 
     /**
@@ -629,11 +627,9 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
     public Optional<RemoteLogSegmentMetadata> fetchNextSegmentWithTxnIndex(TopicPartition topicPartition,
                                                                            int epochForOffset,
                                                                            long offset) throws RemoteStorageException {
-        var topicIdOpt = fetchTopicId.apply(topicPartition.topic());
-        if (topicIdOpt.isEmpty()) {
-            throw new KafkaException("No topic id registered for topic partition: " + topicPartition);
-        }
-        TopicIdPartition tpId = new TopicIdPartition(topicIdOpt.get(), topicPartition);
+        var topicId = findTopicId(topicPartition)
+                .orElseThrow(() -> new KafkaException("No topic id registered for topic partition: " + topicPartition));
+        TopicIdPartition tpId = new TopicIdPartition(topicId, topicPartition);
         return remoteLogMetadataManagerPlugin.get().nextSegmentWithTxnIndex(tpId, epochForOffset, offset);
     }
 
@@ -814,7 +810,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
     }
 
     public boolean isPartitionReady(TopicPartition partition) {
-        var topicIdOpt = fetchTopicId.apply(partition.topic());
+        var topicIdOpt = findTopicId(partition);
         if (topicIdOpt.isEmpty()) {
             return false;
         }
