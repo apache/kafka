@@ -48,7 +48,15 @@ public class DescribeAclsResponse extends AbstractResponse {
     public DescribeAclsResponse(DescribeAclsResponseData data) {
         super(ApiKeys.DESCRIBE_ACLS);
         this.data = data;
-        validate();
+        for (DescribeAclsResource resource : data.resources()) {
+            if (resource.patternType() == PatternType.UNKNOWN.code() || resource.resourceType() == ResourceType.UNKNOWN.code())
+                throw new IllegalArgumentException("Contain UNKNOWN elements");
+            for (AclDescription acl : resource.acls()) {
+                if (acl.operation() == AclOperation.UNKNOWN.code() || acl.permissionType() == AclPermissionType.UNKNOWN.code()) {
+                    throw new IllegalArgumentException("Contain UNKNOWN elements");
+                }
+            }
+        }
     }
 
     @Override
@@ -81,18 +89,6 @@ public class DescribeAclsResponse extends AbstractResponse {
 
     public static DescribeAclsResponse parse(Readable readable, short version) {
         return new DescribeAclsResponse(new DescribeAclsResponseData(readable, version));
-    }
-
-    private void validate() {
-        for (DescribeAclsResource resource : acls()) {
-            if (resource.patternType() == PatternType.UNKNOWN.code() || resource.resourceType() == ResourceType.UNKNOWN.code())
-                throw new IllegalArgumentException("Contain UNKNOWN elements");
-            for (AclDescription acl : resource.acls()) {
-                if (acl.operation() == AclOperation.UNKNOWN.code() || acl.permissionType() == AclPermissionType.UNKNOWN.code()) {
-                    throw new IllegalArgumentException("Contain UNKNOWN elements");
-                }
-            }
-        }
     }
 
     private static Stream<AclBinding> aclBindings(DescribeAclsResource resource) {

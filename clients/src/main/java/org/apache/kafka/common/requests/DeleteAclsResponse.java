@@ -46,7 +46,14 @@ public class DeleteAclsResponse extends AbstractResponse {
     public DeleteAclsResponse(DeleteAclsResponseData data) {
         super(ApiKeys.DELETE_ACLS);
         this.data = data;
-        validate();
+        final boolean unknown = data.filterResults().stream()
+                .flatMap(r -> r.matchingAcls().stream())
+                .anyMatch(matchingAcl -> matchingAcl.patternType() == PatternType.UNKNOWN.code()
+                    || matchingAcl.resourceType() == ResourceType.UNKNOWN.code()
+                    || matchingAcl.permissionType() == AclPermissionType.UNKNOWN.code()
+                    || matchingAcl.operation() == AclOperation.UNKNOWN.code());
+        if (unknown)
+            throw new IllegalArgumentException("DeleteAclsMatchingAcls contain UNKNOWN elements");
     }
 
     @Override
@@ -80,17 +87,6 @@ public class DeleteAclsResponse extends AbstractResponse {
     @Override
     public String toString() {
         return data.toString();
-    }
-
-    private void validate() {
-        final boolean unknown = filterResults().stream()
-                .flatMap(r -> r.matchingAcls().stream())
-                .anyMatch(matchingAcl -> matchingAcl.patternType() == PatternType.UNKNOWN.code()
-                    || matchingAcl.resourceType() == ResourceType.UNKNOWN.code()
-                    || matchingAcl.permissionType() == AclPermissionType.UNKNOWN.code()
-                    || matchingAcl.operation() == AclOperation.UNKNOWN.code());
-        if (unknown)
-            throw new IllegalArgumentException("DeleteAclsMatchingAcls contain UNKNOWN elements");
     }
 
     public static DeleteAclsFilterResult filterResult(AclDeleteResult result) {

@@ -59,7 +59,13 @@ public class CreateAclsRequest extends AbstractRequest {
 
     CreateAclsRequest(CreateAclsRequestData data, short version) {
         super(ApiKeys.CREATE_ACLS, version);
-        validate(data);
+        final boolean unknown = data.creations().stream().anyMatch(creation ->
+            creation.resourcePatternType() == PatternType.UNKNOWN.code()
+                || creation.resourceType() == ResourceType.UNKNOWN.code()
+                || creation.permissionType() == AclPermissionType.UNKNOWN.code()
+                || creation.operation() == AclOperation.UNKNOWN.code());
+        if (unknown)
+            throw new IllegalArgumentException("CreatableAcls contain unknown elements: " + data.creations());
         this.data = data;
     }
 
@@ -83,16 +89,6 @@ public class CreateAclsRequest extends AbstractRequest {
 
     public static CreateAclsRequest parse(Readable readable, short version) {
         return new CreateAclsRequest(new CreateAclsRequestData(readable, version), version);
-    }
-
-    private void validate(CreateAclsRequestData data) {
-        final boolean unknown = data.creations().stream().anyMatch(creation ->
-            creation.resourcePatternType() == PatternType.UNKNOWN.code()
-                || creation.resourceType() == ResourceType.UNKNOWN.code()
-                || creation.permissionType() == AclPermissionType.UNKNOWN.code()
-                || creation.operation() == AclOperation.UNKNOWN.code());
-        if (unknown)
-            throw new IllegalArgumentException("CreatableAcls contain unknown elements: " + data.creations());
     }
 
     public static AclBinding aclBinding(AclCreation acl) {
