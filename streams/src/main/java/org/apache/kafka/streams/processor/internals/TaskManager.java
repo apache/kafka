@@ -976,6 +976,7 @@ public class TaskManager {
             if (canTryInitializeTask(task.id(), nowMs)) {
                 final Set<TopicPartition> resets = pendingOffsetsResets.get(task.id());
                 if (resets != null) {
+                    log.info("Task {} was replaced. The new instance inherited pending offset resets for partitions {}", task.id(), resets);
                     task.addPartitionsForOffsetReset(resets);
                     pendingOffsetsResets.remove(task.id());
                 }
@@ -2234,12 +2235,8 @@ public class TaskManager {
 
     private void updatePendingOffsetResets(final Map<TaskId, Set<TopicPartition>> activeAssignment) {
         for (final Task task : tasks.pendingTasksToInit()) {
-            if (!task.isActive()) {
-                continue;
-            }
-
             if (task instanceof StreamTask) {
-                final Set<TopicPartition> resets = ((StreamTask) task).partitionsForOffsetReset();
+                final Set<TopicPartition> resets = task.partitionsForOffsetReset();
                 if (!resets.isEmpty()) {
                     pendingOffsetsResets
                         .computeIfAbsent(task.id(), ignored -> new HashSet<>())

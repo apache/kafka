@@ -469,7 +469,8 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
         }
     }
     
-    Set<TopicPartition> partitionsForOffsetReset() {
+    @Override
+    public Set<TopicPartition> partitionsForOffsetReset() {
         return Set.copyOf(resetOffsetsForPartitions);
     }
 
