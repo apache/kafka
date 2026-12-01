@@ -897,7 +897,7 @@ The following methods return [StreamsMetadata](/{version}/javadoc/org/apache/kaf
 The following methods return [KeyQueryMetadata](/{version}/javadoc/org/apache/kafka/streams/KeyQueryMetadata.html), which provides the active and standby application instances for a key.
 
   * `KafkaStreams#queryMetadataForKey(String storeName, K key, Serializer<K> keySerializer)`: using the default stream partitioning strategy, find the active and standby application instances for the given key in the given state store
-  * `KafkaStreams#queryMetadataForKey(String storeName, K key, StreamPartitioner<K, ?> partitioner)`: using `partitioner`, find the active and standby application instances for the given key in the given state store
+  * `KafkaStreams#queryMetadataForKey(String storeName, K key, StreamPartitioner<? super K, ?> partitioner)`: using `partitioner`, find the active and standby application instances for the given key in the given state store
 
 If the partitioner or key serializer uses record headers, use the `Headers` overload of `queryMetadataForKey`; otherwise, the returned metadata may not match where the key resides.
 
