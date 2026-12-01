@@ -315,15 +315,15 @@ class DynamicConfigChangeTest extends KafkaServerTestHarness {
     }
   }
 
-  private def setBrokerConfigs(brokerId: String, newValue: Long): Unit = alterBrokerConfigs(brokerId, newValue, OpType.SET)
-  private def deleteBrokerConfigs(brokerId: String): Unit = alterBrokerConfigs(brokerId, 0, OpType.DELETE)
-  private def alterBrokerConfigs(brokerId: String, newValue: Long, op: OpType): Unit = {
+  private def setBrokerConfigs(brokerId: String, newValue: Long): Unit = alterBrokerConfigs(brokerId, newValue.toString, OpType.SET)
+  private def deleteBrokerConfigs(brokerId: String): Unit = alterBrokerConfigs(brokerId, "0", OpType.DELETE)
+  private def alterBrokerConfigs(brokerId: String, newValue: String, op: OpType): Unit = {
     val admin = createAdminClient()
     try {
       val resource = new ConfigResource(ConfigResource.Type.BROKER, brokerId)
-      val configOp = new AlterConfigOp(new ConfigEntry(QuotaConfig.LEADER_REPLICATION_THROTTLED_RATE_CONFIG, newValue.toString), op)
-      val configOp2 = new AlterConfigOp(new ConfigEntry(QuotaConfig.FOLLOWER_REPLICATION_THROTTLED_RATE_CONFIG, newValue.toString), op)
-      val configOp3 = new AlterConfigOp(new ConfigEntry(QuotaConfig.REPLICA_ALTER_LOG_DIRS_IO_MAX_BYTES_PER_SECOND_CONFIG, newValue.toString), op)
+      val configOp = new AlterConfigOp(new ConfigEntry(QuotaConfig.LEADER_REPLICATION_THROTTLED_RATE_CONFIG, newValue), op)
+      val configOp2 = new AlterConfigOp(new ConfigEntry(QuotaConfig.FOLLOWER_REPLICATION_THROTTLED_RATE_CONFIG, newValue), op)
+      val configOp3 = new AlterConfigOp(new ConfigEntry(QuotaConfig.REPLICA_ALTER_LOG_DIRS_IO_MAX_BYTES_PER_SECOND_CONFIG, newValue), op)
       val configOps = List(configOp, configOp2, configOp3).asJavaCollection
       admin.incrementalAlterConfigs(Map(
         resource -> configOps,
@@ -352,6 +352,19 @@ class DynamicConfigChangeTest extends KafkaServerTestHarness {
         assertEquals(QuotaConfig.QUOTA_BYTES_PER_SECOND_DEFAULT, b.quotaManagers.leader.upperBound)
         assertEquals(QuotaConfig.QUOTA_BYTES_PER_SECOND_DEFAULT, b.quotaManagers.follower.upperBound)
         assertEquals(QuotaConfig.QUOTA_BYTES_PER_SECOND_DEFAULT, b.quotaManagers.alterLogDirs.upperBound)
+      }
+    }
+  }
+
+  @Test
+  def testBrokerConfigChangeWithWhitespace(): Unit = {
+    for ((brokerId, value) <- Seq(("", 100000L), (this.brokers.head.config.brokerId.toString, 200000L))) {
+      alterBrokerConfigs(brokerId, s" $value ", OpType.SET)
+      TestUtils.retry(10000) {
+        val quotaManagers = this.brokers.head.quotaManagers
+        assertEquals(value, quotaManagers.leader.upperBound)
+        assertEquals(value, quotaManagers.follower.upperBound)
+        assertEquals(value, quotaManagers.alterLogDirs.upperBound)
       }
     }
   }

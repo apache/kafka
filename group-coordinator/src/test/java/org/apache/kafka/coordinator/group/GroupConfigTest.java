@@ -897,6 +897,33 @@ public class GroupConfigTest {
         assertEquals(expectedMin, result.get(key));
     }
 
+    @ParameterizedTest(name = "testEvaluateValueWithWhitespace[{0}]")
+    @MethodSource("boundedConfigNames")
+    public void testEvaluateValueWithWhitespace(String key) {
+        GroupCoordinatorConfig groupCoordinatorConfig = GroupCoordinatorConfig.fromProps(Map.of());
+        ShareGroupConfig shareGroupConfig = ShareGroupConfig.fromProps(Map.of());
+        for (int value : List.of(0, 1, 6000, 46000, Integer.MAX_VALUE)) {
+            Properties clean = new Properties();
+            clean.put(key, Integer.toString(value));
+            String expected = GroupConfig.evaluate(
+                clean, "test-group", groupCoordinatorConfig, shareGroupConfig).get(key).toString();
+
+            for (String padded : List.of(" " + value, value + " ", "\t" + value)) {
+                Properties props = new Properties();
+                props.put(key, padded);
+                Properties result = GroupConfig.evaluate(
+                    props, "test-group", groupCoordinatorConfig, shareGroupConfig);
+                assertEquals(expected, result.get(key).toString().trim());
+            }
+        }
+    }
+
+    private static Stream<String> boundedConfigNames() {
+        return Stream.of(rangeBoundedConfigs(), maxBoundedConfigs(), minBoundedConfigs())
+            .flatMap(configs -> configs)
+            .map(arguments -> (String) arguments.get()[0]);
+    }
+
     @Test
     public void testAllGroupConfigSynonyms() {
         // Every GroupConfig entry should have an entry in ALL_GROUP_CONFIG_SYNONYMS.

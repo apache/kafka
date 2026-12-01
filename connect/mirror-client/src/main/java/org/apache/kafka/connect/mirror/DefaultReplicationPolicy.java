@@ -18,6 +18,7 @@ package org.apache.kafka.connect.mirror;
 
 import org.apache.kafka.common.Configurable;
 import org.apache.kafka.common.annotation.InterfaceAudience;
+import org.apache.kafka.common.config.ConfigDef;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -55,7 +56,8 @@ public class DefaultReplicationPolicy implements ReplicationPolicy, Configurable
             separatorPattern = Pattern.compile(Pattern.quote(separator));
 
             if (props.containsKey(INTERNAL_TOPIC_SEPARATOR_ENABLED_CONFIG)) {
-                isInternalTopicSeparatorEnabled = Boolean.parseBoolean(props.get(INTERNAL_TOPIC_SEPARATOR_ENABLED_CONFIG).toString());
+                isInternalTopicSeparatorEnabled = (boolean) ConfigDef.parseType(INTERNAL_TOPIC_SEPARATOR_ENABLED_CONFIG,
+                    props.get(INTERNAL_TOPIC_SEPARATOR_ENABLED_CONFIG).toString(), ConfigDef.Type.BOOLEAN);
                 if (!isInternalTopicSeparatorEnabled) {
                     log.warn("Disabling custom topic separator for internal topics; will use '.' instead of '{}'", separator);
                 }

@@ -388,7 +388,7 @@ public class ConnectorConfig extends AbstractConfig {
                         predicatePlugin,
                         predicateAlias,
                         plugins.pluginVersion(predicate.getClass().getName(), predicate.getClass().getClassLoader(), PluginType.PREDICATE),
-                        negate != null && Boolean.parseBoolean(negate.toString()),
+                        negate != null && (boolean) ConfigDef.parseType(prefix + TransformationStage.NEGATE_CONFIG, negate.toString(), Type.BOOLEAN),
                         transformationPlugin,
                         alias,
                         plugins.pluginVersion(transformation.getClass().getName(), transformation.getClass().getClassLoader(), PluginType.TRANSFORMATION),

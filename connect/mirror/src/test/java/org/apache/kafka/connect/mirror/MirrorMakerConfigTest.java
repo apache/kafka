@@ -262,6 +262,28 @@ public class MirrorMakerConfigTest {
     }
 
     @Test
+    public void testClusterPairsIgnoreWhitespaceInFlags() {
+        MirrorMakerConfig mirrorConfig = new MirrorMakerConfig(makeProps(
+                "clusters", "a, b, c",
+                "emit.heartbeats.enabled", " true"));
+        assertEquals(6, mirrorConfig.clusterPairs().size());
+
+        mirrorConfig = new MirrorMakerConfig(makeProps(
+                "clusters", "a, b, c",
+                "emit.heartbeats.enabled", "false ",
+                "a->b.enabled", " true",
+                "b->c.emit.heartbeats.enabled", "true "));
+        assertEquals(List.of(new SourceAndTarget("a", "b"), new SourceAndTarget("b", "c")), mirrorConfig.clusterPairs());
+
+        // Values which are not booleans are still treated as false.
+        mirrorConfig = new MirrorMakerConfig(makeProps(
+                "clusters", "a, b",
+                "emit.heartbeats.enabled", "false",
+                "a->b.enabled", "yes"));
+        assertEquals(List.of(), mirrorConfig.clusterPairs());
+    }
+
+    @Test
     public void testClusterPairsWithTwoDisabledHeartbeats() {
         MirrorMakerConfig mirrorConfig = new MirrorMakerConfig(makeProps(
                 "clusters", "a, b, c",

@@ -2011,8 +2011,16 @@ public class StreamsConfig extends AbstractConfig {
 
         if (topicProps.containsKey(topicPrefix(TopicConfig.SEGMENT_BYTES_CONFIG)) &&
             producerProps.containsKey(ProducerConfig.BATCH_SIZE_CONFIG)) {
-            final int segmentSize = Integer.parseInt(topicProps.get(topicPrefix(TopicConfig.SEGMENT_BYTES_CONFIG)).toString());
-            final int batchSize = Integer.parseInt(producerProps.get(ProducerConfig.BATCH_SIZE_CONFIG).toString());
+            final int segmentSize = (int) parseType(
+                topicPrefix(TopicConfig.SEGMENT_BYTES_CONFIG),
+                topicProps.get(topicPrefix(TopicConfig.SEGMENT_BYTES_CONFIG)).toString(),
+                Type.INT
+            );
+            final int batchSize = (int) parseType(
+                ProducerConfig.BATCH_SIZE_CONFIG,
+                producerProps.get(ProducerConfig.BATCH_SIZE_CONFIG).toString(),
+                Type.INT
+            );
 
             if (segmentSize < batchSize) {
                 throw new IllegalArgumentException(String.format(

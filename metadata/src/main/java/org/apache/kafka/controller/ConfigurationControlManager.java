@@ -52,7 +52,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
-import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -645,20 +644,24 @@ public class ConfigurationControlManager {
     }
 
     /**
-     * Get the config value for the given topic and given config key.
+     * Get the effective value of a topic config, parsed according to its type.
      * The check order is:
      *   1. dynamic topic overridden configs
      *   2. dynamic node overridden configs
      *   3. dynamic cluster overridden configs
      *   4. static configs
-     * If the config value is not found, return null.
+     *   5. the default value
+     *
+     * The stored values are unparsed strings. They are deliberately not exposed here, so that they are always
+     * read with the same parser that validated them.
      *
      * @param topicName            The topic name for the config.
      * @param configKey            The key for the config.
-     * @return the config value for the provided config key in the topic
+     * @return the parsed config value, or null if the effective value is null.
+     * @throws ConfigException if the effective value cannot be parsed.
      */
-    ConfigEntry getTopicConfig(String topicName, String configKey) throws NoSuchElementException {
-        return configSchema.resolveEffectiveTopicConfig(configKey,
+    Object getTopicConfig(String topicName, String configKey) {
+        return configSchema.resolveEffectiveTopicConfigValue(configKey,
             staticConfig,
             clusterConfig(),
             currentControllerConfig(), currentTopicConfig(topicName));
@@ -793,11 +796,35 @@ public class ConfigurationControlManager {
      * @return true if this topic has uncleanLeaderElection enabled
      */
     boolean uncleanLeaderElectionEnabledForTopic(String topicName) {
-        String uncleanLeaderElection = getTopicConfig(topicName, UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG).value();
-        if (!uncleanLeaderElection.isEmpty()) {
-            return Boolean.parseBoolean(uncleanLeaderElection);
+        try {
+            return (boolean) getTopicConfig(topicName, UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG);
+        } catch (ConfigException e) {
+            // See minInsyncReplicasForTopic for how this can happen.
+            log.warn("Treating unclean leader election as disabled for topic {} because the stored value is invalid: {}",
+                topicName, e.getMessage());
+            return false;
         }
-        return false;
+    }
+
+    /**
+     * Get the effective "min.insync.replicas" for this topic.
+     *
+     * The controller does not validate the values of broker-level configs. Normally the forwarding broker has done
+     * that, but a request sent directly to the controller can store a value which is not a number. Throwing here
+     * would fail the controller each time the value is read, so fall back to the static configuration instead.
+     *
+     * @param topicName            The topic name for the config.
+     * @return the minimum number of in-sync replicas
+     */
+    int minInsyncReplicasForTopic(String topicName) {
+        try {
+            return (int) getTopicConfig(topicName, MIN_IN_SYNC_REPLICAS_CONFIG);
+        } catch (ConfigException e) {
+            int fallback = getStaticallyConfiguredMinInsyncReplicas();
+            log.warn("Using {}={} for topic {} because the stored value is invalid: {}",
+                MIN_IN_SYNC_REPLICAS_CONFIG, fallback, topicName, e.getMessage());
+            return fallback;
+        }
     }
 
     Map<String, ConfigEntry> computeEffectiveTopicConfigs(Map<String, String> creationConfigs) {
