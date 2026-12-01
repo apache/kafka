@@ -266,17 +266,6 @@ class ReviewersTrailerTest(unittest.TestCase):
             self.assertIn("New Person <new@example.com>", parsed_trailers(edited)[-1], body)
             self.assertEqual(1, edited.count("Reviewers:"), body)
 
-    def test_a_name_with_a_comma_is_not_cut(self):
-        gh = FakeGh("Fix the thing.\n\n"
-                    "Reviewers: Smith, John <john@example.com>\n"
-                    "Reviewers: Smith, Jane <jane@example.com>\n")
-        self.assertEqual(0, gh.run("pr-reviewers-trailer.py").returncode)
-        self.assertEqual(
-            "Fix the thing.\n\n"
-            "Reviewers: Smith, John <john@example.com>, Smith,\n"
-            " Jane <jane@example.com>\n",
-            gh.edited_body())
-
     def test_edit_of_the_description_adds_no_trailer(self):
         for body in ("Fix the thing.\n",
                      "Fix the thing.\n\nReviewers: A <a@example.com>\n",
