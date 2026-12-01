@@ -890,7 +890,6 @@ public class StreamThread extends Thread implements ProcessingThread {
 
         this.time = time;
         this.topologyMetadata = topologyMetadata;
-        this.topologyMetadata.registerThread(getName());
         this.logPrefix = logContext.logPrefix();
         this.log = logContext.logger(StreamThread.class);
         this.rebalanceListener = new StreamsRebalanceListener(time, taskManager, this, this.log, this.assignmentErrorCode);
@@ -999,14 +998,6 @@ public class StreamThread extends Thread implements ProcessingThread {
         // until the rebalance is completed before we close and commit the tasks
         while (isRunning() || taskManager.rebalanceInProgress()) {
             try {
-                checkForTopologyUpdates();
-                // If we received the shutdown signal while waiting for a topology to be added, we can
-                // stop polling regardless of the rebalance status since we know there are no tasks left
-                if (!isRunning() && topologyMetadata.isEmpty()) {
-                    log.info("Shutting down thread with empty topology.");
-                    break;
-                }
-
                 maybeSendShutdown();
                 final long size = cacheResizeSize.getAndSet(-1L);
                 if (size != -1L) {
@@ -1506,22 +1497,6 @@ public class StreamThread extends Thread implements ProcessingThread {
         final boolean allRunning = taskManager.checkStateUpdater(now, offsetResetter);
         if (allRunning && stateSnapshot == State.PARTITIONS_ASSIGNED) {
             setState(State.RUNNING);
-        }
-    }
-
-    // Check if the topology has been updated since we last checked, ie via #addNamedTopology or #removeNamedTopology
-    private void checkForTopologyUpdates() {
-        if (topologyMetadata.isEmpty() || topologyMetadata.needsUpdate(getName())) {
-            log.info("StreamThread has detected an update to the topology");
-
-            taskManager.handleTopologyUpdates();
-
-            topologyMetadata.maybeWaitForNonEmptyTopology(() -> state);
-
-            // We don't need to manually trigger a rebalance to pick up tasks from the new topology, as
-            // a rebalance will always occur when the metadata is updated after a change in subscription
-            log.info("Updating consumer subscription following topology update");
-            subscribeConsumer();
         }
     }
 
@@ -2037,11 +2012,6 @@ public class StreamThread extends Thread implements ProcessingThread {
             taskManager.shutdown(cleanRun);
         } catch (final Throwable e) {
             log.error("Failed to close task manager due to the following error:", e);
-        }
-        try {
-            topologyMetadata.unregisterThread(threadMetadata.threadName());
-        } catch (final Throwable e) {
-            log.error("Failed to unregister thread due to the following error:", e);
         }
         try {
             changelogReader.clear();
