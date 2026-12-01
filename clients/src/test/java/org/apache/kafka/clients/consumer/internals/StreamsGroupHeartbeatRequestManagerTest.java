@@ -2393,9 +2393,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
      * request failure must not be lost (the callback runs on a future stage nobody observes). In both
      * cases it must be logged, reach the application as an error event and fail the member.
      */
-    @ParameterizedTest(name = "successfulResponse={0}")
-    @ValueSource(booleans = {true, false})
-    public void testUnexpectedErrorHandlingHeartbeatIsFatal(final boolean successfulResponse) {
+    @ParameterizedTest(name = "successfulResponse={0}, handlingError={1}")
+    @MethodSource("provideResponseAndErrors")
+    public void testUnexpectedErrorHandlingHeartbeatIsFatal(final boolean successfulResponse, final Throwable handlingError) {
         try (
             final MockedConstruction<HeartbeatRequestState> heartbeatRequestStateMockedConstruction = mockConstruction(
                 HeartbeatRequestState.class,
@@ -2406,12 +2406,11 @@ class StreamsGroupHeartbeatRequestManagerTest {
         ) {
             final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
             final StreamsGroupHeartbeatRequestManager.HeartbeatState heartbeatState = heartbeatStateMockedConstruction.constructed().get(0);
-            final IllegalStateException unexpected = new IllegalStateException("unexpected error handling heartbeat");
 
-            completeHeartbeatThrowingWhileHandling(heartbeatRequestManager, successfulResponse, unexpected);
+            completeHeartbeatThrowingWhileHandling(heartbeatRequestManager, successfulResponse, handlingError);
 
             assertErrorLogged(logAppender, "Unexpected error while handling StreamsGroupHeartbeatRequest");
-            assertErrorEventCause(unexpected);
+            assertErrorEventCause(handlingError);
             verify(membershipManager).transitionToFatal();
             verify(membershipManager).onFatalHeartbeatFailure();
             // The unexpected error resets the heartbeat state. On a request failure, onFailure has
@@ -2435,16 +2434,27 @@ class StreamsGroupHeartbeatRequestManagerTest {
             final LogCaptureAppender logAppender = LogCaptureAppender.createAndRegister(StreamsGroupHeartbeatRequestManager.class)
         ) {
             final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
-            final IllegalStateException unexpected = new IllegalStateException("unexpected error handling heartbeat");
+            final IllegalStateException handlingError = new IllegalStateException("error handling heartbeat");
             doThrow(new IllegalStateException("Invalid state transition from FENCED to FATAL"))
                 .when(membershipManager).transitionToFatal();
 
-            completeHeartbeatThrowingWhileHandling(heartbeatRequestManager, true, unexpected);
+            completeHeartbeatThrowingWhileHandling(heartbeatRequestManager, true, handlingError);
 
             assertErrorLogged(logAppender, "Unexpected error while handling StreamsGroupHeartbeatRequest");
             assertErrorLogged(logAppender, "Unexpected error while failing the member");
-            assertErrorEventCause(unexpected);
+            assertErrorEventCause(handlingError);
+            verify(membershipManager).transitionToFatal();
+            // Failing the member stopped at the failed transition to FATAL.
+            verify(membershipManager, never()).onFatalHeartbeatFailure();
         }
+    }
+
+    private static Stream<Arguments> provideResponseAndErrors() {
+        return Stream.of(
+            Arguments.of(true, new IllegalStateException("error handling heartbeat")),
+            Arguments.of(false, new IllegalStateException("error handling heartbeat")),
+            Arguments.of(true, new StackOverflowError("error handling heartbeat")),
+            Arguments.of(false, new StackOverflowError("error handling heartbeat")));
     }
 
     private static void assertErrorLogged(final LogCaptureAppender logAppender, final String expectedMessage) {
@@ -2468,8 +2478,10 @@ class StreamsGroupHeartbeatRequestManagerTest {
      */
     private void completeHeartbeatThrowingWhileHandling(final StreamsGroupHeartbeatRequestManager heartbeatRequestManager,
                                                         final boolean successfulResponse,
-                                                        final RuntimeException error) {
+                                                        final Throwable error) {
         when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
+        // Make the handling of the response (or of the request failure) throw from the membership
+        // manager call it makes on that path, standing in for a client bug or an unexpected response.
         if (successfulResponse) {
             doThrow(error).when(membershipManager).onHeartbeatSuccess(any());
         } else {

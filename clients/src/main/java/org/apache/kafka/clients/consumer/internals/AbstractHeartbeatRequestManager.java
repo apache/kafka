@@ -342,8 +342,7 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
      * (just like any other fatal heartbeat error).
      */
     private void onUnexpectedResponseHandlingError(final Throwable error, final long currentTimeMs) {
-        String errorMessage = String.format("Unexpected error while handling %s: %s",
-            heartbeatRequestName(), error);
+        String errorMessage = "Unexpected error while handling " + heartbeatRequestName();
         logger.error(errorMessage, error);
         try {
             // Record the attempt as failed only if handling did not get to record it, so that the

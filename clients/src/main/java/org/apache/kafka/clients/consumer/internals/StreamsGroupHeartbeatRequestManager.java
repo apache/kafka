@@ -686,8 +686,7 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
      * (just like any other fatal heartbeat error).
      */
     private void onUnexpectedResponseHandlingError(final Throwable error, final long currentTimeMs) {
-        final String errorMessage = String.format(
-            "Unexpected error while handling StreamsGroupHeartbeatRequest: %s", error);
+        final String errorMessage = "Unexpected error while handling StreamsGroupHeartbeatRequest";
         logger.error(errorMessage, error);
         try {
             // Record the attempt as failed only if handling did not get to record it, so that the

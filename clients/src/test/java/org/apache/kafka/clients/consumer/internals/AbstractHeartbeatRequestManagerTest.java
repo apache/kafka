@@ -287,17 +287,15 @@ abstract class AbstractHeartbeatRequestManagerTest<R extends AbstractResponse> {
      * request failure must not be lost (the callback runs on a future stage nobody observes). In both
      * cases it must be logged, reach the application as an error event and fail the member.
      */
-    @ParameterizedTest(name = "successfulResponse={0}")
-    @ValueSource(booleans = {true, false})
-    public void testUnexpectedErrorHandlingHeartbeatIsFatal(boolean successfulResponse) {
-        IllegalStateException unexpected = new IllegalStateException("unexpected error handling heartbeat");
-
+    @ParameterizedTest(name = "successfulResponse={0}, handlingError={1}")
+    @MethodSource("responseAndErrorProvider")
+    public void testUnexpectedErrorHandlingHeartbeatIsFatal(boolean successfulResponse, Throwable handlingError) {
         try (LogCaptureAppender logAppender = LogCaptureAppender.createAndRegister(heartbeatRequestManager.getClass())) {
-            completeHeartbeatThrowingWhileHandling(successfulResponse, unexpected);
+            completeHeartbeatThrowingWhileHandling(successfulResponse, handlingError);
 
             assertErrorLogged(logAppender, "Unexpected error while handling " + heartbeatRequestManager.heartbeatRequestName());
         }
-        assertErrorEventCause(unexpected);
+        assertErrorEventCause(handlingError);
         verify(membershipManager).transitionToFatal();
         verify(membershipManager).onHeartbeatFailure(false);
         assertFalse(heartbeatRequestState.requestInFlight(), "The request must not be left in flight");
@@ -309,24 +307,37 @@ abstract class AbstractHeartbeatRequestManagerTest<R extends AbstractResponse> {
      */
     @Test
     public void testUnexpectedErrorWhileFailingMemberIsLogged() {
-        IllegalStateException unexpected = new IllegalStateException("unexpected error handling heartbeat");
+        IllegalStateException handlingError = new IllegalStateException("error handling heartbeat");
         doThrow(new IllegalStateException("Invalid state transition from FENCED to FATAL"))
             .when(membershipManager).transitionToFatal();
 
         try (LogCaptureAppender logAppender = LogCaptureAppender.createAndRegister(heartbeatRequestManager.getClass())) {
-            completeHeartbeatThrowingWhileHandling(true, unexpected);
+            completeHeartbeatThrowingWhileHandling(true, handlingError);
 
             assertErrorLogged(logAppender, "Unexpected error while handling " + heartbeatRequestManager.heartbeatRequestName());
             assertErrorLogged(logAppender, "Unexpected error while failing the member");
         }
-        assertErrorEventCause(unexpected);
+        assertErrorEventCause(handlingError);
+        verify(membershipManager).transitionToFatal();
+        // Failing the member stopped at the failed transition to FATAL.
+        verify(membershipManager, never()).onHeartbeatFailure(false);
+    }
+
+    private static Collection<Arguments> responseAndErrorProvider() {
+        return Arrays.asList(
+            Arguments.of(true, new IllegalStateException("error handling heartbeat")),
+            Arguments.of(false, new IllegalStateException("error handling heartbeat")),
+            Arguments.of(true, new StackOverflowError("error handling heartbeat")),
+            Arguments.of(false, new StackOverflowError("error handling heartbeat")));
     }
 
     /**
      * Sends a heartbeat and completes it with a successful response, or with a request failure, making
      * the handling of it throw the given error.
      */
-    private void completeHeartbeatThrowingWhileHandling(boolean successfulResponse, RuntimeException error) {
+    private void completeHeartbeatThrowingWhileHandling(boolean successfulResponse, Throwable error) {
+        // Make the handling of the response (or of the request failure) throw from the membership
+        // manager call it makes on that path, standing in for a client bug or an unexpected response.
         if (successfulResponse) {
             doThrow(error).when(membershipManager).onHeartbeatSuccess(any());
         } else {
