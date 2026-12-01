@@ -598,7 +598,7 @@ public class StoreChangelogReader implements ChangelogReader {
         final Set<TopicPartition> fetchableChangelogs
     ) {
         // fetching more for a partition whose buffer holds records beyond the limit would only grow the buffer,
-        // so it is paused but stays fetchable: restore still applies its buffered records up to the limit.
+        // so it is paused but stays in fetchableChangelogs: restore still applies its buffered records up to the limit.
         // This is evaluated before every poll, so it also re-pauses partitions resumed by transitToUpdateStandby()
         final Set<TopicPartition> toResume = fetchableChangelogs.stream()
             .filter(partition -> !changelogs.get(partition).hasBufferedRecordsBeyondLimit())
@@ -680,9 +680,8 @@ public class StoreChangelogReader implements ChangelogReader {
             // their limit offsets are not needed, and their tasks shouldn't have their task timeout started when the
             // lookup of committed offsets fails
             //
-            // This update is also what resumes a partition paused by pauseResumePartitions() for having buffered
-            // records beyond the limit. Such a partition always has buffered records, so it passes the check below.
-            // It stays paused until bufferedLimitIndex moves past all of them.
+            // A partition paused for buffered records beyond the limit resumes only through this update.
+            // Such a partition always has buffered records, so the check below never skips the update for it.
             final Set<TopicPartition> changelogsWithLimitOffsets = changelogs.entrySet().stream()
                 .filter(entry -> entry.getValue().stateManager.taskType() == Task.TaskType.STANDBY &&
                     entry.getValue().stateManager.changelogAsSource(entry.getKey()) &&
