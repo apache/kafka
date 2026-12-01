@@ -24,16 +24,15 @@ import java.util.Optional;
 /**
  * An immutable snapshot of the mirror metadata of a partition.
  *
- * @param state          The mirror partition state.
- * @param stateEpoch     The current state epoch for the partition, which tells when the cached metadata can be safely
- *                       updated.
+ * @param state          The {@link MirrorPartitionState}.
+ * @param stateEpoch     The current state epoch for the partition, which tells when the cached metadata
+ *                       can be safely updated.
  * @param lastMirror     The last mirror offset and epoch, or {@link LastMirror#EMPTY} if not available.
- * @param errorMessage   The error message when in {@link MirrorPartitionState#FAILED} state, or empty otherwise.
- * @param retryAttempt   The retry attempt count for the current failure/retry sequence, or 0 if no retries have been
- *                       recorded. {@link #NON_RETRYABLE_ERROR} indicates a non-retryable failure. The count is
- *                       preserved when recovering from {@link MirrorPartitionState#FAILED}.
- * @param previousState  The mirror partition state before entering {@link MirrorPartitionState#FAILED},
- *                       or {@link MirrorPartitionState#UNKNOWN} if not recorded.
+ * @param errorMessage   The error message when in {@code FAILED} state, or empty otherwise.
+ * @param retryAttempt   The retry attempt count for the current failure/retry sequence, or 0 if no retries have
+ *                       been recorded. {@link #NON_RETRYABLE_ERROR} indicates a non-retryable failure. The count
+ *                       is preserved when recovering from {@code FAILED}.
+ * @param previousState  The mirror partition state before entering {@code FAILED}, or {@code UNKNOWN} if not recorded.
  */
 public record MirrorPartitionMetadata(
         MirrorPartitionState state,
@@ -137,22 +136,23 @@ public record MirrorPartitionMetadata(
         /**
          * Transitions metadata to the given state and computes error-related fields.
          *
-         * <p>When entering {@link MirrorPartitionState#FAILED}, sets the error message, computes the next retry attempt
-         * count, and records the previous state. If the partition is already in FAILED, the previous state is
-         * preserved across consecutive failures.
+         * <p>When entering {@code FAILED}, sets the error message, computes the next retry attempt count, and records
+         * the previous state. If the partition is already in {@code FAILED}, the previous state is preserved across
+         * consecutive failures.
          *
-         * <p>When entering {@link MirrorPartitionState#STOPPED} or {@link MirrorPartitionState#PAUSED}, or when
-         * transitioning between non-FAILED states, clears all error fields.
+         * <p>When entering {@code STOPPED} or {@code PAUSED}, or when transitioning between non-FAILED states, clears
+         * all error fields.
          *
-         * <p>When recovering from FAILED, preserves the retry count and previous state, and clears the error message.
+         * <p>When recovering from {@code FAILED}, preserves the retry metadata for automatic retries. Manual recovery
+         * must additionally call {@link Builder#withFailedStateReset()} to reset the retry attempt count.
          *
          * @param targetState        the target state of the transition.
          * @param targetStateEpoch   the state epoch for the transition.
          * @param errorMessage       the error message to record, or empty if none.
-         * @param nonRetryable       whether the error is non-retryable (only relevant when entering FAILED).
-         * @param maxRetryAttempts   the upper bound for the retry attempt count (only relevant when entering FAILED).
+         * @param nonRetryable       whether the error is non-retryable.
+         * @param maxRetryAttempts   the upper bound for the retry attempt count.
          * @throws IllegalStateException if the transition is invalid.
-         * @throws IllegalArgumentException if maxRetryAttempts is negative when entering FAILED.
+         * @throws IllegalArgumentException if maxRetryAttempts is negative when entering {@code FAILED}.
          */
         public Builder withStateTransition(MirrorPartitionState targetState,
                                            int targetStateEpoch,
@@ -220,21 +220,23 @@ public record MirrorPartitionMetadata(
      * Checks whether a transition from {@code currentState} to {@code targetState} is valid according to the
      * mirror partition state machine defined in KIP-1279.
      *
-     * <p>Self-transitions are always valid, and any state can transition to {@link MirrorPartitionState#FAILED}.
-     * A transition out of FAILED is only permitted to the recorded previous state, provided that the
-     * previous state is known. If the previous state is {@link MirrorPartitionState#UNKNOWN}, no
-     * transition out of FAILED is allowed, except a self-transition.
+     * <p>Self-transitions are always valid, and any state except {@code UNKNOWN} can transition to {@code FAILED}.
+     * A transition out of {@code FAILED} is only permitted to the recorded previous state, provided that the
+     * previous state is known.
      *
-     * <p>In particular, a partition cannot transition directly from FAILED to STOPPED unless its
-     * previous state was already STOPPED. Otherwise, it must recover to its previous state and follow
-     * the normal stopping sequence through {@link MirrorPartitionState#STOPPING}.
+     * <p>Additionally, a partition in {@code FAILED} whose previous state was {@code MIRRORING} or {@code PAUSED}
+     * may transition directly to {@code STOPPING}, so it can be stopped without recovering to a state that may
+     * immediately fail again (e.g. when the source cluster is unreachable).
      *
-     * @param previousState   the state recorded before entering FAILED.
+     * <p>A partition cannot transition directly from {@code FAILED} to {@code STOPPED}; it must go through
+     * {@code STOPPING} first to ensure the cleanup sequence runs.
+     *
+     * @param previousState   the state recorded before entering {@code FAILED}.
      * @param currentState    the current state.
      * @param targetState     the desired target state.
      * @return {@code true} if the transition is valid, {@code false} otherwise.
      */
-    @SuppressWarnings("cyclomaticComplexity")
+    @SuppressWarnings({"NPathComplexity", "CyclomaticComplexity"})
     private static boolean isValidStateTransition(MirrorPartitionState previousState,
                                                   MirrorPartitionState currentState,
                                                   MirrorPartitionState targetState) {
@@ -247,9 +249,15 @@ public record MirrorPartitionMetadata(
         }
 
         if (currentState == MirrorPartitionState.FAILED) {
-            return previousState != null
-                    && previousState != MirrorPartitionState.UNKNOWN
-                    && targetState == previousState;
+            if (previousState == null || previousState == MirrorPartitionState.UNKNOWN) {
+                return false;
+            }
+            if (targetState == previousState) {
+                return true;
+            }
+            return targetState == MirrorPartitionState.STOPPING
+                    && (previousState == MirrorPartitionState.MIRRORING
+                            || previousState == MirrorPartitionState.PAUSED);
         }
 
         return switch (targetState) {
@@ -264,7 +272,7 @@ public record MirrorPartitionMetadata(
             case STOPPING -> currentState == MirrorPartitionState.MIRRORING
                     || currentState == MirrorPartitionState.PAUSED;
             case STOPPED -> currentState == MirrorPartitionState.STOPPING;
-            case FAILED -> true;
+            case FAILED -> currentState != MirrorPartitionState.UNKNOWN;
             default -> false;
         };
     }
