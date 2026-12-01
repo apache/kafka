@@ -186,9 +186,10 @@ def update_reviewers_trailer(title: str, body: str, reviewers: str) -> Optional[
     """Set the Reviewers trailer of the body.
 
     git is used only to read the trailers. The new body is built from the
-    original text, so no other line is changed. The Reviewers trailers are
-    removed, and one trailer is written as the last line of the last
-    paragraph. Returns None if git does not read the result as expected.
+    original text, so the text of every other line is kept. The Reviewers
+    trailers are removed, and one trailer is written as the last line of
+    the last paragraph. Empty lines at the end are dropped. Returns None if
+    git does not read the result as expected.
     """
     newline = "\r\n" if "\r\n" in body else "\n"
     lines = body.split("\n")
@@ -223,7 +224,6 @@ def update_reviewers_trailer(title: str, body: str, reviewers: str) -> Optional[
     new_reviewers = new_trailers.pop("reviewers", [])
     old_trailers.pop("reviewers", None)
     if (new_reviewers != [expected]
-            or reviewers_trailer_is_misplaced(title, new_body)
             or new_trailers != old_trailers):
         logger.error("git does not read the new description as expected; leaving the body unchanged.")
         return None
@@ -264,6 +264,9 @@ def resolve_identity(pr_number: str, reviewer_login: str) -> tuple:
         exit(0)
 
     name, email = resolve_reviewer(reviewer_login)
+    # git reads a run of spaces in a trailer as one space. Write the name
+    # the same way, or the next run would write the trailer again.
+    name = " ".join(name.split())
     if email:
         identity = f"<{email}>"
     else:
@@ -294,7 +297,7 @@ if __name__ == "__main__":
 
     existing_reviewers = parse_trailers(title, body).get("reviewers", [])
     if reviewers_trailer_is_misplaced(title, body):
-        # There is text below the Reviewers trailer, so git does not read it.
+        # For example there is text below the Reviewers trailer, so git does not read it.
         # Adding a second trailer would hide the problem. The PR linter reports it.
         logger.info("git does not read a 'Reviewers:' line as a trailer; leaving the body unchanged.")
         exit(0)

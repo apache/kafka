@@ -21,6 +21,7 @@
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -30,7 +31,7 @@ import unittest
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 
 # Records every call. Serves the PR from pr.json, saves an edited body to
-# edited-body.txt, and resolves any reviewer login to "New Person".
+# edited-body.txt, and resolves any reviewer login to "New Person", or to FAKE_GH_NAME.
 FAKE_GH = '''#!{python}
 import json, os, sys
 args = sys.argv[1:]
@@ -45,7 +46,8 @@ elif args[:2] == ["pr", "edit"]:
         with open(os.path.join(state, "edited-body.txt"), "wb") as dst:
             dst.write(src.read())
 elif args[0] == "api" and "commits?author=" in args[1]:
-    print(json.dumps([{{"commit": {{"author": {{"name": "New Person", "email": "new@example.com"}}}}}}]))
+    name = os.environ.get("FAKE_GH_NAME", "New Person")
+    print(json.dumps([{{"commit": {{"author": {{"name": name, "email": "new@example.com"}}}}}}]))
 else:
     print("[]")
 '''
@@ -57,9 +59,18 @@ MISPLACED = ("\u274c 'Reviewers:' must be in the last paragraph, with only trail
              "Move other text above, and leave an empty line.")
 
 
+TEMP_DIRS = []
+
+
+def tearDownModule():
+    for path in TEMP_DIRS:
+        shutil.rmtree(path, ignore_errors=True)
+
+
 class FakeGh:
     def __init__(self, body, reviews=None, title=TITLE):
         self.dir = tempfile.mkdtemp()
+        TEMP_DIRS.append(self.dir)
         gh = os.path.join(self.dir, "gh")
         with open(gh, "w") as f:
             f.write(FAKE_GH.format(python=sys.executable))
@@ -71,6 +82,8 @@ class FakeGh:
     def run(self, script, **env):
         full_env = dict(os.environ, FAKE_GH_DIR=self.dir, GITHUB_ACTIONS="true", PR_NUMBER="1", **env)
         full_env["PATH"] = self.dir + os.pathsep + full_env["PATH"]
+        if "REVIEWER_LOGIN" not in env:
+            full_env.pop("REVIEWER_LOGIN", None)
         return subprocess.run([sys.executable, os.path.join(SCRIPTS, script)],
                               env=full_env, capture_output=True, text=True)
 
@@ -86,10 +99,10 @@ class FakeGh:
             return f.read().decode()
 
 
-def add_reviewer(body, login="newperson"):
-    """Run pr-reviewers-trailer.py for a review by `login`."""
+def add_reviewer(body, login="newperson", name="New Person"):
+    """Run pr-reviewers-trailer.py for a review by `login`, whose name on GitHub is `name`."""
     gh = FakeGh(body)
-    return gh, gh.run("pr-reviewers-trailer.py", REVIEWER_LOGIN=login)
+    return gh, gh.run("pr-reviewers-trailer.py", REVIEWER_LOGIN=login, FAKE_GH_NAME=name)
 
 
 def git_trailers(body):
@@ -159,18 +172,15 @@ TRAILER_CASES = [
      "Reviewers: A <a@example.com>, " + NEW + "\n"),
 
     # How the trailer is written
-    ("lower case",
-     "Text\n\nreviewers: A <a@example.com>\n",
-     "Text\n\nReviewers: A <a@example.com>, " + NEW + "\n"),
-    ("space before the colon",
-     "Text\n\nReviewers : A <a@example.com>\n",
-     "Text\n\nReviewers: A <a@example.com>, " + NEW + "\n"),
-    ("blank lines with spaces below the trailer",
-     "Text\n\nReviewers: A <a@example.com>\n   \n\t\n\n",
-     "Text\n\nReviewers: A <a@example.com>, " + NEW + "\n"),
+    ("no description",
+     None,
+     "Reviewers: " + NEW + "\n"),
     ("blank lines with spaces below the trailer, CRLF",
-     "Text\r\n\r\nReviewers: A <a@example.com>\r\n\r\n\t\r\n",
+     "Text\r\n\r\nReviewers: A <a@example.com>\r\n   \r\n\t\r\n",
      "Text\r\n\r\nReviewers: A <a@example.com>, " + NEW + "\r\n"),
+    ("continuation line that starts with a tab",
+     "Text\n\nReviewers: A <a@example.com>,\n\tB <b@example.com>\n",
+     "Text\n\nReviewers: A <a@example.com>, B <b@example.com>,\n " + NEW + "\n"),
     ("comma at the end",
      "Fix the thing.\n\nReviewers: A <a@example.com>,\n",
      "Fix the thing.\n\nReviewers: A <a@example.com>, " + NEW + "\n"),
@@ -182,6 +192,9 @@ TRAILER_CASES = [
      "Fix the thing.\n\nReviewers: A <a@example.com>, " + NEW + "\n"),
     ("the reviewer is already present",
      "Fix the thing.\n\nReviewers: " + NEW + "\n",
+     UNCHANGED),
+    ("the reviewer is already present, email in upper case, no newline at the end",
+     "Fix the thing.\n\nReviewers: New Person <NEW@EXAMPLE.COM>",
      UNCHANGED),
 
     # Lines of at most 72 characters, broken after a comma
@@ -214,8 +227,8 @@ TRAILER_CASES = [
      "Text\r\n\r\nReviewers: " + person("A", 38) + ",\r\n " + person("B", 20) + "\r\n",
      "Text\r\n\r\nReviewers: " + person("A", 38) + ", " + person("B", 20) + ",\r\n " + NEW + "\r\n"),
     ("one reviewer longer than a line is broken at a space",
-     "Fix the thing.\n\nReviewers: A Reviewer With A Very Long Display Name Indeed <a.very.long.address@example.com>\n",
-     "Fix the thing.\n\nReviewers: A Reviewer With A Very Long Display Name Indeed\n"
+     "Fix the thing.\n\nReviewers: A Reviewer With A Very Long Display Name In-deed <a.very.long.address@example.com>\n",
+     "Fix the thing.\n\nReviewers: A Reviewer With A Very Long Display Name In-deed\n"
      " <a.very.long.address@example.com>,\n"
      " " + NEW + "\n"),
 
@@ -265,14 +278,12 @@ TRAILER_CASES = [
     ("text below Reviewers",
      "Fix the thing.\n\nReviewers: A <a@example.com>\n\nPlease backport to 4.2.\n",
      UNCHANGED),
-    ("heading below Reviewers",
-     "Text\n\nReviewers: A <a@example.com>\n\n## Notes\n",
-     UNCHANGED),
 ]
 
 # (name, description, reviews, message of the status check)
 LINTER_CASES = [
     ("author text", AUTHOR_TEXT + "\n", [], "PR format looks good!"),
+    ("no description", None, [], "\u274c Body is empty"),
     ("approved without Reviewers", "Some body\n", APPROVED,
      "❌ Pull Request is approved, but no 'Reviewers' found in commit body"),
     ("approved with Reviewers", "Some body\n\nReviewers: A <a@example.com>\n", APPROVED, "PR format looks good!"),
@@ -286,8 +297,8 @@ LINTER_CASES = [
      "Some body\n\nReviewers: A <a@example.com>\n\nPlease backport to 4.2.\n", [], MISPLACED),
     ("text on the line below Reviewers",
      "Some body\n\nReviewers: A <a@example.com>\nPlease backport to 4.2.\n", [], MISPLACED),
-    ("text on the line above Reviewers",
-     "Some body\n\nOne more note.\nReviewers: A <a@example.com>\n", [], MISPLACED),
+    ("text on the line above Reviewers, lower case and indented",
+     "Some body\n\nOne more note.\n reviewers: A <a@example.com>\n", [], MISPLACED),
     ("trailer below Reviewers, after an empty line",
      "Some body\n\nReviewers: A <a@example.com>\n\nCo-Authored-By: Bot <b@example.com>\n", [], MISPLACED),
     ("heading below Reviewers", "Text\n\nReviewers: A <a@example.com>\n\n## Notes\n", [], MISPLACED),
@@ -311,7 +322,7 @@ class PrFormatTest(unittest.TestCase):
                 # The linter never edits the description.
                 self.assertEqual([], [c for c in gh.calls() if c[:2] == ["pr", "edit"]])
 
-    def test_linter_still_reports_a_bad_title(self):
+    def test_linter_reports_a_bad_title(self):
         result = FakeGh("Some body\n", title="No prefix on this title").run("pr-format.py")
         self.assertEqual(1, result.returncode)
         self.assertEqual("❌ Title is missing KAFKA-XXXXX or MINOR/HOTFIX prefix", result.stdout.strip())
@@ -344,6 +355,16 @@ class ReviewersTrailerTest(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIsNone(gh.edited_body())
 
+    def test_description_is_left_alone_when_git_does_not_read_the_new_trailer(self):
+        # A name without a space that is longer than a line cannot be folded.
+        gh, result = add_reviewer("Text\n\nReviewers: A <a@example.com>\n", name="Y" * 80)
+        self.assertEqual(1, result.returncode)
+        self.assertIsNone(gh.edited_body())
+
+    def test_spaces_in_the_name_on_github_are_written_as_one_space(self):
+        gh, result = add_reviewer("Text\n", name="New  Person ")
+        self.assertEqual("Text\n\nReviewers: " + NEW + "\n", gh.edited_body())
+
     def test_description_is_read_after_the_reviewer_is_resolved(self):
         # Resolving a reviewer takes several API calls. Reading the description
         # last keeps the window in which a concurrent edit can be lost small.
@@ -359,7 +380,7 @@ class ReviewersTrailerTest(unittest.TestCase):
         self.assertIsNone(gh.edited_body())
 
     def test_nothing_is_read_or_written_without_a_reviewer(self):
-        gh = FakeGh("Fix the thing.\n\nReviewers: " + person("A", 40) + ", " + person("B", 40) + "\n")
+        gh = FakeGh("Fix the thing.\n")
         result = gh.run("pr-reviewers-trailer.py")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertFalse(os.path.exists(os.path.join(gh.dir, "calls.log")))

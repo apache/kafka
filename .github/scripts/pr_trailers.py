@@ -64,7 +64,7 @@ def reviewers_trailer_is_misplaced(title: str, body: str) -> bool:
     """True if a "Reviewers:" line is not a trailer in the last paragraph.
 
     git reads trailers only from the last paragraph. A "Reviewers:" line
-    anywhere else is plain text, and the people on it get no credit.
+    anywhere else is plain text for git.
     """
     lines = body.split("\n")
     # A "Reviewers:" line with no value is not counted. git drops an empty trailer.
