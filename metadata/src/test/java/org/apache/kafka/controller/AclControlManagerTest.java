@@ -34,7 +34,6 @@ import org.apache.kafka.common.resource.PatternType;
 import org.apache.kafka.common.resource.ResourcePattern;
 import org.apache.kafka.common.resource.ResourcePatternFilter;
 import org.apache.kafka.common.resource.ResourceType;
-import org.apache.kafka.common.test.api.Flaky;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.metadata.RecordTestUtils;
 import org.apache.kafka.metadata.authorizer.AclMutator;
@@ -398,7 +397,6 @@ public class AclControlManagerTest {
         assertEquals(2, deleteAclResultsBothFilters.response().size());
     }
 
-    @Flaky("KAFKA-19513")
     @Test
     public void testDeleteExceedsMaxRecords() {
         AclControlManager manager = new AclControlManager.Builder().setMaxRecordsPerBatch(CONTROLLER_MAX_RECORDS_PER_BATCH_DEFAULT).build();
@@ -415,7 +413,7 @@ public class AclControlManagerTest {
                     ResourceType.TOPIC,
                     "mytopic_" + i,
                     PatternType.LITERAL,
-                    "User:alice",
+                    i % 2 == 0 ? "User:alice" : "User:bob",
                     "127.0.0.1",
                     AclOperation.READ,
                     AclPermissionType.ALLOW));
@@ -443,12 +441,10 @@ public class AclControlManagerTest {
         RecordTestUtils.replayAll(manager, secondCreateResult.records());
         assertFalse(manager.idToAcl().isEmpty());
 
-        ArrayList<AclBindingFilter> filters = new ArrayList<>();
-        for (int i = 0; i < CONTROLLER_MAX_RECORDS_PER_BATCH_DEFAULT + 2; i++) {
-            filters.add(new AclBindingFilter(
-                new ResourcePatternFilter(ResourceType.TOPIC, "mytopic_" + i, PatternType.LITERAL),
-                AccessControlEntryFilter.ANY));
-        }
+        // each filter alone stays under the limit, and only both filters' records together exceed it
+        var filters = List.of(
+            new AclBindingFilter(ResourcePatternFilter.ANY, new AccessControlEntryFilter("User:alice", null, AclOperation.ANY, AclPermissionType.ANY)),
+            new AclBindingFilter(ResourcePatternFilter.ANY, new AccessControlEntryFilter("User:bob", null, AclOperation.ANY, AclPermissionType.ANY)));
 
         Exception exception = assertThrows(InvalidRequestException.class, () -> manager.deleteAcls(filters));
         assertEquals(BoundedListTooLongException.class, exception.getCause().getClass());
