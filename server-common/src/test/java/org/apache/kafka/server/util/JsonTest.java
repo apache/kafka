@@ -55,13 +55,9 @@ public class JsonTest {
             "  \"null\": null\n" +
             "}";
 
-    private JsonValue parse(String s) throws JsonProcessingException {
-        return Json.tryParseFull(s);
-    }
-
     @Test
     public void testAsJsonObject() throws JsonProcessingException {
-        JsonObject parsed = parse(JSON).asJsonObject();
+        JsonObject parsed = Json.tryParseFull(JSON).asJsonObject();
         JsonValue obj = parsed.apply("object");
         assertEquals(obj, obj.asJsonObject());
         assertThrows(JsonMappingException.class, () -> parsed.apply("array").asJsonObject());
@@ -69,14 +65,14 @@ public class JsonTest {
 
     @Test
     public void testAsJsonObjectOption() throws JsonProcessingException {
-        JsonObject parsed = parse(JSON).asJsonObject();
+        JsonObject parsed = Json.tryParseFull(JSON).asJsonObject();
         assertTrue(parsed.apply("object").asJsonObjectOptional().isPresent());
         assertEquals(Optional.empty(), parsed.apply("array").asJsonObjectOptional());
     }
 
     @Test
     public void testAsJsonArray() throws JsonProcessingException {
-        JsonObject parsed = parse(JSON).asJsonObject();
+        JsonObject parsed = Json.tryParseFull(JSON).asJsonObject();
         JsonValue array = parsed.apply("array");
         assertEquals(array, array.asJsonArray());
         assertThrows(JsonMappingException.class, () -> parsed.apply("object").asJsonArray());
@@ -84,56 +80,56 @@ public class JsonTest {
 
     @Test
     public void testAsJsonArrayOption() throws JsonProcessingException {
-        JsonObject parsed = parse(JSON).asJsonObject();
+        JsonObject parsed = Json.tryParseFull(JSON).asJsonObject();
         assertTrue(parsed.apply("array").asJsonArrayOptional().isPresent());
         assertEquals(Optional.empty(), parsed.apply("object").asJsonArrayOptional());
     }
 
     @Test
     public void testJsonObjectGet() throws JsonProcessingException {
-        JsonObject parsed = parse(JSON).asJsonObject();
-        assertEquals(Optional.of(parse("{\"a\":true,\"b\":false}")), parsed.get("object"));
+        JsonObject parsed = Json.tryParseFull(JSON).asJsonObject();
+        assertEquals(Optional.of(Json.tryParseFull("{\"a\":true,\"b\":false}")), parsed.get("object"));
         assertEquals(Optional.empty(), parsed.get("aaaaa"));
     }
 
     @Test
     public void testJsonObjectApply() throws JsonProcessingException {
-        JsonObject parsed = parse(JSON).asJsonObject();
-        assertEquals(parse("{\"a\":true,\"b\":false}"), parsed.apply("object"));
+        JsonObject parsed = Json.tryParseFull(JSON).asJsonObject();
+        assertEquals(Json.tryParseFull("{\"a\":true,\"b\":false}"), parsed.apply("object"));
         assertThrows(JsonMappingException.class, () -> parsed.apply("aaaaaaaa"));
     }
 
     @Test
     public void testJsonArrayIterator() throws JsonProcessingException {
         List<JsonValue> results = new ArrayList<>();
-        parse(JSON).asJsonObject().apply("array").asJsonArray().iterator().forEachRemaining(results::add);
+        Json.tryParseFull(JSON).asJsonObject().apply("array").asJsonArray().iterator().forEachRemaining(results::add);
 
-        List<JsonValue> expected = List.of(parse("4.0"), parse("11.1"), parse("44.5"));
+        List<JsonValue> expected = List.of(Json.tryParseFull("4.0"), Json.tryParseFull("11.1"), Json.tryParseFull("44.5"));
         assertEquals(expected, results);
     }
 
     @Test
     public void testJsonValueEquals() throws JsonProcessingException {
-        assertEquals(parse(JSON), parse(JSON));
-        assertEquals(parse("{\"blue\": true, \"red\": false}"), parse("{\"red\": false, \"blue\": true}"));
-        assertNotEquals(parse("{\"blue\": true, \"red\": true}"), parse("{\"red\": false, \"blue\": true}"));
+        assertEquals(Json.tryParseFull(JSON), Json.tryParseFull(JSON));
+        assertEquals(Json.tryParseFull("{\"blue\": true, \"red\": false}"), Json.tryParseFull("{\"red\": false, \"blue\": true}"));
+        assertNotEquals(Json.tryParseFull("{\"blue\": true, \"red\": true}"), Json.tryParseFull("{\"red\": false, \"blue\": true}"));
 
-        assertEquals(parse("[1, 2, 3]"), parse("[1, 2, 3]"));
-        assertNotEquals(parse("[1, 2, 3]"), parse("[2, 1, 3]"));
+        assertEquals(Json.tryParseFull("[1, 2, 3]"), Json.tryParseFull("[1, 2, 3]"));
+        assertNotEquals(Json.tryParseFull("[1, 2, 3]"), Json.tryParseFull("[2, 1, 3]"));
 
-        assertEquals(parse("1344"), parse("1344"));
-        assertNotEquals(parse("1344"), parse("144"));
+        assertEquals(Json.tryParseFull("1344"), Json.tryParseFull("1344"));
+        assertNotEquals(Json.tryParseFull("1344"), Json.tryParseFull("144"));
     }
 
     @Test
     public void testJsonValueHashCode() throws JsonProcessingException {
-        assertEquals(new ObjectMapper().readTree(JSON).hashCode(), parse(JSON).hashCode());
+        assertEquals(new ObjectMapper().readTree(JSON).hashCode(), Json.tryParseFull(JSON).hashCode());
     }
 
     @Test
     public void testJsonValueToString() throws JsonProcessingException {
         String js = "{\"boolean\":false,\"int\":1234,\"array\":[4.0,11.1,44.5],\"object\":{\"a\":true,\"b\":false}}";
-        assertEquals(js, parse(js).toString());
+        assertEquals(js, Json.tryParseFull(js).toString());
     }
 
     @Test
@@ -205,12 +201,12 @@ public class JsonTest {
         assertToFails(DecodeJson.decodeOptional(new DecodeJson.DecodeString()), jsonObject -> jsonObject.get("int").get());
     }
     private <T> void assertTo(T expected, DecodeJson<T> decodeJson, Function<JsonObject, JsonValue> jsonValue) throws JsonProcessingException {
-        JsonValue parsed = jsonValue.apply(parse(JSON).asJsonObject());
+        JsonValue parsed = jsonValue.apply(Json.tryParseFull(JSON).asJsonObject());
         assertEquals(expected, parsed.to(decodeJson));
     }
 
     private <T> void assertToFails(DecodeJson<T> decoder, Function<JsonObject, JsonValue> jsonValue) throws JsonProcessingException {
-        JsonObject obj = parse(JSON).asJsonObject();
+        JsonObject obj = Json.tryParseFull(JSON).asJsonObject();
         JsonValue parsed = jsonValue.apply(obj);
         assertThrows(JsonMappingException.class, () -> parsed.to(decoder));
     }

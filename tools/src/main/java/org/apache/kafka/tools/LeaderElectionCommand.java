@@ -32,7 +32,6 @@ import org.apache.kafka.server.util.json.DecodeJson;
 import org.apache.kafka.server.util.json.JsonObject;
 import org.apache.kafka.server.util.json.JsonValue;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonMappingException;
 
 import org.slf4j.Logger;
@@ -85,9 +84,9 @@ public class LeaderElectionCommand {
 
         commandOptions.validate();
         ElectionType electionType = commandOptions.getElectionType();
-        Optional<Set<TopicPartition>> jsonFileTopicPartitions =
-            Optional.ofNullable(commandOptions.getPathToJsonFile())
-                .map(LeaderElectionCommand::parseReplicaElectionData);
+        Optional<Set<TopicPartition>> jsonFileTopicPartitions = Optional.empty();
+        if (commandOptions.getPathToJsonFile() != null)
+            jsonFileTopicPartitions = Optional.of(parseReplicaElectionData(commandOptions.getPathToJsonFile()));
 
         Optional<String> topicOption = Optional.ofNullable(commandOptions.getTopic());
         Optional<Integer> partitionOption = Optional.ofNullable(commandOptions.getPartition());
@@ -195,32 +194,15 @@ public class LeaderElectionCommand {
         }
     }
 
-    private static Set<TopicPartition> parseReplicaElectionData(String path) {
-        JsonValue js;
-        try {
-            js = Json.tryParseFull(Utils.readFileAsString(path));
-        } catch (JsonProcessingException e) {
-            throw new AdminOperationException("Replica election data is empty");
-        } catch (IOException e) {
-            throw new RuntimeException(e);
-        }
-        try {
-            return topicPartitions(js);
-        } catch (JsonMappingException e) {
-            throw new RuntimeException(e);
-        }
+    private static Set<TopicPartition> parseReplicaElectionData(String path) throws IOException {
+        return topicPartitions(Json.tryParseFull(Utils.readFileAsString(path)));
     }
 
     private static Set<TopicPartition> topicPartitions(JsonValue js) throws JsonMappingException {
-        return js.asJsonObject().get("partitions")
-            .map(partitionsList -> {
-                try {
-                    return toTopicPartition(partitionsList);
-                } catch (JsonMappingException e) {
-                    throw new RuntimeException(e);
-                }
-            })
-            .orElseThrow(() -> new AdminOperationException("Replica election data is missing \"partitions\" field"));
+        Optional<JsonValue> partitions = js.asJsonObject().get("partitions");
+        if (partitions.isEmpty())
+            throw new AdminOperationException("Replica election data is missing \"partitions\" field");
+        return toTopicPartition(partitions.get());
     }
 
     private static Set<TopicPartition> toTopicPartition(JsonValue partitionsList) throws JsonMappingException {

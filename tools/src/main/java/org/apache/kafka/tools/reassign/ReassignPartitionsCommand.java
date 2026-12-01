@@ -736,7 +736,7 @@ public class ReassignPartitionsCommand {
      * @return                       A tuple of brokers to reassign, topics to reassign
      */
     static Entry<List<Integer>, List<String>> parseGenerateAssignmentArgs(String reassignmentJson,
-                                                                          String brokerList) throws JsonMappingException {
+                                                                          String brokerList) throws JsonProcessingException {
         List<Integer> brokerListToReassign = Stream.of(brokerList.split(",")).map(Integer::parseInt).collect(Collectors.toList());
         Set<Integer> duplicateReassignments = ToolsUtils.duplicates(brokerListToReassign);
         if (!duplicateReassignments.isEmpty())
@@ -1358,13 +1358,8 @@ public class ReassignPartitionsCommand {
         return Json.encodeAsString(results);
     }
 
-    private static List<String> parseTopicsData(String jsonData) throws JsonMappingException {
-        JsonValue js;
-        try {
-            js = Json.tryParseFull(jsonData);
-        } catch (JsonProcessingException e) {
-            throw new AdminOperationException("The input string is not a valid JSON");
-        }
+    private static List<String> parseTopicsData(String jsonData) throws JsonProcessingException {
+        JsonValue js = Json.tryParseFull(jsonData);
         Optional<JsonValue> version = js.asJsonObject().get("version");
         return parseTopicsData(version.isPresent() ? version.get().to(INT) : EARLIEST_TOPICS_JSON_VERSION, js);
     }
