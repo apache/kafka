@@ -994,23 +994,56 @@ class DynamicBrokerConfigTest {
 
     // Reporter implementing only ClientTelemetryExporterProvider
     updateReporter(classOf[TestExporterOnly])
-    verify(telemetryPlugin, Mockito.times(1)).add(ArgumentMatchers.any(classOf[ClientTelemetryExporter]))
+    verify(telemetryPlugin, Mockito.times(1)).add(ArgumentMatchers.eq(classOf[TestExporterOnly].getName), ArgumentMatchers.any(classOf[ClientTelemetryExporter]))
     Mockito.reset(telemetryPlugin)
 
     // Reporter implementing only ClientTelemetryReceiver (deprecated)
     updateReporter(classOf[TestReceiverOnly])
-    verify(telemetryPlugin, Mockito.times(1)).add(ArgumentMatchers.any(classOf[ClientTelemetryReceiver]))
+    verify(telemetryPlugin, Mockito.times(1)).add(ArgumentMatchers.eq(classOf[TestReceiverOnly].getName), ArgumentMatchers.any(classOf[ClientTelemetryReceiver]))
     Mockito.reset(telemetryPlugin)
 
     // Reporter implementing both interfaces => only exporter should be used
     updateReporter(classOf[TestReceiverAndExporter])
-    verify(telemetryPlugin, Mockito.times(1)).add(ArgumentMatchers.any(classOf[ClientTelemetryExporter]))
-    verify(telemetryPlugin, Mockito.never()).add(ArgumentMatchers.any(classOf[ClientTelemetryReceiver]))
+    verify(telemetryPlugin, Mockito.times(1)).add(ArgumentMatchers.eq(classOf[TestReceiverAndExporter].getName), ArgumentMatchers.any(classOf[ClientTelemetryExporter]))
+    verify(telemetryPlugin, Mockito.never()).add(ArgumentMatchers.anyString(), ArgumentMatchers.any(classOf[ClientTelemetryReceiver]))
     Mockito.reset(telemetryPlugin)
 
     // Reporter implementing neither interface => nothing should be added
     updateReporter(classOf[MockMetricsReporter])
-    verifyNoMoreInteractions(telemetryPlugin)
+    verify(telemetryPlugin, Mockito.never()).add(ArgumentMatchers.anyString(), ArgumentMatchers.any(classOf[ClientTelemetryExporter]))
+    verify(telemetryPlugin, Mockito.never()).add(ArgumentMatchers.anyString(), ArgumentMatchers.any(classOf[ClientTelemetryReceiver]))
+  }
+
+  @Test
+  def testClientTelemetryExporterIsRemovedWithReporter(): Unit = {
+    val brokerId = 0
+    val origProps = TestUtils.createBrokerConfig(brokerId, port = 8181)
+    val config = KafkaConfig(origProps)
+    val metrics = mock(classOf[Metrics])
+    val telemetryPlugin = new ClientTelemetryExporterPlugin()
+
+    config.dynamicConfig.initialize(Some(telemetryPlugin))
+    val m = new DynamicMetricsReporters(brokerId, config, metrics, "clusterId")
+    config.dynamicConfig.addReconfigurable(m)
+
+    def updateReporter(reporterClass: Class[_]): Unit = {
+      val props = new Properties()
+      props.put(MetricConfigs.METRIC_REPORTER_CLASSES_CONFIG, reporterClass.getName)
+      config.dynamicConfig.updateDefaultConfig(props)
+    }
+
+    updateReporter(classOf[TestExporterOnly])
+    assertFalse(telemetryPlugin.isEmpty)
+
+    // Replacing the exporter with a reporter that does not support client telemetry must unregister the exporter.
+    updateReporter(classOf[MockMetricsReporter])
+    assertTrue(telemetryPlugin.isEmpty)
+
+    updateReporter(classOf[TestReceiverOnly])
+    assertFalse(telemetryPlugin.isEmpty)
+
+    updateReporter(classOf[MockMetricsReporter])
+    assertTrue(telemetryPlugin.isEmpty)
   }
 
   @Test
