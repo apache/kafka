@@ -396,25 +396,10 @@ public class SharePartitionManager implements AutoCloseable {
     }
 
     /**
-     * The release session method is used to release the session for the memberId of respective group.
-     * The method post removing session also releases acquired records for the respective member.
-     * The method returns a future that will be completed with the release response.
-     *
-     * @param groupId The group id, this is used to identify the share group.
-     * @param memberId The member id is used to identify the client.
-     *
-     * @return A future that will be completed with the release response.
-     */
-    public CompletableFuture<Map<TopicIdPartition, ShareAcknowledgeResponseData.PartitionData>> releaseSession(
-        String groupId,
-        String memberId
-    ) {
-        return releaseSession(groupId, memberId, Optional.empty());
-    }
-
-    /**
      * The release session method is used to release the session for the memberId of respective group,
      * if the session was created by the given client connection.
+     * The method post removing session also releases acquired records for the respective member.
+     * The method returns a future that will be completed with the release response.
      *
      * @param groupId The group id, this is used to identify the share group.
      * @param memberId The member id is used to identify the client.
@@ -427,42 +412,20 @@ public class SharePartitionManager implements AutoCloseable {
         String memberId,
         String clientConnectionId
     ) {
-        return releaseSession(groupId, memberId, Optional.of(clientConnectionId));
-    }
-
-    private CompletableFuture<Map<TopicIdPartition, ShareAcknowledgeResponseData.PartitionData>> releaseSession(
-        String groupId,
-        String memberId,
-        Optional<String> clientConnectionId
-    ) {
         log.trace("Release session request for groupId: {}, memberId: {}", groupId, memberId);
         ShareSessionKey key = shareSessionKey(groupId, memberId);
-        List<TopicIdPartition> topicIdPartitions;
-        synchronized (cache) {
-            if (clientConnectionId.isPresent()) {
-                ShareSession shareSession = cache.get(key);
-                if (shareSession != null && !shareSession.connectionId().equals(clientConnectionId.get())) {
-                    log.error("Share session error for {}: the share session belongs to connection {}, but the request came from connection {}",
-                        key, shareSession.connectionId(), clientConnectionId.get());
-                    return CompletableFuture.failedFuture(Errors.SHARE_SESSION_NOT_FOUND.exception());
-                }
-            }
-            topicIdPartitions = cachedTopicIdPartitionsInShareSession(groupId, memberId);
-            // Remove the share session from the cache.
-            if (cache.remove(key) == null) {
-                log.error("Share session error for {}: no such share session found", key);
-                return CompletableFuture.failedFuture(Errors.SHARE_SESSION_NOT_FOUND.exception());
-            } else {
-                log.debug("Removed share session with key {}", key);
-            }
+        ShareSession removedSession = cache.removeIfConnectionMatches(key, clientConnectionId);
+        if (removedSession == null) {
+            log.debug("Share session error for {}: no such share session found for connection {}", key, clientConnectionId);
+            return CompletableFuture.failedFuture(Errors.SHARE_SESSION_NOT_FOUND.exception());
         }
-
-        return releaseAcquiredRecordsForSession(groupId, memberId, topicIdPartitions);
+        log.debug("Removed share session with key {}", key);
+        return releaseAcquiredRecordsForSession(groupId, memberId, topicIdPartitions(removedSession));
     }
 
     /**
      * Called on a member-leave notification from the share session cache, triggered when a client
-     * connection is detected as disconnected. Unlike {@link #releaseSession(String, String)}, the
+     * connection is detected as disconnected. Unlike {@link #releaseSession(String, String, String)}, the
      * session (and its acquired records) is only released if the session currently cached for
      * {@code groupId}/{@code memberId} still belongs to {@code connectionId}. If the member has
      * already reconnected and established a new session on a different connection, that new session
@@ -584,7 +547,6 @@ public class SharePartitionManager implements AutoCloseable {
         Boolean isAcknowledgeDataPresent,
         String clientConnectionId
     ) {
-        maybeThrowIfConnectionUsedByAnotherSession(groupId, memberId, clientConnectionId);
         ShareFetchContext context;
         // If the request's epoch is FINAL_EPOCH or INITIAL_EPOCH, we should remove the existing sessions. Also, start a
         // new session in case it is INITIAL_EPOCH. Hence, we need to treat them as special cases.
@@ -596,11 +558,7 @@ public class SharePartitionManager implements AutoCloseable {
                     log.error("Share session error for {}: no such share session found", key);
                     throw Errors.SHARE_SESSION_NOT_FOUND.exception();
                 }
-                if (!shareSession.connectionId().equals(clientConnectionId)) {
-                    log.error("Share session error for {}: the share session belongs to connection {}, but the request came from connection {}",
-                        key, shareSession.connectionId(), clientConnectionId);
-                    throw Errors.SHARE_SESSION_NOT_FOUND.exception();
-                }
+                throwIfSessionNotOwnedByConnection(shareSession, clientConnectionId);
                 context = new FinalContext();
             } else {
                 if (isAcknowledgeDataPresent) {
@@ -614,11 +572,10 @@ public class SharePartitionManager implements AutoCloseable {
                 // The remove and the subsequent create must happen atomically under the cache's lock.
                 ShareSessionKey responseShareSessionKey;
                 synchronized (cache) {
+                    maybeThrowIfConnectionUsedByAnotherSession(groupId, memberId, clientConnectionId);
                     ShareSession existingSession = cache.get(key);
-                    if (existingSession != null && !existingSession.connectionId().equals(clientConnectionId)) {
-                        log.debug("Share session error for {}: the share session belongs to connection {}, but the request came from connection {}",
-                            key, existingSession.connectionId(), clientConnectionId);
-                        throw Errors.SHARE_SESSION_NOT_FOUND.exception();
+                    if (existingSession != null) {
+                        throwIfSessionNotOwnedByConnection(existingSession, clientConnectionId);
                     }
                     if (cache.remove(key) != null) {
                         log.debug("Removed share session with key {}", key);
@@ -645,11 +602,7 @@ public class SharePartitionManager implements AutoCloseable {
                     log.error("Share session error for {}: no such share session found", key);
                     throw Errors.SHARE_SESSION_NOT_FOUND.exception();
                 }
-                if (!shareSession.connectionId().equals(clientConnectionId)) {
-                    log.error("Share session error for {}: the share session belongs to connection {}, but the request came from connection {}",
-                        key, shareSession.connectionId(), clientConnectionId);
-                    throw Errors.SHARE_SESSION_NOT_FOUND.exception();
-                }
+                throwIfSessionNotOwnedByConnection(shareSession, clientConnectionId);
                 if (shareSession.epoch != shareSessionEpoch) {
                     log.debug("Share session error for {}: expected epoch {}, but got {} instead", key,
                             shareSession.epoch, shareSessionEpoch);
@@ -684,7 +637,6 @@ public class SharePartitionManager implements AutoCloseable {
             // ShareAcknowledge Request cannot have epoch as INITIAL_EPOCH (0)
             throw Errors.INVALID_SHARE_SESSION_EPOCH.exception();
         } else {
-            maybeThrowIfConnectionUsedByAnotherSession(groupId, memberId, clientConnectionId);
             synchronized (cache) {
                 ShareSessionKey key = shareSessionKey(groupId, memberId);
                 ShareSession shareSession = cache.get(key);
@@ -692,11 +644,7 @@ public class SharePartitionManager implements AutoCloseable {
                     log.debug("Share session error for {}: no such share session found", key);
                     throw Errors.SHARE_SESSION_NOT_FOUND.exception();
                 }
-                if (!shareSession.connectionId().equals(clientConnectionId)) {
-                    log.debug("Share session error for {}: the share session belongs to connection {}, but the request came from connection {}",
-                        key, shareSession.connectionId(), clientConnectionId);
-                    throw Errors.SHARE_SESSION_NOT_FOUND.exception();
-                }
+                throwIfSessionNotOwnedByConnection(shareSession, clientConnectionId);
 
                 if (shareSessionEpoch == ShareRequestMetadata.FINAL_EPOCH) {
                     // If the epoch is FINAL_EPOCH, then return. Do not update the cache.
@@ -709,6 +657,14 @@ public class SharePartitionManager implements AutoCloseable {
                 cache.updateNumPartitions(shareSession);
                 shareSession.epoch = ShareRequestMetadata.nextEpoch(shareSession.epoch);
             }
+        }
+    }
+
+    private void throwIfSessionNotOwnedByConnection(ShareSession shareSession, String clientConnectionId) {
+        if (!shareSession.connectionId().equals(clientConnectionId)) {
+            log.debug("Share session error for {}: the share session belongs to connection {}, but the request came from connection {}",
+                shareSession.key(), shareSession.connectionId(), clientConnectionId);
+            throw Errors.SHARE_SESSION_NOT_FOUND.exception();
         }
     }
 
