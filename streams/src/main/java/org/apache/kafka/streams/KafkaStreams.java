@@ -464,7 +464,7 @@ public class KafkaStreams implements AutoCloseable {
      * Note, this handler must be thread safe, since it will be shared among all threads, and invoked from any
      * thread that encounters such an exception.
      * Using {@link KafkaStreams#close()} within the same thread as the handler callback may result in a deadlock.
-     * either set a flag and move {@code close()} outside or place it using a timeout {@link KafkaStreams#close(Duration)}
+     * Instead, either set a flag and move {@code close()} outside or apply a timeout via {@link KafkaStreams#close(Duration)}.
      *
      * @param userStreamsUncaughtExceptionHandler the uncaught exception handler of type {@link StreamsUncaughtExceptionHandler} for all internal threads
      * @throws IllegalStateException if this {@code KafkaStreams} instance has already been started.
