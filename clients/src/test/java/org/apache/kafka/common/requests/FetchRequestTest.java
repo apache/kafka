@@ -144,10 +144,8 @@ public class FetchRequestTest {
     }
 
     @ParameterizedTest
-    @MethodSource("fetchVersions")
+    @ApiKeyVersionsSource(apiKey = ApiKeys.FETCH, fromVersion = 7)
     public void testForgottenTopics(short version) {
-        // Forgotten topics are not allowed prior to version 7
-        if (version >= 7) {
             TopicPartition topicPartition0 = new TopicPartition("topic", 0);
             TopicPartition topicPartition1 = new TopicPartition("unknownIdTopic", 0);
             Uuid topicId0 = Uuid.randomUuid();
@@ -202,7 +200,6 @@ public class FetchRequestTest {
                 expectedForgottenTopics.add(new TopicIdPartition(tidp.topicId(), new TopicPartition(expectedName, tidp.partition())));
             });
             assertEquals(expectedForgottenTopics, forgottenTopics);
-        }
     }
 
     @ParameterizedTest
