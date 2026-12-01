@@ -102,8 +102,6 @@ public class CreateAclsRequest extends AbstractRequest {
             }
         }
 
-        // Rejects CLUSTER_MIRROR below version 4. Other resource types are not checked because every version supports
-        // them, except USER (version 3+), which was never checked when it was added.
         data.creations().forEach(creation -> RequestUtils.validateAclsResourceType(creation.resourceType(), apiKey(), version()));
 
         final boolean unknown = data.creations().stream().anyMatch(creation ->

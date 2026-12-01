@@ -82,8 +82,6 @@ public class DeleteAclsRequest extends AbstractRequest {
             }
         }
 
-        // Rejects CLUSTER_MIRROR below version 4. Other resource types are not checked because every version supports
-        // them, except USER (version 3+), which was never checked when it was added.
         data.filters().forEach(filter -> RequestUtils.validateAclsResourceType(filter.resourceTypeFilter(), apiKey(), version()));
 
         final boolean unknown = data.filters().stream().anyMatch(filter ->
