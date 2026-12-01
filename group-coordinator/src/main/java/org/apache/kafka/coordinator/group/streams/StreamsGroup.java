@@ -707,8 +707,8 @@ public class StreamsGroup implements Group {
     }
 
     /**
-     * Caches the intermediate assignment derived for the given assignment epoch. This is transient state; it must be
-     * set from the heartbeat path only, never while replaying records.
+     * Caches the intermediate assignment derived for the given assignment epoch. This is transient state, so only the
+     * heartbeat path sets it; replaying records only removes the entry of a removed member, see {@link #removeMember}.
      * <p>
      * The given map is copied, so that the cached assignment is genuinely fixed for its epoch rather than tracking
      * whatever the caller hands over: a refiner that returns the target assignment as-is would otherwise leave the
@@ -750,7 +750,9 @@ public class StreamsGroup implements Group {
         final Map<String, TasksTuple> relabeled = new HashMap<>(cached.assignment());
         relabeled.remove(oldMemberId);
         relabeled.put(newMemberId, refinedTasks);
-        this.refinedAssignment.set(new RefinedAssignment(cached.assignmentEpoch(), Map.copyOf(relabeled)));
+        this.refinedAssignment.set(
+            new RefinedAssignment(cached.assignmentEpoch(), Collections.unmodifiableMap(relabeled))
+        );
     }
 
     /**
@@ -767,7 +769,9 @@ public class StreamsGroup implements Group {
         }
         final Map<String, TasksTuple> remaining = new HashMap<>(cached.assignment());
         remaining.remove(memberId);
-        this.refinedAssignment.set(new RefinedAssignment(cached.assignmentEpoch(), Map.copyOf(remaining)));
+        this.refinedAssignment.set(
+            new RefinedAssignment(cached.assignmentEpoch(), Collections.unmodifiableMap(remaining))
+        );
     }
 
     /**
