@@ -23,6 +23,7 @@
   // Version 2 enables flexible versions.
   // Version 3 adds the user resource type.
   // Version 4 adds the cluster mirror resource type (KIP-1279).
+  "latestVersionUnstable": true,
   "validVersions": "1-4",
   "flexibleVersions": "2+",
   "headerVersions": {
