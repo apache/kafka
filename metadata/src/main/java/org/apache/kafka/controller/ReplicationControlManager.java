@@ -124,7 +124,6 @@ import java.util.function.Supplier;
 
 import static org.apache.kafka.clients.admin.AlterConfigOp.OpType.SET;
 import static org.apache.kafka.common.config.ConfigResource.Type.TOPIC;
-import static org.apache.kafka.common.config.TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG;
 import static org.apache.kafka.common.protocol.Errors.FENCED_LEADER_EPOCH;
 import static org.apache.kafka.common.protocol.Errors.INELIGIBLE_REPLICA;
 import static org.apache.kafka.common.protocol.Errors.INVALID_REQUEST;
@@ -2502,7 +2501,7 @@ public class ReplicationControlManager {
     }
 
     private int getTopicMinIsr(String topicName) {
-        return Integer.parseInt(configurationControl.getTopicConfig(topicName, MIN_IN_SYNC_REPLICAS_CONFIG).value());
+        return configurationControl.minInsyncReplicasForTopic(topicName);
     }
 
     /**

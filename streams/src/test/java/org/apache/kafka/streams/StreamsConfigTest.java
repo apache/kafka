@@ -288,6 +288,22 @@ public class StreamsConfigTest {
     }
 
     @Test
+    public void shouldIgnoreWhitespaceWhenComparingSegmentSizeWithBatchSize() {
+        props.put(StreamsConfig.topicPrefix(TopicConfig.SEGMENT_BYTES_CONFIG), "1048576 ");
+        props.put(StreamsConfig.producerPrefix(ProducerConfig.BATCH_SIZE_CONFIG), " 1024");
+        new StreamsConfig(props).getMainConsumerConfigs(groupId, clientId, threadIdx);
+
+        props.put(StreamsConfig.producerPrefix(ProducerConfig.BATCH_SIZE_CONFIG), " 1048577");
+        final StreamsConfig invalidConfig = new StreamsConfig(props);
+        assertThrows(IllegalArgumentException.class,
+            () -> invalidConfig.getMainConsumerConfigs(groupId, clientId, threadIdx));
+
+        // Numbers of other types were accepted before, and still are.
+        props.put(StreamsConfig.producerPrefix(ProducerConfig.BATCH_SIZE_CONFIG), 1024L);
+        new StreamsConfig(props).getMainConsumerConfigs(groupId, clientId, threadIdx);
+    }
+
+    @Test
     public void testGetMainConsumerConfigsWithMainConsumerOverriddenPrefix() {
         props.put(StreamsConfig.consumerPrefix(ConsumerConfig.MAX_POLL_RECORDS_CONFIG), "5");
         props.put(StreamsConfig.mainConsumerPrefix(ConsumerConfig.MAX_POLL_RECORDS_CONFIG), "50");
@@ -2252,6 +2268,13 @@ public class StreamsConfigTest {
         props.put(TRANSACTIONAL_STATE_STORES_CONFIG, true);
         streamsConfig = new StreamsConfig(props);
         assertTrue(streamsConfig.getBoolean(TRANSACTIONAL_STATE_STORES_CONFIG));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"true", " true", "true ", "TRUE"})
+    public void shouldEnableTransactionalStateStoresInTopologyConfigWithWhitespace(final String value) {
+        props.put(TRANSACTIONAL_STATE_STORES_CONFIG, value);
+        assertTrue(new TopologyConfig(new StreamsConfig(props)).transactionalStateStoresEnabled);
     }
 
     /**
