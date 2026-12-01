@@ -139,11 +139,12 @@ squash commit message, so the PR body does not need to be reformatted beforehand
 GitHub does not indent the lines it wraps. A wrapped "Reviewers:" trailer without
 indentation is no longer a git trailer. For that reason pr-reviewers-trailer.py writes
 the trailer already folded, with a leading space on each continuation line. It runs
-when someone reviews or comments, and also when the PR body is edited.
+when someone reviews or comments. It is the only script that edits the PR body, and
+it only changes the "Reviewers:" trailer.
 
 To add a reviewer by hand, write the names after "Reviewers:" in the last paragraph,
-separated by commas. The script takes care of the line breaks. If the last
-paragraph has more than one "Reviewers:" line, the script joins them into one.
+separated by commas. The next review or comment makes the script write the trailer
+again. It then folds long lines, and it joins several "Reviewers:" lines into one.
 
 The scripts have tests that run without network access. The
 [pr-scripts-test.yml](pr-scripts-test.yml) workflow runs them when the scripts change.

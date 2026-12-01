@@ -20,9 +20,8 @@
 # (the PR linter) is separate and read-only.
 #
 # Reads PR_NUMBER and REVIEWER_LOGIN from the environment. Expects the `gh`
-# CLI and `git` to be available. With REVIEWER_LOGIN it adds that reviewer,
-# unless the reviewer is the PR author. Without REVIEWER_LOGIN it adds nobody
-# and only writes the existing trailer in the standard format.
+# CLI and `git` to be available. No-op (exit 0) when REVIEWER_LOGIN is unset
+# or equal to the PR author.
 
 import json
 import logging
@@ -279,20 +278,14 @@ if __name__ == "__main__":
     folds the trailer if it has a line longer than 72 characters.
     Approvals are review events too, so approvers are credited the same way.
     The PR author is never added as their own reviewer.
-
-    Without REVIEWER_LOGIN the script adds nobody. It only writes the
-    existing Reviewers trailer in the standard format. This runs when the
-    description is edited, so a trailer typed by hand is folded before the merge.
     """
     pr_number = get_env("PR_NUMBER")
     reviewer_login = get_env("REVIEWER_LOGIN")
-    if not pr_number:
-        logger.info("PR_NUMBER is required; nothing to do.")
+    if not pr_number or not reviewer_login:
+        logger.info("PR_NUMBER and REVIEWER_LOGIN are both required; nothing to do.")
         exit(0)
 
-    resolved = identity = None
-    if reviewer_login:
-        resolved, identity = resolve_identity(pr_number, reviewer_login)
+    resolved, identity = resolve_identity(pr_number, reviewer_login)
     # Read the body only now. Resolving the reviewer takes several API calls,
     # and an edit made between reading the body and writing it back is lost.
     gh_json = gh_pr_view(pr_number, "title,body")
@@ -305,20 +298,8 @@ if __name__ == "__main__":
         # Adding a second trailer would hide the problem. The PR linter reports it.
         logger.info("git does not read a 'Reviewers:' line as a trailer; leaving the body unchanged.")
         exit(0)
-    names = reviewer_names(existing_reviewers)
-    new_value = ", ".join(names)
-    if not reviewer_login:
-        if not names:
-            logger.info("No Reviewers trailer to format; nothing to do.")
-            exit(0)
-        newline = "\r\n" if "\r\n" in body else "\n"
-        standard = newline + fold_reviewers(new_value).replace("\n", newline) + newline
-        if len(existing_reviewers) == 1 and standard in newline + body.rstrip() + newline:
-            # Only the trailer text matters here. Do not touch a description
-            # whose trailer already has the standard format.
-            logger.info("Reviewers trailer already has the standard format; nothing to do.")
-            exit(0)
-    elif already_exists(identity, existing_reviewers):
+    new_value = ", ".join(reviewer_names(existing_reviewers))
+    if already_exists(identity, existing_reviewers):
         logger.info(f"Reviewer {resolved} already present.")
     else:
         new_value = f"{new_value}, {resolved}" if new_value else resolved
