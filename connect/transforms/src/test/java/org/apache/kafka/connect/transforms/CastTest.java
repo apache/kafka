@@ -101,6 +101,11 @@ public class CastTest {
     }
 
     @Test
+    public void testConfigOnlySeparator() {
+        assertThrows(ConfigException.class, () -> xformKey.configure(Map.of(Cast.SPEC_CONFIG, ":")));
+    }
+
+    @Test
     public void castNullValueRecordWithSchema() {
         xformValue.configure(Map.of(Cast.SPEC_CONFIG, "foo:int64"));
         SourceRecord original = new SourceRecord(null, null, "topic", 0,

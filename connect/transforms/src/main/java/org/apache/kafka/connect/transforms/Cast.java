@@ -386,7 +386,7 @@ public abstract class Cast<R extends ConnectRecord<R>> implements Transformation
         boolean isWholeValueCast = false;
         for (String mapping : mappings) {
             final String[] parts = mapping.split(":");
-            if (parts.length > 2) {
+            if (parts.length == 0 || parts.length > 2) {
                 throw new ConfigException(ReplaceField.ConfigName.RENAMES, mappings, "Invalid rename mapping: " + mapping);
             }
             if (parts.length == 1) {
