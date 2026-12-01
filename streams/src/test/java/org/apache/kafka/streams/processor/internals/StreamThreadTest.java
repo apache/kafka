@@ -315,7 +315,7 @@ public class StreamThreadTest {
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
 
-        stateDirectory = new StateDirectory(config, mockTime, true, false);
+        stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
             StreamsMetadataState.UNKNOWN_HOST,
@@ -999,7 +999,7 @@ public class StreamThreadTest {
 
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
-        stateDirectory = new StateDirectory(config, mockTime, true, false);
+        stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
             StreamsMetadataState.UNKNOWN_HOST,
@@ -1064,7 +1064,7 @@ public class StreamThreadTest {
 
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
-        stateDirectory = new StateDirectory(config, mockTime, true, false);
+        stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
             StreamsMetadataState.UNKNOWN_HOST,
@@ -1578,7 +1578,7 @@ public class StreamThreadTest {
             new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime);
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
-        stateDirectory = new StateDirectory(config, mockTime, true, false);
+        stateDirectory = new StateDirectory(config, mockTime, true);
 
         final TaskManager taskManager = new TaskManager(
             new MockTime(),
@@ -2140,7 +2140,7 @@ public class StreamThreadTest {
 
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
-        stateDirectory = new StateDirectory(config, mockTime, true, false);
+        stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
             StreamsMetadataState.UNKNOWN_HOST,
@@ -2613,7 +2613,7 @@ public class StreamThreadTest {
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
 
-        stateDirectory = new StateDirectory(config, mockTime, true, false);
+        stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
             StreamsMetadataState.UNKNOWN_HOST,
@@ -4195,7 +4195,7 @@ public class StreamThreadTest {
         final TopologyMetadata topologyMetadata = new TopologyMetadata(topologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
 
-        stateDirectory = new StateDirectory(config, mockTime, true, false);
+        stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
             StreamsMetadataState.UNKNOWN_HOST,
@@ -4254,7 +4254,7 @@ public class StreamThreadTest {
         final TopologyMetadata topologyMetadata = new TopologyMetadata(topologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
 
-        stateDirectory = new StateDirectory(config, mockTime, true, false);
+        stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
             StreamsMetadataState.UNKNOWN_HOST,
@@ -4325,7 +4325,7 @@ public class StreamThreadTest {
         final TopologyMetadata topologyMetadata = new TopologyMetadata(topologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
 
-        stateDirectory = new StateDirectory(config, mockTime, true, false);
+        stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
             StreamsMetadataState.UNKNOWN_HOST,
@@ -5134,7 +5134,7 @@ public class StreamThreadTest {
     }
 
     private void setupInternalTopologyWithoutState(final StreamsConfig config) {
-        stateDirectory = new StateDirectory(config, mockTime, true, false);
+        stateDirectory = new StateDirectory(config, mockTime, true);
         internalTopologyBuilder.addSource(null, "source1", null, null, null, topic1);
         internalTopologyBuilder.addProcessor(
             "processor1",

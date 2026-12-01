@@ -2370,8 +2370,8 @@ public class TaskManagerTest {
         when(tasks.allInitializedTaskIds()).thenReturn(Set.of(taskId00, taskId01));
 
         final ArrayList<TaskDirectory> taskFolders = new ArrayList<>(2);
-        taskFolders.add(new TaskDirectory(testFolder.resolve(taskId00.toString()).toFile(), null));
-        taskFolders.add(new TaskDirectory(testFolder.resolve(taskId01.toString()).toFile(), null));
+        taskFolders.add(new TaskDirectory(testFolder.resolve(taskId00.toString()).toFile()));
+        taskFolders.add(new TaskDirectory(testFolder.resolve(taskId01.toString()).toFile()));
 
         when(stateDirectory.listNonEmptyTaskDirectories())
             .thenReturn(taskFolders)
@@ -5286,7 +5286,7 @@ public class TaskManagerTest {
             if (Files.notExists(path)) {
                 Files.createDirectories(path);
             }
-            taskFolders.add(new TaskDirectory(path.toFile(), null));
+            taskFolders.add(new TaskDirectory(path.toFile()));
         }
         when(stateDirectory.listNonEmptyTaskDirectories()).thenReturn(taskFolders);
     }
