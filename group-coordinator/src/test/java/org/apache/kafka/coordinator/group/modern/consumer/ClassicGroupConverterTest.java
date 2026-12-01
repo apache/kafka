@@ -517,7 +517,7 @@ public class ClassicGroupConverterTest {
         );
     }
 
-    @ParameterizedTest(name = "{0}")
+    @ParameterizedTest(name = "testBuildWithSubscribedPartitionsInNoAssignment[{0}]")
     @MethodSource("partitionsInNoAssignment")
     public void testBuildWithSubscribedPartitionsInNoAssignment(
         String description,
