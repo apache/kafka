@@ -779,9 +779,11 @@ org.apache.kafka.server.share.fetch.ShareFetchTest:
 - testMaybeCompleteWithExceptionWithExistingErroneousTopicPartition
 - testMaybeCompleteWithPartialErroneousTopicPartitions
 org.apache.kafka.server.share.session.ShareSessionCacheTest:
+- testMemberLeaveNotificationDoesNotEvictSessionReplacedDuringNotification
 - testNoShareGroupListenerRegistered
 - testRemoveAllSessions
 - testRemoveConnection
+- testRemoveIfConnectionMatches
 - testResizeCachedSessions
 - testShareGroupListenerEvents
 - testShareGroupListenerEventsMultipleGroups

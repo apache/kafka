@@ -2529,6 +2529,7 @@ kafka.server.share.SharePartitionManagerTest:
 - testFetchMessagesPreservesPartitionOrder
 - testGetErroneousAndValidTopicIdPartitions
 - testListenerRegistration
+- testMemberLeaveRacingWithReconnectDoesNotEvictOrReleaseNewSession
 - testMultipleSequentialShareFetches
 - testNewContext
 - testNewContextExistingSessionNewRequestWithInitialEpoch
@@ -2555,6 +2556,8 @@ kafka.server.share.SharePartitionManagerTest:
 - testShareFetchContextResponseSize
 - testShareFetchProcessingExceptions
 - testShareGroupListener
+- testShareGroupListenerReleasesAcquiredRecordsOnGenuineMemberLeave
+- testShareGroupListenerSkipsReleaseWhenSessionAlreadyReplacedByReconnect
 - testShareGroupListenerWithEmptyCache
 - testSharePartitionInitializationExceptions
 - testSharePartitionInitializationFailure
