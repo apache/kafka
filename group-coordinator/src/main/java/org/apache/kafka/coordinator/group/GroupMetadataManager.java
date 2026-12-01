@@ -2766,17 +2766,22 @@ public class GroupMetadataManager {
         int groupEpoch = group.groupEpoch();
         SubscriptionType subscriptionType = group.subscriptionType();
 
+        boolean hasRackIdOfStaticMemberChanged = group.hasStaticMember(instanceId) &&
+            !Objects.equals(member.rackId(), updatedMember.rackId());
+
         boolean bumpGroupEpoch =
             // Bumping the group epoch signals that the target assignment should be updated. We bump
             // the group epoch when the member has changed its subscribed topic names or the member
-            // has changed its subscribed topic regex to a regex that is already resolved. We avoid
-            // bumping the group epoch when the new subscribed topic regex has not been resolved
-            // yet, since we will have to update the target assignment again later. We also bump the
+            // has changed its subscribed topic regex to a regex that is already resolved or
+            // the static member's rack id has changed. We avoid bumping the group epoch
+            // when the new subscribed topic regex has not been resolved yet, since we will
+            // have to update the target assignment again later. We also bump the
             // group epoch when the effective preferred server assignor changes, since the target
             // assignment must be recomputed with the new assignor.
             subscribedTopicNamesChanged ||
             updateRegularExpressionStatus == UpdateRegularExpressionStatus.REGEX_UPDATED_AND_RESOLVED ||
-            preferredServerAssignorChanged;
+            preferredServerAssignorChanged ||
+            hasRackIdOfStaticMemberChanged;
 
         if (bumpGroupEpoch || group.hasMetadataExpired(currentTimeMs)) {
             // The subscription metadata is updated in two cases:
@@ -2954,7 +2959,11 @@ public class GroupMetadataManager {
             records
         );
 
-        boolean bumpGroupEpoch = hasMemberSubscriptionChanged || updateRegularExpressionStatus.regexUpdated();
+        boolean hasRackIdOfStaticMemberChanged = group.hasStaticMember(instanceId) &&
+            !Objects.equals(member.rackId(), updatedMember.rackId());
+        boolean hasSubscriptionChanged = hasMemberSubscriptionChanged ||
+            updateRegularExpressionStatus.regexUpdated();
+        boolean bumpGroupEpoch = hasSubscriptionChanged || hasRackIdOfStaticMemberChanged;
 
         if (bumpGroupEpoch || group.hasMetadataExpired(currentTimeMs)) {
             // The subscription metadata is updated in two cases:
@@ -3025,7 +3034,7 @@ public class GroupMetadataManager {
                 updateTargetAssignmentResult.targetAssignment(),
                 group.resolvedRegularExpressions(),
                 // Force consistency with the subscription when the subscription has changed.
-                bumpGroupEpoch,
+                hasSubscriptionChanged,
                 toTopicPartitions(subscription.ownedPartitions(), metadataImage),
                 records
             );
