@@ -26,6 +26,7 @@ import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorMetadataImage;
 import org.apache.kafka.coordinator.group.Utils;
 import org.apache.kafka.coordinator.group.classic.ClassicGroup;
+import org.apache.kafka.coordinator.group.classic.ClassicGroupMember;
 import org.apache.kafka.coordinator.group.generated.ConsumerGroupMemberMetadataValue;
 import org.apache.kafka.coordinator.group.modern.Assignment;
 import org.apache.kafka.coordinator.group.modern.MemberState;
@@ -52,7 +53,7 @@ import static org.apache.kafka.coordinator.group.classic.ClassicGroupMember.EMPT
  */
 public class ClassicGroupConverter {
     /**
-     * A topic of the classic group, with the partitions that the members converted so far own, as
+     * A topic of the classic group, with the partitions that previously converted members own, as
      * assigned partitions or as partitions pending revocation.
      */
     private static final class ConvertedTopic {
@@ -67,13 +68,13 @@ public class ClassicGroupConverter {
         private final int partitionCount;
 
         /**
-         * The partitions that the members converted so far own, as assigned partitions or as
+         * The partitions that previously converted members own, as assigned partitions or as
          * partitions pending revocation. A partition that is owned cannot get another owner.
          */
         private final BitSet ownedPartitions;
 
         /**
-         * The number of partitions that are in the assignment of a member converted so far.
+         * The number of partitions that are in the assignment of a previously converted member.
          */
         private int assignedPartitionCount = 0;
 
@@ -97,14 +98,15 @@ public class ClassicGroupConverter {
 
         /**
          * @param partitionId The partition id.
-         * @return Whether a member converted so far owns the partition.
+         * @return Whether a previously converted member owns the partition.
          */
         private boolean isOwned(int partitionId) {
             return ownedPartitions.get(partitionId);
         }
 
         /**
-         * Adds a partition that is in the assignment of a member to the owned partitions.
+         * Adds a partition that is in the assignment of a member to the owned partitions. The
+         * partition must exist and must not be owned yet.
          *
          * @param partitionId The partition id.
          */
@@ -123,10 +125,10 @@ public class ClassicGroupConverter {
         }
 
         /**
-         * Checks whether a partition of the topic is in the assignment of no member converted so
-         * far: a partition that no member owns, or a partition pending revocation.
+         * Checks whether a partition of the topic is not in the assignment of any previously
+         * converted member, either because no member owns it or because it is pending revocation.
          *
-         * @return Whether a partition of the topic is in no assignment.
+         * @return Whether a partition of the topic is not in any assignment.
          */
         private boolean hasUnassignedPartitions() {
             return assignedPartitionCount < partitionCount;
@@ -144,7 +146,7 @@ public class ClassicGroupConverter {
     private final SnapshotRegistry snapshotRegistry;
 
     /**
-     * The topics of the members, by name. Each topic is looked up once in the metadata image.
+     * The topics of the members, by name.
      */
     private final Map<String, ConvertedTopic> topics = new HashMap<>();
 
@@ -164,10 +166,11 @@ public class ClassicGroupConverter {
     private CoordinatorMetadataImage metadataImage;
 
     /**
-     * Whether a partition was dropped from the assignment of a member because a member converted
-     * before owns it, as an assigned partition or as a partition pending revocation.
+     * Whether a partition was dropped from the assignment of a member because it is already in an
+     * assignment: the assignment of a previously converted member, or the same assignment when it
+     * lists the partition twice.
      */
-    private boolean hasPartitionsOwnedByAnotherMember = false;
+    private boolean hasPartitionsAssignedToMultipleMembers = false;
 
     /**
      * Constructs the ClassicGroupConverter.
@@ -228,7 +231,7 @@ public class ClassicGroupConverter {
      * when the consumer group needs a new target assignment: when the classic group is rebalancing,
      * or when its last assignment assigns a partition to several members or leaves a subscribed
      * partition unassigned. The converter keeps the partitions that the converted members own, so
-     * this method must be called once.
+     * this method must be called only once.
      *
      * @return The created ConsumerGroup.
      *
@@ -250,7 +253,11 @@ public class ClassicGroupConverter {
         int targetAssignmentEpoch = Math.max(classicGroup.generationId(), 1);
         consumerGroup.setTargetAssignmentMetadata(targetAssignmentEpoch, 0L);
 
-        classicGroup.allMembers().forEach(classicGroupMember -> {
+        // The assignments of all the members are converted before the partitions that the members
+        // report as owned, so that a partition in an assignment stays with its assigned member
+        // whatever the order of the members.
+        Map<String, Map<Uuid, Set<Integer>>> assignedPartitionsByMember = Utils.newHashMap(classicGroup.numMembers());
+        for (ClassicGroupMember classicGroupMember : classicGroup.allMembers()) {
             // The assigned partition can be empty if the member just joined and has never synced.
             // We should accept the empty assignment.
             Map<Uuid, Set<Integer>> assignedPartitions;
@@ -263,8 +270,14 @@ public class ClassicGroupConverter {
                 if (assignment.userData() != null && assignment.userData().hasRemaining()) {
                     throw new UnsupportedVersionException("userData from a custom assignor would be lost");
                 }
-                assignedPartitions = toAssignedPartitions(assignment);
+                assignedPartitions = convertAssignedPartitions(assignment);
             }
+
+            assignedPartitionsByMember.put(classicGroupMember.memberId(), assignedPartitions);
+        }
+
+        for (ClassicGroupMember classicGroupMember : classicGroup.allMembers()) {
+            Map<Uuid, Set<Integer>> assignedPartitions = assignedPartitionsByMember.get(classicGroupMember.memberId());
 
             // Every member is guaranteed to have metadata set when it joins, so we don't check for
             // empty subscription here. All the protocols of a member have the same subscription,
@@ -273,7 +286,7 @@ public class ClassicGroupConverter {
                 ByteBuffer.wrap(classicGroupMember.supportedProtocols().iterator().next().metadata())
             );
 
-            Map<Uuid, Set<Integer>> partitionsPendingRevocation = toPartitionsPendingRevocation(
+            Map<Uuid, Set<Integer>> partitionsPendingRevocation = convertPartitionsPendingRevocation(
                 subscription.ownedPartitions()
             );
 
@@ -306,7 +319,7 @@ public class ClassicGroupConverter {
                 .build();
             consumerGroup.updateTargetAssignment(newMember.memberId(), new Assignment(assignedPartitions));
             consumerGroup.updateMember(newMember);
-        });
+        }
 
         consumerGroup.setMetadataHash(ModernGroup.computeMetadataHash(
             consumerGroup.subscribedTopicNames(),
@@ -341,11 +354,11 @@ public class ClassicGroupConverter {
             case PREPARING_REBALANCE, COMPLETING_REBALANCE -> true;
 
             // A partition assigned to several members stays with the first converted member that
-            // has it, and the other members must revoke it. The last assignment can also leave
+            // owns it, and the other members must revoke it. The last assignment can also leave
             // subscribed partitions unassigned, for instance while the cooperative protocol moves a
-            // partition between members, whose previous owner then keeps it as pending revocation,
-            // or before the leader sees new partitions of a topic.
-            case STABLE -> hasPartitionsOwnedByAnotherMember ||
+            // partition between members, or before the leader sees new partitions of a topic. The
+            // previous owner of a moving partition keeps it as pending revocation.
+            case STABLE -> hasPartitionsAssignedToMultipleMembers ||
                 hasUnassignedPartitions(consumerGroup.subscribedTopicNames().keySet());
 
             // An Empty or Dead classic group has no members, so there is nothing to assign.
@@ -375,10 +388,10 @@ public class ClassicGroupConverter {
     }
 
     /**
-     * Checks whether a partition of one of the given topics is in the assignment of no member.
+     * Checks whether a partition of one of the given topics is not in the assignment of any member.
      *
      * @param topicNames The topic names.
-     * @return Whether a partition of one of the topics is in no assignment.
+     * @return Whether a partition of one of the topics is not in any assignment.
      */
     private boolean hasUnassignedPartitions(Set<String> topicNames) {
         for (String topicName : topicNames) {
@@ -398,7 +411,7 @@ public class ClassicGroupConverter {
      * with fewer partitions.
      *
      * A client-side assignor can assign a partition to more than one member, which a consumer
-     * group does not allow. The partition stays with the first converted member that has it and
+     * group does not allow. The partition stays with the first converted member that owns it and
      * is dropped from the assignment of the other members. The consumer group then needs a new
      * target assignment, and the classic members rejoin, which makes the other members revoke the
      * partition.
@@ -406,7 +419,7 @@ public class ClassicGroupConverter {
      * @param assignment        The assignment of the member in the classic group.
      * @return The converted map.
      */
-    private Map<Uuid, Set<Integer>> toAssignedPartitions(
+    private Map<Uuid, Set<Integer>> convertAssignedPartitions(
         ConsumerProtocolAssignment assignment
     ) {
         Map<Uuid, Set<Integer>> assignedPartitions = Utils.newHashMap(assignment.assignedPartitions().size());
@@ -428,13 +441,14 @@ public class ClassicGroupConverter {
                 if (!topic.hasPartition(partitionId)) {
                     // The partition does not exist, so it is dropped from the assignment.
                 } else if (!topic.isOwned(partitionId)) {
-                    // No member converted before owns the partition, so this member gets it.
+                    // No previously converted member owns the partition, so this member gets it.
                     topic.addAssignedPartition(partitionId);
                     partitions.add(partitionId);
                 } else {
-                    // A member converted before owns the partition and keeps it, so it is dropped
-                    // from this assignment and the consumer group needs a new target assignment.
-                    hasPartitionsOwnedByAnotherMember = true;
+                    // This member or a previously converted member has the partition in its
+                    // assignment and keeps it, so it is dropped from this assignment and the
+                    // consumer group needs a new target assignment.
+                    hasPartitionsAssignedToMultipleMembers = true;
                 }
             }
 
@@ -447,25 +461,28 @@ public class ClassicGroupConverter {
     }
 
     /**
-     * Returns the partitions that a member of the classic group reports as owned in its last
-     * JoinGroup, that are not in its assignment and that no other member owns, as a map of topic id
-     * and partition set. With the cooperative protocol, the last assignment of the classic group
-     * leaves out the partitions that move to another member. Their previous owner keeps them until
-     * it handles the SyncGroup response that carries this assignment, which the Java consumer does
-     * in its next poll. If a new rebalance starts before its SyncGroup, the member never gets this
-     * assignment and keeps them until a later one. Such a partition stays with this member as
-     * pending revocation, so no other member gets it before this member revokes it. A partition
-     * reported by several members stays with the first converted member that reports it.
+     * Converts the partitions that a member of the classic group reports as owned in its last
+     * JoinGroup to a map of topic id and partition set, leaving out those that are in the
+     * assignment of any member or that a previously converted member reports. With the cooperative
+     * protocol, the last assignment of the classic group leaves out the partitions that move to
+     * another member. Their previous owner keeps them until it handles the SyncGroup response that
+     * carries this assignment, which the Java consumer does in its next poll. If a new rebalance
+     * starts before its SyncGroup, the member never gets this assignment and keeps them until a
+     * later one. Such a partition stays with this member as pending revocation, so no other member
+     * gets it before this member revokes it. A partition reported by several members stays with
+     * the first converted member that reports it. The topics and the partitions that do not exist
+     * in the metadata image are dropped.
      *
-     * The cooperative protocol does not assign a partition that a member reports as owned to
-     * another member, so a reported partition is not in the assignment of another member. If a
-     * client or an assignor breaks this, the partition stays with the first converted member that
-     * has it, as for a partition assigned to several members.
+     * A partition that a member reports as owned can be in the assignment of another member, for
+     * instance when the sticky assignors keep a partition that two members claim at different
+     * generations with the member of the newest generation. The partition then stays with the
+     * member that has it in its assignment, and the reporting member revokes it when it handles its
+     * assignment, as in the classic group.
      *
      * @param ownedPartitions   The partitions that the member reports as owned.
      * @return The partitions pending revocation.
      */
-    private Map<Uuid, Set<Integer>> toPartitionsPendingRevocation(
+    private Map<Uuid, Set<Integer>> convertPartitionsPendingRevocation(
         ConsumerProtocolSubscription.TopicPartitionCollection ownedPartitions
     ) {
         Map<Uuid, Set<Integer>> partitionsPendingRevocation = Map.of();

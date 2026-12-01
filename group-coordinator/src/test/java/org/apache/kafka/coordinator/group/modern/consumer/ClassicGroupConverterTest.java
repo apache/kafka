@@ -40,6 +40,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -308,18 +309,11 @@ public class ClassicGroupConverterTest {
     })
     public void testBuildWithOwnedPartitionsInNoAssignment(ClassicGroupState state, int generationId) {
         // The member owns foo-0 and foo-1. The assignment gives it bar-0 instead, because foo moves
-        // to other members. The member also reports a negative partition, a partition beyond the
-        // partition count of foo and a partition of a topic that does not exist.
+        // to other members.
         ClassicGroupMember member = classicGroupMember(
             "member",
             List.of(FOO_TOPIC_NAME, BAR_TOPIC_NAME),
-            List.of(
-                new TopicPartition(FOO_TOPIC_NAME, -1),
-                new TopicPartition(FOO_TOPIC_NAME, 0),
-                new TopicPartition(FOO_TOPIC_NAME, 1),
-                new TopicPartition(FOO_TOPIC_NAME, 5),
-                new TopicPartition(UNKNOWN_TOPIC_NAME, 0)
-            ),
+            List.of(new TopicPartition(FOO_TOPIC_NAME, 0), new TopicPartition(FOO_TOPIC_NAME, 1)),
             serializeAssignment(new TopicPartition(BAR_TOPIC_NAME, 0))
         );
 
@@ -343,19 +337,66 @@ public class ClassicGroupConverterTest {
     }
 
     @Test
-    public void testBuildWithPartitionAssignedToTwoMembers() {
-        // A faulty client-side assignor assigned foo-0 to both members.
+    public void testBuildDropsReportedPartitionsThatDoNotExist() {
+        // The member is assigned every partition and reports them as owned, with a negative
+        // partition, a partition beyond the partition count of foo and a partition of a topic that
+        // does not exist.
+        ClassicGroupMember member = classicGroupMember(
+            "member",
+            List.of(FOO_TOPIC_NAME, BAR_TOPIC_NAME),
+            List.of(
+                new TopicPartition(FOO_TOPIC_NAME, -1),
+                new TopicPartition(FOO_TOPIC_NAME, 0),
+                new TopicPartition(FOO_TOPIC_NAME, 1),
+                new TopicPartition(FOO_TOPIC_NAME, 5),
+                new TopicPartition(BAR_TOPIC_NAME, 0),
+                new TopicPartition(UNKNOWN_TOPIC_NAME, 0)
+            ),
+            serializeAssignment(
+                new TopicPartition(FOO_TOPIC_NAME, 0),
+                new TopicPartition(FOO_TOPIC_NAME, 1),
+                new TopicPartition(BAR_TOPIC_NAME, 0)
+            )
+        );
+
+        // The partitions that do not exist are dropped, so the member is Stable with no partitions
+        // pending revocation, and the last assignment stays the target assignment.
+        Map<Uuid, Set<Integer>> assignment = Map.of(FOO_TOPIC_ID, Set.of(0, 1), BAR_TOPIC_ID, Set.of(0));
+        assertGroup(
+            10,
+            10,
+            Map.of("member", expectedMember(
+                member,
+                null,
+                List.of(FOO_TOPIC_NAME, BAR_TOPIC_NAME),
+                assignment,
+                Map.of(),
+                10
+            )),
+            Map.of("member", new Assignment(assignment)),
+            metadataHash(FOO_TOPIC_NAME, BAR_TOPIC_NAME),
+            convert(classicGroup(ClassicGroupState.STABLE, 10, member))
+        );
+    }
+
+    @ParameterizedTest(name = "testBuildWithPartitionAssignedToTwoMembers[barMember={0}]")
+    @ValueSource(strings = {"member-1", "member-2"})
+    public void testBuildWithPartitionAssignedToTwoMembers(String barMemberId) {
+        // A client-side assignor assigned foo-0 to both members, as the sticky assignors can after
+        // a topic is re-created with fewer partitions. One member is also assigned bar-0, and the
+        // other foo-1. Swapping the member ids swaps the conversion order.
+        String fooMemberId = otherMemberId(barMemberId);
         ClassicGroup classicGroup = classicGroup(
             ClassicGroupState.STABLE,
             10,
             classicGroupMember(
-                "member-1",
+                barMemberId,
                 List.of(FOO_TOPIC_NAME, BAR_TOPIC_NAME),
                 List.of(),
                 serializeAssignment(new TopicPartition(FOO_TOPIC_NAME, 0), new TopicPartition(BAR_TOPIC_NAME, 0))
             ),
             classicGroupMember(
-                "member-2",
+                fooMemberId,
                 List.of(FOO_TOPIC_NAME, BAR_TOPIC_NAME),
                 List.of(),
                 serializeAssignment(new TopicPartition(FOO_TOPIC_NAME, 0), new TopicPartition(FOO_TOPIC_NAME, 1))
@@ -367,14 +408,14 @@ public class ClassicGroupConverterTest {
         // foo-0 stays with the first converted member and is dropped from the assignment of the
         // other one. The group epoch is bumped so that a new target assignment is computed and the
         // other member is asked to rejoin and revoke foo-0.
-        boolean member1First = classicGroup.allMembers().iterator().next().memberId().equals("member-1");
-        Map<String, Map<Uuid, Set<Integer>>> assignments = member1First
+        boolean barMemberFirst = classicGroup.allMembers().iterator().next().memberId().equals(barMemberId);
+        Map<String, Map<Uuid, Set<Integer>>> assignments = barMemberFirst
             ? Map.of(
-                "member-1", Map.of(FOO_TOPIC_ID, Set.of(0), BAR_TOPIC_ID, Set.of(0)),
-                "member-2", Map.of(FOO_TOPIC_ID, Set.of(1)))
+                barMemberId, Map.of(FOO_TOPIC_ID, Set.of(0), BAR_TOPIC_ID, Set.of(0)),
+                fooMemberId, Map.of(FOO_TOPIC_ID, Set.of(1)))
             : Map.of(
-                "member-1", Map.of(BAR_TOPIC_ID, Set.of(0)),
-                "member-2", Map.of(FOO_TOPIC_ID, Set.of(0, 1)));
+                barMemberId, Map.of(BAR_TOPIC_ID, Set.of(0)),
+                fooMemberId, Map.of(FOO_TOPIC_ID, Set.of(0, 1)));
 
         assertGroup(
             11,
@@ -427,68 +468,67 @@ public class ClassicGroupConverterTest {
         );
     }
 
-    @Test
-    public void testBuildWithOwnedPartitionAssignedToAnotherMember() {
-        // Member 1 reports foo-1 as owned, but member 2 is assigned foo-1. The cooperative protocol
-        // does not allow it, and the Java leader rejects such an assignment, so only a client or an
-        // assignor that breaks the protocol produces it.
+    @ParameterizedTest(name = "testBuildWithOwnedPartitionAssignedToAnotherMember[reportingMember={0}]")
+    @ValueSource(strings = {"member-1", "member-2"})
+    public void testBuildWithOwnedPartitionAssignedToAnotherMember(String reportingMemberId) {
+        // The reporting member reports foo-0 and foo-1 as owned and is assigned foo-0. The other
+        // member is assigned foo-1 and reports it too. The sticky assignors produce it when the two
+        // members claim foo-1 at different generations: they keep it with the member of the newest
+        // generation. Swapping the member ids swaps the conversion order.
+        String assignedMemberId = otherMemberId(reportingMemberId);
         ClassicGroup classicGroup = classicGroup(
             ClassicGroupState.STABLE,
             10,
             classicGroupMember(
-                "member-1",
+                reportingMemberId,
                 List.of(FOO_TOPIC_NAME),
                 List.of(new TopicPartition(FOO_TOPIC_NAME, 0), new TopicPartition(FOO_TOPIC_NAME, 1)),
                 serializeAssignment(new TopicPartition(FOO_TOPIC_NAME, 0))
             ),
             classicGroupMember(
-                "member-2",
+                assignedMemberId,
                 List.of(FOO_TOPIC_NAME),
                 List.of(new TopicPartition(FOO_TOPIC_NAME, 1)),
                 serializeAssignment(new TopicPartition(FOO_TOPIC_NAME, 1))
             )
         );
 
-        ConsumerGroup consumerGroup = convert(classicGroup);
-
-        // foo-1 stays with the first converted member that has it: member 2 as an assigned
-        // partition, or member 1 as a partition pending revocation. In the latter case, foo-1 is
-        // dropped from the assignment of member 2 and the group epoch is bumped.
-        boolean member1First = classicGroup.allMembers().iterator().next().memberId().equals("member-1");
+        // foo-1 stays with the member that has it in its assignment, whatever the order, and the
+        // last assignment stays the target assignment. The reporting member revokes foo-1 when it
+        // handles its assignment.
         Map<String, Map<Uuid, Set<Integer>>> assignments = Map.of(
-            "member-1", Map.of(FOO_TOPIC_ID, Set.of(0)),
-            "member-2", member1First ? Map.of() : Map.of(FOO_TOPIC_ID, Set.of(1))
+            reportingMemberId, Map.of(FOO_TOPIC_ID, Set.of(0)),
+            assignedMemberId, Map.of(FOO_TOPIC_ID, Set.of(1))
         );
-        Map<String, Map<Uuid, Set<Integer>>> partitionsPendingRevocation = member1First
-            ? Map.of("member-1", Map.of(FOO_TOPIC_ID, Set.of(1)))
-            : Map.of();
-
         assertGroup(
-            member1First ? 11 : 10,
             10,
-            expectedMembers(classicGroup, List.of(FOO_TOPIC_NAME), assignments, partitionsPendingRevocation, 10),
+            10,
+            expectedMembers(classicGroup, List.of(FOO_TOPIC_NAME), assignments, Map.of(), 10),
             targetAssignment(assignments),
             metadataHash(FOO_TOPIC_NAME),
-            consumerGroup
+            convert(classicGroup)
         );
     }
 
-    @Test
-    public void testBuildWithOwnedPartitionReportedByTwoMembers() {
-        // Both members report foo-0 as owned, and no assignment has it. The cooperative protocol
-        // does not produce it, since a member reports a partition only after its previous owner
-        // revoked it.
+    @ParameterizedTest(name = "testBuildWithOwnedPartitionReportedByTwoMembers[assignedMember={0}]")
+    @ValueSource(strings = {"member-1", "member-2"})
+    public void testBuildWithOwnedPartitionReportedByTwoMembers(String assignedMemberId) {
+        // Both members report foo-0 as owned, and no assignment has it. It happens after foo-0 was
+        // assigned to both members, as in KAFKA-21674: both claim it at the same generation, so the
+        // sticky assignors take it from both and the cooperative sticky assignor leaves it out of
+        // the next assignment. Swapping the member ids swaps the conversion order.
+        String otherMemberId = otherMemberId(assignedMemberId);
         ClassicGroup classicGroup = classicGroup(
             ClassicGroupState.PREPARING_REBALANCE,
             10,
             classicGroupMember(
-                "member-1",
+                assignedMemberId,
                 List.of(FOO_TOPIC_NAME),
                 List.of(new TopicPartition(FOO_TOPIC_NAME, 0), new TopicPartition(FOO_TOPIC_NAME, 1)),
                 serializeAssignment(new TopicPartition(FOO_TOPIC_NAME, 1))
             ),
             classicGroupMember(
-                "member-2",
+                otherMemberId,
                 List.of(FOO_TOPIC_NAME),
                 List.of(new TopicPartition(FOO_TOPIC_NAME, 0)),
                 serializeAssignment()
@@ -501,8 +541,8 @@ public class ClassicGroupConverterTest {
         // revocation.
         String first = classicGroup.allMembers().iterator().next().memberId();
         Map<String, Map<Uuid, Set<Integer>>> assignments = Map.of(
-            "member-1", Map.of(FOO_TOPIC_ID, Set.of(1)),
-            "member-2", Map.of()
+            assignedMemberId, Map.of(FOO_TOPIC_ID, Set.of(1)),
+            otherMemberId, Map.of()
         );
         Map<String, Map<Uuid, Set<Integer>>> partitionsPendingRevocation = Map.of(
             first, Map.of(FOO_TOPIC_ID, Set.of(0))
@@ -648,6 +688,13 @@ public class ClassicGroupConverterTest {
         );
     }
 
+    /**
+     * The id of the other member of the tests with member-1 and member-2.
+     */
+    private static String otherMemberId(String memberId) {
+        return memberId.equals("member-1") ? "member-2" : "member-1";
+    }
+
     private static byte[] serializeAssignment(TopicPartition... partitions) {
         return Utils.toArray(ConsumerProtocol.serializeAssignment(
             new ConsumerPartitionAssignor.Assignment(List.of(partitions))
@@ -683,7 +730,7 @@ public class ClassicGroupConverterTest {
 
     /**
      * Asserts the epochs, the members, the target assignment and the metadata hash of a converted
-     * group. Its static members must be the expected members that have an instance id.
+     * group, and that its static members are the expected members that have an instance id.
      */
     private static void assertGroup(
         int expectedGroupEpoch,
