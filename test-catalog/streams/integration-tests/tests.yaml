@@ -387,6 +387,7 @@ org.apache.kafka.streams.integration.RegexSourceIntegrationTest:
 - testShouldReadFromRegexAndNamedTopics
 org.apache.kafka.streams.integration.RelaxedNullKeyRequirementJoinTest:
 - testDropNullKeyRecordsForRepartitionNodesWithNoRelaxedJoinDownstream
+- testRelaxedJoinReachedFromTwoRepartitionNodesKeepsNullKeyRecords
 - testRelaxedLeftStreamGlobalTableJoin
 - testRelaxedLeftStreamStreamJoin
 - testRelaxedLeftStreamTableJoin

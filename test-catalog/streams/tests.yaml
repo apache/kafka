@@ -109,6 +109,7 @@ org.apache.kafka.streams.StreamsBuilderTest:
 - shouldAllowReadingFromSameCollectionOfTopics
 - shouldAllowStreamsFromSameTopic
 - shouldAllowSubscribingToSamePattern
+- shouldBuildDeepLinearTopology
 - shouldMergeStreams
 - shouldNotAddThirdStateStoreIfStreamStreamJoinFixIsDisabledViaOldApi
 - shouldNotAllowReadingFromOverlappingAndUnequalCollectionOfTopics
@@ -3302,10 +3303,7 @@ org.apache.kafka.streams.processor.internals.TaskAndActionTest:
 - shouldThrowIfRemoveTaskActionIsCreatedWithNullTaskId
 org.apache.kafka.streams.processor.internals.TaskExecutionMetadataTest:
 - shouldNotFormatLogMessageUntilItIsLogged
-- testCanProcessWithoutNamedTopologies
-- testNamedTopologiesCanBackoff
-- testNamedTopologiesCanBePausedIndependently
-- testNamedTopologiesCanBeStartedPaused
+- testCanProcess
 org.apache.kafka.streams.processor.internals.TaskExecutorTest:
 - shouldFlushTerminalE2ELatencyAgainstTheBatchEndTime
 - shouldFlushTerminalE2ELatencyWhenProcessingThrows
