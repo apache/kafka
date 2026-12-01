@@ -18,7 +18,6 @@ package org.apache.kafka.raft;
 
 import org.apache.kafka.clients.ClientResponse;
 import org.apache.kafka.clients.KafkaClient;
-import org.apache.kafka.common.Node;
 import org.apache.kafka.common.message.AddRaftVoterRequestData;
 import org.apache.kafka.common.message.ApiVersionsRequestData;
 import org.apache.kafka.common.message.BeginQuorumEpochRequestData;
@@ -119,27 +118,16 @@ public class KafkaNetworkChannel implements NetworkChannel {
 
     @Override
     public CompletionStage<RaftResponse.Inbound> send(RaftRequest.Outbound request) {
-        Node node = request.destination();
-        if (node != null) {
-            var future = new CompletableFuture<RaftResponse.Inbound>();
-            requestThread.sendRequest(
-                new RequestAndCompletionHandler(
-                    request.createdTimeMs(),
-                    node,
-                    buildRequest(request.data()),
-                    response -> sendOnCompleted(request, response, future)
-                )
-            );
-            return future;
-        } else {
-            return CompletableFuture.completedFuture(
-                new RaftResponse.Inbound(
-                    request.correlationId(),
-                    errorResponse(request.data(), Errors.BROKER_NOT_AVAILABLE),
-                    request.destination()
-                )
-            );
-        }
+        var future = new CompletableFuture<RaftResponse.Inbound>();
+        requestThread.sendRequest(
+            new RequestAndCompletionHandler(
+                request.createdTimeMs(),
+                request.destination(),
+                buildRequest(request.data()),
+                response -> sendOnCompleted(request, response, future)
+            )
+        );
+        return future;
     }
 
     private void sendOnCompleted(
