@@ -426,6 +426,21 @@ public class DefaultRecordBatchTest {
     }
 
     @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    public void testStreamingIteratorHandlesLargeDeclaredCount(CompressionType compressionType) {
+        // The declared count must not be used to preallocate storage for decoded records.
+        DefaultRecordBatch batch = recordsWithInvalidRecordCount(
+            RecordBatch.MAGIC_VALUE_V2, 0L, compressionType, Integer.MAX_VALUE);
+        try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+            for (long offset = 0; offset < 3; offset++) {
+                assertTrue(iterator.hasNext());
+                assertEquals(offset, iterator.next().offset());
+            }
+            assertThrows(InvalidRecordException.class, iterator::next);
+        }
+    }
+
+    @ParameterizedTest
     @EnumSource(value = CompressionType.class)
     public void testSkipKeyValueIteratorCorrectness(CompressionType compressionType) {
         Compression compression = Compression.of(compressionType).build();
