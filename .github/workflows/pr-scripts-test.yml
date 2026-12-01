@@ -20,6 +20,7 @@ on:
     paths:
       - '.github/scripts/pr-format.py'
       - '.github/scripts/pr-reviewers-trailer.py'
+      - '.github/scripts/pr_trailers.py'
       - '.github/scripts/test_pr_scripts.py'
       - '.github/workflows/pr-scripts-test.yml'
 
@@ -35,4 +36,4 @@ jobs:
         with:
           persist-credentials: false
       - name: Run tests
-        run: python3 -m unittest discover -s .github/scripts -p 'test_pr_scripts.py' -v
+        run: python -m unittest discover -s .github/scripts -p 'test_pr_scripts.py' -v
