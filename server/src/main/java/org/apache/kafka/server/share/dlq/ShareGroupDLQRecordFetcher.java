@@ -323,7 +323,7 @@ public class ShareGroupDLQRecordFetcher {
         if (!batch.isCompressed()) {
             // No decompression step needs bounding: the on-wire size already bounds what's in memory.
             // The records we retain still count toward the cumulative collection budget.
-            return collectUncompressed(batch, readFrom);
+            return collectWithCumulativeCap(batch, readFrom);
         }
         if (batch.magic() >= RecordBatch.MAGIC_VALUE_V2) {
             return collectFromCompressedBatch(asDefaultRecordBatch(batch), readFrom);
@@ -331,12 +331,6 @@ public class ShareGroupDLQRecordFetcher {
         // Legacy magic v0/v1 compressed batch, effectively unseen in practice: no bounded-buffer path
         // available for that format, so fall back to the cumulative cap.
         return collectWithCumulativeCap(batch, readFrom);
-    }
-
-    private long collectUncompressed(RecordBatch batch, long readFrom) {
-        try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
-            return collectWithCumulativeCap(iterator, readFrom);
-        }
     }
 
     /**
@@ -443,14 +437,16 @@ public class ShareGroupDLQRecordFetcher {
     }
 
     /**
-     * Fallback used only for legacy magic v0/v1 compressed batches (no bounded-buffer path available for
-     * that format - see {@link #asDefaultRecordBatch}): iterates records one at a time via {@link
-     * RecordBatch#streamingIterator}. Unlike {@link #collectFromCompressedBatch}, this does not prevent a
+     * Collects uncompressed batches and legacy magic v0/v1 compressed batches via {@link
+     * RecordBatch#streamingIterator}, applying a cumulative collection cap. For legacy compressed batches,
+     * no bounded-buffer path is available (see {@link #asDefaultRecordBatch}). Unlike
+     * {@link #collectFromCompressedBatch}, this does not prevent a
      * single oversized record's initial allocation before its size is known - it only decides, once a
      * record has already been decompressed, whether to keep it or discard it.
      */
     private long collectWithCumulativeCap(RecordBatch batch, long readFrom) {
-        try (CloseableIterator<Record> iterator = batch.streamingIterator(bufferSupplier)) {
+        BufferSupplier supplier = batch.isCompressed() ? bufferSupplier : BufferSupplier.NO_CACHING;
+        try (var iterator = batch.streamingIterator(supplier)) {
             return collectWithCumulativeCap(iterator, readFrom);
         }
     }
