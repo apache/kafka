@@ -138,7 +138,7 @@ public abstract class AbstractStickyAssignor extends AbstractPartitionAssignor {
             return true;
         }
 
-        boolean isAllSubscriptionsEqual = true;
+        boolean allSubscriptionsEqual = true;
 
         // subscription used as reference for comparison. Pick the first one (even if empty), all others will compare against it.
         Set<String> subscribedTopics = new HashSet<>(subscriptions.values().iterator().next().topics());
@@ -151,9 +151,10 @@ public abstract class AbstractStickyAssignor extends AbstractPartitionAssignor {
             final String consumer = subscriptionEntry.getKey();
             final Subscription subscription = subscriptionEntry.getValue();
 
-            if (isAllSubscriptionsEqual && !(subscription.topics().size() == subscribedTopics.size()
-                && subscribedTopics.containsAll(subscription.topics()))) {
-                isAllSubscriptionsEqual = false;
+            if (allSubscriptionsEqual
+                    && !(subscription.topics().size() == subscribedTopics.size()
+                    && subscribedTopics.containsAll(subscription.topics()))) {
+                allSubscriptionsEqual = false;
             }
 
             MemberData memberData = memberData(subscription);
@@ -209,7 +210,7 @@ public abstract class AbstractStickyAssignor extends AbstractPartitionAssignor {
                 }
             }
         }
-        return isAllSubscriptionsEqual;
+        return allSubscriptionsEqual;
     }
 
     public boolean isSticky() {
