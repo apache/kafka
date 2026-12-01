@@ -406,14 +406,14 @@ public class AclControlManagerTest {
         List<AclBinding> firstCreate = new ArrayList<>();
         List<AclBinding> secondCreate = new ArrayList<>();
 
-        // create CONTROLLER_MAX_RECORDS_PER_BATCH_DEFAULT + 2 ACLs
-        for (int i = 0; i < CONTROLLER_MAX_RECORDS_PER_BATCH_DEFAULT + 2; i++) {
+        // create CONTROLLER_MAX_RECORDS_PER_BATCH_DEFAULT + 1 ACLs
+        for (int i = 0; i < CONTROLLER_MAX_RECORDS_PER_BATCH_DEFAULT + 1; i++) {
             StandardAclWithId acl = new StandardAclWithId(Uuid.randomUuid(),
                 new StandardAcl(
                     ResourceType.TOPIC,
                     "mytopic_" + i,
                     PatternType.LITERAL,
-                    i % 2 == 0 ? "User:alice" : "User:bob",
+                    i == CONTROLLER_MAX_RECORDS_PER_BATCH_DEFAULT ? "User:carol" : i % 2 == 0 ? "User:alice" : "User:bob",
                     "127.0.0.1",
                     AclOperation.READ,
                     AclPermissionType.ALLOW));
@@ -432,7 +432,7 @@ public class AclControlManagerTest {
         }
 
         ControllerResult<List<AclCreateResult>> secondCreateResult = manager.createAcls(secondCreate, MetadataVersion.IBP_4_0_IV0);
-        assertEquals((CONTROLLER_MAX_RECORDS_PER_BATCH_DEFAULT / 2) + 1, secondCreateResult.response().size());
+        assertEquals(CONTROLLER_MAX_RECORDS_PER_BATCH_DEFAULT / 2, secondCreateResult.response().size());
         for (AclCreateResult result : secondCreateResult.response()) {
             assertTrue(result.exception().isEmpty());
         }
@@ -441,10 +441,11 @@ public class AclControlManagerTest {
         RecordTestUtils.replayAll(manager, secondCreateResult.records());
         assertFalse(manager.idToAcl().isEmpty());
 
-        // each filter alone stays under the limit, and only both filters' records together exceed it
+        // alice and bob fill the batch to the limit, so the carol filter starts at the limit
         var filters = List.of(
             new AclBindingFilter(ResourcePatternFilter.ANY, new AccessControlEntryFilter("User:alice", null, AclOperation.ANY, AclPermissionType.ANY)),
-            new AclBindingFilter(ResourcePatternFilter.ANY, new AccessControlEntryFilter("User:bob", null, AclOperation.ANY, AclPermissionType.ANY)));
+            new AclBindingFilter(ResourcePatternFilter.ANY, new AccessControlEntryFilter("User:bob", null, AclOperation.ANY, AclPermissionType.ANY)),
+            new AclBindingFilter(ResourcePatternFilter.ANY, new AccessControlEntryFilter("User:carol", null, AclOperation.ANY, AclPermissionType.ANY)));
 
         Exception exception = assertThrows(InvalidRequestException.class, () -> manager.deleteAcls(filters));
         assertEquals(BoundedListTooLongException.class, exception.getCause().getClass());
