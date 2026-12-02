@@ -64,8 +64,8 @@ public class MemoryRecordsBuilder extends AbstractRecordsBuilder {
                                 int writeLimit,
                                 long deleteHorizonMs) {
         super(bufferStream, magic, compression, timestampType, baseOffset, logAppendTime, producerId,
-                producerEpoch, baseSequence, isTransactional, isControlBatch, partitionLeaderEpoch, writeLimit,
-                deleteHorizonMs);
+              producerEpoch, baseSequence, isTransactional, isControlBatch, partitionLeaderEpoch, writeLimit,
+              deleteHorizonMs);
         this.bufferStream = bufferStream;
     }
 
@@ -213,36 +213,38 @@ public class MemoryRecordsBuilder extends AbstractRecordsBuilder {
 
     @Override
     public void abort() {
-        super.abort();
-        rewindToInitialPosition();
+        closeForRecordAppends();
+        buffer().position(initialPosition);
+        aborted = true;
     }
 
-    private void rewindToInitialPosition() {
-        bufferStream.buffer().position(initialPosition);
-    }
 
     @Override
     public void close() {
-        if (prepareClose()) {
+        if (aborted)
+            throw new IllegalStateException("Cannot close MemoryRecordsBuilder as it has already been aborted");
+
+        if (builtRecords != null)
             return;
+
+        validateProducerState();
+
+        closeForRecordAppends();
+
+        if (numRecords == 0L) {
+            buffer().position(initialPosition);
+            builtRecords = MemoryRecords.EMPTY;
+        } else {
+            if (magic > RecordBatch.MAGIC_VALUE_V1)
+                this.actualCompressionRatio = (float) writeDefaultBatchHeader() / this.uncompressedRecordsSizeInBytes;
+            else if (compression.type() != CompressionType.NONE)
+                this.actualCompressionRatio = (float) writeLegacyCompressedWrapperHeader() / this.uncompressedRecordsSizeInBytes;
+
+            ByteBuffer buffer = buffer().duplicate();
+            buffer.flip();
+            buffer.position(initialPosition);
+            builtRecords = MemoryRecords.readableRecords(buffer.slice());
         }
-
-        if (magic > RecordBatch.MAGIC_VALUE_V1) {
-            this.actualCompressionRatio = (float) writeDefaultBatchHeader() / this.uncompressedRecordsSizeInBytes;
-        } else if (compression.type() != CompressionType.NONE) {
-            this.actualCompressionRatio = (float) writeLegacyCompressedWrapperHeader() / this.uncompressedRecordsSizeInBytes;
-        }
-
-        ByteBuffer buffer = buffer().duplicate();
-        buffer.flip();
-        buffer.position(initialPosition);
-        builtRecords = MemoryRecords.readableRecords(buffer.slice());
-    }
-
-    @Override
-    protected void resetToEmpty() {
-        rewindToInitialPosition();
-        super.resetToEmpty();
     }
 
     /**

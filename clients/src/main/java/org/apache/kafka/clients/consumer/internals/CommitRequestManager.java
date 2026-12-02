@@ -75,7 +75,7 @@ import static org.apache.kafka.common.protocol.Errors.COORDINATOR_LOAD_IN_PROGRE
 
 public class CommitRequestManager implements RequestManager, MemberStateListener {
     private final Time time;
-    private final SubscriptionState subscriptions;
+    private final ConsumerSubscriptionState subscriptions;
     private final ConsumerMetadata metadata;
     private final LogContext logContext;
     private final Logger log;
@@ -109,7 +109,7 @@ public class CommitRequestManager implements RequestManager, MemberStateListener
     public CommitRequestManager(
         final Time time,
         final LogContext logContext,
-        final SubscriptionState subscriptions,
+        final ConsumerSubscriptionState subscriptions,
         final ConsumerConfig config,
         final CoordinatorRequestManager coordinatorRequestManager,
         final OffsetCommitCallbackInvoker offsetCommitCallbackInvoker,
@@ -136,7 +136,7 @@ public class CommitRequestManager implements RequestManager, MemberStateListener
     CommitRequestManager(
         final Time time,
         final LogContext logContext,
-        final SubscriptionState subscriptions,
+        final ConsumerSubscriptionState subscriptions,
         final ConsumerConfig config,
         final CoordinatorRequestManager coordinatorRequestManager,
         final OffsetCommitCallbackInvoker offsetCommitCallbackInvoker,
@@ -229,9 +229,10 @@ public class CommitRequestManager implements RequestManager, MemberStateListener
         // If the coordinator is unavailable (e.g. bootstrap DNS resolution is still in progress),
         // falling through to the timer-based remainingMs() would return 0 once the auto-commit interval
         // elapses, since the auto-commit timer remains permanently expired. This would cause both the
-        // application and network threads to busy-spin.
+        // application and network threads to busy-spin. Wait a retry backoff instead of the auto-commit
+        // interval, which may be configured to zero and is consistent with the other request managers.
         if (coordinatorRequestManager.coordinator().isEmpty()) {
-            return autoCommit.autoCommitIntervalMs();
+            return retryBackoffMs;
         }
         return autoCommit.remainingMs(currentTimeMs);
     }
@@ -1575,10 +1576,6 @@ public class CommitRequestManager implements RequestManager, MemberStateListener
 
         public void setInflightCommitStatus(final boolean inflightCommitStatus) {
             this.hasInflightCommit = inflightCommitStatus;
-        }
-
-        public long autoCommitIntervalMs() {
-            return autoCommitInterval;
         }
     }
 

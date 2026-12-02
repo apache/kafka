@@ -34,27 +34,17 @@ import java.util.zip.Checksum;
 import static org.apache.kafka.common.utils.Utils.wrapNullable;
 
 /**
- * Abstract base for record-set builders that accumulate records into a {@link ByteBufferOutputStream}
- * and finalize them into a {@link BaseRecords}. It holds the shared state and the append /
- * compression / header-writing machinery; subclasses choose how the accumulated bytes are
- * materialized into a concrete records type by implementing {@link #build()} and {@link #close()}.
- *
- * <p>The single-buffer implementation is {@link MemoryRecordsBuilder}, which materializes into a
- * {@link MemoryRecords}. A subclass backed by a chunk list can materialize into a multi-buffer
- * records type by writing the batch header into its first chunk and computing the CRC across all
- * chunks (see {@link #writeDefaultBatchHeaderInto}), avoiding a flatten.
- *
- * <p>In cases where keeping memory retention low is important and there's a gap between the time
- * that record appends stop and the builder is closed (e.g. the Producer), it's important to call
- * {@link #closeForRecordAppends} when the former happens. This releases resources like compression
- * buffers that can be relatively large (64 KB for LZ4).
+ * Holds the record append, size-estimation and producer-state logic shared by record builders.
+ * Subclasses decide how the batch is finished by implementing {@link #build()}, {@link #close()} and
+ * {@link #abort()}. {@link MemoryRecordsBuilder} is the single-buffer implementation; a subclass that
+ * builds a batch across several buffers finishes it with {@link #writeDefaultBatchHeaderInto}.
  */
 public abstract class AbstractRecordsBuilder implements AutoCloseable {
     private static final float COMPRESSION_RATE_ESTIMATION_FACTOR = 1.05f;
-    protected static final DataOutputStream CLOSED_STREAM = new DataOutputStream(new OutputStream() {
+    private static final DataOutputStream CLOSED_STREAM = new DataOutputStream(new OutputStream() {
         @Override
         public void write(int b) {
-            throw new IllegalStateException("The records builder is closed for record appends");
+            throw new IllegalStateException("MemoryRecordsBuilder is closed for record appends");
         }
     });
 
@@ -68,7 +58,7 @@ public abstract class AbstractRecordsBuilder implements AutoCloseable {
     protected final int partitionLeaderEpoch;
     protected final int writeLimit;
     protected final int batchHeaderSizeInBytes;
-    protected final long deleteHorizonMs;
+    private final long deleteHorizonMs;
 
     // Use a conservative estimate of the compression ratio. The producer overrides this using statistics
     // from previous batches before appending any records.
@@ -91,11 +81,6 @@ public abstract class AbstractRecordsBuilder implements AutoCloseable {
     protected BaseRecords builtRecords;
     protected boolean aborted = false;
 
-    /**
-     * {@code bufferStream} is used only to set up appends — capture {@link #initialPosition}, reserve
-     * the batch header, and wrap it for output — and is not retained: the concrete stream is owned by
-     * the subclass, which exposes what the base needs through {@link #initialCapacity()}.
-     */
     protected AbstractRecordsBuilder(ByteBufferOutputStream bufferStream,
                                      byte magic,
                                      Compression compression,
@@ -140,8 +125,9 @@ public abstract class AbstractRecordsBuilder implements AutoCloseable {
         this.deleteHorizonMs = deleteHorizonMs;
         this.partitionLeaderEpoch = partitionLeaderEpoch;
         this.writeLimit = writeLimit;
-        this.batchHeaderSizeInBytes = AbstractRecords.recordBatchHeaderSizeInBytes(magic, compression.type());
         this.initialPosition = bufferStream.position();
+        this.batchHeaderSizeInBytes = AbstractRecords.recordBatchHeaderSizeInBytes(magic, compression.type());
+
         bufferStream.position(initialPosition + batchHeaderSizeInBytes);
         this.appendStream = new DataOutputStream(compression.wrapForOutput(bufferStream, magic));
 
@@ -151,8 +137,7 @@ public abstract class AbstractRecordsBuilder implements AutoCloseable {
     }
 
     /**
-     * The capacity of the (first) backing buffer, for pool accounting. Provided by the subclass,
-     * which owns the stream.
+     * The capacity of the (first) buffer backing this builder.
      */
     public abstract int initialCapacity();
 
@@ -177,8 +162,7 @@ public abstract class AbstractRecordsBuilder implements AutoCloseable {
     }
 
     /**
-     * Close this builder and return the resulting records. Subclasses produce their specific
-     * records type (e.g. a single {@link MemoryRecords} or a multi-buffer records type).
+     * Close this builder and return the resulting records.
      */
     public abstract BaseRecords build();
 
@@ -216,10 +200,10 @@ public abstract class AbstractRecordsBuilder implements AutoCloseable {
         }
     }
 
-    public void abort() {
-        closeForRecordAppends();
-        aborted = true;
-    }
+    /**
+     * Abort this builder; the batch can no longer be built.
+     */
+    public abstract void abort();
 
     public void reopenAndRewriteProducerState(long producerId, short producerEpoch, int baseSequence, boolean isTransactional) {
         if (aborted)
@@ -232,13 +216,12 @@ public abstract class AbstractRecordsBuilder implements AutoCloseable {
     }
 
     /**
-     * Finalize the batch (write the header and set {@link #builtRecords}). Subclasses choose whether
-     * to materialize the backing bytes into a single {@link MemoryRecords} or a multi-buffer type.
+     * Finish the batch: write its header and set {@link #builtRecords}.
      */
     @Override
     public abstract void close();
 
-    private void validateProducerState() {
+    protected void validateProducerState() {
         if (isTransactional && producerId == RecordBatch.NO_PRODUCER_ID)
             throw new IllegalArgumentException("Cannot write transactional messages without a valid producer ID");
 
@@ -252,36 +235,6 @@ public abstract class AbstractRecordsBuilder implements AutoCloseable {
             if (magic < RecordBatch.MAGIC_VALUE_V2)
                 throw new IllegalArgumentException("Idempotent messages are not supported for magic " + magic);
         }
-    }
-
-    /**
-     * Shared preamble for {@link #close()}: validate, release append resources, and (for an empty
-     * batch) reset to an empty record set. Returns {@code true} if the caller should stop (already
-     * built, or nothing to finalize), {@code false} if the caller must still write the header and
-     * materialize the {@link #numRecords} records.
-     */
-    protected boolean prepareClose() {
-        if (aborted)
-            throw new IllegalStateException("Cannot close " + getClass().getSimpleName() + " as it has already been aborted");
-
-        if (builtRecords != null)
-            return true;
-
-        validateProducerState();
-        closeForRecordAppends();
-
-        if (numRecords == 0L) {
-            resetToEmpty();
-            return true;
-        }
-        return false;
-    }
-
-    /**
-     * Finalize an empty batch by setting {@link #builtRecords} to {@link MemoryRecords#EMPTY}.
-     */
-    protected void resetToEmpty() {
-        builtRecords = MemoryRecords.EMPTY;
     }
 
     /**
@@ -342,7 +295,7 @@ public abstract class AbstractRecordsBuilder implements AutoCloseable {
      * Append a new record at the given offset.
      */
     protected void appendWithOffset(long offset, boolean isControlRecord, long timestamp, ByteBuffer key,
-                                    ByteBuffer value, Header[] headers) {
+                                  ByteBuffer value, Header[] headers) {
         try {
             if (isControlRecord != isControlBatch)
                 throw new IllegalArgumentException("Control records can only be appended to control batches");
@@ -452,7 +405,7 @@ public abstract class AbstractRecordsBuilder implements AutoCloseable {
 
     protected void ensureOpenForRecordAppend() {
         if (appendStream == CLOSED_STREAM)
-            throw new IllegalStateException("Tried to append a record, but " + getClass().getSimpleName() + " is closed for record appends");
+            throw new IllegalStateException("Tried to append a record, but MemoryRecordsBuilder is closed for record appends");
     }
 
     /**

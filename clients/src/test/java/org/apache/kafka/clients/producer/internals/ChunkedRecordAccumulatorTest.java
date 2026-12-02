@@ -15,7 +15,6 @@
  * limitations under the License.
  */
 package org.apache.kafka.clients.producer.internals;
-
 import org.apache.kafka.clients.MetadataSnapshot;
 import org.apache.kafka.clients.producer.BufferExhaustedException;
 import org.apache.kafka.clients.producer.RecordMetadata;
@@ -42,6 +41,7 @@ import org.apache.kafka.common.requests.ProduceRequest;
 import org.apache.kafka.common.requests.RequestHeader;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.internals.LogContext;
+import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -1027,11 +1027,9 @@ public class ChunkedRecordAccumulatorTest {
                 "batch must produce a non-empty record set after close; chunks were deallocated prematurely");
 
         int count = 0;
-        for (RecordBatch rb : ((CompositeMemoryRecords) records).flatten().batches()) {
-            for (Record r : rb) {
-                count++;
-                assertNotNull(r.value());
-            }
+        for (Record r : TestUtils.records(((CompositeMemoryRecords) records).flatten())) {
+            count++;
+            assertNotNull(r.value());
         }
         assertEquals(1, count, "expected exactly 1 record after close");
 

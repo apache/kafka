@@ -25,8 +25,10 @@ import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.BufferSupplier;
+import org.apache.kafka.common.utils.internals.ByteUtils;
 import org.apache.kafka.common.utils.internals.ChunkedBytesStream;
 import org.apache.kafka.common.utils.internals.CloseableIterator;
+import org.apache.kafka.common.utils.internals.SingleByteBufferOutputStream;
 import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.Test;
@@ -35,14 +37,17 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.Random;
 import java.util.stream.Stream;
 
+import static java.util.stream.Collectors.toList;
 import static org.apache.kafka.common.record.internal.DefaultRecordBatch.RECORDS_COUNT_OFFSET;
 import static org.apache.kafka.common.record.internal.DefaultRecordBatch.RECORDS_OFFSET;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -122,7 +127,7 @@ public class DefaultRecordBatchTest {
             assertEquals(RecordBatch.NO_SEQUENCE, batch.baseSequence());
             assertEquals(RecordBatch.NO_SEQUENCE, batch.lastSequence());
 
-            for (Record record : batch) record.ensureValid();
+            for (Record record : TestUtils.records(batch)) record.ensureValid();
         }
     }
 
@@ -150,7 +155,7 @@ public class DefaultRecordBatchTest {
             assertEquals(baseSequence, batch.baseSequence());
             assertEquals(baseSequence + 1, batch.lastSequence());
 
-            for (Record record : batch) record.ensureValid();
+            for (Record record : TestUtils.records(batch)) record.ensureValid();
         }
     }
 
@@ -176,7 +181,7 @@ public class DefaultRecordBatchTest {
         assertEquals(epoch, batch.producerEpoch());
         assertEquals(baseSequence, batch.baseSequence());
         assertEquals(0, batch.lastSequence());
-        List<Record> allRecords = TestUtils.toList(batch);
+        List<Record> allRecords = TestUtils.records(batch);
         assertEquals(3, allRecords.size());
         assertEquals(Integer.MAX_VALUE - 1, allRecords.get(0).sequence());
         assertEquals(Integer.MAX_VALUE, allRecords.get(1).sequence());
@@ -223,7 +228,7 @@ public class DefaultRecordBatchTest {
         DefaultRecordBatch batch = recordsWithInvalidRecordCount(RecordBatch.MAGIC_VALUE_V2, now, CompressionType.NONE, 5);
         // force iteration through the batch to execute validation
         // batch validation is a part of normal workflow for LogValidator.validateMessagesAndAssignOffsets
-        assertThrows(InvalidRecordException.class, () -> batch.forEach(Record::ensureValid));
+        assertThrows(InvalidRecordException.class, () -> TestUtils.records(batch));
     }
 
     @Test
@@ -232,7 +237,7 @@ public class DefaultRecordBatchTest {
         DefaultRecordBatch batch = recordsWithInvalidRecordCount(RecordBatch.MAGIC_VALUE_V2, now, CompressionType.NONE, 2);
         // force iteration through the batch to execute validation
         // batch validation is a part of normal workflow for LogValidator.validateMessagesAndAssignOffsets
-        assertThrows(InvalidRecordException.class, () -> batch.forEach(Record::ensureValid));
+        assertThrows(InvalidRecordException.class, () -> TestUtils.records(batch));
     }
 
     @Test
@@ -241,7 +246,7 @@ public class DefaultRecordBatchTest {
         DefaultRecordBatch batch = recordsWithInvalidRecordCount(RecordBatch.MAGIC_VALUE_V2, now, CompressionType.GZIP, 5);
         // force iteration through the batch to execute validation
         // batch validation is a part of normal workflow for LogValidator.validateMessagesAndAssignOffsets
-        assertThrows(InvalidRecordException.class, () -> batch.forEach(Record::ensureValid));
+        assertThrows(InvalidRecordException.class, () -> TestUtils.records(batch));
     }
 
     @Test
@@ -250,7 +255,7 @@ public class DefaultRecordBatchTest {
         DefaultRecordBatch batch = recordsWithInvalidRecordCount(RecordBatch.MAGIC_VALUE_V2, now, CompressionType.GZIP, 2);
         // force iteration through the batch to execute validation
         // batch validation is a part of normal workflow for LogValidator.validateMessagesAndAssignOffsets
-        assertThrows(InvalidRecordException.class, () -> batch.forEach(Record::ensureValid));
+        assertThrows(InvalidRecordException.class, () -> TestUtils.records(batch));
     }
 
     @Test
@@ -293,7 +298,7 @@ public class DefaultRecordBatchTest {
         assertEquals(lastOffset, recordBatches.get(0).lastOffset());
 
         long offset = firstOffset;
-        for (Record record : records.records())
+        for (Record record : TestUtils.records(records))
             assertEquals(offset++, record.offset());
     }
 
@@ -338,7 +343,7 @@ public class DefaultRecordBatchTest {
         assertEquals(logAppendTime, recordBatches.get(0).maxTimestamp());
         assertEquals(TimestampType.LOG_APPEND_TIME, recordBatches.get(0).timestampType());
 
-        for (Record record : records.records())
+        for (Record record : TestUtils.records(records))
             assertEquals(logAppendTime, record.timestamp());
     }
 
@@ -375,7 +380,7 @@ public class DefaultRecordBatchTest {
         MutableRecordBatch batch = batches.get(0);
         assertTrue(batch.isControlBatch());
 
-        List<Record> logRecords = TestUtils.toList(records.records());
+        List<Record> logRecords = TestUtils.records(records);
         assertEquals(1, logRecords.size());
 
         Record commitRecord = logRecords.get(0);
@@ -384,7 +389,7 @@ public class DefaultRecordBatchTest {
 
     @ParameterizedTest
     @EnumSource(value = CompressionType.class)
-    public void testStreamingIteratorConsistency(CompressionType compressionType) {
+    public void testStreamingIterator(CompressionType compressionType) {
         Compression compression = Compression.of(compressionType).build();
         MemoryRecords records = MemoryRecords.withRecords(RecordBatch.MAGIC_VALUE_V2, 0L,
                 compression, TimestampType.CREATE_TIME,
@@ -393,7 +398,44 @@ public class DefaultRecordBatchTest {
                 new SimpleRecord(3L, "c".getBytes(), "3".getBytes()));
         DefaultRecordBatch batch = new DefaultRecordBatch(records.buffer());
         try (CloseableIterator<Record> streamingIterator = batch.streamingIterator(BufferSupplier.create())) {
-            TestUtils.checkEquals(streamingIterator, batch.iterator());
+            List<Record> decoded = Utils.toList(streamingIterator);
+            assertEquals(List.of(0L, 1L, 2L), decoded.stream().map(Record::offset).collect(toList()));
+            assertEquals(List.of(1L, 2L, 3L), decoded.stream().map(Record::timestamp).collect(toList()));
+            assertEquals(List.of("a", "b", "c"), decoded.stream().map(record -> Utils.utf8(record.key())).collect(toList()));
+            assertEquals(List.of("1", "2", "3"), decoded.stream().map(record -> Utils.utf8(record.value())).collect(toList()));
+        }
+    }
+
+    @Test
+    public void testStreamingIteratorDoesNotOpenStreamForEmptyBatch() {
+        DefaultRecordBatch batch = spy(recordsWithInvalidRecordCount(
+            RecordBatch.MAGIC_VALUE_V2, 0L, CompressionType.GZIP, 0));
+        try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+            assertFalse(iterator.hasNext());
+        }
+        verify(batch, never()).recordInputStream(any());
+    }
+
+    @Test
+    public void testStreamingIteratorRejectsNegativeCountBeforeOpeningStream() {
+        DefaultRecordBatch batch = spy(recordsWithInvalidRecordCount(
+            RecordBatch.MAGIC_VALUE_V2, 0L, CompressionType.GZIP, -1));
+        assertThrows(InvalidRecordException.class, () -> batch.streamingIterator(BufferSupplier.NO_CACHING));
+        verify(batch, never()).recordInputStream(any());
+    }
+
+    @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    public void testStreamingIteratorHandlesLargeDeclaredCount(CompressionType compressionType) {
+        // The declared count must not be used to preallocate storage for decoded records.
+        DefaultRecordBatch batch = recordsWithInvalidRecordCount(
+            RecordBatch.MAGIC_VALUE_V2, 0L, compressionType, Integer.MAX_VALUE);
+        try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+            for (long offset = 0; offset < 3; offset++) {
+                assertTrue(iterator.hasNext());
+                assertEquals(offset, iterator.next().offset());
+            }
+            assertThrows(InvalidRecordException.class, iterator::next);
         }
     }
 
@@ -430,7 +472,7 @@ public class DefaultRecordBatchTest {
                 // assert that for uncompressed data stream record iterator is not used
                 assertInstanceOf(DefaultRecordBatch.RecordIterator.class, skipKeyValueIterator);
                 // superficial validation for correctness. Deep validation is already performed in other tests
-                assertEquals(Utils.toList(records.records()).size(), Utils.toList(skipKeyValueIterator).size());
+                assertEquals(TestUtils.records(records).size(), Utils.toList(skipKeyValueIterator).size());
             } else {
                 // assert that a streaming iterator is used for compressed records
                 assertInstanceOf(DefaultRecordBatch.StreamRecordIterator.class, skipKeyValueIterator);
@@ -565,6 +607,97 @@ public class DefaultRecordBatchTest {
     public void testDecrementSequence() {
         assertEquals(0, DefaultRecordBatch.decrementSequence(5, 5));
         assertEquals(Integer.MAX_VALUE, DefaultRecordBatch.decrementSequence(0, 1));
+    }
+
+    // =============================================================================================
+    // Per-record decompressed-body-size guard: the compressed iterators reject a record whose
+    // declared (decompressed) body exceeds the given limit — Records.SOFT_MAX_ARRAY_LENGTH for the
+    // limit-less overloads — with InvalidRecordException, before allocating the body buffer.
+    // =============================================================================================
+
+    /**
+     * A compressed V2 batch whose records section declares a single record with a forged body size
+     * and no body bytes; the guard must fire on the declared size before any allocation is attempted.
+     */
+    private static DefaultRecordBatch poisonedCompressedV2Batch(Compression compression, int forgedBodySize) throws IOException {
+        SingleByteBufferOutputStream payloadOut = new SingleByteBufferOutputStream(64);
+        try (DataOutputStream compressed = new DataOutputStream(
+                compression.wrapForOutput(payloadOut, RecordBatch.MAGIC_VALUE_V2))) {
+            ByteUtils.writeVarint(forgedBodySize, compressed);
+        }
+        ByteBuffer payload = payloadOut.buffer();
+        payload.flip();
+
+        int sizeInBytes = DefaultRecordBatch.RECORD_BATCH_OVERHEAD + payload.remaining();
+        ByteBuffer buffer = ByteBuffer.allocate(sizeInBytes);
+        buffer.position(DefaultRecordBatch.RECORD_BATCH_OVERHEAD);
+        buffer.put(payload);
+        buffer.position(0);
+        DefaultRecordBatch.writeHeader(buffer, 0L, 0, sizeInBytes, RecordBatch.MAGIC_VALUE_V2,
+            compression.type(), TimestampType.CREATE_TIME, 0L, 0L, RecordBatch.NO_PRODUCER_ID,
+            RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, false, false, 0, 1);
+        buffer.position(0);
+        return new DefaultRecordBatch(buffer);
+    }
+
+    // A forged body size above the array-length ceiling is rejected by the limit-less iterator
+    // (which applies Records.SOFT_MAX_ARRAY_LENGTH) instead of reaching ByteBuffer.allocate and
+    // raising OutOfMemoryError. SOFT_MAX_ARRAY_LENGTH + 1 pins the exact threshold without
+    // attempting a ~2 GiB allocation.
+    @Test
+    public void testStreamingIteratorRejectsForgedBodySizeExceedingArrayLengthLimit() throws IOException {
+        DefaultRecordBatch poison = poisonedCompressedV2Batch(Compression.gzip().build(), Records.SOFT_MAX_ARRAY_LENGTH + 1);
+        try (CloseableIterator<Record> iterator = poison.streamingIterator(BufferSupplier.NO_CACHING)) {
+            InvalidRecordException ex = assertThrows(InvalidRecordException.class, iterator::next);
+            assertTrue(ex.getMessage().contains("exceeds the configured maximum record size"),
+                "expected the pre-allocation record-size guard, got: " + ex.getMessage());
+        }
+    }
+
+    // A genuine record whose decompressed body exceeds the configured limit is rejected before
+    // allocation, while a generous limit accepts it — on both compressed iterator variants.
+    @Test
+    public void testCompressedIteratorsEnforceConfiguredMaxRecordBodySize() {
+        DefaultRecordBatch batch = recordBatchWithValueSize(1000);
+
+        try (CloseableIterator<Record> iterator = batch.streamingIterator(BufferSupplier.NO_CACHING, 10_000)) {
+            assertNotNull(iterator.next());
+        }
+        try (CloseableIterator<Record> iterator = batch.streamingIterator(BufferSupplier.NO_CACHING, 100)) {
+            InvalidRecordException ex = assertThrows(InvalidRecordException.class, iterator::next);
+            assertTrue(ex.getMessage().contains("exceeds the configured maximum record size"),
+                "expected the configured-maximum guard, got: " + ex.getMessage());
+        }
+
+        try (CloseableIterator<Record> iterator = batch.skipKeyValueIterator(BufferSupplier.NO_CACHING, 10_000)) {
+            assertNotNull(iterator.next());
+        }
+        try (CloseableIterator<Record> iterator = batch.skipKeyValueIterator(BufferSupplier.NO_CACHING, 100)) {
+            InvalidRecordException ex = assertThrows(InvalidRecordException.class, iterator::next);
+            assertTrue(ex.getMessage().contains("exceeds the configured maximum record size"),
+                "expected the configured-maximum guard, got: " + ex.getMessage());
+        }
+    }
+
+    // offsetOfMaxTimestamp decompresses the batch on the broker when it resolves ListOffsets MAX_TIMESTAMP to an
+    // exact offset, so it honours the same per-record limit as the compressed iterators.
+    @Test
+    public void testOffsetOfMaxTimestampEnforcesConfiguredMaxRecordBodySize() {
+        DefaultRecordBatch batch = recordBatchWithValueSize(1000);
+
+        assertEquals(Optional.of(0L), batch.offsetOfMaxTimestamp(10_000));
+
+        InvalidRecordException ex = assertThrows(InvalidRecordException.class, () -> batch.offsetOfMaxTimestamp(100));
+        assertTrue(ex.getMessage().contains("exceeds the configured maximum record size"),
+            "expected the configured-maximum guard, got: " + ex.getMessage());
+    }
+
+    private static DefaultRecordBatch recordBatchWithValueSize(int valueSize) {
+        ByteBuffer buf = ByteBuffer.allocate(2048);
+        MemoryRecordsBuilder builder = MemoryRecords.builder(buf, RecordBatch.MAGIC_VALUE_V2,
+            Compression.gzip().build(), TimestampType.CREATE_TIME, 0L);
+        builder.appendWithOffset(0, 12L, "key".getBytes(), new byte[valueSize]);
+        return new DefaultRecordBatch(builder.build().buffer());
     }
 
     private static DefaultRecordBatch recordsWithInvalidRecordCount(Byte magicValue, long timestamp,

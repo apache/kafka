@@ -99,8 +99,28 @@ public class CompositeMemoryRecordsBuilder extends AbstractRecordsBuilder {
     }
 
     @Override
+    public void abort() {
+        closeForRecordAppends();
+        aborted = true;
+    }
+
+    // The opening steps mirror MemoryRecordsBuilder.close() and must be kept in step with it.
+    @Override
     public void close() {
-        if (prepareClose()) {
+        if (aborted) {
+            throw new IllegalStateException("Cannot close CompositeMemoryRecordsBuilder as it has already been aborted");
+        }
+
+        if (builtRecords != null) {
+            return;
+        }
+
+        validateProducerState();
+
+        closeForRecordAppends();
+
+        if (numRecords == 0) {
+            builtRecords = CompositeMemoryRecords.EMPTY;
             return;
         }
 
@@ -117,10 +137,5 @@ public class CompositeMemoryRecordsBuilder extends AbstractRecordsBuilder {
         }
 
         builtRecords = new CompositeMemoryRecords(chunks);
-    }
-
-    @Override
-    protected void resetToEmpty() {
-        builtRecords = CompositeMemoryRecords.EMPTY;
     }
 }
