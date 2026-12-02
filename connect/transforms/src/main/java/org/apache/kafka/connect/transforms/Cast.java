@@ -36,6 +36,7 @@ import org.apache.kafka.connect.data.Time;
 import org.apache.kafka.connect.data.Timestamp;
 import org.apache.kafka.connect.data.Values;
 import org.apache.kafka.connect.errors.DataException;
+import org.apache.kafka.connect.transforms.util.MappingUtil;
 import org.apache.kafka.connect.transforms.util.SchemaUtil;
 import org.apache.kafka.connect.transforms.util.SimpleConfig;
 
@@ -385,8 +386,8 @@ public abstract class Cast<R extends ConnectRecord<R>> implements Transformation
         final Map<String, Schema.Type> m = new HashMap<>();
         boolean isWholeValueCast = false;
         for (String mapping : mappings) {
-            final String[] parts = mapping.split(":");
-            if (parts.length == 0 || parts.length > 2) {
+            final String[] parts = MappingUtil.split(mapping, SPEC_CONFIG);
+            if (parts.length > 2) {
                 throw new ConfigException(ReplaceField.ConfigName.RENAMES, mappings, "Invalid rename mapping: " + mapping);
             }
             if (parts.length == 1) {
