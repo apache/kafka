@@ -18,6 +18,7 @@ package org.apache.kafka.common.network;
 
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.config.ConfigDef;
+import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.config.SslConfigs;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
@@ -60,6 +61,7 @@ import javax.security.auth.login.LoginException;
 import javax.security.auth.spi.LoginModule;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -216,6 +218,32 @@ public class SaslChannelBuilderTest {
         return channelBuilder;
     }
 
+    @Test
+    public void testClientConfigureFailsFastForPlainMechanismWithWrongCase() {
+        assertConfigureFailsWithHint("plain", PlainLoginModule.class, "PLAIN");
+    }
+
+    @Test
+    public void testClientConfigureFailsFastForScramMechanismWithWrongCase() {
+        assertConfigureFailsWithHint("scram-sha-256", ScramLoginModule.class, "SCRAM-SHA-256");
+    }
+
+    @Test
+    public void testClientConfigureDoesNotValidateCustomMechanism() {
+        SaslChannelBuilder builder = createChannelBuilder(SecurityProtocol.SASL_PLAINTEXT, "CUSTOM-MECHANISM", PlainLoginModule.class);
+        builder.configure(new HashMap<>());
+        assertNotNull(builder.loginManagers().get("CUSTOM-MECHANISM"));
+        builder.close();
+    }
+
+    private void assertConfigureFailsWithHint(String saslMechanism, Class<?> loginModule, String expectedMechanism) {
+        SaslChannelBuilder builder = createChannelBuilder(SecurityProtocol.SASL_PLAINTEXT, saslMechanism, loginModule);
+        KafkaException exception = assertThrows(KafkaException.class, () -> builder.configure(new HashMap<>()));
+        ConfigException cause = assertInstanceOf(ConfigException.class, exception.getCause());
+        assertTrue(cause.getMessage().contains("Did you mean '" + expectedMechanism + "'?"), cause.getMessage());
+        assertTrue(builder.loginManagers().isEmpty());
+    }
+
     private Function<Short, ApiVersionsResponse> defaultApiVersionsSupplier() {
         return version -> TestUtils.defaultApiVersionsResponse(ApiMessageType.ListenerType.BROKER);
     }
@@ -238,6 +266,10 @@ public class SaslChannelBuilderTest {
             default:
                 throw new IllegalArgumentException("Unsupported SASL mechanism " + saslMechanism);
         }
+        return createChannelBuilder(securityProtocol, saslMechanism, loginModule);
+    }
+
+    private SaslChannelBuilder createChannelBuilder(SecurityProtocol securityProtocol, String saslMechanism, Class<?> loginModule) {
         TestJaasConfig jaasConfig = new TestJaasConfig();
         jaasConfig.addEntry("jaasContext", loginModule.getName(), new HashMap<>());
         JaasContext jaasContext = new JaasContext("jaasContext", JaasContext.Type.SERVER, jaasConfig, null);
