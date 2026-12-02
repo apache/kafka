@@ -3299,6 +3299,20 @@ public class GroupMetadataManager {
         // topics whose timestamp indicates that they are older than delta elapsed.
         subscriptionTopicNames.forEach(topicName -> {
             metadataImage.topicMetadata(topicName).ifPresent(topicMetadata -> {
+                // The first initialization of the topic is in flight: the topic has no initialized partition
+                // yet, and some of its partitions have been initializing for less than delta. A partition
+                // added to the topic in the meantime is held back until that initialization has an outcome.
+                // If it succeeds, the group consumes the topic, so the added partition is initialized from
+                // offset 0. If it fails, all the partitions of the topic are initialized together. Either way,
+                // the added partition is not initialized with the uninitialized (-1) start offset by a
+                // separate request which could complete after the group has started to consume the topic.
+                if (info != null && !info.initializedTopics().containsKey(topicMetadata.id())) {
+                    InitMapValue initializingValue = info.initializingTopics().get(topicMetadata.id());
+                    if (initializingValue != null && curTimestamp - initializingValue.timestamp() < delta) {
+                        return;
+                    }
+                }
+
                 InitMapValue alreadyInitializedValue = alreadyInitialized.get(topicMetadata.id());
                 Set<Integer> alreadyInitializedPartSet = alreadyInitializedValue != null ? alreadyInitializedValue.partitions() : Set.of();
                 if (alreadyInitializedPartSet.isEmpty() || alreadyInitializedPartSet.size() < topicMetadata.partitionCount()) {

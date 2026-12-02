@@ -35098,26 +35098,58 @@ public class GroupMetadataManagerTest {
             .buildCoordinatorMetadataImage());
         assertEquals(Map.of(t1Uuid, Map.of(0, -1L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
 
-        // A partition is added while the first initialization of the topic is in flight. The group
-        // does not consume the topic yet, so the added partition uses -1 as well.
+        // A partition is added while the first initialization of the topic is in flight. It is held back.
         context.groupMetadataManager.onMetadataUpdate(mock(CoordinatorMetadataDelta.class), new MetadataImageBuilder()
             .addTopic(t1Uuid, t1Name, 2)
             .buildCoordinatorMetadataImage());
-        assertEquals(Map.of(t1Uuid, Map.of(1, -1L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+        assertEquals(Map.of(), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
 
-        // The retry after the retry interval sends the same start offsets.
-        time.setCurrentTimeMs(time.milliseconds() + initRetryTimeoutMs + 1);
-        assertEquals(Map.of(t1Uuid, Map.of(0, -1L, 1, -1L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
-
-        // So does the retry after a persister failure.
-        context.groupMetadataManager.uninitializeShareGroupState(groupId, Map.of(t1Uuid, Set.of(0, 1))).records().forEach(context::replay);
-        assertEquals(Map.of(t1Uuid, Map.of(0, -1L, 1, -1L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
-
-        // Partition 0 is initialized, so the group now consumes the topic. The retry of partition 1
-        // starts at 0, so that no records are lost.
+        // Partition 0 is initialized, so the group now consumes the topic. The added partition starts
+        // at 0, so that no records are lost.
         context.groupMetadataManager.initializeShareGroupState(groupId, Map.of(t1Uuid, Set.of(0))).records().forEach(context::replay);
+        assertEquals(Map.of(t1Uuid, Map.of(1, 0L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+
+        // The retries of the added partition keep 0, after the retry interval and after a persister failure.
         time.setCurrentTimeMs(time.milliseconds() + initRetryTimeoutMs + 1);
         assertEquals(Map.of(t1Uuid, Map.of(1, 0L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+        context.groupMetadataManager.uninitializeShareGroupState(groupId, Map.of(t1Uuid, Set.of(1))).records().forEach(context::replay);
+        assertEquals(Map.of(t1Uuid, Map.of(1, 0L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+    }
+
+    @Test
+    public void testShareGroupHeartbeatPartitionAddedWhileTopicIsInitializingIsInitializedWithTopicAfterFailure() {
+        int initRetryTimeoutMs = 10;
+        MockTime time = new MockTime();
+        GroupMetadataManagerTestContext context = shareGroupInitializeRetryContext(time, initRetryTimeoutMs);
+
+        Uuid t1Uuid = Uuid.randomUuid();
+        String t1Name = "t1";
+        String groupId = "share-group";
+        context.groupMetadataManager.onMetadataUpdate(mock(CoordinatorMetadataDelta.class), new MetadataImageBuilder()
+            .addTopic(t1Uuid, t1Name, 1)
+            .buildCoordinatorMetadataImage());
+        assertEquals(Map.of(t1Uuid, Map.of(0, -1L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+
+        // A partition is added while the first initialization of the topic is in flight. It is held back.
+        context.groupMetadataManager.onMetadataUpdate(mock(CoordinatorMetadataDelta.class), new MetadataImageBuilder()
+            .addTopic(t1Uuid, t1Name, 2)
+            .buildCoordinatorMetadataImage());
+        assertEquals(Map.of(), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+
+        // The initialization of partition 0 fails. The group still does not consume the topic, so both
+        // partitions are initialized together with the uninitialized (-1) start offset.
+        context.groupMetadataManager.uninitializeShareGroupState(groupId, Map.of(t1Uuid, Set.of(0))).records().forEach(context::replay);
+        assertEquals(Map.of(t1Uuid, Map.of(0, -1L, 1, -1L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+
+        // A third partition is added while that initialization is in flight. It is held back as well.
+        context.groupMetadataManager.onMetadataUpdate(mock(CoordinatorMetadataDelta.class), new MetadataImageBuilder()
+            .addTopic(t1Uuid, t1Name, 3)
+            .buildCoordinatorMetadataImage());
+        assertEquals(Map.of(), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+
+        // No response within the retry interval, so all the partitions are retried together.
+        time.setCurrentTimeMs(time.milliseconds() + initRetryTimeoutMs + 1);
+        assertEquals(Map.of(t1Uuid, Map.of(0, -1L, 1, -1L, 2, -1L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
     }
 
     @Test
