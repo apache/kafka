@@ -610,8 +610,12 @@ public class Selector implements Selectable, AutoCloseable {
 
             } catch (Exception e) {
                 String desc = String.format("%s (channelId=%s)", channel.socketDescription(), channel.id());
+                // Its authentication already failed and was counted, and it keeps the close that was delayed then
+                boolean closeDelayed = delayedClosingChannels != null && delayedClosingChannels.containsKey(channel.id());
                 if (e instanceof IOException) {
                     log.debug("Connection with {} disconnected", desc, e);
+                } else if (e instanceof AuthenticationException && closeDelayed) {
+                    log.debug("Ignoring another authentication failure from {} while its close is delayed", desc, e);
                 } else if (e instanceof AuthenticationException) {
                     boolean isReauthentication = channel.successfulAuthentications() > 0;
                     if (isReauthentication)
@@ -627,10 +631,12 @@ public class Selector implements Selectable, AutoCloseable {
                     log.warn("Unexpected error from {}; closing connection", desc, e);
                 }
 
-                if (e instanceof DelayedResponseAuthenticationException)
-                    maybeDelayCloseOnAuthenticationFailure(channel);
-                else
+                if (e instanceof DelayedResponseAuthenticationException) {
+                    if (!closeDelayed)
+                        maybeDelayCloseOnAuthenticationFailure(channel);
+                } else {
                     close(channel, sendFailed ? CloseMode.NOTIFY_ONLY : CloseMode.GRACEFUL);
+                }
             } finally {
                 maybeRecordTimePerConnection(channel, channelStartTimeNanos);
             }
