@@ -728,7 +728,16 @@ public class SenderTest {
     @Test
     public void testNoInitProducerIdSentAfterForceCloseWhileAwaitingCoordinator() {
         time = new MockTime(10);
-        client = new MockClient(time, metadata);
+        AtomicReference<Runnable> onPoll = new AtomicReference<>(() -> { });
+        client = new MockClient(time, metadata) {
+            @Override
+            public List<ClientResponse> poll(long timeoutMs, long now) {
+                if (timeoutMs > 0) {
+                    onPoll.get().run();
+                }
+                return super.poll(timeoutMs, now);
+            }
+        };
         TransactionManager transactionManager = new TransactionManager(logContext,
             "testNoInitProducerIdSentAfterForceCloseWhileAwaitingCoordinator", 60000, RETRY_BACKOFF_MS,
             apiVersions, metadata, false);
@@ -740,7 +749,7 @@ public class SenderTest {
         long notReadyMs = REQUEST_TIMEOUT / 2;
         client.throttle(coordinator, notReadyMs);
         AtomicLong forceCloseTimeMs = new AtomicLong(-1);
-        time.addListener(() -> {
+        onPoll.set(() -> {
             if (sender.isRunning()) {
                 sender.forceClose();
                 forceCloseTimeMs.set(time.milliseconds());
