@@ -144,7 +144,7 @@ public class FetchRequestTest {
     }
 
     @ParameterizedTest
-    @ApiKeyVersionsSource(apiKey = ApiKeys.FETCH, fromVersion = 7)
+    @ApiKeyVersionsSource(apiKey = ApiKeys.FETCH, fromVersion = FetchRequestData.ForgottenTopic.LOWEST_SUPPORTED_VERSION)
     public void testForgottenTopics(short version) {
         TopicPartition topicPartition0 = new TopicPartition("topic", 0);
         TopicPartition topicPartition1 = new TopicPartition("unknownIdTopic", 0);
