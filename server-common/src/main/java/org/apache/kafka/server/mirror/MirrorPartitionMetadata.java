@@ -143,8 +143,7 @@ public record MirrorPartitionMetadata(
          * <p>When entering {@code STOPPED} or {@code PAUSED}, or when transitioning between non-FAILED states, clears
          * all error fields.
          *
-         * <p>When recovering from {@code FAILED}, preserves the retry metadata for automatic retries. Manual recovery
-         * must additionally call {@link Builder#withFailedStateReset()} to reset the retry attempt count.
+         * <p>When recovering from {@code FAILED}, preserves the retry metadata for automatic retries.
          *
          * @param targetState        the target state of the transition.
          * @param targetStateEpoch   the state epoch for the transition.
@@ -190,23 +189,15 @@ public record MirrorPartitionMetadata(
             } else if ((this.state != MirrorPartitionState.FAILED && this.state != targetState)
                     || targetState == MirrorPartitionState.STOPPED
                     || targetState == MirrorPartitionState.PAUSED) {
-                withFailedStateReset();
+                this.errorMessage = Optional.empty();
+                this.retryAttempt = (short) 0;
+                this.previousState = MirrorPartitionState.UNKNOWN;
             } else {
                 this.errorMessage = Optional.empty();
             }
 
             this.state = targetState;
             this.stateEpoch = targetStateEpoch;
-            return this;
-        }
-
-        /**
-         * Clears all error-related fields.
-         */
-        public Builder withFailedStateReset() {
-            this.errorMessage = Optional.empty();
-            this.retryAttempt = (short) 0;
-            this.previousState = MirrorPartitionState.UNKNOWN;
             return this;
         }
 
@@ -273,7 +264,7 @@ public record MirrorPartitionMetadata(
                     || currentState == MirrorPartitionState.PAUSED;
             case STOPPED -> currentState == MirrorPartitionState.STOPPING;
             case FAILED -> currentState != MirrorPartitionState.UNKNOWN;
-            default -> false;
+            case UNKNOWN -> false;
         };
     }
 }

@@ -627,26 +627,4 @@ class MirrorPartitionMetadataTest {
                 Arguments.of(true, MirrorPartitionMetadata.NON_RETRYABLE_ERROR)
         );
     }
-
-    void testFailedStateReset() {
-        MirrorPartitionMetadata metadata = new MirrorPartitionMetadata.Builder()
-                .withState(MirrorPartitionState.MIRRORING)
-                .withStateEpoch(3)
-                .withLastMirror(new LastMirror(200L, 20))
-                .withErrorMessage(Optional.of("Fatal error"))
-                .withRetryAttempt(MirrorPartitionMetadata.NON_RETRYABLE_ERROR)
-                .withPreviousState(MirrorPartitionState.STOPPING)
-                .build();
-
-        MirrorPartitionMetadata result = new MirrorPartitionMetadata.Builder(metadata)
-                .withFailedStateReset()
-                .build();
-
-        assertEquals(MirrorPartitionState.MIRRORING, result.state());
-        assertEquals(3, result.stateEpoch());
-        assertEquals(new LastMirror(200L, 20), result.lastMirror());
-        assertEquals(Optional.empty(), result.errorMessage());
-        assertEquals((short) 0, result.retryAttempt());
-        assertEquals(MirrorPartitionState.UNKNOWN, result.previousState());
-    }
 }
