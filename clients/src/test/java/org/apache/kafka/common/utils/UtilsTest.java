@@ -17,6 +17,8 @@
 package org.apache.kafka.common.utils;
 
 import org.apache.kafka.common.config.ConfigException;
+import org.apache.kafka.common.network.TransferableChannel;
+import org.apache.kafka.common.requests.ByteBufferChannel;
 import org.apache.kafka.common.utils.internals.OperatingSystem;
 import org.apache.kafka.common.utils.internals.SingleByteBufferOutputStream;
 import org.apache.kafka.test.TestUtils;
@@ -692,6 +694,106 @@ public class UtilsTest {
         assertEquals(fileChannelContent.length(), buffer.position());
         assertTrue(buffer.hasRemaining());
         verify(channelMock, atLeastOnce()).read(any(), anyLong());
+    }
+
+    @Test
+    public void testTryWriteToWritesTheRequestedRange() throws IOException {
+        String content = "foobarbazqux";
+        // bytes past the limit must never be written
+        ByteBuffer source = ByteBuffer.wrap((content + "--").getBytes());
+        source.limit(content.length());
+
+        for (int position = 0; position <= content.length(); position++) {
+            for (int length = 0; position + length <= content.length(); length++) {
+                assertEquals(content.substring(position, position + length), tryWriteTo(position, length, source),
+                    "position=" + position + ", length=" + length);
+            }
+        }
+        assertEquals(0, source.position());
+        assertEquals(content.length(), source.limit());
+    }
+
+    @Test
+    public void testTryWriteToWritesTheRequestedRangeAcrossBuffers() throws IOException {
+        String content = "foobarbazqux";
+        // One buffer's worth of data split into several, one of them empty, some with bytes past their limit
+        // that must never be written.
+        ByteBuffer first = ByteBuffer.wrap("foo--".getBytes());
+        first.limit(3);
+        ByteBuffer second = ByteBuffer.wrap("barba".getBytes());
+        ByteBuffer empty = ByteBuffer.allocate(0);
+        ByteBuffer third = ByteBuffer.wrap("zqux-".getBytes());
+        third.limit(4);
+        ByteBuffer[] sources = new ByteBuffer[] {first, second, empty, third};
+
+        for (int position = 0; position <= content.length(); position++) {
+            for (int length = 0; position + length <= content.length(); length++) {
+                assertEquals(content.substring(position, position + length), tryWriteTo(position, length, sources),
+                    "position=" + position + ", length=" + length);
+            }
+        }
+        for (ByteBuffer source : sources) {
+            assertEquals(0, source.position());
+        }
+        assertEquals(3, first.limit());
+        assertEquals(5, second.limit());
+        assertEquals(0, empty.limit());
+        assertEquals(4, third.limit());
+    }
+
+    @Test
+    public void testTryWriteToAcrossBuffersMatchesOneBuffer() throws IOException {
+        byte[] content = "foobarbazqux".getBytes();
+        ByteBuffer whole = ByteBuffer.wrap(content);
+
+        // Every way of cutting the content into two buffers gives the same result as the content in one buffer
+        for (int split = 0; split <= content.length; split++) {
+            ByteBuffer[] halves = new ByteBuffer[] {
+                ByteBuffer.wrap(Arrays.copyOfRange(content, 0, split)),
+                ByteBuffer.wrap(Arrays.copyOfRange(content, split, content.length))
+            };
+            for (int position = 0; position <= content.length; position++) {
+                for (int length = 0; position + length <= content.length; length++) {
+                    assertEquals(tryWriteTo(position, length, whole), tryWriteTo(position, length, halves),
+                        "split=" + split + ", position=" + position + ", length=" + length);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void testTryWriteToAcrossBuffersIgnoresTheBuffersPositions() throws IOException {
+        ByteBuffer first = ByteBuffer.wrap("foo".getBytes());
+        first.position(2);
+        ByteBuffer second = ByteBuffer.wrap("bar".getBytes());
+        second.position(3);
+
+        assertEquals("oob", tryWriteTo(1, 3, new ByteBuffer[] {first, second}));
+        assertEquals(2, first.position());
+        assertEquals(3, second.position());
+    }
+
+    @Test
+    public void testTryWriteToAcrossBuffersReturnsWhatTheChannelAccepted() throws IOException {
+        ByteBuffer[] sources = new ByteBuffer[] {ByteBuffer.wrap("foo".getBytes()), ByteBuffer.wrap("bar".getBytes())};
+        TransferableChannel channel = mock(TransferableChannel.class);
+        when(channel.write(any(ByteBuffer[].class))).thenReturn(2L);
+
+        assertEquals(2, Utils.tryWriteTo(channel, 0, 6, sources));
+    }
+
+    private static String tryWriteTo(int position, int length, ByteBuffer source) throws IOException {
+        ByteBufferChannel channel = new ByteBufferChannel(length);
+        assertEquals(length, Utils.tryWriteTo(channel, position, length, source));
+        channel.close();
+        return Utils.utf8(channel.buffer());
+    }
+
+    private static String tryWriteTo(int position, int length, ByteBuffer[] sources) throws IOException {
+        ByteBufferChannel channel = new ByteBufferChannel(length);
+        assertEquals(length, Utils.tryWriteTo(channel, position, length, sources));
+        channel.close();
+        return Utils.utf8(channel.buffer());
     }
 
     @Test

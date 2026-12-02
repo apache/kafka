@@ -16,27 +16,20 @@
  */
 package org.apache.kafka.clients.producer.internals;
 
-import org.apache.kafka.common.network.TransferableChannel;
-import org.apache.kafka.common.record.internal.BaseRecords;
-import org.apache.kafka.common.record.internal.DefaultRecordsSend;
 import org.apache.kafka.common.record.internal.MemoryRecords;
-import org.apache.kafka.common.record.internal.RecordsSend;
-import org.apache.kafka.common.record.internal.TransferableRecords;
+import org.apache.kafka.common.record.internal.MultiBufferRecords;
 
-import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.util.Arrays;
 import java.util.List;
 
 /**
- * A record set whose bytes are spread over a list of {@link ByteBuffer}s, each read over its
- * {@code [position, limit)}. It lets the producer's chunked write path send its chunks without
- * first copying them into one buffer.
+ * A {@link MultiBufferRecords} over the chunks of the producer's chunked write path, so they can be
+ * sent without first copying them into one buffer.
  * <p>
  * It is send-only: it does not expose batches or records. A caller that needs to read the records
  * (the producer when splitting a batch that is too large) uses {@link #flatten()}.
  */
-public class CompositeMemoryRecords implements TransferableRecords {
+public class CompositeMemoryRecords extends MultiBufferRecords {
 
     public static final CompositeMemoryRecords EMPTY = new CompositeMemoryRecords(List.of());
 
@@ -47,69 +40,23 @@ public class CompositeMemoryRecords implements TransferableRecords {
         this.buffers = buffers.toArray(new ByteBuffer[0]);
         int size = 0;
         for (ByteBuffer buffer : this.buffers) {
-            size += buffer.remaining();
+            if (buffer.position() != 0) {
+                throw new IllegalArgumentException("CompositeMemoryRecords requires buffers at position 0, but got "
+                        + buffer.position());
+            }
+            size += buffer.limit();
         }
         this.sizeInBytes = size;
     }
 
-    /**
-     * Duplicates of the backing buffers, in order, so callers can't disturb their positions.
-     */
-    public List<ByteBuffer> buffers() {
-        return Arrays.asList(duplicates());
-    }
-
-    private ByteBuffer[] duplicates() {
-        ByteBuffer[] duplicates = new ByteBuffer[buffers.length];
-        for (int i = 0; i < buffers.length; i++) {
-            duplicates[i] = buffers[i].duplicate();
-        }
-        return duplicates;
+    @Override
+    public ByteBuffer[] buffers() {
+        return buffers;
     }
 
     @Override
     public int sizeInBytes() {
         return sizeInBytes;
-    }
-
-    @Override
-    public int writeTo(TransferableChannel channel, int position, int length) throws IOException {
-        if (((long) position) + length > sizeInBytes) {
-            throw new IllegalArgumentException("position+length should not be greater than sizeInBytes, position: "
-                    + position + ", length: " + length + ", sizeInBytes: " + sizeInBytes);
-        }
-
-        // The whole record set: every buffer is written as is, so nothing needs slicing.
-        if (position == 0 && length == sizeInBytes) {
-            return (int) channel.write(duplicates());
-        }
-
-        ByteBuffer[] views = new ByteBuffer[buffers.length];
-        int count = 0;
-        int skip = position;
-        int remaining = length;
-        for (ByteBuffer buffer : buffers) {
-            if (remaining == 0) {
-                break;
-            }
-            if (skip >= buffer.remaining()) {
-                skip -= buffer.remaining();
-                continue;
-            }
-            ByteBuffer view = buffer.duplicate();
-            view.position(view.position() + skip);
-            int n = Math.min(view.remaining(), remaining);
-            view.limit(view.position() + n);
-            views[count++] = view;
-            remaining -= n;
-            skip = 0;
-        }
-        return (int) channel.write(views, 0, count);
-    }
-
-    @Override
-    public RecordsSend<? extends BaseRecords> toSend() {
-        return new DefaultRecordsSend<>(this);
     }
 
     /**

@@ -462,7 +462,7 @@ public class ChunkedRecordAccumulatorTest {
         }
         batch.close();
         CompositeMemoryRecords records = (CompositeMemoryRecords) batch.records();
-        assertTrue(records.buffers().size() > 1, "test setup expects the batch to span several chunks");
+        assertTrue(records.buffers().length > 1, "test setup expects the batch to span several chunks");
 
         // Build the request the way Sender does, encode it the way NetworkClient does, then parse it
         // back the way the broker does.
