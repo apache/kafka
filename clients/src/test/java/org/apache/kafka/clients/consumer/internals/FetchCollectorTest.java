@@ -758,17 +758,21 @@ public class FetchCollectorTest {
         assertEquals(DEFAULT_RECORD_COUNT, fetchCollector.collectFetch(fetchBuffer).numRecords());
         assertFalse(fetchBuffer.isEmpty());
         assertEquals(DEFAULT_RECORD_COUNT, recordsConsumedTotal());
+        double responseBytes = bytesConsumedTotal();
+        assertTrue(responseBytes > 0);
 
         // The failed fetch is read again and fails again.
         assertThrows(KafkaException.class, () -> fetchCollector.collectFetch(fetchBuffer));
         assertFalse(fetchBuffer.isEmpty());
         assertEquals(DEFAULT_RECORD_COUNT, recordsConsumedTotal());
+        assertEquals(responseBytes, bytesConsumedTotal());
 
         // The partition is no longer assigned, so the failed fetch is drained and removed.
         assign(topicAPartition0);
         fetchBuffer.retainAll(partitions(topicAPartition0));
         assertTrue(fetchBuffer.isEmpty());
         assertEquals(DEFAULT_RECORD_COUNT, recordsConsumedTotal());
+        assertEquals(responseBytes, bytesConsumedTotal());
     }
 
     /**
@@ -796,15 +800,22 @@ public class FetchCollectorTest {
         assertEquals(DEFAULT_RECORD_COUNT, fetchCollector.collectFetch(fetchBuffer).numRecords());
         assertFalse(fetchBuffer.isEmpty());
         assertEquals(DEFAULT_RECORD_COUNT, recordsConsumedTotal());
+        double responseBytes = bytesConsumedTotal();
+        assertTrue(responseBytes > 0);
 
         // The failed fetch has no data, so this call removes it and throws.
         assertThrows(TopicAuthorizationException.class, () -> fetchCollector.collectFetch(fetchBuffer));
         assertTrue(fetchBuffer.isEmpty());
         assertEquals(DEFAULT_RECORD_COUNT, recordsConsumedTotal());
+        assertEquals(responseBytes, bytesConsumedTotal());
     }
 
     private double recordsConsumedTotal() {
         return (double) metrics.metric(metrics.metricName("records-consumed-total", "consumer-fetch-manager-metrics")).metricValue();
+    }
+
+    private double bytesConsumedTotal() {
+        return (double) metrics.metric(metrics.metricName("bytes-consumed-total", "consumer-fetch-manager-metrics")).metricValue();
     }
 
     private List<FetchResponseData.AbortedTransaction> createAbortedTransaction(final long firstOffset) {

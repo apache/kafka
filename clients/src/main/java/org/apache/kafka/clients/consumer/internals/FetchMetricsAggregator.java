@@ -47,7 +47,7 @@ class FetchMetricsAggregator {
     void record(TopicPartition partition, int bytes, int records) {
         // A partition counts once. A fetch that fails to initialize is reported, but it can stay in the fetch
         // buffer and be reported again by a later poll or when it is drained.
-        if (!unrecordedPartitions.contains(partition))
+        if (!unrecordedPartitions.remove(partition))
             return;
 
         // Aggregate the metrics at the fetch level
@@ -57,18 +57,14 @@ class FetchMetricsAggregator {
         perTopicFetchMetrics.computeIfAbsent(partition.topic(), t -> new FetchMetrics())
                         .increment(bytes, records);
 
-        maybeRecordMetrics(partition);
+        maybeRecordMetrics();
     }
 
     /**
      * Once we've detected that all of the {@link TopicPartition partitions} for the fetch have been handled, we
      * can then record the aggregated metrics values. This is done at the fetch level and on a per-topic basis.
-     *
-     * @param partition {@link TopicPartition}
      */
-    private void maybeRecordMetrics(TopicPartition partition) {
-        unrecordedPartitions.remove(partition);
-
+    private void maybeRecordMetrics() {
         if (!unrecordedPartitions.isEmpty())
             return;
 
