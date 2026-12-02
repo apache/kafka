@@ -1613,6 +1613,7 @@ public class KafkaAdminClient extends AdminClient {
             }
         }
 
+        @SuppressWarnings("NPathComplexity")
         private void processRequests() {
             long now = time.milliseconds();
             while (true) {

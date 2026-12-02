@@ -2672,7 +2672,7 @@ public class SenderTest {
                 DELIVERY_TIMEOUT_MS, m, "producer-metrics", time, transactionManager,
                 new BufferPool(1024 * 1024, batchSize, m, time, "producer-internal-metrics"));
             sender = new Sender(logContext, client, metadata, accumulator, false, MAX_REQUEST_SIZE, ACKS_ALL,
-                Integer.MAX_VALUE, new SenderMetricsRegistry(m), time, REQUEST_TIMEOUT, RETRY_BACKOFF_MS, transactionManager);
+                Integer.MAX_VALUE, new SenderMetricsRegistry(m), time, REQUEST_TIMEOUT, RETRY_BACKOFF_MS, transactionManager, null);
             prepareAndReceiveInitProducerId(producerId, Errors.NONE);
             assertTrue(transactionManager.hasProducerId());
 
