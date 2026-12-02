@@ -24,7 +24,6 @@ import org.apache.kafka.common.utils.Time;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.PriorityQueue;
@@ -56,7 +55,7 @@ class ExpiringErrorCache {
     }
 
     void put(Collection<CreateTopicsResponseData.CreatableTopicResult> creatableTopicResults, long ttlMs) {
-        var errorMessageByTopic = new LinkedHashMap<String, String>();
+        var errorMessageByTopic = new HashMap<String, String>();
         for (var result : creatableTopicResults) {
             if (result.errorCode() != Errors.NONE.code()) {
                 var errorMessage = Optional.ofNullable(result.errorMessage())
@@ -69,7 +68,7 @@ class ExpiringErrorCache {
     }
 
     void put(Set<String> topicNames, String errorMessage, long ttlMs) {
-        var errorMessageByTopic = new LinkedHashMap<String, String>();
+        var errorMessageByTopic = new HashMap<String, String>();
         topicNames.forEach(topicName -> errorMessageByTopic.put(topicName, errorMessage));
         putErrors(errorMessageByTopic, ttlMs);
     }
