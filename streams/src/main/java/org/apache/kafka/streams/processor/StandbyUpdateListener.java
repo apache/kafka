@@ -115,7 +115,8 @@ public interface StandbyUpdateListener {
      * @param batchSize
      *        the total number of records in the batch that was just loaded
      * @param lastChangelogOffset
-     *        the offset of the last record of the changelog topic partition, as known when the batch was loaded
+     *        the last offset of the changelog topic partition (its end offset minus one), as known when the batch was
+     *        loaded
      */
     void onBatchLoaded(
         final TopicPartition topicPartition,
@@ -144,8 +145,8 @@ public interface StandbyUpdateListener {
      * @param storeOffset
      *        the offset of the last changelog record that was read and put into the store at the time of suspension
      * @param lastChangelogOffset
-     *        the offset of the last record of the changelog topic partition, as known at the time of suspension, or
-     *        {@code -1} if unknown
+     *        the last offset of the changelog topic partition (its end offset minus one), as known at the time of
+     *        suspension; {@code -1} if the changelog is empty or the offset is unknown
      * @param reason
      *        the reason why the task stopped being updated
      */

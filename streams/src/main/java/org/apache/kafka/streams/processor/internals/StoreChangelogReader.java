@@ -172,9 +172,9 @@ public class StoreChangelogReader implements ChangelogReader {
 
         @Override
         public String toString() {
-            final Long currentOffset = storeMetadata.offset();
+            final Long storeOffset = storeMetadata.offset();
             return changelogState + " " + stateManager.taskType() +
-                " (currentOffset " + currentOffset + ", endOffset " + restoreEndOffset + ")";
+                " (storeOffset " + storeOffset + ", endOffset " + restoreEndOffset + ")";
         }
 
         // for testing only below
@@ -830,21 +830,21 @@ public class StoreChangelogReader implements ChangelogReader {
     /**
      * Record restoration progress: restore-total/restore-rate advance by the records restored
      * ({@code numRecords}), while the remaining-records metric is decremented by the offset slots
-     * between {@code lastRestoredOffset} (or {@code restoreStartOffset} if null) and {@code restoredToOffset}.
+     * between {@code storeOffsetBeforeRestore} (or {@code restoreStartOffset} if null) and {@code restoredToOffset}.
      * Measuring the latter in offset slots accounts for offsets the restore consumer never returns
      * (transaction markers, compacted records) so it reaches exactly zero on completion.
      */
     private void recordRestorationProgress(final Task task,
                                            final ChangelogMetadata changelogMetadata,
                                            final long numRecords,
-                                           final Long lastRestoredOffset,
+                                           final Long storeOffsetBeforeRestore,
                                            final long restoredToOffset) {
-        // clamp to the position restoration started from: after skipping past a stored offset, the first
-        // batch's lastRestoredOffset is the stored offset, which is behind restoreStartOffset; measuring
-        // from the stored offset would decrement the remaining-records metric by the whole skipped gap
-        final long restoredFromOffset = lastRestoredOffset == null
+        // clamp to the position restoration started from: after skipping past the store offset, the first
+        // batch's storeOffsetBeforeRestore is behind restoreStartOffset; measuring from it would decrement
+        // the remaining-records metric by the whole skipped gap
+        final long restoredFromOffset = storeOffsetBeforeRestore == null
             ? changelogMetadata.restoreStartOffset
-            : Math.max(changelogMetadata.restoreStartOffset, lastRestoredOffset + 1);
+            : Math.max(changelogMetadata.restoreStartOffset, storeOffsetBeforeRestore + 1);
         final long numOffsets = Math.max(restoredToOffset - restoredFromOffset, 0L);
         task.recordRestoration(time, numRecords, numOffsets, false);
     }

@@ -551,8 +551,8 @@ public class ProcessorStateManager implements StateManager {
             return;
         }
         final long lastAppliedOffset = nextOffsetToFetch - 1L;
-        final Long currentOffset = storeMetadata.offset();
-        if (currentOffset != null && currentOffset >= lastAppliedOffset) {
+        final Long storeOffset = storeMetadata.offset();
+        if (storeOffset != null && storeOffset >= lastAppliedOffset) {
             return;
         }
         storeMetadata.setOffset(lastAppliedOffset);
