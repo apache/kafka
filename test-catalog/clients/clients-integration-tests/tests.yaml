@@ -90,6 +90,7 @@ org.apache.kafka.clients.admin.AutoTopicCreationTest:
 org.apache.kafka.clients.admin.ClientTelemetryTest:
 - testClientInstanceId
 - testMetrics
+- testTelemetryApisAreInaccessibleWithoutExporter
 org.apache.kafka.clients.admin.ConcurrentListOffsetsRequestTest:
 - correctlyHandleConcurrentModificationOfPartitionLeaderCache
 org.apache.kafka.clients.admin.CreateTopicsTest:

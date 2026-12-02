@@ -1451,6 +1451,7 @@ kafka.server.DynamicBrokerConfigTest:
 - testAssignmentIntervalClampAppliesToEffectiveConfig
 - testAuthorizerConfig
 - testClientTelemetryExporter
+- testClientTelemetryExporterIsRemovedWithReporter
 - testCombinedControllerAuthorizerConfig
 - testConfigUpdate
 - testConfigUpdateWithReconfigurableValidationFailure
@@ -1661,6 +1662,7 @@ kafka.server.KafkaApisTest:
 - testGetAllTopicMetadataShouldNotCreateTopicOrReturnUnknownTopicPartition
 - testGetTelemetrySubscriptions
 - testGetTelemetrySubscriptionsWithException
+- testGetTelemetrySubscriptionsWithoutExporter
 - testHandleAcknowledgementsInvalidAcknowledgementBatches
 - testHandleAcknowledgementsSuccess
 - testHandleAcknowledgementsUnauthorizedTopics
@@ -1809,6 +1811,7 @@ kafka.server.KafkaApisTest:
 - testProduceResponseReplicaManagerLookupErrorOnNotLeaderOrFollower
 - testPushTelemetry
 - testPushTelemetryWithException
+- testPushTelemetryWithoutExporter
 - testReadCommittedConsumerListOffsetLatest
 - testReadShareGroupStateAuthorizationFailed
 - testReadShareGroupStateSuccess
