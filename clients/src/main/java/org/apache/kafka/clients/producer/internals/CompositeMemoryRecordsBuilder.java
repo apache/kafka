@@ -22,6 +22,7 @@ import org.apache.kafka.common.record.internal.AbstractRecordsBuilder;
 import org.apache.kafka.common.record.internal.CompressionType;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.RecordBatch;
+import org.apache.kafka.common.utils.internals.Crc32C;
 
 import java.nio.ByteBuffer;
 import java.util.List;
@@ -33,8 +34,8 @@ import java.util.List;
  *
  * <p>The record append machinery is inherited unchanged: records are written into the chunked
  * stream exactly as into a single buffer. Only finalization differs: the v2 batch header is written
- * into the first chunk and the batch CRC is computed across the chunks (see
- * {@link #writeDefaultBatchHeaderInto}), so no flatten is needed.
+ * into the first chunk and the batch CRC is computed across the chunks (see {@link #checksum}),
+ * so no flatten is needed.
  */
 public class CompositeMemoryRecordsBuilder extends AbstractRecordsBuilder {
 
@@ -129,7 +130,7 @@ public class CompositeMemoryRecordsBuilder extends AbstractRecordsBuilder {
         // The flipped chunks share the stream's memory and their limits already cover the reserved
         // header space, so the header written into the first one is part of the records built from them.
         List<ByteBuffer> chunks = stream.flippedChunks();
-        writeDefaultBatchHeaderInto(chunks, totalSize);
+        writeDefaultBatchHeader(chunks.get(0), totalSize);
 
         // Uncompressed: the written size equals the uncompressed record bytes, so the ratio is ~1.
         if (uncompressedRecordsSizeInBytes > 0) {
@@ -137,5 +138,13 @@ public class CompositeMemoryRecordsBuilder extends AbstractRecordsBuilder {
         }
 
         builtRecords = new CompositeMemoryRecords(chunks);
+    }
+
+    /**
+     * Computed chunk by chunk, so the chunks are never copied into one buffer.
+     */
+    @Override
+    protected long checksum(int offset, int length) {
+        return Crc32C.compute(stream.flippedChunks(), offset, length);
     }
 }

@@ -57,4 +57,39 @@ public final class Crc32C {
         Checksums.update(crc, buffer, offset, size);
         return crc.getValue();
     }
+
+    /**
+     * Compute the CRC32C (Castagnoli) of a sequence of byte buffers, read as one continuous run of bytes made of
+     * each buffer's remaining bytes in order. The buffers are not copied and their positions and limits are
+     * not modified.
+     *
+     * @param buffers The buffers with the underlying data, in order
+     * @param offset The offset into that run of bytes, i.e. relative to the first buffer's current position
+     * @param size The number of bytes beginning from the offset to include
+     * @return The CRC32C
+     */
+    public static long compute(Iterable<ByteBuffer> buffers, int offset, int size) {
+        Checksum crc = new CRC32C();
+        int toSkip = offset;
+        int remaining = size;
+        for (ByteBuffer buffer : buffers) {
+            if (remaining == 0) {
+                break;
+            }
+            int available = buffer.remaining();
+            if (toSkip >= available) {
+                toSkip -= available;
+                continue;
+            }
+            int length = Math.min(available - toSkip, remaining);
+            Checksums.update(crc, buffer, toSkip, length);
+            toSkip = 0;
+            remaining -= length;
+        }
+        if (remaining > 0) {
+            throw new IllegalArgumentException("The buffers hold " + remaining + " fewer bytes than the " + size +
+                    " requested from offset " + offset);
+        }
+        return crc.getValue();
+    }
 }

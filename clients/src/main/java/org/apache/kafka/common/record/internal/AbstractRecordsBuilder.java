@@ -21,23 +21,20 @@ import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.utils.internals.ByteBufferOutputStream;
-import org.apache.kafka.common.utils.internals.Checksums;
 
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
-import java.util.List;
-import java.util.zip.CRC32C;
-import java.util.zip.Checksum;
 
 import static org.apache.kafka.common.utils.Utils.wrapNullable;
 
 /**
  * Holds the record append, size-estimation and producer-state logic shared by record builders.
  * Subclasses decide how the batch is finished by implementing {@link #build()}, {@link #close()} and
- * {@link #abort()}. {@link MemoryRecordsBuilder} is the single-buffer implementation; a subclass that
- * builds a batch across several buffers finishes it with {@link #writeDefaultBatchHeaderInto}.
+ * {@link #abort()}. {@link MemoryRecordsBuilder} is the single-buffer implementation. The v2 batch
+ * header is written by {@link #writeDefaultBatchHeader}, with the CRC left to the subclass
+ * ({@link #checksum}) because it depends on how the batch's bytes are laid out.
  */
 public abstract class AbstractRecordsBuilder implements AutoCloseable {
     private static final float COMPRESSION_RATE_ESTIMATION_FACTOR = 1.05f;
@@ -238,58 +235,40 @@ public abstract class AbstractRecordsBuilder implements AutoCloseable {
     }
 
     /**
-     * Writes the v2 batch header into the first of {@code buffers} at {@link #initialPosition}, then the
-     * CRC computed across all of them. {@code buffers} hold the batch's bytes in order, each from position 0
-     * to its limit, and the header fits in the first one (its {@link #batchHeaderSizeInBytes} were reserved
-     * at construction). The buffers' positions are left unchanged.
+     * Writes the v2 batch header into {@code buffer} at {@link #initialPosition}: every field, and then
+     * the CRC, which the subclass computes over the bytes it holds (see {@link #checksum}). The header
+     * always fits in {@code buffer}, since its {@link #batchHeaderSizeInBytes} were reserved at
+     * construction. The buffer's position is left unchanged.
      *
-     * @param buffers   the buffers backing the batch, in order
-     * @param totalSize the total size of the batch including the header, across all buffers
+     * @param buffer the buffer holding the start of the batch
+     * @param size   the total size of the batch including the header
      */
-    protected void writeDefaultBatchHeaderInto(List<ByteBuffer> buffers, int totalSize) {
-        ByteBuffer first = buffers.get(0);
+    protected final void writeDefaultBatchHeader(ByteBuffer buffer, int size) {
         int offsetDelta = (int) (lastOffset - baseOffset);
-        final long effectiveMaxTimestamp = timestampType == TimestampType.LOG_APPEND_TIME
-                ? logAppendTime : this.maxTimestamp;
 
-        int savedPos = first.position();
-        first.position(initialPosition);
-        DefaultRecordBatch.writeHeaderFieldsExceptCrc(first, baseOffset, offsetDelta, totalSize, magic,
-                compression.type(), timestampType, baseTimestamp, effectiveMaxTimestamp, producerId,
-                producerEpoch, baseSequence, isTransactional, isControlBatch, hasDeleteHorizonMs(),
-                partitionLeaderEpoch, numRecords);
-        first.position(savedPos);
+        final long maxTimestamp;
+        if (timestampType == TimestampType.LOG_APPEND_TIME)
+            maxTimestamp = logAppendTime;
+        else
+            maxTimestamp = this.maxTimestamp;
 
-        long crc = crc32c(buffers, initialPosition + DefaultRecordBatch.ATTRIBUTES_OFFSET,
-                totalSize - DefaultRecordBatch.ATTRIBUTES_OFFSET);
-        first.putInt(initialPosition + DefaultRecordBatch.CRC_OFFSET, (int) crc);
+        int pos = buffer.position();
+        buffer.position(initialPosition);
+        DefaultRecordBatch.writeHeaderFieldsExceptCrc(buffer, baseOffset, offsetDelta, size, magic, compression.type(), timestampType,
+                baseTimestamp, maxTimestamp, producerId, producerEpoch, baseSequence, isTransactional, isControlBatch,
+                hasDeleteHorizonMs(), partitionLeaderEpoch, numRecords);
+        buffer.position(pos);
+
+        long crc = checksum(initialPosition + DefaultRecordBatch.ATTRIBUTES_OFFSET, size - DefaultRecordBatch.ATTRIBUTES_OFFSET);
+        buffer.putInt(initialPosition + DefaultRecordBatch.CRC_OFFSET, (int) crc);
     }
 
     /**
-     * The CRC32C over {@code [absoluteStart, absoluteStart + length)} of the buffers' concatenated bytes,
-     * computed buffer by buffer so they are never copied into one.
+     * The CRC32C of the {@code length} bytes this builder has written starting at {@code offset}, where
+     * {@code offset} counts from the start of the underlying stream. Called once the header fields are in
+     * place, since the CRC covers part of the header.
      */
-    private static long crc32c(List<ByteBuffer> buffers, int absoluteStart, int length) {
-        Checksum crc = new CRC32C();
-        int globalOffset = 0;
-        int remaining = length;
-        for (ByteBuffer buffer : buffers) {
-            int bufferLength = buffer.limit();
-            if (globalOffset + bufferLength <= absoluteStart) {
-                globalOffset += bufferLength;
-                continue;
-            }
-            int localStart = Math.max(absoluteStart - globalOffset, 0);
-            int toUse = Math.min(bufferLength - localStart, remaining);
-            Checksums.update(crc, buffer, localStart, toUse);
-            remaining -= toUse;
-            if (remaining <= 0) {
-                break;
-            }
-            globalOffset += bufferLength;
-        }
-        return crc.getValue();
-    }
+    protected abstract long checksum(int offset, int length);
 
     /**
      * Append a new record at the given offset.

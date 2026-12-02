@@ -18,7 +18,11 @@ package org.apache.kafka.common.utils.internals;
 
 import org.junit.jupiter.api.Test;
 
+import java.nio.ByteBuffer;
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class Crc32CTest {
 
@@ -26,6 +30,57 @@ public class Crc32CTest {
     public void testValue() {
         final byte[] bytes = "Some String".getBytes();
         assertEquals(608512271, Crc32C.compute(bytes, 0, bytes.length));
+    }
+
+    @Test
+    public void testBuffersMatchTheSameBytesInOneArray() {
+        byte[] bytes = new byte[100];
+        for (int i = 0; i < bytes.length; i++) {
+            bytes[i] = (byte) (i * 31 + 7);
+        }
+        // Heap and direct buffers of uneven sizes, one of them empty.
+        List<ByteBuffer> buffers = List.of(
+            ByteBuffer.wrap(bytes, 0, 10).slice(),
+            direct(bytes, 10, 1),
+            ByteBuffer.allocate(0),
+            ByteBuffer.wrap(bytes, 11, 49).slice(),
+            direct(bytes, 60, 40));
+
+        for (int offset = 0; offset <= bytes.length; offset++) {
+            for (int size = 0; offset + size <= bytes.length; size++) {
+                assertEquals(Crc32C.compute(bytes, offset, size), Crc32C.compute(buffers, offset, size),
+                    "offset=" + offset + ", size=" + size);
+            }
+        }
+        for (ByteBuffer buffer : buffers) {
+            assertEquals(0, buffer.position());
+            assertEquals(buffer.capacity(), buffer.limit());
+        }
+    }
+
+    @Test
+    public void testBuffersAreReadFromTheirPositionToTheirLimit() {
+        byte[] bytes = "0123456789".getBytes();
+        ByteBuffer first = ByteBuffer.wrap("xx01234yy".getBytes());
+        first.position(2).limit(7);
+        ByteBuffer second = ByteBuffer.wrap("x56789y".getBytes());
+        second.position(1).limit(6);
+
+        assertEquals(Crc32C.compute(bytes, 0, 10), Crc32C.compute(List.of(first, second), 0, 10));
+        assertEquals(Crc32C.compute(bytes, 3, 5), Crc32C.compute(List.of(first, second), 3, 5));
+    }
+
+    @Test
+    public void testBuffersShorterThanRequested() {
+        List<ByteBuffer> buffers = List.of(ByteBuffer.allocate(4), ByteBuffer.allocate(4));
+        assertThrows(IllegalArgumentException.class, () -> Crc32C.compute(buffers, 2, 7));
+    }
+
+    private static ByteBuffer direct(byte[] bytes, int offset, int length) {
+        ByteBuffer buffer = ByteBuffer.allocateDirect(length);
+        buffer.put(bytes, offset, length);
+        buffer.flip();
+        return buffer;
     }
 
 }

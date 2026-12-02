@@ -288,7 +288,7 @@ public class RecordAccumulatorTest {
         assertEquals(1, batches.size());
         ProducerBatch batch = batches.get(0);
 
-        Iterator<Record> iter = TestUtils.records((MemoryRecords) batch.records()).iterator();
+        Iterator<Record> iter = TestUtils.records(ProducerTestUtils.memoryRecords(batch)).iterator();
         for (int i = 0; i < appends; i++) {
             Record record = iter.next();
             assertEquals(ByteBuffer.wrap(key), record.key(), "Keys should match");
@@ -319,7 +319,7 @@ public class RecordAccumulatorTest {
         Deque<ProducerBatch> batches = accum.getDeque(tp1);
         assertEquals(1, batches.size());
         ProducerBatch producerBatch = batches.peek();
-        List<MutableRecordBatch> recordBatches = TestUtils.toList(((MemoryRecords) producerBatch.records()).batches());
+        List<MutableRecordBatch> recordBatches = TestUtils.toList(ProducerTestUtils.memoryRecords(producerBatch).batches());
         assertEquals(1, recordBatches.size());
         MutableRecordBatch recordBatch = recordBatches.get(0);
         assertEquals(0L, recordBatch.baseOffset());
@@ -358,7 +358,7 @@ public class RecordAccumulatorTest {
         Deque<ProducerBatch> batches = accum.getDeque(tp1);
         assertEquals(1, batches.size());
         ProducerBatch producerBatch = batches.peek();
-        List<MutableRecordBatch> recordBatches = TestUtils.toList(((MemoryRecords) producerBatch.records()).batches());
+        List<MutableRecordBatch> recordBatches = TestUtils.toList(ProducerTestUtils.memoryRecords(producerBatch).batches());
         assertEquals(1, recordBatches.size());
         MutableRecordBatch recordBatch = recordBatches.get(0);
         assertEquals(0L, recordBatch.baseOffset());
@@ -385,7 +385,7 @@ public class RecordAccumulatorTest {
         assertEquals(1, batches.size());
         ProducerBatch batch = batches.get(0);
 
-        Iterator<Record> iter = TestUtils.records((MemoryRecords) batch.records()).iterator();
+        Iterator<Record> iter = TestUtils.records(ProducerTestUtils.memoryRecords(batch)).iterator();
         Record record = iter.next();
         assertEquals(ByteBuffer.wrap(key), record.key(), "Keys should match");
         assertEquals(ByteBuffer.wrap(value), record.value(), "Values should match");
@@ -439,7 +439,7 @@ public class RecordAccumulatorTest {
             List<ProducerBatch> batches = accum.drain(metadataCache, nodes, 5 * 1024, 0).get(node1.id());
             if (batches != null) {
                 for (ProducerBatch batch : batches) {
-                    for (@SuppressWarnings("UnusedLocalVariable") Record ignored : TestUtils.records((MemoryRecords) batch.records()))
+                    for (@SuppressWarnings("UnusedLocalVariable") Record ignored : TestUtils.records(ProducerTestUtils.memoryRecords(batch)))
                         read++;
                     accum.completeAndDeallocateBatch(batch);
                 }

@@ -27,6 +27,7 @@ import org.apache.kafka.common.message.VotersRecord;
 import org.apache.kafka.common.protocol.MessageUtil;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.Crc32C;
 import org.apache.kafka.common.utils.internals.SingleByteBufferOutputStream;
 
 import java.io.IOException;
@@ -255,23 +256,19 @@ public class MemoryRecordsBuilder extends AbstractRecordsBuilder {
         ensureOpenForRecordBatchWrite();
         ByteBuffer buffer = bufferStream.buffer();
         int pos = buffer.position();
-        buffer.position(initialPosition);
         int size = pos - initialPosition;
         int writtenCompressed = size - DefaultRecordBatch.RECORD_BATCH_OVERHEAD;
-        int offsetDelta = (int) (lastOffset - baseOffset);
 
-        final long maxTimestamp;
-        if (timestampType == TimestampType.LOG_APPEND_TIME)
-            maxTimestamp = logAppendTime;
-        else
-            maxTimestamp = this.maxTimestamp;
+        writeDefaultBatchHeader(buffer, size);
 
-        DefaultRecordBatch.writeHeader(buffer, baseOffset, offsetDelta, size, magic, compression.type(), timestampType,
-                baseTimestamp, maxTimestamp, producerId, producerEpoch, baseSequence, isTransactional, isControlBatch,
-                hasDeleteHorizonMs(), partitionLeaderEpoch, numRecords);
-
-        buffer.position(pos);
         return writtenCompressed;
+    }
+
+    @Override
+    protected long checksum(int offset, int length) {
+        ByteBuffer buffer = bufferStream.buffer();
+        // Crc32C.compute takes its offset relative to the buffer's position
+        return Crc32C.compute(buffer, offset - buffer.position(), length);
     }
 
     /**
