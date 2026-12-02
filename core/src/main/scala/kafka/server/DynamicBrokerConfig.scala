@@ -668,8 +668,9 @@ class DynamicMetricReporterState(brokerId: Int, config: KafkaConfig, metrics: Me
     // The first call to MetricsReporter.init is done when we call metrics.addReporter below.
     KafkaBroker.notifyMetricsReporters(clusterId, config, reporters.asScala)
     reporters.forEach { reporter =>
+      val reporterClassName = reporter.getClass.getName
       metrics.addReporter(reporter)
-      currentReporters += reporter.getClass.getName -> reporter
+      currentReporters += reporterClassName -> reporter
 
       // Support both deprecated ClientTelemetry and new ClientTelemetryExporterProvider interfaces
       // If a class implements both, only use the new (i.e., ClientTelemetryExporterProvider interface)
@@ -678,9 +679,9 @@ class DynamicMetricReporterState(brokerId: Int, config: KafkaConfig, metrics: Me
           reporter match {
             case exporterProvider: ClientTelemetryExporterProvider =>
               // Use new interface (i.e., takes precedence even if class also implements deprecated interface)
-              telemetryExporterPlugin.add(exporterProvider.clientTelemetryExporter())
+              telemetryExporterPlugin.add(reporterClassName, exporterProvider.clientTelemetryExporter())
             case telemetry: ClientTelemetry =>
-              telemetryExporterPlugin.add(telemetry.clientReceiver())
+              telemetryExporterPlugin.add(reporterClassName, telemetry.clientReceiver())
             case _ =>
               // Reporter doesn't support client telemetry
           }
@@ -692,6 +693,7 @@ class DynamicMetricReporterState(brokerId: Int, config: KafkaConfig, metrics: Me
   }
 
   private[server] def removeReporter(className: String): Unit = {
+    dynamicConfig.clientTelemetryExporterPlugin.foreach(_.remove(className))
     currentReporters.remove(className).foreach(metrics.removeReporter)
   }
 
