@@ -17,6 +17,7 @@
 package org.apache.kafka.common.security.ssl;
 
 import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.SslClientAuth;
 import org.apache.kafka.common.config.SslConfigs;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
@@ -154,6 +155,9 @@ public class DefaultSslEngineFactory implements SslEngineFactory {
         }
 
         List<String> namedGroupsList = (List<String>) configs.get(SslConfigs.SSL_NAMED_GROUPS_CONFIG);
+        if (namedGroupsList != null && !namedGroupsList.isEmpty() && SET_NAMED_GROUPS_METHOD == null) {
+            throw new ConfigException(SslConfigs.SSL_NAMED_GROUPS_CONFIG, namedGroupsList, "Requires Java 20 or later");
+        }
         this.namedGroups = namedGroupsList == null || namedGroupsList.isEmpty() ? null : namedGroupsList.toArray(new String[0]);
 
         this.secureRandomImplementation = createSecureRandom((String)
@@ -228,11 +232,6 @@ public class DefaultSslEngineFactory implements SslEngineFactory {
     }
 
     private static void setNamedGroups(SSLParameters sslParameters, String[] namedGroups) {
-        if (SET_NAMED_GROUPS_METHOD == null) {
-            throw new InvalidConfigurationException(
-                    "The configuration " + SslConfigs.SSL_NAMED_GROUPS_CONFIG + " requires Java 20 or later");
-        }
-
         try {
             SET_NAMED_GROUPS_METHOD.invoke(sslParameters, (Object) namedGroups);
         } catch (IllegalAccessException e) {

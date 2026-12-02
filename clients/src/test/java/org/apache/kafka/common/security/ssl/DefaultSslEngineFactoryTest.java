@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.common.security.ssl;
 
+import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.SslConfigs;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
 import org.apache.kafka.common.config.types.Password;
@@ -259,10 +260,9 @@ public class DefaultSslEngineFactoryTest {
     public void testNamedGroupsRequireJava20OrLater() {
         assumeTrue(Runtime.version().feature() < 20);
         configs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of("secp256r1"));
-        factory.configure(configs);
 
-        assertThrows(InvalidConfigurationException.class,
-                () -> factory.createClientSslEngine("localhost", 0, "HTTPS"));
+        ConfigException exception = assertThrows(ConfigException.class, () -> factory.configure(configs));
+        assertTrue(exception.getMessage().contains(SslConfigs.SSL_NAMED_GROUPS_CONFIG));
     }
 
     private String[] namedGroups(SSLEngine sslEngine) throws Exception {
