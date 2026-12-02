@@ -39,7 +39,6 @@ import org.apache.kafka.common.record.ControlRecordType;
 import org.apache.kafka.common.record.Record;
 import org.apache.kafka.common.record.RecordBatch;
 import org.apache.kafka.common.utils.BufferSupplier;
-import org.apache.kafka.common.utils.CloseableIterator;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.coordinator.group.GroupConfig;
@@ -3237,7 +3236,7 @@ public class SharePartition implements AutoCloseable {
         if (!batch.isControlBatch())
             return false;
 
-        try (CloseableIterator<Record> batchIterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+        try (var batchIterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
             if (!batchIterator.hasNext())
                 return false;
 

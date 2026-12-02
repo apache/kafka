@@ -24,7 +24,6 @@ import org.apache.kafka.common.record.FileLogInputStream.FileChannelRecordBatch;
 import org.apache.kafka.common.record.FileRecords;
 import org.apache.kafka.common.record.Record;
 import org.apache.kafka.common.utils.BufferSupplier;
-import org.apache.kafka.common.utils.CloseableIterator;
 import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.metadata.MetadataRecordSerde;
@@ -129,7 +128,7 @@ public final class SnapshotFileReader implements AutoCloseable {
     }
 
     private void handleControlBatch(FileChannelRecordBatch batch) {
-        try (CloseableIterator<Record> iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+        try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
             while (iterator.hasNext()) {
                 Record record = iterator.next();
                 try {
@@ -156,7 +155,7 @@ public final class SnapshotFileReader implements AutoCloseable {
 
     private void handleMetadataBatch(FileChannelRecordBatch batch) {
         List<ApiMessageAndVersion> messages = new ArrayList<>();
-        try (CloseableIterator<Record> iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+        try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
             while (iterator.hasNext()) {
                 Record record = iterator.next();
                 ByteBufferAccessor accessor = new ByteBufferAccessor(record.value());

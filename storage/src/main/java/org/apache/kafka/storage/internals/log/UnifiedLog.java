@@ -35,14 +35,12 @@ import org.apache.kafka.common.record.CompressionType;
 import org.apache.kafka.common.record.FileRecords;
 import org.apache.kafka.common.record.MemoryRecords;
 import org.apache.kafka.common.record.MutableRecordBatch;
-import org.apache.kafka.common.record.Record;
 import org.apache.kafka.common.record.RecordBatch;
 import org.apache.kafka.common.record.RecordValidationStats;
 import org.apache.kafka.common.record.RecordVersion;
 import org.apache.kafka.common.record.Records;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
-import org.apache.kafka.common.utils.CloseableIterator;
 import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.PrimitiveRef;
 import org.apache.kafka.common.utils.Time;
@@ -1178,7 +1176,7 @@ public class UnifiedLog implements AutoCloseable {
 
                                     String firstOrLast = hasFirstOffset ? "First offset" : "Last offset of the first batch";
                                     List<String> offsets = new ArrayList<>();
-                                    try (CloseableIterator<Record> iterator = records.records()) {
+                                    try (var iterator = records.records()) {
                                         while (offsets.size() < 10 && iterator.hasNext()) {
                                             offsets.add(String.valueOf(iterator.next().offset()));
                                         }
@@ -1559,7 +1557,7 @@ public class UnifiedLog implements AutoCloseable {
 
             if (requireOffsetsMonotonic && !monotonic) {
                 StringJoiner offsets = new StringJoiner(",");
-                try (CloseableIterator<Record> iterator = records.records()) {
+                try (var iterator = records.records()) {
                     while (iterator.hasNext()) {
                         offsets.add(String.valueOf(iterator.next().offset()));
                     }

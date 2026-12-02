@@ -44,9 +44,9 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.Random;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static java.util.stream.Collectors.toList;
 import static org.apache.kafka.common.record.DefaultRecordBatch.RECORDS_COUNT_OFFSET;
 import static org.apache.kafka.common.record.DefaultRecordBatch.RECORDS_OFFSET;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -398,10 +398,10 @@ public class DefaultRecordBatchTest {
         DefaultRecordBatch batch = new DefaultRecordBatch(records.buffer());
         try (CloseableIterator<Record> streamingIterator = batch.streamingIterator(BufferSupplier.create())) {
             List<Record> decoded = Utils.toList(streamingIterator);
-            assertEquals(List.of(0L, 1L, 2L), decoded.stream().map(Record::offset).collect(Collectors.toList()));
-            assertEquals(List.of(1L, 2L, 3L), decoded.stream().map(Record::timestamp).collect(Collectors.toList()));
-            assertEquals(List.of("a", "b", "c"), decoded.stream().map(record -> Utils.utf8(record.key())).collect(Collectors.toList()));
-            assertEquals(List.of("1", "2", "3"), decoded.stream().map(record -> Utils.utf8(record.value())).collect(Collectors.toList()));
+            assertEquals(List.of(0L, 1L, 2L), decoded.stream().map(Record::offset).collect(toList()));
+            assertEquals(List.of(1L, 2L, 3L), decoded.stream().map(Record::timestamp).collect(toList()));
+            assertEquals(List.of("a", "b", "c"), decoded.stream().map(record -> Utils.utf8(record.key())).collect(toList()));
+            assertEquals(List.of("1", "2", "3"), decoded.stream().map(record -> Utils.utf8(record.value())).collect(toList()));
         }
     }
 
@@ -409,7 +409,7 @@ public class DefaultRecordBatchTest {
     public void testStreamingIteratorDoesNotOpenStreamForEmptyBatch() {
         DefaultRecordBatch batch = spy(recordsWithInvalidRecordCount(
             RecordBatch.MAGIC_VALUE_V2, 0L, CompressionType.GZIP, 0));
-        try (CloseableIterator<Record> iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+        try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
             assertFalse(iterator.hasNext());
         }
         verify(batch, never()).recordInputStream(any());
@@ -421,6 +421,21 @@ public class DefaultRecordBatchTest {
             RecordBatch.MAGIC_VALUE_V2, 0L, CompressionType.GZIP, -1));
         assertThrows(InvalidRecordException.class, () -> batch.streamingIterator(BufferSupplier.NO_CACHING));
         verify(batch, never()).recordInputStream(any());
+    }
+
+    @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    public void testStreamingIteratorHandlesLargeDeclaredCount(CompressionType compressionType) {
+        // The declared count must not be used to preallocate storage for decoded records.
+        DefaultRecordBatch batch = recordsWithInvalidRecordCount(
+            RecordBatch.MAGIC_VALUE_V2, 0L, compressionType, Integer.MAX_VALUE);
+        try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+            for (long offset = 0; offset < 3; offset++) {
+                assertTrue(iterator.hasNext());
+                assertEquals(offset, iterator.next().offset());
+            }
+            assertThrows(InvalidRecordException.class, iterator::next);
+        }
     }
 
     @ParameterizedTest

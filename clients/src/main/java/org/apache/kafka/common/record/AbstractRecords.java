@@ -88,7 +88,7 @@ public abstract class AbstractRecords implements Records {
 
         private void closeCurrentBatch() {
             if (records != null) {
-                CloseableIterator<Record> current = records;
+                var current = records;
                 records = null;
                 current.close();
             }

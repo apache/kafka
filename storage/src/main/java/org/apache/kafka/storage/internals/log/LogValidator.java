@@ -185,7 +185,7 @@ public class LogValidator {
         long now = time.milliseconds();
         long startNanos = time.nanoseconds();
         int sizeInBytesAfterConversion;
-        try (CloseableIterator<Record> iterator = records.records()) {
+        try (var iterator = records.records()) {
             sizeInBytesAfterConversion = AbstractRecords.estimateSizeInBytes(toMagic, offsetCounter.value,
                 CompressionType.NONE, iterator);
         }
@@ -208,7 +208,7 @@ public class LogValidator {
 
             List<ApiRecordError> recordErrors = new ArrayList<>(0);
             int recordIndex = 0;
-            try (CloseableIterator<Record> iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+            try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
                 while (iterator.hasNext()) {
                     Record record = iterator.next();
                     Optional<ApiRecordError> recordError = validateRecord(batch, topicPartition,
@@ -258,7 +258,7 @@ public class LogValidator {
             // That said, there is no benefit in using `skipKeyValueIterator` for the uncompressed
             // case since we don't do key/value copies in this path (we just slice the ByteBuffer)
             int recordIndex = 0;
-            try (CloseableIterator<Record> iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+            try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
                 while (iterator.hasNext()) {
                     Record record = iterator.next();
                     Optional<ApiRecordError> recordError = validateRecord(batch, topicPartition, record,

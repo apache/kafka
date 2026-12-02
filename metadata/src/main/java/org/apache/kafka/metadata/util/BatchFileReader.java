@@ -26,7 +26,6 @@ import org.apache.kafka.common.record.FileLogInputStream.FileChannelRecordBatch;
 import org.apache.kafka.common.record.FileRecords;
 import org.apache.kafka.common.record.Record;
 import org.apache.kafka.common.utils.BufferSupplier;
-import org.apache.kafka.common.utils.CloseableIterator;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.metadata.MetadataRecordSerde;
 import org.apache.kafka.raft.Batch;
@@ -99,7 +98,7 @@ public final class BatchFileReader implements Iterator<BatchFileReader.BatchAndT
 
     private BatchAndType nextControlBatch(FileChannelRecordBatch input) {
         List<ApiMessageAndVersion> messages = new ArrayList<>();
-        try (CloseableIterator<Record> iterator = input.streamingIterator(BufferSupplier.NO_CACHING)) {
+        try (var iterator = input.streamingIterator(BufferSupplier.NO_CACHING)) {
             while (iterator.hasNext()) {
                 Record record = iterator.next();
                 try {
@@ -142,7 +141,7 @@ public final class BatchFileReader implements Iterator<BatchFileReader.BatchAndT
 
     private BatchAndType nextDataBatch(FileChannelRecordBatch input) {
         List<ApiMessageAndVersion> messages = new ArrayList<>();
-        try (CloseableIterator<Record> iterator = input.streamingIterator(BufferSupplier.NO_CACHING)) {
+        try (var iterator = input.streamingIterator(BufferSupplier.NO_CACHING)) {
             while (iterator.hasNext()) {
                 Record record = iterator.next();
                 try {
