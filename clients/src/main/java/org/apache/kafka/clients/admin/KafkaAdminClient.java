@@ -1634,8 +1634,8 @@ public class KafkaAdminClient extends AdminClient {
                     pollTimeout = Math.min(pollTimeout, curHardShutdownTimeMs - now);
                 }
                 long terminatingPushDeadlineMs = terminatingTelemetryPushDeadlineMs.get();
-                if (terminatingPushDeadlineMs != INVALID_SHUTDOWN_TIME) {
-                    pollTimeout = Math.min(pollTimeout, Math.max(0, terminatingPushDeadlineMs - now));
+                if (terminatingPushDeadlineMs != INVALID_SHUTDOWN_TIME && now < terminatingPushDeadlineMs) {
+                    pollTimeout = Math.min(pollTimeout, terminatingPushDeadlineMs - now);
                 }
 
                 // Choose nodes for our pending calls.
