@@ -17,10 +17,12 @@
 package org.apache.kafka.tools.streams;
 
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AlterStreamsGroupOffsetsOptions;
 import org.apache.kafka.clients.admin.DeleteStreamsGroupsOptions;
 import org.apache.kafka.clients.admin.DeleteStreamsGroupsResult;
 import org.apache.kafka.clients.admin.DeleteTopicsOptions;
 import org.apache.kafka.clients.admin.DeleteTopicsResult;
+import org.apache.kafka.clients.admin.DescribeConsumerGroupsOptions;
 import org.apache.kafka.clients.admin.DescribeStreamsGroupsOptions;
 import org.apache.kafka.clients.admin.DescribeStreamsGroupsResult;
 import org.apache.kafka.clients.admin.DescribeTopicsOptions;
@@ -47,8 +49,10 @@ import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.TopicPartitionInfo;
+import org.apache.kafka.common.errors.GroupIdNotFoundException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
 import org.apache.kafka.common.internals.KafkaFutureImpl;
+import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.test.TestUtils;
 import org.apache.kafka.tools.ToolsTestUtils;
 
@@ -94,6 +98,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -116,6 +121,78 @@ public class StreamsGroupCommandTest {
                 "--all-input-topics", "--to-earliest", mode, "--export"};
             String output = ToolsTestUtils.captureStandardOut(() -> assertEquals(0, StreamsGroupCommand.execute(args)));
             assertTrue(output.isBlank());
+        }
+    }
+
+    @Test
+    public void testShiftAllInputsWithoutCommittedSourceOffsets() {
+        String groupId = "streams-group";
+        Admin admin = mock(Admin.class);
+        when(admin.describeStreamsGroups(eq(List.of(groupId)), any(DescribeStreamsGroupsOptions.class)))
+            .thenReturn(describeStreamsResult(groupId, GroupState.EMPTY, List.of("input")));
+
+        ListStreamsGroupOffsetsResult offsets = mock(ListStreamsGroupOffsetsResult.class);
+        Map<TopicPartition, OffsetAndMetadata> committed = new HashMap<>(Map.of(
+            new TopicPartition("repartition", 0), new OffsetAndMetadata(10)));
+        when(offsets.partitionsToOffsetAndMetadata(groupId)).thenReturn(completedFuture(committed));
+        when(admin.listStreamsGroupOffsets(anyMap(), any(ListStreamsGroupOffsetsOptions.class))).thenReturn(offsets);
+
+        try (MockedStatic<Admin> factory = mockStatic(Admin.class)) {
+            factory.when(() -> Admin.create(any(Properties.class))).thenReturn(admin);
+            String[] args = {"--bootstrap-server", BOOTSTRAP_SERVERS, "--reset-offsets", "--group", groupId,
+                "--all-input-topics", "--shift-by", "-1", "--execute", "--export"};
+            Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
+                assertEquals(1, StreamsGroupCommand.execute(args)));
+            assertTrue(output.getKey().isBlank());
+            assertTrue(output.getValue().contains("Cannot shift offsets for group '" + groupId
+                + "': no input partitions have a committed offset."));
+            verify(admin).listStreamsGroupOffsets(anyMap(), any(ListStreamsGroupOffsetsOptions.class));
+            verify(admin, never()).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
+            verify(admin, never()).listOffsets(anyMap(), any(ListOffsetsOptions.class));
+            verify(admin, never()).alterStreamsGroupOffsets(anyString(), anyMap(), any(AlterStreamsGroupOffsetsOptions.class));
+        }
+    }
+
+    @Test
+    public void testResetRejectsConflictingInputSelectorsBeforeCreatingAdmin() {
+        try (MockedStatic<Exit> exit = mockStatic(Exit.class);
+             MockedStatic<Admin> factory = mockStatic(Admin.class)) {
+            exit.when(() -> Exit.exit(eq(1), anyString())).thenThrow(new IllegalArgumentException("Invalid option combination"));
+            String[] args = {"--bootstrap-server", BOOTSTRAP_SERVERS, "--reset-offsets", "--group", "streams-group",
+                "--all-input-topics", "--input-topic", "input:0", "--from-file", "plan.csv", "--execute", "--export"};
+            Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
+                assertEquals(1, StreamsGroupCommand.execute(args)));
+            assertTrue(output.getKey().isBlank());
+            assertTrue(output.getValue().contains("Option \"[all-input-topics]\" can't be used with option \"[input-topic]\""));
+            exit.verify(() -> Exit.exit(eq(1), anyString()));
+            factory.verifyNoInteractions();
+        }
+    }
+
+    @Test
+    public void testResetAllGroupsDoesNotInitializeAGroupThatDisappeared() {
+        String groupId = "disappeared-group";
+        Admin admin = mock(Admin.class);
+        ListGroupsResult groups = mock(ListGroupsResult.class);
+        when(groups.all()).thenReturn(completedFuture(List.of(
+            new GroupListing(groupId, Optional.of(GroupType.STREAMS), "streams", Optional.of(GroupState.EMPTY)))));
+        when(admin.listGroups(any(ListGroupsOptions.class))).thenReturn(groups);
+        KafkaFutureImpl<StreamsGroupDescription> missingGroup = new KafkaFutureImpl<>();
+        missingGroup.completeExceptionally(new GroupIdNotFoundException("Group no longer exists"));
+        DescribeStreamsGroupsResult descriptions = mock(DescribeStreamsGroupsResult.class);
+        when(descriptions.describedGroups()).thenReturn(Map.of(groupId, missingGroup));
+        when(admin.describeStreamsGroups(eq(List.of(groupId)), any(DescribeStreamsGroupsOptions.class))).thenReturn(descriptions);
+
+        try (MockedStatic<Admin> factory = mockStatic(Admin.class)) {
+            factory.when(() -> Admin.create(any(Properties.class))).thenReturn(admin);
+            String[] args = {"--bootstrap-server", BOOTSTRAP_SERVERS, "--reset-offsets", "--all-groups",
+                "--input-topic", "input", "--to-earliest", "--execute", "--export"};
+            Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
+                assertEquals(1, StreamsGroupCommand.execute(args)));
+            assertTrue(output.getKey().isBlank());
+            assertTrue(output.getValue().contains("Cannot reset offsets for group '" + groupId + "'"));
+            verify(admin, never()).describeConsumerGroups(anyCollection(), any(DescribeConsumerGroupsOptions.class));
+            verify(admin, never()).alterStreamsGroupOffsets(eq(groupId), anyMap(), any(AlterStreamsGroupOffsetsOptions.class));
         }
     }
 

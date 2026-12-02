@@ -22,6 +22,7 @@ import org.apache.kafka.clients.admin.ListShareGroupOffsetsSpec;
 import org.apache.kafka.clients.admin.NewPartitions;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.common.GroupState;
 import org.apache.kafka.common.GroupType;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.Serdes;
@@ -530,6 +531,33 @@ public class ResetStreamsGroupOffsetTest {
     }
 
     @ClusterTest
+    public void testImportForExistingGroupChecksSelectedPartitions(ClusterInstance cluster) throws Exception {
+        String appId = generateRandomAppId();
+        String topic = generateRandomTopic();
+        produceConsumeShutdown(cluster, appId, topic, generateRandomTopic(), RECORD_TOTAL * 4);
+        File file = TestUtils.tempFile("reset-selected-partitions", ".csv");
+        String[] args = {"--bootstrap-server", cluster.bootstrapServers(), "--reset-offsets", "--group", appId,
+            "--from-file", file.getCanonicalPath(), "--input-topic", topic + ":0"};
+        TopicPartition selected = new TopicPartition(topic, 0);
+        TopicPartition unselected = new TopicPartition(topic, 1);
+
+        try (Admin admin = cluster.admin()) {
+            Map<TopicPartition, Long> originalOffsets = Map.of(selected, (long) RECORD_TOTAL, unselected, (long) RECORD_TOTAL);
+            writeContentToFile(file, topic + ",0,0\n" + topic + ",1,0\n");
+            for (String mode : List.of("--dry-run", "--execute")) {
+                Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
+                    assertEquals(1, StreamsGroupCommand.execute(addTo(args, mode, "--export"))));
+                assertTrue(output.getKey().isBlank());
+                assertTrue(output.getValue().contains("outside the selected inputs for group '" + appId + "'"));
+                assertEquals(originalOffsets, committedOffsets(admin, List.of(topic), appId));
+            }
+            writeContentToFile(file, topic + ",0,0\n");
+            assertEquals(0, StreamsGroupCommand.execute(addTo(args, "--execute")));
+            assertEquals(Map.of(selected, 0L, unselected, (long) RECORD_TOTAL), committedOffsets(admin, List.of(topic), appId));
+        }
+    }
+
+    @ClusterTest
     public void testInternalTopicDeletionBeforeFirstStart(ClusterInstance cluster) throws Exception {
         String appId = generateRandomAppId();
         String source = generateRandomTopic();
@@ -600,27 +628,6 @@ public class ResetStreamsGroupOffsetTest {
     }
 
     @ClusterTest
-    public void testResetInputTopicRejectsConsumerGroup(ClusterInstance cluster) throws Exception {
-        String groupId = generateRandomAppId();
-        String topic = generateRandomTopic();
-        cluster.createTopic(topic, 1, (short) 1);
-        StreamsGroupCommandTestUtils.produce(cluster, topic, Optional.of(0),
-            List.of(new KeyValueTimestamp<>("key", "value", 0)));
-
-        TopicPartition partition = new TopicPartition(topic, 0);
-        try (Admin admin = cluster.admin()) {
-            admin.alterConsumerGroupOffsets(groupId, Map.of(partition, new OffsetAndMetadata(1))).all().get();
-
-            String[] args = {
-                "--bootstrap-server", cluster.bootstrapServers(), "--reset-offsets", "--group", groupId,
-                "--input-topic", topic, "--to-earliest", "--execute"
-            };
-            assertEquals(1, StreamsGroupCommand.execute(args));
-            assertEquals(Map.of(partition, 1L), committedOffsets(admin, List.of(topic), groupId));
-        }
-    }
-
-    @ClusterTest
     public void testImportRejectsConsumerGroup(ClusterInstance cluster) throws Exception {
         String groupId = generateRandomAppId();
         String topic = generateRandomTopic();
@@ -636,6 +643,40 @@ public class ResetStreamsGroupOffsetTest {
             };
             assertEquals(1, StreamsGroupCommand.execute(args));
             assertEquals(Map.of(partition, 1L), committedOffsets(admin, List.of(topic), groupId));
+        }
+    }
+
+    @ClusterTest
+    public void testShiftSkipsUncommittedInputPartitions(ClusterInstance cluster) throws Exception {
+        String appId = generateRandomAppId();
+        String topic = generateRandomTopic();
+        String otherTopic = generateRandomTopic();
+        produceConsumeShutdown(cluster, appId, topic, otherTopic, RECORD_TOTAL * 4);
+        TopicPartition uncommitted = new TopicPartition(topic, 2);
+
+        try (Admin admin = cluster.admin()) {
+            admin.createPartitions(Map.of(topic, NewPartitions.increaseTo(3))).all().get();
+            cluster.waitTopicCreation(topic, 3);
+            assertFalse(committedOffsets(admin, List.of(topic), appId).containsKey(uncommitted));
+            Map<TopicPartition, Long> expected = Map.of(
+                new TopicPartition(topic, 0), RECORD_TOTAL - 1L,
+                new TopicPartition(topic, 1), RECORD_TOTAL - 1L
+            );
+            for (String[] scope : List.of(new String[]{"--input-topic", topic}, new String[]{"--all-input-topics"})) {
+                resetForNextTest(admin, appId, RECORD_TOTAL, topic, otherTopic);
+                String[] args = {"--bootstrap-server", cluster.bootstrapServers(), "--reset-offsets", "--group", appId,
+                    "--shift-by", "-1", "--execute"};
+                String error = ToolsTestUtils.grabConsoleError(() ->
+                    assertEquals(0, StreamsGroupCommand.execute(addTo(args, scope))));
+                boolean explicitTopic = scope[0].equals("--input-topic");
+                if (explicitTopic) {
+                    assertTrue(error.contains("Skipping partition " + uncommitted), error);
+                }
+                assertEquals(expected, committedOffsets(admin, List.of(topic), appId));
+                long otherOffset = explicitTopic ? RECORD_TOTAL : RECORD_TOTAL - 1L;
+                assertEquals(Map.of(new TopicPartition(otherTopic, 0), otherOffset, new TopicPartition(otherTopic, 1), otherOffset),
+                    committedOffsets(admin, List.of(otherTopic), appId));
+            }
         }
     }
 
@@ -749,6 +790,35 @@ public class ResetStreamsGroupOffsetTest {
             assertEquals(1, output.getKey().strip().lines().count());
             assertEquals(Map.of(partition, 0L), committedOffsets(admin, List.of(topic), ready));
             assertEquals(Map.of(partition, 1L), committedOffsets(admin, List.of(topic), consumer));
+        }
+    }
+
+    @ClusterTest
+    public void testResetRejectsActiveGroup(ClusterInstance cluster) throws Exception {
+        String appId = generateRandomAppId();
+        String topic = generateRandomTopic();
+        cluster.createTopic(topic, 1, (short) 1);
+        StreamsGroupCommandTestUtils.produce(cluster, topic, Optional.of(0),
+            List.of(new KeyValueTimestamp<>("key", "value", 0)));
+
+        StreamsBuilder builder = new StreamsBuilder();
+        builder.stream(topic).foreach((key, value) -> { });
+        TopicPartition partition = new TopicPartition(topic, 0);
+        try (Admin admin = cluster.admin();
+             KafkaStreams streams = StreamsGroupCommandTestUtils.getStartedStreams(createStreamsConfig(cluster.bootstrapServers(), appId), builder, true)) {
+            TestUtils.waitForCondition(() -> streams.state() == KafkaStreams.State.RUNNING
+                    && Long.valueOf(1L).equals(committedOffsets(admin, List.of(topic), appId).get(partition)),
+                "Waiting for the Streams group to run and commit its input offset");
+            assertEquals(GroupState.STABLE, admin.describeStreamsGroups(List.of(appId)).all().get().get(appId).groupState());
+            String[] args = {"--bootstrap-server", cluster.bootstrapServers(), "--reset-offsets", "--group", appId,
+                "--input-topic", topic, "--to-earliest", "--export"};
+            for (String mode : List.of("--dry-run", "--execute")) {
+                Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
+                    assertEquals(1, StreamsGroupCommand.execute(addTo(args, mode))));
+                assertTrue(output.getKey().isBlank());
+                assertTrue(output.getValue().contains("group '" + appId + "' is inactive, but the current state is Stable."));
+                assertEquals(Map.of(partition, 1L), committedOffsets(admin, List.of(topic), appId));
+            }
         }
     }
 
@@ -918,7 +988,7 @@ public class ResetStreamsGroupOffsetTest {
 
                 assertEquals(exp, toOffsetMap(exportedOffsets.get(appId)));
             }
-            args = new String[]{"--bootstrap-server", cluster.bootstrapServers(), "--reset-offsets", "--dry-run", "--group", appId, "--input-topic", topic1, "--from-file", file.getCanonicalPath()};
+            args = new String[]{"--bootstrap-server", cluster.bootstrapServers(), "--reset-offsets", "--dry-run", "--group", appId, "--from-file", file.getCanonicalPath()};
             try (StreamsGroupCommand.StreamsGroupService service = getStreamsGroupService(args)) {
                 Map<String, Map<TopicPartition, OffsetAndMetadata>> importedOffsets = service.resetOffsets().offsets();
 

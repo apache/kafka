@@ -39,6 +39,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.io.PrintStream;
 import java.text.ParseException;
 import java.time.Duration;
 import java.time.Instant;
@@ -52,6 +53,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -65,11 +67,17 @@ public class GroupOffsetsResetter {
     private final Admin adminClient;
     private final GroupOffsetsResetterOptions opts;
     private final OptionParser parser;
+    private final Supplier<PrintStream> diagnosticOutput;
 
     public GroupOffsetsResetter(Admin adminClient, OptionParser parser, GroupOffsetsResetterOptions opts) {
+        this(adminClient, parser, opts, () -> System.out);
+    }
+
+    public GroupOffsetsResetter(Admin adminClient, OptionParser parser, GroupOffsetsResetterOptions opts, Supplier<PrintStream> diagnosticOutput) {
         this.adminClient = adminClient;
         this.opts = opts;
         this.parser = parser;
+        this.diagnosticOutput = diagnosticOutput;
     }
 
     public static void printOffsetsToReset(Map<String, Map<TopicPartition, OffsetAndMetadata>> groupAssignmentsToReset) {
@@ -211,7 +219,7 @@ public class GroupOffsetsResetter {
                 .collect(Collectors.toMap(Map.Entry::getKey, e -> new LogOffset(e.getValue().offset())));
 
             unsuccessfulOffsetsForTimes.forEach((tp, offsetResultInfo) ->
-                System.err.println("\nWarn: Partition " + tp.partition() + " from topic " + tp.topic() +
+                diagnosticOutput.get().println("\nWarn: Partition " + tp.partition() + " from topic " + tp.topic() +
                     " is empty. Falling back to latest known offset."));
 
             successfulLogTimestampOffsets.putAll(getLogEndOffsets(unsuccessfulOffsetsForTimes.keySet()));
@@ -408,7 +416,7 @@ public class GroupOffsetsResetter {
             Map<TopicPartition, OffsetAndMetadata> resetPlanForGroup = resetPlan.get(groupId);
 
             if (resetPlanForGroup == null) {
-                printError("No reset plan for group " + groupId + " found.", Optional.empty());
+                diagnosticOutput.get().println("\nError: No reset plan for group " + groupId + " found.");
                 return Map.<TopicPartition, OffsetAndMetadata>of();
             }
 
@@ -509,11 +517,6 @@ public class GroupOffsetsResetter {
     private <T extends AbstractOptions<T>> T withTimeoutMs(T options) {
         int t = (int) opts.timeoutMsOpt();
         return options.timeoutMs(t);
-    }
-
-    private static void printError(String msg, Optional<Throwable> e) {
-        System.err.println("\nError: " + msg);
-        e.ifPresent(Throwable::printStackTrace);
     }
 
     public interface LogOffsetResult { }
