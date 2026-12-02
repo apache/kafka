@@ -34,9 +34,6 @@ import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.streams.KeyValue;
 import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.kstream.internals.Change;
-import org.apache.kafka.streams.processor.CommitCallback;
-import org.apache.kafka.streams.processor.StateRestoreCallback;
-import org.apache.kafka.streams.processor.StateStore;
 import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.api.Record;
 import org.apache.kafka.streams.processor.internals.ProcessorRecordContext;
@@ -62,7 +59,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Random;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -77,6 +73,7 @@ import static org.apache.kafka.streams.state.internals.InMemoryTimeOrderedKeyVal
 import static org.apache.kafka.streams.state.internals.Utils.rawValueTimestampHeaders;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -1748,35 +1745,13 @@ public class TimeOrderedKeyValueBufferTest<B extends TimeOrderedKeyValueBuffer<S
 
     @ParameterizedTest
     @MethodSource("parameters")
-    public void shouldBeOpenWhenRegisteredWithContext(final String testName, final Function<String, B> bufferSupplier) {
+    public void shouldRegisterStoreBeforeMarkingItOpen(final String testName, final Function<String, B> bufferSupplier) {
         setup(testName, bufferSupplier);
         final TimeOrderedKeyValueBuffer<String, String, Change<String>> buffer = bufferSupplier.apply(testName);
-        final Properties properties = new Properties();
-        properties.setProperty(StreamsConfig.APPLICATION_ID_CONFIG, APP_ID);
-        properties.setProperty(StreamsConfig.BOOTSTRAP_SERVERS_CONFIG, "mock:localhost:9092");
-        final AtomicBoolean openWhenRegistered = new AtomicBoolean(false);
-        final MockInternalProcessorContext<Object, Object> context =
-            new MockInternalProcessorContext<>(properties, new TaskId(0, 0), TestUtils.tempDirectory()) {
-                @Override
-                public void register(final StateStore store,
-                                     final StateRestoreCallback stateRestoreCallback) {
-                    openWhenRegistered.set(store.isOpen());
-                    super.register(store, stateRestoreCallback);
-                }
-
-                @Override
-                public void register(final StateStore store,
-                                     final StateRestoreCallback stateRestoreCallback,
-                                     final CommitCallback checkpoint) {
-                    openWhenRegistered.set(store.isOpen());
-                    super.register(store, stateRestoreCallback, checkpoint);
-                }
-            };
-        context.setRecordCollector(new MockRecordCollector());
-
-        buffer.init(context, buffer);
+        final MockInternalProcessorContext<?, ?> context = makeContext();
         try {
-            assertTrue(openWhenRegistered.get(), "buffer should be open when it registers itself");
+            assertFalse(StateStoreInitTestUtils.isOpenWhenRegistered(buffer, context));
+            assertTrue(buffer.isOpen());
         } finally {
             cleanup(context, buffer);
         }

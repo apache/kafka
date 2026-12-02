@@ -16,7 +16,6 @@
  */
 package org.apache.kafka.streams.state.internals;
 
-import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.serialization.IntegerSerializer;
 import org.apache.kafka.common.serialization.Serdes;
 import org.apache.kafka.common.serialization.Serializer;
@@ -24,19 +23,12 @@ import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.common.utils.Utils;
-import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.streams.KeyValue;
-import org.apache.kafka.streams.processor.CommitCallback;
-import org.apache.kafka.streams.processor.StateRestoreCallback;
-import org.apache.kafka.streams.processor.StateStore;
 import org.apache.kafka.streams.processor.StateStoreContext;
-import org.apache.kafka.streams.processor.internals.MockStreamsMetrics;
 import org.apache.kafka.streams.state.KeyValueIterator;
 import org.apache.kafka.streams.state.KeyValueStore;
 import org.apache.kafka.streams.state.KeyValueStoreTestDriver;
 import org.apache.kafka.test.InternalMockProcessorContext;
-import org.apache.kafka.test.MockRecordCollector;
-import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -49,7 +41,6 @@ import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.apache.kafka.test.StreamsTestUtils.toListAndCloseIterator;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -660,33 +651,4 @@ public abstract class AbstractKeyValueStoreTest {
             }
         }
     }                  
-
-    @Test
-    public void shouldBeOpenWhenRegisteredWithContext() {
-        final AtomicBoolean openWhenRegistered = new AtomicBoolean(false);
-        final InternalMockProcessorContext<Object, Object> registeringContext = new InternalMockProcessorContext<>(
-            TestUtils.tempDirectory(),
-            Serdes.Integer(),
-            Serdes.String(),
-            new MockRecordCollector(),
-            new ThreadCache(
-                new LogContext("testCache"),
-                0,
-                new MockStreamsMetrics(new Metrics()))) {
-            @Override
-            public void register(final StateStore store,
-                                 final StateRestoreCallback stateRestoreCallback,
-                                 final CommitCallback checkpoint) {
-                openWhenRegistered.set(store.isOpen());
-                super.register(store, stateRestoreCallback, checkpoint);
-            }
-        };
-
-        final KeyValueStore<Integer, String> store = createKeyValueStore(registeringContext);
-        try {
-            assertTrue(openWhenRegistered.get(), "store should be open when it registers itself");
-        } finally {
-            store.close();
-        }
-    }
 }

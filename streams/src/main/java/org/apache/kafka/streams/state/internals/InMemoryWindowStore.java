@@ -126,9 +126,6 @@ public class InMemoryWindowStore implements WindowStore<Bytes, byte[]>, WithRete
             metrics
         );
 
-        // mark the store open before registering it, consistent with RocksDBStore and InMemoryKeyValueStore
-        open = true;
-
         if (root != null) {
             final boolean consistencyEnabled = StreamsConfig.InternalConfig.getBoolean(
                 stateStoreContext.appConfigs(),
@@ -165,6 +162,7 @@ public class InMemoryWindowStore implements WindowStore<Bytes, byte[]>, WithRete
                 }
             );
         }
+        open = true;
 
         final boolean transactional = StreamsConfig.InternalConfig.getBoolean(
             stateStoreContext.appConfigs(),

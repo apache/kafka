@@ -264,15 +264,14 @@ public abstract class AbstractDualSchemaRocksDBSegmentedBytesStore<S extends Seg
         this.pendingPosition = Position.emptyPosition();
         StoreQueryUtils.maybeMigrateExistingPositionFile(stateStoreContext.stateDir(), name(), this.position);
 
-        // mark the store open before registering it, consistent with RocksDBStore and InMemoryKeyValueStore
-        open = true;
-
         // register and possibly restore the state from the logs
         stateStoreContext.register(
             root,
             (RecordBatchingStateRestoreCallback) this::restoreAllInternal,
             segments::writePosition
         );
+
+        open = true;
 
         consistencyEnabled = StreamsConfig.InternalConfig.getBoolean(
             stateStoreContext.appConfigs(),
