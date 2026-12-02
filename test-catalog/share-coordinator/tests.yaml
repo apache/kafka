@@ -81,10 +81,12 @@ org.apache.kafka.coordinator.share.ShareCoordinatorShardTest:
 - testDeleteTopicIdNonExistentInMetadataImage
 - testInitializeNullMetadataImage
 - testInitializePartitionIdNonExistentInMetadataImage
+- testInitializeStateHigherEpochResetsState
 - testInitializeStateIdempotent
 - testInitializeStateInvalidRequestData
 - testInitializeStateInvalidStateEpochRequestData
-- testInitializeStateNotIdempotentWhenStartOffsetChanges
+- testInitializeStateRetryPreservesConsumptionProgress
+- testInitializeStateSameEpochPreservesState
 - testInitializeStateSuccess
 - testInitializeTopicIdNonExistentInMetadataImage
 - testLastRedundantOffset
