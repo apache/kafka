@@ -90,7 +90,7 @@ versions += [
   // gradle/resources/dependencycheck-suppressions.xml
   checkstyle: "8.36.2",
   commonsCli: "1.4",
-  commonsIo: "2.14.0", // ZooKeeper dependency. Do not use, this is going away.
+  commonsIo: "2.17.0", // ZooKeeper dependency. Do not use, this is going away.
   commonsLang: "3.18.0",
   commonsValidator: "1.10.1",
   dropwizardMetrics: "4.1.12.1",
@@ -144,7 +144,7 @@ versions += [
   lz4: "1.10.1",
   mavenArtifact: "3.9.6",
   metrics: "2.2.0",
-  netty: "4.1.125.Final",
+  netty: "4.1.140.Final",
   opentelemetryProto: "1.0.0-alpha",
   protobuf: "3.25.5", // a dependency of opentelemetryProto
   pcollections: "4.0.1",
@@ -162,7 +162,7 @@ versions += [
   snappy: "1.1.10.5",
   spotbugs: "4.8.6",
   zinc: "1.9.2",
-  zookeeper: "3.8.4",
+  zookeeper: "3.8.8",
   // When updating the zstd version, please do as well in docker/native/native-image-configs/resource-config.json
   // Also make sure the compression levels in org.apache.kafka.common.record.CompressionType are still valid
   zstd: "1.5.6-4",
