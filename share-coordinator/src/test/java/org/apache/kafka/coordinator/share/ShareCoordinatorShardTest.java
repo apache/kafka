@@ -1912,7 +1912,7 @@ class ShareCoordinatorShardTest {
     }
 
     @ParameterizedTest
-    @ValueSource(longs = {0, 10, 20})
+    @ValueSource(longs = {-1, 0, 10, 20})
     public void testInitializeStateHigherEpochResetsState(long startOffset) {
         ShareGroupOffset currentState = new ShareGroupOffset.Builder()
             .setStateEpoch(5)
@@ -1942,7 +1942,8 @@ class ShareCoordinatorShardTest {
         assertEquals(8, resetState.snapshotEpoch());
         assertEquals(0, resetState.leaderEpoch());
         assertEquals(startOffset, resetState.startOffset());
-        assertEquals(0, resetState.deliveryCompleteCount());
+        assertEquals(startOffset == PartitionFactory.UNINITIALIZED_START_OFFSET ?
+            PartitionFactory.UNINITIALIZED_DELIVERY_COMPLETE_COUNT : 0, resetState.deliveryCompleteCount());
         assertEquals(List.of(), resetState.stateBatches());
     }
 

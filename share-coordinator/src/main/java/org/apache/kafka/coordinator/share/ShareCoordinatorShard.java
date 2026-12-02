@@ -579,7 +579,8 @@ public class ShareCoordinatorShard implements CoordinatorShard<CoordinatorRecord
         // Consumption can advance the offset within an epoch. An offset reset uses a higher
         // state epoch, so initialization retries must preserve all existing state for the same epoch.
         if (currentStateEpoch != null && currentStateEpoch == partitionData.stateEpoch() && currentState != null) {
-            log.debug("Duplicate initialize request {} {} {}. Treating as no-op.", groupId, topicId, partitionData);
+            log.debug("Ignoring initialize request {} {} {} because state already exists at the requested epoch.",
+                groupId, topicId, partitionData);
             return new CoordinatorResult<>(List.of(), responseData);
         }
 
