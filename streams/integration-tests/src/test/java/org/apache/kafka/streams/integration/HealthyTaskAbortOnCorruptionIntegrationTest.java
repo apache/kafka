@@ -19,6 +19,7 @@ package org.apache.kafka.streams.integration;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsOptions;
+import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -160,11 +161,9 @@ public class HealthyTaskAbortOnCorruptionIntegrationTest {
         final KafkaStreams phase2 = streams("phase2", restores, false);
 
         final AtomicBoolean producing = new AtomicBoolean(true);
-        final AtomicLong produced = new AtomicLong();
         final Thread inputProducer = new Thread(() -> {
             while (producing.get()) {
                 producer.send(new ProducerRecord<>(INPUT, 0, "key", "v"));
-                produced.incrementAndGet();
                 Time.SYSTEM.sleep(2);
             }
         }, "input-producer");
@@ -206,7 +205,8 @@ public class HealthyTaskAbortOnCorruptionIntegrationTest {
         producing.set(false);
         inputProducer.join();
         producer.flush();
-        final long endOffset = produced.get();
+        final long endOffset = admin.listOffsets(Map.of(input, OffsetSpec.latest()))
+            .partitionResult(input).get().offset();
         TestUtils.waitForCondition(() -> committedOffset(input) == endOffset, WAIT_MS,
             "the app never committed all " + endOffset + " input records");
 
