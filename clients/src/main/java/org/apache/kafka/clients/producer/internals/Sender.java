@@ -252,7 +252,7 @@ public class Sender implements Runnable {
             try {
                 runOnce();
             } catch (Exception e) {
-                log.error("Uncaught error in kafka producer I/O thread: ", e);
+                log.error("Uncaught error in Kafka producer I/O thread: ", e);
             }
         }
 
@@ -265,7 +265,7 @@ public class Sender implements Runnable {
             try {
                 runOnce();
             } catch (Exception e) {
-                log.error("Uncaught error in kafka producer I/O thread: ", e);
+                log.error("Uncaught error in Kafka producer I/O thread: ", e);
             }
         }
 
@@ -278,7 +278,7 @@ public class Sender implements Runnable {
                     // so as not to interfere with the rest of the shutdown logic.
                     transactionManager.beginAbort();
                 } catch (Exception e) {
-                    log.error("Error in kafka producer I/O thread while aborting transaction when during closing: ", e);
+                    log.error("Error in Kafka producer I/O thread while aborting transaction when during closing: ", e);
                     // Force close in case the transactionManager is in error states.
                     forceClose = true;
                 }
@@ -286,7 +286,7 @@ public class Sender implements Runnable {
             try {
                 runOnce();
             } catch (Exception e) {
-                log.error("Uncaught error in kafka producer I/O thread: ", e);
+                log.error("Uncaught error in Kafka producer I/O thread: ", e);
             }
         }
 
@@ -300,12 +300,12 @@ public class Sender implements Runnable {
             try {
                 long now = time.milliseconds();
                 client.poll(Math.max(0, terminatingPushDeadlineMs - now), now);
-                if (client.leastLoadedNode(time.milliseconds()).node() == null) {
+                if (!client.leastLoadedNode(time.milliseconds()).hasNodeAvailableOrConnectionReady()) {
                     log.debug("Abandoning the terminating telemetry push because no node is available.");
                     break;
                 }
             } catch (Exception e) {
-                log.error("Uncaught error in kafka producer I/O thread: ", e);
+                log.error("Uncaught error in Kafka producer I/O thread: ", e);
             }
         }
 

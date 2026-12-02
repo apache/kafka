@@ -558,10 +558,10 @@ public class ClientTelemetryReporter implements MetricsReporter {
                     handlePushResolvedWhileTerminating();
                     return;
                 }
+                handleFailedRequest(maybeFatalException);
             } finally {
                 lock.writeLock().unlock();
             }
-            handleFailedRequest(maybeFatalException);
         }
 
         @Override

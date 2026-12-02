@@ -1550,7 +1550,7 @@ public class KafkaAdminClient extends AdminClient {
                 .map(ClientTelemetryReporter::telemetrySender)
                 .map(ClientTelemetrySender::isTerminatingPushPending)
                 .orElse(false);
-            return pending && client.leastLoadedNode(now).node() != null;
+            return pending && client.leastLoadedNode(now).hasNodeAvailableOrConnectionReady();
         }
 
         /**
