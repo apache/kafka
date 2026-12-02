@@ -390,11 +390,6 @@ public class TaskManager {
 
         maybeLockTasks(tasksToLock);
 
-        // first put aside those unrecognized tasks because of unknown named-topologies
-        tasks.clearPendingTasksToCreate();
-        tasks.addPendingActiveTasksToCreate(pendingTasksToCreate(activeTasksToCreate));
-        tasks.addPendingStandbyTasksToCreate(pendingTasksToCreate(standbyTasksToCreate));
-        
         // first rectify all existing tasks:
         // 1. for tasks that are already owned, just update input partitions / resume and skip re-creating them
         // 2. for tasks that have changed active/standby status, just recycle and skip re-creating them
@@ -742,24 +737,6 @@ public class TaskManager {
             log.error(INTERRUPTED_ERROR_MESSAGE, interrupted);
             throw new IllegalStateException(INTERRUPTED_ERROR_MESSAGE, interrupted);
         }
-    }
-
-    private Map<TaskId, Set<TopicPartition>> pendingTasksToCreate(final Map<TaskId, Set<TopicPartition>> tasksToCreate) {
-        final Map<TaskId, Set<TopicPartition>> pendingTasks = new HashMap<>();
-        final Iterator<Map.Entry<TaskId, Set<TopicPartition>>> iter = tasksToCreate.entrySet().iterator();
-        while (iter.hasNext()) {
-            final Map.Entry<TaskId, Set<TopicPartition>> entry = iter.next();
-            final TaskId taskId = entry.getKey();
-            final boolean taskIsOwned = tasks.allInitializedTaskIds().contains(taskId)
-                || (stateUpdater.tasks().stream().anyMatch(task -> task.id().equals(taskId)));
-            if (taskId.topologyName() != null && !taskIsOwned && !topologyMetadata.namedTopologiesView().contains(taskId.topologyName())) {
-                log.info("Cannot create the assigned task {} since it's topology name cannot be recognized, will put it " +
-                        "aside as pending for now and create later when topology metadata gets refreshed", taskId);
-                pendingTasks.put(taskId, entry.getValue());
-                iter.remove();
-            }
-        }
-        return pendingTasks;
     }
 
     private Map<TaskId, RuntimeException> closeAndRecycleTasks(final Map<Task, Set<TopicPartition>> tasksToRecycle,
@@ -1397,21 +1374,6 @@ public class TaskManager {
                 }
             } catch (final TaskIdFormatException e) {
                 // ignore any unknown files that sit in the same directory
-            }
-        }
-    }
-
-    /**
-     * Clean up after closed or removed tasks by making sure to unlock any remaining locked directories for them, for
-     * example unassigned tasks or those in the CREATED state when closed, since Task#close will not unlock them
-     */
-    private void releaseLockedDirectoriesForTasks(final Set<TaskId> tasksToUnlock) {
-        final Iterator<TaskId> taskIdIterator = lockedTaskDirectories.iterator();
-        while (taskIdIterator.hasNext()) {
-            final TaskId id = taskIdIterator.next();
-            if (tasksToUnlock.contains(id)) {
-                stateDirectory.unlock(id);
-                taskIdIterator.remove();
             }
         }
     }
@@ -2098,56 +2060,6 @@ public class TaskManager {
                 task.updateEndOffsets(topicPartition, offset);
             }
         }
-    }
-
-    /**
-     * Handle any added or removed NamedTopologies. Check if any uncreated assigned tasks belong to a newly
-     * added NamedTopology and create them if so, then close any tasks whose named topology no longer exists
-     */
-    void handleTopologyUpdates() {
-        topologyMetadata.executeTopologyUpdatesAndBumpThreadVersion(
-            this::createPendingTasks,
-            this::maybeCloseTasksFromRemovedTopologies
-        );
-
-        if (topologyMetadata.isEmpty()) {
-            log.info("Proactively unsubscribing from all topics due to empty topology");
-            mainConsumer.unsubscribe();
-        }
-
-        topologyMetadata.maybeNotifyTopologyVersionListeners();
-    }
-
-    void maybeCloseTasksFromRemovedTopologies(final Set<String> currentNamedTopologies) {
-        try {
-            final Set<StreamTask> activeTasksToRemove = new TreeSet<>(Comparator.comparing(Task::id));
-            final Set<StandbyTask> standbyTasksToRemove = new TreeSet<>(Comparator.comparing(Task::id));
-            for (final Task task : tasks.allInitializedTasks()) {
-                if (!currentNamedTopologies.contains(task.id().topologyName())) {
-                    if (task.isActive()) {
-                        activeTasksToRemove.add((StreamTask) task);
-                    } else {
-                        standbyTasksToRemove.add((StandbyTask) task);
-                    }
-                }
-            }
-
-            final Set<TaskId> allTaskIdsToRemove = Stream.concat(activeTasksToRemove.stream(), standbyTasksToRemove.stream()).map(Task::id).collect(Collectors.toSet());
-            closeAndCleanUpTasks(activeTasksToRemove, standbyTasksToRemove, true);
-            releaseLockedDirectoriesForTasks(allTaskIdsToRemove);
-        } catch (final Exception e) {
-            // TODO KAFKA-12648: for now just swallow the exception to avoid interfering with the other topologies
-            //  that are running alongside, but eventually we should be able to rethrow up to the handler to inform
-            //  the user of an error in this named topology without killing the thread and delaying the others
-            log.error("Caught the following exception while closing tasks from a removed topology:", e);
-        }
-    }
-
-    void createPendingTasks(final Set<String> currentNamedTopologies) {
-        final Map<TaskId, Set<TopicPartition>> activeTasksToCreate = tasks.drainPendingActiveTasksForTopologies(currentNamedTopologies);
-        final Map<TaskId, Set<TopicPartition>> standbyTasksToCreate = tasks.drainPendingStandbyTasksForTopologies(currentNamedTopologies);
-
-        createNewTasks(activeTasksToCreate, standbyTasksToCreate);
     }
 
     /**

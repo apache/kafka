@@ -1637,8 +1637,6 @@ public class KafkaStreams implements AutoCloseable {
 
             log.info("Shutting down {} stream threads", numStreamThreads);
 
-            topologyMetadata.wakeupThreads();
-
             numStreamThreads = processStreamThread(thread -> {
                 try {
                     if (!thread.isRunning()) {
