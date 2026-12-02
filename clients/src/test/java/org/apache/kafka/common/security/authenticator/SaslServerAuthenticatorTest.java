@@ -17,9 +17,9 @@
 package org.apache.kafka.common.security.authenticator;
 
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
+import org.apache.kafka.common.errors.IllegalSaslStateException;
 import org.apache.kafka.common.errors.InvalidRequestException;
 import org.apache.kafka.common.errors.SaslAuthenticationException;
-import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.ApiMessageType;
 import org.apache.kafka.common.message.RequestHeaderData;
 import org.apache.kafka.common.message.SaslAuthenticateRequestData;
@@ -32,6 +32,7 @@ import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.network.TransportLayer;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AbstractRequest;
 import org.apache.kafka.common.requests.ApiVersionsRequest;
 import org.apache.kafka.common.requests.ApiVersionsResponse;
@@ -179,8 +180,15 @@ public class SaslServerAuthenticatorTest {
 
             assertTrue(ApiKeys.SASL_AUTHENTICATE.messageType.latestVersionUnstable());
             mockRequest(saslAuthenticateRequest(), transportLayer);
-            Throwable e = assertThrows(UnsupportedVersionException.class, authenticator::authenticate);
+            Throwable e = assertThrows(IllegalSaslStateException.class, authenticator::authenticate);
             assertTrue(e.getMessage().contains("disabled api"));
+
+            authenticator.handleAuthenticationFailure();
+            ByteBuffer secondResponseSent = getResponses(transportLayer).get(1);
+            consumeSizeAndHeader(secondResponseSent);
+            SaslAuthenticateResponse response = SaslAuthenticateResponse.parse(new ByteBufferAccessor(secondResponseSent),
+                    ApiKeys.SASL_AUTHENTICATE.latestVersion());
+            assertEquals(Errors.UNSUPPORTED_VERSION, response.error());
         }
     }
 
