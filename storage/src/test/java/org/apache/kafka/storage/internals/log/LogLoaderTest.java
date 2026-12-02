@@ -33,6 +33,7 @@ import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.coordinator.transaction.TransactionLogConfig;
 import org.apache.kafka.metadata.MockConfigRepository;
 import org.apache.kafka.server.common.TransactionVersion;
+import org.apache.kafka.server.storage.log.UnexpectedAppendOffsetException;
 import org.apache.kafka.server.util.MockTime;
 import org.apache.kafka.server.util.Scheduler;
 import org.apache.kafka.storage.internals.checkpoint.CleanShutdownFileHandler;
@@ -1535,6 +1536,83 @@ public class LogLoaderTest {
                     new AbortedTxn().setProducerId(pid1).setFirstOffset(0L).setLastOffset(29L).setLastStableOffset(8L),
                     new AbortedTxn().setProducerId(pid2).setFirstOffset(8L).setLastOffset(74L).setLastStableOffset(36L)),
                 abortedTransactions);
+    }
+
+    @Test
+    public void testUncleanShutdownMarksUnverifiedRecoveryTail() throws IOException {
+        LogConfig logConfig = new LogTestUtils.LogConfigBuilder().build();
+        UnifiedLog log = createLog(logDir, logConfig);
+        LogTestUtils.appendNonTransactionalAsLeader(log, 5); // offsets 0..4, logEndOffset = 5
+        long recoveryPoint = 2L; // only offsets [0, 2) were confirmed flushed before the "crash"
+        log.close();
+
+        UnifiedLog reloadedLog = createLog(logDir, logConfig, recoveryPoint, false);
+        assertEquals(5L, reloadedLog.logEndOffset());
+        assertTrue(reloadedLog.unverifiedRecoveryStartOffset().isPresent(),
+                "Data recovered past the original recovery point should be marked unverified");
+        assertEquals(recoveryPoint, reloadedLog.unverifiedRecoveryStartOffset().getAsLong());
+    }
+
+    @Test
+    public void testCleanShutdownDoesNotMarkUnverifiedRecoveryTail() throws IOException {
+        LogConfig logConfig = new LogTestUtils.LogConfigBuilder().build();
+        UnifiedLog log = createLog(logDir, logConfig);
+        LogTestUtils.appendNonTransactionalAsLeader(log, 5);
+        long recoveryPoint = 2L;
+        log.close();
+
+        UnifiedLog reloadedLog = createLog(logDir, logConfig, recoveryPoint, true);
+        assertEquals(5L, reloadedLog.logEndOffset());
+        assertFalse(reloadedLog.unverifiedRecoveryStartOffset().isPresent(),
+                "A clean shutdown should never produce an unverified recovery tail");
+    }
+
+    @Test
+    public void testUncleanShutdownWithFullyFlushedTailDoesNotMarkUnverifiedRecoveryTail() throws IOException {
+        LogConfig logConfig = new LogTestUtils.LogConfigBuilder().build();
+        UnifiedLog log = createLog(logDir, logConfig);
+        LogTestUtils.appendNonTransactionalAsLeader(log, 5);
+        long recoveryPoint = log.logEndOffset(); // everything was already flushed
+        log.close();
+
+        UnifiedLog reloadedLog = createLog(logDir, logConfig, recoveryPoint, false);
+        assertEquals(5L, reloadedLog.logEndOffset());
+        assertFalse(reloadedLog.unverifiedRecoveryStartOffset().isPresent(),
+                "An unclean shutdown with no unflushed tail should not mark anything unverified");
+    }
+
+    @Test
+    public void testAppendAsFollowerClearsUnverifiedRecoveryTailOnSuccess() throws IOException {
+        LogConfig logConfig = new LogTestUtils.LogConfigBuilder().build();
+        UnifiedLog log = createLog(logDir, logConfig);
+        LogTestUtils.appendNonTransactionalAsLeader(log, 5);
+        log.close();
+
+        UnifiedLog reloadedLog = createLog(logDir, logConfig, 2L, false);
+        assertTrue(reloadedLog.unverifiedRecoveryStartOffset().isPresent());
+
+        // A legitimate follower append that simply extends the log (no conflict) should clear the marker.
+        reloadedLog.appendAsFollower(singletonRecordsWithLeaderEpoch("v".getBytes(), 0, 5L), 0);
+        assertFalse(reloadedLog.unverifiedRecoveryStartOffset().isPresent(),
+                "A successful follower append should clear the unverified-recovery-tail marker");
+    }
+
+    @Test
+    public void testAppendAsFollowerPreservesUnverifiedRecoveryTailOnConflict() throws IOException {
+        LogConfig logConfig = new LogTestUtils.LogConfigBuilder().build();
+        UnifiedLog log = createLog(logDir, logConfig);
+        LogTestUtils.appendNonTransactionalAsLeader(log, 5);
+        log.close();
+
+        UnifiedLog reloadedLog = createLog(logDir, logConfig, 2L, false);
+        assertTrue(reloadedLog.unverifiedRecoveryStartOffset().isPresent());
+
+        // A conflicting append (base offset within the existing tail) should fail and leave the
+        // marker intact so that the replication layer (Partition) can still consult it afterward.
+        assertThrows(UnexpectedAppendOffsetException.class,
+                () -> reloadedLog.appendAsFollower(singletonRecordsWithLeaderEpoch("v".getBytes(), 0, 3L), 0));
+        assertTrue(reloadedLog.unverifiedRecoveryStartOffset().isPresent(),
+                "A failed follower append must not silently clear the unverified-recovery-tail marker");
     }
 
     @Test

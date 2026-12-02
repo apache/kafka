@@ -164,6 +164,11 @@ public class UnifiedLog implements AutoCloseable {
     private volatile Optional<Uuid> topicId;
     private volatile LogOffsetsListener logOffsetsListener;
 
+    /* If this log was recovered from an unclean shutdown, the offset from which the recovered tail has not
+     * yet been reconciled with any leader (see LogLoader#recoverLog). Consulted, and cleared, by
+     * appendAsFollower() on the first follower append attempt after load. Empty otherwise. */
+    private volatile OptionalLong unverifiedRecoveryStartOffset = OptionalLong.empty();
+
     /**
      * A log which presents a unified view of local and tiered log segments.
      *
@@ -370,7 +375,7 @@ public class UnifiedLog implements AutoCloseable {
                 time,
                 topicPartition,
                 logDirFailureChannel);
-        return new UnifiedLog(offsets.logStartOffset(),
+        UnifiedLog log = new UnifiedLog(offsets.logStartOffset(),
                 localLog,
                 brokerTopicStats,
                 producerIdExpirationCheckIntervalMs,
@@ -379,6 +384,8 @@ public class UnifiedLog implements AutoCloseable {
                 topicId,
                 remoteStorageSystemEnable,
                 logOffsetsListener);
+        log.unverifiedRecoveryStartOffset = offsets.unverifiedRecoveryStartOffset();
+        return log;
     }
 
     public long localLogStartOffset() {
@@ -423,6 +430,24 @@ public class UnifiedLog implements AutoCloseable {
 
     public long recoveryPoint() {
         return localLog.recoveryPoint();
+    }
+
+    /**
+     * If this log was recovered from an unclean shutdown, returns the offset from which the recovered
+     * tail has not yet been reconciled with any leader. Empty if the log had a clean shutdown, if recovery
+     * found no unflushed tail, or if a follower append has already consumed this marker (see
+     * {@link #appendAsFollower(MemoryRecords, int)}).
+     */
+    public OptionalLong unverifiedRecoveryStartOffset() {
+        return unverifiedRecoveryStartOffset;
+    }
+
+    /**
+     * Permanently clears the unverified-recovery-tail marker for this log instance. Safe to call
+     * regardless of whether a marker is currently present.
+     */
+    public void clearUnverifiedRecoveryTail() {
+        unverifiedRecoveryStartOffset = OptionalLong.empty();
     }
 
     public TopicPartition topicPartition() {
@@ -1091,7 +1116,7 @@ public class UnifiedLog implements AutoCloseable {
      * @return Information about the appended messages including the first and last offset.
      */
     public LogAppendInfo appendAsFollower(MemoryRecords records, int leaderEpoch) {
-        return append(records,
+        LogAppendInfo appendInfo = append(records,
                       AppendOrigin.REPLICATION,
                       false,
                       leaderEpoch,
@@ -1100,6 +1125,12 @@ public class UnifiedLog implements AutoCloseable {
                       true,
                       RecordBatch.CURRENT_MAGIC_VALUE,
                       TransactionVersion.TV_UNKNOWN);
+        // A successful follower append means the leader has now vouched for data at and beyond this
+        // append offsets; the narrow post-recovery reconciliation window this marker guards is over.
+        // If append() above threw (e.g. UnexpectedAppendOffsetException), the marker is left intact so
+        // the caller (Partition#appendRecordsToFollowerOrFutureReplica) can still consult it.
+        clearUnverifiedRecoveryTail();
+        return appendInfo;
     }
 
     /**

@@ -16,6 +16,7 @@
  */
 package kafka.cluster
 
+import java.io.File
 import java.net.InetAddress
 import com.yammer.metrics.core.Metric
 import kafka.utils._
@@ -1053,6 +1054,97 @@ class PartitionTest extends AbstractPartitionTest {
     )
     assertEquals(9L, log.logEndOffset, s"Log end offset after append of 1 record at offset 8:")
     assertEquals(newLogStartOffset, log.logStartOffset, s"Log start offset not expected to change:")
+  }
+
+  @Test
+  def testAppendAsFollowerRecoversFromUnverifiedRecoveryTailConflict(): Unit = {
+    partition.createLogIfNotExists(isNew = false, isFutureReplica = false, offsetCheckpoints, None)
+    val epoch = 1
+    val replicas = Array(0, 1, 2, brokerId)
+    val partitionRegistration = new PartitionRegistration.Builder()
+      .setLeader(1)
+      .setLeaderRecoveryState(LeaderRecoveryState.RECOVERED)
+      .setLeaderEpoch(epoch)
+      .setIsr(replicas)
+      .setPartitionEpoch(1)
+      .setReplicas(replicas)
+      .setDirectories(DirectoryId.unassignedArray(replicas.length))
+      .build()
+    partition.makeFollower(partitionRegistration, isNew = false, offsetCheckpoints, None)
+
+    // Build, independently of the partition's own (empty, logManager-tracked) log, a log that stands
+    // in for what this broker would have on disk after an unclean shutdown: some data written before
+    // the crash that recovery only validated structurally (CRC), never confirmed against any leader.
+    val restartDir = new File(tmpDir, topicPartition.toString)
+    val preCrashLog = UnifiedLog.create(
+      restartDir,
+      logConfig,
+      0L,
+      0L,
+      time.scheduler,
+      new BrokerTopicStats,
+      time,
+      5 * 60 * 1000,
+      new ProducerStateManagerConfig(TransactionLogConfig.PRODUCER_ID_EXPIRATION_MS_DEFAULT, false),
+      TransactionLogConfig.PRODUCER_ID_EXPIRATION_CHECK_INTERVAL_MS_DEFAULT,
+      new LogDirFailureChannel(1),
+      true,
+      Optional.empty[Uuid]())
+    preCrashLog.appendAsLeader(
+      createRecords(util.List.of(new SimpleRecord("stale-k0".getBytes, "stale-v0".getBytes)), baseOffset = 0L, partitionLeaderEpoch = epoch),
+      epoch,
+      AppendOrigin.CLIENT)
+    preCrashLog.close()
+
+    // Re-open the same on-disk directory the way LogManager would after a broker restart following
+    // an unclean shutdown, with a recovery point behind the current log end offset.
+    val recoveredLog = UnifiedLog.create(
+      restartDir,
+      logConfig,
+      0L,
+      0L,
+      time.scheduler,
+      new BrokerTopicStats,
+      time,
+      5 * 60 * 1000,
+      new ProducerStateManagerConfig(TransactionLogConfig.PRODUCER_ID_EXPIRATION_MS_DEFAULT, false),
+      TransactionLogConfig.PRODUCER_ID_EXPIRATION_CHECK_INTERVAL_MS_DEFAULT,
+      new LogDirFailureChannel(1),
+      false,
+      Optional.empty[Uuid]())
+    try {
+      assertEquals(1L, recoveredLog.logEndOffset())
+      assertTrue(recoveredLog.unverifiedRecoveryStartOffset.isPresent,
+        "Expected recovery to mark the recovered tail as unverified")
+      assertEquals(0L, recoveredLog.unverifiedRecoveryStartOffset.getAsLong)
+
+      // Partition#truncateTo/truncateFullyAndStartAt route through LogManager's own internal log
+      // registry (keyed by topic-partition), not through partition.log directly. Swap the registry
+      // entry too so the remediation's truncate call actually lands on recoveredLog.
+      val currentLogsField = classOf[LogManager].getDeclaredField("currentLogs")
+      currentLogsField.setAccessible(true)
+      val currentLogs = currentLogsField.get(logManager)
+        .asInstanceOf[util.concurrent.ConcurrentHashMap[TopicPartition, UnifiedLog]]
+      partition.localLogOrException.close()
+      currentLogs.put(topicPartition, recoveredLog)
+      partition.log = Some(recoveredLog)
+
+      // The real leader has different content at the same offset/epoch. Without the fix this throws
+      // UnexpectedAppendOffsetException and the partition is marked failed; with the fix the follower
+      // discards its unverified tail and resyncs from the leader instead.
+      val leaderRecords = createRecords(
+        util.List.of(new SimpleRecord("leader-k0".getBytes, "leader-v0".getBytes)),
+        baseOffset = 0L,
+        partitionLeaderEpoch = epoch)
+      partition.appendRecordsToFollowerOrFutureReplica(leaderRecords, isFuture = false, partitionLeaderEpoch = epoch)
+
+      assertEquals(1L, partition.localLogOrException.logEndOffset)
+      assertFalse(partition.localLogOrException.unverifiedRecoveryStartOffset.isPresent,
+        "Marker should be cleared once the follower append is reconciled")
+    } finally {
+      // recoveredLog is now registered with logManager, which will close it during the shared
+      // @AfterEach teardown; nothing to close here.
+    }
   }
 
   @Test
