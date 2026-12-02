@@ -202,7 +202,7 @@ class KafkaZkClient private[zk] (
       controller.broker == kraftControllerId && controller.kraftEpoch.contains(kraftControllerEpoch))
 
     controllerOpt.flatMap(_.kraftEpoch).foreach { kraftEpochInZk =>
-      if (kraftEpochInZk >= kraftControllerEpoch && !alreadyRegistered) {
+      if (!alreadyRegistered && kraftEpochInZk >= kraftControllerEpoch) {
         throw new ControllerMovedException(s"Cannot register KRaft controller $kraftControllerId with epoch $kraftControllerEpoch " +
           s"as the current controller register in ZK has the same or newer epoch $kraftEpochInZk.")
       }
