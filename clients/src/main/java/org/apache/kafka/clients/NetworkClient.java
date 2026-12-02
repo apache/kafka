@@ -146,7 +146,7 @@ public class NetworkClient implements KafkaClient {
     private final Time time;
 
     /**
-     * True if we should send an ApiVersionsRequest when first connecting to a broker.
+     * True if we should send an {@link ApiVersionsRequest} when first connecting to a broker.
      */
     private final boolean discoverBrokerVersions;
 
@@ -705,7 +705,7 @@ public class NetworkClient implements KafkaClient {
             NodeApiVersions versionInfo = apiVersions.get(nodeId);
             short version;
             // Note: if versionInfo is null, we have no server version information. This would be
-            // the case when sending the initial ApiVersionsRequest which fetches the version
+            // the case when sending the initial {@link ApiVersionsRequest} which fetches the version
             // information itself.  It is also the case when discoverBrokerVersions is set to false.
             if (versionInfo == null) {
                 version = builder.latestAllowedVersion();
@@ -1209,7 +1209,7 @@ public class NetworkClient implements KafkaClient {
                 processDisconnection(responses, node, now, ChannelState.LOCAL_CLOSE);
             } else {
                 // Starting from Apache Kafka 2.4, ApiKeys field is populated with the supported versions of
-                // the ApiVersionsRequest when an UNSUPPORTED_VERSION error is returned.
+                // the {@link ApiVersionsRequest} when an UNSUPPORTED_VERSION error is returned.
                 // If not provided, the client falls back to version 0.
                 short maxApiVersion = 0;
                 if (!apiVersionsResponse.data().apiKeys().isEmpty()) {
@@ -1280,7 +1280,7 @@ public class NetworkClient implements KafkaClient {
             if (selector.isChannelReady(node) && inFlightRequests.canSendMore(node)) {
                 log.debug("Initiating API versions fetch from node {}.", node);
                 // We transition the connection to the CHECKING_API_VERSIONS state only when
-                // the ApiVersionsRequest is queued up to be sent out. Without this, the client
+                // the {@link ApiVersionsRequest} is queued up to be sent out. Without this, the client
                 // could remain in the CHECKING_API_VERSIONS state forever if the channel does
                 // not before ready.
                 this.connectionStates.checkingApiVersions(node);

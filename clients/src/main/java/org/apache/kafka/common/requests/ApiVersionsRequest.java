@@ -88,6 +88,7 @@ public class ApiVersionsRequest extends AbstractRequest {
     }
 
     private static final Pattern SOFTWARE_NAME_VERSION_PATTERN = Pattern.compile("[a-zA-Z0-9](?:[a-zA-Z0-9\\-.]*[a-zA-Z0-9])?");
+    private static final Pattern FRAMEWORK_NAME_VERSION_ID_PATTERN = Pattern.compile("[a-zA-Z0-9](?:[a-zA-Z0-9\\-.]*[a-zA-Z0-9])?");
 
     private final Short unsupportedRequestVersion;
 
@@ -116,13 +117,13 @@ public class ApiVersionsRequest extends AbstractRequest {
     public boolean isValid() {
         if (version() >= 6) {
             // All the client framework information is optional, but if specified, it must match the pattern.
-            if (data.clientFrameworkName() != null && !SOFTWARE_NAME_VERSION_PATTERN.matcher(data.clientFrameworkName()).matches()) {
+            if (data.clientFrameworkName() != null && !FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(data.clientFrameworkName()).matches()) {
                 return false;
             }
-            if (data.clientFrameworkVersion() != null && !SOFTWARE_NAME_VERSION_PATTERN.matcher(data.clientFrameworkVersion()).matches()) {
+            if (data.clientFrameworkVersion() != null && !FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(data.clientFrameworkVersion()).matches()) {
                 return false;
             }
-            if (data.clientFrameworkId() != null && !SOFTWARE_NAME_VERSION_PATTERN.matcher(data.clientFrameworkId()).matches()) {
+            if (data.clientFrameworkId() != null && !FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(data.clientFrameworkId()).matches()) {
                 return false;
             }
         }
