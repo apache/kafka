@@ -22,7 +22,6 @@ import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.TopologyConfig.TaskConfig;
 import org.apache.kafka.streams.errors.TopologyException;
-import org.apache.kafka.streams.errors.UnknownTopologyException;
 import org.apache.kafka.streams.internals.StreamsConfigUtils;
 import org.apache.kafka.streams.internals.StreamsConfigUtils.ProcessingMode;
 import org.apache.kafka.streams.processor.StateStore;
@@ -36,7 +35,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -66,7 +64,6 @@ public class TopologyMetadata {
 
     private ProcessorTopology globalTopology;
     private final Map<String, StateStore> globalStateStores = new HashMap<>();
-    private final Set<String> allInputTopics = new HashSet<>();
 
     public TopologyMetadata(final InternalTopologyBuilder builder,
                             final StreamsConfig config) {
@@ -76,11 +73,7 @@ public class TopologyMetadata {
         this.pausedTopologies = ConcurrentHashMap.newKeySet();
 
         builders = new ConcurrentSkipListMap<>();
-        if (builder.hasNamedTopology()) {
-            builders.put(builder.topologyName(), builder);
-        } else {
-            builders.put(UNNAMED_TOPOLOGY, builder);
-        }
+        builders.put(UNNAMED_TOPOLOGY, builder);
         this.taskExecutionMetadata = new TaskExecutionMetadata(pausedTopologies, processingMode);
     }
 
@@ -130,9 +123,8 @@ public class TopologyMetadata {
         pausedTopologies.remove(topologyName);
     }
 
-    public TaskConfig taskConfig(final TaskId taskId) {
-        final InternalTopologyBuilder builder = lookupBuilderForTask(taskId);
-        return builder.topologyConfigs().getTaskConfig();
+    public TaskConfig taskConfig() {
+        return builders.get(UNNAMED_TOPOLOGY).topologyConfigs().getTaskConfig();
     }
 
     public void buildAndRewriteTopology() {
@@ -143,39 +135,15 @@ public class TopologyMetadata {
         builder.rewriteTopology(config);
         builder.buildTopology();
 
-        final Set<String> allInputTopicsCopy = new HashSet<>(allInputTopics);
-
-        // As we go, check each topology for overlap in the set of input topics/patterns
-        final int numInputTopics = allInputTopicsCopy.size();
-        final List<String> inputTopics = builder.fullSourceTopicNames();
-        final Collection<String> inputPatterns = builder.allSourcePatternStrings();
-
-        final Set<String> newInputTopics = new HashSet<>(inputTopics);
-        newInputTopics.addAll(inputPatterns);
-
-        final int numNewInputTopics = newInputTopics.size();
-        allInputTopicsCopy.addAll(newInputTopics);
-
-        if (allInputTopicsCopy.size() != numInputTopics + numNewInputTopics) {
-            inputTopics.retainAll(allInputTopicsCopy);
-            inputPatterns.retainAll(allInputTopicsCopy);
-            log.error("Tried to add the NamedTopology {} but it had overlap with other input topics {} or patterns {}",
-                      builder.topologyName(), inputTopics, inputPatterns);
-            throw new TopologyException("Named Topologies may not subscribe to the same input topics or patterns");
-        }
-
         final ProcessorTopology globalTopology = builder.buildGlobalStateTopology();
         if (globalTopology != null) {
-            if (builder.topologyName() != null) {
-                throw new IllegalStateException("Global state stores are not supported with Named Topologies");
-            } else if (this.globalTopology != null) {
+            if (this.globalTopology != null) {
                 throw new TopologyException("Topology builder had global state, but global topology has already been set");
             } else {
                 this.globalTopology = globalTopology;
                 globalStateStores.putAll(builder.globalStateStores());
             }
         }
-        allInputTopics.addAll(newInputTopics);
     }
 
     public int numStreamThreads(final StreamsConfig config) {
@@ -305,12 +273,9 @@ public class TopologyMetadata {
 
     /**
      * @return the {@link ProcessorTopology subtopology} built for this task, guaranteed to be non-null
-     *
-     * @throws UnknownTopologyException  if the task is from a named topology that this client isn't aware of
      */
     public ProcessorTopology buildSubtopology(final TaskId task) {
-        final InternalTopologyBuilder builder = lookupBuilderForTask(task);
-        return builder.buildSubtopology(task.subtopology());
+        return builders.get(UNNAMED_TOPOLOGY).buildSubtopology(task.subtopology());
     }
 
     public ProcessorTopology globalTaskTopology() {
@@ -358,32 +323,16 @@ public class TopologyMetadata {
     }
 
     /**
-     * @param topologiesToExclude the names of any topologies to exclude from the returned topic groups,
-     *                            eg because they have missing source topics and can't be processed yet
-     *
-     * @return                    flattened map of all subtopologies (from all topologies) to topics info
+     * @return    map of all subtopologies to topics info
      */
-    public Map<Subtopology, TopicsInfo> subtopologyTopicsInfoMapExcluding(final Set<String> topologiesToExclude) {
+    public Map<Subtopology, TopicsInfo> subtopologyTopicsInfoMap() {
         final Map<Subtopology, TopicsInfo> subtopologyTopicsInfo = new HashMap<>();
-        applyToEachBuilder(b -> {
-            if (!topologiesToExclude.contains(b.topologyName())) {
-                subtopologyTopicsInfo.putAll(b.subtopologyToTopicsInfo());
-            }
-        });
+        applyToEachBuilder(b -> subtopologyTopicsInfo.putAll(b.subtopologyToTopicsInfo()));
         return subtopologyTopicsInfo;
     }
 
-    /**
-     * @return    map from topology to its subtopologies and their topics info
-     */
-    public Map<String, Map<Subtopology, TopicsInfo>> topologyToSubtopologyTopicsInfoMap() {
-        final Map<String, Map<Subtopology, TopicsInfo>> topologyToSubtopologyTopicsInfoMap = new HashMap<>();
-        applyToEachBuilder(b -> topologyToSubtopologyTopicsInfoMap.put(b.topologyName(), b.subtopologyToTopicsInfo()));
-        return  topologyToSubtopologyTopicsInfoMap;
-    }
-
-    public Map<String, List<String>> nodeToSourceTopics(final TaskId task) {
-        return lookupBuilderForTask(task).nodeToSourceTopics();
+    public Map<String, List<String>> nodeToSourceTopics() {
+        return builders.get(UNNAMED_TOPOLOGY).nodeToSourceTopics();
     }
 
     void addSubscribedTopicsFromMetadata(final Set<String> topics, final String logPrefix) {
@@ -398,22 +347,6 @@ public class TopologyMetadata {
         final List<Set<String>> copartitionGroups = new ArrayList<>();
         applyToEachBuilder(b -> copartitionGroups.addAll(b.copartitionGroups()));
         return copartitionGroups;
-    }
-
-    /**
-     * @return the {@link InternalTopologyBuilder} for this task's topology, guaranteed to be non-null
-     *
-     * @throws UnknownTopologyException  if the task is from a named topology that this client isn't aware of
-     */
-    private InternalTopologyBuilder lookupBuilderForTask(final TaskId task) {
-        final InternalTopologyBuilder builder = task.topologyName() == null ?
-            builders.get(UNNAMED_TOPOLOGY) :
-            builders.get(task.topologyName());
-        if (builder == null) {
-            throw new UnknownTopologyException("Unable to locate topology builder", task.topologyName());
-        } else {
-            return builder;
-        }
     }
 
 
@@ -443,11 +376,9 @@ public class TopologyMetadata {
 
     public static class Subtopology implements Comparable<Subtopology> {
         final int nodeGroupId;
-        final String namedTopology;
 
-        public Subtopology(final int nodeGroupId, final String namedTopology) {
+        public Subtopology(final int nodeGroupId) {
             this.nodeGroupId = nodeGroupId;
-            this.namedTopology = namedTopology;
         }
 
         @Override
@@ -459,29 +390,17 @@ public class TopologyMetadata {
                 return false;
             }
             final Subtopology that = (Subtopology) o;
-            return nodeGroupId == that.nodeGroupId &&
-                    Objects.equals(namedTopology, that.namedTopology);
+            return nodeGroupId == that.nodeGroupId;
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(nodeGroupId, namedTopology);
+            return Objects.hash(nodeGroupId);
         }
 
         @Override
         public int compareTo(final Subtopology other) {
-            if (nodeGroupId != other.nodeGroupId) {
-                return Integer.compare(nodeGroupId, other.nodeGroupId);
-            }
-            if (namedTopology == null) {
-                return other.namedTopology == null ? 0 : -1;
-            }
-            if (other.namedTopology == null) {
-                return 1;
-            }
-
-            // Both not null
-            return namedTopology.compareTo(other.namedTopology);
+            return Integer.compare(nodeGroupId, other.nodeGroupId);
         }
     }
 }
