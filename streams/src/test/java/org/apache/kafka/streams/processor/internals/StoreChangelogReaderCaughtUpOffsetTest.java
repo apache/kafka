@@ -747,8 +747,7 @@ public class StoreChangelogReaderCaughtUpOffsetTest {
                 }
             }),
             time,
-            true,
-            false
+            true
         );
         return new ProcessorStateManager(
             taskId,

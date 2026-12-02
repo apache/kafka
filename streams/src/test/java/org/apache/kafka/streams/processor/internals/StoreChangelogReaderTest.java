@@ -703,8 +703,7 @@ public class StoreChangelogReaderTest {
                 }
             }),
             time,
-            true,
-            false
+            true
         );
         final ProcessorStateManager realStateManager = new ProcessorStateManager(
             taskId,

@@ -1357,9 +1357,8 @@ public class TaskManager {
         final Map<TaskId, Task> allTasks = allTasks();
         for (final StateDirectory.TaskDirectory taskDir : stateDirectory.listNonEmptyTaskDirectories()) {
             final File dir = taskDir.file();
-            final String namedTopology = taskDir.namedTopology();
             try {
-                final TaskId id = parseTaskDirectoryName(dir.getName(), namedTopology);
+                final TaskId id = parseTaskDirectoryName(dir.getName());
                 if (stateDirectory.lock(id)) {
                     // Check again in case the cleaner thread ran and emptied the directory
                     if (stateDirectory.directoryForTaskIsEmpty(id)) {
