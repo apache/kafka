@@ -334,15 +334,19 @@ public class StickyTaskAssignor implements TaskAssignor {
             }
         }
 
-        // 2. re-assigning tasks to clients that previously have seen the same task (as standby task)
+        // 2. re-assigning tasks to clients that previously have seen the same task (as standby task); if that member is
+        // at the quota, to the least-loaded member of its process below the quota
+        final Predicate<Member> belowQuota =
+            member -> hasUnfulfilledActiveTaskQuota(localState, localState.processIdToState.get(member.processId), member, stateful);
         for (final Iterator<TaskId> it = activeTasks.iterator(); it.hasNext();) {
             final TaskId task = it.next();
             final ArrayList<Member> prevMembers = localState.standbyTaskToPrevMember.get(task);
             final Member prevMember = findPrevMemberWithLeastLoad(localState, prevMembers, Optional.empty(), member -> true);
             if (prevMember != null) {
                 final ProcessState processState = localState.processIdToState.get(prevMember.processId);
-                if (hasUnfulfilledActiveTaskQuota(localState, processState, prevMember, stateful)) {
-                    addActiveTask(localState, processState, prevMember, task, stateful);
+                final Member member = belowQuota.test(prevMember) ? prevMember : findLeastLoadedEligibleMember(processState, belowQuota);
+                if (member != null) {
+                    addActiveTask(localState, processState, member, task, stateful);
                     it.remove();
                 }
             }
@@ -483,6 +487,27 @@ public class StickyTaskAssignor implements TaskAssignor {
         }
 
         return candidate;
+    }
+
+    /**
+     * The least-loaded {@code eligible} member of {@code processState}, or null if none is eligible. The state
+     * directory is shared by all members of a process, so any member of a process with state of a task can take it
+     * over without a full restore.
+     */
+    private static Member findLeastLoadedEligibleMember(final ProcessState processState, final Predicate<Member> eligible) {
+        Member leastLoaded = null;
+        int leastLoad = Integer.MAX_VALUE;
+        for (final Map.Entry<String, Integer> memberToTaskCount : processState.memberToTaskCounts().entrySet()) {
+            if (memberToTaskCount.getValue() >= leastLoad) {
+                continue;
+            }
+            final Member member = new Member(processState.processId(), memberToTaskCount.getKey());
+            if (eligible.test(member)) {
+                leastLoaded = member;
+                leastLoad = memberToTaskCount.getValue();
+            }
+        }
+        return leastLoaded;
     }
 
     private static boolean hasUnfulfilledActiveTaskQuota(
