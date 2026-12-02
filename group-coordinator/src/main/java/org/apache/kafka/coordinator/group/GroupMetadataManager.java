@@ -3345,35 +3345,31 @@ public class GroupMetadataManager {
 
         addInitializingTopicsRecords(groupId, records, topicPartitionChangeMap);
 
-        // Topics already known to the group (already initialized or already initializing) whose
-        // newly added partitions are now being initialized must start at offset 0 to avoid losing
-        // records produced before initialization completes. Brand-new topics (seen for the first
-        // time, present in neither map) use -1 so that the group's share.auto.offset.reset strategy
-        // applies. This is read before the records above are replayed, so a brand-new topic is
-        // correctly absent here.
-        Set<Uuid> alreadyKnownTopics = null;
+        // The group already consumes a topic which has at least one initialized partition, so the
+        // partitions added to such a topic must start at offset 0 to avoid losing the records
+        // produced before their initialization completes. The partitions of any other topic use
+        // -1 so that the group's share.auto.offset.reset strategy applies. The initializing topics
+        // are deliberately not taken into account: a topic is added to them by the first attempt
+        // to initialize it and removed from them when that attempt fails, so a start offset
+        // derived from them would differ between the attempts.
         ShareGroupStatePartitionMetadataInfo info = shareGroupStatePartitionMetadata.get(groupId);
-        if (info != null) {
-            alreadyKnownTopics = new HashSet<>();
-            alreadyKnownTopics.addAll(info.initializedTopics().keySet());
-            alreadyKnownTopics.addAll(info.initializingTopics().keySet());
-        }
+        Set<Uuid> initializedTopics = info != null ? info.initializedTopics().keySet() : Set.of();
 
-        return Optional.of(buildInitializeShareGroupStateRequest(groupId, groupEpoch, topicPartitionChangeMap, alreadyKnownTopics != null ? alreadyKnownTopics : Set.of()));
+        return Optional.of(buildInitializeShareGroupStateRequest(groupId, groupEpoch, topicPartitionChangeMap, initializedTopics));
     }
 
     private InitializeShareGroupStateParameters buildInitializeShareGroupStateRequest(
         String groupId,
         int groupEpoch,
         Map<Uuid, InitMapValue> topicPartitions,
-        Set<Uuid> alreadyKnownTopics
+        Set<Uuid> initializedTopics
     ) {
         return new InitializeShareGroupStateParameters.Builder().setGroupTopicPartitionData(
             new GroupTopicPartitionData<>(groupId, topicPartitions.entrySet().stream()
                 .map(entry -> {
-                    // New partitions of an already-known topic start at 0; brand-new topics use -1
-                    // so that the group's share.auto.offset.reset strategy applies.
-                    long startOffset = alreadyKnownTopics.contains(entry.getKey()) ? 0L : PartitionFactory.UNINITIALIZED_START_OFFSET;
+                    // New partitions of an initialized topic start at 0; the partitions of any other
+                    // topic use -1 so that the group's share.auto.offset.reset strategy applies.
+                    long startOffset = initializedTopics.contains(entry.getKey()) ? 0L : PartitionFactory.UNINITIALIZED_START_OFFSET;
                     return new TopicData<>(
                         entry.getKey(),
                         entry.getValue().partitions().stream()

@@ -35043,17 +35043,143 @@ public class GroupMetadataManagerTest {
             ))
         );
 
-        // t1 was already in the initializing state, so retrying its initialization uses a fixed
-        // start offset of 0 rather than re-deferring to the share.auto.offset.reset strategy.
+        // t1 has no initialized partition, so the group does not consume it yet. The retry of its
+        // initialization uses the uninitialized (-1) start offset, as the first attempt did, so
+        // that the share.auto.offset.reset strategy still applies.
         verifyShareGroupHeartbeatInitializeRequest(
             result.response().getValue(),
             Map.of(t1Uuid, Set.of(0, 1)),
-            Map.of(t1Uuid, 0L),
             groupId,
             3,
             true
         );
         verify(context.metrics, times(2)).record(SHARE_GROUP_REBALANCES_SENSOR_NAME);
+    }
+
+    @Test
+    public void testShareGroupHeartbeatRetriesOfNewTopicKeepUninitializedStartOffset() {
+        int initRetryTimeoutMs = 10;
+        MockTime time = new MockTime();
+        GroupMetadataManagerTestContext context = shareGroupInitializeRetryContext(time, initRetryTimeoutMs);
+
+        Uuid t1Uuid = Uuid.randomUuid();
+        String t1Name = "t1";
+        String groupId = "share-group";
+        context.groupMetadataManager.onMetadataUpdate(mock(CoordinatorMetadataDelta.class), new MetadataImageBuilder()
+            .addTopic(t1Uuid, t1Name, 1)
+            .buildCoordinatorMetadataImage());
+
+        // The first attempt to initialize a brand-new topic.
+        assertEquals(Map.of(t1Uuid, Map.of(0, -1L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+
+        // The initialization is in flight, so it is not retried yet.
+        assertEquals(Map.of(), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+
+        // The retry interval elapses without a response, so the initialization is retried.
+        time.setCurrentTimeMs(time.milliseconds() + initRetryTimeoutMs + 1);
+        assertEquals(Map.of(t1Uuid, Map.of(0, -1L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+
+        // The persister fails, so the partition is removed from the initializing topics and retried.
+        context.groupMetadataManager.uninitializeShareGroupState(groupId, Map.of(t1Uuid, Set.of(0))).records().forEach(context::replay);
+        assertEquals(Map.of(t1Uuid, Map.of(0, -1L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+    }
+
+    @Test
+    public void testShareGroupHeartbeatStartOffsetOfPartitionAddedWhileTopicIsInitializing() {
+        int initRetryTimeoutMs = 10;
+        MockTime time = new MockTime();
+        GroupMetadataManagerTestContext context = shareGroupInitializeRetryContext(time, initRetryTimeoutMs);
+
+        Uuid t1Uuid = Uuid.randomUuid();
+        String t1Name = "t1";
+        String groupId = "share-group";
+        context.groupMetadataManager.onMetadataUpdate(mock(CoordinatorMetadataDelta.class), new MetadataImageBuilder()
+            .addTopic(t1Uuid, t1Name, 1)
+            .buildCoordinatorMetadataImage());
+        assertEquals(Map.of(t1Uuid, Map.of(0, -1L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+
+        // A partition is added while the first initialization of the topic is in flight. The group
+        // does not consume the topic yet, so the added partition uses -1 as well.
+        context.groupMetadataManager.onMetadataUpdate(mock(CoordinatorMetadataDelta.class), new MetadataImageBuilder()
+            .addTopic(t1Uuid, t1Name, 2)
+            .buildCoordinatorMetadataImage());
+        assertEquals(Map.of(t1Uuid, Map.of(1, -1L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+
+        // The retry after the retry interval sends the same start offsets.
+        time.setCurrentTimeMs(time.milliseconds() + initRetryTimeoutMs + 1);
+        assertEquals(Map.of(t1Uuid, Map.of(0, -1L, 1, -1L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+
+        // So does the retry after a persister failure.
+        context.groupMetadataManager.uninitializeShareGroupState(groupId, Map.of(t1Uuid, Set.of(0, 1))).records().forEach(context::replay);
+        assertEquals(Map.of(t1Uuid, Map.of(0, -1L, 1, -1L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+
+        // Partition 0 is initialized, so the group now consumes the topic. The retry of partition 1
+        // starts at 0, so that no records are lost.
+        context.groupMetadataManager.initializeShareGroupState(groupId, Map.of(t1Uuid, Set.of(0))).records().forEach(context::replay);
+        time.setCurrentTimeMs(time.milliseconds() + initRetryTimeoutMs + 1);
+        assertEquals(Map.of(t1Uuid, Map.of(1, 0L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+    }
+
+    @Test
+    public void testShareGroupHeartbeatRetryOfFailedAlterOffsetsOfNewTopicUsesUninitializedStartOffset() {
+        int initRetryTimeoutMs = 10;
+        MockTime time = new MockTime();
+        GroupMetadataManagerTestContext context = shareGroupInitializeRetryContext(time, initRetryTimeoutMs);
+
+        Uuid t1Uuid = Uuid.randomUuid();
+        String t1Name = "t1";
+        String groupId = "share-group";
+        context.groupMetadataManager.onMetadataUpdate(mock(CoordinatorMetadataDelta.class), new MetadataImageBuilder()
+            .addTopic(t1Uuid, t1Name, 1)
+            .buildCoordinatorMetadataImage());
+        context.groupMetadataManager.replay(
+            new ShareGroupMetadataKey().setGroupId(groupId),
+            new ShareGroupMetadataValue().setEpoch(1)
+        );
+
+        // alterShareGroupOffsets adds the partition of a brand-new topic to the initializing topics,
+        // and its request fails, which leaves the partition there.
+        List<CoordinatorRecord> records = new ArrayList<>();
+        context.groupMetadataManager.addInitializingTopicsRecords(groupId, records,
+            Map.of(t1Uuid, new InitMapValue(t1Name, Set.of(0), time.milliseconds())));
+        records.forEach(context::replay);
+
+        // The altered offsets were not applied, so the topic is still new to the group.
+        time.setCurrentTimeMs(time.milliseconds() + initRetryTimeoutMs + 1);
+        assertEquals(Map.of(t1Uuid, Map.of(0, -1L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+    }
+
+    private GroupMetadataManagerTestContext shareGroupInitializeRetryContext(MockTime time, int initRetryTimeoutMs) {
+        MockPartitionAssignor assignor = new MockPartitionAssignor("range");
+        assignor.prepareGroupAssignment(new GroupAssignment(Map.of()));
+        return new GroupMetadataManagerTestContext.Builder()
+            .withShareGroupAssignor(assignor)
+            .withTime(time)
+            .withConfig(GroupCoordinatorConfig.OFFSET_COMMIT_TIMEOUT_MS_CONFIG, initRetryTimeoutMs - 1)
+            .withConfig(GroupCoordinatorConfig.SHARE_GROUP_INITIALIZE_RETRY_INTERVAL_MS_CONFIG, initRetryTimeoutMs)
+            .build();
+    }
+
+    private Optional<InitializeShareGroupStateParameters> shareGroupHeartbeatOfNewMember(
+        GroupMetadataManagerTestContext context,
+        String groupId,
+        String topicName
+    ) {
+        return context.shareGroupHeartbeat(
+            new ShareGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(Uuid.randomUuid().toString())
+                .setMemberEpoch(0)
+                .setSubscribedTopicNames(List.of(topicName))).response().getValue();
+    }
+
+    private Map<Uuid, Map<Integer, Long>> initializeStartOffsets(Optional<InitializeShareGroupStateParameters> initRequest) {
+        Map<Uuid, Map<Integer, Long>> startOffsets = new HashMap<>();
+        initRequest.ifPresent(request -> request.groupTopicPartitionData().topicsData().forEach(topicData ->
+            topicData.partitions().forEach(partitionData ->
+                startOffsets.computeIfAbsent(topicData.topicId(), k -> new HashMap<>())
+                    .put(partitionData.partition(), partitionData.startOffset()))));
+        return startOffsets;
     }
 
     @Test
