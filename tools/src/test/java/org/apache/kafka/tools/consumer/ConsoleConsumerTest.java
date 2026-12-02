@@ -33,6 +33,7 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.MessageFormatter;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.TopicPartitionInfo;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.internals.Topic;
@@ -164,6 +165,24 @@ public class ConsoleConsumerTest {
                 ConsoleConsumer.warnIfOffsetsTopicReplicationFactorUnsatisfiable(admin));
 
             assertEquals("", stderr, "A healthy 3-broker cluster with RF=3 must not print any warning");
+        }
+    }
+
+    @Test
+    public void staysSilentDuringRollingRestartWhenOffsetsTopicAlreadyExists() throws Exception {
+        try (MockAdminClient admin = singleBrokerMockAdminClient()) {
+            Node onlyVisibleNode = admin.brokers().get(0);
+            admin.addTopic(true, Topic.GROUP_METADATA_TOPIC_NAME,
+                List.of(new TopicPartitionInfo(0, onlyVisibleNode, List.of(onlyVisibleNode), List.of(onlyVisibleNode))),
+                Map.of());
+            setOffsetsTopicReplicationFactor(admin, onlyVisibleNode.id(), (short) 3);
+
+            String stderr = captureStderr(() ->
+                ConsoleConsumer.warnIfOffsetsTopicReplicationFactorUnsatisfiable(admin));
+
+            assertEquals("", stderr,
+                "An already-created offsets topic must not trigger a warning, even if the "
+                    + "currently visible broker count is below the configured replication factor");
         }
     }
 

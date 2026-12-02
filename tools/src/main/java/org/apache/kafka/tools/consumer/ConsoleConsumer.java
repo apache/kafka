@@ -31,7 +31,9 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.errors.AuthenticationException;
 import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.apache.kafka.common.errors.WakeupException;
+import org.apache.kafka.common.internals.Topic;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.utils.Time;
@@ -145,6 +147,10 @@ public class ConsoleConsumer {
             throws ExecutionException, InterruptedException, java.util.concurrent.TimeoutException {
         Objects.requireNonNull(admin, "admin must not be null");
 
+        if (offsetsTopicAlreadyExists(admin)) {
+            return;
+        }
+
         Collection<Node> nodes = admin.describeCluster().nodes()
                 .get(PRECONDITION_CHECK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         if (nodes == null || nodes.isEmpty()) {
@@ -170,6 +176,21 @@ public class ConsoleConsumer {
                     + "group coordinator. Lower %s to at most %d, or add more brokers.%n",
                 brokerCount, OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG, replicationFactor,
                 OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG, brokerCount);
+        }
+    }
+
+    private static boolean offsetsTopicAlreadyExists(Admin admin)
+            throws ExecutionException, InterruptedException, java.util.concurrent.TimeoutException {
+        try {
+            admin.describeTopics(Collections.singleton(Topic.GROUP_METADATA_TOPIC_NAME))
+                    .allTopicNames()
+                    .get(PRECONDITION_CHECK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            return true;
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof UnknownTopicOrPartitionException) {
+                return false;
+            }
+            throw e;
         }
     }
 
