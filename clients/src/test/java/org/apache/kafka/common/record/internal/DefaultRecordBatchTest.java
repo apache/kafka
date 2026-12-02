@@ -46,9 +46,9 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.Random;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static java.util.stream.Collectors.toList;
 import static org.apache.kafka.common.record.internal.DefaultRecordBatch.RECORDS_COUNT_OFFSET;
 import static org.apache.kafka.common.record.internal.DefaultRecordBatch.RECORDS_OFFSET;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -400,10 +400,10 @@ public class DefaultRecordBatchTest {
         DefaultRecordBatch batch = new DefaultRecordBatch(records.buffer());
         try (CloseableIterator<Record> streamingIterator = batch.streamingIterator(BufferSupplier.create())) {
             List<Record> decoded = Utils.toList(streamingIterator);
-            assertEquals(List.of(0L, 1L, 2L), decoded.stream().map(Record::offset).collect(Collectors.toList()));
-            assertEquals(List.of(1L, 2L, 3L), decoded.stream().map(Record::timestamp).collect(Collectors.toList()));
-            assertEquals(List.of("a", "b", "c"), decoded.stream().map(record -> Utils.utf8(record.key())).collect(Collectors.toList()));
-            assertEquals(List.of("1", "2", "3"), decoded.stream().map(record -> Utils.utf8(record.value())).collect(Collectors.toList()));
+            assertEquals(List.of(0L, 1L, 2L), decoded.stream().map(Record::offset).collect(toList()));
+            assertEquals(List.of(1L, 2L, 3L), decoded.stream().map(Record::timestamp).collect(toList()));
+            assertEquals(List.of("a", "b", "c"), decoded.stream().map(record -> Utils.utf8(record.key())).collect(toList()));
+            assertEquals(List.of("1", "2", "3"), decoded.stream().map(record -> Utils.utf8(record.value())).collect(toList()));
         }
     }
 

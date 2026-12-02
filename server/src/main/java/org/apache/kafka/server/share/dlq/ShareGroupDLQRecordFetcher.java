@@ -320,16 +320,11 @@ public class ShareGroupDLQRecordFetcher {
     }
 
     private long collectFromBatch(RecordBatch batch, long readFrom) {
-        if (!batch.isCompressed()) {
-            // No decompression step needs bounding: the on-wire size already bounds what's in memory.
-            // The records we retain still count toward the cumulative collection budget.
-            return collectWithCumulativeCap(batch, readFrom);
-        }
-        if (batch.magic() >= RecordBatch.MAGIC_VALUE_V2) {
+        if (batch.isCompressed() && batch.magic() >= RecordBatch.MAGIC_VALUE_V2) {
             return collectFromCompressedBatch(asDefaultRecordBatch(batch), readFrom);
         }
-        // Legacy magic v0/v1 compressed batch, effectively unseen in practice: no bounded-buffer path
-        // available for that format, so fall back to the cumulative cap.
+        // Uncompressed batches need no decompression bound: the on-wire size already bounds what's in memory.
+        // Legacy magic v0/v1 compressed batches have no bounded-buffer path. Both use the cumulative collection cap.
         return collectWithCumulativeCap(batch, readFrom);
     }
 
@@ -445,8 +440,7 @@ public class ShareGroupDLQRecordFetcher {
      * record has already been decompressed, whether to keep it or discard it.
      */
     private long collectWithCumulativeCap(RecordBatch batch, long readFrom) {
-        BufferSupplier supplier = batch.isCompressed() ? bufferSupplier : BufferSupplier.NO_CACHING;
-        try (var iterator = batch.streamingIterator(supplier)) {
+        try (var iterator = batch.streamingIterator(bufferSupplier)) {
             return collectWithCumulativeCap(iterator, readFrom);
         }
     }

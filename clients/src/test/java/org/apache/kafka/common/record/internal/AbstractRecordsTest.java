@@ -31,8 +31,8 @@ import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.List;
 import java.util.NoSuchElementException;
-import java.util.stream.Collectors;
 
+import static java.util.stream.Collectors.toList;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -79,7 +79,7 @@ class AbstractRecordsTest {
         try (var iterator = MemoryRecords.readableRecords(buffer).records()) {
             List<Record> records = Utils.toList(iterator);
             assertEquals(List.of("a", "b", "c"), records.stream()
-                .map(record -> Utils.utf8(record.value())).collect(Collectors.toList()));
+                .map(record -> Utils.utf8(record.value())).collect(toList()));
         }
     }
 
