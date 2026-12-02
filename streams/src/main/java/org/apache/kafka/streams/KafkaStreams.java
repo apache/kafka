@@ -72,7 +72,6 @@ import org.apache.kafka.streams.processor.internals.Task;
 import org.apache.kafka.streams.processor.internals.ThreadStateTransitionValidator;
 import org.apache.kafka.streams.processor.internals.TopologyMetadata;
 import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
-import org.apache.kafka.streams.processor.internals.namedtopology.NamedTopology;
 import org.apache.kafka.streams.query.FailureReason;
 import org.apache.kafka.streams.query.PositionBound;
 import org.apache.kafka.streams.query.QueryConfig;
@@ -737,11 +736,11 @@ public class KafkaStreams implements AutoCloseable {
         @Override
         public void onBatchRestored(final TopicPartition topicPartition,
                                     final String storeName,
-                                    final long batchEndOffset,
+                                    final long lastBatchOffset,
                                     final long numRestored) {
             if (userStateRestoreListener != null) {
                 try {
-                    userStateRestoreListener.onBatchRestored(topicPartition, storeName, batchEndOffset, numRestored);
+                    userStateRestoreListener.onBatchRestored(topicPartition, storeName, lastBatchOffset, numRestored);
                 } catch (final Exception fatalUserException) {
                     throwOnFatalException(fatalUserException, topicPartition, storeName);
                 }
@@ -798,10 +797,10 @@ public class KafkaStreams implements AutoCloseable {
         }
 
         @Override
-        public void onBatchLoaded(final TopicPartition topicPartition, final String storeName, final TaskId taskId, final long batchEndOffset, final long batchSize, final long currentEndOffset) {
+        public void onBatchLoaded(final TopicPartition topicPartition, final String storeName, final TaskId taskId, final long lastBatchOffset, final long batchSize, final long lastChangelogOffset) {
             if (userStandbyListener != null) {
                 try {
-                    userStandbyListener.onBatchLoaded(topicPartition, storeName, taskId, batchEndOffset, batchSize, currentEndOffset);
+                    userStandbyListener.onBatchLoaded(topicPartition, storeName, taskId, lastBatchOffset, batchSize, lastChangelogOffset);
                 } catch (final Exception fatalUserException) {
                     throwOnFatalException(fatalUserException, topicPartition, storeName);
                 }
@@ -809,10 +808,10 @@ public class KafkaStreams implements AutoCloseable {
         }
 
         @Override
-        public void onUpdateSuspended(final TopicPartition topicPartition, final String storeName, final long storeOffset, final long currentEndOffset, final SuspendReason reason) {
+        public void onUpdateSuspended(final TopicPartition topicPartition, final String storeName, final long storeOffset, final long lastChangelogOffset, final SuspendReason reason) {
             if (userStandbyListener != null) {
                 try {
-                    userStandbyListener.onUpdateSuspended(topicPartition, storeName, storeOffset, currentEndOffset, reason);
+                    userStandbyListener.onUpdateSuspended(topicPartition, storeName, storeOffset, lastChangelogOffset, reason);
                 } catch (final Exception fatalUserException) {
                     throwOnFatalException(fatalUserException, topicPartition, storeName);
                 }
@@ -1988,43 +1987,22 @@ public class KafkaStreams implements AutoCloseable {
      *  Note that pause() can be called before start() in order to start a KafkaStreams instance
      *  in a manner where the processing is paused as described, but the consumers are started up.
      */
-    @SuppressWarnings("deprecation")
     public void pause() {
-        if (topologyMetadata.hasNamedTopologies()) {
-            for (final NamedTopology namedTopology : topologyMetadata.allNamedTopologies()) {
-                topologyMetadata.pauseTopology(namedTopology.name());
-            }
-        } else {
-            topologyMetadata.pauseTopology(UNNAMED_TOPOLOGY);
-        }
+        topologyMetadata.pauseTopology(UNNAMED_TOPOLOGY);
     }
 
     /**
      * @return true when the KafkaStreams instance has its processing paused.
      */
-    @SuppressWarnings("deprecation")
     public boolean isPaused() {
-        if (topologyMetadata.hasNamedTopologies()) {
-            return topologyMetadata.allNamedTopologies().stream()
-                .map(NamedTopology::name)
-                .allMatch(topologyMetadata::isPaused);
-        } else {
-            return topologyMetadata.isPaused(UNNAMED_TOPOLOGY);
-        }
+        return topologyMetadata.isPaused(UNNAMED_TOPOLOGY);
     }
 
     /**
      * This method resumes processing for the KafkaStreams instance.
      */
-    @SuppressWarnings("deprecation")
     public void resume() {
-        if (topologyMetadata.hasNamedTopologies()) {
-            for (final NamedTopology namedTopology : topologyMetadata.allNamedTopologies()) {
-                topologyMetadata.resumeTopology(namedTopology.name());
-            }
-        } else {
-            topologyMetadata.resumeTopology(UNNAMED_TOPOLOGY);
-        }
+        topologyMetadata.resumeTopology(UNNAMED_TOPOLOGY);
         threads.forEach(StreamThread::signalResume);
     }
 

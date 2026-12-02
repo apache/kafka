@@ -18,6 +18,7 @@
 package org.apache.kafka.clients.admin;
 
 import kafka.server.BrokerServer;
+import kafka.server.KafkaBroker;
 
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
@@ -32,9 +33,16 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.MetricName;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.message.GetTelemetrySubscriptionsRequestData;
+import org.apache.kafka.common.message.PushTelemetryRequestData;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.metrics.KafkaMetric;
 import org.apache.kafka.common.metrics.MetricsReporter;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.requests.GetTelemetrySubscriptionsRequest;
+import org.apache.kafka.common.requests.GetTelemetrySubscriptionsResponse;
+import org.apache.kafka.common.requests.PushTelemetryRequest;
+import org.apache.kafka.common.requests.PushTelemetryResponse;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.common.test.ClusterInstance;
@@ -42,11 +50,14 @@ import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.Type;
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
+import org.apache.kafka.server.IntegrationTestUtils;
 import org.apache.kafka.server.metrics.ClientMetricsConfigs;
 import org.apache.kafka.server.telemetry.ClientTelemetryExporter;
 import org.apache.kafka.server.telemetry.ClientTelemetryExporterProvider;
 import org.apache.kafka.test.TestUtils;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -153,6 +164,26 @@ public class ClientTelemetryTest {
                             expectedName)));
             assertTrue(actualMetricsName.containsAll(expectedMetricsName));
         }
+    }
+
+    @ClusterTest(types = Type.KRAFT, brokers = 1)
+    public void testTelemetryApisAreInaccessibleWithoutExporter(ClusterInstance clusterInstance) throws IOException {
+        int port = clusterInstance.brokerBoundPorts().get(0);
+
+        GetTelemetrySubscriptionsResponse subscriptionResponse = IntegrationTestUtils.connectAndReceive(
+            new GetTelemetrySubscriptionsRequest.Builder(new GetTelemetrySubscriptionsRequestData()).build((short) 0), port);
+        assertEquals(Errors.UNSUPPORTED_VERSION.code(), subscriptionResponse.data().errorCode());
+
+        PushTelemetryResponse pushResponse = IntegrationTestUtils.connectAndReceive(
+            new PushTelemetryRequest.Builder(new PushTelemetryRequestData()
+                .setClientInstanceId(Uuid.randomUuid())
+                .setMetrics(ByteBuffer.allocate(0))).build((short) 0), port);
+        assertEquals(Errors.UNSUPPORTED_VERSION.code(), pushResponse.data().errorCode());
+
+        // A rejected request must not leave a client instance (and its sensors) behind on the broker.
+        KafkaBroker broker = clusterInstance.brokers().values().iterator().next();
+        assertTrue(broker.metrics().metrics().keySet().stream()
+            .noneMatch(name -> name.tags().containsKey(ClientMetricsConfigs.CLIENT_INSTANCE_ID)));
     }
 
     @ClusterTest(
