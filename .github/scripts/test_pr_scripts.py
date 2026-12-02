@@ -299,6 +299,8 @@ LINTER_CASES = [
     ("trailer below Reviewers, after an empty line",
      "Some body\n\nReviewers: A <a@example.com>\n\nCo-Authored-By: Bot <b@example.com>\n", [], MISPLACED),
     ("heading below Reviewers", "Text\n\nReviewers: A <a@example.com>\n\n## Notes\n", [], MISPLACED),
+    # The linter does not read Markdown. A Reviewers line in a code block is counted like any other line.
+    ("Reviewers in a code block", "Example:\n\n```\nReviewers: A <a@example.com>\n```\n\nMore text.\n", [], MISPLACED),
 ]
 
 
