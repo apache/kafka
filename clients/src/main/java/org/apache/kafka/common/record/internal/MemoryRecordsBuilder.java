@@ -44,7 +44,7 @@ import static org.apache.kafka.common.utils.Utils.wrapNullable;
  * and the builder is closed (e.g. the Producer), it's important to call `closeForRecordAppends` when the former happens.
  * This will release resources like compression buffers that can be relatively large (64 KB for LZ4).
  */
-public class MemoryRecordsBuilder extends AbstractRecordsBuilder implements AutoCloseable {
+public class MemoryRecordsBuilder extends AbstractRecordsBuilder {
     // Used to hold a reference to the underlying ByteBuffer so that we can write the record batch header and access
     // the written bytes. ByteBufferOutputStream allocates a new ByteBuffer if the existing one is not large enough,
     // so it's not safe to hold a direct reference to the underlying ByteBuffer.
@@ -130,6 +130,7 @@ public class MemoryRecordsBuilder extends AbstractRecordsBuilder implements Auto
         return bufferStream.buffer();
     }
 
+    @Override
     public int initialCapacity() {
         return bufferStream.initialCapacity();
     }
@@ -146,6 +147,7 @@ public class MemoryRecordsBuilder extends AbstractRecordsBuilder implements Auto
      * Close this builder and return the resulting buffer.
      * @return The built log buffer
      */
+    @Override
     public MemoryRecords build() {
         if (aborted) {
             throw new IllegalStateException("Attempting to build an aborted record batch");
@@ -218,6 +220,7 @@ public class MemoryRecordsBuilder extends AbstractRecordsBuilder implements Auto
         this.lastOffset = lastOffset;
     }
 
+    @Override
     public void abort() {
         closeForRecordAppends();
         buffer().position(initialPosition);
@@ -225,6 +228,7 @@ public class MemoryRecordsBuilder extends AbstractRecordsBuilder implements Auto
     }
 
 
+    @Override
     public void close() {
         if (aborted)
             throw new IllegalStateException("Cannot close MemoryRecordsBuilder as it has already been aborted");

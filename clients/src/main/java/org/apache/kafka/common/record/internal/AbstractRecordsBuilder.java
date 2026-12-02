@@ -31,9 +31,10 @@ import static org.apache.kafka.common.utils.Utils.wrapNullable;
 
 /**
  * Holds the record append, size-estimation and producer-state logic shared by record builders.
- * Subclasses decide how the batch is finished.
+ * Subclasses decide how the batch is finished by implementing {@link #build()}, {@link #close()} and
+ * {@link #abort()}. {@link MemoryRecordsBuilder} is the single-buffer implementation.
  */
-public abstract class AbstractRecordsBuilder {
+public abstract class AbstractRecordsBuilder implements AutoCloseable {
     private static final float COMPRESSION_RATE_ESTIMATION_FACTOR = 1.05f;
     private static final DataOutputStream CLOSED_STREAM = new DataOutputStream(new OutputStream() {
         @Override
@@ -130,6 +131,11 @@ public abstract class AbstractRecordsBuilder {
         }
     }
 
+    /**
+     * The capacity of the (first) buffer backing this builder.
+     */
+    public abstract int initialCapacity();
+
     public double compressionRatio() {
         return actualCompressionRatio;
     }
@@ -149,6 +155,11 @@ public abstract class AbstractRecordsBuilder {
     public final boolean hasDeleteHorizonMs() {
         return magic >= RecordBatch.MAGIC_VALUE_V2 && deleteHorizonMs >= 0L;
     }
+
+    /**
+     * Close this builder and return the resulting records.
+     */
+    public abstract BaseRecords build();
 
     public int numRecords() {
         return numRecords;
@@ -184,6 +195,11 @@ public abstract class AbstractRecordsBuilder {
         }
     }
 
+    /**
+     * Abort this builder; the batch can no longer be built.
+     */
+    public abstract void abort();
+
     public void reopenAndRewriteProducerState(long producerId, short producerEpoch, int baseSequence, boolean isTransactional) {
         if (aborted)
             throw new IllegalStateException("Should not reopen a batch which is already aborted.");
@@ -193,6 +209,12 @@ public abstract class AbstractRecordsBuilder {
         this.baseSequence = baseSequence;
         this.isTransactional = isTransactional;
     }
+
+    /**
+     * Finish the batch: write its header and set {@link #builtRecords}.
+     */
+    @Override
+    public abstract void close();
 
     protected void validateProducerState() {
         if (isTransactional && producerId == RecordBatch.NO_PRODUCER_ID)
