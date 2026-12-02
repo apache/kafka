@@ -2235,13 +2235,11 @@ public class TaskManager {
 
     private void updatePendingOffsetResets(final Map<TaskId, Set<TopicPartition>> activeAssignment) {
         for (final Task task : tasks.pendingTasksToInit()) {
-            if (task instanceof StreamTask) {
-                final Set<TopicPartition> resets = task.partitionsForOffsetReset();
-                if (!resets.isEmpty()) {
-                    pendingOffsetsResets
-                        .computeIfAbsent(task.id(), ignored -> new HashSet<>())
-                        .addAll(resets);
-                }
+            final Set<TopicPartition> resets = task.partitionsForOffsetReset();
+            if (!resets.isEmpty()) {
+                pendingOffsetsResets
+                    .computeIfAbsent(task.id(), ignored -> new HashSet<>())
+                    .addAll(resets);
             }
         }
 
@@ -2252,7 +2250,7 @@ public class TaskManager {
         });
     }
 
-    //VisibleForTesting
+    //Visible for testing
     Map<TaskId, Set<TopicPartition>> pendingOffsetsResets() {
         return pendingOffsetsResets;
     }
