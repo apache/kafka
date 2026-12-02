@@ -109,6 +109,8 @@ public class TaskManager {
 
     private final Map<TaskId, BackoffRecord> taskIdToBackoffRecord = new HashMap<>();
 
+    private final Map<TaskId, Set<TopicPartition>> pendingOffsetsResets = new HashMap<>();
+
     private final ActiveTaskCreator activeTaskCreator;
     private final StandbyTaskCreator standbyTaskCreator;
     private final StateUpdater stateUpdater;
@@ -368,6 +370,10 @@ public class TaskManager {
             activeTasks.values().stream().flatMap(Collection::stream).collect(Collectors.toSet()),
             logPrefix
         );
+
+        // Before create new active task instances, we should keep the previous offset reset events.
+        // Otherwise, some records can be skipped.
+        updatePendingOffsetResets(activeTasks);
 
         final Map<TaskId, Set<TopicPartition>> activeTasksToCreate = new HashMap<>(activeTasks);
         final Map<TaskId, Set<TopicPartition>> standbyTasksToCreate = new HashMap<>(standbyTasks);
@@ -976,6 +982,12 @@ public class TaskManager {
         final long nowMs = time.milliseconds();
         try {
             if (canTryInitializeTask(task.id(), nowMs)) {
+                final Set<TopicPartition> resets = pendingOffsetsResets.get(task.id());
+                if (resets != null) {
+                    log.info("Task {} was replaced. The new instance inherited pending offset resets for partitions {}", task.id(), resets);
+                    task.addPartitionsForOffsetReset(resets);
+                    pendingOffsetsResets.remove(task.id());
+                }
                 task.initializeIfNeeded();
                 task.clearTaskTimeout();
                 taskIdToBackoffRecord.remove(task.id());
@@ -1221,6 +1233,7 @@ public class TaskManager {
     void handleLostAll() {
         log.debug("Closing lost active tasks as zombies.");
 
+        pendingOffsetsResets.clear();
         closeRunningTasksDirty();
         removeLostActiveTasksFromStateUpdaterAndPendingTasksToInit();
 
@@ -2179,6 +2192,28 @@ public class TaskManager {
         } else {
             taskIdToBackoffRecord.put(taskId, new BackoffRecord(nowMs));
         }
+    }
+
+    private void updatePendingOffsetResets(final Map<TaskId, Set<TopicPartition>> activeAssignment) {
+        for (final Task task : tasks.pendingTasksToInit()) {
+            final Set<TopicPartition> resets = task.partitionsForOffsetReset();
+            if (!resets.isEmpty()) {
+                pendingOffsetsResets
+                    .computeIfAbsent(task.id(), ignored -> new HashSet<>())
+                    .addAll(resets);
+            }
+        }
+
+        pendingOffsetsResets.entrySet().removeIf(entry -> {
+            final Set<TopicPartition> assignedPartitions = activeAssignment.getOrDefault(entry.getKey(), Collections.emptySet());
+            entry.getValue().retainAll(assignedPartitions);
+            return entry.getValue().isEmpty();
+        });
+    }
+
+    //Visible for testing
+    Map<TaskId, Set<TopicPartition>> pendingOffsetsResets() {
+        return pendingOffsetsResets;
     }
 
     public static class BackoffRecord {

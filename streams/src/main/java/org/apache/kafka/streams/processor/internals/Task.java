@@ -256,6 +256,9 @@ public interface Task {
         return false;
     }
 
+    default Set<TopicPartition> partitionsForOffsetReset() {
+        return Set.of();
+    }
 
     // IQ related methods
 
