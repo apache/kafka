@@ -79,6 +79,8 @@ public class ApiVersionsRequest extends AbstractRequest {
 
     private final Short unsupportedRequestVersion;
 
+    private final boolean enableUnstableLastVersion;
+
     private final ApiVersionsRequestData data;
 
     public ApiVersionsRequest(ApiVersionsRequestData data, short version) {
@@ -86,8 +88,18 @@ public class ApiVersionsRequest extends AbstractRequest {
     }
 
     public ApiVersionsRequest(ApiVersionsRequestData data, short version, Short unsupportedRequestVersion) {
+        this(data, version, unsupportedRequestVersion, true);
+    }
+
+    /**
+     * @param enableUnstableLastVersion whether an unstable last version is included in the range of supported
+     *                                  versions returned in an UNSUPPORTED_VERSIONS error response
+     */
+    public ApiVersionsRequest(ApiVersionsRequestData data, short version, Short unsupportedRequestVersion,
+                              boolean enableUnstableLastVersion) {
         super(ApiKeys.API_VERSIONS, version);
         this.data = data;
+        this.enableUnstableLastVersion = enableUnstableLastVersion;
 
         // Unlike other request types, the broker handles ApiVersion requests with higher versions than
         // supported. It does so by treating the request as if it were v0 and returns a response using
@@ -135,7 +147,7 @@ public class ApiVersionsRequest extends AbstractRequest {
         // versions of the ApiVersionsRequest when an UNSUPPORTED_VERSION error is returned.
         if (Errors.forException(e) == Errors.UNSUPPORTED_VERSION) {
             ApiVersionCollection apiKeys = new ApiVersionCollection();
-            apiKeys.add(ApiVersionsResponse.toApiVersion(ApiKeys.API_VERSIONS));
+            ApiKeys.API_VERSIONS.toApiVersion(enableUnstableLastVersion).map(apiKeys::add);
             data.setApiKeys(apiKeys);
         }
 

@@ -1006,7 +1006,7 @@ private[kafka] class Processor(
                 val connectionId = receive.source
                 val context = new RequestContext(header, connectionId, channel.socketAddress, Optional.of(channel.socketPort()),
                   channel.principal, listenerName, securityProtocol, channel.channelMetadataRegistry.clientInformation,
-                  isPrivilegedListener, channel.principalSerde)
+                  isPrivilegedListener, channel.principalSerde, apiVersionManager.enableUnstableLastVersion)
 
                 req = new Request(id, context, nowNanos, memoryPool, receive.payload, requestChannel.metrics)
 
