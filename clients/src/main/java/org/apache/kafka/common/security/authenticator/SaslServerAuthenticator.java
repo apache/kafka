@@ -454,9 +454,12 @@ public class SaslServerAuthenticator implements Authenticator {
                 throw e;
             }
             short version = header.apiVersion();
-            if (!apiKey.isVersionEnabled(version, enableUnstableLastVersion))
-                throw new UnsupportedVersionException("Received request for disabled api with key " + apiKey.id + " (" +
+            if (!apiKey.isVersionEnabled(version, enableUnstableLastVersion)) {
+                UnsupportedVersionException e = new UnsupportedVersionException("Received request for disabled api with key " + apiKey.id + " (" +
                         apiKey.name() + ") and version " + version);
+                buildResponseOnAuthenticateFailure(requestContext, requestAndSize.request.getErrorResponse(e));
+                throw new IllegalSaslStateException(e.getMessage(), e);
+            }
             /*
              * The client sends multiple SASL_AUTHENTICATE requests, and the client is known
              * to support the required version if any one of them indicates it supports that
