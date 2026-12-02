@@ -856,6 +856,7 @@ org.apache.kafka.clients.consumer.CooperativeStickyAssignorTest:
 - testOneConsumerNonexistentTopic
 - testOneConsumerOneTopic
 - testOnlyAssignsPartitionsFromSubscribedTopics
+- testOnlyAssignsPartitionsFromSubscribedTopicsWhenEmptySubscriptionComesFirst
 - testOwnedPartitionsAreInvalidatedForConsumerWithMultipleGeneration
 - testOwnedPartitionsAreInvalidatedForConsumerWithNoGeneration
 - testOwnedPartitionsAreInvalidatedForConsumerWithStaleGeneration
@@ -1140,6 +1141,7 @@ org.apache.kafka.clients.consumer.StickyAssignorTest:
 - testOneConsumerNonexistentTopic
 - testOneConsumerOneTopic
 - testOnlyAssignsPartitionsFromSubscribedTopics
+- testOnlyAssignsPartitionsFromSubscribedTopicsWhenEmptySubscriptionComesFirst
 - testOwnedPartitionsAreInvalidatedForConsumerWithMultipleGeneration
 - testOwnedPartitionsAreInvalidatedForConsumerWithNoGeneration
 - testOwnedPartitionsAreInvalidatedForConsumerWithStaleGeneration
@@ -5232,6 +5234,7 @@ org.apache.kafka.common.security.authenticator.SaslAuthenticatorTest:
 - testClientLoginOverride
 - testConvertListOffsetResponseToSaslHandshakeResponse
 - testCorrelationId
+- testDataAfterRejectedReauthenticationIsNotProcessed
 - testDisabledMechanism
 - testDisallowedKafkaRequestsBeforeAuthentication
 - testForBrokenSaslHandshakeVersionBump
