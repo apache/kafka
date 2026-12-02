@@ -4622,6 +4622,14 @@ org.apache.kafka.common.record.internal.AbstractLegacyRecordBatchTest:
 - testSetPartitionLeaderEpochNotAllowedV0
 - testSetPartitionLeaderEpochNotAllowedV1
 - testZStdCompressionTypeWithV0OrV1
+org.apache.kafka.common.record.internal.AbstractRecordsTest:
+- testCloseBeforeReadingDoesNotOpenBatch
+- testCloseDiscardsPrefetchedRecordAndIsIdempotent
+- testClosesExhaustedBatchesAndSkipsEmptyBatches
+- testEarlyCloseDoesNotReadRemainingRecordsOrOpenNextBatch
+- testEstimateSizeInBytesConsumesIterator
+- testReadFailureClosesCurrentBatch
+- testRecordsAcrossBatches
 org.apache.kafka.common.record.internal.BufferSupplierTest:
 - testGrowableBuffer
 org.apache.kafka.common.record.internal.ByteBufferLogInputStreamTest:
@@ -4664,8 +4672,11 @@ org.apache.kafka.common.record.internal.DefaultRecordBatchTest:
 - testSetPartitionLeaderEpoch
 - testSizeInBytes
 - testSkipKeyValueIteratorCorrectness
-- testStreamingIteratorConsistency
+- testStreamingIterator
+- testStreamingIteratorDoesNotOpenStreamForEmptyBatch
+- testStreamingIteratorHandlesLargeDeclaredCount
 - testStreamingIteratorRejectsForgedBodySizeExceedingArrayLengthLimit
+- testStreamingIteratorRejectsNegativeCountBeforeOpeningStream
 - testWriteEmptyHeader
 - testZstdJniForSkipKeyValueIterator
 org.apache.kafka.common.record.internal.DefaultRecordTest:
