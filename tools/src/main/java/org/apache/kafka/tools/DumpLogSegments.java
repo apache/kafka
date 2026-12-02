@@ -46,7 +46,6 @@ import org.apache.kafka.common.record.internal.FileRecords;
 import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.utils.BufferSupplier;
-import org.apache.kafka.common.utils.CloseableIterator;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorRecord;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorRecordSerde;
@@ -292,7 +291,7 @@ public class DumpLogSegments {
                         matchingBatch.get().lastOffset());
                 } else {
                     RecordBatch batch = matchingBatch.get();
-                    try (CloseableIterator<Record> iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+                    try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
                         while (iterator.hasNext()) {
                             Record record = iterator.next();
                             maxTimestamp = Math.max(maxTimestamp, record.timestamp());
@@ -395,7 +394,7 @@ public class DumpLogSegments {
                                          boolean skipRecordMetadata,
                                          boolean printContents,
                                          MessageParser<?, ?> parser) {
-        try (CloseableIterator<Record> iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+        try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
             while (iterator.hasNext()) {
                 Record record = iterator.next();
                 long previousOffset = lastOffset.get();

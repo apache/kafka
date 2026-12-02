@@ -136,7 +136,7 @@ public abstract class AbstractLegacyRecordBatch extends AbstractRecordBatch impl
 
     @Override
     public long baseOffset() {
-        try (CloseableIterator<Record> records = streamingIterator(BufferSupplier.NO_CACHING)) {
+        try (var records = streamingIterator(BufferSupplier.NO_CACHING)) {
             return records.next().offset();
         }
     }

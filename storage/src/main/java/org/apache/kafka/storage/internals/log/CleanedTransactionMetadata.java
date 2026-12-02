@@ -20,7 +20,6 @@ import org.apache.kafka.common.record.internal.ControlRecordType;
 import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.utils.BufferSupplier;
-import org.apache.kafka.common.utils.CloseableIterator;
 
 import java.io.IOException;
 import java.util.Comparator;
@@ -83,7 +82,7 @@ public class CleanedTransactionMetadata {
     public boolean onControlBatchRead(RecordBatch controlBatch) {
         consumeAbortedTxnsUpTo(controlBatch.lastOffset());
 
-        try (CloseableIterator<Record> controlRecordIterator = controlBatch.streamingIterator(BufferSupplier.NO_CACHING)) {
+        try (var controlRecordIterator = controlBatch.streamingIterator(BufferSupplier.NO_CACHING)) {
             if (controlRecordIterator.hasNext()) {
                 Record controlRecord = controlRecordIterator.next();
                 ControlRecordType controlType = ControlRecordType.parse(controlRecord.key());

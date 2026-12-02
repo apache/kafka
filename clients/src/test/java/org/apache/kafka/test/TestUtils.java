@@ -41,7 +41,6 @@ import org.apache.kafka.common.requests.MetadataResponse.PartitionMetadata;
 import org.apache.kafka.common.requests.RequestHeader;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.utils.BufferSupplier;
-import org.apache.kafka.common.utils.CloseableIterator;
 import org.apache.kafka.common.utils.Exit;
 import org.apache.kafka.common.utils.Utils;
 
@@ -564,13 +563,13 @@ public class TestUtils {
     }
 
     public static List<Record> records(RecordBatch batch) {
-        try (CloseableIterator<Record> iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+        try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
             return Utils.toList(iterator);
         }
     }
 
     public static List<Record> records(Records records) {
-        try (CloseableIterator<Record> iterator = records.records()) {
+        try (var iterator = records.records()) {
             return Utils.toList(iterator);
         }
     }
