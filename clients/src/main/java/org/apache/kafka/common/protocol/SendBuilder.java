@@ -20,6 +20,7 @@ import org.apache.kafka.common.network.ByteBufferSend;
 import org.apache.kafka.common.network.Send;
 import org.apache.kafka.common.record.internal.BaseRecords;
 import org.apache.kafka.common.record.internal.MemoryRecords;
+import org.apache.kafka.common.record.internal.MultiBufferRecords;
 import org.apache.kafka.common.record.internal.MultiRecordsSend;
 import org.apache.kafka.common.record.internal.UnalignedMemoryRecords;
 import org.apache.kafka.common.requests.RequestHeader;
@@ -141,6 +142,11 @@ public class SendBuilder implements Writable {
         } else if (records instanceof UnalignedMemoryRecords) {
             flushPendingBuffer();
             addBuffer(((UnalignedMemoryRecords) records).buffer());
+        } else if (records instanceof MultiBufferRecords) {
+            flushPendingBuffer();
+            for (ByteBuffer buf : ((MultiBufferRecords) records).buffers()) {
+                addBuffer(buf.duplicate());
+            }
         } else {
             flushPendingSend();
             addSend(records.toSend());
