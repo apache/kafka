@@ -16,25 +16,22 @@
  */
 package org.apache.kafka.server.common;
 
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class MinInSyncReplicasTest {
 
-    @Test
-    public void testConfiguredValueBelowReplicaCount() {
-        assertEquals(2, MinInSyncReplicas.effectiveMinIsr(2, 3));
-    }
-
-    @Test
-    public void testConfiguredValueEqualToReplicaCount() {
-        assertEquals(3, MinInSyncReplicas.effectiveMinIsr(3, 3));
-    }
-
-    @Test
-    public void testConfiguredValueCappedAtReplicaCount() {
-        assertEquals(2, MinInSyncReplicas.effectiveMinIsr(3, 2));
-        assertEquals(1, MinInSyncReplicas.effectiveMinIsr(2, 1));
+    @ParameterizedTest
+    @CsvSource({
+        // minInSyncReplicas, replicaCount, expected
+        "2, 3, 2",
+        "3, 3, 3",
+        "3, 2, 2",
+        "2, 1, 1"
+    })
+    public void testEffectiveMinIsr(int minInSyncReplicas, int replicaCount, int expected) {
+        assertEquals(expected, MinInSyncReplicas.effectiveMinIsr(minInSyncReplicas, replicaCount));
     }
 }

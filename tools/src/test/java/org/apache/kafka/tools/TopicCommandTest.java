@@ -1171,13 +1171,11 @@ public class TopicCommandTest {
     @ClusterTest(brokers = 3)
     public void testDescribeMinIsrPartitionsWhenMinIsrLargerThanReplicationFactor(ClusterInstance clusterInstance) throws InterruptedException {
         String testTopicName = TestUtils.randomString(10);
-        Map<String, String> topicConfig = new HashMap<>();
-        topicConfig.put(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, "3");
-        clusterInstance.createTopic(testTopicName, 1, (short) 2, topicConfig);
+        clusterInstance.createTopic(testTopicName, 1, (short) 2, Map.of(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, "3"));
 
         TestUtils.waitForCondition(
                 () -> clusterInstance.aliveBrokers().values().stream().allMatch(broker -> broker.metadataCache().getLeaderAndIsr(testTopicName, 0).get().isr().size() == 2),
-                CLUSTER_WAIT_MS, String.format("Timeout waiting for partition metadata propagating to brokers for %s topic", testTopicName)
+                CLUSTER_WAIT_MS, "Timeout waiting for partition metadata propagating to brokers for %s topic".formatted(testTopicName)
         );
 
         // The broker caps min ISR at the replica count, so a fully replicated partition is at min ISR, not under it.
