@@ -382,7 +382,7 @@ public class CompletedFetch {
         if (!batch.isControlBatch())
             return false;
 
-        try (CloseableIterator<Record> batchIterator = batch.streamingIterator(decompressionBufferSupplier)) {
+        try (var batchIterator = batch.streamingIterator(decompressionBufferSupplier)) {
             if (!batchIterator.hasNext())
                 return false;
 

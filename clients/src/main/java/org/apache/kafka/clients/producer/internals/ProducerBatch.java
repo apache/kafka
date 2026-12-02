@@ -33,7 +33,6 @@ import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.requests.ProduceResponse;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.internals.BufferSupplier;
-import org.apache.kafka.common.utils.internals.CloseableIterator;
 import org.apache.kafka.common.utils.internals.ProducerIdAndEpoch;
 
 import org.slf4j.Logger;
@@ -376,7 +375,7 @@ public class ProducerBatch {
         // And we also Retain the create time of the original batch.
         ProducerBatch batch = null;
 
-        try (CloseableIterator<Record> iterator = recordBatch.streamingIterator(BufferSupplier.NO_CACHING)) {
+        try (var iterator = recordBatch.streamingIterator(BufferSupplier.NO_CACHING)) {
             while (iterator.hasNext()) {
                 Record record = iterator.next();
                 assert thunkIter.hasNext();

@@ -37,14 +37,12 @@ import org.apache.kafka.common.record.internal.CompressionType;
 import org.apache.kafka.common.record.internal.FileRecords;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.MutableRecordBatch;
-import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.record.internal.RecordVersion;
 import org.apache.kafka.common.record.internal.Records;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
-import org.apache.kafka.common.utils.internals.CloseableIterator;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.common.utils.internals.PrimitiveRef;
 import org.apache.kafka.server.common.OffsetAndEpoch;
@@ -1211,7 +1209,7 @@ public class UnifiedLog implements AutoCloseable {
 
                                     String firstOrLast = hasFirstOffset ? "First offset" : "Last offset of the first batch";
                                     List<String> offsets = new ArrayList<>();
-                                    try (CloseableIterator<Record> iterator = records.records()) {
+                                    try (var iterator = records.records()) {
                                         while (offsets.size() < 10 && iterator.hasNext()) {
                                             offsets.add(String.valueOf(iterator.next().offset()));
                                         }
@@ -1592,7 +1590,7 @@ public class UnifiedLog implements AutoCloseable {
 
             if (requireOffsetsMonotonic && !monotonic) {
                 StringJoiner offsets = new StringJoiner(",");
-                try (CloseableIterator<Record> iterator = records.records()) {
+                try (var iterator = records.records()) {
                     while (iterator.hasNext()) {
                         offsets.add(String.valueOf(iterator.next().offset()));
                     }

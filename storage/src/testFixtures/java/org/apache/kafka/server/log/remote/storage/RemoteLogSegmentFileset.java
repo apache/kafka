@@ -20,7 +20,6 @@ import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.record.internal.FileRecords;
 import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.utils.Utils;
-import org.apache.kafka.common.utils.internals.CloseableIterator;
 import org.apache.kafka.storage.internals.log.LogFileUtils;
 
 import org.slf4j.Logger;
@@ -219,7 +218,7 @@ public final class RemoteLogSegmentFileset {
 
     public List<Record> getRecords() throws IOException {
         try (FileRecords fileRecords = FileRecords.open(files.get(SEGMENT));
-             CloseableIterator<Record> records = fileRecords.records()) {
+             var records = fileRecords.records()) {
             return Utils.toList(records);
         }
     }

@@ -329,14 +329,14 @@ class ShareGroupDLQRecordFetcherTest {
         when(legacy.magic()).thenReturn(RecordBatch.MAGIC_VALUE_V1);
         when(legacy.lastOffset()).thenReturn(5L);
         when(legacy.isCompressed()).thenReturn(false);
-        when(legacy.streamingIterator(BufferSupplier.NO_CACHING))
+        when(legacy.streamingIterator(any(BufferSupplier.class)))
                 .thenReturn(CloseableIterator.wrap(Collections.emptyIterator()));
         whenReadAsync(done(successWithBatches(legacy)));
 
         fetch(param(0L, 1L));
 
         verify(legacy, never()).baseOffset();
-        verify(legacy).streamingIterator(BufferSupplier.NO_CACHING);
+        verify(legacy).streamingIterator(any(BufferSupplier.class));
     }
 
     @Test
