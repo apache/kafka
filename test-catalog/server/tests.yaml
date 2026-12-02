@@ -99,6 +99,7 @@ org.apache.kafka.server.ApiVersionsRequestTest:
 - testApiVersionsRequestValidationV3
 - testApiVersionsRequestWithUnsupportedVersion
 - testApiVersionsRequestWithUnsupportedVersionOverSasl
+- testSaslAuthenticateRequestWithAdvertisedVersion
 org.apache.kafka.server.AssignmentTest:
 - testAssignmentForNonExistentPartitionIsNotValid
 - testAssignmentForNonExistentTopicIsNotValid

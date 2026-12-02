@@ -2992,6 +2992,7 @@ org.apache.kafka.streams.processor.internals.StreamTaskTest:
 - shouldWrapKafkaExceptionsWithStreamsExceptionAndAddContextWhenPunctuatingWallClockTimeTime
 - testMetrics
 org.apache.kafka.streams.processor.internals.StreamThreadTest:
+- commitTimeout
 - shouldAlsoPurgeBeforeTheCommitInterval
 - shouldAlsoPurgeWhenNothingGetsCommitted
 - shouldAlwaysUpdateTasksMetadataAfterChangingState
@@ -3302,6 +3303,7 @@ org.apache.kafka.streams.processor.internals.TaskExecutorTest:
 - testCommitWithOpenTransactionButNoOffsetsEOSV2
 - testPunctuateWithPause
 org.apache.kafka.streams.processor.internals.TaskManagerTest:
+- lockException
 - shouldAddFailedActiveTaskToRecycleDuringAssignmentToTaskRegistry
 - shouldAddFailedActiveTasksToReassignWithDifferentInputPartitionsDuringAssignmentToTaskRegistry
 - shouldAddFailedRestoredTasksBackToStateUpdaterOnException
@@ -3362,6 +3364,9 @@ org.apache.kafka.streams.processor.internals.TaskManagerTest:
 - shouldCreateActiveTaskFromStartupStateStore
 - shouldCreateStandbyTaskDuringAssignment
 - shouldCreateStandbyTaskFromStartupStateStore
+- shouldDiscardPendingOffsetResetsWhenAllTasksAreLost
+- shouldDiscardPendingOffsetResetsWhenTaskBecomesStandby
+- shouldDiscardPendingOffsetResetsWhenTaskIsRemovedFromAssignment
 - shouldFailOnCommitFatal
 - shouldFailStreamThreadIfStateUpdaterDied
 - shouldFirstHandleTasksInStateUpdaterThenSuspendedActiveTasksInTaskRegistry
@@ -3415,6 +3420,7 @@ org.apache.kafka.streams.processor.internals.TaskManagerTest:
 - shouldPassUpIfExceptionDuringSuspend
 - shouldPauseAllTopicsOnRebalanceComplete
 - shouldPinOffsetSumToLongMaxValueInCaseOfOverflow
+- shouldPreservePendingOffsetResetsAcrossAssignmentsBeforeInitialization
 - shouldProcessActiveTasks
 - shouldPropagateExceptionFromActiveCommit
 - shouldPropagateExceptionFromStandbyCommit
@@ -3477,6 +3483,7 @@ org.apache.kafka.streams.processor.internals.TaskManagerTest:
 - shouldThrowTaskCorruptedExceptionForTimeoutExceptionOnCommitWithEosV2
 - shouldThrowTaskMigratedExceptionOnCommitFailed
 - shouldThrowTaskMigratedWhenAllTaskCloseExceptionsAreTaskMigrated
+- shouldTransferPendingOffsetResetsBeforeInitializingReplacementTask
 - shouldTransitMultipleRestoredTasksToRunning
 - shouldTransitRestoredTaskToRunning
 - shouldTransmitProducerMetrics

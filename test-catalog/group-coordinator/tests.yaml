@@ -930,6 +930,7 @@ org.apache.kafka.coordinator.group.GroupMetadataManagerTest:
 - testStreamsGroupEpochShouldNotIncreaseWithAcceptableRecoveryLagConfigChange
 - testStreamsGroupEvaluatedConfigs
 - testStreamsGroupFallsBackToTargetAssignmentWhenRefinementLosesAnActiveTask
+- testStreamsGroupGivesAFencedMemberNoTasksWhenItRejoinsBeforeTheNextAssignment
 - testStreamsGroupGrantsATaskAtOnceToAVersion0MemberInsteadOfWarmingItUp
 - testStreamsGroupHeartbeatAlwaysSetsStatus
 - testStreamsGroupHeartbeatDoesNotStoreTaskOffsetsWhenOwnedTasksAreInvalid
@@ -2014,6 +2015,8 @@ org.apache.kafka.coordinator.group.streams.StreamsGroupTest:
 - testRemoveMemberForgetsItsHeartbeatVersion
 - testRemoveMemberGroupState
 - testRemoveMemberRemovesCacheEntry
+- testRemoveMemberRemovesItFromTheRefinedAssignment
+- testRemoveReplacedStaticMemberKeepsItsRelabeledRefinedAssignment
 - testRemoveStaticMember
 - testRemoveTaskProcessIds
 - testSetConfiguredTopologyClearsCache

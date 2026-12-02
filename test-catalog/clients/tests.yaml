@@ -99,6 +99,7 @@ org.apache.kafka.clients.NetworkClientTest:
 - testAuthenticationFailureWithInFlightMetadataRequest
 - testCallDisconnect
 - testClientDisconnectAfterInternalApiVersionRequest
+- testClientInstanceIdIsPassedOnConnect
 - testClientInstanceIdIsRequired
 - testClientInstanceIdIsSentInTheV3RequestHeader
 - testClose
@@ -5241,6 +5242,7 @@ org.apache.kafka.common.security.authenticator.SaslAuthenticatorTest:
 - testClientAuthenticateCallbackHandler
 - testClientDynamicJaasConfiguration
 - testClientExceptionDoesNotContainSensitiveData
+- testClientInstanceIdOnEverySaslAuthenticateV3
 - testClientLoginCallbackOverride
 - testClientLoginOverride
 - testConvertListOffsetResponseToSaslHandshakeResponse
@@ -5263,6 +5265,7 @@ org.apache.kafka.common.security.authenticator.SaslAuthenticatorTest:
 - testMissingPasswordSaslPlain
 - testMissingUsernameSaslPlain
 - testMultipleServerMechanisms
+- testNoClientInstanceIdOnSaslAuthenticateV2
 - testPacketSizeTooBig
 - testPrincipalBuiltOncePerAuthentication
 - testReauthenticateWithLargeReauthValue
@@ -5302,6 +5305,7 @@ org.apache.kafka.common.security.authenticator.SaslServerAuthenticatorTest:
 - testLatestApiVersionsRequest
 - testOldestApiVersionsRequest
 - testOversizeRequest
+- testSaslAuthenticateWithDisabledApiVersion
 - testSessionExpiresAtMaxReauthTime
 - testSessionExpiresAtTokenExpiry
 - testSessionExpiresAtTokenExpiryDespiteNoReauthIsSet
