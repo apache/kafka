@@ -20,6 +20,7 @@ import org.apache.kafka.clients.consumer.ConsumerPartitionAssignor;
 import org.apache.kafka.clients.consumer.internals.ConsumerProtocol;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.message.ConsumerProtocolAssignment;
 import org.apache.kafka.common.message.JoinGroupRequestData;
 import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.MockTime;
@@ -28,21 +29,31 @@ import org.apache.kafka.coordinator.common.runtime.CoordinatorMetadataImage;
 import org.apache.kafka.coordinator.common.runtime.MetadataImageBuilder;
 import org.apache.kafka.coordinator.group.classic.ClassicGroup;
 import org.apache.kafka.coordinator.group.classic.ClassicGroupMember;
+import org.apache.kafka.coordinator.group.classic.ClassicGroupState;
 import org.apache.kafka.coordinator.group.generated.ConsumerGroupMemberMetadataValue;
 import org.apache.kafka.coordinator.group.modern.Assignment;
 import org.apache.kafka.coordinator.group.modern.MemberState;
 import org.apache.kafka.timeline.SnapshotRegistry;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.apache.kafka.coordinator.group.AssignmentTestUtil.mkAssignment;
 import static org.apache.kafka.coordinator.group.AssignmentTestUtil.mkTopicAssignment;
+import static org.apache.kafka.coordinator.group.GroupMetadataManagerTestContext.toConsumerProtocol;
 import static org.apache.kafka.coordinator.group.Utils.computeGroupHash;
 import static org.apache.kafka.coordinator.group.Utils.computeTopicHash;
 import static org.apache.kafka.coordinator.group.Utils.toAssignmentWithEpochs;
@@ -50,6 +61,18 @@ import static org.apache.kafka.coordinator.group.classic.ClassicGroupState.STABL
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 public class ClassicGroupConverterTest {
+    private static final String GROUP_ID = "group-id";
+    private static final Uuid FOO_TOPIC_ID = Uuid.randomUuid();
+    private static final String FOO_TOPIC_NAME = "foo";
+    private static final Uuid BAR_TOPIC_ID = Uuid.randomUuid();
+    private static final String BAR_TOPIC_NAME = "bar";
+    private static final String UNKNOWN_TOPIC_NAME = "baz";
+    private static final CoordinatorMetadataImage METADATA_IMAGE = new MetadataImageBuilder()
+        .addTopic(FOO_TOPIC_ID, FOO_TOPIC_NAME, 2)
+        .addTopic(BAR_TOPIC_ID, BAR_TOPIC_NAME, 1)
+        .addRacks()
+        .buildCoordinatorMetadataImage();
+
     @Test
     public void testBuild() {
         MockTime time = new MockTime();
@@ -273,5 +296,527 @@ public class ClassicGroupConverterTest {
             ),
             consumerGroup.targetAssignment()
         );
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        // The state and the generation of the classic group. The member reported its partitions in
+        // its last JoinGroup, and the last assignment left some of them out: the member never got
+        // that assignment because a new rebalance started. The case of a Stable group, where the
+        // member has not revoked them yet, is in testBuildWithSubscribedPartitionsInNoAssignment.
+        "PREPARING_REBALANCE, 10",
+        "COMPLETING_REBALANCE, 11"
+    })
+    public void testBuildWithOwnedPartitionsInNoAssignment(ClassicGroupState state, int generationId) {
+        // The member owns foo-0 and foo-1. The assignment gives it bar-0 instead, because foo moves
+        // to other members.
+        ClassicGroupMember member = classicGroupMember(
+            "member",
+            List.of(FOO_TOPIC_NAME, BAR_TOPIC_NAME),
+            List.of(new TopicPartition(FOO_TOPIC_NAME, 0), new TopicPartition(FOO_TOPIC_NAME, 1)),
+            serializeAssignment(new TopicPartition(BAR_TOPIC_NAME, 0))
+        );
+
+        // The member keeps foo-0 and foo-1 as partitions pending revocation.
+        Map<Uuid, Set<Integer>> assignment = Map.of(BAR_TOPIC_ID, Set.of(0));
+        assertGroup(
+            generationId + 1,
+            generationId,
+            Map.of("member", expectedMember(
+                member,
+                null,
+                List.of(FOO_TOPIC_NAME, BAR_TOPIC_NAME),
+                assignment,
+                Map.of(FOO_TOPIC_ID, Set.of(0, 1)),
+                generationId
+            )),
+            Map.of("member", new Assignment(assignment)),
+            metadataHash(FOO_TOPIC_NAME, BAR_TOPIC_NAME),
+            convert(classicGroup(state, generationId, member))
+        );
+    }
+
+    @Test
+    public void testBuildDropsReportedPartitionsThatDoNotExist() {
+        // The member is assigned every partition and reports them as owned, with a negative
+        // partition, a partition beyond the partition count of foo and a partition of a topic that
+        // does not exist.
+        ClassicGroupMember member = classicGroupMember(
+            "member",
+            List.of(FOO_TOPIC_NAME, BAR_TOPIC_NAME),
+            List.of(
+                new TopicPartition(FOO_TOPIC_NAME, -1),
+                new TopicPartition(FOO_TOPIC_NAME, 0),
+                new TopicPartition(FOO_TOPIC_NAME, 1),
+                new TopicPartition(FOO_TOPIC_NAME, 5),
+                new TopicPartition(BAR_TOPIC_NAME, 0),
+                new TopicPartition(UNKNOWN_TOPIC_NAME, 0)
+            ),
+            serializeAssignment(
+                new TopicPartition(FOO_TOPIC_NAME, 0),
+                new TopicPartition(FOO_TOPIC_NAME, 1),
+                new TopicPartition(BAR_TOPIC_NAME, 0)
+            )
+        );
+
+        // The partitions that do not exist are dropped, so the member is Stable with no partitions
+        // pending revocation, and the last assignment stays the target assignment.
+        Map<Uuid, Set<Integer>> assignment = Map.of(FOO_TOPIC_ID, Set.of(0, 1), BAR_TOPIC_ID, Set.of(0));
+        assertGroup(
+            10,
+            10,
+            Map.of("member", expectedMember(
+                member,
+                null,
+                List.of(FOO_TOPIC_NAME, BAR_TOPIC_NAME),
+                assignment,
+                Map.of(),
+                10
+            )),
+            Map.of("member", new Assignment(assignment)),
+            metadataHash(FOO_TOPIC_NAME, BAR_TOPIC_NAME),
+            convert(classicGroup(ClassicGroupState.STABLE, 10, member))
+        );
+    }
+
+    @ParameterizedTest(name = "testBuildWithPartitionAssignedToTwoMembers[barMember={0}]")
+    @ValueSource(strings = {"member-1", "member-2"})
+    public void testBuildWithPartitionAssignedToTwoMembers(String barMemberId) {
+        // A client-side assignor assigned foo-0 to both members, as the sticky assignors can after
+        // a topic is re-created with fewer partitions. One member is also assigned bar-0, and the
+        // other foo-1. Swapping the member ids swaps the conversion order.
+        String fooMemberId = otherMemberId(barMemberId);
+        ClassicGroup classicGroup = classicGroup(
+            ClassicGroupState.STABLE,
+            10,
+            classicGroupMember(
+                barMemberId,
+                List.of(FOO_TOPIC_NAME, BAR_TOPIC_NAME),
+                List.of(),
+                serializeAssignment(new TopicPartition(FOO_TOPIC_NAME, 0), new TopicPartition(BAR_TOPIC_NAME, 0))
+            ),
+            classicGroupMember(
+                fooMemberId,
+                List.of(FOO_TOPIC_NAME, BAR_TOPIC_NAME),
+                List.of(),
+                serializeAssignment(new TopicPartition(FOO_TOPIC_NAME, 0), new TopicPartition(FOO_TOPIC_NAME, 1))
+            )
+        );
+
+        ConsumerGroup consumerGroup = convert(classicGroup);
+
+        // foo-0 stays with the first converted member and is dropped from the assignment of the
+        // other one. The group epoch is bumped so that a new target assignment is computed and the
+        // other member is asked to rejoin and revoke foo-0.
+        boolean barMemberFirst = classicGroup.allMembers().iterator().next().memberId().equals(barMemberId);
+        Map<String, Map<Uuid, Set<Integer>>> assignments = barMemberFirst
+            ? Map.of(
+                barMemberId, Map.of(FOO_TOPIC_ID, Set.of(0), BAR_TOPIC_ID, Set.of(0)),
+                fooMemberId, Map.of(FOO_TOPIC_ID, Set.of(1)))
+            : Map.of(
+                barMemberId, Map.of(BAR_TOPIC_ID, Set.of(0)),
+                fooMemberId, Map.of(FOO_TOPIC_ID, Set.of(0, 1)));
+
+        assertGroup(
+            11,
+            10,
+            expectedMembers(classicGroup, List.of(FOO_TOPIC_NAME, BAR_TOPIC_NAME), assignments, Map.of(), 10),
+            targetAssignment(assignments),
+            metadataHash(FOO_TOPIC_NAME, BAR_TOPIC_NAME),
+            consumerGroup
+        );
+    }
+
+    @Test
+    public void testBuildWithTopicListedTwiceInAssignment() {
+        // The assignment lists foo twice, and both entries have foo-1. Only a client or an
+        // assignor that breaks the protocol sends a partition twice in one assignment.
+        ConsumerProtocolAssignment assignment = new ConsumerProtocolAssignment();
+        assignment.assignedPartitions().add(new ConsumerProtocolAssignment.TopicPartition()
+            .setTopic(FOO_TOPIC_NAME)
+            .setPartitions(List.of(0, 1)));
+        assignment.assignedPartitions().add(new ConsumerProtocolAssignment.TopicPartition()
+            .setTopic(FOO_TOPIC_NAME)
+            .setPartitions(List.of(1)));
+        ClassicGroupMember member = classicGroupMember(
+            "member",
+            List.of(FOO_TOPIC_NAME),
+            List.of(),
+            Utils.toArray(ConsumerProtocol.serializeAssignment(
+                assignment,
+                ConsumerProtocolAssignment.HIGHEST_SUPPORTED_VERSION
+            ))
+        );
+
+        // The member is assigned the partitions of both entries. The second foo-1 is already owned,
+        // so the consumer group needs a new target assignment.
+        Map<Uuid, Set<Integer>> expectedAssignment = Map.of(FOO_TOPIC_ID, Set.of(0, 1));
+        assertGroup(
+            11,
+            10,
+            Map.of("member", expectedMember(
+                member,
+                null,
+                List.of(FOO_TOPIC_NAME),
+                expectedAssignment,
+                Map.of(),
+                10
+            )),
+            Map.of("member", new Assignment(expectedAssignment)),
+            metadataHash(FOO_TOPIC_NAME),
+            convert(classicGroup(ClassicGroupState.STABLE, 10, member))
+        );
+    }
+
+    @ParameterizedTest(name = "testBuildWithOwnedPartitionAssignedToAnotherMember[reportingMember={0}]")
+    @ValueSource(strings = {"member-1", "member-2"})
+    public void testBuildWithOwnedPartitionAssignedToAnotherMember(String reportingMemberId) {
+        // The reporting member reports foo-0 and foo-1 as owned and is assigned foo-0. The other
+        // member is assigned foo-1 and reports it too. The sticky assignors produce it when the two
+        // members claim foo-1 at different generations: they keep it with the member of the newest
+        // generation. Swapping the member ids swaps the conversion order.
+        String assignedMemberId = otherMemberId(reportingMemberId);
+        ClassicGroup classicGroup = classicGroup(
+            ClassicGroupState.STABLE,
+            10,
+            classicGroupMember(
+                reportingMemberId,
+                List.of(FOO_TOPIC_NAME),
+                List.of(new TopicPartition(FOO_TOPIC_NAME, 0), new TopicPartition(FOO_TOPIC_NAME, 1)),
+                serializeAssignment(new TopicPartition(FOO_TOPIC_NAME, 0))
+            ),
+            classicGroupMember(
+                assignedMemberId,
+                List.of(FOO_TOPIC_NAME),
+                List.of(new TopicPartition(FOO_TOPIC_NAME, 1)),
+                serializeAssignment(new TopicPartition(FOO_TOPIC_NAME, 1))
+            )
+        );
+
+        // foo-1 stays with the member that has it in its assignment, whatever the order, and the
+        // last assignment stays the target assignment. The reporting member revokes foo-1 when it
+        // handles its assignment.
+        Map<String, Map<Uuid, Set<Integer>>> assignments = Map.of(
+            reportingMemberId, Map.of(FOO_TOPIC_ID, Set.of(0)),
+            assignedMemberId, Map.of(FOO_TOPIC_ID, Set.of(1))
+        );
+        assertGroup(
+            10,
+            10,
+            expectedMembers(classicGroup, List.of(FOO_TOPIC_NAME), assignments, Map.of(), 10),
+            targetAssignment(assignments),
+            metadataHash(FOO_TOPIC_NAME),
+            convert(classicGroup)
+        );
+    }
+
+    @ParameterizedTest(name = "testBuildWithOwnedPartitionReportedByTwoMembers[assignedMember={0}]")
+    @ValueSource(strings = {"member-1", "member-2"})
+    public void testBuildWithOwnedPartitionReportedByTwoMembers(String assignedMemberId) {
+        // Both members report foo-0 as owned, and no assignment has it. It happens after foo-0 was
+        // assigned to both members, as in KAFKA-21674: both claim it at the same generation, so the
+        // sticky assignors take it from both and the cooperative sticky assignor leaves it out of
+        // the next assignment. Swapping the member ids swaps the conversion order.
+        String otherMemberId = otherMemberId(assignedMemberId);
+        ClassicGroup classicGroup = classicGroup(
+            ClassicGroupState.PREPARING_REBALANCE,
+            10,
+            classicGroupMember(
+                assignedMemberId,
+                List.of(FOO_TOPIC_NAME),
+                List.of(new TopicPartition(FOO_TOPIC_NAME, 0), new TopicPartition(FOO_TOPIC_NAME, 1)),
+                serializeAssignment(new TopicPartition(FOO_TOPIC_NAME, 1))
+            ),
+            classicGroupMember(
+                otherMemberId,
+                List.of(FOO_TOPIC_NAME),
+                List.of(new TopicPartition(FOO_TOPIC_NAME, 0)),
+                serializeAssignment()
+            )
+        );
+
+        ConsumerGroup consumerGroup = convert(classicGroup);
+
+        // foo-0 stays with the first converted member that reports it, as a partition pending
+        // revocation.
+        String first = classicGroup.allMembers().iterator().next().memberId();
+        Map<String, Map<Uuid, Set<Integer>>> assignments = Map.of(
+            assignedMemberId, Map.of(FOO_TOPIC_ID, Set.of(1)),
+            otherMemberId, Map.of()
+        );
+        Map<String, Map<Uuid, Set<Integer>>> partitionsPendingRevocation = Map.of(
+            first, Map.of(FOO_TOPIC_ID, Set.of(0))
+        );
+        assertGroup(
+            11,
+            10,
+            expectedMembers(classicGroup, List.of(FOO_TOPIC_NAME), assignments, partitionsPendingRevocation, 10),
+            targetAssignment(assignments),
+            metadataHash(FOO_TOPIC_NAME),
+            consumerGroup
+        );
+    }
+
+    @ParameterizedTest(name = "testBuildWithSubscribedPartitionsInNoAssignment[{0}]")
+    @MethodSource("partitionsInNoAssignment")
+    public void testBuildWithSubscribedPartitionsInNoAssignment(
+        String description,
+        List<TopicPartition> ownedPartitions,
+        List<TopicPartition> assignedPartitions,
+        Map<Uuid, Set<Integer>> expectedPartitionsPendingRevocation,
+        int expectedGroupEpoch
+    ) {
+        ClassicGroupMember member = classicGroupMember(
+            "member",
+            List.of(FOO_TOPIC_NAME),
+            ownedPartitions,
+            serializeAssignment(assignedPartitions.toArray(new TopicPartition[0]))
+        );
+
+        Map<Uuid, Set<Integer>> assignment = toAssignment(assignedPartitions);
+        assertGroup(
+            expectedGroupEpoch,
+            10,
+            Map.of("member", expectedMember(
+                member,
+                null,
+                List.of(FOO_TOPIC_NAME),
+                assignment,
+                expectedPartitionsPendingRevocation,
+                10
+            )),
+            Map.of("member", new Assignment(assignment)),
+            metadataHash(FOO_TOPIC_NAME),
+            convert(classicGroup(ClassicGroupState.STABLE, 10, member))
+        );
+    }
+
+    private static Stream<Arguments> partitionsInNoAssignment() {
+        return Stream.of(
+            // The group epoch is bumped so that a new target assignment gives foo-1 to a member,
+            // for instance after foo grew and before the classic leader rebalanced.
+            Arguments.of(
+                "a subscribed partition that no member owns",
+                List.of(new TopicPartition(FOO_TOPIC_NAME, 0)),
+                List.of(new TopicPartition(FOO_TOPIC_NAME, 0)),
+                Map.of(),
+                11
+            ),
+            // The cooperative protocol moves foo-1 to another member and the member has not revoked
+            // it yet. The member keeps it as a partition pending revocation, and the group epoch is
+            // bumped so that a new target assignment gives it to another member.
+            Arguments.of(
+                "a subscribed partition pending revocation",
+                List.of(new TopicPartition(FOO_TOPIC_NAME, 0), new TopicPartition(FOO_TOPIC_NAME, 1)),
+                List.of(new TopicPartition(FOO_TOPIC_NAME, 0)),
+                Map.of(FOO_TOPIC_ID, Set.of(1)),
+                11
+            ),
+            // The member no longer subscribes to bar. bar-0 is not in any assignment, but no member
+            // subscribes to bar, so the group epoch is not bumped.
+            Arguments.of(
+                "a partition pending revocation of a topic that no member subscribes to",
+                List.of(
+                    new TopicPartition(FOO_TOPIC_NAME, 0),
+                    new TopicPartition(FOO_TOPIC_NAME, 1),
+                    new TopicPartition(BAR_TOPIC_NAME, 0)
+                ),
+                List.of(new TopicPartition(FOO_TOPIC_NAME, 0), new TopicPartition(FOO_TOPIC_NAME, 1)),
+                Map.of(BAR_TOPIC_ID, Set.of(0)),
+                10
+            )
+        );
+    }
+
+    private static ClassicGroup classicGroup(
+        ClassicGroupState state,
+        int generationId,
+        ClassicGroupMember... members
+    ) {
+        MockTime time = new MockTime();
+        ClassicGroup classicGroup = new ClassicGroup(
+            new LogContext(),
+            GROUP_ID,
+            state,
+            time,
+            generationId,
+            Optional.of(ConsumerProtocol.PROTOCOL_TYPE),
+            Optional.of("range"),
+            Optional.empty(),
+            Optional.of(time.milliseconds())
+        );
+        for (ClassicGroupMember member : members) {
+            classicGroup.add(member);
+        }
+        return classicGroup;
+    }
+
+    /**
+     * A dynamic member that subscribes to the given topics without a rack, reports the given
+     * partitions as owned in its last JoinGroup and has the given last assignment.
+     */
+    private static ClassicGroupMember classicGroupMember(
+        String memberId,
+        List<String> topicNames,
+        List<TopicPartition> ownedPartitions,
+        byte[] assignment
+    ) {
+        return classicGroupMember(
+            memberId,
+            Optional.empty(),
+            toConsumerProtocol(topicNames, ownedPartitions),
+            assignment
+        );
+    }
+
+    private static ClassicGroupMember classicGroupMember(
+        String memberId,
+        Optional<String> instanceId,
+        JoinGroupRequestData.JoinGroupRequestProtocolCollection protocols,
+        byte[] assignment
+    ) {
+        return new ClassicGroupMember(
+            memberId,
+            instanceId,
+            "client-id",
+            "client-host",
+            5000,
+            500,
+            ConsumerProtocol.PROTOCOL_TYPE,
+            protocols,
+            assignment
+        );
+    }
+
+    /**
+     * The id of the other member of the tests with member-1 and member-2.
+     */
+    private static String otherMemberId(String memberId) {
+        return memberId.equals("member-1") ? "member-2" : "member-1";
+    }
+
+    private static byte[] serializeAssignment(TopicPartition... partitions) {
+        return Utils.toArray(ConsumerProtocol.serializeAssignment(
+            new ConsumerPartitionAssignor.Assignment(List.of(partitions))
+        ));
+    }
+
+    private static Map<Uuid, Set<Integer>> toAssignment(List<TopicPartition> partitions) {
+        return partitions.stream().collect(Collectors.groupingBy(
+            partition -> METADATA_IMAGE.topicMetadata(partition.topic()).orElseThrow().id(),
+            Collectors.mapping(TopicPartition::partition, Collectors.toSet())
+        ));
+    }
+
+    private static long metadataHash(String... topicNames) {
+        Map<String, Long> topicHashes = new HashMap<>();
+        for (String topicName : topicNames) {
+            topicHashes.put(topicName, computeTopicHash(topicName, METADATA_IMAGE));
+        }
+        return computeGroupHash(topicHashes);
+    }
+
+    /**
+     * Converts the classic group with {@link ClassicGroupConverter#build()}.
+     */
+    private static ConsumerGroup convert(ClassicGroup classicGroup) {
+        LogContext logContext = new LogContext();
+        return new ClassicGroupConverter(logContext, new SnapshotRegistry(logContext))
+            .withClassicGroup(classicGroup)
+            .withTopicHashCache(new HashMap<>())
+            .withMetadataImage(METADATA_IMAGE)
+            .build();
+    }
+
+    /**
+     * Asserts the epochs, the members, the target assignment and the metadata hash of a converted
+     * group, and that its static members are the expected members that have an instance id.
+     */
+    private static void assertGroup(
+        int expectedGroupEpoch,
+        int expectedAssignmentEpoch,
+        Map<String, ConsumerGroupMember> expectedMembers,
+        Map<String, Assignment> expectedTargetAssignment,
+        long expectedMetadataHash,
+        ConsumerGroup consumerGroup
+    ) {
+        Map<String, String> expectedStaticMembers = expectedMembers.values().stream()
+            .filter(member -> member.instanceId() != null)
+            .collect(Collectors.toMap(ConsumerGroupMember::instanceId, ConsumerGroupMember::memberId));
+
+        assertEquals(expectedGroupEpoch, consumerGroup.groupEpoch());
+        assertEquals(expectedAssignmentEpoch, consumerGroup.assignmentEpoch());
+        assertEquals(expectedMembers, Map.copyOf(consumerGroup.members()));
+        assertEquals(expectedStaticMembers, Map.copyOf(consumerGroup.staticMembers()));
+        assertEquals(expectedTargetAssignment, Map.copyOf(consumerGroup.targetAssignment()));
+        assertEquals(expectedMetadataHash, consumerGroup.metadataHash());
+    }
+
+    /**
+     * The expected consumer group member for a member of the classic group, at the given epoch.
+     * The member is Stable, or has unrevoked partitions when it has partitions pending revocation.
+     */
+    private static ConsumerGroupMember expectedMember(
+        ClassicGroupMember member,
+        String rackId,
+        List<String> subscribedTopicNames,
+        Map<Uuid, Set<Integer>> assignment,
+        Map<Uuid, Set<Integer>> partitionsPendingRevocation,
+        int epoch
+    ) {
+        return new ConsumerGroupMember.Builder(member.memberId())
+            .setMemberEpoch(epoch)
+            .setState(partitionsPendingRevocation.isEmpty()
+                ? MemberState.STABLE
+                : MemberState.UNREVOKED_PARTITIONS)
+            .setPreviousMemberEpoch(epoch)
+            .setInstanceId(member.groupInstanceId().orElse(null))
+            .setRackId(rackId)
+            .setRebalanceTimeoutMs(member.rebalanceTimeoutMs())
+            .setClientId(member.clientId())
+            .setClientHost(member.clientHost())
+            .setSubscribedTopicNames(subscribedTopicNames)
+            .setAssignedPartitions(toAssignmentWithEpochs(assignment, epoch))
+            .setPartitionsPendingRevocation(toAssignmentWithEpochs(partitionsPendingRevocation, epoch))
+            .setClassicMemberMetadata(
+                new ConsumerGroupMemberMetadataValue.ClassicMemberMetadata()
+                    .setSessionTimeoutMs(member.sessionTimeoutMs())
+                    .setSupportedProtocols(ConsumerGroupMember.classicProtocolListFromJoinRequestProtocolCollection(
+                        member.supportedProtocols()
+                    ))
+            )
+            .build();
+    }
+
+    /**
+     * The expected members of a classic group whose members subscribe to the same topics.
+     */
+    private static Map<String, ConsumerGroupMember> expectedMembers(
+        ClassicGroup classicGroup,
+        List<String> subscribedTopicNames,
+        Map<String, Map<Uuid, Set<Integer>>> assignments,
+        Map<String, Map<Uuid, Set<Integer>>> partitionsPendingRevocation,
+        int epoch
+    ) {
+        return classicGroup.allMembers().stream().collect(Collectors.toMap(
+            ClassicGroupMember::memberId,
+            member -> expectedMember(
+                member,
+                null,
+                subscribedTopicNames,
+                assignments.get(member.memberId()),
+                partitionsPendingRevocation.getOrDefault(member.memberId(), Map.of()),
+                epoch
+            )
+        ));
+    }
+
+    private static Map<String, Assignment> targetAssignment(
+        Map<String, Map<Uuid, Set<Integer>>> assignments
+    ) {
+        return assignments.entrySet().stream().collect(Collectors.toMap(
+            Map.Entry::getKey,
+            entry -> new Assignment(entry.getValue())
+        ));
     }
 }
