@@ -52,6 +52,10 @@ public record TopicImage(String name, Uuid id, Mirror mirror, Map<Integer, Parti
     public record ActiveMirror(String name, MirrorPartitionState desiredState) implements Mirror {
         public ActiveMirror {
             Objects.requireNonNull(name, "mirror name must not be null");
+            Objects.requireNonNull(desiredState, "desiredState must not be null");
+            if (name.isBlank() || desiredState == MirrorPartitionState.UNKNOWN || desiredState == MirrorPartitionState.FAILED) {
+                throw new IllegalArgumentException("invalid active mirror: name=" + name + ", desiredState=" + desiredState);
+            }
         }
     }
 

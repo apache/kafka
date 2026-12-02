@@ -39,6 +39,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -143,5 +144,21 @@ public class TopicImageTest {
         RecordListWriter writer = new RecordListWriter();
         DISASSOCIATED_TOPIC.write(writer, options);
         assertEquals(expectedRecords(DISASSOCIATED_TOPIC, MetadataVersion.IBP_4_5_IV0, false), writer.records());
+    }
+
+    @Test
+    public void testActiveMirrorValidation() {
+        assertThrows(NullPointerException.class, () -> new TopicImage.ActiveMirror(null, MirrorPartitionState.MIRRORING));
+        assertThrows(NullPointerException.class, () -> new TopicImage.ActiveMirror("test-mirror", null));
+        assertThrows(IllegalArgumentException.class, () -> new TopicImage.ActiveMirror(" ", MirrorPartitionState.MIRRORING));
+
+        for (MirrorPartitionState state : MirrorPartitionState.values()) {
+            if (state == MirrorPartitionState.UNKNOWN || state == MirrorPartitionState.FAILED) {
+                IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new TopicImage.ActiveMirror("test-mirror", state));
+                assertEquals("invalid active mirror: name=test-mirror, desiredState=" + state.name(), ex.getMessage());
+            } else {
+                assertDoesNotThrow(() -> new TopicImage.ActiveMirror("test-mirror", state));
+            }
+        }
     }
 }

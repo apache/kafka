@@ -961,7 +961,7 @@ public class TopicsImageTest {
         TopicsDelta delta = new TopicsDelta(image);
         RuntimeException ex = assertThrows(RuntimeException.class, () -> RecordTestUtils.replayAll(delta, topicRecords));
         assertEquals(IllegalArgumentException.class, ex.getCause().getClass());
-        assertEquals("desiredState cannot be FAILED", ex.getCause().getMessage());
+        assertEquals("invalid active mirror: name=test-mirror, desiredState=FAILED", ex.getCause().getMessage());
     }
 
     @Test

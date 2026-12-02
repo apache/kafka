@@ -128,9 +128,6 @@ public final class TopicDelta {
         if (record.mirrorName() == null && record.desiredState() != MirrorPartitionState.UNKNOWN.value()) {
             throw new IllegalArgumentException("desiredState must be UNKNOWN when mirrorName is null, got " + MirrorPartitionState.nameOf(record.desiredState()));
         }
-        if (record.desiredState() == MirrorPartitionState.FAILED.value()) {
-            throw new IllegalArgumentException("desiredState cannot be FAILED");
-        }
         mirrorRecordReplayed = true;
         mirror = record.mirrorName() == null ?
             new TopicImage.NoMirror() :
@@ -154,7 +151,7 @@ public final class TopicDelta {
      * state to make brokers re-process the mirror partitions (e.g. when recovering failed partitions).
      * </p>
      */
-    public Optional<TopicImage.Mirror> mirrorTopicStateChange(TopicImage prevImage) {
+    public Optional<TopicImage.Mirror> mirrorTopicStateChange() {
         TopicImage.Mirror prevMirror = prevImage == null ? new TopicImage.NoMirror() : prevImage.mirror();
         TopicImage.Mirror newMirror = mirror();
         if (!mirrorRecordReplayed && prevMirror.equals(newMirror)) {
@@ -249,7 +246,7 @@ public final class TopicDelta {
         // mirror association that was removed while it was offline. Comparing against the parent image
         // ensures that this removal is detected.
         // Example: local log (mirror-A, MIRRORING) --> fetched snapshot or incremental update (null, UNKNOWN).
-        mirrorTopicStateChange(prevImage).ifPresent(mirror -> mirrorTopicChanges.put(id(), mirror));
+        mirrorTopicStateChange().ifPresent(mirror -> mirrorTopicChanges.put(id(), mirror));
 
         for (Entry<Integer, PartitionRegistration> entry : partitionChanges.entrySet()) {
             if (!Replicas.contains(entry.getValue().replicas, brokerId)) {
