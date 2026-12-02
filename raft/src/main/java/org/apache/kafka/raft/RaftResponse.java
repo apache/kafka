@@ -45,7 +45,7 @@ public abstract class RaftResponse implements RaftMessage {
 
         public Inbound(int correlationId, ApiMessage data, Node source) {
             super(correlationId, data);
-            this.source = Objects.requireNonNull(source);
+            this.source = Objects.requireNonNull(source, "source must be non-null");
         }
 
         public Node source() {

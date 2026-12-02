@@ -96,7 +96,7 @@ public abstract class RaftRequest implements RaftMessage {
             long createdTimeMs
         ) {
             super(correlationId, data, createdTimeMs);
-            this.destination = Objects.requireNonNull(destination);
+            this.destination = Objects.requireNonNull(destination, "destination must be non-null");
         }
 
         public Node destination() {
