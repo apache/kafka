@@ -146,60 +146,60 @@ public class FetchRequestTest {
     @ParameterizedTest
     @ApiKeyVersionsSource(apiKey = ApiKeys.FETCH, fromVersion = 7)
     public void testForgottenTopics(short version) {
-            TopicPartition topicPartition0 = new TopicPartition("topic", 0);
-            TopicPartition topicPartition1 = new TopicPartition("unknownIdTopic", 0);
-            Uuid topicId0 = Uuid.randomUuid();
-            Uuid topicId1 = Uuid.randomUuid();
-            // Only include topic IDs for the first topic partition.
-            Map<Uuid, String> topicNames = Collections.singletonMap(topicId0, topicPartition0.topic());
+        TopicPartition topicPartition0 = new TopicPartition("topic", 0);
+        TopicPartition topicPartition1 = new TopicPartition("unknownIdTopic", 0);
+        Uuid topicId0 = Uuid.randomUuid();
+        Uuid topicId1 = Uuid.randomUuid();
+        // Only include topic IDs for the first topic partition.
+        Map<Uuid, String> topicNames = Collections.singletonMap(topicId0, topicPartition0.topic());
 
-            // Include one topic with topic IDs in the topic names map and one without.
-            List<TopicIdPartition> toForgetTopics = new LinkedList<>();
-            toForgetTopics.add(new TopicIdPartition(topicId0, topicPartition0));
-            toForgetTopics.add(new TopicIdPartition(topicId1, topicPartition1));
+        // Include one topic with topic IDs in the topic names map and one without.
+        List<TopicIdPartition> toForgetTopics = new LinkedList<>();
+        toForgetTopics.add(new TopicIdPartition(topicId0, topicPartition0));
+        toForgetTopics.add(new TopicIdPartition(topicId1, topicPartition1));
 
-            boolean fetchRequestUsesTopicIds = version >= 13;
+        boolean fetchRequestUsesTopicIds = version >= 13;
 
-            FetchRequest fetchRequest = FetchRequest.parse(FetchRequest.Builder
-                    .forReplica(version, 0, 1, 1, 1, Collections.emptyMap())
-                    .removed(toForgetTopics)
-                    .replaced(Collections.emptyList())
-                    .metadata(FetchMetadata.newIncremental(123)).build(version).serialize(), version);
+        FetchRequest fetchRequest = FetchRequest.parse(FetchRequest.Builder
+                .forReplica(version, 0, 1, 1, 1, Collections.emptyMap())
+                .removed(toForgetTopics)
+                .replaced(Collections.emptyList())
+                .metadata(FetchMetadata.newIncremental(123)).build(version).serialize(), version);
 
-            // For versions < 13, we will be provided a topic name and a zero Uuid in FetchRequestData.
-            // Versions 13+ will contain a valid topic ID but an empty topic name.
-            List<TopicIdPartition> expectedForgottenTopicData = new LinkedList<>();
-            toForgetTopics.forEach(tidp -> {
-                String expectedName = fetchRequestUsesTopicIds ? "" : tidp.topic();
-                Uuid expectedTopicId = fetchRequestUsesTopicIds ? tidp.topicId() : Uuid.ZERO_UUID;
-                expectedForgottenTopicData.add(new TopicIdPartition(expectedTopicId, tidp.partition(), expectedName));
-            });
+        // For versions < 13, we will be provided a topic name and a zero Uuid in FetchRequestData.
+        // Versions 13+ will contain a valid topic ID but an empty topic name.
+        List<TopicIdPartition> expectedForgottenTopicData = new LinkedList<>();
+        toForgetTopics.forEach(tidp -> {
+            String expectedName = fetchRequestUsesTopicIds ? "" : tidp.topic();
+            Uuid expectedTopicId = fetchRequestUsesTopicIds ? tidp.topicId() : Uuid.ZERO_UUID;
+            expectedForgottenTopicData.add(new TopicIdPartition(expectedTopicId, tidp.partition(), expectedName));
+        });
 
-            // Build the list of TopicIdPartitions based on the FetchRequestData that was serialized and parsed.
-            List<TopicIdPartition> convertedForgottenTopicData = new LinkedList<>();
-            fetchRequest.data().forgottenTopicsData().forEach(forgottenTopic ->
-                    forgottenTopic.partitions().forEach(partition ->
-                            convertedForgottenTopicData.add(new TopicIdPartition(forgottenTopic.topicId(), partition, forgottenTopic.topic()))
-                    )
-            );
-            // The TopicIdPartitions built from the request data should match what we expect.
-            assertEquals(expectedForgottenTopicData, convertedForgottenTopicData);
+        // Build the list of TopicIdPartitions based on the FetchRequestData that was serialized and parsed.
+        List<TopicIdPartition> convertedForgottenTopicData = new LinkedList<>();
+        fetchRequest.data().forgottenTopicsData().forEach(forgottenTopic ->
+                forgottenTopic.partitions().forEach(partition ->
+                        convertedForgottenTopicData.add(new TopicIdPartition(forgottenTopic.topicId(), partition, forgottenTopic.topic()))
+                )
+        );
+        // The TopicIdPartitions built from the request data should match what we expect.
+        assertEquals(expectedForgottenTopicData, convertedForgottenTopicData);
 
-            // Get the forgottenTopics from the request data.
-            List<TopicIdPartition> forgottenTopics = fetchRequest.forgottenTopics(topicNames);
+        // Get the forgottenTopics from the request data.
+        List<TopicIdPartition> forgottenTopics = fetchRequest.forgottenTopics(topicNames);
 
-            // For fetch request version 13+ we expect topic names to be filled in for all topics in the topicNames map.
-            // Otherwise, the topic name should be null.
-            // For earlier request versions, we expect topic names and zero Uuids.
-            // Build the list of expected TopicIdPartitions. These are different from the earlier expected topicIdPartitions
-            // as empty strings are converted to nulls.
-            assertEquals(expectedForgottenTopicData.size(), forgottenTopics.size());
-            List<TopicIdPartition> expectedForgottenTopics = new LinkedList<>();
-            expectedForgottenTopicData.forEach(tidp -> {
-                String expectedName = fetchRequestUsesTopicIds ? topicNames.get(tidp.topicId()) : tidp.topic();
-                expectedForgottenTopics.add(new TopicIdPartition(tidp.topicId(), new TopicPartition(expectedName, tidp.partition())));
-            });
-            assertEquals(expectedForgottenTopics, forgottenTopics);
+        // For fetch request version 13+ we expect topic names to be filled in for all topics in the topicNames map.
+        // Otherwise, the topic name should be null.
+        // For earlier request versions, we expect topic names and zero Uuids.
+        // Build the list of expected TopicIdPartitions. These are different from the earlier expected topicIdPartitions
+        // as empty strings are converted to nulls.
+        assertEquals(expectedForgottenTopicData.size(), forgottenTopics.size());
+        List<TopicIdPartition> expectedForgottenTopics = new LinkedList<>();
+        expectedForgottenTopicData.forEach(tidp -> {
+            String expectedName = fetchRequestUsesTopicIds ? topicNames.get(tidp.topicId()) : tidp.topic();
+            expectedForgottenTopics.add(new TopicIdPartition(tidp.topicId(), new TopicPartition(expectedName, tidp.partition())));
+        });
+        assertEquals(expectedForgottenTopics, forgottenTopics);
     }
 
     @ParameterizedTest
