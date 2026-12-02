@@ -26,12 +26,14 @@ import org.slf4j.LoggerFactory;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.IntConsumer;
 import java.util.function.LongConsumer;
 import java.util.function.Supplier;
+import java.util.function.ToIntFunction;
 
 public class DynamicRemoteLogConfig implements BrokerReconfigurable {
 
-    private static final Logger log = LoggerFactory.getLogger(DynamicRemoteLogConfig.class);
+    private static final Logger LOG = LoggerFactory.getLogger(DynamicRemoteLogConfig.class);
 
     public static final Set<String> RECONFIGURABLE_CONFIGS = Set.of(
             RemoteLogManagerConfig.REMOTE_LOG_INDEX_FILE_CACHE_TOTAL_SIZE_BYTES_PROP,
@@ -75,8 +77,8 @@ public class DynamicRemoteLogConfig implements BrokerReconfigurable {
             long newValue = newConfig.getLong(k);
             long oldValue = config.getLong(k);
             if (newValue != oldValue && newValue <= 0) {
-                String errorMsg = "Dynamic remote log manager config update validation failed for " + k + "=" + newValue;
-                throw new ConfigException(errorMsg + ", value should be at least 1");
+                throw new ConfigException(
+                    "Dynamic remote log manager config update validation failed for %s=%d, value should be at least 1".formatted(k, newValue));
             }
         }
 
@@ -90,13 +92,15 @@ public class DynamicRemoteLogConfig implements BrokerReconfigurable {
                 ? config.remoteLogManagerConfig().remoteLogManagerFollowerThreadPoolSize()
                 : config.getInt(k);
             if (newValue != oldValue) {
-                String errorMsg = "Dynamic thread count update validation failed for " + k + "=" + newValue;
                 if (newValue <= 0)
-                    throw new ConfigException(errorMsg + ", value should be at least 1");
+                    throw new ConfigException(
+                        "Dynamic thread count update validation failed for %s=%d, value should be at least 1".formatted(k, newValue));
                 if (newValue < oldValue / 2)
-                    throw new ConfigException(errorMsg + ", value should be at least half the current value " + oldValue);
+                    throw new ConfigException(
+                        "Dynamic thread count update validation failed for %s=%d, value should be at least half the current value %d".formatted(k, newValue, oldValue));
                 if (newValue > oldValue * 2)
-                    throw new ConfigException(errorMsg + ", value should not be greater than double the current value " + oldValue);
+                    throw new ConfigException(
+                        "Dynamic thread count update validation failed for %s=%d, value should not be greater than double the current value %d".formatted(k, newValue, oldValue));
             }
         }
     }
@@ -110,17 +114,10 @@ public class DynamicRemoteLogConfig implements BrokerReconfigurable {
 
             RemoteLogManagerConfig newRLMConfig = newConfig.remoteLogManagerConfig();
             RemoteLogManagerConfig oldRLMConfig = oldConfig.remoteLogManagerConfig();
-            if (newRLMConfig.remoteLogManagerCopierThreadPoolSize() != oldRLMConfig.remoteLogManagerCopierThreadPoolSize())
-                rlm.resizeCopierThreadPool(newRLMConfig.remoteLogManagerCopierThreadPoolSize());
-
-            if (newRLMConfig.remoteLogManagerExpirationThreadPoolSize() != oldRLMConfig.remoteLogManagerExpirationThreadPoolSize())
-                rlm.resizeExpirationThreadPool(newRLMConfig.remoteLogManagerExpirationThreadPoolSize());
-
-            if (newRLMConfig.remoteLogManagerFollowerThreadPoolSize() != oldRLMConfig.remoteLogManagerFollowerThreadPoolSize())
-                rlm.resizeFollowerThreadPool(newRLMConfig.remoteLogManagerFollowerThreadPoolSize());
-
-            if (newRLMConfig.remoteLogReaderThreads() != oldRLMConfig.remoteLogReaderThreads())
-                rlm.resizeReaderThreadPool(newRLMConfig.remoteLogReaderThreads());
+            maybeResize(oldRLMConfig, newRLMConfig, RemoteLogManagerConfig::remoteLogManagerCopierThreadPoolSize, rlm::resizeCopierThreadPool);
+            maybeResize(oldRLMConfig, newRLMConfig, RemoteLogManagerConfig::remoteLogManagerExpirationThreadPoolSize, rlm::resizeExpirationThreadPool);
+            maybeResize(oldRLMConfig, newRLMConfig, RemoteLogManagerConfig::remoteLogManagerFollowerThreadPoolSize, rlm::resizeFollowerThreadPool);
+            maybeResize(oldRLMConfig, newRLMConfig, RemoteLogManagerConfig::remoteLogReaderThreads, rlm::resizeReaderThreadPool);
         });
     }
 
@@ -129,7 +126,15 @@ public class DynamicRemoteLogConfig implements BrokerReconfigurable {
         long newValue = newConfig.getLong(name);
         if (oldValue != newValue) {
             update.accept(newValue);
-            log.info("Dynamic remote log manager config: {} updated, old value: {}, new value: {}", name, oldValue, newValue);
+            LOG.info("Dynamic remote log manager config: {} updated, old value: {}, new value: {}", name, oldValue, newValue);
+        }
+    }
+
+    private static void maybeResize(RemoteLogManagerConfig oldConfig, RemoteLogManagerConfig newConfig,
+                                    ToIntFunction<RemoteLogManagerConfig> size, IntConsumer resize) {
+        int newSize = size.applyAsInt(newConfig);
+        if (size.applyAsInt(oldConfig) != newSize) {
+            resize.accept(newSize);
         }
     }
 }
