@@ -38,6 +38,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.time.Duration;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -121,7 +123,7 @@ public class ApplicationEventHandlerTest {
     public void testAddThrowsWhenBackgroundThreadDead() {
         try (Metrics metrics = new Metrics();
              AsyncConsumerMetrics asyncConsumerMetrics = spy(new AsyncConsumerMetrics(metrics, "test-group"));
-             ApplicationEventHandler handler = newHandler(time, asyncConsumerMetrics)) {
+             ApplicationEventHandler handler = newEventHandler(time, asyncConsumerMetrics)) {
             handler.close(Duration.ZERO);
 
             KafkaException error = assertThrows(KafkaException.class,
@@ -140,7 +142,7 @@ public class ApplicationEventHandlerTest {
         Time systemTime = Time.SYSTEM;
         try (Metrics metrics = new Metrics();
              AsyncConsumerMetrics asyncConsumerMetrics = new AsyncConsumerMetrics(metrics, "test-group");
-             ApplicationEventHandler handler = newHandler(systemTime, asyncConsumerMetrics)) {
+             ApplicationEventHandler handler = newEventHandler(systemTime, asyncConsumerMetrics)) {
             long deadlineMs = systemTime.milliseconds() + 200;
             UpdatePatternSubscriptionEvent event = new UpdatePatternSubscriptionEvent(deadlineMs);
 
@@ -164,7 +166,7 @@ public class ApplicationEventHandlerTest {
     public void testAddAndGetFailsWhenBackgroundThreadStops() throws Exception {
         try (Metrics metrics = new Metrics();
              AsyncConsumerMetrics asyncConsumerMetrics = new AsyncConsumerMetrics(metrics, "test-group");
-             ApplicationEventHandler handler = newHandler(time, asyncConsumerMetrics)) {
+             ApplicationEventHandler handler = newEventHandler(time, asyncConsumerMetrics)) {
             // The deadline never passes within the test, so only the background thread's termination can end the wait.
             CompletableApplicationEvent<Void> event = new UpdatePatternSubscriptionEvent(Long.MAX_VALUE);
             ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -189,6 +191,39 @@ public class ApplicationEventHandlerTest {
     }
 
     /**
+     * The event is completed after the wait slice the caller is in has ended, and the background thread is gone by
+     * the time the caller notices that the slice ended. That is the sequence of a normal shutdown: the reaper
+     * completes the pending events during {@code cleanup()} right before the background thread exits. The caller has
+     * to receive the result that was produced in that window instead of an error about the thread that produced it,
+     * so the event's future is checked before the liveness of the background thread.
+     */
+    @Test
+    public void testAddAndGetReturnsResultWhenEventCompletesAsSliceEnds() throws Exception {
+        try (Metrics metrics = new Metrics();
+             AsyncConsumerMetrics asyncConsumerMetrics = new AsyncConsumerMetrics(metrics, "test-group");
+             ApplicationEventHandler handler = newEventHandler(time, asyncConsumerMetrics)) {
+            EventCompletedAsSliceEnds<Void> event = new EventCompletedAsSliceEnds<>(Long.MAX_VALUE);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                Future<Void> result = executor.submit(() -> handler.addAndGet(event));
+                assertTrue(event.awaitWaitingOnSlice(5, TimeUnit.SECONDS),
+                        "Expected the caller to be waiting for the event's result");
+
+                // Stop the background thread and complete the event while the caller is still waiting out its slice,
+                // then let the slice end: the caller sees an ended slice, a completed event and a thread that is no
+                // longer running, and it has to be given the result.
+                handler.close(Duration.ofSeconds(1));
+                event.future().complete(null);
+                event.endSlice();
+
+                assertNull(result.get(5, TimeUnit.SECONDS));
+            } finally {
+                executor.shutdownNow();
+            }
+        }
+    }
+
+    /**
      * An event that is already past its deadline when the wait starts is still given the chance to return the result
      * it already holds, which keeps calls such as {@code partitionsFor(topic, Duration.ZERO)} serving cached data.
      */
@@ -196,7 +231,7 @@ public class ApplicationEventHandlerTest {
     public void testAddAndGetReturnsResultWhenDeadlineAlreadyPassed() {
         try (Metrics metrics = new Metrics();
              AsyncConsumerMetrics asyncConsumerMetrics = new AsyncConsumerMetrics(metrics, "test-group");
-             ApplicationEventHandler handler = newHandler(time, asyncConsumerMetrics)) {
+             ApplicationEventHandler handler = newEventHandler(time, asyncConsumerMetrics)) {
             UpdatePatternSubscriptionEvent event = new UpdatePatternSubscriptionEvent(time.milliseconds() - 1000);
             event.future().complete(null);
 
@@ -211,7 +246,7 @@ public class ApplicationEventHandlerTest {
     public void testAddAndGetReturnsResultWhenEventCompletes() throws Exception {
         try (Metrics metrics = new Metrics();
              AsyncConsumerMetrics asyncConsumerMetrics = new AsyncConsumerMetrics(metrics, "test-group");
-             ApplicationEventHandler handler = newHandler(time, asyncConsumerMetrics)) {
+             ApplicationEventHandler handler = newEventHandler(time, asyncConsumerMetrics)) {
             CompletableApplicationEvent<Void> event = new UpdatePatternSubscriptionEvent(Long.MAX_VALUE);
             ExecutorService executor = Executors.newSingleThreadExecutor();
             try {
@@ -233,7 +268,7 @@ public class ApplicationEventHandlerTest {
     public void testAddAndGetPropagatesEventTimeout() {
         try (Metrics metrics = new Metrics();
              AsyncConsumerMetrics asyncConsumerMetrics = new AsyncConsumerMetrics(metrics, "test-group");
-             ApplicationEventHandler handler = newHandler(time, asyncConsumerMetrics)) {
+             ApplicationEventHandler handler = newEventHandler(time, asyncConsumerMetrics)) {
             UpdatePatternSubscriptionEvent event = new UpdatePatternSubscriptionEvent(Long.MAX_VALUE);
             event.future().completeExceptionally(new TimeoutException("event expired"));
 
@@ -242,8 +277,8 @@ public class ApplicationEventHandlerTest {
         }
     }
 
-    private ApplicationEventHandler newHandler(final Time handlerTime,
-                                               final AsyncConsumerMetrics asyncConsumerMetrics) {
+    private ApplicationEventHandler newEventHandler(final Time handlerTime,
+                                                    final AsyncConsumerMetrics asyncConsumerMetrics) {
         return new ApplicationEventHandler(
                 new LogContext(),
                 handlerTime,
@@ -255,6 +290,45 @@ public class ApplicationEventHandlerTest {
                 () -> requestManagers,
                 asyncConsumerMetrics
         );
+    }
+
+    /**
+     * Event whose future holds the result back while the wait slice it is waited on is running, so that the result
+     * arrives in the instant the slice ends on every run instead of depending on thread timing. The event is
+     * completed and the slice is ended separately by the test, which lets it put the completion of the event and
+     * the end of the slice on either side of the point where the caller gives up on the slice.
+     */
+    private static final class EventCompletedAsSliceEnds<T> extends CompletableApplicationEvent<T> {
+
+        private final CountDownLatch waitingOnSlice = new CountDownLatch(1);
+        private final CountDownLatch sliceEnded = new CountDownLatch(1);
+        private final CompletableFuture<T> future = new CompletableFuture<T>() {
+            @Override
+            public T get(final long timeout, final TimeUnit unit)
+                    throws InterruptedException, ExecutionException, java.util.concurrent.TimeoutException {
+                waitingOnSlice.countDown();
+                sliceEnded.await();
+                // The slice ends here, without having seen the result the event holds by then.
+                throw new java.util.concurrent.TimeoutException();
+            }
+        };
+
+        private EventCompletedAsSliceEnds(final long deadlineMs) {
+            super(Type.UPDATE_SUBSCRIPTION_METADATA, deadlineMs);
+        }
+
+        @Override
+        public CompletableFuture<T> future() {
+            return future;
+        }
+
+        private boolean awaitWaitingOnSlice(final long timeout, final TimeUnit unit) throws InterruptedException {
+            return waitingOnSlice.await(timeout, unit);
+        }
+
+        private void endSlice() {
+            sliceEnded.countDown();
+        }
     }
 
     private <T extends Throwable> T assertInitializeResourcesError(Class<T> exceptionClass,

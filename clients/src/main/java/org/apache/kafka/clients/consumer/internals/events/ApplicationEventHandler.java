@@ -177,6 +177,13 @@ public class ApplicationEventHandler implements Closeable {
      * An event whose deadline has already passed is still given a single slice, so that an event the background
      * thread is about to complete is not failed before its result can be returned.
      *
+     * <p/>
+     *
+     * The liveness check interval is a floor on the length of a single slice: an event whose deadline is less than
+     * {@link #NETWORK_THREAD_LIVENESS_CHECK_INTERVAL_MS} away still waits out a full interval before the slice ends.
+     * Such an event can therefore be waited on for up to one interval past its own deadline, and the
+     * {@link TimeoutException} it gets then reports that earlier deadline.
+     *
      * @param event Event whose {@link CompletableApplicationEvent#future() future} holds the result
      * @return      Value that is the result of the event
      * @param <T>   Type of return value of the event
@@ -202,6 +209,12 @@ public class ApplicationEventHandler implements Closeable {
                 return ConsumerUtils.getResult(event.future(),
                         Math.min(remainingMs, NETWORK_THREAD_LIVENESS_CHECK_INTERVAL_MS));
             } catch (TimeoutException e) {
+                // The slice can end just after the event is completed, which is the normal shutdown sequence: the
+                // reaper completes the pending events during cleanup() right before the background thread exits.
+                // The result produced in that window has to be returned, so the future is checked for it before the
+                // thread is declared gone.
+                if (event.future().isDone())
+                    return ConsumerUtils.getResult(event.future());
                 if (!networkThread.isAlive()) {
                     throw new KafkaException(String.format("The consumer background thread is not running and " +
                             "cannot process requests, so application event %s cannot be completed. Check the client " +
