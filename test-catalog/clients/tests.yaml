@@ -1439,6 +1439,7 @@ org.apache.kafka.clients.consumer.internals.CompletedFetchTest:
 - testNoRecordsInFetch
 - testSimple
 org.apache.kafka.clients.consumer.internals.ConsumerHeartbeatRequestManagerTest:
+- successfulResponse
 - testConsumerAcksReconciledAssignmentAfterAckLost
 - testDisconnect
 - testFailureOnFatalException
@@ -1476,6 +1477,7 @@ org.apache.kafka.clients.consumer.internals.ConsumerHeartbeatRequestManagerTest:
 - testSkippingHeartbeat
 - testSuccessfulHeartbeatTiming
 - testTimerNotDue
+- testUnexpectedErrorWhileFailingMemberIsLogged
 - testUnsupportedVersionFromBroker
 - testUnsupportedVersionFromClient
 - testValidateConsumerGroupHeartbeatRequest
@@ -2648,6 +2650,7 @@ org.apache.kafka.clients.consumer.internals.ShareFetchTest:
 - testRecordsOmitsPartitionWithOnlyGaps
 - testRecordsOnlyIncludesUnacknowledgedRecords
 org.apache.kafka.clients.consumer.internals.ShareHeartbeatRequestManagerTest:
+- successfulResponse
 - testDisconnect
 - testFailureOnFatalException
 - testFencedMemberStopHeartbeatUntilItReleasesAssignmentToRejoin
@@ -2676,6 +2679,7 @@ org.apache.kafka.clients.consumer.internals.ShareHeartbeatRequestManagerTest:
 - testSkippingHeartbeat
 - testSuccessfulHeartbeatTiming
 - testTimerNotDue
+- testUnexpectedErrorWhileFailingMemberIsLogged
 - testUnsupportedVersionGeneratedOnTheBroker
 - testUnsupportedVersionGeneratedOnTheClient
 - testisExpiredByUsedForLogging
@@ -2762,6 +2766,7 @@ org.apache.kafka.clients.consumer.internals.ShareSubscriptionStateTest:
 - testSubscribeToEmptySetStillMarksSubscribed
 - testUnsubscribeClearsAllState
 org.apache.kafka.clients.consumer.internals.StreamsGroupHeartbeatRequestManagerTest:
+- successfulResponse
 - testActiveTaskFinishedRestoringTriggersSend
 - testActiveTaskNotInLastSentOffsetsDoesNotTriggerSend
 - testActiveTaskStartedRestoringTriggersSend
@@ -2842,6 +2847,7 @@ org.apache.kafka.clients.consumer.internals.StreamsGroupHeartbeatRequestManagerT
 - testTaskOffsetsResentAfterReset
 - testTaskOffsetsResentWhenChangedAcrossInterval
 - testTopicAuthorizationFailedErrorResponse
+- testUnexpectedErrorWhileFailingMemberIsLogged
 - testUnknownStatusCodeFailsMemberFatally
 - testUnsupportedVersionFailureWhileSending
 org.apache.kafka.clients.consumer.internals.StreamsGroupTopologyDescriptionRequestManagerTest:
