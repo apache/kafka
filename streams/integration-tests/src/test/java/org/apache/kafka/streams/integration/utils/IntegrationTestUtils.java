@@ -50,7 +50,6 @@ import org.apache.kafka.streams.processor.StateRestoreListener;
 import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.internals.StreamThread;
 import org.apache.kafka.streams.processor.internals.ThreadStateTransitionValidator;
-import org.apache.kafka.streams.processor.internals.namedtopology.KafkaStreamsNamedTopologyWrapper;
 import org.apache.kafka.streams.query.FailureReason;
 import org.apache.kafka.streams.query.QueryResult;
 import org.apache.kafka.streams.query.StateQueryRequest;
@@ -1052,18 +1051,11 @@ public class IntegrationTestUtils {
         }
     }
 
-    @SuppressWarnings("deprecation")
     private static StateListener getStateListener(final KafkaStreams streams) {
         try {
-            if (streams instanceof KafkaStreamsNamedTopologyWrapper) {
-                final Field field = streams.getClass().getSuperclass().getDeclaredField("stateListener");
-                field.setAccessible(true);
-                return (StateListener) field.get(streams);
-            } else {
-                final Field field = streams.getClass().getDeclaredField("stateListener");
-                field.setAccessible(true);
-                return (StateListener) field.get(streams);
-            }
+            final Field field = streams.getClass().getDeclaredField("stateListener");
+            field.setAccessible(true);
+            return (StateListener) field.get(streams);
         } catch (final IllegalAccessException | NoSuchFieldException e) {
             throw new RuntimeException("Failed to get StateListener through reflection", e);
         }
@@ -1407,7 +1399,7 @@ public class IntegrationTestUtils {
         @Override
         public void onBatchRestored(final TopicPartition topicPartition,
                                     final String storeName,
-                                    final long batchEndOffset,
+                                    final long lastBatchOffset,
                                     final long numRestored) {
             changelogToTotalNumRestored.get(topicPartition).addAndGet(numRestored);
         }
@@ -1446,12 +1438,12 @@ public class IntegrationTestUtils {
         }
 
         @Override
-        public void onBatchLoaded(final TopicPartition topicPartition, final String storeName, final TaskId taskId, final long batchEndOffset, final long batchSize, final long currentEndOffset) {
+        public void onBatchLoaded(final TopicPartition topicPartition, final String storeName, final TaskId taskId, final long lastBatchOffset, final long batchSize, final long lastChangelogOffset) {
 
         }
 
         @Override
-        public void onUpdateSuspended(final TopicPartition topicPartition, final String storeName, final long storeOffset, final long currentEndOffset, final SuspendReason reason) {
+        public void onUpdateSuspended(final TopicPartition topicPartition, final String storeName, final long storeOffset, final long lastChangelogOffset, final SuspendReason reason) {
             if (reason.equals(SuspendReason.PROMOTED)) {
                 promotedPartitions.add(topicPartition);
             }
