@@ -50,6 +50,7 @@ import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.TopicPartitionInfo;
+import org.apache.kafka.common.errors.GroupAuthorizationException;
 import org.apache.kafka.common.errors.GroupIdNotFoundException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
 import org.apache.kafka.common.internals.KafkaFutureImpl;
@@ -198,6 +199,33 @@ public class StreamsGroupCommandTest {
             assertTrue(output.getKey().isBlank());
             assertTrue(output.getValue().contains("Option \"[all-input-topics]\" can't be used with option \"[input-topic]\""));
             exit.verify(() -> Exit.exit(eq(1), anyString()));
+            factory.verifyNoInteractions();
+        }
+    }
+
+    private static Stream<Arguments> invalidResetOptions() {
+        return Stream.of(
+            Arguments.of(List.of("--dry-run", "--all-input-topics"), "requires one of the following scenarios"),
+            Arguments.of(List.of("--dry-run", "--to-earliest"), "One of the reset scopes should be defined"),
+            Arguments.of(List.of("--execute", "--all-input-topics", "--to-earliest", "--delete-all-internal-topics",
+                "--delete-internal-topic", "app-store-changelog"),
+                "Option \"[delete-all-internal-topics]\" can't be used with option \"[delete-internal-topic]\"")
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidResetOptions")
+    public void testResetRejectsInvalidArgumentsBeforeCreatingAdmin(List<String> suppliedOptions, String expectedError) {
+        try (MockedStatic<Exit> exit = mockStatic(Exit.class);
+             MockedStatic<Admin> factory = mockStatic(Admin.class)) {
+            exit.when(() -> Exit.exit(eq(1), anyString())).thenThrow(new IllegalArgumentException("Incomplete reset options"));
+            List<String> args = new ArrayList<>(List.of("--bootstrap-server", BOOTSTRAP_SERVERS,
+                "--reset-offsets", "--all-groups", "--export"));
+            args.addAll(suppliedOptions);
+            Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
+                assertEquals(1, StreamsGroupCommand.execute(args.toArray(String[]::new))));
+            assertTrue(output.getKey().isBlank());
+            assertTrue(output.getValue().contains(expectedError));
             factory.verifyNoInteractions();
         }
     }
@@ -718,13 +746,15 @@ public class StreamsGroupCommandTest {
         String secondInternal = "app-second-store-changelog";
         return Stream.of(
             Arguments.of("two successful groups", GroupState.EMPTY, List.of(),
-                List.of(secondInternal, secondInternal), List.of(secondInternal), "", false),
+                List.of(secondInternal, secondInternal), List.of(secondInternal), "", false, false),
             Arguments.of("owning group is active", GroupState.STABLE, List.of(),
-                List.of(secondInternal), List.of(), "current state is Stable", false),
+                List.of(secondInternal), List.of(), "current state is Stable", false, false),
             Arguments.of("unassigned topic across all groups", GroupState.EMPTY, List.of(),
-                List.of(secondInternal, "unrelated"), List.of(secondInternal), "does not belong to any selected Streams group", true),
+                List.of(secondInternal, "unrelated"), List.of(secondInternal), "does not belong to any selected Streams group", true, false),
             Arguments.of("ambiguous ownership", GroupState.STABLE, List.of(secondInternal),
-                List.of(secondInternal), List.of(), "multiple selected groups", false)
+                List.of(secondInternal), List.of(), "multiple selected groups", false, false),
+            Arguments.of("selected topology unavailable", GroupState.EMPTY, List.of("app-store-changelog"),
+                List.of("app-store-changelog"), List.of(), "topology is unavailable for group", false, true)
         );
     }
 
@@ -737,7 +767,8 @@ public class StreamsGroupCommandTest {
         List<String> requestedTopics,
         List<String> expectedDeletion,
         String expectedError,
-        boolean useAllGroups
+        boolean useAllGroups,
+        boolean secondTopologyUnavailable
     ) {
         String first = "app";
         String second = "app-second";
@@ -745,7 +776,14 @@ public class StreamsGroupCommandTest {
         Admin admin = mock(Admin.class);
         Map<String, KafkaFuture<StreamsGroupDescription>> descriptions = new LinkedHashMap<>();
         descriptions.putAll(describeStreamsResult(first, GroupState.EMPTY, List.of(sourceTopic), firstInternalTopics).describedGroups());
-        descriptions.putAll(describeStreamsResult(second, secondState, List.of(sourceTopic), List.of("app-second-store-changelog")).describedGroups());
+        if (secondTopologyUnavailable) {
+            KafkaFutureImpl<StreamsGroupDescription> failedDescription = new KafkaFutureImpl<>();
+            failedDescription.completeExceptionally(GroupAuthorizationException.forGroupId(second));
+            descriptions.put(second, failedDescription);
+        } else {
+            descriptions.putAll(describeStreamsResult(second, secondState, List.of(sourceTopic),
+                List.of("app-second-store-changelog")).describedGroups());
+        }
         when(admin.describeStreamsGroups(eq(List.of(first, second)), any(DescribeStreamsGroupsOptions.class)))
             .thenReturn(new DescribeStreamsGroupsResult(descriptions));
         if (useAllGroups) {
@@ -778,7 +816,7 @@ public class StreamsGroupCommandTest {
             Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(
                 () -> assertEquals(expectedError.isEmpty() ? 0 : 1, StreamsGroupCommand.execute(args.toArray(String[]::new)), scenario));
             List<String> expectedOutput = new ArrayList<>(List.of(first + "," + sourceTopic + ",0,100"));
-            if (secondState == GroupState.EMPTY) {
+            if (secondState == GroupState.EMPTY && !secondTopologyUnavailable) {
                 expectedOutput.add(second + "," + sourceTopic + ",0,100");
             }
             assertEquals(expectedOutput, output.getKey().strip().lines().sorted().toList());
@@ -792,6 +830,44 @@ public class StreamsGroupCommandTest {
             if (!expectedDeletion.isEmpty()) {
                 verify(admin).deleteTopics(eq(expectedDeletion), any(DeleteTopicsOptions.class));
             }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"app-source-changelog", "unrelated"})
+    public void testSingleGroupResetDeletesOnlyNamedInternalTopics(String unsafeTopic) {
+        String group = "app";
+        String sourceTopic = "app-source-changelog";
+        String internalTopic = "app-store-changelog";
+        TopicPartition partition = new TopicPartition(sourceTopic, 0);
+        Admin admin = mock(Admin.class);
+        when(admin.describeStreamsGroups(eq(List.of(group)), any(DescribeStreamsGroupsOptions.class)))
+            .thenReturn(describeStreamsResult(group, GroupState.EMPTY, List.of(sourceTopic), List.of(internalTopic)));
+        DescribeTopicsResult topics = mock(DescribeTopicsResult.class);
+        TopicDescription source = new TopicDescription(sourceTopic, false,
+            List.of(new TopicPartitionInfo(0, new Node(0, "localhost", 9092), List.of(), List.of())));
+        when(topics.topicNameValues()).thenReturn(Map.of(sourceTopic, completedFuture(source)));
+        when(admin.describeTopics(eq(Set.of(sourceTopic)), any(DescribeTopicsOptions.class))).thenReturn(topics);
+        when(admin.listOffsets(anyMap(), any(ListOffsetsOptions.class))).thenReturn(new ListOffsetsResult(Map.of(
+            partition, completedFuture(new ListOffsetsResult.ListOffsetsResultInfo(0, -1, Optional.empty())))));
+        AlterStreamsGroupOffsetsResult altered = mock(AlterStreamsGroupOffsetsResult.class);
+        when(altered.all()).thenReturn(completedFuture(null));
+        when(admin.alterStreamsGroupOffsets(eq(group), anyMap(), any(AlterStreamsGroupOffsetsOptions.class))).thenReturn(altered);
+        DeleteTopicsResult deleted = mock(DeleteTopicsResult.class);
+        when(deleted.all()).thenReturn(completedFuture(null));
+        when(admin.deleteTopics(anyCollection(), any(DeleteTopicsOptions.class))).thenReturn(deleted);
+
+        try (MockedStatic<Admin> factory = mockStatic(Admin.class)) {
+            factory.when(() -> Admin.create(any(Properties.class))).thenReturn(admin);
+            String[] args = {"--bootstrap-server", BOOTSTRAP_SERVERS, "--reset-offsets", "--group", group,
+                "--all-input-topics", "--to-earliest", "--execute", "--export",
+                "--delete-internal-topic", unsafeTopic, "--delete-internal-topic", internalTopic};
+            Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(
+                () -> assertEquals(1, StreamsGroupCommand.execute(args)));
+            assertEquals(sourceTopic + ",0,0", output.getKey().strip());
+            assertTrue(output.getValue().contains(unsafeTopic));
+            verify(admin).deleteTopics(anyCollection(), any(DeleteTopicsOptions.class));
+            verify(admin).deleteTopics(eq(List.of(internalTopic)), any(DeleteTopicsOptions.class));
         }
     }
 

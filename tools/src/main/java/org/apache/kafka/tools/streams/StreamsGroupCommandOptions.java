@@ -286,6 +286,12 @@ public class StreamsGroupCommandOptions extends CommandDefaultOptions {
             CommandLineUtils.printUsageAndExit(parser,
                 "Option " + resetOffsetsOpt + " takes one of these options: " + allGroupSelectionScopeOpts.stream().map(Object::toString).sorted().collect(Collectors.joining(", ")));
 
+        if (allResetOffsetScenarioOpts.stream().noneMatch(options::has))
+            CommandLineUtils.printUsageAndExit(parser, "Option '" + resetOffsetsOpt + "' requires one of the following scenarios: " + allResetOffsetScenarioOpts);
+
+        if (!options.has(resetFromFileOpt) && !options.has(allInputTopicsOpt) && !options.has(inputTopicOpt))
+            CommandLineUtils.printUsageAndExit(parser, "One of the reset scopes should be defined: --all-input-topics, --input-topic.");
+
         CommandLineUtils.checkInvalidArgs(parser, options, allInputTopicsOpt, inputTopicOpt);
         CommandLineUtils.checkInvalidArgs(parser, options, resetToOffsetOpt, minus(allResetOffsetScenarioOpts, resetToOffsetOpt));
         CommandLineUtils.checkInvalidArgs(parser, options, resetToDatetimeOpt, minus(allResetOffsetScenarioOpts, resetToDatetimeOpt));
@@ -308,6 +314,7 @@ public class StreamsGroupCommandOptions extends CommandDefaultOptions {
     }
 
     private void checkDeleteInternalTopicsArgs() {
+        CommandLineUtils.checkInvalidArgs(parser, options, deleteAllInternalTopicsOpt, deleteInternalTopicOpt);
         if (options.has(deleteAllInternalTopicsOpt)) {
             checkDeleteAllInternalTopicsArgs();
         } else if (options.has(deleteInternalTopicOpt) && (!options.has(resetOffsetsOpt) || !options.has(executeOpt))) {

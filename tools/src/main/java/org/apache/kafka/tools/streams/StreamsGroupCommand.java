@@ -604,6 +604,7 @@ public class StreamsGroupCommand {
             Set<String> explicitTopics = new LinkedHashSet<>(opts.options.valuesOf(opts.deleteInternalTopicOpt));
             boolean matchExplicitTopics = shouldMatchNamedInternalTopics(groupIds);
             Map<String, List<String>> groupsByTopic = new HashMap<>();
+            Map<String, Throwable> descriptionErrors = new HashMap<>();
             if (!groupIds.isEmpty()) {
                 Map<String, KafkaFuture<StreamsGroupDescription>> streamsGroups = adminClient.describeStreamsGroups(
                     groupIds,
@@ -628,8 +629,7 @@ public class StreamsGroupCommand {
                                     resetOffsetsForInactiveGroup(groupId, Optional.of(description), dryRun, resetPlanCsv);
                                 result.put(groupId, offsets);
                                 if (!dryRun && !offsets.isEmpty() && !matchExplicitTopics) {
-                                    Collection<String> topics = deleteAllInternalTopics ? internalTopics(description, System.err) : explicitTopics;
-                                    deletionFailed |= !deleteInternalTopicsAfterReset(groupId, topics);
+                                    deletionFailed |= !deleteSingleGroupInternalTopics(description, deleteAllInternalTopics, explicitTopics);
                                 }
                                 break;
                             default:
@@ -642,13 +642,14 @@ public class StreamsGroupCommand {
                         if (ee.getCause() instanceof GroupIdNotFoundException && opts.options.has(opts.groupOpt)) {
                             result.put(groupId, resetOffsetsForInactiveGroup(groupId, Optional.empty(), dryRun, resetPlanCsv));
                         } else {
+                            descriptionErrors.put(groupId, ee.getCause());
                             result.put(groupId, failedReset(groupId, ee));
                         }
                     }
                 }
             }
             if (matchExplicitTopics && !dryRun) {
-                deletionFailed |= !deleteExplicitInternalTopics(explicitTopics, groupsByTopic, result);
+                deletionFailed |= !deleteExplicitInternalTopics(explicitTopics, groupsByTopic, result, descriptionErrors);
             }
             return new ResetResult(result, deletionFailed);
         }
@@ -656,8 +657,18 @@ public class StreamsGroupCommand {
         private boolean deleteExplicitInternalTopics(
             Set<String> requestedTopics,
             Map<String, List<String>> groupsByTopic,
-            Map<String, Map<TopicPartition, OffsetAndMetadata>> resetOffsets
+            Map<String, Map<TopicPartition, OffsetAndMetadata>> resetOffsets,
+            Map<String, Throwable> descriptionErrors
         ) {
+            List<String> unknownTopologies = descriptionErrors.entrySet().stream()
+                .filter(group -> !(group.getValue() instanceof GroupIdNotFoundException))
+                .map(Map.Entry::getKey)
+                .sorted()
+                .toList();
+            if (!unknownTopologies.isEmpty()) {
+                System.err.println("Cannot delete named internal topics because topology is unavailable for group(s): " + String.join(", ", unknownTopologies));
+                return false;
+            }
             boolean success = true;
             Map<String, List<String>> topicsByGroup = new HashMap<>();
             for (String topic : requestedTopics) {
@@ -684,6 +695,29 @@ public class StreamsGroupCommand {
                 throw new RuntimeException(e);
             }
             return success;
+        }
+
+        private boolean deleteSingleGroupInternalTopics(
+            StreamsGroupDescription description,
+            boolean deleteAllInternalTopics,
+            Set<String> explicitTopics
+        ) throws InterruptedException {
+            String groupId = description.groupId();
+            if (deleteAllInternalTopics) {
+                return deleteInternalTopicsAfterReset(groupId, internalTopics(description, System.err));
+            }
+            if (explicitTopics.isEmpty()) {
+                return true;
+            }
+            Set<String> sourceTopics = inputTopics(description);
+            List<String> eligible = explicitTopics.stream().filter(topic -> {
+                if (isInferredInternalTopic(topic, groupId) && !sourceTopics.contains(topic)) {
+                    return true;
+                }
+                System.err.println("Topic '" + topic + "' is not safe to delete as an internal topic of group '" + groupId + "'.");
+                return false;
+            }).toList();
+            return deleteInternalTopicsAfterReset(groupId, eligible) && eligible.size() == explicitTopics.size();
         }
 
         private boolean deleteInternalTopicsAfterReset(String groupId, Collection<String> internalTopics) throws InterruptedException {

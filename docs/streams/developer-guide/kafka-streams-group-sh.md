@@ -174,12 +174,12 @@ Delete broker-side Streams metadata for a group and optionally remove internal t
     * `--shift-by <n>` (±) can only shift committed offsets. With `--input-topic`, the command warns for each selected partition it skips because no offset is committed. With `--all-input-topics`, it selects only source partitions with committed offsets and reports a failure if there are none.
     * `--from-file` (CSV) uses the file as the reset scope unless explicit input topics are selected. Each row must contain a topic, a partition, and an offset. Rows in the four-column format must also contain a group ID. The command rejects a malformed file before making any changes. After a file passes CSV validation, a reset can still succeed for some groups and fail for others.
 Scope:
-    * `--all-input-topics` or one or more `--input-topic <name>` selections.
+    * Choose `--all-input-topics` or one or more `--input-topic <name>` selections. When using `--from-file`, the input selection is optional.
     * Before first start, reserve an unused application ID for the application, specify it with `--group`, and select partitions with `--input-topic` or `--from-file`. After an initialization with `--execute`, start and stop the application before resetting again.
 Safety:
     * Requires `--dry-run` or `--execute`.
     * If `--execute` returns exit code 1, some offsets may already have changed. An offset write can succeed for some partitions in a group even if it fails for others. The CSV result omits groups whose offset write failed.
-    * For an existing inactive Streams group, with `--execute` optionally pass `--delete-internal-topic <name>` or `--delete-all-internal-topics` to delete internal topics. With multiple groups or `--all-groups`, the named topic must match exactly one selected group's topology and that group's offset reset must succeed.
+    * For an existing inactive Streams group, with `--execute` you can repeat `--delete-internal-topic <name>` to name topics, or use `--delete-all-internal-topics` to delete all internal topics. A named topic must follow the group's internal naming convention and cannot be one of its inputs. With multiple groups or `--all-groups`, the named topic must match exactly one selected group's topology and that group's offset reset must succeed. If a selected group's topology is unavailable, the command skips named topic deletion.
   * `--delete-offsets`: Delete offsets for `--all-input-topics` or specific `--input-topic` names.
   * `--delete`: Delete Streams group metadata; optionally pass `--delete-all-internal-topics` to delete all internal topics.
 
