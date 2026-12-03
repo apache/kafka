@@ -1616,6 +1616,30 @@ public class LogLoaderTest {
     }
 
     @Test
+    public void testAppendAsFollowerPreservesUnverifiedRecoveryTailAcrossEmptyFetch() throws IOException {
+        LogConfig logConfig = new LogTestUtils.LogConfigBuilder().build();
+        UnifiedLog log = createLog(logDir, logConfig);
+        LogTestUtils.appendNonTransactionalAsLeader(log, 5);
+        log.close();
+
+        UnifiedLog reloadedLog = createLog(logDir, logConfig, 2L, false);
+        assertTrue(reloadedLog.unverifiedRecoveryStartOffset().isPresent());
+
+        // An empty fetch response (e.g. the leader currently has nothing new) reaches appendAsFollower
+        // too and returns normally with no records written. It must not consume the marker, or a later
+        // genuinely conflicting batch would be treated as fatal instead of being reconciled.
+        reloadedLog.appendAsFollower(MemoryRecords.EMPTY, 0);
+        assertTrue(reloadedLog.unverifiedRecoveryStartOffset().isPresent(),
+                "An empty follower append must not clear the unverified-recovery-tail marker");
+
+        // The marker must still be present and usable when the real conflict arrives afterward.
+        assertThrows(UnexpectedAppendOffsetException.class,
+                () -> reloadedLog.appendAsFollower(singletonRecordsWithLeaderEpoch("v".getBytes(), 0, 3L), 0));
+        assertTrue(reloadedLog.unverifiedRecoveryStartOffset().isPresent(),
+                "The marker must survive an empty fetch followed by a conflicting batch");
+    }
+
+    @Test
     public void testRecoverLastSegmentWithNoSnapshots() throws IOException {
         LogConfig logConfig = new LogTestUtils.LogConfigBuilder()
                 .segmentBytes(128 * 5)

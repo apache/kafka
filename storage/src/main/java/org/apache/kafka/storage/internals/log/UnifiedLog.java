@@ -1125,11 +1125,17 @@ public class UnifiedLog implements AutoCloseable {
                       true,
                       RecordBatch.CURRENT_MAGIC_VALUE,
                       TransactionVersion.TV_UNKNOWN);
-        // A successful follower append means the leader has now vouched for data at and beyond this
-        // append offsets; the narrow post-recovery reconciliation window this marker guards is over.
-        // If append() above threw (e.g. UnexpectedAppendOffsetException), the marker is left intact so
-        // the caller (Partition#appendRecordsToFollowerOrFutureReplica) can still consult it.
-        clearUnverifiedRecoveryTail();
+        // An empty fetch response (no new records from the leader) reaches analyzeAndValidateRecords()
+        // and returns here with validBytes() <= 0 without ever exercising the offset check in append();
+        // it proves nothing about the unverified recovery tail and must not consume this one-shot
+        // marker. Only a follower append that actually wrote records means the leader has vouched for
+        // data at and beyond this append's offsets, closing the narrow post-recovery reconciliation
+        // window this marker guards. If append() above threw (e.g. UnexpectedAppendOffsetException),
+        // the marker is left intact so the caller (Partition#appendRecordsToFollowerOrFutureReplica)
+        // can still consult it.
+        if (appendInfo.validBytes() > 0) {
+            clearUnverifiedRecoveryTail();
+        }
         return appendInfo;
     }
 
