@@ -1682,7 +1682,8 @@ public class SaslAuthenticatorTest {
         failPlainAuthentication("a", delayedClosingChannels, 1);
         Object a = delayedClosingChannels.keySet().iterator().next();
         time.sleep(1);
-        selector.connect("b", new InetSocketAddress("localhost", server.port()), BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect("b", new InetSocketAddress("localhost", server.port()), BUFFER_SIZE, BUFFER_SIZE,
+                NetworkTestUtils.CLIENT_INSTANCE_ID);
         failPlainAuthentication("b", delayedClosingChannels, 2);
         Object b = delayedClosingChannels.keySet().stream().filter(id -> !id.equals(a)).findFirst().get();
 
