@@ -50,8 +50,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Tests the deprecated {@code subscribe} overloads that take a {@link ConsumerRebalanceListener}.
- * Remove this class together with those overloads in 5.0.
+ * Tests the deprecated {@link ConsumerRebalanceListener} and the deprecated {@code subscribe} overloads that take it.
+ * Remove this class together with them in 5.0.
  */
 @ClusterTestDefaults(
     types = {Type.KRAFT},
@@ -212,16 +212,16 @@ public class PlaintextConsumerDeprecatedSubscribeTest {
     }
 
     @ClusterTest
-    public void testClassicConsumerSubscribeWithListenerOverridingTwoArgCallbacks() throws InterruptedException {
-        testSubscribeWithListenerOverridingTwoArgCallbacks(CLASSIC);
+    public void testClassicConsumerListenerOverridingTwoArgCallbacks() throws InterruptedException {
+        testListenerOverridingTwoArgCallbacks(CLASSIC);
     }
 
     @ClusterTest
-    public void testAsyncConsumerSubscribeWithListenerOverridingTwoArgCallbacks() throws InterruptedException {
-        testSubscribeWithListenerOverridingTwoArgCallbacks(CONSUMER);
+    public void testAsyncConsumerListenerOverridingTwoArgCallbacks() throws InterruptedException {
+        testListenerOverridingTwoArgCallbacks(CONSUMER);
     }
 
-    private void testSubscribeWithListenerOverridingTwoArgCallbacks(GroupProtocol groupProtocol) throws InterruptedException {
+    private void testListenerOverridingTwoArgCallbacks(GroupProtocol groupProtocol) throws InterruptedException {
         var partitionsAssigned = new AtomicBoolean(false);
         var partitionsRevoked = new AtomicBoolean(false);
         var oneArgCallbackInvoked = new AtomicBoolean(false);
@@ -251,7 +251,8 @@ public class PlaintextConsumerDeprecatedSubscribeTest {
             }
         };
         try (var consumer = createConsumer(groupProtocol)) {
-            consumer.subscribe(List.of(topic), listener);
+            consumer.setRebalanceListener(listener);
+            consumer.subscribe(List.of(topic));
             ClientsTestUtils.pollUntilTrue(
                 consumer,
                 partitionsAssigned::get,
@@ -260,6 +261,81 @@ public class PlaintextConsumerDeprecatedSubscribeTest {
 
             consumer.unsubscribe();
             assertTrue(partitionsRevoked.get());
+            assertFalse(oneArgCallbackInvoked.get());
+        }
+    }
+
+    @ClusterTest
+    public void testClassicConsumerListenerOverridingTwoArgCallbacksOnPartitionsLost() throws InterruptedException {
+        testListenerOverridingTwoArgCallbacksOnPartitionsLost(CLASSIC);
+    }
+
+    @ClusterTest(serverProperties = {
+        @ClusterConfigProperty(key = CONSUMER_GROUP_HEARTBEAT_INTERVAL_MS_CONFIG, value = "500"),
+        @ClusterConfigProperty(key = CONSUMER_GROUP_MIN_HEARTBEAT_INTERVAL_MS_CONFIG, value = "500")
+    })
+    public void testAsyncConsumerListenerOverridingTwoArgCallbacksOnPartitionsLost() throws InterruptedException {
+        testListenerOverridingTwoArgCallbacksOnPartitionsLost(CONSUMER);
+    }
+
+    private void testListenerOverridingTwoArgCallbacksOnPartitionsLost(GroupProtocol groupProtocol) throws InterruptedException {
+        var partitionsAssigned = new AtomicBoolean(false);
+        var partitionsLost = new AtomicBoolean(false);
+        var oneArgCallbackInvoked = new AtomicBoolean(false);
+        var listener = new ConsumerRebalanceListener() {
+            @Override
+            public void onPartitionsAssigned(Collection<TopicPartition> partitions) {
+                oneArgCallbackInvoked.set(true);
+            }
+
+            @Override
+            public void onPartitionsRevoked(Collection<TopicPartition> partitions) {
+                oneArgCallbackInvoked.set(true);
+            }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions) {
+                oneArgCallbackInvoked.set(true);
+            }
+
+            @Override
+            public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                if (partitions.contains(tp)) {
+                    partitionsAssigned.set(true);
+                }
+            }
+
+            @Override
+            public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+            }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                if (partitions.contains(tp)) {
+                    partitionsLost.set(true);
+                }
+            }
+        };
+        try (Consumer<byte[], byte[]> consumer = cluster.consumer(Map.of(
+            GROUP_PROTOCOL_CONFIG, groupProtocol.name().toLowerCase(Locale.ROOT),
+            ENABLE_AUTO_COMMIT_CONFIG, "false",
+            MAX_POLL_INTERVAL_MS_CONFIG, "1000"
+        ))) {
+            consumer.setRebalanceListener(listener);
+            consumer.subscribe(List.of(topic));
+            ClientsTestUtils.pollUntilTrue(
+                consumer,
+                partitionsAssigned::get,
+                "Timed out before onPartitionsAssigned was invoked"
+            );
+
+            // Exceed max.poll.interval.ms so the consumer leaves the group and its partitions are lost
+            TimeUnit.MILLISECONDS.sleep(3000);
+            ClientsTestUtils.pollUntilTrue(
+                consumer,
+                partitionsLost::get,
+                "Timed out before onPartitionsLost was invoked"
+            );
             assertFalse(oneArgCallbackInvoked.get());
         }
     }
