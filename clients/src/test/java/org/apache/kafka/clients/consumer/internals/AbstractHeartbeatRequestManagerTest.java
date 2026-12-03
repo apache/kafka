@@ -19,6 +19,8 @@ package org.apache.kafka.clients.consumer.internals;
 import org.apache.kafka.clients.ClientResponse;
 import org.apache.kafka.clients.consumer.internals.events.BackgroundEventHandler;
 import org.apache.kafka.clients.consumer.internals.events.ErrorEvent;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AbstractResponse;
 import org.apache.kafka.common.utils.LogCaptureAppender;
@@ -39,10 +41,12 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -256,6 +260,93 @@ abstract class AbstractHeartbeatRequestManagerTest<R extends AbstractResponse> {
 
         verify(membershipManager).transitionToFatal();
         verify(backgroundEventHandler).add(any());
+    }
+
+    /**
+     * An unexpected exception thrown while handling a heartbeat response (successful) or a heartbeat
+     * request failure must not be lost (the callback runs on a future stage nobody observes). In both
+     * cases it must be logged, reach the application as an error event and fail the member.
+     */
+    @ParameterizedTest(name = "successfulResponse={0}, handlingError={1}")
+    @MethodSource("responseAndErrorProvider")
+    public void testUnexpectedErrorHandlingHeartbeatIsFatal(boolean successfulResponse, Throwable handlingError) {
+        try (LogCaptureAppender logAppender = LogCaptureAppender.createAndRegister(heartbeatRequestManager.getClass())) {
+            completeHeartbeatThrowingWhileHandling(successfulResponse, handlingError);
+
+            assertErrorLogged(logAppender, "Unexpected error while handling " + heartbeatRequestManager.heartbeatRequestName());
+        }
+        assertErrorEventCause(handlingError);
+        verify(membershipManager).transitionToFatal();
+        verify(membershipManager).onHeartbeatFailure(false);
+        assertFalse(heartbeatRequestState.requestInFlight(), "The request must not be left in flight");
+    }
+
+    /**
+     * If failing the member throws too (e.g. the member cannot transition to FATAL from its current
+     * state), the original error must still reach the application, and the second error must be logged.
+     */
+    @Test
+    public void testUnexpectedErrorWhileFailingMemberIsLogged() {
+        IllegalStateException handlingError = new IllegalStateException("error handling heartbeat");
+        doThrow(new IllegalStateException("Invalid state transition from FENCED to FATAL"))
+            .when(membershipManager).transitionToFatal();
+
+        try (LogCaptureAppender logAppender = LogCaptureAppender.createAndRegister(heartbeatRequestManager.getClass())) {
+            completeHeartbeatThrowingWhileHandling(true, handlingError);
+
+            assertErrorLogged(logAppender, "Unexpected error while handling " + heartbeatRequestManager.heartbeatRequestName());
+            assertErrorLogged(logAppender, "Unexpected error while failing the member");
+        }
+        assertErrorEventCause(handlingError);
+        verify(membershipManager).transitionToFatal();
+        verify(membershipManager, never()).onHeartbeatFailure(false);
+    }
+
+    private static Collection<Arguments> responseAndErrorProvider() {
+        return Arrays.asList(
+            Arguments.of(true, new IllegalStateException("error handling heartbeat")),
+            Arguments.of(false, new IllegalStateException("error handling heartbeat")),
+            Arguments.of(true, new StackOverflowError("error handling heartbeat")),
+            Arguments.of(false, new StackOverflowError("error handling heartbeat")));
+    }
+
+    /**
+     * Sends a heartbeat and completes it with a successful response, or with a request failure, making
+     * the handling of it throw the given error.
+     */
+    private void completeHeartbeatThrowingWhileHandling(boolean successfulResponse, Throwable error) {
+        // Simulate an unexpected error handling a response (successful or failed)
+        if (successfulResponse) {
+            doThrow(error).when(membershipManager).onHeartbeatSuccess(any());
+        } else {
+            doThrow(error).when(membershipManager).onHeartbeatFailure(true);
+        }
+
+        time.sleep(DEFAULT_HEARTBEAT_INTERVAL_MS);
+        NetworkClientDelegate.PollResult result = heartbeatRequestManager.poll(time.milliseconds());
+        assertEquals(1, result.unsentRequests.size());
+        NetworkClientDelegate.UnsentRequest request = result.unsentRequests.get(0);
+        if (successfulResponse) {
+            request.handler().onComplete(createHeartbeatResponse(request, Errors.NONE));
+        } else {
+            request.handler().onFailure(time.milliseconds(), new TimeoutException("timeout"));
+        }
+    }
+
+    private static void assertErrorLogged(LogCaptureAppender logAppender, String expectedMessage) {
+        assertTrue(logAppender.getMessages(Level.ERROR.name()).stream().anyMatch(m -> m.contains(expectedMessage)),
+            "Missing expected ERROR log containing: " + expectedMessage);
+    }
+
+    /**
+     * Verifies that a single error event was propagated to the application, wrapping the given cause.
+     */
+    private void assertErrorEventCause(Throwable expectedCause) {
+        ArgumentCaptor<ErrorEvent> errorEventCaptor = ArgumentCaptor.forClass(ErrorEvent.class);
+        verify(backgroundEventHandler).add(errorEventCaptor.capture());
+        Throwable error = errorEventCaptor.getValue().error();
+        assertInstanceOf(KafkaException.class, error);
+        assertSame(expectedCause, error.getCause());
     }
 
     @ParameterizedTest
