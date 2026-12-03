@@ -168,15 +168,18 @@ Delete broker-side Streams metadata for a group and optionally remove internal t
   * `--describe`: Describe a group selected by `--group`. Combine with: 
     * `--state` (group state and epochs), `--members` (members and assignments), `--offsets` (input and repartition topics offsets/lag), `--topology` (processing topology recorded by the broker's topology description plugin).
     * `--verbose` for additional details (e.g., leader epochs where applicable).
-  * `--reset-offsets`: Reset input-topic offsets (one group at a time; instances should be inactive). Choose exactly one specifier: 
+  * `--reset-offsets`: Reset input-topic offsets for inactive Streams groups. Choose exactly one specifier:
     * `--to-earliest`, `--to-latest`, `--to-current`, `--to-offset <n>`
     * `--by-duration <PnDTnHnMnS>`, `--to-datetime <YYYY-MM-DDTHH:mm:SS.sss>`
-    * `--shift-by <n>` (±), `--from-file` (CSV)
-Scope: 
-    * `--all-input-topics` or one/more `--input-topic <name>`.
-Safety: 
+    * `--shift-by <n>` (±) can only shift committed offsets. With `--input-topic`, the command warns for each selected partition it skips because no offset is committed. With `--all-input-topics`, it selects only source partitions with committed offsets and reports a failure if there are none.
+    * `--from-file` (CSV) uses the file as the reset scope unless explicit input topics are selected. Each row must contain a topic, a partition, and an offset. Rows in the four-column format must also contain a group ID. The command rejects a malformed file before making any changes. After a file passes CSV validation, a reset can still succeed for some groups and fail for others.
+Scope:
+    * Choose `--all-input-topics` or one or more `--input-topic <name>` selections. When using `--from-file`, the input selection is optional.
+    * Before first start, reserve an unused application ID for the application, specify it with `--group`, and select partitions with `--input-topic` or `--from-file`. After an initialization with `--execute`, start and stop the application before resetting again.
+Safety:
     * Requires `--dry-run` or `--execute`.
-    * With `--execute`, optionally pass `--delete-internal-topic <name>` or `--delete-all-internal-topics` to delete internal topics.
+    * If `--execute` returns exit code 1, some offsets may already have changed. An offset write can succeed for some partitions in a group even if it fails for others. The CSV result omits groups whose offset write failed.
+    * For an existing inactive Streams group, with `--execute` you can repeat `--delete-internal-topic <name>` to name topics, or use `--delete-all-internal-topics` to delete all internal topics. In either mode, a topic must appear as an internal topic in exactly one selected group's topology and follow that group's internal naming convention. The group's offset reset must succeed. The command protects input topics of all selected groups and skips internal topic deletion if a selected group's topology is unavailable.
   * `--delete-offsets`: Delete offsets for `--all-input-topics` or specific `--input-topic` names.
   * `--delete`: Delete Streams group metadata; optionally pass `--delete-all-internal-topics` to delete all internal topics.
 
@@ -185,7 +188,7 @@ Safety:
 ## Common flags
 
   * `--group <id>`: Target Streams group (application.id).
-  * `--all-groups`: Operate on all groups (allowed with `--delete`).
+  * `--all-groups`: Operate on all Streams groups with `--describe`, `--reset-offsets`, or `--delete`.
   * `--bootstrap-server <host:port>`: Broker(s) to connect to (required).
   * `--command-config <file>`: Properties for AdminClient (security, timeouts, etc.).
   * `--timeout <ms>`: Wait time for group stabilization in some operations (default: 30000ms).

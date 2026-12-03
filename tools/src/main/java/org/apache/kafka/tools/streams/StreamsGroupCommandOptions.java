@@ -52,8 +52,12 @@ public class StreamsGroupCommandOptions extends CommandDefaultOptions {
     private static final String TOPOLOGY_DOC = "Describe the topology of the streams group, as recorded by the broker's topology description plugin. " +
         "This option may be used with the '--describe' option only.";
     private static final String RESET_OFFSETS_DOC = "Reset offsets of streams group. The instances should be inactive." + NL +
+        "To initialize offsets before the first application start, reserve an unused group ID and select partitions with " +
+        "--input-topic or --from-file. " +
+        "After a successful --execute, wait for the application to start and stop before resetting again." + NL +
         "Has 2 execution options: --dry-run to plan which offsets to reset, and --execute to update the offsets." + NL +
-        "If you use --execute, all internal topics linked to the group will also be deleted." + NL +
+        "Internal topics are deleted only if you specify --delete-internal-topic or " +
+        "--delete-all-internal-topics with --execute." + NL +
         "Additionally, the --export option can be used to generate the offsets in CSV format for export to a file." + NL +
         "You must choose one of the following reset specifications: --to-datetime, --by-duration, --to-earliest, " +
         "--to-latest, --shift-by, --from-file, --to-current, --to-offset." + NL +
@@ -69,7 +73,7 @@ public class StreamsGroupCommandOptions extends CommandDefaultOptions {
     private static final String RESET_TO_EARLIEST_DOC = "Reset offsets to earliest offset.";
     private static final String RESET_TO_LATEST_DOC = "Reset offsets to latest offset.";
     private static final String RESET_TO_CURRENT_DOC = "Reset offsets to current offset.";
-    private static final String RESET_SHIFT_BY_DOC = "Reset offsets shifting current offset by 'n', where 'n' can be positive or negative.";
+    private static final String RESET_SHIFT_BY_DOC = "Shift committed offsets by 'n', where 'n' can be positive or negative. Partitions without a committed offset are skipped.";
     private static final String DELETE_INTERNAL_TOPIC_DOC = "Delete specified internal topic of the streams group. Supported operation: reset-offsets." +
         "This option is applicable only when --execute is used.";
     private static final String DELETE_ALL_INTERNAL_TOPICS_DOC = "Delete all internal topics linked to the streams group. Supported operations: reset-offsets, delete." +
@@ -282,6 +286,13 @@ public class StreamsGroupCommandOptions extends CommandDefaultOptions {
             CommandLineUtils.printUsageAndExit(parser,
                 "Option " + resetOffsetsOpt + " takes one of these options: " + allGroupSelectionScopeOpts.stream().map(Object::toString).sorted().collect(Collectors.joining(", ")));
 
+        if (allResetOffsetScenarioOpts.stream().noneMatch(options::has))
+            CommandLineUtils.printUsageAndExit(parser, "Option '" + resetOffsetsOpt + "' requires one of the following scenarios: " + allResetOffsetScenarioOpts);
+
+        if (!options.has(resetFromFileOpt) && !options.has(allInputTopicsOpt) && !options.has(inputTopicOpt))
+            CommandLineUtils.printUsageAndExit(parser, "One of the reset scopes should be defined: --all-input-topics, --input-topic.");
+
+        CommandLineUtils.checkInvalidArgs(parser, options, allInputTopicsOpt, inputTopicOpt);
         CommandLineUtils.checkInvalidArgs(parser, options, resetToOffsetOpt, minus(allResetOffsetScenarioOpts, resetToOffsetOpt));
         CommandLineUtils.checkInvalidArgs(parser, options, resetToDatetimeOpt, minus(allResetOffsetScenarioOpts, resetToDatetimeOpt));
         CommandLineUtils.checkInvalidArgs(parser, options, resetByDurationOpt, minus(allResetOffsetScenarioOpts, resetByDurationOpt));
@@ -303,6 +314,7 @@ public class StreamsGroupCommandOptions extends CommandDefaultOptions {
     }
 
     private void checkDeleteInternalTopicsArgs() {
+        CommandLineUtils.checkInvalidArgs(parser, options, deleteAllInternalTopicsOpt, deleteInternalTopicOpt);
         if (options.has(deleteAllInternalTopicsOpt)) {
             checkDeleteAllInternalTopicsArgs();
         } else if (options.has(deleteInternalTopicOpt) && (!options.has(resetOffsetsOpt) || !options.has(executeOpt))) {
