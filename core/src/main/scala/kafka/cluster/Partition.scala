@@ -1216,6 +1216,7 @@ class Partition(val topicPartition: TopicPartition,
           doAppendRecordsToFollowerOrFutureReplica(records, isFuture, partitionLeaderEpoch)
         } else if (log.unverifiedRecoveryStartOffset.isPresent &&
                    e.firstOffset >= log.unverifiedRecoveryStartOffset.getAsLong &&
+                   e.firstOffset >= log.highWatermark &&
                    e.firstOffset < logEndOffset) {
           // This log was recovered from an unclean shutdown, and the leader-epoch-based
           // truncation protocol (which only compares epoch/offset metadata) cannot detect divergence
@@ -1225,6 +1226,13 @@ class Partition(val topicPartition: TopicPartition,
           // data for the same offset. Discard it and resync from the leader instead of failing the
           // partition. This is a one-shot allowance: clearUnverifiedRecoveryTail() ensures it only
           // ever applies to the first follower append attempt after this log was loaded.
+          //
+          // The recovery-point checkpoint this marker is derived from tracks local flush position and
+          // can lag the replica's own high watermark, so e.firstOffset >= log.highWatermark is required
+          // as well: truncating below the high watermark would discard records this replica (and its
+          // consumers) already treat as committed. If the conflict reaches into that committed prefix,
+          // this is a more serious anomaly than a leftover recovery artifact, so it falls through to the
+          // fatal path below instead of being silently repaired.
           val replicaName = if (isFuture) "future replica" else "follower"
           warn(s"Unexpected offset in append to $topicPartition. First offset ${e.firstOffset} is less than the " +
                s"$replicaName's log end offset $logEndOffset, but the conflicting tail was recovered from an " +
