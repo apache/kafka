@@ -1166,7 +1166,7 @@ public class ShareGroupCommandTest {
         try (ShareGroupService service = getShareGroupService(cgcArgs, adminClient)) {
             service.resetOffsets();
             verify(adminClient).alterShareGroupOffsets(eq(group), anyMap(), any(AlterShareGroupOffsetsOptions.class));
-            verify(adminClient, times(3)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
+            verify(adminClient, times(2)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
             verify(alterShareGroupOffsetsResult, times(1)).all();
             verify(adminClient).describeShareGroups(ArgumentMatchers.anyCollection(), any(DescribeShareGroupsOptions.class));
         }
@@ -1512,7 +1512,7 @@ public class ShareGroupCommandTest {
         try (ShareGroupService service = getShareGroupService(cgcArgs, adminClient)) {
             service.resetOffsets();
             verify(adminClient).alterShareGroupOffsets(eq(group), anyMap(), any(AlterShareGroupOffsetsOptions.class));
-            verify(adminClient, times(3)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
+            verify(adminClient, times(2)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
             verify(alterShareGroupOffsetsResult, times(1)).all();
             verify(adminClient).describeShareGroups(ArgumentMatchers.anyCollection(), any(DescribeShareGroupsOptions.class));
         }
@@ -1555,7 +1555,7 @@ public class ShareGroupCommandTest {
         try (ShareGroupService service = getShareGroupService(cgcArgs, adminClient)) {
             service.resetOffsets();
             verify(adminClient).alterShareGroupOffsets(eq(group), anyMap(), any(AlterShareGroupOffsetsOptions.class));
-            verify(adminClient, times(3)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
+            verify(adminClient, times(2)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
             verify(alterShareGroupOffsetsResult, times(1)).all();
             verify(adminClient).describeShareGroups(ArgumentMatchers.anyCollection(), any(DescribeShareGroupsOptions.class));
         }
@@ -1617,7 +1617,7 @@ public class ShareGroupCommandTest {
                 assertEquals(1, offsetsForGroupsExec.get(group).size());
                 assertEquals(10, offsetsForGroupsExec.get(group).get(new TopicPartition(topic, 0)).offset());
                 verify(adminClient).alterShareGroupOffsets(eq(group), anyMap(), any(AlterShareGroupOffsetsOptions.class));
-                verify(adminClient, times(5)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
+                verify(adminClient, times(3)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
                 verify(alterShareGroupOffsetsResult, times(1)).all();
                 verify(adminClient, times(2)).describeShareGroups(ArgumentMatchers.anyCollection(), any(DescribeShareGroupsOptions.class));
             }
@@ -1683,7 +1683,7 @@ public class ShareGroupCommandTest {
             assertEquals(2, offsetsForGroupsExec.get(group).size());
             assertEquals(10, offsetsForGroupsExec.get(group).get(new TopicPartition(topic, 0)).offset());
             verify(adminClient).alterShareGroupOffsets(eq(group), anyMap(), any(AlterShareGroupOffsetsOptions.class));
-            verify(adminClient, times(2)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
+            verify(adminClient, times(1)).describeTopics(anyCollection(), any(DescribeTopicsOptions.class));
             verify(alterShareGroupOffsetsResult, times(1)).all();
             verify(adminClient, times(1)).describeShareGroups(ArgumentMatchers.anyCollection(), any(DescribeShareGroupsOptions.class));
         }
