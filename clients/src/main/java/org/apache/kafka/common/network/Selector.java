@@ -121,6 +121,7 @@ public class Selector implements Selectable, AutoCloseable {
     private final int maxReceiveSize;
     private final boolean recordTimePerConnection;
     private final IdleExpiryManager idleExpiryManager;
+    // In close deadline order, which holds only if a channel's entry is never replaced by one with a later deadline
     private final LinkedHashMap<String, DelayedAuthenticationFailureClose> delayedClosingChannels;
     private final MemoryPool memoryPool;
     private final long lowMemThreshold;
@@ -614,19 +615,21 @@ public class Selector implements Selectable, AutoCloseable {
                 boolean closeDelayed = delayedClosingChannels != null && delayedClosingChannels.containsKey(channel.id());
                 if (e instanceof IOException) {
                     log.debug("Connection with {} disconnected", desc, e);
-                } else if (e instanceof AuthenticationException && closeDelayed) {
-                    log.debug("Ignoring another authentication failure from {} while its close is delayed", desc, e);
                 } else if (e instanceof AuthenticationException) {
-                    boolean isReauthentication = channel.successfulAuthentications() > 0;
-                    if (isReauthentication)
-                        sensors.failedReauthentication.record();
-                    else
-                        sensors.failedAuthentication.record();
-                    String exceptionMessage = e.getMessage();
-                    if (e instanceof DelayedResponseAuthenticationException)
-                        exceptionMessage = e.getCause().getMessage();
-                    log.info("Failed {}authentication with {} ({})", isReauthentication ? "re-" : "",
-                        desc, exceptionMessage);
+                    if (closeDelayed) {
+                        log.debug("Ignoring another authentication failure from {} while its close is delayed", desc, e);
+                    } else {
+                        boolean isReauthentication = channel.successfulAuthentications() > 0;
+                        if (isReauthentication)
+                            sensors.failedReauthentication.record();
+                        else
+                            sensors.failedAuthentication.record();
+                        String exceptionMessage = e.getMessage();
+                        if (e instanceof DelayedResponseAuthenticationException)
+                            exceptionMessage = e.getCause().getMessage();
+                        log.info("Failed {}authentication with {} ({})", isReauthentication ? "re-" : "",
+                            desc, exceptionMessage);
+                    }
                 } else {
                     log.warn("Unexpected error from {}; closing connection", desc, e);
                 }

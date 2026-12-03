@@ -147,7 +147,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -1659,36 +1658,51 @@ public class SaslAuthenticatorTest {
 
     /**
      * An invalid frame sent while the close of a failed authentication is delayed is not counted as another failed
-     * authentication and keeps the close that was already delayed, so it neither restarts the delay nor holds up
-     * the delayed closes queued after it.
+     * authentication and keeps the close that was already delayed, so the delayed closes queued after it still
+     * happen on time.
      */
     @Test
-    public void testInvalidFrameWhileCloseIsDelayedKeepsTheDelayedClose() throws Exception {
-        String node = "0";
+    public void testInvalidFrameWhileCloseIsDelayedDoesNotHoldUpOtherDelayedCloses() throws Exception {
+        time = new MockTime();
+        int delayMs = 5000;
         SecurityProtocol securityProtocol = SecurityProtocol.SASL_PLAINTEXT;
         configureMechanisms("PLAIN", Collections.singletonList("PLAIN"));
         server = NetworkTestUtils.createEchoServer(ListenerName.forSecurityProtocol(securityProtocol), securityProtocol,
-                new TestSecurityConfig(saslServerConfigs), credentialCache, (int) TimeUnit.HOURS.toMillis(1), time);
+                new TestSecurityConfig(saslServerConfigs), credentialCache, delayMs, time);
+        Map<?, ?> delayedClosingChannels = NetworkTestUtils.delayedClosingChannels(server.selector());
 
-        createClientConnection(SecurityProtocol.PLAINTEXT, node);
+        createClientConnection(SecurityProtocol.PLAINTEXT, "a");
+        failPlainAuthentication("a", delayedClosingChannels, 1);
+        Object a = delayedClosingChannels.keySet().iterator().next();
+        time.sleep(1);
+        selector.connect("b", new InetSocketAddress("localhost", server.port()), BUFFER_SIZE, BUFFER_SIZE);
+        failPlainAuthentication("b", delayedClosingChannels, 2);
+        Object b = delayedClosingChannels.keySet().stream().filter(id -> !id.equals(a)).findFirst().get();
+
+        time.sleep(delayMs / 2);
+        selector.send(new NetworkSend("a", new ByteBufferSend(ByteBuffer.allocate(4).putInt(0, -1))));
+        long endMs = System.currentTimeMillis() + 500;
+        while (System.currentTimeMillis() < endMs)
+            selector.poll(50);
+        server.verifyAuthenticationMetrics(0, 2);
+
+        time.sleep(delayMs / 2 + 100);
+        TestUtils.waitForCondition(() -> !delayedClosingChannels.containsKey(b),
+                "The delayed close of the second failed authentication did not happen on time");
+        assertFalse(delayedClosingChannels.containsKey(a));
+    }
+
+    private void failPlainAuthentication(String node, Map<?, ?> delayedClosingChannels, int expectedDelayedCloses)
+            throws Exception {
         sendHandshakeRequestReceiveResponse(node, ApiKeys.SASL_HANDSHAKE.latestVersion());
         SaslAuthenticateRequest request = new SaslAuthenticateRequest.Builder(new SaslAuthenticateRequestData()
                 .setAuthBytes(Utils.utf8("\u0000" + TestJaasConfig.USERNAME + "\u0000invalidpassword"))).build();
         RequestHeader header = new RequestHeader(ApiKeys.SASL_AUTHENTICATE, request.version(), "someclient", nextCorrelationId++);
         selector.send(new NetworkSend(node, request.toSend(header)));
-        Map<?, ?> delayedClosingChannels = NetworkTestUtils.delayedClosingChannels(server.selector());
         TestUtils.waitForCondition(() -> {
             selector.poll(50);
-            return !delayedClosingChannels.isEmpty();
+            return delayedClosingChannels.size() == expectedDelayedCloses;
         }, "Timeout waiting for the authentication to fail");
-        Object delayedClose = delayedClosingChannels.values().iterator().next();
-
-        selector.send(new NetworkSend(node, new ByteBufferSend(ByteBuffer.allocate(4).putInt(0, -1))));
-        long endMs = System.currentTimeMillis() + 500;
-        while (System.currentTimeMillis() < endMs)
-            selector.poll(50);
-        assertSame(delayedClose, delayedClosingChannels.values().iterator().next());
-        server.verifyAuthenticationMetrics(0, 1);
     }
 
     @Test
