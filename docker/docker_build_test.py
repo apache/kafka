@@ -66,7 +66,7 @@ def run_docker_tests(image, tag, kafka_url, kafka_archive, image_type, container
         execute(["mkdir", f"{temp_dir_path}/fixtures/kafka"])
         execute(["tar", "xfz", f"{temp_dir_path}/kafka.tgz", "-C", f"{temp_dir_path}/fixtures/kafka", "--strip-components", "1"])
         test_exit_code = run_tests(f"{image}:{tag}", image_type, temp_dir_path, container_runtime, compose_command)
-    except:
+    except Exception:
         raise SystemError("Failed to run the tests")
     finally:
         shutil.rmtree(temp_dir_path)
