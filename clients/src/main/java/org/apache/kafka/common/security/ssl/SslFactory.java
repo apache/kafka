@@ -133,6 +133,7 @@ public class SslFactory implements Reconfigurable, Closeable {
     }
 
     private SslEngineFactory instantiateSslEngineFactory(Map<String, Object> configs) {
+        SslNamedGroupsUtils.validate((List<?>) configs.get(SslConfigs.SSL_NAMED_GROUPS_CONFIG));
         @SuppressWarnings("unchecked")
         Class<? extends SslEngineFactory> sslEngineFactoryClass =
                 (Class<? extends SslEngineFactory>) configs.get(SslConfigs.SSL_ENGINE_FACTORY_CLASS_CONFIG);

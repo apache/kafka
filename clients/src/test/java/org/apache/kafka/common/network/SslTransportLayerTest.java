@@ -37,6 +37,8 @@ import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledForJreRange;
+import org.junit.jupiter.api.condition.JRE;
 import org.junit.jupiter.api.extension.ExtensionContext;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -1311,6 +1313,39 @@ public class SslTransportLayerTest {
 
     private NioEchoServer createEchoServer(Args args, SecurityProtocol securityProtocol) throws Exception {
         return createEchoServer(args, ListenerName.forSecurityProtocol(securityProtocol), securityProtocol);
+    }
+
+    @Test
+    @EnabledForJreRange(min = JRE.JAVA_20)
+    public void testHandshakeWithMatchingNamedGroups() throws Exception {
+        Args args = new Args("TLSv1.3", false);
+        args.sslServerConfigs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of("secp256r1"));
+        args.sslClientConfigs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of("secp256r1"));
+        verifySslConfigs(args);
+    }
+
+    @Test
+    @EnabledForJreRange(min = JRE.JAVA_20)
+    public void testHandshakeWithDisjointNamedGroups() throws Exception {
+        Args args = new Args("TLSv1.3", false);
+        args.sslServerConfigs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of("secp256r1"));
+        args.sslClientConfigs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of("secp384r1"));
+        verifySslConfigsWithHandshakeFailure(args);
+    }
+
+    @Test
+    @EnabledForJreRange(min = JRE.JAVA_20)
+    public void testHandshakeWithListenerNamedGroupsOverride() throws Exception {
+        Args args = new Args("TLSv1.3", false);
+        ListenerName listenerName = new ListenerName("external");
+        args.sslServerConfigs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of("secp256r1"));
+        args.sslServerConfigs.put(listenerName.configPrefix() + SslConfigs.SSL_NAMED_GROUPS_CONFIG, "secp384r1");
+        args.sslClientConfigs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of("secp384r1"));
+
+        server = createEchoServer(args, listenerName, SecurityProtocol.SSL);
+        createSelector(args.sslClientConfigs);
+        selector.connect("0", new InetSocketAddress("localhost", server.port()), BUFFER_SIZE, BUFFER_SIZE);
+        NetworkTestUtils.checkClientConnection(selector, "0", 100, 10);
     }
 
     private Selector createSelector(Args args) {

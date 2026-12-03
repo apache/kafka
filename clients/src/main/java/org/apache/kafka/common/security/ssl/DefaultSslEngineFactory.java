@@ -17,7 +17,6 @@
 package org.apache.kafka.common.security.ssl;
 
 import org.apache.kafka.common.KafkaException;
-import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.SslClientAuth;
 import org.apache.kafka.common.config.SslConfigs;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
@@ -34,8 +33,6 @@ import org.slf4j.LoggerFactory;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.security.GeneralSecurityException;
@@ -78,7 +75,6 @@ import javax.net.ssl.TrustManagerFactory;
 public class DefaultSslEngineFactory implements SslEngineFactory {
 
     private static final Logger log = LoggerFactory.getLogger(DefaultSslEngineFactory.class);
-    private static final Method SET_NAMED_GROUPS_METHOD = findSetNamedGroupsMethod();
     public static final String PEM_TYPE = "PEM";
 
     private Map<String, ?> configs;
@@ -155,9 +151,6 @@ public class DefaultSslEngineFactory implements SslEngineFactory {
         }
 
         List<String> namedGroupsList = (List<String>) configs.get(SslConfigs.SSL_NAMED_GROUPS_CONFIG);
-        if (namedGroupsList != null && !namedGroupsList.isEmpty() && SET_NAMED_GROUPS_METHOD == null) {
-            throw new ConfigException(SslConfigs.SSL_NAMED_GROUPS_CONFIG, namedGroupsList, "Requires Java 20 or later");
-        }
         this.namedGroups = namedGroupsList == null || namedGroupsList.isEmpty() ? null : namedGroupsList.toArray(new String[0]);
 
         this.secureRandomImplementation = createSecureRandom((String)
@@ -201,16 +194,17 @@ public class DefaultSslEngineFactory implements SslEngineFactory {
         if (cipherSuites != null) sslEngine.setEnabledCipherSuites(cipherSuites);
         if (enabledProtocols != null) sslEngine.setEnabledProtocols(enabledProtocols);
 
+        boolean clientMode = connectionMode == ConnectionMode.CLIENT;
+        sslEngine.setUseClientMode(clientMode);
         SSLParameters sslParams = sslEngine.getSSLParameters();
-        if (namedGroups != null) {
-            setNamedGroups(sslParams, namedGroups);
+        SslNamedGroupsUtils.apply(sslParams, namedGroups);
+        if (clientMode) {
+            sslParams.setEndpointIdentificationAlgorithm(endpointIdentification);
         }
+        sslEngine.setSSLParameters(sslParams);
 
-        if (connectionMode == ConnectionMode.SERVER) {
-            sslEngine.setUseClientMode(false);
-            if (namedGroups != null) {
-                sslEngine.setSSLParameters(sslParams);
-            }
+        if (!clientMode) {
+            // Apply client authentication after setSSLParameters, which also sets client-auth flags.
             switch (sslClientAuth) {
                 case REQUIRED:
                     sslEngine.setNeedClientAuth(true);
@@ -221,35 +215,10 @@ public class DefaultSslEngineFactory implements SslEngineFactory {
                 case NONE:
                     break;
             }
-        } else {
-            sslEngine.setUseClientMode(true);
-            // SSLParameters#setEndpointIdentificationAlgorithm enables endpoint validation
-            // only in client mode. Hence, validation is enabled only for clients.
-            sslParams.setEndpointIdentificationAlgorithm(endpointIdentification);
-            sslEngine.setSSLParameters(sslParams);
         }
         return sslEngine;
     }
 
-    private static void setNamedGroups(SSLParameters sslParameters, String[] namedGroups) {
-        try {
-            SET_NAMED_GROUPS_METHOD.invoke(sslParameters, (Object) namedGroups);
-        } catch (IllegalAccessException e) {
-            throw new InvalidConfigurationException(
-                    "Unable to configure " + SslConfigs.SSL_NAMED_GROUPS_CONFIG, e);
-        } catch (InvocationTargetException e) {
-            throw new InvalidConfigurationException(
-                    "Invalid value for " + SslConfigs.SSL_NAMED_GROUPS_CONFIG, e.getCause());
-        }
-    }
-
-    private static Method findSetNamedGroupsMethod() {
-        try {
-            return SSLParameters.class.getMethod("setNamedGroups", String[].class);
-        } catch (NoSuchMethodException e) {
-            return null;
-        }
-    }
     private static SslClientAuth createSslClientAuth(String key) {
         SslClientAuth auth = SslClientAuth.forConfig(key);
         if (auth != null) {

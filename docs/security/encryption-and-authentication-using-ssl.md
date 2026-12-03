@@ -339,10 +339,12 @@ Other configuration settings that may also be needed depending on our requiremen
 The available named groups depend on the SSL provider and Java runtime. Configuring a non-empty `ssl.named.groups` requires Java 20 or later and overrides the JVM-wide `jdk.tls.namedGroups` system property for Kafka-created SSL engines, so deployments should include any required fallback groups. When `ssl.named.groups` is empty or unset, Kafka does not override the named groups and the JVM system property, or otherwise the SSL provider defaults, remains effective. For example, a Java runtime that supports post-quantum hybrid TLS key exchange can be configured with:
 
 ```java-properties
-ssl.named.groups=x25519_mlkem768,x25519,secp256r1
+ssl.named.groups=X25519MLKEM768,x25519,secp256r1
 ```
 
-On JDK 27, the default JSSE configuration already prefers `x25519_mlkem768`, so this setting is typically not required. Post-quantum hybrid key exchange requires TLS 1.3 and support from the SSL provider; support for the ML-KEM cryptographic algorithm alone does not imply support for ML-KEM TLS named groups.
+JSSE ignores unrecognized group names during negotiation. If the peers have no usable group in common, the TLS handshake can fail. Use the [Java standard named groups](https://docs.oracle.com/en/java/javase/27/docs/specs/security/standard-names.html#named-groups) and check which groups your provider supports.
+
+Post-quantum hybrid key exchange requires TLS 1.3 and support from the SSL provider. JDK 27 and some earlier JDK updates include hybrid groups, so check your runtime's defaults before configuring an explicit list. Set `ssl.named.groups` when you need to restrict the allowed groups or change their preference order. Support for ML-KEM alone does not imply support for ML-KEM TLS named groups.
   
 Examples using console-producer and console-consumer: 
 
