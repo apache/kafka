@@ -34,7 +34,6 @@ import org.apache.kafka.metadata.VersionRange;
 import org.apache.kafka.queue.EventQueue;
 import org.apache.kafka.queue.KafkaEventQueue;
 import org.apache.kafka.server.common.ControllerRequestCompletionHandler;
-import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.common.NodeToControllerChannelManager;
 import org.apache.kafka.server.config.AbstractKafkaConfig;
 
@@ -82,8 +81,6 @@ public class BrokerLifecycleManager {
     private final Map<String, Uuid> logDirs;
     private final Runnable shutdownHook;
     private final Supplier<Boolean> cordonedLogDirsSupported;
-    private final Supplier<Short> brokerRegistrationRequestHeaderVersionSupplier;
-    private final Supplier<Short> brokerHeartbeatRequestHeaderVersionSupplier;
 
     /**
      * The broker id.
@@ -223,9 +220,7 @@ public class BrokerLifecycleManager {
             Time time,
             String threadNamePrefix,
             Map<String, Uuid> logDirs) {
-        this(config, time, threadNamePrefix, logDirs, () -> { }, () -> false,
-            MetadataVersion.MINIMUM_VERSION::brokerRegistrationRequestHeaderVersion,
-            MetadataVersion.MINIMUM_VERSION::brokerHeartbeatRequestHeaderVersion);
+        this(config, time, threadNamePrefix, logDirs, () -> { }, () -> false);
     }
 
     public BrokerLifecycleManager(
@@ -234,16 +229,12 @@ public class BrokerLifecycleManager {
             String threadNamePrefix,
             Map<String, Uuid> logDirs,
             Runnable shutdownHook,
-            Supplier<Boolean> cordonedLogDirsSupported,
-            Supplier<Short> brokerRegistrationRequestHeaderVersionSupplier,
-            Supplier<Short> brokerHeartbeatRequestHeaderVersionSupplier) {
+            Supplier<Boolean> cordonedLogDirsSupported) {
         this.config = config;
         this.time = time;
         this.logDirs = logDirs;
         this.shutdownHook = shutdownHook;
         this.cordonedLogDirsSupported = cordonedLogDirsSupported;
-        this.brokerRegistrationRequestHeaderVersionSupplier = brokerRegistrationRequestHeaderVersionSupplier;
-        this.brokerHeartbeatRequestHeaderVersionSupplier = brokerHeartbeatRequestHeaderVersionSupplier;
         LogContext logContext = new LogContext("[BrokerLifecycleManager id=" + this.config.nodeId() + "] ");
         this.logger = logContext.logger(BrokerLifecycleManager.class);
         this.nodeId = config.nodeId();
@@ -504,7 +495,7 @@ public class BrokerLifecycleManager {
         if (logger.isDebugEnabled()) {
             logger.debug("Sending broker registration {}", data);
         }
-        channelManager.sendRequest(new BrokerRegistrationRequest.Builder(data, brokerRegistrationRequestHeaderVersionSupplier.get()),
+        channelManager.sendRequest(new BrokerRegistrationRequest.Builder(data, config.unstableApiVersionsEnabled()),
                 new BrokerRegistrationResponseHandler());
         communicationInFlight = true;
     }
@@ -586,7 +577,7 @@ public class BrokerLifecycleManager {
             logger.trace("Sending broker heartbeat {}", data);
         }
         BrokerHeartbeatResponseHandler handler = new BrokerHeartbeatResponseHandler(offlineDirs.keySet());
-        channelManager.sendRequest(new BrokerHeartbeatRequest.Builder(data, brokerHeartbeatRequestHeaderVersionSupplier.get()), handler);
+        channelManager.sendRequest(new BrokerHeartbeatRequest.Builder(data, config.unstableApiVersionsEnabled()), handler);
         communicationInFlight = true;
     }
 

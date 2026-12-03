@@ -23,6 +23,7 @@
   "type": "request",
   "listeners": ["controller"],
   "name": "BrokerRegistrationRequest",
+  "latestVersionUnstable": true,
   "validVersions": "0-5",
   "flexibleVersions": "0+",
   "headerVersions": {

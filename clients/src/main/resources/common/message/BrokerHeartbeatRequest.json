@@ -21,6 +21,7 @@
   "type": "request",
   "listeners": ["controller"],
   "name": "BrokerHeartbeatRequest",
+  "latestVersionUnstable": true,
   "validVersions": "0-3",
   "flexibleVersions": "0+",
   "headerVersions": {
