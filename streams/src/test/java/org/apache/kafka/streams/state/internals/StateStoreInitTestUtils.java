@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.spy;
 
 /**
@@ -41,11 +41,12 @@ final class StateStoreInitTestUtils {
     static boolean isOpenWhenRegistered(final StateStore store, final StateStoreContext context) {
         final AtomicReference<Boolean> openWhenRegistered = new AtomicReference<>();
         final StateStoreContext spyContext = spy(context);
-        doAnswer(invocation -> {
+        // lenient: a store calls only one of the two register() variants
+        lenient().doAnswer(invocation -> {
             openWhenRegistered.compareAndSet(null, store.isOpen());
             return invocation.callRealMethod();
         }).when(spyContext).register(any(), any());
-        doAnswer(invocation -> {
+        lenient().doAnswer(invocation -> {
             openWhenRegistered.compareAndSet(null, store.isOpen());
             return invocation.callRealMethod();
         }).when(spyContext).register(any(), any(), any());
