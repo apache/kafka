@@ -843,6 +843,10 @@ org.apache.kafka.tools.consumer.group.ConsumerGroupServiceTest:
 - testAdminRequestsForDescribeNegativeOffsets
 - testAdminRequestsForDescribeOffsets
 - testAdminRequestsForResetOffsets
+- testResetDoesNotWriteWhenGroupListingFails
+- testResetPreparesOffsetsForMissingGroupWhenStreamsDescribeIsUnsupported
+- testResetRejectsActiveStreamsGroup
+- testResetRejectsListedStreamsGroupWhenStreamsDescribeIsUnsupported
 org.apache.kafka.tools.consumer.group.DeleteConsumerGroupsTest:
 - testDeleteCmdAllGroups
 - testDeleteCmdNonExistingGroup
@@ -1090,6 +1094,7 @@ org.apache.kafka.tools.streams.ListStreamsGroupTest:
 - testListStreamsGroupWithoutFilters
 - testListWithUnrecognizedNewOption
 org.apache.kafka.tools.streams.ResetStreamsGroupOffsetTest:
+- testConsumerGroupCommandRejectsEmptyStreamsGroup
 - testResetOffset
 - testResetOffsetsWithDeleteAllInternalTopics
 - testResetOffsetsWithDeleteInternalTopicsOption

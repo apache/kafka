@@ -526,6 +526,7 @@ org.apache.kafka.storage.internals.log.LogLoaderTest:
 - testRecoveryAfterCrashDuringSplitPhase4
 - testRecoveryAfterCrashDuringSplitPhase5
 - testRecoveryOfSegmentWithOffsetOverflow
+- testRecoverySnapshotFailurePreservesRecords
 - testReopenThenTruncate
 - testSkipLoadingIfEmptyProducerStateBeforeTruncation
 - testSkipTruncateAndReloadIfNewMessageFormatAndCleanShutdown
