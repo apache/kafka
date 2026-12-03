@@ -2319,6 +2319,72 @@ public class WorkerTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
+    public void testResetOffsetsDoesNotRequireReachableConnectorProducerCluster(boolean enableTopicCreation) throws Exception {
+        setup(enableTopicCreation);
+        mockKafkaClusterId();
+
+        mockInternalConverters();
+        worker = new Worker(WORKER_ID, new MockTime(), plugins, config, offsetBackingStore, Executors.newSingleThreadExecutor(),
+                allConnectorClientConfigOverridePolicy, null);
+        worker.start();
+
+        mockGenericIsolation();
+        when(plugins.newConnector(anyString(), any())).thenReturn(sourceConnector);
+        when(plugins.withClassLoader(any(), any(Runnable.class))).thenAnswer(AdditionalAnswers.returnsSecondArg());
+        when(sourceConnector.alterOffsets(eq(connectorProps), anyMap())).thenReturn(true);
+
+        // The connector writes to another Kafka cluster that can no longer be resolved, but its offsets live in the
+        // worker's global offsets topic, so resetting them must not depend on that cluster.
+        connectorProps.put(ConnectorConfig.CONNECTOR_CLIENT_PRODUCER_OVERRIDES_PREFIX + BOOTSTRAP_SERVERS_CONFIG,
+                "unresolvable-cluster.invalid:9092");
+
+        FutureCallback<Message> cb = new FutureCallback<>();
+        worker.modifyConnectorOffsets(CONNECTOR_ID, connectorProps, null, cb);
+
+        assertEquals("The offsets for this connector have been reset successfully", cb.get(1000, TimeUnit.MILLISECONDS).message());
+
+        verifyGenericIsolation();
+        verifyKafkaClusterId();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testSourceConnectorOffsetsRequireConnectorProducer(boolean enableTopicCreation) {
+        setup(enableTopicCreation);
+        mockKafkaClusterId();
+        SourceConnectorConfig withoutOffsetsTopic = mock(SourceConnectorConfig.class);
+        SourceConnectorConfig withOffsetsTopic = mock(SourceConnectorConfig.class);
+        when(withOffsetsTopic.offsetsTopic()).thenReturn("connector-offsets");
+
+        // Standalone workers do not support connector-specific offsets topics
+        worker = new Worker(WORKER_ID, new MockTime(), plugins, config, offsetBackingStore, executorService,
+                noneConnectorClientConfigOverridePolicy, null);
+        assertFalse(worker.sourceConnectorOffsetsRequireConnectorProducer(withoutOffsetsTopic));
+        assertFalse(worker.sourceConnectorOffsetsRequireConnectorProducer(withOffsetsTopic));
+
+        Map<String, String> distributedProps = new HashMap<>(workerProps);
+        distributedProps.put(GROUP_ID_CONFIG, "connect-cluster");
+        distributedProps.put(OFFSET_STORAGE_TOPIC_CONFIG, "connect-offsets");
+        distributedProps.put(CONFIG_TOPIC_CONFIG, "connect-configs");
+        distributedProps.put(STATUS_STORAGE_TOPIC_CONFIG, "connect-statuses");
+        config = new DistributedConfig(distributedProps);
+        mockKafkaClusterId();
+        worker = new Worker(WORKER_ID, new MockTime(), plugins, config, offsetBackingStore, executorService,
+                noneConnectorClientConfigOverridePolicy, null);
+        assertFalse(worker.sourceConnectorOffsetsRequireConnectorProducer(withoutOffsetsTopic));
+        assertTrue(worker.sourceConnectorOffsetsRequireConnectorProducer(withOffsetsTopic));
+
+        // Exactly-once source connectors always use a connector-specific (transactional) offset store
+        distributedProps.put(EXACTLY_ONCE_SOURCE_SUPPORT_CONFIG, "enabled");
+        config = new DistributedConfig(distributedProps);
+        mockKafkaClusterId();
+        worker = new Worker(WORKER_ID, new MockTime(), plugins, config, offsetBackingStore, executorService,
+                noneConnectorClientConfigOverridePolicy, null);
+        assertTrue(worker.sourceConnectorOffsetsRequireConnectorProducer(withoutOffsetsTopic));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
     @SuppressWarnings("unchecked")
     public void testAlterOffsetsSourceConnector(boolean enableTopicCreation) throws Exception {
         setup(enableTopicCreation);

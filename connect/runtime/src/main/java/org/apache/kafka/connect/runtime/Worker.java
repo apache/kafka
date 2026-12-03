@@ -1688,7 +1688,13 @@ public final class Worker {
                 connector.getClass(), connectorClientConfigOverridePolicy, kafkaClusterId)
                 : baseProducerConfigs(connName, "connector-offset-producer-" + connName, config, sourceConfig,
                 connector.getClass(), connectorClientConfigOverridePolicy, kafkaClusterId);
-        KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(producerProps);
+        // Offsets written to the worker's global offsets topic go through the worker's own producer, so the
+        // connector-configured producer is only needed for exactly-once support or a connector-specific offsets
+        // topic. Creating it otherwise would make altering/resetting offsets depend on the connector's target
+        // Kafka cluster (e.g. resolving an overridden bootstrap.servers) without ever writing to it.
+        KafkaProducer<byte[], byte[]> producer = sourceConnectorOffsetsRequireConnectorProducer(sourceConfig)
+                ? new KafkaProducer<>(producerProps)
+                : null;
 
         ConnectorOffsetBackingStore offsetStore = config.exactlyOnceSourceEnabled()
                 ? offsetStoreForExactlyOnceSourceConnector(sourceConfig, connName, connector, producer)
@@ -2433,6 +2439,11 @@ public final class Worker {
         // if the worker supports per-connector offsets topics (which may be the case in distributed mode but not standalone, for example)
         // and the user has explicitly specified an offsets topic for the connector
         return sourceConfig.offsetsTopic() != null && config.connectorOffsetsTopicsPermitted();
+    }
+
+    // Visible for testing
+    boolean sourceConnectorOffsetsRequireConnectorProducer(SourceConnectorConfig sourceConfig) {
+        return config.exactlyOnceSourceEnabled() || regularSourceTaskUsesConnectorSpecificOffsetsStore(sourceConfig);
     }
 
     private boolean sourceConnectorTopicCreationEnabled(SourceConnectorConfig sourceConfig) {
