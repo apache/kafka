@@ -305,7 +305,7 @@ class RequestQuotaTest extends BaseRequestTest {
               .setPartitionIndex(tp.partition)
               .setTimestamp(0L)
               .setCurrentLeaderEpoch(15)))
-          ListOffsetsRequest.Builder.forConsumer(false, IsolationLevel.READ_UNCOMMITTED)
+          ListOffsetsRequest.Builder.forConsumer(IsolationLevel.READ_UNCOMMITTED)
             .setTargetTimes(util.List.of(topic))
 
         case ApiKeys.OFFSET_COMMIT =>
@@ -646,7 +646,7 @@ class RequestQuotaTest extends BaseRequestTest {
           val embedRequestData = new AlterClientQuotasRequest.Builder(util.List.of, false).build()
             .serializeWithHeader(requestHeader)
           new EnvelopeRequest.Builder(embedRequestData, new Array[Byte](0),
-            InetAddress.getByName("192.168.1.1").getAddress)
+            InetAddress.getByName("192.168.1.1").getAddress, ApiKeys.ENVELOPE.requestHeaderVersion(ApiKeys.ENVELOPE.latestVersion))
 
         case ApiKeys.DESCRIBE_CLUSTER =>
           new DescribeClusterRequest.Builder(new DescribeClusterRequestData())
