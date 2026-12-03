@@ -997,6 +997,7 @@ public class QuorumControllerTest {
                 orElseThrow();
             CompletableFuture<BrokerHeartbeatReply> future = standby.processBrokerHeartbeat(ANONYMOUS_CONTEXT,
                 new BrokerHeartbeatRequestData().setBrokerId(0).setBrokerEpoch(1L));
+            assertTrue(future.isCompletedExceptionally());
             assertEquals(NotControllerException.class,
                 assertThrows(ExecutionException.class, future::get).getCause().getClass());
         }
