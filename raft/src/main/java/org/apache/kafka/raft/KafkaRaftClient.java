@@ -23,12 +23,8 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.config.ConfigException;
-import org.apache.kafka.common.errors.ApiException;
 import org.apache.kafka.common.errors.ClusterAuthorizationException;
 import org.apache.kafka.common.errors.CorruptRecordException;
-import org.apache.kafka.common.errors.DuplicateVoterException;
-import org.apache.kafka.common.errors.InvalidRequestException;
-import org.apache.kafka.common.errors.VoterNotFoundException;
 import org.apache.kafka.common.feature.SupportedVersionRange;
 import org.apache.kafka.common.memory.MemoryPool;
 import org.apache.kafka.common.message.AddRaftVoterRequestData;
@@ -599,6 +595,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         this.addVoterHandler = new AddVoterHandler(
             partitionState,
             requestSender,
+            nodeEndpointProvider,
             time,
             logContext
         );
@@ -2287,136 +2284,56 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             );
         }
 
-        final ReplicaKey newVoter;
-        final Endpoints newVoterEndpoints;
-        try {
-            newVoter = resolveAddVoterKey(data, requestMetadata.apiVersion(), currentTimeMs);
-            newVoterEndpoints = resolveAddVoterEndpoints(data, requestMetadata.apiVersion());
-        } catch (ApiException e) {
-            return completedFuture(
-                RaftUtil.addVoterResponse(Errors.forException(e), e.getMessage())
-            );
+        // Values included in the request are validated here, as before KIP-1141. Missing
+        // values are derived by the AddVoterHandler after its own checks, so that errors such
+        // as an unsupported kraft.version take precedence.
+        short apiVersion = requestMetadata.apiVersion();
+        final Optional<Uuid> newVoterDirectoryId;
+        if (apiVersion < 2 || !data.voterDirectoryId().equals(Uuid.ZERO_UUID)) {
+            Optional<ReplicaKey> newVoter = RaftUtil.addVoterRequestVoterKey(data)
+                .filter(voterKey -> voterKey.directoryId().isPresent());
+            if (newVoter.isEmpty()) {
+                return completedFuture(
+                    RaftUtil.addVoterResponse(
+                        Errors.INVALID_REQUEST,
+                        "Add voter request didn't include a valid voter"
+                    )
+                );
+            }
+            newVoterDirectoryId = newVoter.get().directoryId();
+        } else {
+            newVoterDirectoryId = Optional.empty();
+        }
+
+        final Optional<Endpoints> newVoterEndpoints;
+        if (apiVersion < 2 || !data.listeners().isEmpty()) {
+            Endpoints endpoints = Endpoints.fromAddVoterRequest(data.listeners());
+            if (endpoints.address(channel.listenerName()).isEmpty()) {
+                return completedFuture(
+                    RaftUtil.addVoterResponse(
+                        Errors.INVALID_REQUEST,
+                        String.format(
+                            "Add voter request didn't include the endpoint (%s) for the " +
+                                "default listener %s",
+                            endpoints,
+                            channel.listenerName()
+                        )
+                    )
+                );
+            }
+            newVoterEndpoints = Optional.of(endpoints);
+        } else {
+            newVoterEndpoints = Optional.empty();
         }
 
         return addVoterHandler.handleAddVoterRequest(
             quorum.leaderStateOrThrow(),
-            newVoter,
+            data.voterId(),
+            newVoterDirectoryId,
             newVoterEndpoints,
             data.ackWhenCommitted(),
             currentTimeMs
         );
-    }
-
-    private ReplicaKey resolveAddVoterKey(
-        AddRaftVoterRequestData data,
-        short apiVersion,
-        long currentTimeMs
-    ) {
-        if (apiVersion < 2 || !data.voterDirectoryId().equals(Uuid.ZERO_UUID)) {
-            return RaftUtil.addVoterRequestVoterKey(data)
-                .filter(voterKey -> voterKey.directoryId().isPresent())
-                .orElseThrow(() ->
-                    new InvalidRequestException("Add voter request didn't include a valid voter")
-                );
-        }
-
-        // A voter is no longer tracked as an observer, so check the voter set first
-        VoterSet voters = partitionState.lastVoterSet();
-        Optional<ReplicaKey> existingVoter = voters.voterKey(data.voterId());
-        if (existingVoter.isPresent()) {
-            throw new DuplicateVoterException(
-                String.format(
-                    "The voter id for %s is already part of the set of voters %s.",
-                    existingVoter.get(),
-                    voters.voterKeys()
-                )
-            );
-        }
-
-        List<Map.Entry<ReplicaKey, LeaderState.ReplicaState>> matchingObservers = quorum
-            .leaderStateOrThrow()
-            .observerStates(currentTimeMs)
-            .entrySet()
-            .stream()
-            .filter(entry -> entry.getKey().id() == data.voterId())
-            .toList();
-        if (matchingObservers.size() > 1) {
-            throw new InvalidRequestException(
-                duplicateObserversMessage(data.voterId(), matchingObservers, currentTimeMs)
-            );
-        } else if (matchingObservers.isEmpty() ||
-            matchingObservers.get(0).getKey().directoryId().isEmpty()) {
-            throw new InvalidRequestException(
-                String.format(
-                    "Could not find a unique observer with node ID %d to derive its " +
-                        "directory ID. Ensure the node is running and fetching before " +
-                        "adding it as a voter",
-                    data.voterId()
-                )
-            );
-        }
-
-        return matchingObservers.get(0).getKey();
-    }
-
-    private static String duplicateObserversMessage(
-        int voterId,
-        List<Map.Entry<ReplicaKey, LeaderState.ReplicaState>> matchingObservers,
-        long currentTimeMs
-    ) {
-        String observers = matchingObservers.stream()
-            .map(entry -> String.format(
-                "%s (observer session expires in %d ms)",
-                entry.getKey(),
-                Math.max(
-                    0,
-                    LeaderState.OBSERVER_SESSION_TIMEOUT_MS -
-                        (currentTimeMs - entry.getValue().lastFetchTimestamp())
-                )
-            ))
-            .collect(Collectors.joining(", ", "[", "]"));
-        return String.format(
-            "Multiple observers with node ID %d were found: %s. " +
-                "This can happen if the node restarted with a new log directory " +
-                "while a previous observer remained active. An observer entry is " +
-                "removed once its session expires or the leader changes. Retry " +
-                "after the stale observer session expires, or specify the voter " +
-                "directory ID explicitly.",
-            voterId,
-            observers
-        );
-    }
-
-    private Endpoints resolveAddVoterEndpoints(
-        AddRaftVoterRequestData data,
-        short apiVersion
-    ) {
-        if (apiVersion < 2 || !data.listeners().isEmpty()) {
-            Endpoints endpoints = Endpoints.fromAddVoterRequest(data.listeners());
-            if (endpoints.address(channel.listenerName()).isEmpty()) {
-                throw new InvalidRequestException(
-                    String.format(
-                        "Add voter request didn't include the endpoint (%s) for the " +
-                            "default listener %s",
-                        endpoints,
-                        channel.listenerName()
-                    )
-                );
-            }
-            return endpoints;
-        }
-
-        Endpoints endpoints = nodeEndpointProvider.endpointsOf(data.voterId());
-        if (endpoints.address(channel.listenerName()).isEmpty()) {
-            throw new InvalidRequestException(
-                String.format(
-                    "Could not find an endpoint for voter %d on listener %s.",
-                    data.voterId(),
-                    channel.listenerName()
-                )
-            );
-        }
-        return endpoints;
     }
 
     private boolean handleApiVersionsResponse(
@@ -2543,50 +2460,32 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             );
         }
 
-        final ReplicaKey oldVoter;
-        try {
-            oldVoter = resolveRemoveVoterKey(data, requestMetadata.apiVersion());
-        } catch (ApiException e) {
-            return completedFuture(
-                RaftUtil.removeVoterResponse(Errors.forException(e), e.getMessage())
-            );
+        // A directory id included in the request is validated here, as before KIP-1141. A
+        // missing directory id is derived by the RemoveVoterHandler after its own checks, so
+        // that errors such as an unsupported kraft.version take precedence.
+        final Optional<Uuid> oldVoterDirectoryId;
+        if (requestMetadata.apiVersion() < 1 || !data.voterDirectoryId().equals(Uuid.ZERO_UUID)) {
+            Optional<ReplicaKey> oldVoter = RaftUtil.removeVoterRequestVoterKey(data)
+                .filter(voterKey -> voterKey.directoryId().isPresent());
+            if (oldVoter.isEmpty()) {
+                return completedFuture(
+                    RaftUtil.removeVoterResponse(
+                        Errors.INVALID_REQUEST,
+                        "Remove voter request didn't include a valid voter"
+                    )
+                );
+            }
+            oldVoterDirectoryId = oldVoter.get().directoryId();
+        } else {
+            oldVoterDirectoryId = Optional.empty();
         }
 
         return removeVoterHandler.handleRemoveVoterRequest(
             quorum.leaderStateOrThrow(),
-            oldVoter,
+            data.voterId(),
+            oldVoterDirectoryId,
             currentTimeMs
         );
-    }
-
-    private ReplicaKey resolveRemoveVoterKey(RemoveRaftVoterRequestData data, short apiVersion) {
-        if (apiVersion < 1 || !data.voterDirectoryId().equals(Uuid.ZERO_UUID)) {
-            return RaftUtil.removeVoterRequestVoterKey(data)
-                .filter(voterKey -> voterKey.directoryId().isPresent())
-                .orElseThrow(() -> new InvalidRequestException(
-                    "Remove voter request didn't include a valid voter"
-                ));
-        }
-
-        VoterSet voters = partitionState.lastVoterSet();
-        ReplicaKey voterKey = voters.voterKey(data.voterId())
-            .orElseThrow(() -> new VoterNotFoundException(
-                String.format(
-                    "Cannot remove voter with node ID %d from the set of voters %s",
-                    data.voterId(),
-                    voters.voterKeys()
-                )
-            ));
-        if (voterKey.directoryId().isEmpty()) {
-            throw new InvalidRequestException(
-                String.format(
-                    "Could not derive the directory ID of voter with node ID %d",
-                    data.voterId()
-                )
-            );
-        }
-
-        return voterKey;
     }
 
     private boolean handleRemoveVoterResponse(

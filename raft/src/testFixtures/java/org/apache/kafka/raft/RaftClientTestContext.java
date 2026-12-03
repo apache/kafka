@@ -117,9 +117,9 @@ public final class RaftClientTestContext {
     final Uuid metadataTopicId = Uuid.METADATA_TOPIC_ID;
     final int electionBackoffMaxMs = Builder.ELECTION_BACKOFF_MAX_MS;
     final int fetchMaxWaitMs = Builder.FETCH_MAX_WAIT_MS;
-    final int fetchTimeoutMs = Builder.FETCH_TIMEOUT_MS;
-    final int checkQuorumTimeoutMs = (int) (fetchTimeoutMs * CHECK_QUORUM_TIMEOUT_FACTOR);
-    final int beginQuorumEpochTimeoutMs = fetchTimeoutMs / 2;
+    int fetchTimeoutMs;
+    int checkQuorumTimeoutMs;
+    int beginQuorumEpochTimeoutMs;
     final int retryBackoffMs = Builder.RETRY_BACKOFF_MS;
     final int fetchMaxBytes;
 
@@ -178,6 +178,7 @@ public final class RaftClientTestContext {
 
         private int requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS;
         private int electionTimeoutMs = DEFAULT_ELECTION_TIMEOUT_MS;
+        private int fetchTimeoutMs = FETCH_TIMEOUT_MS;
         private int appendLingerMs = DEFAULT_APPEND_LINGER_MS;
         private MemoryPool memoryPool = MemoryPool.NONE;
         private Optional<List<InetSocketAddress>> bootstrapServers = Optional.empty();
@@ -292,6 +293,11 @@ public final class RaftClientTestContext {
 
         Builder withElectionTimeoutMs(int electionTimeoutMs) {
             this.electionTimeoutMs = electionTimeoutMs;
+            return this;
+        }
+
+        Builder withFetchTimeoutMs(int fetchTimeoutMs) {
+            this.fetchTimeoutMs = fetchTimeoutMs;
             return this;
         }
 
@@ -445,7 +451,7 @@ public final class RaftClientTestContext {
             configMap.put(QuorumConfig.QUORUM_RETRY_BACKOFF_MS_CONFIG, RETRY_BACKOFF_MS);
             configMap.put(QuorumConfig.QUORUM_ELECTION_TIMEOUT_MS_CONFIG, electionTimeoutMs);
             configMap.put(QuorumConfig.QUORUM_ELECTION_BACKOFF_MAX_MS_CONFIG, ELECTION_BACKOFF_MAX_MS);
-            configMap.put(QuorumConfig.QUORUM_FETCH_TIMEOUT_MS_CONFIG, FETCH_TIMEOUT_MS);
+            configMap.put(QuorumConfig.QUORUM_FETCH_TIMEOUT_MS_CONFIG, fetchTimeoutMs);
             configMap.put(QuorumConfig.QUORUM_LINGER_MS_CONFIG, appendLingerMs);
             configMap.put(QuorumConfig.QUORUM_AUTO_JOIN_ENABLE_CONFIG, autoJoin);
             configMap.put(QuorumConfig.QUORUM_FETCH_SNAPSHOT_MAX_BYTES_CONFIG, fetchSnapshotMaxBytes);
@@ -522,6 +528,9 @@ public final class RaftClientTestContext {
             );
 
             context.electionTimeoutMs = electionTimeoutMs;
+            context.fetchTimeoutMs = fetchTimeoutMs;
+            context.checkQuorumTimeoutMs = (int) (fetchTimeoutMs * CHECK_QUORUM_TIMEOUT_FACTOR);
+            context.beginQuorumEpochTimeoutMs = fetchTimeoutMs / 2;
             context.requestTimeoutMs = requestTimeoutMs;
             context.appendLingerMs = appendLingerMs;
 

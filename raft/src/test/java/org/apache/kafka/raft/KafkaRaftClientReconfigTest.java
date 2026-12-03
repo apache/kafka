@@ -52,6 +52,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.net.InetSocketAddress;
@@ -394,9 +395,7 @@ public class KafkaRaftClientReconfigTest {
         )
             .withRaftProtocol(RaftProtocol.KIP_1141_PROTOCOL)
             .withBootstrapSnapshot(Optional.of(voters))
-            .withNodeEndpointProvider(nodeId ->
-                nodeId == newVoter.id() ? newListeners : Endpoints.empty()
-            )
+            .withNodeEndpointProvider(nodeId -> newListeners)
             .withUnknownLeader(3)
             .build();
 
@@ -428,10 +427,20 @@ public class KafkaRaftClientReconfigTest {
     }
 
     @Test
-    public void testAddVoterFailsToDeriveDefaultListenerEndpoint() throws Exception {
+    public void testAddVoterWithIncorrectDirectoryIdAndDerivedEndpoints() throws Exception {
         ReplicaKey local = replicaKey(randomReplicaId(), true);
         ReplicaKey follower = replicaKey(local.id() + 1, true);
         VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower));
+        ReplicaKey observer = replicaKey(local.id() + 2, true);
+        // Same node ID as the observer, but a directory ID that has never fetched
+        ReplicaKey incorrectVoter = replicaKey(observer.id(), true);
+        InetSocketAddress observerAddress = InetSocketAddress.createUnresolved(
+            "localhost",
+            9990 + observer.id()
+        );
+        Endpoints observerListeners = Endpoints.fromInetSocketAddresses(
+            Map.of(MockNetworkChannel.LISTENER_NAME, observerAddress)
+        );
 
         RaftClientTestContext context = new RaftClientTestContext.Builder(
             local.id(),
@@ -439,7 +448,57 @@ public class KafkaRaftClientReconfigTest {
         )
             .withRaftProtocol(RaftProtocol.KIP_1141_PROTOCOL)
             .withBootstrapSnapshot(Optional.of(voters))
-            .withNodeEndpointProvider(nodeId -> Endpoints.empty()) // no endpoint is registered
+            .withNodeEndpointProvider(nodeId -> observerListeners)
+            .withUnknownLeader(3)
+            .build();
+
+        context.unattachedToLeader();
+        int epoch = context.currentEpoch();
+
+        prepareLeaderToReceiveAddVoter(context, epoch, local, follower, observer);
+
+        // The endpoints are derived, but the given directory ID must be used as-is rather than
+        // replaced by the observer's one. Since the given ReplicaKey has never fetched, the
+        // leader treats it as lagging behind and aborts the add voter operation.
+        context.deliverRequest(
+            context.addVoterRequest(Integer.MAX_VALUE, incorrectVoter, Endpoints.empty())
+        );
+
+        completeApiVersions(context, incorrectVoter, observerAddress);
+
+        context.pollUntilResponse();
+        context.assertSentAddVoterResponse(Errors.REQUEST_TIMED_OUT);
+        assertFalse(context.client.quorum().isVoter(incorrectVoter));
+        assertFalse(context.client.quorum().isVoter(observer));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testAddVoterFailsToDeriveDefaultListenerEndpoint(
+        boolean registered
+    ) throws Exception {
+        ReplicaKey local = replicaKey(randomReplicaId(), true);
+        ReplicaKey follower = replicaKey(local.id() + 1, true);
+        VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower));
+        // If registered, the controller only has an endpoint on a listener other than the
+        // default listener, which is a configuration problem. Otherwise, it has not
+        // registered yet.
+        Endpoints registeredEndpoints = registered ?
+            Endpoints.fromInetSocketAddresses(
+                Map.of(
+                    ListenerName.normalised("not_the_default_listener"),
+                    InetSocketAddress.createUnresolved("localhost", 9990)
+                )
+            ) :
+            Endpoints.empty();
+
+        RaftClientTestContext context = new RaftClientTestContext.Builder(
+            local.id(),
+            local.directoryId().get()
+        )
+            .withRaftProtocol(RaftProtocol.KIP_1141_PROTOCOL)
+            .withBootstrapSnapshot(Optional.of(voters))
+            .withNodeEndpointProvider(nodeId -> registeredEndpoints)
             .withUnknownLeader(3)
             .build();
 
@@ -447,7 +506,7 @@ public class KafkaRaftClientReconfigTest {
         int epoch = context.currentEpoch();
         ReplicaKey newVoter = replicaKey(local.id() + 2, true);
 
-        // The observer supplies its directory ID through Fetch, but no endpoint is registered.
+        // The observer supplies its directory ID through Fetch, but the endpoints can't be derived
         prepareLeaderToReceiveAddVoter(context, epoch, local, follower, newVoter);
 
         context.deliverRequest(
@@ -459,12 +518,21 @@ public class KafkaRaftClientReconfigTest {
         );
 
         context.pollUntilResponse();
-        assertEquals(
+        String expectedMessage = registered ?
             String.format(
-                "Could not find an endpoint for voter %d on listener %s.",
+                "Voter %d is registered with %s, but has no endpoint for the default " +
+                    "listener %s. Check the listener configuration of the controller.",
                 newVoter.id(),
+                registeredEndpoints,
                 context.channel.listenerName()
-            ),
+            ) :
+            String.format(
+                "Could not find any registered endpoints for voter %d. Ensure the " +
+                    "controller is running and has registered, then retry.",
+                newVoter.id()
+            );
+        assertEquals(
+            expectedMessage,
             context.assertSentAddVoterResponse(Errors.INVALID_REQUEST).errorMessage()
         );
     }
@@ -477,11 +545,12 @@ public class KafkaRaftClientReconfigTest {
 
         VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower));
         // The same node before and after its log directory was replaced
-        ReplicaKey oldIncarnation = replicaKey(local.id() + 2, true);
-        ReplicaKey newIncarnation = replicaKey(oldIncarnation.id(), true);
+        int observerId = local.id() + 2;
+        ReplicaKey oldIncarnation = replicaKey(observerId, true);
+        ReplicaKey newIncarnation = replicaKey(observerId, true);
         InetSocketAddress newAddress = InetSocketAddress.createUnresolved(
             "localhost",
-            9990 + newIncarnation.id()
+            9990 + observerId
         );
         Endpoints newListeners = Endpoints.fromInetSocketAddresses(
             Map.of(MockNetworkChannel.LISTENER_NAME, newAddress)
@@ -493,9 +562,10 @@ public class KafkaRaftClientReconfigTest {
         )
             .withRaftProtocol(RaftProtocol.KIP_1141_PROTOCOL)
             .withBootstrapSnapshot(Optional.of(voters))
-            .withNodeEndpointProvider(nodeId ->
-                nodeId == newIncarnation.id() ? newListeners : Endpoints.empty()
-            )
+            .withNodeEndpointProvider(nodeId -> newListeners)
+            // Keep the check quorum timeout longer than the observer session timeout so the
+            // leader doesn't resign while time advances past the old observer's session
+            .withFetchTimeoutMs((int) LeaderState.OBSERVER_SESSION_TIMEOUT_MS)
             .withUnknownLeader(3)
             .build();
 
@@ -504,7 +574,6 @@ public class KafkaRaftClientReconfigTest {
 
         // The old incarnation fetches from the leader
         prepareLeaderToReceiveAddVoter(context, epoch, local, follower, oldIncarnation);
-        long oldIncarnationFetchTimeMs = context.time.milliseconds();
 
         // The node's log directory is replaced, and the new incarnation fetches from the leader
         long elapsedMs = 1000;
@@ -515,7 +584,7 @@ public class KafkaRaftClientReconfigTest {
         context.deliverRequest(
             context.addVoterRequest(
                 Integer.MAX_VALUE,
-                ReplicaKey.of(newIncarnation.id(), Uuid.ZERO_UUID),
+                ReplicaKey.of(observerId, Uuid.ZERO_UUID),
                 Endpoints.empty()
             )
         );
@@ -524,7 +593,7 @@ public class KafkaRaftClientReconfigTest {
         String errorMsg = context.assertSentAddVoterResponse(Errors.INVALID_REQUEST)
             .errorMessage();
         assertTrue(errorMsg.startsWith(
-            String.format("Multiple observers with node ID %d were found:", newIncarnation.id())
+            String.format("Multiple observers with node ID %d were found:", observerId)
         ), errorMsg);
         assertTrue(errorMsg.contains(String.format("%s (observer session expires in %d ms)",
             oldIncarnation,
@@ -539,21 +608,15 @@ public class KafkaRaftClientReconfigTest {
                 "or specify the voter directory ID explicitly."
         ), errorMsg);
 
-        // Advance time until the old incarnation's observer session expires. The follower
-        // and the new incarnation keep fetching so the leader keeps its leadership and the
-        // new incarnation's observer session stays active.
-        while (context.time.milliseconds() - oldIncarnationFetchTimeMs <
-            LeaderState.OBSERVER_SESSION_TIMEOUT_MS) {
-            context.time.sleep(context.fetchTimeoutMs / 2);
-            deliverCaughtUpFetch(context, epoch, local, follower);
-            deliverCaughtUpFetch(context, epoch, local, newIncarnation);
-        }
+        // Advance time until the old incarnation's observer session expires. The new
+        // incarnation fetched elapsedMs later than the old one, so its session is still active
+        context.time.sleep(LeaderState.OBSERVER_SESSION_TIMEOUT_MS - elapsedMs);
 
         // Deriving the directory ID now resolves to the new incarnation
         context.deliverRequest(
             context.addVoterRequest(
                 Integer.MAX_VALUE,
-                ReplicaKey.of(newIncarnation.id(), Uuid.ZERO_UUID),
+                ReplicaKey.of(observerId, Uuid.ZERO_UUID),
                 Endpoints.empty()
             )
         );
@@ -988,6 +1051,44 @@ public class KafkaRaftClientReconfigTest {
         context.deliverRequest(context.addVoterRequest(Integer.MAX_VALUE, newVoter, newListeners));
         context.pollUntilResponse();
         context.assertSentAddVoterResponse(Errors.UNSUPPORTED_VERSION);
+    }
+
+    @Test
+    void testAddVoterWithoutDirectoryIdAndEndpointsWithKraftVersion0() throws Exception {
+        ReplicaKey local = replicaKey(randomReplicaId(), true);
+        ReplicaKey follower = replicaKey(local.id() + 1, true);
+
+        VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower));
+
+        RaftClientTestContext context = new RaftClientTestContext.Builder(
+            local.id(),
+            local.directoryId().get()
+        )
+            .withRaftProtocol(RaftProtocol.KIP_1141_PROTOCOL)
+            .withStaticVoters(voters)
+            .withUnknownLeader(3)
+            .build();
+
+        context.unattachedToLeader();
+        int epoch = context.currentEpoch();
+
+        // Establish a HWM and fence previous leaders
+        deliverCaughtUpFetch(context, epoch, local, follower);
+
+        // The cluster doesn't support reconfiguration, so the request is rejected before
+        // attempting to derive the directory ID and the endpoints of the new voter
+        context.deliverRequest(
+            context.addVoterRequest(
+                Integer.MAX_VALUE,
+                ReplicaKey.of(local.id() + 2, Uuid.ZERO_UUID),
+                Endpoints.empty()
+            )
+        );
+        context.pollUntilResponse();
+        assertEquals(
+            "Cluster doesn't support adding voter because the kraft.version feature is 0",
+            context.assertSentAddVoterResponse(Errors.UNSUPPORTED_VERSION).errorMessage()
+        );
     }
 
     @Test
@@ -1427,7 +1528,7 @@ public class KafkaRaftClientReconfigTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"true", "false"})
+    @ValueSource(booleans = {true, false})
     public void testRemoveVoterDerivesDirectoryId(boolean omitDirectoryId) throws Exception {
         ReplicaKey local = replicaKey(randomReplicaId(), true);
         ReplicaKey follower1 = replicaKey(local.id() + 1, true);
@@ -1739,6 +1840,41 @@ public class KafkaRaftClientReconfigTest {
         context.deliverRequest(context.removeVoterRequest(follower2));
         context.pollUntilResponse();
         context.assertSentRemoveVoterResponse(Errors.UNSUPPORTED_VERSION);
+    }
+
+    @Test
+    void testRemoveVoterWithoutDirectoryIdWithKraftVersion0() throws Exception {
+        ReplicaKey local = replicaKey(randomReplicaId(), true);
+        ReplicaKey follower1 = replicaKey(local.id() + 1, true);
+        ReplicaKey follower2 = replicaKey(local.id() + 2, true);
+
+        VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower1, follower2));
+
+        RaftClientTestContext context = new RaftClientTestContext.Builder(
+            local.id(),
+            local.directoryId().get()
+        )
+            .withRaftProtocol(RaftProtocol.KIP_1141_PROTOCOL)
+            .withStaticVoters(voters)
+            .withUnknownLeader(3)
+            .build();
+
+        context.unattachedToLeader();
+        int epoch = context.currentEpoch();
+
+        // Establish a HWM and fence previous leaders
+        deliverCaughtUpFetch(context, epoch, local, follower1);
+
+        // The cluster doesn't support reconfiguration, so the request is rejected before
+        // attempting to derive the directory ID of follower2
+        context.deliverRequest(
+            context.removeVoterRequest(ReplicaKey.of(follower2.id(), Uuid.ZERO_UUID))
+        );
+        context.pollUntilResponse();
+        assertEquals(
+            "Cluster doesn't support removing voter because the kraft.version feature is 0",
+            context.assertSentRemoveVoterResponse(Errors.UNSUPPORTED_VERSION).errorMessage()
+        );
     }
 
     @Test

@@ -26,6 +26,7 @@ import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.errors.VoterNotFoundException;
+import org.apache.kafka.common.internals.UnsupportedProtocolFieldException;
 import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.utils.Utils;
@@ -350,7 +351,10 @@ public class MetadataQuorumCommand {
             .addArgument("--controller-id", "-i")
             .help("The node ID of the controller to add. When provided the server derives the " +
                 "directory ID and endpoints from its in-memory state, so --command-config is not " +
-                "required for controller properties.")
+                "required for controller properties. Note that adding a controller by ID is not " +
+                "idempotent: the directory ID is derived from the current state of the active " +
+                "controller, so running the same command again may add a different replica with " +
+                "the same node ID, e.g. after the controller restarted with a new log directory.")
             .type(Integer.class)
             .action(Arguments.store());
 
@@ -449,7 +453,10 @@ public class MetadataQuorumCommand {
             try {
                 admin.addRaftVoter(controllerId).all().get();
             } catch (ExecutionException e) {
-                if (e.getCause() instanceof UnsupportedVersionException) {
+                // Only thrown by the client when the active controller doesn't support
+                // AddRaftVoter v2. A plain UnsupportedVersionException from the server, e.g.
+                // kraft.version 0, can't be fixed by using --command-config.
+                if (e.getCause() instanceof UnsupportedProtocolFieldException) {
                     throw new TerseException("Failed to add KRaft controller " + controllerId
                         + ": " + e.getCause().getMessage()
                         + ". The active controller does not support adding a controller by "
@@ -518,7 +525,10 @@ public class MetadataQuorumCommand {
         removeControllerParser
             .addArgument("--controller-directory-id", "-d")
             .help("The directory ID of the controller to remove. If not provided the server " +
-                "will derive the directory ID from its in-memory state.")
+                "will derive the directory ID from its in-memory state. Note that removing a " +
+                "controller without its directory ID is not idempotent: running the same command " +
+                "again may remove a different replica with the same node ID, e.g. after the " +
+                "controller was added back with a new log directory.")
             .action(Arguments.store());
 
         removeControllerParser
@@ -549,7 +559,7 @@ public class MetadataQuorumCommand {
         System.out.printf("%s KRaft controller %d%s%n",
             dryRun ? "DRY RUN of removing" : "Removed",
             controllerId,
-            directoryId == null ? "" : " with directory id " + directoryId);
+            directoryId.equals(Uuid.ZERO_UUID) ? "" : " with directory id " + directoryId);
         if (unregister) {
             if (!dryRun) {
                 unregisterController(admin, controllerId);
@@ -562,9 +572,9 @@ public class MetadataQuorumCommand {
 
     private static Uuid parseControllerDirectoryId(String controllerDirectoryIdString) throws TerseException {
         // if controllerDirectoryIdString is null or empty, which means no directory ID provided:
-        // let the server derive it from its in-memory state.
+        // send ZERO_UUID to let the server derive it from its in-memory state.
         if (controllerDirectoryIdString == null || controllerDirectoryIdString.isEmpty()) {
-            return null;
+            return Uuid.ZERO_UUID;
         }
 
         try {
@@ -582,11 +592,15 @@ public class MetadataQuorumCommand {
     ) throws TerseException, ExecutionException, InterruptedException {
         try {
             admin.removeRaftVoter(controllerId,
-                new RemoveRaftVoterOptions().setVoterDirectoryId(Optional.ofNullable(directoryId))
+                new RemoveRaftVoterOptions().setVoterDirectoryId(Optional.of(directoryId))
             ).all().get();
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
-            if (directoryId == null && cause instanceof UnsupportedVersionException) {
+            // Only thrown by the client when the active controller doesn't support
+            // RemoveRaftVoter v1. A plain UnsupportedVersionException from the server, e.g.
+            // kraft.version 0, can't be fixed by specifying --controller-directory-id.
+            if (directoryId.equals(Uuid.ZERO_UUID) &&
+                cause instanceof UnsupportedProtocolFieldException) {
                 throw new TerseException("Failed to remove KRaft voter " + controllerId
                     + ": " + cause.getMessage()
                     + ". The active controller does not support removing a controller without "

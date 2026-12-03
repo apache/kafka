@@ -117,7 +117,6 @@ public class ReconfigurableQuorumIntegrationTest {
     }
 
     @Test
-    @SuppressWarnings("removal")
     public void testRemoveController() throws Exception {
         final var nodes = new TestKitNodes.Builder().
             setNumBrokerNodes(1).
@@ -146,14 +145,16 @@ public class ReconfigurableQuorumIntegrationTest {
                         assertNotEquals(Uuid.ZERO_UUID, voters.get(replicaId));
                     }
                 });
-                admin.removeRaftVoter(3000, cluster.nodes().
-                    controllerNodes().get(3000).metadataDirectoryId()).all().get();
+                Uuid dirId = cluster.nodes().controllerNodes().get(3000).metadataDirectoryId();
+                admin.removeRaftVoter(
+                    3000,
+                    new RemoveRaftVoterOptions().setVoterDirectoryId(Optional.of(dirId))
+                ).all().get();
             }
         }
     }
 
     @Test
-    @SuppressWarnings("removal")
     public void testRemoveAndAddSameController() throws Exception {
         final var nodes = new TestKitNodes.Builder().
             setNumBrokerNodes(1).
@@ -184,7 +185,10 @@ public class ReconfigurableQuorumIntegrationTest {
                 });
                 Uuid dirId = cluster.nodes().controllerNodes().get(3000).metadataDirectoryId();
                 int port = port(admin, 3000);
-                admin.removeRaftVoter(3000, dirId).all().get();
+                admin.removeRaftVoter(
+                    3000,
+                    new RemoveRaftVoterOptions().setVoterDirectoryId(Optional.of(dirId))
+                ).all().get();
                 retryOnExceptionWithTimeout(30_000, 10, () -> {
                     Map<Integer, Uuid> voters = findVoterDirs(admin);
                     assertEquals(Set.of(3001, 3002, 3003), voters.keySet());
@@ -194,7 +198,14 @@ public class ReconfigurableQuorumIntegrationTest {
                 });
 
                 retryOnExceptionWithTimeout(30_000, 1_000, () ->
-                    admin.addRaftVoter(3000, dirId, Set.of(new RaftVoterEndpoint("CONTROLLER", "localhost", port))).all().get());
+                    admin.addRaftVoter(
+                        3000,
+                        new AddRaftVoterOptions()
+                            .setVoterDirectoryId(Optional.of(dirId))
+                            .setEndpoints(Set.of(
+                                new RaftVoterEndpoint("CONTROLLER", "localhost", port)
+                            ))
+                    ).all().get());
             }
         }
     }
@@ -263,7 +274,6 @@ public class ReconfigurableQuorumIntegrationTest {
     }
 
     @Test
-    @SuppressWarnings("removal")
     public void testRemoveAndAddVoterWithValidClusterId() throws Exception {
         final var nodes = new TestKitNodes.Builder()
             .setClusterId("test-cluster")
@@ -295,8 +305,9 @@ public class ReconfigurableQuorumIntegrationTest {
                 int port = port(admin, 3000);
                 admin.removeRaftVoter(
                     3000,
-                    dirId,
-                    new RemoveRaftVoterOptions().setClusterId(Optional.of("test-cluster"))
+                    new RemoveRaftVoterOptions()
+                        .setVoterDirectoryId(Optional.of(dirId))
+                        .setClusterId(Optional.of("test-cluster"))
                 ).all().get();
                 retryOnExceptionWithTimeout(30_000, 10, () -> {
                     Map<Integer, Uuid> voters = findVoterDirs(admin);
@@ -307,14 +318,20 @@ public class ReconfigurableQuorumIntegrationTest {
                 });
 
                 retryOnExceptionWithTimeout(30_000, 1_000, () ->
-                    admin.addRaftVoter(3000, dirId, Set.of(new RaftVoterEndpoint("CONTROLLER", "localhost", port)),
-                        new AddRaftVoterOptions().setClusterId(Optional.of("test-cluster"))).all().get());
+                    admin.addRaftVoter(
+                        3000,
+                        new AddRaftVoterOptions()
+                            .setVoterDirectoryId(Optional.of(dirId))
+                            .setEndpoints(Set.of(
+                                new RaftVoterEndpoint("CONTROLLER", "localhost", port)
+                            ))
+                            .setClusterId(Optional.of("test-cluster"))
+                    ).all().get());
             }
         }
     }
 
     @Test
-    @SuppressWarnings("removal")
     public void testRemoveAndAddVoterWithInconsistentClusterId() throws Exception {
         final var nodes = new TestKitNodes.Builder()
             .setClusterId("test-cluster")
@@ -337,16 +354,20 @@ public class ReconfigurableQuorumIntegrationTest {
                 Uuid dirId = cluster.nodes().controllerNodes().get(3000).metadataDirectoryId();
                 var removeFuture = admin.removeRaftVoter(
                     3000,
-                    dirId,
-                    new RemoveRaftVoterOptions().setClusterId(Optional.of("inconsistent"))
+                    new RemoveRaftVoterOptions()
+                        .setVoterDirectoryId(Optional.of(dirId))
+                        .setClusterId(Optional.of("inconsistent"))
                 ).all();
                 assertFutureThrows(InconsistentClusterIdException.class, removeFuture);
 
                 var addFuture = admin.addRaftVoter(
                     3000,
-                    dirId,
-                    Set.of(new RaftVoterEndpoint("CONTROLLER", "localhost", port(admin, 3000))),
-                    new AddRaftVoterOptions().setClusterId(Optional.of("inconsistent"))
+                    new AddRaftVoterOptions()
+                        .setVoterDirectoryId(Optional.of(dirId))
+                        .setEndpoints(Set.of(
+                            new RaftVoterEndpoint("CONTROLLER", "localhost", port(admin, 3000))
+                        ))
+                        .setClusterId(Optional.of("inconsistent"))
                 ).all();
                 assertFutureThrows(InconsistentClusterIdException.class, addFuture);
             }
@@ -382,6 +403,9 @@ public class ReconfigurableQuorumIntegrationTest {
     public void testAddVoterWithIncorrectEndpoint(ClusterInstance clusterInstance) throws Exception {
         try (Admin admin = clusterInstance.admin(Map.of(), true)) {
             QuorumInfo.ReplicaState observer = waitForControllerObserver(clusterInstance, admin);
+            // The directory ID is derived, but the given endpoint must be used as-is rather than
+            // replaced by the registered one. The leader sends API_VERSIONS to the unreachable
+            // endpoint, so the add voter operation fails.
             RaftVoterEndpoint wrongEndpoint = new RaftVoterEndpoint("CONTROLLER", "bar", 8000);
             assertFutureThrowsWithMessageContaining(
                 TimeoutException.class,
@@ -391,28 +415,6 @@ public class ReconfigurableQuorumIntegrationTest {
                 ).all(),
                 "API_VERSIONS returned an error BROKER_NOT_AVAILABLE"
             );
-        }
-    }
-
-    @ClusterTest(types = {Type.KRAFT}, controllers = 2, standalone = true)
-    public void testAddVoterWithIncorrectDirectoryId(ClusterInstance clusterInstance) throws Exception {
-        try (Admin admin = clusterInstance.admin(Map.of(), true)) {
-            QuorumInfo.ReplicaState observer = waitForControllerObserver(clusterInstance, admin);
-            Uuid incorrectDirectoryId = Uuid.randomUuid();
-            // The directory ID is part of the voter identity. Even though the derived endpoint belongs
-            // to the correct observer, the requested ReplicaKey uses a different directory ID. Since
-            // ReplicaKey(nodeId, wrongDirectoryId) has never fetched, it is treated as lagging behind.
-            // Retry until the leader has seen the controller's registration, from which it derives
-            // the endpoints.
-            retryOnExceptionWithTimeout(30_000, 1_000, () -> assertFutureThrows(
-                TimeoutException.class,
-                admin.addRaftVoter(
-                    observer.replicaId(),
-                    new AddRaftVoterOptions().setVoterDirectoryId(Optional.of(incorrectDirectoryId))
-                ).all(),
-                "Aborted add voter operation for ReplicaKey(id=" + observer.replicaId() +
-                    ", directoryId=" + incorrectDirectoryId + ") since it is lagging behind"
-            ));
         }
     }
 

@@ -1929,8 +1929,11 @@ public interface Admin extends AutoCloseable {
      * <p>
      * This is a convenience method which allows the active controller to derive the
      * voter's directory ID and endpoints from its in-memory state. It is not idempotent:
-     * if multiple observers have the same node ID, the request may fail because the
-     * target voter cannot be identified unambiguously.
+     * the directory ID is derived from the current state of the active controller, so
+     * retrying the same request may add a different replica with the same node ID, e.g.
+     * after the node restarted with a new log directory. If multiple observers have the
+     * same node ID, the request fails because the target voter cannot be identified
+     * unambiguously.
      *
      * <p>
      * To validate the target voter or override the derived values, use
@@ -1961,9 +1964,11 @@ public interface Admin extends AutoCloseable {
      * the voter's endpoints from its in-memory state.
      *
      * <p>
-     * This operation is not idempotent when the directory ID is omitted: if multiple
-     * observers have the same node ID, the target voter cannot be identified
-     * unambiguously and the request will fail.
+     * This operation is not idempotent when the directory ID is omitted: the directory ID
+     * is derived from the current state of the active controller, so retrying the same
+     * request may add a different replica with the same node ID, e.g. after the node
+     * restarted with a new log directory. If multiple observers have the same node ID, the
+     * target voter cannot be identified unambiguously and the request will fail.
      *
      * <p>
      * To validate the target voter or override the derived values, use
@@ -1979,7 +1984,6 @@ public interface Admin extends AutoCloseable {
      * @param voterId  The node ID of the voter to add.
      * @param options  Additional options for the operation.
      */
-    @SuppressWarnings("removal")
     default AddRaftVoterResult addRaftVoter(int voterId, AddRaftVoterOptions options) {
         return addRaftVoter(
             voterId,
@@ -2034,7 +2038,9 @@ public interface Admin extends AutoCloseable {
      *
      * <p>
      * This is a convenience method which allows the active controller to derive the
-     * voter's directory ID from the current voter set.
+     * voter's directory ID from the current voter set. It is not idempotent: retrying the
+     * same request may remove a different replica with the same node ID, e.g. after the
+     * node was added back as a voter with a new log directory.
      *
      * <p> Note: Since 4.2.0, if {@code controller.quorum.auto.join.enable} is set to true the controller
      * must be shutdown before removing the controller from the voter set to prevent the removed
@@ -2061,6 +2067,12 @@ public interface Admin extends AutoCloseable {
      * derives the voter's directory ID from the current voter set. Otherwise, the provided
      * directory ID is used to identify the voter.
      *
+     * <p>
+     * This operation is not idempotent when the directory ID is omitted: retrying the same
+     * request may remove a different replica with the same node ID, e.g. after the node was
+     * added back as a voter with a new log directory. To make sure the intended voter is
+     * removed, use {@link RemoveRaftVoterOptions#setVoterDirectoryId(Optional)}.
+     *
      * <p> Note: Since 4.2.0, if {@code controller.quorum.auto.join.enable} is set to true the controller
      * must be shutdown before removing the controller from the voter set to prevent the removed
      * controller from automatically joining again.
@@ -2074,7 +2086,6 @@ public interface Admin extends AutoCloseable {
      * @param voterId  The node ID of the voter to remove.
      * @param options  Additional options for the operation.
      */
-    @SuppressWarnings("removal")
     default RemoveRaftVoterResult removeRaftVoter(int voterId, RemoveRaftVoterOptions options) {
         return removeRaftVoter(
             voterId,
