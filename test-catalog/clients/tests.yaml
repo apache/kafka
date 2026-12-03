@@ -3418,6 +3418,7 @@ org.apache.kafka.clients.producer.internals.ChunkedRecordAccumulatorTest:
 - testPartitionChangeRetriesBoundedByMaxBlockTime
 - testPartitionChangeTimeoutAfterExtensionFail
 - testPartitionSwitchRefundsHeldExtensionChunks
+- testRecordFittingInAttachedChunksNeedsNoExtension
 - testRetryPastDeadlineIsRefusedEvenWhenTheRecordNeedsNoMemory
 - testSmallFollowupRecordFitsWithoutExtension
 - testZeroMaxBlockTimeStillAppendsWhenNothingHasToBeWaitedFor

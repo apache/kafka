@@ -364,6 +364,7 @@ org.apache.kafka.raft.KafkaRaftClientTest:
 - testListenerCommitCallbackAfterLeaderWrite
 - testMetrics
 - testNodeDirectoryId
+- testObserverDoesNotBusyPollAfterFetchTimeout
 - testObserverFetchWithNoLocalId
 - testObserverFollowerSendFetchToBestNode
 - testObserverGracefulShutdown
@@ -385,6 +386,7 @@ org.apache.kafka.raft.KafkaRaftClientTest:
 - testStaticVotersIgnoredWithBootstrapSnapshot
 - testUnattachedAsObserverDoesNotBecomeProspectiveAfterElectionTimeout
 - testUnattachedAsVoterCanBecomeFollowerAfterFindingLeader
+- testUnattachedObserverDoesNotBusyPollAfterElectionTimeout
 - testVoteRequestClusterIdValidation
 - testVoteRequestTimeout
 - testVoteResponseIgnoredAfterBecomingFollower

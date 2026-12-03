@@ -2116,6 +2116,7 @@ org.apache.kafka.streams.processor.internals.InternalTopicConfigTest:
 - shouldUseSuppliedConfigsForVersionedChangelogConfig
 - shouldUseSuppliedConfigsForWindowedChangelogConfig
 org.apache.kafka.streams.processor.internals.InternalTopicManagerTest:
+- shouldAddTopicToTempUnknownIfGetPartitionInfoHasTopicDescriptionTimeout
 - shouldCleanUpWhenCreateTopicsResultsDoNotContainTopic
 - shouldCleanUpWhenCreateTopicsTimesOut
 - shouldCleanUpWhenUnexpectedExceptionIsThrownDuringSetup
@@ -2157,8 +2158,6 @@ org.apache.kafka.streams.processor.internals.InternalTopicManagerTest:
 - shouldThrowExceptionWhenKeepsTopicLeaderNotAvailable
 - shouldThrowInformativeExceptionForOlderBrokers
 - shouldThrowSetupTimeoutExceptionIfTopicExistsDuringSetup
-- shouldThrowTimeoutExceptionIfGetNumPartitionsHasTopicDescriptionTimeout
-- shouldThrowTimeoutExceptionIfGetPartitionInfoHasTopicDescriptionTimeout
 - shouldThrowTimeoutExceptionInGetPartitionInfo
 - shouldThrowTimeoutExceptionWhenCreateTopicExceedsTimeout
 - shouldThrowTimeoutExceptionWhenFuturesNeverCompleteDuringCleanUp
@@ -4217,6 +4216,19 @@ org.apache.kafka.streams.state.ValueTimestampHeadersTest:
 - shouldNotBeEqualWhenDifferentTimestamps
 - shouldNotBeEqualWhenDifferentValues
 - shouldReturnNullWhenValueIsNullWithMake
+org.apache.kafka.streams.state.VersionedRecordWithHeadersTest:
+- shouldBeEqualWhenAllFieldsMatch
+- shouldCreateEmptyHeadersWhenHeadersAreNull
+- shouldCreateInstanceWithValidTo
+- shouldCreateInstanceWithoutValidTo
+- shouldIncludeAllFieldsInToString
+- shouldNotBeEqualToVersionedRecord
+- shouldNotBeEqualWhenHeadersDiffer
+- shouldNotBeEqualWhenTimestampDiffers
+- shouldNotBeEqualWhenValidToDiffers
+- shouldNotBeEqualWhenValueDiffers
+- shouldThrowOnNullValue
+- shouldTreatNullAndEmptyHeadersAsEqual
 org.apache.kafka.streams.state.internals.AbstractTransactionBufferTest:
 - allForwardMergesStagedAndBase
 - allReverseReturnsKeysDescending
@@ -4962,6 +4974,7 @@ org.apache.kafka.streams.state.internals.InMemoryKeyValueStoreTest:
 - shouldNotThrowNullPointerExceptionOnPutNullValue
 - shouldPutAll
 - shouldPutReverseAll
+- shouldRegisterStoreBeforeMarkingItOpen
 - shouldRemoveKeysWithNullValues
 - shouldReportUncommittedPositionForTransactionalStore
 - shouldReturnKeysWithGivenPrefix
@@ -5058,6 +5071,7 @@ org.apache.kafka.streams.state.internals.InMemorySessionStoreTest:
 - shouldNotThrowInvalidRangeExceptionWithNegativeFromKey
 - shouldPutAndBackwardFindSessionsInRange
 - shouldPutAndFindSessionsInRange
+- shouldRegisterStoreBeforeMarkingItOpen
 - shouldRemove
 - shouldRemoveExpired
 - shouldRemoveOnNullAggValue
@@ -5158,6 +5172,7 @@ org.apache.kafka.streams.state.internals.InMemoryTransactionalSessionStoreTest:
 - shouldPutAndBackwardFindSessionsInRange
 - shouldPutAndFindSessionsInRange
 - shouldReadAcrossCommitBoundaries
+- shouldRegisterStoreBeforeMarkingItOpen
 - shouldRemove
 - shouldRemoveExpired
 - shouldRemoveOnNullAggValue
@@ -5186,6 +5201,7 @@ org.apache.kafka.streams.state.internals.InMemoryTransactionalWindowStoreTest:
 - shouldNotThrowExceptionWhenFetchRangeIsExpired
 - shouldNotThrowInvalidRangeExceptionWithNegativeFromKey
 - shouldReadAcrossCommitBoundaries
+- shouldRegisterStoreBeforeMarkingItOpen
 - shouldReturnNullOnWindowNotFound
 - shouldReturnSameResultsForSingleKeyFetchAndEqualKeyRangeFetch
 - shouldThrowNullPointerExceptionOnGetNullKey
@@ -5223,6 +5239,7 @@ org.apache.kafka.streams.state.internals.InMemoryWindowStoreTest:
 - shouldNotThrowConcurrentModificationException
 - shouldNotThrowExceptionWhenFetchRangeIsExpired
 - shouldNotThrowInvalidRangeExceptionWithNegativeFromKey
+- shouldRegisterStoreBeforeMarkingItOpen
 - shouldReportUncommittedPositionForTransactionalStore
 - shouldRestore
 - shouldReturnNullOnWindowNotFound
@@ -6212,6 +6229,7 @@ org.apache.kafka.streams.state.internals.RocksDBSessionStoreTest:
 - shouldNotThrowInvalidRangeExceptionWithNegativeFromKey
 - shouldPutAndBackwardFindSessionsInRange
 - shouldPutAndFindSessionsInRange
+- shouldRegisterStoreBeforeMarkingItOpen
 - shouldRemove
 - shouldRemoveExpired
 - shouldRemoveOnNullAggValue
@@ -6449,6 +6467,7 @@ org.apache.kafka.streams.state.internals.RocksDBTimeOrderedSessionStoreWithIndex
 - shouldNotThrowInvalidRangeExceptionWithNegativeFromKey
 - shouldPutAndBackwardFindSessionsInRange
 - shouldPutAndFindSessionsInRange
+- shouldRegisterStoreBeforeMarkingItOpen
 - shouldRemove
 - shouldRemoveExpired
 - shouldRemoveOnNullAggValue
@@ -6484,6 +6503,7 @@ org.apache.kafka.streams.state.internals.RocksDBTimeOrderedSessionStoreWithoutIn
 - shouldNotThrowInvalidRangeExceptionWithNegativeFromKey
 - shouldPutAndBackwardFindSessionsInRange
 - shouldPutAndFindSessionsInRange
+- shouldRegisterStoreBeforeMarkingItOpen
 - shouldRemove
 - shouldRemoveExpired
 - shouldRemoveOnNullAggValue
@@ -6592,6 +6612,7 @@ org.apache.kafka.streams.state.internals.RocksDBTimeOrderedWindowStoreWithHeader
 - shouldNotThrowExceptionWhenFetchRangeIsExpired
 - shouldNotThrowInvalidRangeExceptionWithNegativeFromKey
 - shouldOnlyIterateOpenSegments
+- shouldRegisterStoreBeforeMarkingItOpen
 - shouldReturnNullOnWindowNotFound
 - shouldReturnSameResultsForSingleKeyFetchAndEqualKeyRangeFetch
 - shouldThrowNullPointerExceptionOnGetNullKey
@@ -6627,6 +6648,7 @@ org.apache.kafka.streams.state.internals.RocksDBTimeOrderedWindowStoreWithHeader
 - shouldNotThrowExceptionWhenFetchRangeIsExpired
 - shouldNotThrowInvalidRangeExceptionWithNegativeFromKey
 - shouldOnlyIterateOpenSegments
+- shouldRegisterStoreBeforeMarkingItOpen
 - shouldReturnNullOnWindowNotFound
 - shouldReturnSameResultsForSingleKeyFetchAndEqualKeyRangeFetch
 - shouldThrowNullPointerExceptionOnGetNullKey
@@ -6662,6 +6684,7 @@ org.apache.kafka.streams.state.internals.RocksDBTimeOrderedWindowStoreWithIndexT
 - shouldNotThrowExceptionWhenFetchRangeIsExpired
 - shouldNotThrowInvalidRangeExceptionWithNegativeFromKey
 - shouldOnlyIterateOpenSegments
+- shouldRegisterStoreBeforeMarkingItOpen
 - shouldReturnNullOnWindowNotFound
 - shouldReturnSameResultsForSingleKeyFetchAndEqualKeyRangeFetch
 - shouldThrowNullPointerExceptionOnGetNullKey
@@ -6697,6 +6720,7 @@ org.apache.kafka.streams.state.internals.RocksDBTimeOrderedWindowStoreWithoutInd
 - shouldNotThrowExceptionWhenFetchRangeIsExpired
 - shouldNotThrowInvalidRangeExceptionWithNegativeFromKey
 - shouldOnlyIterateOpenSegments
+- shouldRegisterStoreBeforeMarkingItOpen
 - shouldReturnNullOnWindowNotFound
 - shouldReturnSameResultsForSingleKeyFetchAndEqualKeyRangeFetch
 - shouldThrowNullPointerExceptionOnGetNullKey
@@ -7098,6 +7122,7 @@ org.apache.kafka.streams.state.internals.RocksDBTransactionalSessionStoreTest:
 - shouldNotThrowInvalidRangeExceptionWithNegativeFromKey
 - shouldPutAndBackwardFindSessionsInRange
 - shouldPutAndFindSessionsInRange
+- shouldRegisterStoreBeforeMarkingItOpen
 - shouldRemove
 - shouldRemoveExpired
 - shouldRemoveOnNullAggValue
@@ -7127,6 +7152,7 @@ org.apache.kafka.streams.state.internals.RocksDBTransactionalWindowStoreTest:
 - shouldNotThrowExceptionWhenFetchRangeIsExpired
 - shouldNotThrowInvalidRangeExceptionWithNegativeFromKey
 - shouldOnlyIterateOpenSegments
+- shouldRegisterStoreBeforeMarkingItOpen
 - shouldReturnNullOnWindowNotFound
 - shouldReturnSameResultsForSingleKeyFetchAndEqualKeyRangeFetch
 - shouldThrowNullPointerExceptionOnGetNullKey
@@ -7188,6 +7214,7 @@ org.apache.kafka.streams.state.internals.RocksDBVersionedStoreTest:
 - shouldPutOlderWithNullLatest
 - shouldPutRepeatTimestampAsLatest
 - shouldPutRepeatTimestamps
+- shouldRegisterStoreBeforeMarkingItOpen
 - shouldRestore
 - shouldRestoreEvenIfRecordWouldBeExpiredByEndOfBatch
 - shouldRestoreMultipleBatches
@@ -7210,6 +7237,7 @@ org.apache.kafka.streams.state.internals.RocksDBWindowStoreTest:
 - shouldNotThrowExceptionWhenFetchRangeIsExpired
 - shouldNotThrowInvalidRangeExceptionWithNegativeFromKey
 - shouldOnlyIterateOpenSegments
+- shouldRegisterStoreBeforeMarkingItOpen
 - shouldReturnNullOnWindowNotFound
 - shouldReturnSameResultsForSingleKeyFetchAndEqualKeyRangeFetch
 - shouldThrowNullPointerExceptionOnGetNullKey
@@ -7554,6 +7582,7 @@ org.apache.kafka.streams.state.internals.TimeOrderedKeyValueBufferTest:
 - shouldPreservePriorValueTimestampAndHeadersAcrossRestoreWhenHeadersEnabled
 - shouldPreservePriorValueTimestampAndHeadersWhenHeadersEnabled
 - shouldPropagateHeadersThroughEviction
+- shouldRegisterStoreBeforeMarkingItOpen
 - shouldRejectNullValues
 - shouldRemoveData
 - shouldRespectEvictionPredicate
