@@ -471,7 +471,7 @@ class RequestQuotaTest extends BaseRequestTest {
 
         case ApiKeys.WRITE_TXN_MARKERS =>
           new WriteTxnMarkersRequest.Builder(java.util.List.of[WriteTxnMarkersRequest.TxnMarkerEntry],
-            ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion))
+            ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion), true)
 
         case ApiKeys.TXN_OFFSET_COMMIT =>
           TxnOffsetCommitRequest.Builder.forTopicNames(

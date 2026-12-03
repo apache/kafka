@@ -37,6 +37,7 @@ import org.apache.kafka.common.security.auth.SecurityProtocol
 import org.apache.kafka.coordinator.transaction.{CoordinatorEpochAndTxnMetadata, TransactionMetadata, TransactionState}
 import org.apache.kafka.metadata.{LeaderConstants, MetadataCache, MetadataCacheFixtures}
 import org.apache.kafka.server.common.{MetadataVersion, TransactionVersion}
+import org.apache.kafka.server.config.ServerConfigs
 import org.apache.kafka.server.metrics.{KafkaMetricsGroup, KafkaYammerMetrics}
 import org.apache.kafka.server.util.{InterBrokerSendThread, RequestAndCompletionHandler}
 import org.junit.jupiter.api.Assertions._
@@ -314,13 +315,15 @@ class TransactionMarkerChannelManagerTest {
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId1, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition1), TransactionVersion.TV_2.featureLevel()),
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId2, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition1), TransactionVersion.TV_2.featureLevel())
       ),
-      latestRequestHeaderVersion
+      latestRequestHeaderVersion,
+      true
     ).build()
     val expectedBroker2Request = new WriteTxnMarkersRequest.Builder(
       util.List.of(
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId1, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition2), TransactionVersion.TV_2.featureLevel())
       ),
-      latestRequestHeaderVersion
+      latestRequestHeaderVersion,
+      true
     ).build()
 
     val requests: Map[Node, WriteTxnMarkersRequest] = channelManager.generateRequests().asScala.map { handler =>
@@ -352,6 +355,24 @@ class TransactionMarkerChannelManagerTest {
     channelManager.addTxnMarkersToSend(coordinatorEpoch, txnResult, txnMetadata1, txnMetadata1.prepareComplete(time.milliseconds()))
     assertRequestVersion(channelManager.generateRequests().asScala.head.request.latestAllowedVersion,
       MetadataVersion.MINIMUM_VERSION.writeTxnMarkersRequestHeaderVersion)
+  }
+
+  @Test
+  def testRequestVersionIsLatestStableVersionWhenUnstableApiVersionsDisabled(): Unit = {
+    val props = TestUtils.createBrokerConfig(1)
+    props.put(ServerConfigs.UNSTABLE_API_VERSIONS_ENABLE_CONFIG, "false")
+    val stableVersionsChannelManager = new TransactionMarkerChannelManager(
+      KafkaConfig.fromProps(props),
+      metadataCache,
+      networkClient,
+      txnStateManager,
+      time)
+    mockCache()
+    when(metadataCache.getPartitionLeaderEndpoint(any(), any(), any())).thenReturn(Optional.of(broker1))
+    when(metadataCache.metadataVersion()).thenReturn(MetadataVersion.IBP_4_5_IV0)
+    stableVersionsChannelManager.addTxnMarkersToSend(coordinatorEpoch, txnResult, txnMetadata1, txnMetadata1.prepareComplete(time.milliseconds()))
+    assertEquals(ApiKeys.WRITE_TXN_MARKERS.latestVersion(false),
+      stableVersionsChannelManager.generateRequests().asScala.head.request.latestAllowedVersion)
   }
 
   private def assertRequestVersion(requestVersion: Short, requestHeaderVersion: Short): Unit = {
@@ -420,13 +441,15 @@ class TransactionMarkerChannelManagerTest {
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId1, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition1), TransactionVersion.TV_2.featureLevel()),
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId2, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition1), TransactionVersion.TV_2.featureLevel())
       ),
-      latestRequestHeaderVersion
+      latestRequestHeaderVersion,
+      true
     ).build()
     val expectedBroker2Request = new WriteTxnMarkersRequest.Builder(
       util.List.of(
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId1, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition2), TransactionVersion.TV_2.featureLevel())
       ),
-      latestRequestHeaderVersion
+      latestRequestHeaderVersion,
+      true
     ).build()
 
     val firstDrainedRequests: Map[Node, WriteTxnMarkersRequest] = channelManager.generateRequests().asScala.map { handler =>
