@@ -25,7 +25,6 @@ import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.utils.internals.Crc32C;
 
 import java.nio.ByteBuffer;
-import java.util.List;
 
 /**
  * An {@link AbstractRecordsBuilder} whose stream is a {@link ChunkedByteBufferOutputStream} and
@@ -129,8 +128,8 @@ public class CompositeMemoryRecordsBuilder extends AbstractRecordsBuilder {
 
         // The flipped chunks share the stream's memory and their limits already cover the reserved
         // header space, so the header written into the first one is part of the records built from them.
-        List<ByteBuffer> chunks = stream.flippedChunks();
-        writeDefaultBatchHeader(chunks.get(0), totalSize);
+        ByteBuffer[] chunks = stream.flippedChunks();
+        writeDefaultBatchHeader(chunks[0], totalSize);
 
         // Uncompressed: the written size equals the uncompressed record bytes, so the ratio is ~1.
         if (uncompressedRecordsSizeInBytes > 0) {

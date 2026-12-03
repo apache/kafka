@@ -20,7 +20,6 @@ import org.apache.kafka.common.utils.internals.ByteBufferOutputStream;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
 /**
@@ -180,18 +179,18 @@ public class ChunkedByteBufferOutputStream extends ByteBufferOutputStream {
      *
      * @throws IllegalStateException if the stream has not been closed for appends
      */
-    public List<ByteBuffer> flippedChunks() {
+    public ByteBuffer[] flippedChunks() {
         ensureNotDeallocated();
         if (!closed) {
             throw new IllegalStateException("flippedChunks() must not be called before the stream is closed for appends");
         }
-        List<ByteBuffer> result = new ArrayList<>(currentChunkIndex + 1);
+        ByteBuffer[] result = new ByteBuffer[currentChunkIndex + 1];
         for (int i = 0; i <= currentChunkIndex; i++) {
             ByteBuffer dup = chunks.get(i).duplicate();
             dup.flip();
-            result.add(dup);
+            result[i] = dup;
         }
-        return Collections.unmodifiableList(result);
+        return result;
     }
 
     /**

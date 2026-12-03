@@ -384,7 +384,7 @@ public abstract class AbstractRecordsBuilder implements AutoCloseable {
 
     protected void ensureOpenForRecordAppend() {
         if (appendStream == CLOSED_STREAM)
-            throw new IllegalStateException("Tried to append a record, but MemoryRecordsBuilder is closed for record appends");
+            throw new IllegalStateException("Tried to append a record, but " + getClass().getSimpleName() + " is closed for record appends");
     }
 
     /**

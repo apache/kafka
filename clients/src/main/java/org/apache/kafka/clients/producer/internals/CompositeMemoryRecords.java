@@ -20,7 +20,6 @@ import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.MultiBufferRecords;
 
 import java.nio.ByteBuffer;
-import java.util.List;
 
 /**
  * A {@link MultiBufferRecords} over the chunks of the producer's chunked write path, so they can be
@@ -31,15 +30,15 @@ import java.util.List;
  */
 public class CompositeMemoryRecords extends MultiBufferRecords {
 
-    public static final CompositeMemoryRecords EMPTY = new CompositeMemoryRecords(List.of());
+    public static final CompositeMemoryRecords EMPTY = new CompositeMemoryRecords(new ByteBuffer[0]);
 
     private final ByteBuffer[] buffers;
     private final int sizeInBytes;
 
-    public CompositeMemoryRecords(List<ByteBuffer> buffers) {
-        this.buffers = buffers.toArray(new ByteBuffer[0]);
+    public CompositeMemoryRecords(ByteBuffer[] buffers) {
+        this.buffers = buffers;
         int size = 0;
-        for (ByteBuffer buffer : this.buffers) {
+        for (ByteBuffer buffer : buffers) {
             if (buffer.position() != 0) {
                 throw new IllegalArgumentException("CompositeMemoryRecords requires buffers at position 0, but got "
                         + buffer.position());

@@ -59,16 +59,16 @@ public final class Crc32C {
     }
 
     /**
-     * Compute the CRC32C (Castagnoli) of a sequence of byte buffers, read as one continuous run of bytes made of
-     * each buffer's remaining bytes in order. The buffers are not copied and their positions and limits are
-     * not modified.
+     * Compute the CRC32C (Castagnoli) of several byte buffers treated as one buffer split into several: each holds
+     * its part of the data from index 0 up to its limit. Unlike {@link #compute(ByteBuffer, int, int)}, the buffers'
+     * current positions are not used. The buffers are not copied and their positions and limits are not modified.
      *
      * @param buffers The buffers with the underlying data, in order
-     * @param offset The offset into that run of bytes, i.e. relative to the first buffer's current position
+     * @param offset The offset into the buffers, taken as one
      * @param size The number of bytes beginning from the offset to include
      * @return The CRC32C
      */
-    public static long compute(Iterable<ByteBuffer> buffers, int offset, int size) {
+    public static long compute(ByteBuffer[] buffers, int offset, int size) {
         Checksum crc = new CRC32C();
         int toSkip = offset;
         int remaining = size;
@@ -76,13 +76,14 @@ public final class Crc32C {
             if (remaining == 0) {
                 break;
             }
-            int available = buffer.remaining();
+            int available = buffer.limit();
             if (toSkip >= available) {
                 toSkip -= available;
                 continue;
             }
             int length = Math.min(available - toSkip, remaining);
-            Checksums.update(crc, buffer, toSkip, length);
+            // Checksums.update takes its offset relative to the buffer's position
+            Checksums.update(crc, buffer, toSkip - buffer.position(), length);
             toSkip = 0;
             remaining -= length;
         }

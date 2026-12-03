@@ -128,6 +128,27 @@ public class CompositeMemoryRecordsBuilderTest {
     }
 
     @Test
+    public void testAppendAfterCloseNamesThisBuilder() {
+        CompositeMemoryRecordsBuilder builder = chunkedBuilder(64, 4);
+        builder.append(100L, "key".getBytes(), "value".getBytes(), Record.EMPTY_HEADERS);
+        builder.close();
+
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+            () -> builder.append(101L, "key".getBytes(), "value".getBytes(), Record.EMPTY_HEADERS));
+        assertEquals("Tried to append a record, but CompositeMemoryRecordsBuilder is closed for record appends",
+            e.getMessage());
+    }
+
+    @Test
+    public void testCloseAfterAbortNamesThisBuilder() {
+        CompositeMemoryRecordsBuilder builder = chunkedBuilder(64, 4);
+        builder.abort();
+
+        IllegalStateException e = assertThrows(IllegalStateException.class, builder::close);
+        assertEquals("Cannot close CompositeMemoryRecordsBuilder as it has already been aborted", e.getMessage());
+    }
+
+    @Test
     public void testRejectsCompression() {
         List<ByteBuffer> chunks = new ArrayList<>();
         chunks.add(ByteBuffer.allocate(256));
