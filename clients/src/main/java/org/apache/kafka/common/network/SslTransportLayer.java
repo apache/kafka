@@ -385,10 +385,14 @@ public class SslTransportLayer implements TransportLayer {
                     handshakeResult = handshakeUnwrap(read, false);
                     if (handshakeResult.getStatus() == Status.BUFFER_OVERFLOW) {
                         int currentAppBufferSize = applicationBufferSize();
+                        int previousCapacity = appReadBuffer.capacity();
                         appReadBuffer = Utils.ensureCapacity(appReadBuffer, currentAppBufferSize);
-                        if (appReadBuffer.position() > currentAppBufferSize) {
-                            throw new IllegalStateException("Buffer underflow when available data size (" + appReadBuffer.position() +
-                                                           ") > packet buffer size (" + currentAppBufferSize + ")");
+                        // Nothing reads appReadBuffer during the handshake, so unwrapping again without growing it would
+                        // overflow again, forever.
+                        if (appReadBuffer.capacity() == previousCapacity) {
+                            throw new IllegalStateException("Buffer overflow during handshake when unwrapping into an application buffer of size " +
+                                                            previousCapacity + " holding " + appReadBuffer.position() +
+                                                            " bytes, application buffer size (" + currentAppBufferSize + ")");
                         }
                     }
                 } while (handshakeResult.getStatus() == Status.BUFFER_OVERFLOW);
@@ -630,13 +634,13 @@ public class SslTransportLayer implements TransportLayer {
                     read += readFromAppBuffer(dst);
                 } else if (unwrapResult.getStatus() == Status.BUFFER_OVERFLOW) {
                     int currentApplicationBufferSize = applicationBufferSize();
-                    int capacity = appReadBuffer.capacity();
+                    int previousCapacity = appReadBuffer.capacity();
                     appReadBuffer = Utils.ensureCapacity(appReadBuffer, currentApplicationBufferSize);
                     // An empty appReadBuffer of the session's application buffer size must fit any record, so the engine
                     // misreported that size and unwrapping again would loop forever.
-                    if (appReadBuffer.position() == 0 && appReadBuffer.capacity() == capacity) {
+                    if (appReadBuffer.position() == 0 && appReadBuffer.capacity() == previousCapacity) {
                         throw new IllegalStateException("Buffer overflow when unwrapping into an empty application buffer of size " +
-                                                        capacity + ", application buffer size (" + currentApplicationBufferSize + ")");
+                                                        previousCapacity + ", application buffer size (" + currentApplicationBufferSize + ")");
                     }
 
                     // appReadBuffer either grew to currentApplicationBufferSize, or holds plaintext that dst had no room
@@ -874,14 +878,17 @@ public class SslTransportLayer implements TransportLayer {
 
     /**
      * Returns whether the room left in appReadBuffer fits the next TLS record in netReadBuffer once unwrapped. An empty
-     * appReadBuffer has room for any record, and a record whose header has not arrived yet is not unwrapped anyway.
-     * Otherwise, netReadBuffer starts on a record boundary, since unwrap consumes whole records and netReadBuffer is
-     * compacted after each one. The record's length also counts its tag and any padding, so a record whose plaintext
-     * would only just fit is left for the next read.
+     * appReadBuffer has room for any record. A record whose header has not arrived yet cannot be unwrapped before more
+     * is read from the socket, and its length is not known, so it is left for the next read. Otherwise, netReadBuffer
+     * starts on a record boundary, since unwrap consumes whole records and netReadBuffer is compacted after each one.
+     * The record's length also counts its tag and any padding, so a record whose plaintext would only just fit is left
+     * for the next read.
      */
     private boolean appReadBufferHasRoomForNextRecord() {
-        if (appReadBuffer.position() == 0 || netReadBuffer.position() < TLS_RECORD_HEADER_SIZE)
+        if (appReadBuffer.position() == 0)
             return true;
+        if (netReadBuffer.position() < TLS_RECORD_HEADER_SIZE)
+            return false;
         int recordLength = Short.toUnsignedInt(netReadBuffer.getShort(TLS_RECORD_LENGTH_OFFSET));
         return recordLength <= appReadBuffer.remaining();
     }
