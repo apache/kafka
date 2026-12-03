@@ -66,6 +66,8 @@ import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.io.StringWriter;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -121,6 +123,36 @@ public class StreamsGroupCommandTest {
                 "--all-input-topics", "--to-earliest", mode, "--export"};
             String output = ToolsTestUtils.captureStandardOut(() -> assertEquals(0, StreamsGroupCommand.execute(args)));
             assertTrue(output.isBlank());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"--dry-run", "--execute"})
+    public void testResetFromFileWhenNoStreamsGroupsExist(String mode) throws Exception {
+        Admin admin = mock(Admin.class);
+        ListGroupsResult groups = mock(ListGroupsResult.class);
+        when(groups.all()).thenReturn(completedFuture(List.of()));
+        when(admin.listGroups(any(ListGroupsOptions.class))).thenReturn(groups);
+        String validCsv = "\"123\",\"456\",0,0\n\" \",input,0,0\n";
+        Path file = TestUtils.tempFile(validCsv).toPath();
+        try (MockedStatic<Admin> factory = mockStatic(Admin.class)) {
+            factory.when(() -> Admin.create(any(Properties.class))).thenReturn(admin);
+            String[] args = {"--bootstrap-server", BOOTSTRAP_SERVERS, "--reset-offsets", "--all-groups",
+                "--from-file", file.toString(), mode, "--export"};
+            Map.Entry<String, String> valid = ToolsTestUtils.grabConsoleOutputAndError(
+                () -> assertEquals(0, StreamsGroupCommand.execute(args)));
+            assertTrue(valid.getKey().isBlank());
+            assertTrue(valid.getValue().isBlank());
+
+            for (String csv : List.of("streams-group,input,0,\n", "", "\n")) {
+                Files.writeString(file, csv);
+                Map.Entry<String, String> invalid = ToolsTestUtils.grabConsoleOutputAndError(
+                    () -> assertEquals(1, StreamsGroupCommand.execute(args)));
+                assertTrue(invalid.getKey().isBlank());
+                assertTrue(invalid.getValue().contains("Invalid Streams offset reset CSV at row 1"));
+            }
+            verify(admin).listGroups(any(ListGroupsOptions.class));
+            verify(admin, never()).describeStreamsGroups(anyCollection(), any(DescribeStreamsGroupsOptions.class));
         }
     }
 

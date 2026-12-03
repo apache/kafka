@@ -18,6 +18,8 @@ package org.apache.kafka.tools.streams;
 
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.clients.admin.DeleteTopicsOptions;
+import org.apache.kafka.clients.admin.DescribeStreamsGroupsOptions;
 import org.apache.kafka.clients.admin.ListShareGroupOffsetsSpec;
 import org.apache.kafka.clients.admin.NewPartitions;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
@@ -45,6 +47,7 @@ import org.apache.kafka.test.TestUtils;
 import org.apache.kafka.tools.ToolsTestUtils;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 
 import java.io.BufferedWriter;
 import java.io.File;
@@ -87,6 +90,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 @ClusterTestDefaults(
     types = {Type.CO_KRAFT},
@@ -143,6 +153,63 @@ public class ResetStreamsGroupOffsetTest {
             writeContentToFile(file, topic + ",0,0\n");
             assertEquals(0, StreamsGroupCommand.execute(addTo(args, "--execute")));
             assertEquals(Map.of(new TopicPartition(topic, 0), 0L), committedOffsets(admin, List.of(topic), group));
+        }
+    }
+
+    @ClusterTest
+    public void testMalformedImportBeforeFirstStartDoesNotCommit(ClusterInstance cluster) throws Exception {
+        String group = generateRandomAppId() + ",quoted";
+        String topic = "123";
+        cluster.createTopic(topic, 1, (short) 1);
+        File file = TestUtils.tempFile("malformed-reset", ".csv");
+        String[] args = {"--bootstrap-server", cluster.bootstrapServers(), "--reset-offsets", "--group", group,
+            "--from-file", file.getCanonicalPath(), "--input-topic", topic, "--export"};
+        String groupedPrefix = "\"" + group + "\"," + topic;
+        try (Admin admin = cluster.admin()) {
+            for (String row : List.of(topic + ",0", topic + ",0,", topic + ",,0", topic + ",0,\"\"",
+                "\"" + group + "\",input,0", groupedPrefix + ",0,", groupedPrefix + ",,0", groupedPrefix + ",0,\"\"",
+                ",0,0", "\"\",0,0")) {
+                writeContentToFile(file, row + "\n");
+                for (String mode : List.of("--dry-run", "--execute")) {
+                    Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
+                        assertEquals(1, StreamsGroupCommand.execute(addTo(args, mode)), row));
+                    assertTrue(output.getKey().isBlank());
+                    assertTrue(output.getValue().contains("Invalid Streams offset reset CSV at row 1"));
+                    assertEquals(Map.of(), committedOffsets(admin, List.of(topic), group));
+                }
+            }
+
+            for (String row : List.of("\"" + topic + "\",\"0\",\"0\"", groupedPrefix + ",\"0\",\"0\"")) {
+                writeContentToFile(file, row + "\n");
+                assertEquals(0, StreamsGroupCommand.execute(addTo(args, "--dry-run")), row);
+            }
+            assertEquals(0, StreamsGroupCommand.execute(addTo(args, "--execute")));
+            assertEquals(Map.of(new TopicPartition(topic, 0), 0L), committedOffsets(admin, List.of(topic), group));
+        }
+    }
+
+    @ClusterTest
+    public void testMalformedLaterCsvRowPreventsBatchReset(ClusterInstance cluster) throws Exception {
+        String ready = generateRandomAppId();
+        String bad = generateRandomAppId();
+        String topic = generateRandomTopic();
+        cluster.createTopic(topic, 1, (short) 1);
+        File file = TestUtils.tempFile("malformed-batch-reset", ".csv");
+        String readyRow = ready + "," + topic + ",0,0";
+        String badRow = bad + "," + topic + ",0,";
+        String[] args = {"--bootstrap-server", cluster.bootstrapServers(), "--reset-offsets", "--group", ready,
+            "--group", bad, "--from-file", file.getCanonicalPath(), "--input-topic", topic, "--export", "--execute"};
+        try (Admin admin = cluster.admin()) {
+            for (String invalidRow : List.of(badRow, badRow + "invalid", readyRow + "\r" + badRow,
+                "," + topic + ",0,0", "\"\"," + topic + ",0,0", bad + ",,0,0", bad + ",\"\",0,0")) {
+                writeContentToFile(file, readyRow + "\r\n" + invalidRow + "\r\n");
+                Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
+                    assertEquals(1, StreamsGroupCommand.execute(args)));
+                assertTrue(output.getKey().isBlank());
+                assertTrue(output.getValue().contains("Invalid Streams offset reset CSV at row 2"));
+                assertEquals(Map.of(), committedOffsets(admin, List.of(topic), ready));
+                assertEquals(Map.of(), committedOffsets(admin, List.of(topic), bad));
+            }
         }
     }
 
@@ -524,7 +591,13 @@ public class ResetStreamsGroupOffsetTest {
             assertFalse(internalTopics.isEmpty());
             String[] executeArgs = {"--bootstrap-server", cluster.bootstrapServers(), "--reset-offsets",
                 "--group", appId, "--from-file", file.getCanonicalPath(), "--execute", "--delete-all-internal-topics"};
-            assertEquals(1, StreamsGroupCommand.execute(executeArgs));
+            Admin commandAdmin = spy(cluster.admin());
+            try (MockedStatic<Admin> factory = mockStatic(Admin.class)) {
+                factory.when(() -> Admin.create(any(Properties.class))).thenReturn(commandAdmin);
+                assertEquals(1, StreamsGroupCommand.execute(executeArgs));
+                verify(commandAdmin).describeStreamsGroups(eq(List.of(appId)), any(DescribeStreamsGroupsOptions.class));
+                verify(commandAdmin, never()).deleteTopics(anyCollection(), any(DeleteTopicsOptions.class));
+            }
             assertEquals(originalOffsets, committedOffsets(admin, topics, appId));
             assertEquals(internalTopics, getInternalTopics(admin, appId));
         }

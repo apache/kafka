@@ -172,7 +172,7 @@ Delete broker-side Streams metadata for a group and optionally remove internal t
     * `--to-earliest`, `--to-latest`, `--to-current`, `--to-offset <n>`
     * `--by-duration <PnDTnHnMnS>`, `--to-datetime <YYYY-MM-DDTHH:mm:SS.sss>`
     * `--shift-by <n>` (±) can only shift committed offsets. With `--input-topic`, the command warns for each selected partition it skips because no offset is committed. With `--all-input-topics`, it selects only source partitions with committed offsets and reports a failure if there are none.
-    * `--from-file` (CSV) uses the file as the reset scope unless explicit input topics are selected.
+    * `--from-file` (CSV) uses the file as the reset scope unless explicit input topics are selected. Each row must contain a topic, a partition, and an offset. Rows in the four-column format must also contain a group ID. The command rejects a malformed file before making any changes. After a file passes CSV validation, a reset can still succeed for some groups and fail for others.
 Scope:
     * `--all-input-topics` or one or more `--input-topic <name>` selections.
     * Before first start, reserve an unused application ID for the application, specify it with `--group`, and select partitions with `--input-topic` or `--from-file`. After an initialization with `--execute`, start and stop the application before resetting again.

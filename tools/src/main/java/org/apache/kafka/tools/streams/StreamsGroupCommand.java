@@ -587,6 +587,7 @@ public class StreamsGroupCommand {
             // Dry-run is the default behavior if --execute is not specified
             boolean dryRun = opts.options.has(opts.dryRunOpt) || !opts.options.has(opts.executeOpt);
 
+            Optional<String> resetPlanCsv = groupOffsetsResetter.readStreamsResetPlanCsv();
             Map<String, Map<TopicPartition, OffsetAndMetadata>> result = new HashMap<>();
             List<String> groupIds = opts.options.has(opts.allGroupsOpt)
                 ? listStreamsGroups()
@@ -606,7 +607,7 @@ public class StreamsGroupCommand {
                             case "Empty":
                             case "Dead":
                                 Map<TopicPartition, OffsetAndMetadata> offsets =
-                                    resetOffsetsForInactiveGroup(groupId, Optional.of(description), dryRun);
+                                    resetOffsetsForInactiveGroup(groupId, Optional.of(description), dryRun, resetPlanCsv);
                                 result.put(groupId, offsets);
                                 if (!dryRun && !offsets.isEmpty()) {
                                     if (!deleteInternalTopicsAfterReset(description)) {
@@ -622,7 +623,7 @@ public class StreamsGroupCommand {
                         throw new RuntimeException(ie);
                     } catch (ExecutionException ee) {
                         if (ee.getCause() instanceof GroupIdNotFoundException && opts.options.has(opts.groupOpt)) {
-                            result.put(groupId, resetOffsetsForInactiveGroup(groupId, Optional.empty(), dryRun));
+                            result.put(groupId, resetOffsetsForInactiveGroup(groupId, Optional.empty(), dryRun, resetPlanCsv));
                         } else {
                             result.put(groupId, failedReset(groupId, ee));
                         }
@@ -1008,7 +1009,8 @@ public class StreamsGroupCommand {
         private Map<TopicPartition, OffsetAndMetadata> resetOffsetsForInactiveGroup(
             String groupId,
             Optional<StreamsGroupDescription> description,
-            boolean dryRun
+            boolean dryRun,
+            Optional<String> resetPlanCsv
         ) {
             try {
                 if (description.isEmpty() && !canResetBeforeFirstStart(groupId)) {
@@ -1019,7 +1021,7 @@ public class StreamsGroupCommand {
                     return Map.of();
                 }
                 Map<TopicPartition, OffsetAndMetadata> preparedOffsets =
-                    prepareOffsetsToReset(groupId, partitionsToReset, description.isPresent());
+                    prepareOffsetsToReset(groupId, partitionsToReset, description.isPresent(), resetPlanCsv);
                 if (opts.options.has(opts.resetFromFileOpt)
                     && !isResetFileScopeValid(groupId, description, partitionsToReset, preparedOffsets.keySet())) {
                     return Map.of();
@@ -1131,7 +1133,8 @@ public class StreamsGroupCommand {
         private Map<TopicPartition, OffsetAndMetadata> prepareOffsetsToReset(
             String groupId,
             Collection<TopicPartition> partitionsToReset,
-            boolean hasStreamsGroupDescription
+            boolean hasStreamsGroupDescription,
+            Optional<String> resetPlanCsv
         ) {
             if (opts.options.has(opts.resetToOffsetOpt)) {
                 return groupOffsetsResetter.resetToOffset(partitionsToReset);
@@ -1155,9 +1158,9 @@ public class StreamsGroupCommand {
                 return groupOffsetsResetter.resetToDateTime(partitionsToReset);
             } else if (opts.options.has(opts.resetByDurationOpt)) {
                 return groupOffsetsResetter.resetByDuration(partitionsToReset);
-            } else if (opts.options.has(opts.resetFromFileOpt)) {
+            } else if (resetPlanCsv.isPresent()) {
                 try {
-                    return groupOffsetsResetter.resetFromFileForGroup(groupId);
+                    return groupOffsetsResetter.resetFromFileForGroup(groupId, resetPlanCsv.get());
                 } catch (IllegalArgumentException e) {
                     System.err.println("Cannot import offsets for group '" + groupId + "': " + e.getMessage());
                     return Map.of();
