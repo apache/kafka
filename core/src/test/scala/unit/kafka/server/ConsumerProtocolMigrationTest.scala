@@ -17,6 +17,7 @@
 package kafka.server
 
 import kafka.utils.TestUtils
+import org.apache.kafka.clients.admin.NewPartitions
 import org.apache.kafka.clients.consumer.ConsumerPartitionAssignor
 import org.apache.kafka.clients.consumer.internals.ConsumerProtocol
 import org.apache.kafka.common.{TopicPartition, Uuid}
@@ -1391,6 +1392,158 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
       consumerGroupDescribe(List(groupId)).head.members.asScala
         .map(member => member.memberId -> member.subscribedTopicNames.asScala.toList)
         .toMap
+    )
+  }
+
+  @ClusterTest(
+    serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "upgrade")
+    )
+  )
+  def testUpgradeFromStableClassicGroupWithUnassignedPartitionByStaticMember(): Unit = {
+    // Creates the __consumer_offsets topics because it won't be created automatically
+    // in this test because it does not use FindCoordinator API.
+    createOffsetsTopic()
+
+    // Create the topic.
+    val topicId = createTopic(
+      topic = "foo",
+      numPartitions = 2
+    )
+
+    // Static classic member 1 joins the classic group, which becomes stable with an assignment
+    // that leaves foo-1 out.
+    val groupId = "grp"
+    val instanceId = "instance-id"
+    joinStaticConsumerGroupWithOldProtocol(
+      groupId = groupId,
+      groupInstanceId = instanceId,
+      metadata = metadata(List.empty),
+      assignment = assignment(List(0))
+    )
+
+    // Member 1 rejoins with the consumer protocol and the same subscription after a restart,
+    // which upgrades the group.
+    val memberId = Uuid.randomUuid.toString
+    var response = consumerGroupHeartbeat(
+      groupId = groupId,
+      memberId = memberId,
+      instanceId = instanceId,
+      rebalanceTimeoutMs = 5 * 60 * 1000,
+      subscribedTopicNames = List("foo"),
+      topicPartitions = List.empty,
+      expectedError = Errors.NONE
+    )
+
+    // When assignor offload is enabled, the new assignment is available in a later heartbeat.
+    if (isConsumerAssignorOffloadEnabled) {
+      TestUtils.waitUntilTrue(() => {
+        response = consumerGroupHeartbeat(
+          groupId = groupId,
+          memberId = memberId,
+          memberEpoch = response.memberEpoch,
+          instanceId = instanceId,
+          expectedError = Errors.NONE
+        )
+        response.memberEpoch > 1
+      }, msg = s"Did not receive the new assignment. Last response $response.")
+    }
+
+    // Member 1 gets foo-1 too.
+    assertEquals(
+      new ConsumerGroupHeartbeatResponseData()
+        .setErrorCode(Errors.NONE.code)
+        .setMemberId(memberId)
+        .setMemberEpoch(2)
+        .setHeartbeatIntervalMs(5000)
+        .setAssignment(new ConsumerGroupHeartbeatResponseData.Assignment()
+          .setTopicPartitions(List(
+            new ConsumerGroupHeartbeatResponseData.TopicPartitions()
+              .setTopicId(topicId)
+              .setPartitions(List[Integer](0, 1).asJava)
+          ).asJava)),
+      response
+    )
+  }
+
+  @ClusterTest(
+    serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "upgrade")
+    )
+  )
+  def testUpgradeFromStableClassicGroupAfterTopicGrewByStaticMember(): Unit = {
+    // Creates the __consumer_offsets topics because it won't be created automatically
+    // in this test because it does not use FindCoordinator API.
+    createOffsetsTopic()
+
+    // Create the topic.
+    val topicId = createTopic(
+      topic = "foo",
+      numPartitions = 1
+    )
+
+    // Static classic member 1 joins the classic group, which becomes stable with an assignment
+    // of foo-0.
+    val groupId = "grp"
+    val instanceId = "instance-id"
+    joinStaticConsumerGroupWithOldProtocol(
+      groupId = groupId,
+      groupInstanceId = instanceId,
+      metadata = metadata(List.empty),
+      assignment = assignment(List(0))
+    )
+
+    // Add foo-1 and wait until the broker has it. The assignment of the classic group stays at
+    // foo-0 because no classic member rejoins.
+    val admin = cluster.admin()
+    try {
+      admin.createPartitions(Map("foo" -> NewPartitions.increaseTo(2)).asJava).all().get()
+    } finally {
+      admin.close()
+    }
+    cluster.waitTopicCreation("foo", 2)
+
+    // Member 1 rejoins with the consumer protocol and the same subscription after a restart,
+    // which upgrades the group.
+    val memberId = Uuid.randomUuid.toString
+    var response = consumerGroupHeartbeat(
+      groupId = groupId,
+      memberId = memberId,
+      instanceId = instanceId,
+      rebalanceTimeoutMs = 5 * 60 * 1000,
+      subscribedTopicNames = List("foo"),
+      topicPartitions = List.empty,
+      expectedError = Errors.NONE
+    )
+
+    // When assignor offload is enabled, the new assignment is available in a later heartbeat.
+    if (isConsumerAssignorOffloadEnabled) {
+      TestUtils.waitUntilTrue(() => {
+        response = consumerGroupHeartbeat(
+          groupId = groupId,
+          memberId = memberId,
+          memberEpoch = response.memberEpoch,
+          instanceId = instanceId,
+          expectedError = Errors.NONE
+        )
+        response.memberEpoch > 1
+      }, msg = s"Did not receive the new assignment. Last response $response.")
+    }
+
+    // Member 1 gets foo-1 too.
+    assertEquals(
+      new ConsumerGroupHeartbeatResponseData()
+        .setErrorCode(Errors.NONE.code)
+        .setMemberId(memberId)
+        .setMemberEpoch(2)
+        .setHeartbeatIntervalMs(5000)
+        .setAssignment(new ConsumerGroupHeartbeatResponseData.Assignment()
+          .setTopicPartitions(List(
+            new ConsumerGroupHeartbeatResponseData.TopicPartitions()
+              .setTopicId(topicId)
+              .setPartitions(List[Integer](0, 1).asJava)
+          ).asJava)),
+      response
     )
   }
 
