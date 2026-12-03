@@ -719,4 +719,19 @@ public class InMemoryKeyValueStoreTest extends AbstractKeyValueStoreTest {
         return Bytes.wrap(key.getBytes());
     }
 
+    @Test
+    public void shouldRegisterStoreBeforeMarkingItOpen() {
+        final InMemoryKeyValueStore inMemoryStore = getInMemoryStore();
+        final InternalMockProcessorContext<?, ?> newContext = new InternalMockProcessorContext<>(
+            TestUtils.tempDirectory(),
+            Serdes.String(),
+            Serdes.String(),
+            new StreamsConfig(StreamsTestUtils.getStreamsConfig()));
+        try {
+            assertFalse(StateStoreInitTestUtils.isOpenWhenRegistered(inMemoryStore, newContext));
+            assertTrue(inMemoryStore.isOpen());
+        } finally {
+            inMemoryStore.close();
+        }
+    }
 }
