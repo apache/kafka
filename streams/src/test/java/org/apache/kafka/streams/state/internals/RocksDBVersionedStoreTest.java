@@ -900,6 +900,44 @@ public class RocksDBVersionedStoreTest {
         assertEquals(List.of("v1"), committed);
     }
 
+    @Test
+    public void shouldGetOlderVersionAfterReopenOnExistingState() {
+        putToStore("k", "v1", BASE_TIMESTAMP, PUT_RETURN_CODE_VALID_TO_UNDEFINED);
+
+        final long t2 = BASE_TIMESTAMP + SEGMENT_INTERVAL + 1;
+        putToStore("k", "v2", t2, PUT_RETURN_CODE_VALID_TO_UNDEFINED);
+
+        verifyTimestampedGetValueFromStore("k", BASE_TIMESTAMP, "v1", BASE_TIMESTAMP, t2);
+
+        store.close();
+        store = new RocksDBVersionedStore(STORE_NAME, METRICS_SCOPE, HISTORY_RETENTION, SEGMENT_INTERVAL);
+        store.init(context, store);
+
+        verifyGetValueFromStore("k", "v2", t2);
+        verifyTimestampedGetValueFromStore("k", BASE_TIMESTAMP, "v1", BASE_TIMESTAMP, t2);
+    }
+
+    @Test
+    public void shouldPutLateRecordIntoExistingSegmentAfterReopenOnExistingState() {
+        putToStore("k", "v1", BASE_TIMESTAMP, PUT_RETURN_CODE_VALID_TO_UNDEFINED);
+
+        final long t2 = BASE_TIMESTAMP + SEGMENT_INTERVAL + 1;
+        putToStore("k", "v2", t2, PUT_RETURN_CODE_VALID_TO_UNDEFINED);
+
+        verifyTimestampedGetValueFromStore("k", BASE_TIMESTAMP, "v1", BASE_TIMESTAMP, t2);
+
+        store.close();
+        store = new RocksDBVersionedStore(STORE_NAME, METRICS_SCOPE, HISTORY_RETENTION, SEGMENT_INTERVAL);
+        store.init(context, store);
+
+        // late put after store restarts
+        putToStore("k", "v1b", BASE_TIMESTAMP + 10, t2);
+
+        verifyGetValueFromStore("k", "v2", t2);
+        verifyTimestampedGetValueFromStore("k", BASE_TIMESTAMP + 10, "v1b", BASE_TIMESTAMP + 10, t2);
+        verifyTimestampedGetValueFromStore("k", BASE_TIMESTAMP, "v1", BASE_TIMESTAMP, BASE_TIMESTAMP + 10);
+    }
+
     private void reopenWithTransactionalEOS() {
         store.close();
         final java.util.Properties props = StreamsTestUtils.getStreamsConfig();
