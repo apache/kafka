@@ -88,7 +88,7 @@ public class LegacyCheckpointingStateStoreTest {
                 put(StreamsConfig.BOOTSTRAP_SERVERS_CONFIG, "dummy:1234");
                 put(StreamsConfig.STATE_DIR_CONFIG, baseDir.getPath());
             }
-        }), new MockTime(), true, true);
+        }), new MockTime(), true);
         persistentStore = new MockKeyValueStore(STORE_NAME, true);
     }
 
