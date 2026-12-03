@@ -617,7 +617,18 @@ public class UnifiedLog implements AutoCloseable {
     public Optional<Long> maybeUpdateHighWatermark(long hw) throws IOException {
         synchronized (lock) {
             LogOffsetMetadata oldHighWatermark = highWatermarkMetadata;
-            long newHighWatermark = updateHighWatermark(new LogOffsetMetadata(hw));
+            // updateHighWatermark() below upper-bounds hw by the log end offset, so a leader-reported
+            // value can advance this replica's high watermark all the way to its own log end offset
+            // even on a fetch response that carried zero records (e.g. the leader simply has nothing
+            // new, but reports a high watermark from elsewhere in the cluster). While a recovery tail
+            // remains unverified, that would let this call mark the unverified region as committed
+            // without any actual data ever having been exchanged with the leader for it, defeating the
+            // high-watermark check in Partition#appendRecordsToFollowerOrFutureReplica's repair guard.
+            // Cap the accepted value at the start of that tail until it is resolved by a real append.
+            long cappedHw = unverifiedRecoveryStartOffset.isPresent()
+                    ? Math.min(hw, unverifiedRecoveryStartOffset.getAsLong())
+                    : hw;
+            long newHighWatermark = updateHighWatermark(new LogOffsetMetadata(cappedHw));
             return (newHighWatermark == oldHighWatermark.messageOffset)
                     ? Optional.empty()
                     : Optional.of(newHighWatermark);
