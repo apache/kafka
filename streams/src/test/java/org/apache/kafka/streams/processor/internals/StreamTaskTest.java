@@ -332,7 +332,7 @@ public class StreamTaskTest {
     public void setup() {
         consumer.assign(asList(partition1, partition2));
         consumer.updateBeginningOffsets(mkMap(mkEntry(partition1, 0L), mkEntry(partition2, 0L)));
-        stateDirectory = new StateDirectory(createConfig("100"), new MockTime(), true, false);
+        stateDirectory = new StateDirectory(createConfig("100"), new MockTime(), true);
         // Unless we initialise a lock on the state directory we cannot unlock it successfully during teardown
         stateDirectory.initializeProcessId();
     }
@@ -1983,6 +1983,33 @@ public class StreamTaskTest {
             
             // Validate TRACE log from PartitionGroup about partition1 being ready
             assertTrue(partitionGroupAppender.getMessages(Level.TRACE).stream().anyMatch(message -> message.contains(expectedReadyMessage)));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "300000"})
+    public void shouldLogNormalIdlingAtDebugOnly(final String maxTaskIdleMs) {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        task = createStatelessTask(createConfig(maxTaskIdleMs));
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+        task.updateLags();
+
+        try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(StreamTask.class)) {
+            appender.setClassLogger(StreamTask.class, Level.DEBUG);
+            assertFalse(task.isProcessable(0L));
+            assertFalse(task.isProcessable(119_999L));
+            assertTrue(appender.getMessages().isEmpty());
+            assertFalse(task.isProcessable(120_000L));
+            assertEquals(1, appender.getMessages(Level.DEBUG).size());
+            assertFalse(task.isProcessable(240_000L));
+            assertEquals(2, appender.getMessages(Level.DEBUG).size());
+            assertTrue(appender.getMessages(Level.INFO).isEmpty());
+            final String expectedMessage = maxTaskIdleMs.equals("0")
+                ? "No partitions were buffered locally"
+                : "Waiting for new data to be produced";
+            assertTrue(appender.getMessages(Level.DEBUG).stream().allMatch(message -> message.contains(expectedMessage)));
         }
     }
 

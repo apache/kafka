@@ -82,8 +82,6 @@ public class InMemoryKeyValueStore implements KeyValueStore<Bytes, byte[]> {
                 false
             );
             // register the store
-            open = true;
-
             stateStoreContext.register(
                 root,
                 (RecordBatchingStateRestoreCallback) records -> {
