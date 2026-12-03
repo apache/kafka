@@ -182,8 +182,11 @@ public class LogValidator {
                                                                   MetricsRecorder metricsRecorder) {
         long now = time.milliseconds();
         long startNanos = time.nanoseconds();
-        int sizeInBytesAfterConversion = AbstractRecords.estimateSizeInBytes(toMagic, offsetCounter.value,
-            CompressionType.NONE, records.records());
+        int sizeInBytesAfterConversion;
+        try (var iterator = records.records()) {
+            sizeInBytesAfterConversion = AbstractRecords.estimateSizeInBytes(toMagic, offsetCounter.value,
+                CompressionType.NONE, iterator);
+        }
 
         RecordBatch firstBatch = getFirstBatchAndMaybeValidateNoMoreBatches(records, CompressionType.NONE);
         long producerId = firstBatch.producerId();
@@ -202,26 +205,29 @@ public class LogValidator {
             validateBatch(topicPartition, firstBatch, batch, origin, toMagic, metricsRecorder);
 
             byte batchMagic = batch.magic();
-            long batchBaseOffset = batch.baseOffset();
+            long batchBaseOffset = batchMagic >= RecordBatch.MAGIC_VALUE_V2 ? batch.baseOffset() : 0;
             boolean batchIsCompressed = batch.isCompressed();
             TimestampType batchTimestampType = batch.timestampType();
             List<ApiRecordError> recordErrors = null;
             int recordIndex = 0;
-            for (Record record : batch) {
-                ApiRecordError recordError = validateRecord(batchMagic, batchBaseOffset, batchIsCompressed, batchTimestampType,
-                    topicPartition, record, recordIndex, now, timestampType, timestampBeforeMaxMs, timestampAfterMaxMs,
-                    compactedTopic, metricsRecorder);
-                if (recordError != null) {
+            try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+                while (iterator.hasNext()) {
+                    Record record = iterator.next();
+                    ApiRecordError recordError = validateRecord(batchMagic, batchBaseOffset, batchIsCompressed,
+                        batchTimestampType, topicPartition, record, recordIndex, now, timestampType,
+                        timestampBeforeMaxMs, timestampAfterMaxMs, compactedTopic, metricsRecorder);
+                    if (recordError != null) {
+                        if (recordErrors == null)
+                            recordErrors = new ArrayList<>(MAX_RECORD_ERRORS_PER_BATCH);
+                        recordErrors.add(recordError);
+                        if (recordErrors.size() >= MAX_RECORD_ERRORS_PER_BATCH)
+                            break;
+                    }
+                    // we fail the batch if any record fails, so we stop appending if any record fails
                     if (recordErrors == null)
-                        recordErrors = new ArrayList<>(MAX_RECORD_ERRORS_PER_BATCH);
-                    recordErrors.add(recordError);
-                    if (recordErrors.size() >= MAX_RECORD_ERRORS_PER_BATCH)
-                        break;
+                        builder.appendWithOffset(offsetCounter.value++, record);
+                    ++recordIndex;
                 }
-                // we fail the batch if any record fails, so we stop appending if any record fails
-                if (recordErrors == null)
-                    builder.appendWithOffset(offsetCounter.value++, record);
-                ++recordIndex;
             }
 
             if (recordErrors != null)
@@ -253,7 +259,7 @@ public class LogValidator {
             validateBatch(topicPartition, firstBatch, batch, origin, toMagic, metricsRecorder);
 
             byte batchMagic = batch.magic();
-            long batchBaseOffset = batch.baseOffset();
+            long batchBaseOffset = batchMagic >= RecordBatch.MAGIC_VALUE_V2 ? batch.baseOffset() : 0;
             boolean batchIsCompressed = batch.isCompressed();
             TimestampType batchTimestampType = batch.timestampType();
             long maxBatchTimestamp = RecordBatch.NO_TIMESTAMP;
@@ -263,29 +269,11 @@ public class LogValidator {
             // For magic >= v2, skipKeyValueIterator advances directly over the ByteBuffer without
             // slicing key/value buffers or decoding headers.
             int recordIndex = 0;
-            if (batchMagic >= RecordBatch.MAGIC_VALUE_V2) {
-                try (CloseableIterator<Record> recordsIterator = batch.skipKeyValueIterator(BufferSupplier.NO_CACHING)) {
-                    while (recordsIterator.hasNext()) {
-                        Record record = recordsIterator.next();
-                        ApiRecordError recordError = validateRecord(batchMagic, batchBaseOffset, batchIsCompressed,
-                            batchTimestampType, topicPartition, record, recordIndex, now, timestampType,
-                            timestampBeforeMaxMs, timestampAfterMaxMs, compactedTopic, metricsRecorder);
-                        if (recordError != null) {
-                            if (recordErrors == null)
-                                recordErrors = new ArrayList<>(MAX_RECORD_ERRORS_PER_BATCH);
-                            recordErrors.add(recordError);
-                            if (recordErrors.size() >= MAX_RECORD_ERRORS_PER_BATCH)
-                                break;
-                        }
-
-                        offsetCounter.value++;
-                        if (record.timestamp() > maxBatchTimestamp)
-                            maxBatchTimestamp = record.timestamp();
-                        ++recordIndex;
-                    }
-                }
-            } else {
-                for (Record record : batch) {
+            try (var iterator = batchMagic >= RecordBatch.MAGIC_VALUE_V2
+                    ? batch.skipKeyValueIterator(BufferSupplier.NO_CACHING)
+                    : batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+                while (iterator.hasNext()) {
+                    Record record = iterator.next();
                     ApiRecordError recordError = validateRecord(batchMagic, batchBaseOffset, batchIsCompressed,
                         batchTimestampType, topicPartition, record, recordIndex, now, timestampType,
                         timestampBeforeMaxMs, timestampAfterMaxMs, compactedTopic, metricsRecorder);
@@ -383,7 +371,8 @@ public class LogValidator {
         for (MutableRecordBatch batch : records.batches()) {
             validateBatch(topicPartition, firstBatch, batch, origin, toMagic, metricsRecorder);
             byte batchMagic = batch.magic();
-            long batchBaseOffset = batch.baseOffset();
+            // Only v2+ needs the base offset. Reading it from a legacy batch can decompress the batch again.
+            long batchBaseOffset = batchMagic >= RecordBatch.MAGIC_VALUE_V2 ? batch.baseOffset() : 0;
             boolean batchIsCompressed = batch.isCompressed();
             TimestampType batchTimestampType = batch.timestampType();
             uncompressedSizeInBytes += AbstractRecords.recordBatchHeaderSizeInBytes(toMagic, batch.compressionType());
@@ -491,7 +480,7 @@ public class LogValidator {
                                                           int uncompressedSizeInBytes) {
         long startNanos = time.nanoseconds();
         int estimatedSize = AbstractRecords.estimateSizeInBytes(toMagic, offsetCounter.value, targetCompression.type(),
-            validatedRecords);
+            validatedRecords.iterator());
         // The current implementation of BufferSupplier is naive and works best when the buffer size
         // cardinality is low, so don't use it here
         ByteBuffer buffer = ByteBuffer.allocate(estimatedSize);
