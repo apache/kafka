@@ -54,7 +54,6 @@ import org.apache.kafka.tools.AdminOperationException;
 import org.apache.kafka.tools.TerseException;
 import org.apache.kafka.tools.ToolsUtils;
 
-import com.fasterxml.jackson.core.JsonParseException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonMappingException;
 
@@ -1382,12 +1381,7 @@ public class ReassignPartitionsCommand {
     private static Entry<List<Entry<TopicPartition, List<Integer>>>, Map<TopicPartitionReplica, String>> parsePartitionReassignmentData(
         String jsonData
     ) throws JsonProcessingException {
-        JsonValue js;
-        try {
-            js = Json.tryParseFull(jsonData);
-        } catch (JsonParseException f) {
-            throw new AdminOperationException(f);
-        }
+        JsonValue js = Json.tryParseFull(jsonData);
         Optional<JsonValue> version = js.asJsonObject().get("version");
         return parsePartitionReassignmentData(version.isPresent() ? version.get().to(INT) : EARLIEST_VERSION, js);
     }

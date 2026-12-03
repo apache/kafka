@@ -84,22 +84,7 @@ public class LeaderElectionCommand {
 
         commandOptions.validate();
         ElectionType electionType = commandOptions.getElectionType();
-        Optional<Set<TopicPartition>> jsonFileTopicPartitions = Optional.empty();
-        if (commandOptions.getPathToJsonFile() != null)
-            jsonFileTopicPartitions = Optional.of(parseReplicaElectionData(commandOptions.getPathToJsonFile()));
-
-        Optional<String> topicOption = Optional.ofNullable(commandOptions.getTopic());
-        Optional<Integer> partitionOption = Optional.ofNullable(commandOptions.getPartition());
-        final Optional<Set<TopicPartition>> singleTopicPartition =
-            (topicOption.isPresent() && partitionOption.isPresent()) ?
-                Optional.of(Set.of(new TopicPartition(topicOption.get(), partitionOption.get()))) :
-                Optional.empty();
-
-        /* Note: No need to look at --all-topic-partitions as we want this to be null if it is use.
-         * The validate function should be checking that this option is required if the --topic and --path-to-json-file
-         * are not specified.
-         */
-        Optional<Set<TopicPartition>> topicPartitions = jsonFileTopicPartitions.or(() -> singleTopicPartition);
+        var topicPartitions = partitionsToElect(commandOptions);
 
         String commandConfigFile;
         if (commandOptions.hasAdminClientConfig()) {
@@ -121,6 +106,21 @@ public class LeaderElectionCommand {
         try (Admin adminClient = Admin.create(props)) {
             electLeaders(adminClient, electionType, topicPartitions);
         }
+    }
+
+    private static Optional<Set<TopicPartition>> partitionsToElect(LeaderElectionCommandOptions options) throws IOException {
+        // --path-to-json-file: elect the partitions listed in the JSON file
+        var path = options.getPathToJsonFile();
+        if (path != null) {
+            return Optional.of(parseReplicaElectionData(path));
+        }
+        // --topic and --partition: elect the single given partition
+        var topic = options.getTopic();
+        if (topic != null) {
+            return Optional.of(Set.of(new TopicPartition(topic, options.getPartition())));
+        }
+        // --all-topic-partitions: elect all eligible partitions
+        return Optional.empty();
     }
 
     private static void electLeaders(Admin client, ElectionType electionType, Optional<Set<TopicPartition>> partitions) {
