@@ -18,6 +18,7 @@ package org.apache.kafka.tools.streams;
 
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AlterStreamsGroupOffsetsOptions;
+import org.apache.kafka.clients.admin.AlterStreamsGroupOffsetsResult;
 import org.apache.kafka.clients.admin.DeleteStreamsGroupsOptions;
 import org.apache.kafka.clients.admin.DeleteStreamsGroupsResult;
 import org.apache.kafka.clients.admin.DeleteTopicsOptions;
@@ -713,6 +714,87 @@ public class StreamsGroupCommandTest {
         }
     }
 
+    private static Stream<Arguments> explicitInternalTopicDeletionScenarios() {
+        String secondInternal = "app-second-store-changelog";
+        return Stream.of(
+            Arguments.of("two successful groups", GroupState.EMPTY, List.of(),
+                List.of(secondInternal, secondInternal), List.of(secondInternal), "", false),
+            Arguments.of("owning group is active", GroupState.STABLE, List.of(),
+                List.of(secondInternal), List.of(), "current state is Stable", false),
+            Arguments.of("unassigned topic across all groups", GroupState.EMPTY, List.of(),
+                List.of(secondInternal, "unrelated"), List.of(secondInternal), "does not belong to any selected Streams group", true),
+            Arguments.of("ambiguous ownership", GroupState.STABLE, List.of(secondInternal),
+                List.of(secondInternal), List.of(), "multiple selected groups", false)
+        );
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("explicitInternalTopicDeletionScenarios")
+    public void testBatchResetDeletesOnlyNamedInternalTopicsOfSuccessfulGroups(
+        String scenario,
+        GroupState secondState,
+        List<String> firstInternalTopics,
+        List<String> requestedTopics,
+        List<String> expectedDeletion,
+        String expectedError,
+        boolean useAllGroups
+    ) {
+        String first = "app";
+        String second = "app-second";
+        String sourceTopic = "topic1";
+        Admin admin = mock(Admin.class);
+        Map<String, KafkaFuture<StreamsGroupDescription>> descriptions = new LinkedHashMap<>();
+        descriptions.putAll(describeStreamsResult(first, GroupState.EMPTY, List.of(sourceTopic), firstInternalTopics).describedGroups());
+        descriptions.putAll(describeStreamsResult(second, secondState, List.of(sourceTopic), List.of("app-second-store-changelog")).describedGroups());
+        when(admin.describeStreamsGroups(eq(List.of(first, second)), any(DescribeStreamsGroupsOptions.class)))
+            .thenReturn(new DescribeStreamsGroupsResult(descriptions));
+        if (useAllGroups) {
+            ListGroupsResult groups = mock(ListGroupsResult.class);
+            when(groups.all()).thenReturn(completedFuture(List.of(
+                new GroupListing(first, Optional.of(GroupType.STREAMS), "streams", Optional.of(GroupState.EMPTY)),
+                new GroupListing(second, Optional.of(GroupType.STREAMS), "streams", Optional.of(secondState)))));
+            when(admin.listGroups(any(ListGroupsOptions.class))).thenReturn(groups);
+        }
+
+        DescribeTopicsResult topics = mock(DescribeTopicsResult.class);
+        TopicDescription source = new TopicDescription(sourceTopic, false,
+            List.of(new TopicPartitionInfo(0, new Node(0, "localhost", 9092), List.of(), List.of())));
+        when(topics.topicNameValues()).thenReturn(Map.of(sourceTopic, completedFuture(source)));
+        when(admin.describeTopics(eq(Set.of(sourceTopic)), any(DescribeTopicsOptions.class))).thenReturn(topics);
+        when(admin.listOffsets(anyMap(), any(ListOffsetsOptions.class))).thenReturn(listOffsetsResult());
+        AlterStreamsGroupOffsetsResult altered = mock(AlterStreamsGroupOffsetsResult.class);
+        when(altered.all()).thenReturn(completedFuture(null));
+        when(admin.alterStreamsGroupOffsets(anyString(), anyMap(), any(AlterStreamsGroupOffsetsOptions.class))).thenReturn(altered);
+        DeleteTopicsResult deleted = mock(DeleteTopicsResult.class);
+        when(deleted.all()).thenReturn(completedFuture(null));
+        when(admin.deleteTopics(anyCollection(), any(DeleteTopicsOptions.class))).thenReturn(deleted);
+
+        try (MockedStatic<Admin> factory = mockStatic(Admin.class)) {
+            factory.when(() -> Admin.create(any(Properties.class))).thenReturn(admin);
+            List<String> args = new ArrayList<>(List.of("--bootstrap-server", BOOTSTRAP_SERVERS, "--reset-offsets",
+                "--all-input-topics", "--to-earliest", "--execute", "--export"));
+            args.addAll(useAllGroups ? List.of("--all-groups") : List.of("--group", first, "--group", second));
+            requestedTopics.forEach(topic -> args.addAll(List.of("--delete-internal-topic", topic)));
+            Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(
+                () -> assertEquals(expectedError.isEmpty() ? 0 : 1, StreamsGroupCommand.execute(args.toArray(String[]::new)), scenario));
+            List<String> expectedOutput = new ArrayList<>(List.of(first + "," + sourceTopic + ",0,100"));
+            if (secondState == GroupState.EMPTY) {
+                expectedOutput.add(second + "," + sourceTopic + ",0,100");
+            }
+            assertEquals(expectedOutput, output.getKey().strip().lines().sorted().toList());
+            if (expectedError.isEmpty()) {
+                assertTrue(output.getValue().isBlank());
+            } else {
+                assertTrue(output.getValue().contains(expectedError));
+            }
+            verify(admin, times(expectedOutput.size())).alterStreamsGroupOffsets(anyString(), anyMap(), any(AlterStreamsGroupOffsetsOptions.class));
+            verify(admin, times(expectedDeletion.isEmpty() ? 0 : 1)).deleteTopics(anyCollection(), any(DeleteTopicsOptions.class));
+            if (!expectedDeletion.isEmpty()) {
+                verify(admin).deleteTopics(eq(expectedDeletion), any(DeleteTopicsOptions.class));
+            }
+        }
+    }
+
     @Test
     public void testResetOffsetsWithPartitionNotExist() {
         Admin adminClient = mock(KafkaAdminClient.class);
@@ -937,6 +1019,12 @@ public class StreamsGroupCommandTest {
     }
 
     private DescribeStreamsGroupsResult describeStreamsResult(String groupId, GroupState groupState, List<String> sourceTopics) {
+        return describeStreamsResult(groupId, groupState, sourceTopics, List.of());
+    }
+
+    private DescribeStreamsGroupsResult describeStreamsResult(String groupId, GroupState groupState, List<String> sourceTopics, List<String> internalTopics) {
+        Map<String, StreamsGroupSubtopologyDescription.TopicInfo> changelogs = internalTopics.stream().collect(Collectors.toMap(
+            Function.identity(), topic -> mock(StreamsGroupSubtopologyDescription.TopicInfo.class)));
         StreamsGroupMemberDescription memberDescription = new StreamsGroupMemberDescription("foo", 0, Optional.empty(),
             Optional.empty(), "bar", "baz", 0, "qux",
             Optional.empty(), Map.of(), List.of(), List.of(),
@@ -946,7 +1034,7 @@ public class StreamsGroupCommandTest {
             0,
             0,
             0,
-            List.of(new StreamsGroupSubtopologyDescription("subtopologyId", sourceTopics, List.of(), Map.of(), Map.of())),
+            List.of(new StreamsGroupSubtopologyDescription("subtopologyId", sourceTopics, List.of(), changelogs, Map.of())),
             List.of(memberDescription),
             groupState,
             new Node(1, "localhost", 9092),
