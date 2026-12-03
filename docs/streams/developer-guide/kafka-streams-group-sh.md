@@ -179,7 +179,7 @@ Scope:
 Safety:
     * Requires `--dry-run` or `--execute`.
     * If `--execute` returns exit code 1, some offsets may already have changed. An offset write can succeed for some partitions in a group even if it fails for others. The CSV result omits groups whose offset write failed.
-    * For an existing inactive Streams group, with `--execute` you can repeat `--delete-internal-topic <name>` to name topics, or use `--delete-all-internal-topics` to delete all internal topics. A named topic must follow the group's internal naming convention and cannot be one of its inputs. With multiple groups or `--all-groups`, the named topic must match exactly one selected group's topology and that group's offset reset must succeed. If a selected group's topology is unavailable, the command skips named topic deletion.
+    * For an existing inactive Streams group, with `--execute` you can repeat `--delete-internal-topic <name>` to name topics, or use `--delete-all-internal-topics` to delete all internal topics. In either mode, a topic must appear as an internal topic in exactly one selected group's topology and follow that group's internal naming convention. The group's offset reset must succeed. The command protects input topics of all selected groups and skips internal topic deletion if a selected group's topology is unavailable.
   * `--delete-offsets`: Delete offsets for `--all-input-topics` or specific `--input-topic` names.
   * `--delete`: Delete Streams group metadata; optionally pass `--delete-all-internal-topics` to delete all internal topics.
 

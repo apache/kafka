@@ -19,6 +19,7 @@ package org.apache.kafka.tools.streams;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.DeleteTopicsOptions;
+import org.apache.kafka.clients.admin.DeleteTopicsResult;
 import org.apache.kafka.clients.admin.DescribeStreamsGroupsOptions;
 import org.apache.kafka.clients.admin.ListShareGroupOffsetsSpec;
 import org.apache.kafka.clients.admin.NewPartitions;
@@ -27,6 +28,8 @@ import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.GroupState;
 import org.apache.kafka.common.GroupType;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
+import org.apache.kafka.common.internals.KafkaFutureImpl;
 import org.apache.kafka.common.serialization.Serdes;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.api.ClusterConfigProperty;
@@ -93,10 +96,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @ClusterTestDefaults(
     types = {Type.CO_KRAFT},
@@ -221,7 +227,7 @@ public class ResetStreamsGroupOffsetTest {
 
     @Test
     public void testResetOffsetsWithoutGroupOption() {
-        final String[] args = new String[]{"--bootstrap-server", "localhost:9092", "--reset-offsets", "--dry-run", "--to-offset", "5"};
+        final String[] args = new String[]{"--bootstrap-server", "localhost:9092", "--reset-offsets", "--dry-run", "--all-input-topics", "--to-offset", "5"};
         AtomicBoolean exited = new AtomicBoolean(false);
         Exit.setExitProcedure(((statusCode, message) -> {
             assertNotEquals(0, statusCode);
@@ -650,11 +656,25 @@ public class ResetStreamsGroupOffsetTest {
         String appId = generateRandomAppId();
         String source = generateRandomTopic();
         produceConsumeShutdown(cluster, appId, source, generateRandomTopic(), RECORD_TOTAL * 4);
+        String internalTopic = appId + "-aggregated_value-changelog";
         String[] args = {"--bootstrap-server", cluster.bootstrapServers(), "--reset-offsets", "--group", appId,
-            "--input-topic", source, "--to-earliest", "--execute", "--delete-internal-topic", appId + "-missing-changelog"};
+            "--input-topic", source, "--to-earliest", "--execute", "--delete-internal-topic", internalTopic};
         try (Admin admin = cluster.admin()) {
-            Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
-                assertEquals(1, StreamsGroupCommand.execute(addTo(args, "--export"))));
+            assertTrue(getInternalTopics(admin, appId).contains(internalTopic));
+            DeleteTopicsResult deletion = mock(DeleteTopicsResult.class);
+            KafkaFutureImpl<Void> failedDeletion = new KafkaFutureImpl<>();
+            failedDeletion.completeExceptionally(new UnknownTopicOrPartitionException("Topic no longer exists"));
+            when(deletion.all()).thenReturn(failedDeletion);
+
+            Admin commandAdmin = spy(cluster.admin());
+            doReturn(deletion).when(commandAdmin).deleteTopics(eq(List.of(internalTopic)), any(DeleteTopicsOptions.class));
+            Map.Entry<String, String> output;
+            try (MockedStatic<Admin> factory = mockStatic(Admin.class)) {
+                factory.when(() -> Admin.create(any(Properties.class))).thenReturn(commandAdmin);
+                output = ToolsTestUtils.grabConsoleOutputAndError(() ->
+                    assertEquals(1, StreamsGroupCommand.execute(addTo(args, "--export"))));
+                verify(commandAdmin).deleteTopics(eq(List.of(internalTopic)), any(DeleteTopicsOptions.class));
+            }
             Map<TopicPartition, Long> expected = Map.of(new TopicPartition(source, 0), 0L, new TopicPartition(source, 1), 0L);
             assertEquals(expected, committedOffsets(admin, List.of(source), appId));
             assertTrue(output.getValue().contains("failed because the topics do not exist"));
