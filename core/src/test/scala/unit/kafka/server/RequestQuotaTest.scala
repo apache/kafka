@@ -659,10 +659,10 @@ class RequestQuotaTest extends BaseRequestTest {
               .setPartitionIndexes(util.List.of[Integer](1, 2, 3))))))
 
         case ApiKeys.BROKER_REGISTRATION =>
-          new BrokerRegistrationRequest.Builder(new BrokerRegistrationRequestData(), ApiKeys.BROKER_REGISTRATION.requestHeaderVersion(ApiKeys.BROKER_REGISTRATION.latestVersion))
+          new BrokerRegistrationRequest.Builder(new BrokerRegistrationRequestData(), true)
 
         case ApiKeys.BROKER_HEARTBEAT =>
-          new BrokerHeartbeatRequest.Builder(new BrokerHeartbeatRequestData(), ApiKeys.BROKER_HEARTBEAT.requestHeaderVersion(ApiKeys.BROKER_HEARTBEAT.latestVersion))
+          new BrokerHeartbeatRequest.Builder(new BrokerHeartbeatRequestData(), true)
 
         case ApiKeys.UNREGISTER_BROKER =>
           new UnregisterBrokerRequest.Builder(new UnregisterBrokerRequestData())

@@ -3658,7 +3658,7 @@ public class RequestResponseTest {
                 .setCurrentMetadataOffset(1)
                 .setWantFence(false)
                 .setWantShutDown(false);
-        return new BrokerHeartbeatRequest.Builder(data, ApiKeys.BROKER_HEARTBEAT.requestHeaderVersion(v)).build(v);
+        return new BrokerHeartbeatRequest.Builder(data, true).build(v);
     }
 
     private BrokerHeartbeatResponse createBrokerHeartbeatResponse() {
@@ -3681,7 +3681,7 @@ public class RequestResponseTest {
                 .setIncarnationId(Uuid.randomUuid())
                 .setLogDirs(singletonList(Uuid.fromString("qaJjNJ05Q36kEgeTBDcj0Q")))
                 .setPreviousBrokerEpoch(123L);
-        return new BrokerRegistrationRequest.Builder(data, ApiKeys.BROKER_REGISTRATION.requestHeaderVersion(v)).build(v);
+        return new BrokerRegistrationRequest.Builder(data, true).build(v);
     }
 
     private BrokerRegistrationResponse createBrokerRegistrationResponse() {

@@ -20,7 +20,6 @@ package org.apache.kafka.common.requests;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.BrokerRegistrationRequestData;
-import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
 import org.apache.kafka.common.protocol.ObjectSerializationCache;
 
@@ -133,7 +132,7 @@ class BrokerRegistrationRequestTest {
         short version,
         BrokerRegistrationRequestData input
     ) {
-        BrokerRegistrationRequest.Builder builder = new BrokerRegistrationRequest.Builder(input, ApiKeys.BROKER_REGISTRATION.requestHeaderVersion(version));
+        BrokerRegistrationRequest.Builder builder = new BrokerRegistrationRequest.Builder(input, true);
         if (input.isMigratingZkBroker()) {
             assertEquals((short) 1, builder.oldestAllowedVersion());
         } else {

@@ -435,7 +435,7 @@ class ControllerApisTest {
     assertThrows(classOf[ClusterAuthorizationException], () => {
       controllerApis = createControllerApis(Some(createDenyAllAuthorizer()), new MockController.Builder().build())
       controllerApis.handleBrokerHeartBeatRequest(buildRequest(new BrokerHeartbeatRequest.Builder(
-        new BrokerHeartbeatRequestData(), ApiKeys.BROKER_HEARTBEAT.requestHeaderVersion(0.toShort)).build(0)))
+        new BrokerHeartbeatRequestData(), true).build(0)))
     })
   }
 
@@ -470,7 +470,7 @@ class ControllerApisTest {
       new BrokerRegistrationRequestData()
         .setBrokerId(nodeId)
         .setRack(brokerRack),
-      ApiKeys.BROKER_REGISTRATION.requestHeaderVersion(ApiKeys.BROKER_REGISTRATION.latestVersion)
+      true
     ).build()
 
     val request = buildRequest(brokerRegistrationRequest)
