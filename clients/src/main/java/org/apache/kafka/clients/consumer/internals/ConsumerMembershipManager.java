@@ -38,6 +38,7 @@ import org.apache.kafka.common.requests.ConsumerGroupHeartbeatResponse;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.internals.LogContext;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -272,6 +273,15 @@ public class ConsumerMembershipManager extends AbstractMembershipManager<Consume
     }
 
     /**
+     * {@inheritDoc}
+     */
+    @Override
+    protected CompletableFuture<Void> signalPartitionsLostOnFenced(Set<TopicPartition> partitionsLost) {
+        markPendingRevocationToPauseFetching(partitionsLost);
+        return enqueueConsumerRebalanceListenerCallback(ON_PARTITIONS_LOST, partitionsLost);
+    }
+
+    /**
      * Release member assignment by calling the user defined callbacks for onPartitionsRevoked or
      * onPartitionsLost.
      * <ul>
@@ -485,6 +495,9 @@ public class ConsumerMembershipManager extends AbstractMembershipManager<Consume
      */
     public void applyAssignment(Set<TopicPartition> assignedPartitions, SortedSet<TopicPartition> addedPartitions) {
         subscriptions.assignFromSubscribedAwaitingCallback(assignedPartitions, addedPartitions);
+        if (state() == MemberState.FENCED) {
+            subscriptions.markPendingRevocation(assignedPartitions);
+        }
         notifyAssignmentChange(assignedPartitions);
     }
 

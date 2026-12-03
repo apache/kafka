@@ -480,7 +480,7 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
                 "assignment and rejoin the group.", memberId, memberEpoch, MemberState.FENCED);
 
         // Release assignment
-        CompletableFuture<Void> callbackResult = signalPartitionsLost(subscriptions.assignedPartitions());
+        CompletableFuture<Void> callbackResult = signalPartitionsLostOnFenced(subscriptions.assignedPartitions());
         callbackResult.whenComplete((result, error) -> {
             if (error != null) {
                 log.error("onPartitionsLost callback invocation failed while releasing assignment" +
@@ -1087,6 +1087,14 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
      * actions specific to the group type can be performed.
      */
     protected CompletableFuture<Void> signalPartitionsLost(Set<TopicPartition> partitionsLost) {
+        return CompletableFuture.completedFuture(null);
+    }
+
+    /**
+     * Signals to the membership manager that the assignment has been lost so that
+     * actions specific to the group type can be performed on Fenced
+     */
+    protected CompletableFuture<Void> signalPartitionsLostOnFenced(Set<TopicPartition> partitionsLost) {
         return CompletableFuture.completedFuture(null);
     }
 
