@@ -102,6 +102,8 @@ When provisioning new broker and controller nodes that we want to add to an exis
     
     $ bin/kafka-storage.sh format --cluster-id <cluster-id> --config config/kraft/server.properties --no-initial-controllers
 
+To add or replace a broker before a ZooKeeper to KRaft migration is finalized, follow [Adding or replacing brokers during the migration](#adding-or-replacing-brokers-during-the-migration) instead.
+
 ## Controller membership changes
 
 ### Static versus Dynamic KRaft Quorums
@@ -403,6 +405,27 @@ If your broker has authorization configured via the `authorizer.class.name` prop
 
 Each broker is restarted with a KRaft configuration until the entire cluster is running in KRaft mode. 
 
+### Adding or replacing brokers during the migration
+
+Until the migration is finalized, start each new or replacement broker in ZK mode, not as a KRaft broker formatted with `kafka-storage.sh`. A replacement broker keeps the `broker.id` of the broker it replaces.
+
+  1. Configure the broker with the migration settings from [Enter Migration Mode on the Brokers](#enter-migration-mode-on-the-brokers).
+  2. Do not run `kafka-storage.sh format`. Start the broker with empty log directories. It creates `meta.properties` with version 0 in every log directory, including a separate `metadata.log.dir`, and joins the cluster.
+  3. After the broker catches up, migrate it to KRaft the same way as the other brokers, following [Migrating brokers to KRaft](#migrating-brokers-to-kraft). If the other brokers are already in KRaft mode, do this right away. If they are not, do it when you migrate them.
+
+You can then still revert to ZooKeeper mode or finalize the migration.
+
+`kafka-storage.sh format` writes `meta.properties` with `version=1`. A ZK mode broker accepts version 1 only while `zookeeper.metadata.migration.enable=true`. During a revert, a broker formatted with `kafka-storage.sh` still starts in the first rolling restart. In the second rolling restart, which removes the migration configurations, it fails with this error:
+    
+    
+    Found unexpected version in <log dir>/meta.properties. ZK-based brokers that are not migrating only support version 0 (which is implicit when the `version` field is missing).
+
+By then, the KRaft controller quorum is already deprovisioned.
+
+If you already formatted a broker with `kafka-storage.sh` during the migration, you can fix it before you revert. The fix makes the broker copy its partitions again from the other replicas. Use it only when every partition on the broker has an in-sync replica on another broker. Stop the broker and delete the contents of its log directories, including `metadata.log.dir` if it points to a separate directory. Then follow steps 1 to 3.
+
+After the migration is finalized, provision new brokers as described in [Formatting Brokers and New Controllers](#formatting-brokers-and-new-controllers).
+
 ### Finalizing the migration
 
 Once all brokers have been restarted in KRaft mode, the last step to finalize the migration is to take the KRaft controllers out of migration mode. This is done by removing the "zookeeper.metadata.migration.enable" property from each of their configs and restarting them one at a time. 
@@ -432,6 +455,8 @@ While the cluster is still in migration mode, it is possible to revert to ZooKee
 Note that the directions given here assume that each step was fully completed, and they were done in order. So, for example, we assume that if "Enter Migration Mode on the Brokers" was completed, "Provisioning the KRaft controller quorum" was also fully completed previously. 
 
 If you did not fully complete any step, back out whatever you have done and then follow revert directions for the last fully completed step.   
+
+If you formatted a broker with `kafka-storage.sh` during the migration, fix it before you revert, as described in [Adding or replacing brokers during the migration](#adding-or-replacing-brokers-during-the-migration).
   
 <table>  
 <tr>  
