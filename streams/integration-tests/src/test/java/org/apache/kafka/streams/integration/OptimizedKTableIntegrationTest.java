@@ -227,8 +227,6 @@ public class OptimizedKTableIntegrationTest {
         final KafkaStreams active = firstIsStandby ? kafkaStreams2 : kafkaStreams1;
         final RestorePolls standbyPolls = firstIsStandby ? restorePolls1 : restorePolls2;
 
-        // the input is written after the gate is set, so the standby cannot read past offset 950 before the gate exists
-        standbyPolls.gate.set(950L);
         produceValueRange(topic, 1, 0, 950);
 
         try (final Admin admin = CLUSTER.createAdminClient()) {
@@ -236,10 +234,11 @@ public class OptimizedKTableIntegrationTest {
             // refreshes it only while it has buffered records. After the standby applied all 950 records, its limit stays at 950
             TestUtils.waitForCondition(
                 () -> standbyNextOffset.get() == 950L && committedOffset(admin, applicationId, partition) == 950L,
-                () -> "Standby did not reach the gate or the active task did not commit, next offset of the standby: " + standbyNextOffset.get());
+                () -> "Standby did not apply the first 950 records or the active task did not commit, next offset of the standby: " + standbyNextOffset.get());
 
             // the gate drops these 50 records, so the standby buffers nothing and its limit stays at 950
             // while the committed offset of the active task moves to 1,000
+            standbyPolls.gate.set(950L);
             produceValueRange(topic, 1, 950, 1_000);
             TestUtils.waitForCondition(
                 () -> committedOffset(admin, applicationId, partition) == 1_000L,
