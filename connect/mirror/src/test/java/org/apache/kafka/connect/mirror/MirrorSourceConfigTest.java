@@ -151,6 +151,21 @@ public class MirrorSourceConfigTest {
     }
 
     @Test
+    public void testReplicationCyclePreventionEnabled() {
+        // Disabled by default, to preserve prior behavior and avoid unconditionally adding headers to every record
+        MirrorSourceConfig defaultConfig = new MirrorSourceConfig(makeProps());
+        assertFalse(defaultConfig.replicationCyclePreventionEnabled());
+
+        MirrorSourceConfig enabledConfig = new MirrorSourceConfig(
+                makeProps("replication.cycle.prevention.enabled", "true"));
+        assertTrue(enabledConfig.replicationCyclePreventionEnabled());
+
+        MirrorSourceConfig disabledConfig = new MirrorSourceConfig(
+                makeProps("replication.cycle.prevention.enabled", "false"));
+        assertFalse(disabledConfig.replicationCyclePreventionEnabled());
+    }
+
+    @Test
     public void testAdminConfigsForOffsetSyncsTopic() {
         Map<String, String> connectorProps = makeProps(
                 "source.admin.request.timeout.ms", "1",
