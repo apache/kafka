@@ -27,6 +27,7 @@ import org.apache.kafka.metadata.Replicas;
 import org.apache.kafka.metadata.placement.DefaultDirProvider;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
 import org.apache.kafka.server.common.MetadataVersion;
+import org.apache.kafka.server.common.MinInSyncReplicas;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -567,9 +568,8 @@ public class PartitionChangeBuilder {
     private void maybePopulateTargetElr() {
         if (!eligibleLeaderReplicasEnabled) return;
 
-        // Must match Partition#effectiveMinIsr on the broker. Use the target replicas,
-        // because a completed reassignment can change the replica count.
-        int effectiveMinIsr = Math.min(minInSyncReplicas, targetReplicas.size());
+        // Use the target replicas, because a completed reassignment can change the replica count.
+        int effectiveMinIsr = MinInSyncReplicas.effectiveMinIsr(minInSyncReplicas, targetReplicas.size());
 
         // If the ISR is larger or equal to the effective min ISR, clear the ELR and LastKnownElr.
         if (targetIsr.size() >= effectiveMinIsr) {
