@@ -254,9 +254,9 @@ public class AssignmentRefinerTest {
     // ---------------------------------------------------------------------------------------------------------------
 
     @Test
-    public void shouldFindTheStatefulTargetActivesTheirTargetOwnerDoesNotHold() {
-        // memberA holds 0_0 and is given 0_1 too, which memberB holds; nobody holds 0_2; the target assignment hands
-        // 0_3 to a member the group no longer has. The stateless task memberA does not hold needs no decision either.
+    public void shouldFindMisplacedTasks() {
+        // Task 1 moves from memberB to memberA, no member holds task 2, and task 3 is assigned to a member that is no
+        // longer in the group. Task 0 stays on memberA, and the stateless task is ignored.
         final Map<String, StreamsGroupMember> members = Map.of(
             "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))),
             "memberB", member("memberB", "processB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 1)))
@@ -268,14 +268,14 @@ public class AssignmentRefinerTest {
         );
 
         assertEquals(
-            Map.of(STATEFUL, Map.of(1, "memberA", 2, "memberB", 3, "departed")),
+            Map.of(STATEFUL_1, "memberA", STATEFUL_2, "memberB", STATEFUL_3, "departed"),
             AssignmentRefinerImpl.misplacedTasks(
                 members, targetAssignment, AssignmentRefinerImpl.statefulSubtopologies(subtopologies()))
         );
     }
 
     @Test
-    public void shouldFindNothingMisplacedWhenEveryStatefulActiveIsOnItsTargetOwner() {
+    public void shouldFindNoMisplacedTasksWhenAllTasksAreOnTheirTargetOwner() {
         final Map<String, StreamsGroupMember> members = Map.of(
             "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))),
             "memberB", member("memberB", "processB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 1)))
@@ -2378,9 +2378,9 @@ public class AssignmentRefinerTest {
     }
 
     @Test
-    public void shouldReturnTheTargetAssignmentItselfWhenEveryActiveIsInPlaceWhateverTheCopiesReport() {
-        // Standbys, a warm-up task the target assignment no longer has and lagging reports do not matter once every
-        // stateful task runs on its target owner: nothing is held back, and the reconciler revokes the warm-up.
+    public void shouldReturnTargetAssignmentWhenNoTaskIsMisplaced() {
+        // Every stateful active task is on its target owner. Standby tasks, a leftover warm-up task and lagging
+        // offsets do not change that.
         final Map<String, StreamsGroupMember> members = Map.of(
             "memberA", member("memberA", "processA", new TasksTuple(
                 Map.of(STATEFUL, Set.of(0)), Map.of(STATEFUL, Set.of(1)), Map.of(STATEFUL, Set.of(2)))),
