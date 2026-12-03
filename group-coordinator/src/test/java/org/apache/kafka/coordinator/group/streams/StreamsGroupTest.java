@@ -267,6 +267,43 @@ public class StreamsGroupTest {
     }
 
     @Test
+    public void testRemoveMemberRemovesItFromTheRefinedAssignment() {
+        StreamsGroup streamsGroup = createStreamsGroup("foo");
+        streamsGroup.updateMember(new StreamsGroupMember.Builder("removed-member-id").build());
+        streamsGroup.updateMember(new StreamsGroupMember.Builder("other-member-id").build());
+
+        TasksTuple removedMemberTasks = new TasksTuple(Map.of("sub-1", Set.of(0)), Map.of(), Map.of());
+        TasksTuple otherMemberTasks = new TasksTuple(Map.of("sub-1", Set.of(1)), Map.of(), Map.of());
+        streamsGroup.setRefinedAssignment(5, Map.of(
+            "removed-member-id", removedMemberTasks,
+            "other-member-id", otherMemberTasks
+        ));
+
+        streamsGroup.removeMember("removed-member-id");
+
+        // A member that rejoins with the removed member's ID within the epoch must not get the removed member's
+        // intermediate assignment. Every other member's entry is left as derived.
+        assertEquals(Map.of("other-member-id", otherMemberTasks), streamsGroup.refinedAssignment(5));
+    }
+
+    @Test
+    public void testRemoveReplacedStaticMemberKeepsItsRelabeledRefinedAssignment() {
+        StreamsGroup streamsGroup = createStreamsGroup("foo");
+        streamsGroup.updateMember(new StreamsGroupMember.Builder("old-member-id").build());
+
+        TasksTuple memberTasks = new TasksTuple(Map.of("sub-1", Set.of(0)), Map.of(), Map.of());
+        streamsGroup.setRefinedAssignment(5, Map.of("old-member-id", memberTasks));
+
+        // A static replacement re-keys the cached entry on the heartbeat path, before the replaced member's tombstone
+        // is replayed.
+        streamsGroup.relabelRefinedAssignment("old-member-id", "new-member-id");
+        streamsGroup.updateMember(new StreamsGroupMember.Builder("new-member-id").build());
+        streamsGroup.removeMember("old-member-id");
+
+        assertEquals(Map.of("new-member-id", memberTasks), streamsGroup.refinedAssignment(5));
+    }
+
+    @Test
     public void testRefinedAssignmentCacheHoldsOnlyTheLatestEpoch() {
         StreamsGroup streamsGroup = createStreamsGroup("foo");
 
