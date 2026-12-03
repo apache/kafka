@@ -194,11 +194,15 @@ class KafkaZkClient private[zk] (
   def tryRegisterKRaftControllerAsActiveController(kraftControllerId: Int, kraftControllerEpoch: Int): KRaftRegistrationResult = {
     val timestamp = time.milliseconds()
     val curEpochOpt: Option[(Int, Int)] = getControllerEpoch.map(e => (e._1, e._2.getVersion))
+    // Read /controller after /controller_epoch. Registrations that bump /controller_epoch also write /controller.
+    // So if /controller still has our registration, curEpochOpt holds the epoch and zkVersion from our write.
+    // In the other order, we could pair our older registration with a newer controller's zkVersion.
     val controllerOpt = getControllerRegistration
+    val alreadyRegistered = controllerOpt.exists(controller =>
+      controller.broker == kraftControllerId && controller.kraftEpoch.contains(kraftControllerEpoch))
 
-    // If we have a KRaft epoch registered in /controller, and it is not _older_ than the requested epoch, throw an error.
     controllerOpt.flatMap(_.kraftEpoch).foreach { kraftEpochInZk =>
-      if (kraftEpochInZk >= kraftControllerEpoch) {
+      if (!alreadyRegistered && kraftEpochInZk >= kraftControllerEpoch) {
         throw new ControllerMovedException(s"Cannot register KRaft controller $kraftControllerId with epoch $kraftControllerEpoch " +
           s"as the current controller register in ZK has the same or newer epoch $kraftEpochInZk.")
       }
@@ -208,6 +212,10 @@ class KafkaZkClient private[zk] (
       case None =>
         throw new IllegalStateException(s"Cannot register KRaft controller $kraftControllerId as the active controller " +
           s"since there is no ZK controller epoch present.")
+      case Some((curEpoch: Int, curEpochZk: Int)) if alreadyRegistered =>
+        info(s"KRaft controller $kraftControllerId is already registered in ${ControllerZNode.path} with KRaft epoch " +
+          s"$kraftControllerEpoch and ZK epoch $curEpoch.")
+        SuccessfulRegistrationResult(curEpoch, curEpochZk)
       case Some((curEpoch: Int, curEpochZk: Int)) =>
         val newControllerEpoch = curEpoch + 1
 

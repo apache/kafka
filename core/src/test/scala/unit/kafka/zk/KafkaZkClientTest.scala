@@ -1234,6 +1234,17 @@ class KafkaZkClientTest extends QuorumTestHarness {
   }
 
   @Test
+  def testKRaftControllerRegistrationRecoversFromLostAcknowledgment(): Unit = {
+    assertEquals(SuccessfulRegistrationResult(2, 1), zkClient.tryRegisterKRaftControllerAsActiveController(3000, 42))
+
+    assertEquals(SuccessfulRegistrationResult(2, 1), zkClient.tryRegisterKRaftControllerAsActiveController(3000, 42))
+    assertEquals(Some((2, 1)), zkClient.getControllerEpoch.map(e => (e._1, e._2.getVersion)))
+
+    assertThrows(classOf[ControllerMovedException], () => zkClient.tryRegisterKRaftControllerAsActiveController(3001, 42))
+    assertThrows(classOf[ControllerMovedException], () => zkClient.tryRegisterKRaftControllerAsActiveController(3000, 41))
+  }
+
+  @Test
   def testConcurrentKRaftControllerClaim(): Unit = {
     // Setup three threads to race on registering a KRaft controller in ZK
     val registeredEpochs = new java.util.concurrent.ConcurrentLinkedQueue[Integer]()

@@ -272,9 +272,9 @@ class ZkMigrationClientTest extends ZkMigrationTestHarness {
     val t1 = assertThrows(classOf[ControllerMovedException], () => migrationClient.claimControllerLeadership(migrationState))
     assertEquals("Cannot register KRaft controller 3001 with epoch 41 as the current controller register in ZK has the same or newer epoch 42.", t1.getMessage)
 
-    migrationState = migrationState.withNewKRaftController(3001, InitialControllerEpoch)
+    migrationState = migrationState.withNewKRaftController(3002, InitialControllerEpoch)
     val t2 = assertThrows(classOf[ControllerMovedException], () => migrationClient.claimControllerLeadership(migrationState))
-    assertEquals("Cannot register KRaft controller 3001 with epoch 42 as the current controller register in ZK has the same or newer epoch 42.", t2.getMessage)
+    assertEquals("Cannot register KRaft controller 3002 with epoch 42 as the current controller register in ZK has the same or newer epoch 42.", t2.getMessage)
 
     migrationState = migrationState.withNewKRaftController(3001, 100)
     migrationState = migrationClient.claimControllerLeadership(migrationState)

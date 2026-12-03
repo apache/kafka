@@ -18,6 +18,7 @@ package kafka.zk
 
 import kafka.utils.{Logging, TestUtils}
 import kafka.zk.migration.{ZkAclMigrationClient, ZkConfigMigrationClient, ZkDelegationTokenMigrationClient, ZkTopicMigrationClient}
+import kafka.zookeeper.{AsyncRequest, CreateOp, MultiResponse, ZooKeeperClient}
 import org.apache.kafka.common.Uuid
 import org.apache.kafka.common.metadata.{FeatureLevelRecord, TopicRecord}
 import org.apache.kafka.common.utils.{Time, Utils}
@@ -32,11 +33,15 @@ import org.apache.kafka.raft.{LeaderAndEpoch, OffsetAndEpoch}
 import org.apache.kafka.security.PasswordEncoder
 import org.apache.kafka.server.common.{ApiMessageAndVersion, MetadataVersion}
 import org.apache.kafka.server.fault.FaultHandler
+import org.apache.zookeeper.KeeperException.Code
+import org.apache.zookeeper.ZooDefs
 import org.apache.zookeeper.client.ZKClientConfig
+import org.apache.zookeeper.data.ACL
 import org.junit.jupiter.api.Assertions.{assertTrue, assertEquals, fail}
 import org.junit.jupiter.api.Test
 
 import java.util
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import java.util.concurrent.{CompletableFuture, ConcurrentLinkedQueue, TimeUnit}
 import java.util.{Optional, OptionalInt}
 import scala.collection.mutable
@@ -84,6 +89,26 @@ class ZkMigrationFailoverTest extends Logging {
       createdTopics.add(topicName)
       super.createTopic(topicName, topicId, partitions, state)
     }
+  }
+
+  class LostAckZooKeeperClient(connectString: String) extends ZooKeeperClient(connectString, 30000, 60000, 10,
+    Time.SYSTEM, "kafka.server", "LostAckZooKeeperClient", new ZKClientConfig, "LostAckZooKeeperClient") {
+    val dropNextControllerAck = new AtomicBoolean(false)
+    val droppedAcks = new AtomicInteger(0)
+
+    private def createsController(response: MultiResponse): Boolean = response.zkOpResults.exists(_.zkOp match {
+      case CreateOp(path, _, _, _) => path == ControllerZNode.path
+      case _ => false
+    })
+
+    override def handleRequests[Req <: AsyncRequest](requests: scala.collection.Seq[Req]): scala.collection.Seq[Req#Response] =
+      super.handleRequests(requests).map {
+        case response: MultiResponse if response.resultCode == Code.OK && createsController(response) &&
+          dropNextControllerAck.compareAndSet(true, false) =>
+          droppedAcks.incrementAndGet()
+          response.copy(resultCode = Code.CONNECTIONLOSS, zkOpResults = Seq.empty).asInstanceOf[Req#Response]
+        case response => response
+      }
   }
 
   def buildMigrationDriver(
@@ -293,6 +318,96 @@ class ZkMigrationFailoverTest extends Logging {
       driver2.close()
       zookeeper.shutdown()
       if (zkClient != null) Utils.closeQuietly(zkClient, "KafkaZkClient")
+    }
+  }
+
+  private def completeMigrationAsKRaftController3000(zkClient: KafkaZkClient, zkMigrationClient: ZkMigrationClient): Unit = {
+    zkClient.registerControllerAndIncrementControllerEpoch(0)
+    val zkState = zkMigrationClient.claimControllerLeadership(
+      ZkMigrationLeadershipState.EMPTY.withNewKRaftController(3000, 1))
+    zkMigrationClient.getOrCreateMigrationRecoveryState(zkState.withKRaftMetadataOffsetAndEpoch(100, 10))
+  }
+
+  private def becomeLeader(driver: KRaftMigrationDriver, leader: LeaderAndEpoch): Unit = {
+    val delta = new MetadataDelta(MetadataImage.EMPTY)
+    delta.replay(new FeatureLevelRecord()
+      .setName(MetadataVersion.FEATURE_NAME)
+      .setFeatureLevel(MetadataVersion.IBP_3_6_IV1.featureLevel))
+    delta.replay(ZkMigrationState.MIGRATION.toRecord.message)
+    val provenance = new MetadataProvenance(210, 11, 1)
+    val manifest = LogDeltaManifest.newBuilder()
+      .provenance(provenance)
+      .leaderAndEpoch(leader)
+      .numBatches(1)
+      .elapsedNs(100)
+      .numBytes(42)
+      .build()
+    driver.onControllerChange(leader)
+    driver.onMetadataUpdate(delta, delta.apply(provenance), manifest)
+  }
+
+  private def registeredController(zkClient: KafkaZkClient): Option[(Int, Option[Int])] = {
+    val (data, stat) = zkClient.getDataAndStat(ControllerZNode.path)
+    data.map(ControllerZNode.decodeController(_, stat.getVersion)).map(registration => (registration.broker, registration.kraftEpoch))
+  }
+
+  private def waitForDualWrite(driver: KRaftMigrationDriver, faultHandler: CapturingFaultHandler): Unit = {
+    TestUtils.waitUntilTrue(
+      () => safeGet(driver.migrationState()).equals(MigrationDriverState.DUAL_WRITE),
+      s"waiting for 3001 to enter DUAL_WRITE, but it is in ${safeGet(driver.migrationState())} with faults ${faultHandler.faults}")
+  }
+
+  @Test
+  def testKRaftControllerRegistrationRecoversFromLostAcknowledgment(): Unit = {
+    val zookeeper = new EmbeddedZookeeper()
+    val zooKeeperClient = new LostAckZooKeeperClient(s"127.0.0.1:${zookeeper.port}")
+    val zkClient = new KafkaZkClient(zooKeeperClient, isSecure = false, Time.SYSTEM, enableEntityConfigControllerCheck = false)
+    val zkMigrationClient = ZkMigrationClient(zkClient, PasswordEncoder.NOOP)
+    val (driver, faultHandler, conflictEpochs) = buildMigrationDriver(3001, zkMigrationClient)
+    try {
+      completeMigrationAsKRaftController3000(zkClient, zkMigrationClient)
+
+      zooKeeperClient.dropNextControllerAck.set(true)
+      driver.start()
+      becomeLeader(driver, new LeaderAndEpoch(OptionalInt.of(3001), 2))
+
+      waitForDualWrite(driver, faultHandler)
+      assertEquals(1, zooKeeperClient.droppedAcks.get)
+      assertEquals(Some((3001, Some(2))), registeredController(zkClient))
+      faultHandler.checkAndClear(faults => assertTrue(faults.isEmpty))
+      assertTrue(conflictEpochs.isEmpty, s"Unexpected conflicts on 3001 at epochs: $conflictEpochs")
+    } finally {
+      driver.close()
+      Utils.closeQuietly(zkClient, "KafkaZkClient")
+      zookeeper.shutdown()
+    }
+  }
+
+  @Test
+  def testKRaftControllerRegistrationRecoversFromFailedMigrationWrite(): Unit = {
+    val zookeeper = new EmbeddedZookeeper()
+    val zkClient = KafkaZkClient(s"127.0.0.1:${zookeeper.port}", isSecure = false, 30000, 60000, 1, Time.SYSTEM,
+      name = "ZkMigrationFailoverTest", new ZKClientConfig)
+    val zkMigrationClient = ZkMigrationClient(zkClient, PasswordEncoder.NOOP)
+    val (driver, faultHandler, conflictEpochs) = buildMigrationDriver(3001, zkMigrationClient)
+    try {
+      completeMigrationAsKRaftController3000(zkClient, zkMigrationClient)
+
+      zkClient.setAcl(MigrationZNode.path, Seq(new ACL(ZooDefs.Perms.READ | ZooDefs.Perms.ADMIN, ZooDefs.Ids.ANYONE_ID_UNSAFE)))
+      driver.start()
+      becomeLeader(driver, new LeaderAndEpoch(OptionalInt.of(3001), 2))
+      TestUtils.waitUntilTrue(
+        () => registeredController(zkClient).contains((3001, Some(2))) && faultHandler.faults.size >= 2,
+        s"waiting for 3001 to claim /controller and fail to write /migration twice, faults: ${faultHandler.faults}")
+
+      zkClient.setAcl(MigrationZNode.path, Seq(new ACL(ZooDefs.Perms.ALL, ZooDefs.Ids.ANYONE_ID_UNSAFE)))
+      waitForDualWrite(driver, faultHandler)
+      faultHandler.checkAndClear(faults => assertTrue(faults.forall(_.isInstanceOf[MigrationClientAuthException])))
+      assertTrue(conflictEpochs.isEmpty, s"Unexpected conflicts on 3001 at epochs: $conflictEpochs")
+    } finally {
+      driver.close()
+      Utils.closeQuietly(zkClient, "KafkaZkClient")
+      zookeeper.shutdown()
     }
   }
 
