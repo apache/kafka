@@ -824,7 +824,7 @@ public class StreamThreadTest {
             topologyMetadata,
             PROCESS_ID, CLIENT_ID, new LogContext(""),
             new AtomicInteger(), new AtomicLong(Long.MAX_VALUE), new LinkedList<>(),
-            null, HANDLER, null,
+            null, HANDLER, null, Long.MAX_VALUE,
             Optional.of(streamsRebalanceData), mock(StreamsMetadataState.class), null, maxUncommittedBytesPerThread
         ).updateThreadMetadata(adminClientId(CLIENT_ID));
         thread.setState(State.STARTING);
