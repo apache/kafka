@@ -46,12 +46,16 @@ import org.ietf.jgss.GSSName;
 import org.ietf.jgss.Oid;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.lang.reflect.Field;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Function;
 
@@ -60,6 +64,7 @@ import javax.security.auth.callback.CallbackHandler;
 import javax.security.auth.login.LoginException;
 import javax.security.auth.spi.LoginModule;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -218,30 +223,39 @@ public class SaslChannelBuilderTest {
         return channelBuilder;
     }
 
-    @Test
-    public void testClientConfigureFailsFastForPlainMechanismWithWrongCase() {
-        assertConfigureFailsWithHint("plain", PlainLoginModule.class, "PLAIN");
+    @ParameterizedTest
+    @CsvSource({"plain, PLAIN", "scram-sha-256, SCRAM-SHA-256", "oauthbearer, OAUTHBEARER", "gssapi, GSSAPI"})
+    public void testClientConfigureFailsFastForMechanismWithWrongCase(String mechanism, String expectedMechanism) {
+        SaslChannelBuilder builder = createChannelBuilder(SecurityProtocol.SASL_PLAINTEXT, mechanism, loginModuleFor(expectedMechanism));
+        KafkaException exception = assertThrows(KafkaException.class, () -> builder.configure(new HashMap<>()));
+        ConfigException cause = assertInstanceOf(ConfigException.class, exception.getCause());
+        assertTrue(cause.getMessage().contains("Did you mean '" + expectedMechanism + "'?"), cause.getMessage());
+        // Validation happens before any login manager is acquired
+        assertTrue(builder.loginManagers().isEmpty());
     }
 
-    @Test
-    public void testClientConfigureFailsFastForScramMechanismWithWrongCase() {
-        assertConfigureFailsWithHint("scram-sha-256", ScramLoginModule.class, "SCRAM-SHA-256");
+    @ParameterizedTest
+    @ValueSource(strings = {"gssapi", "plain", "Plain", "scram-sha-256", "scram-sha-512", "oauthbearer", "OAuthBearer"})
+    public void testValidateClientSaslMechanismRejectsBuiltInMechanismWithWrongCase(String mechanism) {
+        String expected = mechanism.toUpperCase(Locale.ROOT);
+        ConfigException exception = assertThrows(ConfigException.class,
+            () -> SaslChannelBuilder.validateClientSaslMechanism(mechanism));
+        assertTrue(exception.getMessage().contains("Did you mean '" + expected + "'?"), exception.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"GSSAPI", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512", "OAUTHBEARER"})
+    public void testValidateClientSaslMechanismAcceptsBuiltInMechanismWithExactCase(String mechanism) {
+        assertDoesNotThrow(() -> SaslChannelBuilder.validateClientSaslMechanism(mechanism));
     }
 
     @Test
     public void testClientConfigureDoesNotValidateCustomMechanism() {
+        assertDoesNotThrow(() -> SaslChannelBuilder.validateClientSaslMechanism("CUSTOM-MECHANISM"));
         SaslChannelBuilder builder = createChannelBuilder(SecurityProtocol.SASL_PLAINTEXT, "CUSTOM-MECHANISM", PlainLoginModule.class);
         builder.configure(new HashMap<>());
         assertNotNull(builder.loginManagers().get("CUSTOM-MECHANISM"));
         builder.close();
-    }
-
-    private void assertConfigureFailsWithHint(String saslMechanism, Class<?> loginModule, String expectedMechanism) {
-        SaslChannelBuilder builder = createChannelBuilder(SecurityProtocol.SASL_PLAINTEXT, saslMechanism, loginModule);
-        KafkaException exception = assertThrows(KafkaException.class, () -> builder.configure(new HashMap<>()));
-        ConfigException cause = assertInstanceOf(ConfigException.class, exception.getCause());
-        assertTrue(cause.getMessage().contains("Did you mean '" + expectedMechanism + "'?"), cause.getMessage());
-        assertTrue(builder.loginManagers().isEmpty());
     }
 
     private Function<Short, ApiVersionsResponse> defaultApiVersionsSupplier() {
@@ -249,24 +263,22 @@ public class SaslChannelBuilderTest {
     }
 
     private SaslChannelBuilder createChannelBuilder(SecurityProtocol securityProtocol, String saslMechanism) {
-        Class<?> loginModule;
+        return createChannelBuilder(securityProtocol, saslMechanism, loginModuleFor(saslMechanism));
+    }
+
+    private static Class<?> loginModuleFor(String saslMechanism) {
         switch (saslMechanism) {
             case "PLAIN":
-                loginModule = PlainLoginModule.class;
-                break;
+                return PlainLoginModule.class;
             case "SCRAM-SHA-256":
-                loginModule = ScramLoginModule.class;
-                break;
+                return ScramLoginModule.class;
             case "OAUTHBEARER":
-                loginModule = OAuthBearerLoginModule.class;
-                break;
+                return OAuthBearerLoginModule.class;
             case "GSSAPI":
-                loginModule = TestGssapiLoginModule.class;
-                break;
+                return TestGssapiLoginModule.class;
             default:
                 throw new IllegalArgumentException("Unsupported SASL mechanism " + saslMechanism);
         }
-        return createChannelBuilder(securityProtocol, saslMechanism, loginModule);
     }
 
     private SaslChannelBuilder createChannelBuilder(SecurityProtocol securityProtocol, String saslMechanism, Class<?> loginModule) {

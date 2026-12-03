@@ -151,7 +151,7 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
                 createServerCallbackHandlers(configs);
                 createConnectionsMaxReauthMsMap(configs);
             } else {
-                validateClientSaslMechanism();
+                validateClientSaslMechanism(clientSaslMechanism);
                 createClientCallbackHandler(configs);
             }
             for (Map.Entry<String, AuthenticateCallbackHandler> entry : saslCallbackHandlers.entrySet()) {
@@ -197,14 +197,15 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
      * Fails fast if the client is configured with a built-in SASL mechanism using the wrong case, for example
      * {@code sasl.mechanism=plain} instead of {@code PLAIN}. SASL mechanism names are case-sensitive, so without this
      * check the client would fail to create a channel on every connection attempt and keep retrying without a clear error.
+     * Package-private for testing.
      */
-    private void validateClientSaslMechanism() {
-        if (BUILT_IN_SASL_MECHANISMS.contains(clientSaslMechanism))
+    static void validateClientSaslMechanism(String saslMechanism) {
+        if (BUILT_IN_SASL_MECHANISMS.contains(saslMechanism))
             return;
-        for (String mechanism : BUILT_IN_SASL_MECHANISMS) {
-            if (mechanism.equalsIgnoreCase(clientSaslMechanism))
-                throw new ConfigException(SaslConfigs.SASL_MECHANISM, clientSaslMechanism,
-                    "SASL mechanism names are case-sensitive. Did you mean '" + mechanism + "'?");
+        for (String builtInMechanism : BUILT_IN_SASL_MECHANISMS) {
+            if (builtInMechanism.equalsIgnoreCase(saslMechanism))
+                throw new ConfigException(SaslConfigs.SASL_MECHANISM, saslMechanism,
+                    "SASL mechanism names are case-sensitive. Did you mean '" + builtInMechanism + "'?");
         }
     }
 
