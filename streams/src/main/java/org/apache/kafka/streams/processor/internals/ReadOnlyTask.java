@@ -205,6 +205,11 @@ public class ReadOnlyTask implements Task {
     }
 
     @Override
+    public Set<TopicPartition> partitionsForOffsetReset() {
+        throw new UnsupportedOperationException("This task is read-only");
+    }
+
+    @Override
     public void clearTaskTimeout() {
         throw new UnsupportedOperationException("This task is read-only");
     }
@@ -254,6 +259,11 @@ public class ReadOnlyTask implements Task {
 
     @Override
     public long approximateNumUncommittedBytes() {
+        throw new UnsupportedOperationException("This task is read-only");
+    }
+
+    @Override
+    public long maxStoreUncommittedBytes() {
         throw new UnsupportedOperationException("This task is read-only");
     }
 }

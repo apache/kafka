@@ -35,7 +35,6 @@ import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
-import static org.apache.kafka.streams.internals.StreamsConfigUtils.ProcessingMode.EXACTLY_ONCE_V2;
 
 public class DefaultTaskExecutor implements TaskExecutor {
 
@@ -124,15 +123,17 @@ public class DefaultTaskExecutor implements TaskExecutor {
                 }
             } else {
                 boolean progressed = false;
+                // while paused, the task makes no progress, so it is released below
+                final boolean processingPaused = taskManager.processingPaused();
 
-                if (taskExecutionMetadata.canProcessTask(currentTask, nowMs) && currentTask.isProcessable(nowMs)) {
+                if (!processingPaused && taskExecutionMetadata.canProcessTask(currentTask, nowMs) && currentTask.isProcessable(nowMs)) {
                     if (processTask(currentTask, nowMs, time)) {
                         log.trace("processed a record for {}", currentTask.id());
                         progressed = true;
                     }
                 }
 
-                if (taskExecutionMetadata.canPunctuateTask(currentTask)) {
+                if (!processingPaused && taskExecutionMetadata.canPunctuateTask(currentTask)) {
                     if (currentTask.maybePunctuateStreamTime()) {
                         log.trace("punctuated stream time for task {} ", currentTask.id());
                         progressed = true;
@@ -157,10 +158,6 @@ public class DefaultTaskExecutor implements TaskExecutor {
                 if (processed) {
                     log.trace("Successfully processed task {}", task.id());
                     task.clearTaskTimeout();
-                    // TODO: enable regardless of whether using named topologies
-                    if (taskExecutionMetadata.hasNamedTopologies() && taskExecutionMetadata.processingMode() != EXACTLY_ONCE_V2) {
-                        taskExecutionMetadata.addToSuccessfullyProcessed(task);
-                    }
                 }
             } catch (final TimeoutException timeoutException) {
                 // TODO consolidate TimeoutException retries with general error handling
