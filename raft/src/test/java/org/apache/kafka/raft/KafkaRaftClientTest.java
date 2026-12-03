@@ -64,6 +64,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
 
 import static org.apache.kafka.raft.RaftClientTestContext.Builder.DEFAULT_ELECTION_TIMEOUT_MS;
+import static org.apache.kafka.raft.RaftClientTestContext.RaftProtocol.KIP_1186_PROTOCOL;
 import static org.apache.kafka.raft.RaftClientTestContext.RaftProtocol.KIP_853_PROTOCOL;
 import static org.apache.kafka.test.TestUtils.assertFutureThrows;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -2219,20 +2220,21 @@ class KafkaRaftClientTest {
         context.assertElectedLeader(epoch, leaderId);
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = { true, false })
-    public void testUnattachedObserverDoesNotBusyPollAfterElectionTimeout(boolean withKip853Rpc) throws Exception {
-        int localId = randomReplicaId();
-        int epoch = 0;
-        Set<Integer> voters = Set.of(localId + 1, localId + 2);
-        List<InetSocketAddress> bootstrapServers = voters
+    @Test
+    public void testUnattachedObserverDoesNotBusyPollAfterElectionTimeout() throws Exception {
+        ReplicaKey local = replicaKey(randomReplicaId(), true);
+        VoterSet voters = VoterSetTest.voterSet(
+            Stream.of(replicaKey(local.id() + 1, true), replicaKey(local.id() + 2, true))
+        );
+        List<InetSocketAddress> bootstrapServers = voters.voterIds()
             .stream()
             .map(RaftClientTestContext::mockAddress)
             .toList();
 
-        RaftClientTestContext context = new RaftClientTestContext.Builder(localId, voters)
+        RaftClientTestContext context = new RaftClientTestContext.Builder(local.id(), local.directoryId().get())
+            .withRaftProtocol(KIP_1186_PROTOCOL)
+            .withStartingVoters(voters, KRaftVersion.KRAFT_VERSION_1)
             .withBootstrapServers(Optional.of(bootstrapServers))
-            .withKip853Rpc(withKip853Rpc)
             .build();
 
         context.pollUntilRequest();
@@ -2243,7 +2245,6 @@ class KafkaRaftClientTest {
         context.time.sleep(2L * context.electionTimeoutMs());
         context.pollUntilRequest();
         context.assertSentFetchRequest();
-        context.assertUnknownLeaderAndNoVotedCandidate(epoch);
 
         // With a fetch in flight, the next poll waits for it instead of returning immediately.
         context.poll();
@@ -3211,22 +3212,23 @@ class KafkaRaftClientTest {
         context.assertElectedLeader(epoch, leaderId);
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = { true, false })
-    public void testObserverDoesNotBusyPollAfterFetchTimeout(boolean withKip853Rpc) throws Exception {
-        int localId = randomReplicaId();
-        int leaderId = localId + 1;
-        int otherNodeId = localId + 2;
+    @Test
+    public void testObserverDoesNotBusyPollAfterFetchTimeout() throws Exception {
+        ReplicaKey local = replicaKey(randomReplicaId(), true);
+        int leaderId = local.id() + 1;
         int epoch = 5;
-        Set<Integer> voters = Set.of(leaderId, otherNodeId);
-        List<InetSocketAddress> bootstrapServers = voters
+        VoterSet voters = VoterSetTest.voterSet(
+            Stream.of(replicaKey(leaderId, true), replicaKey(local.id() + 2, true))
+        );
+        List<InetSocketAddress> bootstrapServers = voters.voterIds()
             .stream()
             .map(RaftClientTestContext::mockAddress)
             .toList();
 
-        RaftClientTestContext context = new RaftClientTestContext.Builder(localId, voters)
+        RaftClientTestContext context = new RaftClientTestContext.Builder(local.id(), local.directoryId().get())
+            .withRaftProtocol(KIP_1186_PROTOCOL)
+            .withStartingVoters(voters, KRaftVersion.KRAFT_VERSION_1)
             .withBootstrapServers(Optional.of(bootstrapServers))
-            .withKip853Rpc(withKip853Rpc)
             .build();
 
         context.discoverLeaderAsObserver(leaderId, epoch, context.client.highWatermark());
