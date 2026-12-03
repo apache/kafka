@@ -228,6 +228,7 @@ public class DynamicBrokerConfig {
                 SslConfigs.SSL_PROTOCOL_CONFIG,
                 SslConfigs.SSL_PROVIDER_CONFIG,
                 SslConfigs.SSL_CIPHER_SUITES_CONFIG,
+                SslConfigs.SSL_NAMED_GROUPS_CONFIG,
                 SslConfigs.SSL_ENABLED_PROTOCOLS_CONFIG,
                 SslConfigs.SSL_KEYSTORE_TYPE_CONFIG,
                 SslConfigs.SSL_KEYSTORE_LOCATION_CONFIG,
