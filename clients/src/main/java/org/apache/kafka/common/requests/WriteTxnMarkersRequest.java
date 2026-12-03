@@ -121,14 +121,15 @@ public class WriteTxnMarkersRequest extends AbstractRequest {
         /**
          * Creates a builder with the given markers. Transaction versions are read from each marker entry.
          *
-         * @param markers              the list of transaction marker entries
-         * @param requestHeaderVersion the latest request header version which may be used
+         * @param markers                   the list of transaction marker entries
+         * @param requestHeaderVersion      the latest request header version which may be used
+         * @param enableUnstableLastVersion whether the latest version may be used if it is unstable
          */
-        public Builder(final List<TxnMarkerEntry> markers, short requestHeaderVersion) {
+        public Builder(final List<TxnMarkerEntry> markers, short requestHeaderVersion, boolean enableUnstableLastVersion) {
             // version will be determined at build time based on broker capabilities
             super(ApiKeys.WRITE_TXN_MARKERS,
                 ApiKeys.WRITE_TXN_MARKERS.oldestVersion(),
-                ApiKeys.WRITE_TXN_MARKERS.latestVersionForRequestHeader(requestHeaderVersion));
+                ApiKeys.WRITE_TXN_MARKERS.latestVersionForRequestHeader(requestHeaderVersion, enableUnstableLastVersion));
             List<WritableTxnMarker> dataMarkers = new ArrayList<>();
             for (TxnMarkerEntry marker : markers) {
                 final Map<String, WritableTxnMarkerTopic> topicMap = new HashMap<>();
