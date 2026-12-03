@@ -43,12 +43,16 @@ import org.apache.kafka.streams.state.TimestampedWindowStoreWithHeaders;
 import org.apache.kafka.streams.state.VersionedKeyValueStore;
 import org.apache.kafka.streams.state.WindowStore;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.lang.reflect.Modifier;
+import java.util.Arrays;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.apache.kafka.streams.state.internals.StoreMethodSignatures.inheritedInterfaceDefaults;
@@ -119,6 +123,24 @@ public class DecoratorCompletenessTest {
                 + " interface defaults than expected. An inherited default cannot reach the wrapped store: it "
                 + "either throws UnsupportedOperationException or silently stops delegating. Override the "
                 + "method, or (if a new override was added) remove it from the allow-list.");
+    }
+
+    // The list in decorators() is maintained by hand; this keeps a newly added decorator from going unguarded.
+    @Test
+    public void shouldCoverEveryDeclaredDecorator() {
+        final Set<String> declared = Stream.of(AbstractReadWriteDecorator.class, AbstractReadOnlyDecorator.class)
+            .flatMap(base -> Arrays.stream(base.getDeclaredClasses()))
+            .filter(StateStore.class::isAssignableFrom)
+            .filter(nested -> !Modifier.isAbstract(nested.getModifiers()))
+            .map(Class::getSimpleName)
+            .collect(Collectors.toCollection(TreeSet::new));
+        final Set<String> listed = decorators()
+            .map(arguments -> ((Class<?>) arguments.get()[0]).getSimpleName())
+            .collect(Collectors.toCollection(TreeSet::new));
+
+        assertEquals(declared, listed,
+            "Every decorator declared in AbstractReadWriteDecorator / AbstractReadOnlyDecorator must be listed in "
+                + "decorators() with its exact allow-list of inherited interface defaults.");
     }
 
     private static Set<String> union(final Set<String> a, final Set<String> b) {

@@ -33,12 +33,14 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.concurrent.atomic.LongAdder;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -142,5 +144,19 @@ public class MeteredWindowedKeyValueWithHeadersIteratorTest {
         assertTrue(iterator.hasNext(), "the peeked entry is still pending");
         iterator.next();
         assertFalse(iterator.hasNext());
+    }
+
+    // peekNextKey() now reads through iter.next() rather than iter.peekNextKey(), so pin that an exhausted
+    // iterator still fails with NoSuchElementException and leaves nothing cached behind.
+    @Test
+    public void shouldThrowNoSuchElementExceptionWhenPeekingExhaustedIterator() {
+        when(inner.next()).thenThrow(new NoSuchElementException());
+        when(inner.hasNext()).thenReturn(false);
+
+        assertThrows(NoSuchElementException.class, iterator::peekNextKey);
+
+        assertFalse(iterator.hasNext());
+        assertTrue(deserializedValueBytes.isEmpty());
+        assertTrue(keyDeserializerHeaders.isEmpty());
     }
 }
