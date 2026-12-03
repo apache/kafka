@@ -51,7 +51,7 @@ public class ClientMetricsTelemetryPluginTest {
     public void testExportMetricsWithDeprecatedReceiver() throws UnknownHostException {
         assertTrue(clientTelemetryExporterPlugin.isEmpty());
 
-        clientTelemetryExporterPlugin.add(telemetryReceiver);
+        clientTelemetryExporterPlugin.add(telemetryReceiver.getClass().getName(), telemetryReceiver);
         assertFalse(clientTelemetryExporterPlugin.isEmpty());
 
         assertEquals(0, telemetryReceiver.exportMetricsInvokedCount);
@@ -71,7 +71,7 @@ public class ClientMetricsTelemetryPluginTest {
     @Test
     public void testExportMetricsWithNewExporter() throws UnknownHostException {
         assertTrue(clientTelemetryExporterPlugin.isEmpty());
-        clientTelemetryExporterPlugin.add(telemetryExporter);
+        clientTelemetryExporterPlugin.add(telemetryExporter.getClass().getName(), telemetryExporter);
         assertFalse(clientTelemetryExporterPlugin.isEmpty());
 
         assertEquals(0, telemetryExporter.exportMetricsInvokedCount);
@@ -95,8 +95,8 @@ public class ClientMetricsTelemetryPluginTest {
     @Test
     public void testExportMetricsWithBothReceiverAndExporter() throws UnknownHostException {
         // Test with separate receiver and exporter objects - both should be called
-        clientTelemetryExporterPlugin.add(telemetryReceiver);
-        clientTelemetryExporterPlugin.add(telemetryExporter);
+        clientTelemetryExporterPlugin.add(telemetryReceiver.getClass().getName(), telemetryReceiver);
+        clientTelemetryExporterPlugin.add(telemetryExporter.getClass().getName(), telemetryExporter);
         assertFalse(clientTelemetryExporterPlugin.isEmpty());
 
         byte[] metrics = "test-metrics-both".getBytes(StandardCharsets.UTF_8);
@@ -125,7 +125,7 @@ public class ClientMetricsTelemetryPluginTest {
 
         // In production (DynamicBrokerConfig.scala), when a reporter implements both interfaces,
         // only the exporter is added due to pattern matching that checks ClientTelemetryExporterProvider first
-        clientTelemetryExporterPlugin.add(dualImpl.clientTelemetryExporter());
+        clientTelemetryExporterPlugin.add(dualImpl.getClass().getName(), dualImpl.clientTelemetryExporter());
         assertFalse(clientTelemetryExporterPlugin.isEmpty());
 
         byte[] metrics = "test-metrics-dual".getBytes(StandardCharsets.UTF_8);

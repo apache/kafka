@@ -29,6 +29,7 @@ import org.apache.kafka.common.protocol.ApiMessage;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.annotation.ApiKeyVersionsSource;
 import org.apache.kafka.common.utils.internals.LogContext;
+import org.apache.kafka.coordinator.common.runtime.CoordinatorMetadataImage;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorRecord;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorTimer;
 import org.apache.kafka.coordinator.common.runtime.KRaftCoordinatorMetadataImage;
@@ -48,6 +49,7 @@ import org.apache.kafka.coordinator.group.generated.StreamsGroupTopologyKey;
 import org.apache.kafka.coordinator.group.generated.StreamsGroupTopologyValue;
 import org.apache.kafka.coordinator.group.streams.StreamsGroup.StreamsGroupState;
 import org.apache.kafka.coordinator.group.streams.topics.ConfiguredTopology;
+import org.apache.kafka.coordinator.group.streams.topics.TopicConfigurationException;
 import org.apache.kafka.image.MetadataImage;
 import org.apache.kafka.timeline.SnapshotRegistry;
 
@@ -176,6 +178,20 @@ public class StreamsGroupTest {
     }
 
     @Test
+    public void testAssignmentEpochsFromBeforeLoad() {
+        StreamsGroup streamsGroup = createStreamsGroup("foo");
+        streamsGroup.setTargetAssignmentMetadata(5, 0L);
+
+        // A group the coordinator has not loaded has no epoch from a previous coordinator.
+        assertFalse(streamsGroup.isAssignmentEpochFromBeforeLoad(5));
+
+        streamsGroup.recordAssignmentEpochAtLoad();
+        assertTrue(streamsGroup.isAssignmentEpochFromBeforeLoad(4));
+        assertTrue(streamsGroup.isAssignmentEpochFromBeforeLoad(5));
+        assertFalse(streamsGroup.isAssignmentEpochFromBeforeLoad(6));
+    }
+
+    @Test
     public void testCacheAndRetrieveRefinedAssignment() {
         StreamsGroup streamsGroup = createStreamsGroup("foo");
 
@@ -248,6 +264,43 @@ public class StreamsGroupTest {
         streamsGroup.relabelRefinedAssignment("not-in-the-cache", "new-member-id");
 
         assertEquals(refinedAssignment, streamsGroup.refinedAssignment(5));
+    }
+
+    @Test
+    public void testRemoveMemberRemovesItFromTheRefinedAssignment() {
+        StreamsGroup streamsGroup = createStreamsGroup("foo");
+        streamsGroup.updateMember(new StreamsGroupMember.Builder("removed-member-id").build());
+        streamsGroup.updateMember(new StreamsGroupMember.Builder("other-member-id").build());
+
+        TasksTuple removedMemberTasks = new TasksTuple(Map.of("sub-1", Set.of(0)), Map.of(), Map.of());
+        TasksTuple otherMemberTasks = new TasksTuple(Map.of("sub-1", Set.of(1)), Map.of(), Map.of());
+        streamsGroup.setRefinedAssignment(5, Map.of(
+            "removed-member-id", removedMemberTasks,
+            "other-member-id", otherMemberTasks
+        ));
+
+        streamsGroup.removeMember("removed-member-id");
+
+        // A member that rejoins with the removed member's ID within the epoch must not get the removed member's
+        // intermediate assignment. Every other member's entry is left as derived.
+        assertEquals(Map.of("other-member-id", otherMemberTasks), streamsGroup.refinedAssignment(5));
+    }
+
+    @Test
+    public void testRemoveReplacedStaticMemberKeepsItsRelabeledRefinedAssignment() {
+        StreamsGroup streamsGroup = createStreamsGroup("foo");
+        streamsGroup.updateMember(new StreamsGroupMember.Builder("old-member-id").build());
+
+        TasksTuple memberTasks = new TasksTuple(Map.of("sub-1", Set.of(0)), Map.of(), Map.of());
+        streamsGroup.setRefinedAssignment(5, Map.of("old-member-id", memberTasks));
+
+        // A static replacement re-keys the cached entry on the heartbeat path, before the replaced member's tombstone
+        // is replayed.
+        streamsGroup.relabelRefinedAssignment("old-member-id", "new-member-id");
+        streamsGroup.updateMember(new StreamsGroupMember.Builder("new-member-id").build());
+        streamsGroup.removeMember("old-member-id");
+
+        assertEquals(Map.of("new-member-id", memberTasks), streamsGroup.refinedAssignment(5));
     }
 
     @Test
@@ -1692,5 +1745,48 @@ public class StreamsGroupTest {
         when(config.isStreamsGroupTopologyDescriptionPluginConfigured()).thenReturn(false);
 
         assertTrue(streamsGroup.shouldExpire(config));
+    }
+
+    @Test
+    public void testBuildEndpointToPartitionsWithoutReadyTopology() {
+        StreamsGroup group = createStreamsGroup("foo");
+        StreamsGroupMember member1 = new StreamsGroupMember.Builder("member1")
+            .setUserEndpoint(new StreamsGroupMemberMetadataValue.Endpoint().setHost("host1").setPort(9092))
+            .setAssignedTasks(TasksTupleWithEpochs.EMPTY)
+            .build();
+        StreamsGroupMember member2 = new StreamsGroupMember.Builder("member2")
+            .setUserEndpoint(new StreamsGroupMemberMetadataValue.Endpoint().setHost("host2").setPort(9093))
+            .setAssignedTasks(TasksTupleWithEpochs.EMPTY)
+            .build();
+        group.updateMember(member1);
+        group.updateMember(member2);
+
+        // No configured topology yet.
+        assertEquals(List.of(), group.buildEndpointToPartitions(member1, CoordinatorMetadataImage.EMPTY, null));
+
+        // Topology configuration failed because source topics are missing.
+        group.setConfiguredTopology(new ConfiguredTopology(
+            1, 0, Optional.empty(), Map.of(), Optional.of(TopicConfigurationException.missingSourceTopics("Source topics foo are missing."))));
+        assertEquals(List.of(), group.buildEndpointToPartitions(member1, CoordinatorMetadataImage.EMPTY, null));
+
+        // Subtopologies are configured, but internal topics are still missing.
+        group.setConfiguredTopology(new ConfiguredTopology(
+            1, 0, Optional.of(new TreeMap<>()), Map.of(), Optional.of(TopicConfigurationException.missingInternalTopics("Internal topics are missing."))));
+        assertEquals(List.of(), group.buildEndpointToPartitions(member1, CoordinatorMetadataImage.EMPTY, null));
+
+        // Once the topology is ready, every member with an endpoint is reported.
+        group.setConfiguredTopology(new ConfiguredTopology(1, 0, Optional.of(new TreeMap<>()), Map.of(), Optional.empty()));
+        List<StreamsGroupHeartbeatResponseData.EndpointToPartitions> endpointToPartitions =
+            group.buildEndpointToPartitions(member1, CoordinatorMetadataImage.EMPTY, null);
+        assertEquals(
+            Set.of("host1:9092", "host2:9093"),
+            endpointToPartitions.stream()
+                .map(e -> e.userEndpoint().host() + ":" + e.userEndpoint().port())
+                .collect(Collectors.toSet())
+        );
+        endpointToPartitions.forEach(e -> {
+            assertEquals(List.of(), e.activePartitions());
+            assertEquals(List.of(), e.standbyPartitions());
+        });
     }
 }

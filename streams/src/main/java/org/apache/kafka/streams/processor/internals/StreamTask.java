@@ -474,6 +474,11 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
                 throw new IllegalStateException("Unknown state " + state() + " while preparing active task " + id + " for committing");
         }
     }
+    
+    @Override
+    public Set<TopicPartition> partitionsForOffsetReset() {
+        return Set.copyOf(resetOffsetsForPartitions);
+    }
 
     private Optional<OffsetAndMetadata> findOffsetAndMetadata(final TopicPartition partition) {
         Long offset = partitionGroup.headRecordOffset(partition);
@@ -825,14 +830,18 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
             consumedOffsets.put(partition, record.offset());
             commitNeeded = true;
 
-            log.trace("Task processed record: topic={}, partition={}, offset={}",
-                record.topic(), record.partition(), record.offset());
+            if (log.isTraceEnabled()) {
+                log.trace("Task processed record: topic={}, partition={}, offset={}",
+                    record.topic(), record.partition(), record.offset());
+            }
 
             // after processing this record, if its partition queue's buffered size has been
             // decreased to the threshold, we can then resume the consumption on this partition
             if (recordInfo.queue().size() <= maxBufferedSize) {
-                log.trace("Resume consumption for partition {}: buffered size {} is under the threshold {}",
-                        partition, recordInfo.queue().size(), maxBufferedSize);
+                if (log.isTraceEnabled()) {
+                    log.trace("Resume consumption for partition {}: buffered size {} is under the threshold {}",
+                            partition, recordInfo.queue().size(), maxBufferedSize);
+                }
                 partitionsToResume.add(partition);
             }
 

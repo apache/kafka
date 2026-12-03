@@ -826,13 +826,13 @@ public class DumpLogSegmentsTest {
 
     private Record serializedRecord(ApiMessage key, ApiMessageAndVersion value) {
         byte[] valueBytes = value == null ? null : MessageUtil.toVersionPrefixedBytes(value.version(), value.message());
-        return singletonRecords(
+        return TestUtils.records(singletonRecords(
             valueBytes,
             MessageUtil.toCoordinatorTypePrefixedBytes(key),
             Compression.NONE,
             RecordBatch.NO_TIMESTAMP,
             RecordBatch.CURRENT_MAGIC_VALUE
-        ).records().iterator().next();
+        )).iterator().next();
     }
 
     @Test
@@ -843,8 +843,8 @@ public class DumpLogSegmentsTest {
         assertEquals(
             "Failed to decode message at offset 0 using the specified decoder (message had a missing key)",
             assertThrows(RuntimeException.class, () ->
-                parser.parse(singletonRecords(null, null, Compression.NONE, RecordBatch.NO_TIMESTAMP,
-                    RecordBatch.CURRENT_MAGIC_VALUE).records().iterator().next())
+                parser.parse(TestUtils.records(singletonRecords(null, null, Compression.NONE, RecordBatch.NO_TIMESTAMP,
+                    RecordBatch.CURRENT_MAGIC_VALUE)).iterator().next())
             ).getMessage()
         );
 
@@ -947,13 +947,13 @@ public class DumpLogSegmentsTest {
         // An unknown record type should be handled and reported as such.
         assertParseResult(
             parser.parse(
-                singletonRecords(
+                TestUtils.records(singletonRecords(
                     new byte[0],
                     ByteBuffer.allocate(2).putShort(Short.MAX_VALUE).array(),
                     Compression.NONE,
                     RecordBatch.NO_TIMESTAMP,
                     RecordBatch.CURRENT_MAGIC_VALUE
-                ).records().iterator().next()
+                )).iterator().next()
             ),
             Optional.of("Unknown record type 32767 at offset 0, skipping."),
             Optional.empty()
@@ -982,8 +982,8 @@ public class DumpLogSegmentsTest {
         assertEquals(
             "Failed to decode message at offset 0 using the specified decoder (message had a missing key)",
             assertThrows(RuntimeException.class, () ->
-                parser.parse(singletonRecords(null, null, Compression.NONE, RecordBatch.NO_TIMESTAMP,
-                    RecordBatch.CURRENT_MAGIC_VALUE).records().iterator().next())
+                parser.parse(TestUtils.records(singletonRecords(null, null, Compression.NONE, RecordBatch.NO_TIMESTAMP,
+                    RecordBatch.CURRENT_MAGIC_VALUE)).iterator().next())
             ).getMessage()
         );
 
@@ -1015,13 +1015,13 @@ public class DumpLogSegmentsTest {
         // An unknown record type should be handled and reported as such.
         assertParseResult(
             parser.parse(
-                singletonRecords(
+                TestUtils.records(singletonRecords(
                     new byte[0],
                     ByteBuffer.allocate(2).putShort(Short.MAX_VALUE).array(),
                     Compression.NONE,
                     RecordBatch.NO_TIMESTAMP,
                     RecordBatch.CURRENT_MAGIC_VALUE
-                ).records().iterator().next()
+                )).iterator().next()
             ),
             Optional.of("Unknown record type 32767 at offset 0, skipping."),
             Optional.empty()
@@ -1169,7 +1169,7 @@ public class DumpLogSegmentsTest {
             assertEquals(Optional.of(batch.compressionType().name), Optional.ofNullable(parsedBatch.get("compresscodec")));
 
             Iterator<String> parsedRecordIter = readBatchRecords(lines).iterator();
-            for (Record record : batch) {
+            for (Record record : TestUtils.records(batch)) {
                 assertTrue(parsedRecordIter.hasNext());
                 Map<String, String> parsedRecord = parseMetadataFields(parsedRecordIter.next());
                 assertEquals(Optional.of(record.offset()), optionalLong(parsedRecord.get("offset")));
@@ -1204,8 +1204,8 @@ public class DumpLogSegmentsTest {
         assertEquals(
             "Failed to decode message at offset 0 using the specified decoder (message had a missing key)",
             assertThrows(RuntimeException.class, () ->
-                parser.parse(singletonRecords(null, null, Compression.NONE, RecordBatch.NO_TIMESTAMP,
-                    RecordBatch.CURRENT_MAGIC_VALUE).records().iterator().next())
+                parser.parse(TestUtils.records(singletonRecords(null, null, Compression.NONE, RecordBatch.NO_TIMESTAMP,
+                    RecordBatch.CURRENT_MAGIC_VALUE)).iterator().next())
             ).getMessage()
         );
 
@@ -1280,13 +1280,13 @@ public class DumpLogSegmentsTest {
         // An unknown record type should be handled and reported as such.
         assertParseResult(
             parser.parse(
-                singletonRecords(
+                TestUtils.records(singletonRecords(
                     new byte[0],
                     ByteBuffer.allocate(2).putShort(Short.MAX_VALUE).array(),
                     Compression.NONE,
                     RecordBatch.NO_TIMESTAMP,
                     RecordBatch.CURRENT_MAGIC_VALUE
-                ).records().iterator().next()
+                )).iterator().next()
             ),
             Optional.of("Unknown record type 32767 at offset 0, skipping."),
             Optional.empty()
@@ -1333,50 +1333,57 @@ public class DumpLogSegmentsTest {
                     .setRetryAttempt((short) 3)
                     .setPreviousState(MirrorPartitionState.MIRRORING.value()),
                 stateKeyJson,
-                "{\"version\":\"0\",\"data\":{\"state\":\"FAILED\",\"leaderEpoch\":42,\"stateEpoch\":7," +
-                    "\"errorMessage\":\"Source \\\"A\\\" failed: 東京\",\"retryAttempt\":3,\"previousState\":\"MIRRORING\"}}"
+                "{\"version\":\"0\",\"data\":{\"state\":8,\"leaderEpoch\":42,\"stateEpoch\":7," +
+                    "\"errorMessage\":\"Source \\\"A\\\" failed: 東京\",\"retryAttempt\":3,\"previousState\":3," +
+                    "\"stateName\":\"FAILED\",\"previousStateName\":\"MIRRORING\"}}"
             ),
             Arguments.of(
                 stateKey,
                 new MirrorPartitionStateValue(),
                 stateKeyJson,
-                "{\"version\":\"0\",\"data\":{\"state\":\"LOG_ALIGNMENT\",\"leaderEpoch\":-1,\"stateEpoch\":0," +
-                    "\"errorMessage\":null,\"retryAttempt\":0,\"previousState\":\"UNKNOWN\"}}"
+                "{\"version\":\"0\",\"data\":{\"state\":0,\"leaderEpoch\":-1,\"stateEpoch\":0," +
+                    "\"errorMessage\":null,\"retryAttempt\":0,\"previousState\":-1," +
+                    "\"stateName\":\"LOG_ALIGNMENT\",\"previousStateName\":\"UNKNOWN\"}}"
             ),
             Arguments.of(
                 stateKey,
                 new MirrorPartitionStateValue().setState(Byte.MAX_VALUE).setPreviousState(MirrorPartitionState.MIRRORING.value()),
                 stateKeyJson,
-                "{\"version\":\"0\",\"data\":{\"state\":\"127\",\"leaderEpoch\":-1,\"stateEpoch\":0," +
-                    "\"errorMessage\":null,\"retryAttempt\":0,\"previousState\":\"MIRRORING\"}}"
+                "{\"version\":\"0\",\"data\":{\"state\":127,\"leaderEpoch\":-1,\"stateEpoch\":0," +
+                    "\"errorMessage\":null,\"retryAttempt\":0,\"previousState\":3," +
+                    "\"stateName\":\"127\",\"previousStateName\":\"MIRRORING\"}}"
             ),
             Arguments.of(
                 stateKey,
                 new MirrorPartitionStateValue().setState(MirrorPartitionState.FAILED.value()).setPreviousState(Byte.MIN_VALUE),
                 stateKeyJson,
-                "{\"version\":\"0\",\"data\":{\"state\":\"FAILED\",\"leaderEpoch\":-1,\"stateEpoch\":0," +
-                    "\"errorMessage\":null,\"retryAttempt\":0,\"previousState\":\"-128\"}}"
+                "{\"version\":\"0\",\"data\":{\"state\":8,\"leaderEpoch\":-1,\"stateEpoch\":0," +
+                    "\"errorMessage\":null,\"retryAttempt\":0,\"previousState\":-128," +
+                    "\"stateName\":\"FAILED\",\"previousStateName\":\"-128\"}}"
             ),
             Arguments.of(
                 stateKey,
                 new MirrorPartitionStateValue().setState(Byte.MAX_VALUE).setPreviousState(Byte.MIN_VALUE),
                 stateKeyJson,
-                "{\"version\":\"0\",\"data\":{\"state\":\"127\",\"leaderEpoch\":-1,\"stateEpoch\":0," +
-                    "\"errorMessage\":null,\"retryAttempt\":0,\"previousState\":\"-128\"}}"
+                "{\"version\":\"0\",\"data\":{\"state\":127,\"leaderEpoch\":-1,\"stateEpoch\":0," +
+                    "\"errorMessage\":null,\"retryAttempt\":0,\"previousState\":-128," +
+                    "\"stateName\":\"127\",\"previousStateName\":\"-128\"}}"
             ),
             Arguments.of(
                 epochsKey,
                 new LastMirrorEpochsValue()
                     .setLastMirrorEpoch(42)
-                    .setLastMirrorOffset(4_294_967_313L), // Verify offsets larger than a 32-bit integer.
+                    .setLastMirrorOffset(4_294_967_313L) // Verify offsets larger than a 32-bit integer.
+                    .setLeaderEpoch(11)
+                    .setStateEpoch(5),
                 epochsKeyJson,
-                "{\"version\":\"0\",\"data\":{\"lastMirrorEpoch\":42,\"lastMirrorOffset\":4294967313}}"
+                "{\"version\":\"0\",\"data\":{\"lastMirrorEpoch\":42,\"lastMirrorOffset\":4294967313,\"leaderEpoch\":11,\"stateEpoch\":5}}"
             ),
             Arguments.of(
                 epochsKey,
                 new LastMirrorEpochsValue(),
                 epochsKeyJson,
-                "{\"version\":\"0\",\"data\":{\"lastMirrorEpoch\":-1,\"lastMirrorOffset\":-1}}"
+                "{\"version\":\"0\",\"data\":{\"lastMirrorEpoch\":-1,\"lastMirrorOffset\":-1,\"leaderEpoch\":-1,\"stateEpoch\":0}}"
             ),
             Arguments.of(stateKey, null, stateKeyJson, "<DELETE>"),
             Arguments.of(epochsKey, null, epochsKeyJson, "<DELETE>")
@@ -1412,8 +1419,8 @@ public class DumpLogSegmentsTest {
     @Test
     public void testMirrorStateMessageParserMissingKey() {
         DumpLogSegments.MirrorStateMessageParser parser = new DumpLogSegments.MirrorStateMessageParser();
-        Record record = singletonRecords(null, null, Compression.NONE, RecordBatch.NO_TIMESTAMP,
-            RecordBatch.CURRENT_MAGIC_VALUE).records().iterator().next();
+        Record record = TestUtils.records(singletonRecords(null, null, Compression.NONE, RecordBatch.NO_TIMESTAMP,
+            RecordBatch.CURRENT_MAGIC_VALUE)).iterator().next();
         assertEquals(
             "Failed to decode message at offset 0 using the specified decoder (message had a missing key)",
             assertThrows(RuntimeException.class, () -> parser.parse(record)).getMessage()
@@ -1424,8 +1431,8 @@ public class DumpLogSegmentsTest {
     @ValueSource(shorts = {2, Short.MAX_VALUE})
     public void testMirrorStateMessageParserUnknownType(short type) {
         DumpLogSegments.MirrorStateMessageParser parser = new DumpLogSegments.MirrorStateMessageParser();
-        Record record = singletonRecords(null, ByteBuffer.allocate(Short.BYTES).putShort(type).array(),
-            Compression.NONE, RecordBatch.NO_TIMESTAMP, RecordBatch.CURRENT_MAGIC_VALUE).records().iterator().next();
+        Record record = TestUtils.records(singletonRecords(null, ByteBuffer.allocate(Short.BYTES).putShort(type).array(),
+            Compression.NONE, RecordBatch.NO_TIMESTAMP, RecordBatch.CURRENT_MAGIC_VALUE)).iterator().next();
         assertParseResult(
             parser.parse(record),
             Optional.of("Unknown record type " + type + " at offset 0, skipping."),
@@ -1442,9 +1449,9 @@ public class DumpLogSegmentsTest {
     public void testMirrorStateMessageParserUnsupportedVersion(ApiMessage key) {
         DumpLogSegments.MirrorStateMessageParser parser = new DumpLogSegments.MirrorStateMessageParser();
         for (short version : new short[] {-1, 1}) {
-            Record record = singletonRecords(ByteBuffer.allocate(Short.BYTES).putShort(version).array(),
+            Record record = TestUtils.records(singletonRecords(ByteBuffer.allocate(Short.BYTES).putShort(version).array(),
                 MessageUtil.toCoordinatorTypePrefixedBytes(key), Compression.NONE, RecordBatch.NO_TIMESTAMP,
-                RecordBatch.CURRENT_MAGIC_VALUE).records().iterator().next();
+                RecordBatch.CURRENT_MAGIC_VALUE)).iterator().next();
             assertParseResult(
                 parser.parse(record),
                 Optional.of("Error at offset 0, skipping. Found an unknown record version " + version +
@@ -1473,8 +1480,8 @@ public class DumpLogSegmentsTest {
     @MethodSource("malformedMirrorStateRecords")
     public void testMirrorStateMessageParserMalformedRecord(byte[] key, byte[] value) {
         DumpLogSegments.MirrorStateMessageParser parser = new DumpLogSegments.MirrorStateMessageParser();
-        Record record = singletonRecords(value, key, Compression.NONE, RecordBatch.NO_TIMESTAMP,
-            RecordBatch.CURRENT_MAGIC_VALUE).records().iterator().next();
+        Record record = TestUtils.records(singletonRecords(value, key, Compression.NONE, RecordBatch.NO_TIMESTAMP,
+            RecordBatch.CURRENT_MAGIC_VALUE)).iterator().next();
         DumpLogSegments.ParseResult<String, String> result = parser.parse(record);
         assertTrue(result.key().orElseThrow().startsWith("Error at offset 0, skipping."));
         assertEquals(Optional.empty(), result.value());
@@ -1496,7 +1503,7 @@ public class DumpLogSegmentsTest {
         assertTrue(output.contains("Unknown record type 2 at offset 0, skipping."), output);
         assertTrue(output.contains("Error at offset 1, skipping."), output);
         assertTrue(output.contains(DumpLogSegments.RECORD_INDENT + " offset: 2"), output);
-        assertTrue(output.contains("payload: {\"version\":\"0\",\"data\":{\"lastMirrorEpoch\":-1,\"lastMirrorOffset\":-1}}"), output);
+        assertTrue(output.contains("payload: {\"version\":\"0\",\"data\":{\"lastMirrorEpoch\":-1,\"lastMirrorOffset\":-1,\"leaderEpoch\":-1,\"stateEpoch\":0}}"), output);
     }
 
     private MetadataLogConfig createMetadataLogConfig(

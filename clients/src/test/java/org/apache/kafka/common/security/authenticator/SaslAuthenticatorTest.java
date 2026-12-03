@@ -18,6 +18,7 @@ package org.apache.kafka.common.security.authenticator;
 
 import org.apache.kafka.clients.NetworkClient;
 import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.config.SslClientAuth;
 import org.apache.kafka.common.config.SslConfigs;
@@ -88,9 +89,9 @@ import org.apache.kafka.common.security.plain.PlainLoginModule;
 import org.apache.kafka.common.security.plain.internals.PlainServerCallbackHandler;
 import org.apache.kafka.common.security.scram.ScramCredential;
 import org.apache.kafka.common.security.scram.ScramLoginModule;
-import org.apache.kafka.common.security.scram.internals.ScramCredentialUtils;
 import org.apache.kafka.common.security.scram.internals.ScramFormatter;
 import org.apache.kafka.common.security.scram.internals.ScramMechanism;
+import org.apache.kafka.common.security.token.delegation.DelegationToken;
 import org.apache.kafka.common.security.token.delegation.TokenInformation;
 import org.apache.kafka.common.security.token.delegation.internals.DelegationTokenCache;
 import org.apache.kafka.common.utils.MockTime;
@@ -103,8 +104,10 @@ import org.apache.kafka.test.TestUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.AdditionalAnswers;
 import org.opentest4j.AssertionFailedError;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
@@ -122,6 +125,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -148,7 +152,9 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 
 /**
  * Tests for the Sasl authenticator. These use a test harness that runs a simple socket server that echos back responses.
@@ -167,6 +173,7 @@ public class SaslAuthenticatorTest {
     private Map<String, Object> saslServerConfigs;
     private CredentialCache credentialCache;
     private int nextCorrelationId;
+    private final ByteArrayOutputStream authenticatorWrites = new ByteArrayOutputStream();
 
     @BeforeEach
     public void setup() throws Exception {
@@ -176,7 +183,7 @@ public class SaslAuthenticatorTest {
         CertStores clientCertStores = new CertStores(false, "localhost");
         saslServerConfigs = serverCertStores.getTrustingConfig(clientCertStores);
         saslClientConfigs = clientCertStores.getTrustingConfig(serverCertStores);
-        credentialCache = new CredentialCache();
+        credentialCache = new CredentialCache(ScramMechanism.mechanismNames());
         TestLogin.loginCount.set(0);
         CountingKafkaPrincipalBuilder.buildCount = 0;
     }
@@ -336,7 +343,7 @@ public class SaslAuthenticatorTest {
         server = createEchoServer(securityProtocol);
         createSelector(securityProtocol, saslClientConfigs);
         InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-        assertThrows(IOException.class, () -> selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE),
+        assertThrows(IOException.class, () -> selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID),
                 "SASL/PLAIN channel created without username");
         assertTrue(selector.channels().isEmpty(), "Channels not closed");
         for (SelectionKey key : selector.keys())
@@ -356,7 +363,7 @@ public class SaslAuthenticatorTest {
         server = createEchoServer(securityProtocol);
         createSelector(securityProtocol, saslClientConfigs);
         InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-        assertThrows(IOException.class, () -> selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE), "SASL/PLAIN channel created without password");
+        assertThrows(IOException.class, () -> selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID), "SASL/PLAIN channel created without password");
     }
 
     /**
@@ -468,7 +475,7 @@ public class SaslAuthenticatorTest {
             createSelector(securityProtocol, saslClientConfigs);
             selector2 = selector;
             InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-            selector.connect(node2, addr, BUFFER_SIZE, BUFFER_SIZE);
+            selector.connect(node2, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
             NetworkTestUtils.checkClientConnection(selector, node2, 100, 10);
             selector = null; // keeps it from being closed when next one is created
             server.verifyAuthenticationMetrics(2, 0);
@@ -477,7 +484,7 @@ public class SaslAuthenticatorTest {
             saslClientConfigs.put(SaslConfigs.SASL_MECHANISM, "SCRAM-SHA-256");
             createSelector(securityProtocol, saslClientConfigs);
             selector3 = selector;
-            selector.connect(node3, new InetSocketAddress("localhost", server.port()), BUFFER_SIZE, BUFFER_SIZE);
+            selector.connect(node3, new InetSocketAddress("localhost", server.port()), BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
             NetworkTestUtils.checkClientConnection(selector, node3, 100, 10);
             server.verifyAuthenticationMetrics(3, 0);
             
@@ -583,7 +590,7 @@ public class SaslAuthenticatorTest {
         server = createEchoServer(securityProtocol);
         ScramMechanism mechanism = ScramMechanism.SCRAM_SHA_256;
         ScramCredential credential = new ScramFormatter(mechanism).generateCredential(TestJaasConfig.PASSWORD, mechanism.maxIterations() + 1);
-        credentialCache.cache(mechanism.mechanismName(), ScramCredential.class).put(TestJaasConfig.USERNAME, credential);
+        credentialCache.cache(mechanism.mechanismName()).put(TestJaasConfig.USERNAME, credential);
 
         Exception exception = createAndCheckClientConnectionFailure(securityProtocol, "0").exception();
         assertInstanceOf(SaslAuthenticationException.class, exception);
@@ -601,7 +608,7 @@ public class SaslAuthenticatorTest {
         server = createEchoServer(securityProtocol);
         updateScramCredentialCache(TestJaasConfig.USERNAME, TestJaasConfig.PASSWORD);
 
-        server.credentialCache().cache(ScramMechanism.SCRAM_SHA_256.mechanismName(), ScramCredential.class).remove(TestJaasConfig.USERNAME);
+        server.credentialCache().cache(ScramMechanism.SCRAM_SHA_256.mechanismName()).remove(TestJaasConfig.USERNAME);
         String node = "1";
         saslClientConfigs.put(SaslConfigs.SASL_MECHANISM, "SCRAM-SHA-256");
         createAndCheckClientAuthenticationFailure(securityProtocol, node, "SCRAM-SHA-256", null);
@@ -659,7 +666,7 @@ public class SaslAuthenticatorTest {
         KafkaPrincipal renewer = SecurityUtils.parseKafkaPrincipal("User:Renewer1");
         TokenInformation tokenInfo = new TokenInformation(tokenId, owner, Collections.singleton(renewer),
             System.currentTimeMillis(), System.currentTimeMillis(), System.currentTimeMillis());
-        server.tokenCache().addToken(tokenId, tokenInfo);
+        server.tokenCache().addToken(new DelegationToken(tokenInfo, Base64.getDecoder().decode(tokenHmac)));
         createAndCheckClientConnectionFailure(securityProtocol, "0");
         server.verifyAuthenticationMetrics(0, 2);
 
@@ -710,7 +717,7 @@ public class SaslAuthenticatorTest {
         KafkaPrincipal renewer = SecurityUtils.parseKafkaPrincipal("User:Renewer1");
         TokenInformation tokenInfo = new TokenInformation(tokenId, owner, Collections.singleton(renewer),
                 System.currentTimeMillis(), System.currentTimeMillis(), System.currentTimeMillis());
-        server.tokenCache().addToken(tokenId, tokenInfo);
+        server.tokenCache().addToken(new DelegationToken(tokenInfo, Base64.getDecoder().decode(tokenHmac)));
         updateTokenCredentialCache(tokenId, tokenHmac);
         // initial authentication must succeed
         createClientConnection(securityProtocol, "0");
@@ -1304,9 +1311,8 @@ public class SaslAuthenticatorTest {
 
         server = createEchoServer(securityProtocol);
         try {
-            createAndCheckClientConnectionFailure(securityProtocol, node);
-            fail("Did not generate exception prior to creating channel");
-        } catch (IOException expected) {
+            IOException expected = assertThrows(IOException.class, () -> createAndCheckClientConnectionFailure(securityProtocol, node),
+                "Did not generate exception prior to creating channel");
             server.verifyAuthenticationMetrics(0, 0);
             server.verifyReauthenticationMetrics(0, 0);
             Throwable underlyingCause = expected.getCause().getCause().getCause();
@@ -1615,6 +1621,48 @@ public class SaslAuthenticatorTest {
         server.verifyReauthenticationMetrics(0, 1);
     }
 
+    /**
+     * A re-authentication rejected for changing principals must stay failed while its close is delayed,
+     * even if the client sends more data before the close.
+     */
+    @Test
+    public void testDataAfterRejectedReauthenticationIsNotProcessed() throws Exception {
+        String node = "0";
+        SecurityProtocol securityProtocol = SecurityProtocol.SASL_PLAINTEXT;
+        TestJaasConfig jaasConfig = configureMechanisms("PLAIN", Collections.singletonList("PLAIN"));
+        saslServerConfigs.put(BrokerSecurityConfigs.CONNECTIONS_MAX_REAUTH_MS_CONFIG, TimeUnit.HOURS.toMillis(1));
+        Map<String, Object> serverOptions = new HashMap<>();
+        serverOptions.put("user_" + TestJaasConfig.USERNAME, TestJaasConfig.PASSWORD);
+        serverOptions.put("user_otheruser", "otherpassword");
+        jaasConfig.createOrUpdateEntry(TestJaasConfig.LOGIN_CONTEXT_SERVER, PlainLoginModule.class.getName(), serverOptions);
+        server = NetworkTestUtils.createEchoServer(ListenerName.forSecurityProtocol(securityProtocol), securityProtocol,
+                new TestSecurityConfig(saslServerConfigs), credentialCache, (int) TimeUnit.HOURS.toMillis(1), time);
+
+        createClientConnection(SecurityProtocol.PLAINTEXT, node);
+        sendHandshakeRequestReceiveResponse(node, ApiKeys.SASL_HANDSHAKE.latestVersion());
+        authenticateUsingSaslPlainAndCheckConnection(node, true);
+
+        sendHandshakeRequestReceiveResponse(node, ApiKeys.SASL_HANDSHAKE.latestVersion());
+        SaslAuthenticateRequest request = new SaslAuthenticateRequest.Builder(new SaslAuthenticateRequestData()
+                .setAuthBytes(Utils.utf8("\u0000otheruser\u0000otherpassword"))).build();
+        RequestHeader header = new RequestHeader(ApiKeys.SASL_AUTHENTICATE, request.version(), "someclient", nextCorrelationId++);
+        selector.send(new NetworkSend(node, request.toSend(header)));
+        Map<?, ?> delayedClosingChannels = NetworkTestUtils.delayedClosingChannels(server.selector());
+        TestUtils.waitForCondition(() -> {
+            selector.poll(50);
+            return !delayedClosingChannels.isEmpty();
+        }, "Timeout waiting for the re-authentication to fail");
+
+        selector.send(new NetworkSend(node, ByteBufferSend.sizePrefixed(ByteBuffer.wrap(Utils.utf8("after-failure")))));
+        long endMs = System.currentTimeMillis() + 500;
+        while (System.currentTimeMillis() < endMs) {
+            selector.poll(50);
+            assertTrue(selector.completedReceives().isEmpty(), "Data after a rejected re-authentication was processed");
+        }
+        assertFalse(server.selector().channels().get(0).ready());
+        server.verifyReauthenticationMetrics(0, 1);
+    }
+
     @Test
     public void testReauthenticateWithLargeReauthValue() throws Exception {
         // enable it, we'll get a large expiration timestamp token
@@ -1657,6 +1705,7 @@ public class SaslAuthenticatorTest {
               Collections.emptyMap(),
               null,
               "node",
+              null,
               null,
               null,
               null,
@@ -1721,7 +1770,7 @@ public class SaslAuthenticatorTest {
         // initial authentication must succeed
         this.selector = NetworkTestUtils.createSelector(channelBuilder, time);
         InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         checkClientConnection(node);
         // ensure metrics are as expected before trying to re-authenticate
         server.verifyAuthenticationMetrics(1, 0);
@@ -1962,6 +2011,62 @@ public class SaslAuthenticatorTest {
         }
     }
 
+    /**
+     * Tests that every SaslAuthenticate v3 request carries the client instance ID: both SCRAM rounds of the
+     * authentication and both rounds of the re-authentication.
+     */
+    @Test
+    public void testClientInstanceIdOnEverySaslAuthenticateV3() throws Exception {
+        SecurityProtocol securityProtocol = SecurityProtocol.SASL_PLAINTEXT;
+        configureMechanisms("SCRAM-SHA-256", Collections.singletonList("SCRAM-SHA-256"));
+        server = startServerWithSaslAuthenticateVersionCap(securityProtocol, "SCRAM-SHA-256", (short) 3);
+        updateScramCredentialCache(TestJaasConfig.USERNAME, TestJaasConfig.PASSWORD);
+        Uuid clientInstanceId = Uuid.randomUuid();
+
+        try {
+            createClientConnection(securityProtocol, "0", clientInstanceId);
+            checkClientConnection("0");
+            server.verifyAuthenticationMetrics(1, 0);
+            delay((long) (CONNECTIONS_MAX_REAUTH_MS_VALUE * 1.1));
+            server.verifyReauthenticationMetrics(0, 0);
+            checkClientConnection("0");
+            server.verifyReauthenticationMetrics(1, 0);
+        } finally {
+            closeClientConnectionIfNecessary();
+        }
+
+        List<RequestHeader> saslAuthenticate = authenticatorRequestHeaders(ApiKeys.SASL_AUTHENTICATE);
+        assertEquals(4, saslAuthenticate.size());
+        for (RequestHeader header : saslAuthenticate) {
+            assertEquals(3, header.apiVersion());
+            assertEquals(3, header.headerVersion());
+            assertEquals(clientInstanceId, header.clientInstanceId());
+        }
+    }
+
+    /**
+     * Tests that SaslAuthenticate v2, which uses the v2 request header, carries no client instance ID.
+     */
+    @Test
+    public void testNoClientInstanceIdOnSaslAuthenticateV2() throws Exception {
+        SecurityProtocol securityProtocol = SecurityProtocol.SASL_PLAINTEXT;
+        configureMechanisms("PLAIN", Collections.singletonList("PLAIN"));
+        server = startServerWithSaslAuthenticateVersionCap(securityProtocol, "PLAIN", (short) 2);
+
+        try {
+            createClientConnection(securityProtocol, "0", Uuid.randomUuid());
+            checkClientConnection("0");
+        } finally {
+            closeClientConnectionIfNecessary();
+        }
+
+        List<RequestHeader> saslAuthenticate = authenticatorRequestHeaders(ApiKeys.SASL_AUTHENTICATE);
+        assertEquals(1, saslAuthenticate.size());
+        assertEquals(2, saslAuthenticate.get(0).apiVersion());
+        assertEquals(2, saslAuthenticate.get(0).headerVersion());
+        assertEquals(Uuid.ZERO_UUID, saslAuthenticate.get(0).clientInstanceId());
+    }
+
     private void verifySslClientAuthForSaslSslListener(boolean useListenerPrefix,
                                                        SslClientAuth configuredClientAuth) throws Exception {
 
@@ -2052,10 +2157,6 @@ public class SaslAuthenticatorTest {
         final JaasContext jaasContext = JaasContext.loadServerContext(listenerName, saslMechanism, configs);
         final Map<String, JaasContext> jaasContexts = Collections.singletonMap(saslMechanism, jaasContext);
 
-        boolean isScram = ScramMechanism.isScram(saslMechanism);
-        if (isScram)
-            ScramCredentialUtils.createCache(credentialCache, Collections.singletonList(saslMechanism));
-
         Function<Short, ApiVersionsResponse> apiVersionSupplier = version -> {
             ApiVersionCollection versionCollection = new ApiVersionCollection(2);
             versionCollection.add(new ApiVersion().setApiKey(ApiKeys.SASL_HANDSHAKE.id).setMinVersion((short) 0).setMaxVersion((short) 100));
@@ -2065,7 +2166,7 @@ public class SaslAuthenticatorTest {
 
         SaslChannelBuilder serverChannelBuilder = new SaslChannelBuilder(ConnectionMode.SERVER, jaasContexts,
                 securityProtocol, listenerName, false, saslMechanism,
-                credentialCache, null, null, time, new LogContext(), apiVersionSupplier);
+                credentialCache, null, null, time, new LogContext(), apiVersionSupplier, true);
 
         serverChannelBuilder.configure(saslServerConfigs);
         server = new NioEchoServer(listenerName, securityProtocol, new TestSecurityConfig(saslServerConfigs),
@@ -2080,10 +2181,6 @@ public class SaslAuthenticatorTest {
         final Map<String, ?> configs = Collections.emptyMap();
         final JaasContext jaasContext = JaasContext.loadServerContext(listenerName, saslMechanism, configs);
         final Map<String, JaasContext> jaasContexts = Collections.singletonMap(saslMechanism, jaasContext);
-
-        boolean isScram = ScramMechanism.isScram(saslMechanism);
-        if (isScram)
-            ScramCredentialUtils.createCache(credentialCache, Collections.singletonList(saslMechanism));
 
         Function<Short, ApiVersionsResponse> apiVersionSupplier = version -> {
             ApiVersionsResponse defaultApiVersionResponse = TestUtils.defaultApiVersionsResponse(
@@ -2106,7 +2203,7 @@ public class SaslAuthenticatorTest {
 
         SaslChannelBuilder serverChannelBuilder = new SaslChannelBuilder(ConnectionMode.SERVER, jaasContexts,
                 securityProtocol, listenerName, false, saslMechanism,
-                credentialCache, null, null, time, new LogContext(), apiVersionSupplier) {
+                credentialCache, null, null, time, new LogContext(), apiVersionSupplier, true) {
             @Override
             protected SaslServerAuthenticator buildServerAuthenticator(Map<String, ?> configs,
                                                                        Map<String, AuthenticateCallbackHandler> callbackHandlers,
@@ -2116,7 +2213,7 @@ public class SaslAuthenticatorTest {
                                                                        Map<String, Long> connectionsMaxReauthMsByMechanism,
                                                                        ChannelMetadataRegistry metadataRegistry) {
                 return new SaslServerAuthenticator(configs, callbackHandlers, id, subjects, null, listenerName,
-                    securityProtocol, transportLayer, connectionsMaxReauthMsByMechanism, metadataRegistry, time, apiVersionSupplier) {
+                    securityProtocol, transportLayer, connectionsMaxReauthMsByMechanism, metadataRegistry, time, apiVersionSupplier, true) {
                     @Override
                     protected void enableKafkaSaslAuthenticateHeaders(boolean flag) {
                         // Don't enable Kafka SASL_AUTHENTICATE headers
@@ -2124,6 +2221,30 @@ public class SaslAuthenticatorTest {
                 };
             }
         };
+        serverChannelBuilder.configure(saslServerConfigs);
+        server = new NioEchoServer(listenerName, securityProtocol, new TestSecurityConfig(saslServerConfigs),
+                "localhost", serverChannelBuilder, credentialCache, time);
+        server.start();
+        return server;
+    }
+
+    private NioEchoServer startServerWithSaslAuthenticateVersionCap(final SecurityProtocol securityProtocol, String saslMechanism,
+                                                                     short maxVersion) throws Exception {
+        final ListenerName listenerName = ListenerName.forSecurityProtocol(securityProtocol);
+        final JaasContext jaasContext = JaasContext.loadServerContext(listenerName, saslMechanism, Collections.emptyMap());
+        Function<Short, ApiVersionsResponse> apiVersionSupplier = version -> {
+            ApiVersionCollection apiVersions = new ApiVersionCollection();
+            for (ApiVersion apiVersion : TestUtils.defaultApiVersionsResponse(ApiMessageType.ListenerType.BROKER).data().apiKeys()) {
+                ApiVersion copy = apiVersion.duplicate();
+                if (copy.apiKey() == ApiKeys.SASL_AUTHENTICATE.id)
+                    copy.setMaxVersion(maxVersion);
+                apiVersions.add(copy);
+            }
+            return new ApiVersionsResponse(new ApiVersionsResponseData().setApiKeys(apiVersions));
+        };
+        SaslChannelBuilder serverChannelBuilder = new SaslChannelBuilder(ConnectionMode.SERVER,
+                Collections.singletonMap(saslMechanism, jaasContext), securityProtocol, listenerName, false, saslMechanism,
+                credentialCache, null, null, time, new LogContext(), apiVersionSupplier, true);
         serverChannelBuilder.configure(saslServerConfigs);
         server = new NioEchoServer(listenerName, securityProtocol, new TestSecurityConfig(saslServerConfigs),
                 "localhost", serverChannelBuilder, credentialCache, time);
@@ -2139,18 +2260,19 @@ public class SaslAuthenticatorTest {
     ) {
         return new SaslChannelBuilder(ConnectionMode.CLIENT, jaasContexts,
                 securityProtocol, listenerName, false, saslMechanism,
-                null, null, null, time, new LogContext(), null) {
+                null, null, null, time, new LogContext(), null, true) {
 
             @Override
             protected SaslClientAuthenticator buildClientAuthenticator(Map<String, ?> configs,
                                                                        AuthenticateCallbackHandler callbackHandler,
                                                                        String id,
+                                                                       Uuid clientInstanceId,
                                                                        String serverHost,
                                                                        String servicePrincipal,
                                                                        TransportLayer transportLayer,
                                                                        Subject subject) {
 
-                return new SaslClientAuthenticator(configs, callbackHandler, id, subject,
+                return new SaslClientAuthenticator(configs, callbackHandler, id, clientInstanceId, subject,
                         servicePrincipal, serverHost, saslMechanism,
                         transportLayer, time, new LogContext()) {
                     @Override
@@ -2184,18 +2306,19 @@ public class SaslAuthenticatorTest {
         } else {
             clientChannelBuilder = new SaslChannelBuilder(ConnectionMode.CLIENT, jaasContexts,
                 securityProtocol, listenerName, false, saslMechanism,
-                null, null, null, time, new LogContext(), null) {
+                null, null, null, time, new LogContext(), null, true) {
 
                 @Override
                 protected SaslClientAuthenticator buildClientAuthenticator(Map<String, ?> configs,
                                                                            AuthenticateCallbackHandler callbackHandler,
                                                                            String id,
+                                                                           Uuid clientInstanceId,
                                                                            String serverHost,
                                                                            String servicePrincipal,
                                                                            TransportLayer transportLayer,
                                                                            Subject subject) {
 
-                    return new SaslClientAuthenticator(configs, callbackHandler, id, subject,
+                    return new SaslClientAuthenticator(configs, callbackHandler, id, clientInstanceId, subject,
                         servicePrincipal, serverHost, saslMechanism, transportLayer, time, new LogContext());
                 }
             };
@@ -2203,7 +2326,7 @@ public class SaslAuthenticatorTest {
         clientChannelBuilder.configure(saslClientConfigs);
         this.selector = NetworkTestUtils.createSelector(clientChannelBuilder, time);
         InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
     }
 
     /**
@@ -2299,6 +2422,76 @@ public class SaslAuthenticatorTest {
                 TestDigestLoginModule.DigestServerCallbackHandler.class);
     }
 
+    private List<RequestHeader> authenticatorRequestHeaders(ApiKeys apiKey) {
+        List<RequestHeader> headers = new ArrayList<>();
+        ByteBuffer buffer = ByteBuffer.wrap(authenticatorWrites.toByteArray());
+        while (buffer.remaining() > 0) {
+            int size = buffer.getInt();
+            ByteBuffer frame = buffer.slice();
+            frame.limit(size);
+            buffer.position(buffer.position() + size);
+            RequestHeader header = RequestHeader.parse(frame);
+            if (header.apiKey() == apiKey)
+                headers.add(header);
+        }
+        return headers;
+    }
+
+    private TransportLayer recordingWrites(TransportLayer transportLayer) {
+        TransportLayer recording = mock(TransportLayer.class, AdditionalAnswers.delegatesTo(transportLayer));
+        try {
+            doAnswer(invocation -> {
+                ByteBuffer[] srcs = invocation.getArgument(0);
+                ByteBuffer[] copies = new ByteBuffer[srcs.length];
+                for (int i = 0; i < srcs.length; i++)
+                    copies[i] = srcs[i].duplicate();
+                long written = transportLayer.write(srcs);
+                long remaining = written;
+                for (ByteBuffer copy : copies) {
+                    int n = (int) Math.min(remaining, copy.remaining());
+                    byte[] bytes = new byte[n];
+                    copy.get(bytes);
+                    authenticatorWrites.write(bytes, 0, n);
+                    remaining -= n;
+                }
+                return written;
+            }).when(recording).write(any(ByteBuffer[].class));
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+        return recording;
+    }
+
+    private void createClientConnection(SecurityProtocol securityProtocol, String node, Uuid clientInstanceId) throws Exception {
+        if (selector != null) {
+            selector.close();
+            selector = null;
+        }
+        authenticatorWrites.reset();
+        String saslMechanism = (String) saslClientConfigs.get(SaslConfigs.SASL_MECHANISM);
+        Map<String, JaasContext> jaasContexts = Collections.singletonMap(saslMechanism,
+                JaasContext.loadClientContext(Collections.emptyMap()));
+        SaslChannelBuilder clientChannelBuilder = new SaslChannelBuilder(ConnectionMode.CLIENT, jaasContexts,
+                securityProtocol, null, false, saslMechanism, null, null, null, time, new LogContext(), null, true) {
+            @Override
+            protected SaslClientAuthenticator buildClientAuthenticator(Map<String, ?> configs,
+                                                                       AuthenticateCallbackHandler callbackHandler,
+                                                                       String id,
+                                                                       Uuid clientInstanceId,
+                                                                       String serverHost,
+                                                                       String servicePrincipal,
+                                                                       TransportLayer transportLayer,
+                                                                       Subject subject) {
+                return super.buildClientAuthenticator(configs, callbackHandler, id, clientInstanceId, serverHost,
+                        servicePrincipal, recordingWrites(transportLayer), subject);
+            }
+        };
+        clientChannelBuilder.configure(saslClientConfigs);
+        this.channelBuilder = clientChannelBuilder;
+        this.selector = NetworkTestUtils.createSelector(channelBuilder, time);
+        selector.connect(node, new InetSocketAddress("localhost", server.port()), BUFFER_SIZE, BUFFER_SIZE, clientInstanceId);
+    }
+
     private void createSelector(SecurityProtocol securityProtocol, Map<String, Object> clientConfigs) {
         if (selector != null) {
             selector.close();
@@ -2329,7 +2522,7 @@ public class SaslAuthenticatorTest {
     private void createClientConnection(SecurityProtocol securityProtocol, String node) throws Exception {
         createSelector(securityProtocol, saslClientConfigs);
         InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
     }
     
     private void checkClientConnection(String node) throws Exception {
@@ -2494,7 +2687,7 @@ public class SaslAuthenticatorTest {
             if (scramMechanism != null) {
                 ScramFormatter formatter = new ScramFormatter(scramMechanism);
                 ScramCredential credential = formatter.generateCredential(password, 4096);
-                credentialCache.cache(scramMechanism.mechanismName(), ScramCredential.class).put(username, credential);
+                credentialCache.cache(scramMechanism.mechanismName()).put(username, credential);
             }
         }
     }
@@ -2730,19 +2923,19 @@ public class SaslAuthenticatorTest {
                 DelegationTokenCache tokenCache, Time time) {
             super(connectionMode, jaasContexts, securityProtocol, listenerName, isInterBrokerListener, clientSaslMechanism,
                 credentialCache, tokenCache, null, time, new LogContext(),
-                version -> TestUtils.defaultApiVersionsResponse(ApiMessageType.ListenerType.BROKER));
+                version -> TestUtils.defaultApiVersionsResponse(ApiMessageType.ListenerType.BROKER), true);
         }
 
         @Override
         protected SaslClientAuthenticator buildClientAuthenticator(Map<String, ?> configs,
-                AuthenticateCallbackHandler callbackHandler, String id, String serverHost, String servicePrincipal,
-                TransportLayer transportLayer, Subject subject) {
+                AuthenticateCallbackHandler callbackHandler, String id, Uuid clientInstanceId, String serverHost,
+                String servicePrincipal, TransportLayer transportLayer, Subject subject) {
             if (++numInvocations == 1)
-                return new SaslClientAuthenticator(configs, callbackHandler, id, subject, servicePrincipal, serverHost,
-                        "DIGEST-MD5", transportLayer, time, new LogContext());
+                return new SaslClientAuthenticator(configs, callbackHandler, id, clientInstanceId, subject,
+                        servicePrincipal, serverHost, "DIGEST-MD5", transportLayer, time, new LogContext());
             else
-                return new SaslClientAuthenticator(configs, callbackHandler, id, subject, servicePrincipal, serverHost,
-                        "PLAIN", transportLayer, time, new LogContext()) {
+                return new SaslClientAuthenticator(configs, callbackHandler, id, clientInstanceId, subject,
+                        servicePrincipal, serverHost, "PLAIN", transportLayer, time, new LogContext()) {
                     @Override
                     protected SaslHandshakeRequest createSaslHandshakeRequest(short version) {
                         return new SaslHandshakeRequest.Builder(
