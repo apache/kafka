@@ -18,6 +18,7 @@ package org.apache.kafka.tools.consumer.group;
 
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientTestUtils;
+import org.apache.kafka.clients.admin.AlterConsumerGroupOffsetsResult;
 import org.apache.kafka.clients.admin.ConsumerGroupDescription;
 import org.apache.kafka.clients.admin.DescribeConsumerGroupsResult;
 import org.apache.kafka.clients.admin.DescribeStreamsGroupsResult;
@@ -31,6 +32,7 @@ import org.apache.kafka.clients.admin.MemberAssignment;
 import org.apache.kafka.clients.admin.MemberDescription;
 import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.admin.StreamsGroupDescription;
+import org.apache.kafka.clients.admin.StreamsGroupMemberDescription;
 import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.consumer.RangeAssignor;
@@ -44,6 +46,7 @@ import org.apache.kafka.common.errors.GroupIdNotFoundException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.internals.KafkaFutureImpl;
+import org.apache.kafka.tools.ToolsTestUtils;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatcher;
@@ -59,11 +62,13 @@ import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -259,9 +264,24 @@ public class ConsumerGroupServiceTest {
     }
 
     @Test
+    public void testResetRejectsActiveStreamsGroup() {
+        StreamsGroupDescription activeGroup = mock(StreamsGroupDescription.class);
+        StreamsGroupMemberDescription member = mock(StreamsGroupMemberDescription.class);
+        when(activeGroup.groupState()).thenReturn(GroupState.STABLE);
+        when(activeGroup.members()).thenReturn(List.of(member));
+        ConsumerGroupCommand.ConsumerGroupService service =
+                resetServiceWithStreamsDescription("--execute", KafkaFuture.completedFuture(activeGroup));
+
+        String output = ToolsTestUtils.grabConsoleOutput(service::resetOffsets);
+
+        assertTrue(output.contains("Group '" + GROUP + "' is a streams group"), output);
+        verify(admin, never()).alterConsumerGroupOffsets(any(), any(), any());
+    }
+
+    @Test
     public void testResetRejectsListedStreamsGroupWhenStreamsDescribeIsUnsupported() {
-        var service = resetServiceWithUnsupportedStreamsDescribe("--execute");
-        var listing = new GroupListing(
+        ConsumerGroupCommand.ConsumerGroupService service = resetServiceWithUnsupportedStreamsDescribe("--execute");
+        GroupListing listing = new GroupListing(
                 GROUP, Optional.of(GroupType.STREAMS), "streams", Optional.of(GroupState.EMPTY)
         );
         when(admin.listGroups(any())).thenReturn(AdminClientTestUtils.listGroupsResult(listing));
@@ -274,13 +294,11 @@ public class ConsumerGroupServiceTest {
 
     @Test
     public void testResetPreparesOffsetsForMissingGroupWhenStreamsDescribeIsUnsupported() {
-        var service = resetServiceWithUnsupportedStreamsDescribe("--dry-run");
-        var olderBrokerListing = new GroupListing(
+        ConsumerGroupCommand.ConsumerGroupService service = resetServiceWithUnsupportedStreamsDescribe("--dry-run");
+        GroupListing olderBrokerListing = new GroupListing(
                 "other-group", Optional.empty(), "consumer", Optional.empty()
         );
         when(admin.listGroups(any())).thenReturn(AdminClientTestUtils.listGroupsResult(olderBrokerListing));
-        when(admin.describeTopics(anySet(), any())).thenReturn(describeTopicsResult());
-        when(admin.listOffsets(any(), any())).thenReturn(listOffsetsResult());
 
         TopicPartition partition = new TopicPartition(TOPICS.get(0), 0);
         assertEquals(Map.of(GROUP, Map.of(partition, new OffsetAndMetadata(100))), service.resetOffsets());
@@ -290,26 +308,38 @@ public class ConsumerGroupServiceTest {
 
     @Test
     public void testResetDoesNotWriteWhenGroupListingFails() {
-        var service = resetServiceWithUnsupportedStreamsDescribe("--execute");
-        var timeout = new TimeoutException("ListGroups timed out");
+        ConsumerGroupCommand.ConsumerGroupService service = resetServiceWithUnsupportedStreamsDescribe("--execute");
+        TimeoutException timeout = new TimeoutException("ListGroups timed out");
         when(admin.listGroups(any())).thenReturn(AdminClientTestUtils.listGroupsResult(timeout));
 
         RuntimeException error = assertThrows(RuntimeException.class, service::resetOffsets);
 
-        assertSame(timeout, error.getCause());
+        assertSame(timeout, assertInstanceOf(ExecutionException.class, error.getCause()).getCause());
         verify(admin, never()).alterConsumerGroupOffsets(any(), any(), any());
     }
 
     private ConsumerGroupCommand.ConsumerGroupService resetServiceWithUnsupportedStreamsDescribe(String mode) {
-        var consumerFuture = new KafkaFutureImpl<ConsumerGroupDescription>();
+        KafkaFutureImpl<StreamsGroupDescription> streamsFuture = new KafkaFutureImpl<>();
+        streamsFuture.completeExceptionally(new UnsupportedVersionException("StreamsGroupDescribe unsupported"));
+        return resetServiceWithStreamsDescription(mode, streamsFuture);
+    }
+
+    private ConsumerGroupCommand.ConsumerGroupService resetServiceWithStreamsDescription(
+            String mode, KafkaFuture<StreamsGroupDescription> streamsFuture) {
+        KafkaFutureImpl<ConsumerGroupDescription> consumerFuture = new KafkaFutureImpl<>();
         consumerFuture.completeExceptionally(new GroupIdNotFoundException("Group not found"));
         when(admin.describeConsumerGroups(ArgumentMatchers.eq(List.of(GROUP)), any()))
                 .thenReturn(new DescribeConsumerGroupsResult(Map.of(GROUP, consumerFuture)));
 
-        var streamsFuture = new KafkaFutureImpl<StreamsGroupDescription>();
-        streamsFuture.completeExceptionally(new UnsupportedVersionException("StreamsGroupDescribe unsupported"));
         when(admin.describeStreamsGroups(ArgumentMatchers.eq(List.of(GROUP)), any()))
                 .thenReturn(new DescribeStreamsGroupsResult(Map.of(GROUP, streamsFuture)));
+
+        // Let an unintended reset complete so the assertions detect it.
+        when(admin.describeTopics(anySet(), any())).thenReturn(describeTopicsResult());
+        when(admin.listOffsets(any(), any())).thenReturn(listOffsetsResult());
+        AlterConsumerGroupOffsetsResult alterResult = mock(AlterConsumerGroupOffsetsResult.class);
+        when(alterResult.all()).thenReturn(KafkaFuture.completedFuture(null));
+        when(admin.alterConsumerGroupOffsets(ArgumentMatchers.eq(GROUP), any(), any())).thenReturn(alterResult);
 
         return consumerGroupService(new String[] {
             "--bootstrap-server", "localhost:9092",

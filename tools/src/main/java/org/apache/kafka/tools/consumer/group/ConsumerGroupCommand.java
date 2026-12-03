@@ -34,6 +34,7 @@ import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsSpec;
 import org.apache.kafka.clients.admin.ListGroupsOptions;
 import org.apache.kafka.clients.admin.ListGroupsResult;
 import org.apache.kafka.clients.admin.MemberDescription;
+import org.apache.kafka.clients.admin.StreamsGroupDescription;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.GroupState;
 import org.apache.kafka.common.GroupType;
@@ -683,7 +684,7 @@ public class ConsumerGroupCommand {
         }
 
         private Set<String> findStreamsGroupIds(List<String> groupIds) {
-            var descriptions = adminClient.describeStreamsGroups(
+            Map<String, KafkaFuture<StreamsGroupDescription>> descriptions = adminClient.describeStreamsGroups(
                     groupIds,
                     withTimeoutMs(new DescribeStreamsGroupsOptions())
             ).describedGroups();
@@ -706,7 +707,7 @@ public class ConsumerGroupCommand {
 
                 if (!unsupportedGroupIds.isEmpty()) {
                     // Older brokers may not support the ListGroups type filter.
-                    var listings = adminClient.listGroups(withTimeoutMs(new ListGroupsOptions())).all().get();
+                    Collection<GroupListing> listings = adminClient.listGroups(withTimeoutMs(new ListGroupsOptions())).all().get();
                     for (GroupListing listing : listings) {
                         if (unsupportedGroupIds.contains(listing.groupId())
                                 && listing.type().orElse(GroupType.UNKNOWN) == GroupType.STREAMS) {
@@ -720,7 +721,7 @@ public class ConsumerGroupCommand {
                 Thread.currentThread().interrupt();
                 throw new RuntimeException(e);
             } catch (ExecutionException e) {
-                throw new RuntimeException(e.getCause());
+                throw new RuntimeException(e);
             }
         }
 

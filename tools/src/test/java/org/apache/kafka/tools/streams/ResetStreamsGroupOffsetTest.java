@@ -146,7 +146,8 @@ public class ResetStreamsGroupOffsetTest {
         String topic = generateRandomTopic();
         String otherTopic = generateRandomTopic();
         TopicPartition partition = new TopicPartition(topic, 0);
-        var specs = Map.of(appId, new ListStreamsGroupOffsetsSpec().topicPartitions(List.of(partition)));
+        Map<String, ListStreamsGroupOffsetsSpec> specs =
+                Map.of(appId, new ListStreamsGroupOffsetsSpec().topicPartitions(List.of(partition)));
 
         // Two topics, two partitions per topic, RECORD_TOTAL records per partition.
         produceConsumeShutdown(cluster, appId, topic, otherTopic, RECORD_TOTAL * 4L);
