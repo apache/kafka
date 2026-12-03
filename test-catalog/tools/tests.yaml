@@ -666,6 +666,7 @@ org.apache.kafka.tools.TopicCommandTest:
 - testDescribeAndListTopicsWithoutInternalTopics
 - testDescribeAtMinIsrPartitions
 - testDescribeDoesNotFailWhenListingReassignmentIsUnauthorized
+- testDescribeMinIsrPartitionsWhenMinIsrLargerThanReplicationFactor
 - testDescribeReportOverriddenConfigs
 - testDescribeShouldSucceed
 - testDescribeUnavailablePartitions
@@ -679,9 +680,14 @@ org.apache.kafka.tools.TopicCommandTest:
 - testDescribeWithDescribeTopicsApiShouldSucceed
 - testInvalidTopicLevelConfig
 - testIsNotUnderReplicatedWhenAdding
+- testIsUnderMinIsrWhenMinIsrNotLargerThanReplicationFactor
+- testIsUnderMinIsrWithoutLeader
 - testListTopics
 - testListTopicsWithExcludeInternal
 - testListTopicsWithIncludeList
+- testMinIsrCountsAddingReplicasDuringReassignment
+- testMinIsrLargerThanReplicationFactorIsAtMinIsr
+- testMinIsrLargerThanReplicationFactorWithSingleReplica
 - testParseAssignment
 - testParseAssignmentDuplicateEntries
 - testParseAssignmentPartitionsOfDifferentSize

@@ -4884,11 +4884,9 @@ org.apache.kafka.common.requests.ConsumerGroupDescribeResponseTest:
 org.apache.kafka.common.requests.CreateAclsRequestTest:
 - shouldRoundTripV1
 - shouldThrowOnIfUnknown
-- shouldThrowOnV0IfNotLiteral
 org.apache.kafka.common.requests.DeleteAclsRequestTest:
 - shouldRoundTripV1
 - shouldThrowOnUnknownElements
-- shouldThrowOnV0IfPrefixed
 org.apache.kafka.common.requests.DeleteAclsResponseTest:
 - shouldRoundTripV1
 - shouldThrowOnIfUnknown
