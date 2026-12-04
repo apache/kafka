@@ -28,6 +28,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
@@ -52,13 +53,13 @@ public class FetchRequestTest {
         Uuid topicId = Uuid.randomUuid();
         TopicIdPartition tp = new TopicIdPartition(topicId, 0, "topic");
 
-        Map<TopicPartition, FetchRequest.PartitionData> partitionData = Map.of(tp.topicPartition(),
+        Map<TopicPartition, FetchRequest.PartitionData> partitionData = Collections.singletonMap(tp.topicPartition(),
                 new FetchRequest.PartitionData(topicId, 0, 0, 0, Optional.empty()));
-        List<TopicIdPartition> toReplace = List.of(tp);
+        List<TopicIdPartition> toReplace = Collections.singletonList(tp);
 
         FetchRequest fetchRequest = FetchRequest.Builder
                 .forReplica(version, 0, 1, 1, 1, partitionData)
-                .removed(List.of())
+                .removed(Collections.emptyList())
                 .replaced(toReplace)
                 .metadata(FetchMetadata.newIncremental(123)).build(version);
 
@@ -88,7 +89,7 @@ public class FetchRequestTest {
         Uuid topicId1 = Uuid.randomUuid();
 
         // Only include topic IDs for the first topic partition.
-        Map<Uuid, String> topicNames = Map.of(topicId0, topicPartition0.topic());
+        Map<Uuid, String> topicNames = Collections.singletonMap(topicId0, topicPartition0.topic());
         List<TopicIdPartition> topicIdPartitions = new LinkedList<>();
         topicIdPartitions.add(new TopicIdPartition(topicId0, topicPartition0));
         topicIdPartitions.add(new TopicIdPartition(topicId1, topicPartition1));
@@ -101,8 +102,8 @@ public class FetchRequestTest {
 
         FetchRequest fetchRequest = FetchRequest.parse(FetchRequest.Builder
                 .forReplica(version, 0, 1, 1, 1, partitionData)
-                .removed(List.of())
-                .replaced(List.of())
+                .removed(Collections.emptyList())
+                .replaced(Collections.emptyList())
                 .metadata(FetchMetadata.newIncremental(123)).build(version).serialize(), version);
 
         if (version >= 15) {
@@ -152,7 +153,7 @@ public class FetchRequestTest {
             Uuid topicId0 = Uuid.randomUuid();
             Uuid topicId1 = Uuid.randomUuid();
             // Only include topic IDs for the first topic partition.
-            Map<Uuid, String> topicNames = Map.of(topicId0, topicPartition0.topic());
+            Map<Uuid, String> topicNames = Collections.singletonMap(topicId0, topicPartition0.topic());
 
             // Include one topic with topic IDs in the topic names map and one without.
             List<TopicIdPartition> toForgetTopics = new LinkedList<>();
@@ -162,9 +163,9 @@ public class FetchRequestTest {
             boolean fetchRequestUsesTopicIds = version >= 13;
 
             FetchRequest fetchRequest = FetchRequest.parse(FetchRequest.Builder
-                    .forReplica(version, 0, 1, 1, 1, Map.of())
+                    .forReplica(version, 0, 1, 1, 1, Collections.emptyMap())
                     .removed(toForgetTopics)
-                    .replaced(List.of())
+                    .replaced(Collections.emptyList())
                     .metadata(FetchMetadata.newIncremental(123)).build(version).serialize(), version);
 
             // For versions < 13, we will be provided a topic name and a zero Uuid in FetchRequestData.
@@ -229,7 +230,7 @@ public class FetchRequestTest {
         FetchRequestData fetchRequestData = new FetchRequestData().setReplicaId(1);
         FetchRequest.SimpleBuilder builder = new FetchRequest.SimpleBuilder(fetchRequestData);
         assertThrows(IllegalStateException.class, () ->
-                builder.build(version)
+            builder.build(version)
         );
     }
 
@@ -239,7 +240,7 @@ public class FetchRequestTest {
                 new FetchRequest.PartitionData(Uuid.ZERO_UUID, 300, 0L, 300, Optional.of(300)));
 
         assertNotEquals(new FetchRequest.PartitionData(Uuid.randomUuid(), 300, 0L, 300, Optional.of(300)),
-                new FetchRequest.PartitionData(Uuid.randomUuid(), 300, 0L, 300, Optional.of(300)));
+            new FetchRequest.PartitionData(Uuid.randomUuid(), 300, 0L, 300, Optional.of(300)));
     }
 
     @ParameterizedTest
@@ -248,10 +249,10 @@ public class FetchRequestTest {
         Uuid topicId = Uuid.randomUuid();
         int partition = 0;
         TopicIdPartition tp = new TopicIdPartition(topicId, partition, "topic");
-
+        
         FetchRequest fetchRequest = createFetchRequestByVersion(version, topicId, tp);
-
-        Map<Uuid, String> topicNames = Map.of(topicId, tp.topic());
+        
+        Map<Uuid, String> topicNames = Collections.singletonMap(topicId, tp.topic());
         List<TopicIdPartition> requestsWithTopicsName = fetchRequest.forgottenTopics(topicNames);
         assertEquals(topicNames.size(), requestsWithTopicsName.size());
         requestsWithTopicsName.forEach(request -> {
@@ -262,7 +263,7 @@ public class FetchRequestTest {
         });
 
         String expectedTopic = version >= 13 ? null : tp.topic();
-        List<TopicIdPartition> requestData = fetchRequest.forgottenTopics(Map.of());
+        List<TopicIdPartition> requestData = fetchRequest.forgottenTopics(Collections.emptyMap());
         assertEquals(1, requestData.size());
         requestData.forEach(request -> {
             assertEquals(expectedTopic, request.topic());
@@ -279,16 +280,16 @@ public class FetchRequestTest {
 
     private FetchRequest createFetchRequestByVersion(short version, TopicIdPartition tp,
                                                      FetchRequest.PartitionData partitionData) {
-        Map<TopicPartition, FetchRequest.PartitionData> partitionDataMap = Map.of(tp.topicPartition(), partitionData);
+        Map<TopicPartition, FetchRequest.PartitionData> partitionDataMap = Collections.singletonMap(tp.topicPartition(), partitionData);
         if (version >= 13) {
             return FetchRequest.Builder
                 .forReplica(version, 0, 1, 1, 1, partitionDataMap)
-                .replaced(List.of(tp))
+                .replaced(Collections.singletonList(tp))
                 .metadata(FetchMetadata.newIncremental(123)).build(version);
         } else {
             return FetchRequest.Builder
                 .forReplica(version, 0, 1, 1, 1, partitionDataMap)
-                .removed(List.of(tp))
+                .removed(Collections.singletonList(tp))
                 .metadata(FetchMetadata.newIncremental(123)).build(version);
         }
     }
@@ -305,7 +306,7 @@ public class FetchRequestTest {
         Optional<Integer> currentLeaderEpoch = Optional.of(121);
         FetchRequest.PartitionData partitionData = new FetchRequest.PartitionData(topicId, fetchOffset, logStartOffset, maxBytes, currentLeaderEpoch);
         FetchRequest fetchRequest = createFetchRequestByVersion(version, tp, partitionData);
-        Map<Uuid, String> topicNames = Map.of(topicId, tp.topic());
+        Map<Uuid, String> topicNames = Collections.singletonMap(topicId, tp.topic());
         Map<TopicIdPartition, FetchRequest.PartitionData> topicIdPartitionMap = fetchRequest.fetchData(topicNames);
 
         assertEquals(topicNames.size(), topicIdPartitionMap.size());
@@ -321,7 +322,7 @@ public class FetchRequestTest {
         });
 
         String expectedTopic = version >= 13 ? null : tp.topic();
-        topicIdPartitionMap = fetchRequest.fetchData(Map.of());
+        topicIdPartitionMap = fetchRequest.fetchData(Collections.emptyMap());
         assertEquals(1, topicIdPartitionMap.size());
         topicIdPartitionMap.forEach((topicIdPartition, partitionDataTmp) -> {
             assertEquals(expectedTopic, topicIdPartition.topic());
