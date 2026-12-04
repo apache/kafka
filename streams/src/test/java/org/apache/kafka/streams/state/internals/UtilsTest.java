@@ -43,6 +43,7 @@ import static org.apache.kafka.streams.state.internals.Utils.rawHeadersTimestamp
 import static org.apache.kafka.streams.state.internals.Utils.rawPlainValue;
 import static org.apache.kafka.streams.state.internals.Utils.rawTimestampedValue;
 import static org.apache.kafka.streams.state.internals.Utils.rawValueTimestampHeaders;
+import static org.apache.kafka.streams.state.internals.Utils.rawValueWithHeaders;
 import static org.apache.kafka.streams.state.internals.Utils.readBytes;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -76,6 +77,29 @@ public class UtilsTest {
         final byte[] result = rawPlainValue(buffer.array());
 
         assertArrayEquals(value, result);
+    }
+
+    @Test
+    public void shouldBuildRawValueWithHeaders() {
+        final Headers headers = new RecordHeaders().add("h", new byte[] {1});
+
+        final byte[] res = rawValueWithHeaders(VALUE, headers);
+
+        assertEquals(headers, Utils.headers(res));
+        assertArrayEquals(VALUE, Utils.rawAggregation(res));
+    }
+
+    @Test
+    public void shouldBuildRawValueWithEmptyHeaders() {
+        final byte[] res = rawValueWithHeaders(VALUE, null);
+
+        assertTrue(hasEmptyHeaders(res));
+        assertArrayEquals(VALUE, Utils.rawAggregation(res));
+    }
+
+    @Test
+    public void shouldReturnNullForNullRawValueWithHeaders() {
+        assertNull(rawValueWithHeaders(null, new RecordHeaders()));
     }
 
     @Test
