@@ -15,7 +15,6 @@
  * limitations under the License.
  */
 package org.apache.kafka.clients.producer.internals;
-
 import org.apache.kafka.clients.MetadataSnapshot;
 import org.apache.kafka.clients.producer.BufferExhaustedException;
 import org.apache.kafka.clients.producer.RecordMetadata;
@@ -41,6 +40,7 @@ import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.requests.MetadataResponse.PartitionMetadata;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.internals.LogContext;
+import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -224,7 +224,7 @@ public class ChunkedRecordAccumulatorTest {
 
         // Every record must decode back to exactly the bytes appended, in order.
         int i = 0;
-        for (Record r : records.records()) {
+        for (Record r : TestUtils.records(records)) {
             assertArrayEquals(key, readBytes(r.key()));
             assertArrayEquals(values.get(i), readBytes(r.value()));
             i++;
@@ -278,7 +278,7 @@ public class ChunkedRecordAccumulatorTest {
             batch.close();
             // Compressors flush on close, so only now is the whole compressed output known to fit the pre-size.
             assertTrue(batch.records().sizeInBytes() <= expectedChunkAligned);
-            Record record = batch.records().records().iterator().next();
+            Record record = TestUtils.records(batch.records()).iterator().next();
             assertArrayEquals(value, readBytes(record.value()));
 
             // The observed ratio (about 1.0) is well below the 1.3 estimate, so the estimator lowers the
@@ -288,6 +288,36 @@ public class ChunkedRecordAccumulatorTest {
             assertEquals(1.295f, CompressionRatioEstimator.estimation(topic, compression.type()), 1e-6f);
 
             accum.deallocate(batch);
+        } finally {
+            accum.close();
+        }
+    }
+
+    /**
+     * A record that fits in the chunks the batch already holds must be appended without asking the pool
+     * for anything. With {@code batch.size} equal to the chunk size, a second chunk could never be written
+     * to, so acquiring one would only waste memory, or fail the append when the pool has none to give.
+     */
+    @Test
+    public void testRecordFittingInAttachedChunksNeedsNoExtension() throws Exception {
+        int chunkSize = 256;
+        // The pool holds exactly one chunk, so any extension acquire would be refused.
+        ChunkedRecordAccumulator accum = newAccumulator(chunkSize, chunkSize, chunkSize, Compression.NONE);
+        try {
+            // 61 bytes of batch header and a 74 byte record.
+            accum.append(topic, partition1, 0L, key, new byte[64], Record.EMPTY_HEADERS, null,
+                maxBlockTimeMs, time.milliseconds(), cluster);
+            // A 120 byte record, taking the batch to 255 bytes: within the chunk, though the record's
+            // worst-case size estimate (136 bytes) would not be.
+            accum.append(topic, partition1, 0L, key, new byte[110], Record.EMPTY_HEADERS, null,
+                /* maxTimeToBlock */ 0L, time.milliseconds(), cluster);
+
+            Deque<ProducerBatch> dq = batchesFor(accum, tp1);
+            assertEquals(1, dq.size(), "both records belong in the one batch");
+            assertEquals(2, dq.peekLast().recordCount);
+            assertEquals(255, dq.peekLast().estimatedSizeInBytes());
+            KafkaMetric exhausted = metrics.metric(metrics.metricName("buffer-exhausted-total", "producer-metrics"));
+            assertEquals(0.0, (double) exhausted.metricValue());
         } finally {
             accum.close();
         }
@@ -342,7 +372,7 @@ public class ChunkedRecordAccumulatorTest {
                 Map<Integer, List<ProducerBatch>> drained =
                         accum.drain(metadataCache, Set.of(node1), Integer.MAX_VALUE, time.milliseconds());
                 assertEquals(List.of(batch), drained.get(node1.id()));
-                assertArrayEquals(value, readBytes(batch.records().records().iterator().next().value()));
+                assertArrayEquals(value, readBytes(TestUtils.records(batch.records()).iterator().next().value()));
                 accum.deallocate(batch);
                 assertEquals(totalMemory, pool.availableMemory());
             }
@@ -390,7 +420,7 @@ public class ChunkedRecordAccumulatorTest {
             assertEquals(0, pool.availableMemory());
 
             batch.close();
-            assertArrayEquals(value, readBytes(batch.records().records().iterator().next().value()));
+            assertArrayEquals(value, readBytes(TestUtils.records(batch.records()).iterator().next().value()));
             accum.deallocate(batch);
             assertEquals(totalMemory, pool.availableMemory());
         } finally {
@@ -444,7 +474,7 @@ public class ChunkedRecordAccumulatorTest {
             batch.close();
             ChunkedByteBufferOutputStream stream = (ChunkedByteBufferOutputStream) batch.recordsBuilder.bufferStream();
             assertTrue(stream.fallbackAllocations() > 0, "the output past the pool's chunks should grow onto the heap");
-            assertArrayEquals(value, readBytes(batch.records().records().iterator().next().value()));
+            assertArrayEquals(value, readBytes(TestUtils.records(batch.records()).iterator().next().value()));
             accum.deallocate(batch);
             assertEquals(totalMemory, pool.availableMemory());
         } finally {
@@ -522,7 +552,7 @@ public class ChunkedRecordAccumulatorTest {
             assertTrue(observed > 0.9f, "random data should not compress, but the observed ratio was " + observed);
             assertEquals(observed, CompressionRatioEstimator.estimation(topic, compression.type()));
             List<byte[]> decoded = new ArrayList<>();
-            batch.records().records().forEach(r -> decoded.add(readBytes(r.value())));
+            TestUtils.records(batch.records()).forEach(r -> decoded.add(readBytes(r.value())));
             accum.deallocate(batch);
 
             // The next record starts a new batch.
@@ -537,7 +567,7 @@ public class ChunkedRecordAccumulatorTest {
             assertNotSame(batch, second);
             assertEquals(1, second.recordCount);
             second.close();
-            second.records().records().forEach(r -> decoded.add(readBytes(r.value())));
+            TestUtils.records(second.records()).forEach(r -> decoded.add(readBytes(r.value())));
 
             assertEquals(values.size(), decoded.size(), "all appended records must be present");
             for (int i = 0; i < values.size(); i++)
@@ -616,7 +646,7 @@ public class ChunkedRecordAccumulatorTest {
                     accum.drain(metadataCache, Set.of(node1), Integer.MAX_VALUE, time.milliseconds());
             assertEquals(List.of(batch), drained.get(node1.id()));
             List<byte[]> decoded = new ArrayList<>();
-            batch.records().records().forEach(r -> decoded.add(readBytes(r.value())));
+            TestUtils.records(batch.records()).forEach(r -> decoded.add(readBytes(r.value())));
             accum.deallocate(batch);
 
             // The next record starts a new batch.
@@ -631,7 +661,7 @@ public class ChunkedRecordAccumulatorTest {
             assertNotSame(batch, second);
             assertEquals(1, second.recordCount);
             second.close();
-            second.records().records().forEach(r -> decoded.add(readBytes(r.value())));
+            TestUtils.records(second.records()).forEach(r -> decoded.add(readBytes(r.value())));
 
             assertEquals(values.size(), decoded.size(), "all appended records must be present");
             for (int i = 0; i < values.size(); i++)
@@ -647,8 +677,8 @@ public class ChunkedRecordAccumulatorTest {
 
     /**
      * A compressed batch can need an extension larger than the whole pool. {@code hasRoomFor} admits the next
-     * record by its exact uncompressed size, while the extension is sized from the record's upper bound times
-     * the compression ratio estimate and the 1.05 estimation factor. With batch.size equal to buffer.memory, a
+     * record by its exact uncompressed size, while the extension scales that size by the compression ratio
+     * estimate and the 1.05 estimation factor. With batch.size equal to buffer.memory, a
      * tiny first record followed by a record just under batch.size is admitted, but its extension rounds up to
      * more whole chunks than the pool holds. That must be treated as a denied extension (close the batch and
      * retry the record as a new batch's first record) rather than let {@link BufferPool#tryAllocateChunks}
@@ -726,9 +756,9 @@ public class ChunkedRecordAccumulatorTest {
             assertEquals(List.of(first), drained.get(node1.id()));
 
             List<byte[]> decoded = new ArrayList<>();
-            first.records().records().forEach(r -> decoded.add(readBytes(r.value())));
+            TestUtils.records(first.records()).forEach(r -> decoded.add(readBytes(r.value())));
             second.close();
-            second.records().records().forEach(r -> decoded.add(readBytes(r.value())));
+            TestUtils.records(second.records()).forEach(r -> decoded.add(readBytes(r.value())));
             assertEquals(2, decoded.size());
             assertArrayEquals(tiny, decoded.get(0));
             assertArrayEquals(large, decoded.get(1));
@@ -839,7 +869,7 @@ public class ChunkedRecordAccumulatorTest {
             List<Record> splitRecords = new ArrayList<>();
             for (ProducerBatch split : splitBatches) {
                 split.close();
-                split.records().records().forEach(splitRecords::add);
+                TestUtils.records(split.records()).forEach(splitRecords::add);
             }
             assertEquals(recordCount, splitRecords.size(), "all original records must be present exactly once");
             for (int i = 0; i < recordCount; i++) {
@@ -850,7 +880,7 @@ public class ChunkedRecordAccumulatorTest {
             assertEquals(recordCount, splitRecordCount);
 
             newBatch.close();
-            Record nextRecord = newBatch.records().records().iterator().next();
+            Record nextRecord = TestUtils.records(newBatch.records()).iterator().next();
             assertArrayEquals(nextKey, readBytes(nextRecord.key()));
             assertArrayEquals(next, readBytes(nextRecord.value()));
             accum.deallocate(newBatch);
@@ -914,7 +944,7 @@ public class ChunkedRecordAccumulatorTest {
         assertFalse(accum.hasUndrained());
         ProducerBatch batch = batches.get(0);
         int i = 0;
-        for (Record r : batch.records().records()) {
+        for (Record r : TestUtils.records(batch.records())) {
             assertArrayEquals(values.get(i), readBytes(r.value()));
             i++;
         }
@@ -1815,11 +1845,9 @@ public class ChunkedRecordAccumulatorTest {
                 "batch must produce a non-empty record set after close; chunks were deallocated prematurely");
 
         int count = 0;
-        for (RecordBatch rb : records.batches()) {
-            for (Record r : rb) {
-                count++;
-                assertNotNull(r.value());
-            }
+        for (Record r : TestUtils.records(records)) {
+            count++;
+            assertNotNull(r.value());
         }
         assertEquals(1, count, "expected exactly 1 record after close");
 

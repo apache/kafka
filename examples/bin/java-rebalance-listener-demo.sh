@@ -1,3 +1,4 @@
+#!/bin/bash
 # Licensed to the Apache Software Foundation (ASF) under one or more
 # contributor license agreements.  See the NOTICE file distributed with
 # this work for additional information regarding copyright ownership.
@@ -12,16 +13,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-# see kafka.consumer.ConsumerConfig for more details
 
-bootstrap.servers={{ source.bootstrap_servers(security_config.security_protocol) }}
+base_dir=$(dirname "$0")/../..
 
-{% if source_auto_offset_reset is defined and source_auto_offset_reset is not none %}
-auto.offset.reset={{ source_auto_offset_reset|default('latest') }}
-{% endif %}
-
-group.id={{ group_id|default('test-consumer-group') }}
-
-{% if partition_assignment_strategy is defined and partition_assignment_strategy is not none %}
-partition.assignment.strategy={{ partition_assignment_strategy }}
-{% endif %}
+if [ -z "$KAFKA_HEAP_OPTS" ]; then
+    export KAFKA_HEAP_OPTS="-Xmx512M"
+fi
+exec "$base_dir/bin/kafka-run-class.sh" kafka.examples.KafkaRebalanceListenerDemo "$@"

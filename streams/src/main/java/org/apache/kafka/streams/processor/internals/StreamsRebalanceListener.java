@@ -101,6 +101,7 @@ public class StreamsRebalanceListener implements RebalanceListener {
                 log.info("partition revocation took {} ms.", time.milliseconds() - start);
             }
         }
+        streamThread.removePartitionsFromBufferOverflowTracking(partitions);
     }
 
     @Override
@@ -120,5 +121,6 @@ public class StreamsRebalanceListener implements RebalanceListener {
         } finally {
             log.info("partitions lost took {} ms.", time.milliseconds() - start);
         }
+        streamThread.removePartitionsFromBufferOverflowTracking(partitions);
     }
 }

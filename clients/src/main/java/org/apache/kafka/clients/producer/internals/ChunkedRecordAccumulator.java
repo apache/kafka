@@ -327,9 +327,9 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
      * <p>
      * An extension that, rounded up to whole chunks, exceeds the pool's entire capacity can never be
      * satisfied, and {@code tryAllocateChunks} would throw {@link IllegalArgumentException} for it. The
-     * open batch admits a record by its exact size ({@code MemoryRecordsBuilder.hasRoomFor}), while the
-     * extension is sized from the record's upper bound and, for a compressed batch, the compression ratio
-     * estimate times the 1.05 estimation factor. So with {@code batch.size} close to {@code buffer.memory}
+     * open batch admits a record by its exact uncompressed size ({@code MemoryRecordsBuilder.hasRoomFor}),
+     * while for a compressed batch the extension scales that size by the compression ratio estimate times
+     * the 1.05 estimation factor. So with {@code batch.size} close to {@code buffer.memory}
      * the last admitted record can need more chunks than the pool holds. That is treated as a denied
      * acquire too: the batch is closed and the record retries as a new batch's first record, which
      * {@code KafkaProducer.ensureValidRecordSize} has already bounded by {@code buffer.memory}.
@@ -345,9 +345,10 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
      */
     private List<ByteBuffer> allocateExtensionChunks(int extensionBytesNeeded, ProducerBatch batchToExtend,
                                                      Deque<ProducerBatch> dq, String topic, int partition) {
-        // Codec-agnostic: even uncompressed, hasRoomFor uses the record's exact size while
-        // extensionBytesNeeded uses DefaultRecord.recordSizeUpperBound, so with batch.size == buffer.memory
-        // the last admitted record can round up one chunk past the pool. Same rounding as BufferPool.numChunksFor.
+        // Checked for every codec. Compressed, hasRoomFor admits by the record's exact uncompressed size while
+        // extensionBytesNeeded scales it by the compression ratio estimate and the 1.05 factor, so with
+        // batch.size == buffer.memory the last admitted record can round up past the pool. Same rounding as
+        // BufferPool.numChunksFor.
         int chunkSize = chunkedFree.poolableSize();
         long chunkAlignedSize = ((long) extensionBytesNeeded + chunkSize - 1L) / chunkSize * chunkSize;
         if (chunkAlignedSize > chunkedFree.totalMemory()) {
