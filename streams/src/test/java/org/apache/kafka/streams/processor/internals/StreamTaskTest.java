@@ -332,7 +332,7 @@ public class StreamTaskTest {
     public void setup() {
         consumer.assign(asList(partition1, partition2));
         consumer.updateBeginningOffsets(mkMap(mkEntry(partition1, 0L), mkEntry(partition2, 0L)));
-        stateDirectory = new StateDirectory(createConfig("100"), new MockTime(), true, false);
+        stateDirectory = new StateDirectory(createConfig("100"), new MockTime(), true);
         // Unless we initialise a lock on the state directory we cannot unlock it successfully during teardown
         stateDirectory.initializeProcessId();
     }
