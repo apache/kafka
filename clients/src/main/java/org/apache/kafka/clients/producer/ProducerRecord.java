@@ -42,7 +42,7 @@ import java.util.Objects;
  * before selecting again.
  * </li>
  * </ul>
- * Note that partition numbers are 0-indexed.
+ * Note that partition numbers are zero-based.
  * <p>
  * The record also has an associated timestamp. If the user did not provide a timestamp, the producer will stamp the
  * record with its current time. The timestamp eventually used by Kafka depends on the timestamp type configured for
