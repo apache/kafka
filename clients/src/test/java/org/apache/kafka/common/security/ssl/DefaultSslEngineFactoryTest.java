@@ -16,14 +16,20 @@
  */
 package org.apache.kafka.common.security.ssl;
 
+import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.SslConfigs;
+import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
 import org.apache.kafka.common.config.types.Password;
 import org.apache.kafka.common.errors.InvalidConfigurationException;
+import org.apache.kafka.common.network.ConnectionMode;
 import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledForJreRange;
+import org.junit.jupiter.api.condition.JRE;
 
+import java.lang.reflect.Method;
 import java.security.KeyFactory;
 import java.security.KeyStore;
 import java.util.Arrays;
@@ -33,11 +39,15 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import javax.net.ssl.SSLEngine;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class DefaultSslEngineFactoryTest {
 
@@ -213,6 +223,54 @@ public class DefaultSslEngineFactoryTest {
 
     protected DefaultSslEngineFactory sslEngineFactory() {
         return new DefaultSslEngineFactory();
+    }
+
+    @Test
+    @EnabledForJreRange(min = JRE.JAVA_20)
+    public void testNamedGroupsAreAppliedToClientAndServerSslEngines() throws Exception {
+        String[] namedGroups = {"secp256r1", "secp384r1"};
+        configs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, Arrays.asList(namedGroups));
+        configs.put(BrokerSecurityConfigs.SSL_CLIENT_AUTH_CONFIG, "required");
+        factory.configure(configs);
+
+        assertArrayEquals(namedGroups, namedGroups(factory.createClientSslEngine("localhost", 0, "HTTPS")));
+        SSLEngine serverSslEngine = factory.createServerSslEngine("localhost", 0);
+        assertArrayEquals(namedGroups, namedGroups(serverSslEngine));
+        assertTrue(serverSslEngine.getNeedClientAuth());
+    }
+
+    @Test
+    @EnabledForJreRange(min = JRE.JAVA_20)
+    public void testUnsetNamedGroupsUseSslProviderDefaults() throws Exception {
+        factory.configure(configs);
+
+        String[] providerDefaults = namedGroups(factory.sslContext().createSSLEngine("localhost", 0));
+        assertArrayEquals(providerDefaults, namedGroups(factory.createClientSslEngine("localhost", 0, "HTTPS")));
+    }
+
+    @Test
+    @EnabledForJreRange(min = JRE.JAVA_20)
+    public void testEmptyNamedGroupsUseSslProviderDefaults() throws Exception {
+        configs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of());
+        factory.configure(configs);
+
+        String[] providerDefaults = namedGroups(factory.sslContext().createSSLEngine("localhost", 0));
+        assertArrayEquals(providerDefaults, namedGroups(factory.createClientSslEngine("localhost", 0, "HTTPS")));
+    }
+
+    @Test
+    @EnabledForJreRange(max = JRE.JAVA_19)
+    public void testNamedGroupsRequireJava20OrLater() {
+        configs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of("secp256r1"));
+        try (SslFactory sslFactory = new SslFactory(ConnectionMode.CLIENT)) {
+            ConfigException exception = assertThrows(ConfigException.class, () -> sslFactory.configure(configs));
+            assertTrue(exception.getMessage().contains(SslConfigs.SSL_NAMED_GROUPS_CONFIG));
+        }
+    }
+
+    private String[] namedGroups(SSLEngine sslEngine) throws Exception {
+        Method getNamedGroups = sslEngine.getSSLParameters().getClass().getMethod("getNamedGroups");
+        return (String[]) getNamedGroups.invoke(sslEngine.getSSLParameters());
     }
 
     @Test

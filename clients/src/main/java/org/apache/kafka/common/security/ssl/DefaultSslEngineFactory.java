@@ -85,6 +85,7 @@ public class DefaultSslEngineFactory implements SslEngineFactory {
     private SecurityStore keystore;
     private SecurityStore truststore;
     private String[] cipherSuites;
+    private String[] namedGroups;
     private String[] enabledProtocols;
     private SecureRandom secureRandomImplementation;
     private SSLContext sslContext;
@@ -149,6 +150,9 @@ public class DefaultSslEngineFactory implements SslEngineFactory {
             this.enabledProtocols = null;
         }
 
+        List<String> namedGroupsList = (List<String>) configs.get(SslConfigs.SSL_NAMED_GROUPS_CONFIG);
+        this.namedGroups = namedGroupsList == null || namedGroupsList.isEmpty() ? null : namedGroupsList.toArray(new String[0]);
+
         this.secureRandomImplementation = createSecureRandom((String)
                 configs.get(SslConfigs.SSL_SECURE_RANDOM_IMPLEMENTATION_CONFIG));
 
@@ -190,8 +194,17 @@ public class DefaultSslEngineFactory implements SslEngineFactory {
         if (cipherSuites != null) sslEngine.setEnabledCipherSuites(cipherSuites);
         if (enabledProtocols != null) sslEngine.setEnabledProtocols(enabledProtocols);
 
-        if (connectionMode == ConnectionMode.SERVER) {
-            sslEngine.setUseClientMode(false);
+        boolean clientMode = connectionMode == ConnectionMode.CLIENT;
+        sslEngine.setUseClientMode(clientMode);
+        SSLParameters sslParams = sslEngine.getSSLParameters();
+        SslNamedGroupsUtils.apply(sslParams, namedGroups);
+        if (clientMode) {
+            sslParams.setEndpointIdentificationAlgorithm(endpointIdentification);
+        }
+        sslEngine.setSSLParameters(sslParams);
+
+        if (!clientMode) {
+            // Apply client authentication after setSSLParameters, which also sets client-auth flags.
             switch (sslClientAuth) {
                 case REQUIRED:
                     sslEngine.setNeedClientAuth(true);
@@ -202,16 +215,10 @@ public class DefaultSslEngineFactory implements SslEngineFactory {
                 case NONE:
                     break;
             }
-        } else {
-            sslEngine.setUseClientMode(true);
-            SSLParameters sslParams = sslEngine.getSSLParameters();
-            // SSLParameters#setEndpointIdentificationAlgorithm enables endpoint validation
-            // only in client mode. Hence, validation is enabled only for clients.
-            sslParams.setEndpointIdentificationAlgorithm(endpointIdentification);
-            sslEngine.setSSLParameters(sslParams);
         }
         return sslEngine;
     }
+
     private static SslClientAuth createSslClientAuth(String key) {
         SslClientAuth auth = SslClientAuth.forConfig(key);
         if (auth != null) {
