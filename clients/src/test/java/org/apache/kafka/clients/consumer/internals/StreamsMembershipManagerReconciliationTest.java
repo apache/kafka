@@ -143,7 +143,11 @@ public class StreamsMembershipManagerReconciliationTest {
         final Set<StreamsRebalanceData.TaskId> activeTasks = Set.of(new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_2));
         final Set<TopicPartition> expectedFullPartitionsToAssign = Set.of(new TopicPartition(TOPIC_1, PARTITION_2));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
-            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(activeTasks, Set.of(), Set.of(), expectedFullPartitionsToAssign, Set.of(), Set.of(), 0L);
+            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks, Set.of(), Set.of(),
+                activeTasks, Set.of(), Set.of(),
+                expectedFullPartitionsToAssign, Set.of(), Set.of(), 0L
+            );
         assertEquals(expectedFullPartitionsToAssign, onTasksAssignedCallbackExecuted.assignedPartitions());
         verifyInStateReconcilingBeforeOnTaskAssignedCallbackExecuted(expectedFullPartitionsToAssign, expectedFullPartitionsToAssign);
 
@@ -164,11 +168,16 @@ public class StreamsMembershipManagerReconciliationTest {
         when(metadata.fetch()).thenReturn(
             TestUtils.clusterWith(1, Map.of(TOPIC_0, 1))
         );
+        final Set<StreamsRebalanceData.TaskId> ownedActiveTasks = Set.of(new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_2));
         joining();
 
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_2)));
-        final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
-            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 0L);
+        final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted = verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            ownedActiveTasks, Set.of(), Set.of(),
+            Set.of(), Set.of(), Set.of(),
+            Set.of(), Set.of(), Set.of(),
+            0L
+        );
         assertEquals(Set.of(), onTasksAssignedCallbackExecuted.assignedPartitions());
         assertEquals(Set.of(), onTasksAssignedCallbackExecuted.addedPartitions());
         verifyInStateReconcilingBeforeOnTaskAssignedCallbackExecuted(Set.of(), Set.of());
@@ -195,6 +204,9 @@ public class StreamsMembershipManagerReconciliationTest {
             Set.of(new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_2));
         final Set<TopicPartition> expectedFullActivePartitionsToAssign = Set.of(new TopicPartition(TOPIC_0, PARTITION_2));
         final StreamsTasksAssignedEvent resolvedAssignment = verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            ownedActiveTasks,
+            Set.of(),
+            Set.of(),
             activeTasks,
             Set.of(),
             Set.of(),
@@ -211,7 +223,7 @@ public class StreamsMembershipManagerReconciliationTest {
         completeAssignment(resolvedAssignment);
 
         verify(subscriptionState).assignFromSubscribedAwaitingCallback(expectedFullActivePartitionsToAssign, expectedFullActivePartitionsToAssign);
-        verifyInStateAcknowledgingAfterOnTaskAssignedCallbackExecuted(expectedFullActivePartitionsToAssign);
+        verifyInStateStableAfterOnTaskAssignedCallbackExecuted(expectedFullActivePartitionsToAssign);
         assertFalse(membershipManager.isReconciliationInProgress());
         assertFalse(membershipManager.isPartialAssignmentReconciled());
         verifyThatNoTasksHaveBeenRevoked();
@@ -225,13 +237,18 @@ public class StreamsMembershipManagerReconciliationTest {
     public void testReconcilingActiveTaskAfterMissingMetadataIsUpdated() {
         setupStreamsRebalanceDataWithOneSubtopologyTwoSourceTopics(SUBTOPOLOGY_ID_0, TOPIC_0, TOPIC_1);
         when(metadata.fetch()).thenReturn(Cluster.empty());
+        final Set<StreamsRebalanceData.TaskId> ownedActiveTasks = Set.of(new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_2));
 
         joining();
 
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_2)));
 
-        final StreamsTasksAssignedEvent partialAssignment =
-            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 0L);
+        final StreamsTasksAssignedEvent partialAssignment = verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            ownedActiveTasks, Set.of(), Set.of(),
+            Set.of(), Set.of(), Set.of(),
+            Set.of(), Set.of(), Set.of(),
+            0L
+        );
         assertEquals(Set.of(), partialAssignment.assignedPartitions());
         assertTrue(membershipManager.isReconciliationInProgress());
         assertFalse(membershipManager.isPartialAssignmentReconciled());
@@ -261,6 +278,9 @@ public class StreamsMembershipManagerReconciliationTest {
         final Set<TopicPartition> expectedFullActivePartitionsToAssign = Set.of(new TopicPartition(TOPIC_1, PARTITION_2));
         final Set<StreamsRebalanceData.TaskId> activeTasks = Set.of(new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_2));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted = verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            ownedActiveTasks,
+            Set.of(),
+            Set.of(),
             activeTasks,
             Set.of(),
             Set.of(),
@@ -272,7 +292,7 @@ public class StreamsMembershipManagerReconciliationTest {
         assertEquals(expectedFullActivePartitionsToAssign, onTasksAssignedCallbackExecuted.addedPartitions());
         completeAssignment(onTasksAssignedCallbackExecuted);
         verify(subscriptionState).assignFromSubscribedAwaitingCallback(expectedFullActivePartitionsToAssign, expectedFullActivePartitionsToAssign);
-        verifyInStateAcknowledgingAfterOnTaskAssignedCallbackExecuted(expectedFullActivePartitionsToAssign);
+        verifyInStateStableAfterOnTaskAssignedCallbackExecuted(expectedFullActivePartitionsToAssign);
         verifyThatNoTasksHaveBeenRevoked();
 
         membershipManager.onHeartbeatRequestGenerated();
@@ -290,8 +310,14 @@ public class StreamsMembershipManagerReconciliationTest {
 
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_2)));
 
+        Set<StreamsRebalanceData.TaskId> ownedActiveTasks = Set.of(new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_2));
         final StreamsTasksAssignedEvent partialAssignment =
-            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 0L);
+            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                ownedActiveTasks, Set.of(), Set.of(),
+                Set.of(), Set.of(), Set.of(),
+                Set.of(), Set.of(), Set.of(),
+                0L
+            );
         assertEquals(Set.of(), partialAssignment.assignedPartitions());
 
         assertTrue(membershipManager.isReconciliationInProgress());
@@ -315,6 +341,9 @@ public class StreamsMembershipManagerReconciliationTest {
         final Set<TopicPartition> expectedFullActivePartitionsToAssign = Set.of(new TopicPartition(TOPIC_1, PARTITION_2));
         final Set<StreamsRebalanceData.TaskId> activeTasks = Set.of(new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_2));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted = verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            ownedActiveTasks,
+            Set.of(),
+            Set.of(),
             activeTasks,
             Set.of(),
             Set.of(),
@@ -325,10 +354,10 @@ public class StreamsMembershipManagerReconciliationTest {
         );
         assertEquals(expectedFullActivePartitionsToAssign, onTasksAssignedCallbackExecuted.assignedPartitions());
 
-        acknowledging(onTasksAssignedCallbackExecuted);
+        stable(onTasksAssignedCallbackExecuted);
 
         verify(subscriptionState).assignFromSubscribedAwaitingCallback(expectedFullActivePartitionsToAssign, expectedFullActivePartitionsToAssign);
-        verifyInStateAcknowledgingAfterOnTaskAssignedCallbackExecuted(expectedFullActivePartitionsToAssign);
+        verifyInStateStableAfterOnTaskAssignedCallbackExecuted(expectedFullActivePartitionsToAssign);
         verifyThatNoTasksHaveBeenRevoked();
 
         membershipManager.onHeartbeatRequestGenerated();
@@ -340,6 +369,9 @@ public class StreamsMembershipManagerReconciliationTest {
     public void testPartialReconciliationResolvesStandbyAndWarmupTasksAfterMetadataUpdate() {
         setupStreamsRebalanceDataWithOneSubtopologyOneSourceTopic(SUBTOPOLOGY_ID_0, TOPIC_0);
         when(metadata.fetch()).thenReturn(TestUtils.clusterWith(1, Map.of(TOPIC_0, 1)));
+        final Set<StreamsRebalanceData.TaskId> ownedActiveTasks = Set.of(new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_0));
+        final Set<StreamsRebalanceData.TaskId> ownedStandbyTasks = Set.of(new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_1));
+        final Set<StreamsRebalanceData.TaskId> ownedWarmupTasks = Set.of(new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_2));
         final Set<StreamsRebalanceData.TaskId> activeTasks = Set.of(new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_0));
         final Set<TopicPartition> activePartitions = Set.of(new TopicPartition(TOPIC_0, PARTITION_0));
         joining();
@@ -349,8 +381,9 @@ public class StreamsMembershipManagerReconciliationTest {
             List.of(taskIds(SUBTOPOLOGY_ID_0, List.of(PARTITION_1))),
             List.of(taskIds(SUBTOPOLOGY_ID_0, List.of(PARTITION_2)))
         ));
+
         acknowledging(verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
-            activeTasks, Set.of(), Set.of(), activePartitions, Set.of(), Set.of(), 0L
+            ownedActiveTasks, ownedStandbyTasks, ownedWarmupTasks, activeTasks, Set.of(), Set.of(), activePartitions, Set.of(), Set.of(), 0L
         ));
         verify(metadata).requestUpdate(true);
         when(subscriptionState.assignedPartitions()).thenReturn(activePartitions);
@@ -361,6 +394,9 @@ public class StreamsMembershipManagerReconciliationTest {
         membershipManager.poll(time.milliseconds());
 
         final StreamsTasksAssignedEvent resolvedAssignment = verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            ownedActiveTasks,
+            ownedStandbyTasks,
+            ownedWarmupTasks,
             activeTasks,
             Set.of(new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_1)),
             Set.of(new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_2)),
@@ -371,7 +407,7 @@ public class StreamsMembershipManagerReconciliationTest {
         );
         assertEquals(activePartitions, resolvedAssignment.assignedPartitions());
         assertEquals(Set.of(), resolvedAssignment.addedPartitions());
-        acknowledging(resolvedAssignment);
+        stable(resolvedAssignment);
         membershipManager.onHeartbeatRequestGenerated();
         verifyInStateStable(membershipManager);
     }
@@ -384,6 +420,10 @@ public class StreamsMembershipManagerReconciliationTest {
         );
         final StreamsRebalanceData.TaskId previouslyAssignedActiveTask = new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_0);
         final StreamsRebalanceData.TaskId newlyAssignedActiveTask = new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_1, PARTITION_0);
+        final Set<StreamsRebalanceData.TaskId> ownedActiveTasks = Set.of(
+            new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_0),
+            new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_1, PARTITION_0)
+        );
         final Set<TopicPartition> previouslyAssignedActivePartitions = Set.of(new TopicPartition(TOPIC_0, PARTITION_0));
         joining();
 
@@ -393,6 +433,9 @@ public class StreamsMembershipManagerReconciliationTest {
         ));
 
         final StreamsTasksAssignedEvent partialAssignment = verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            ownedActiveTasks,
+            Set.of(),
+            Set.of(),
             Set.of(previouslyAssignedActiveTask),
             Set.of(),
             Set.of(),
@@ -426,6 +469,9 @@ public class StreamsMembershipManagerReconciliationTest {
         );
         final Set<TopicPartition> expectedNewPartitionsToAssign = Set.of(new TopicPartition(TOPIC_1, PARTITION_0));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted = verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            ownedActiveTasks,
+            Set.of(),
+            Set.of(),
             Set.of(previouslyAssignedActiveTask, newlyAssignedActiveTask),
             Set.of(),
             Set.of(),
@@ -437,10 +483,10 @@ public class StreamsMembershipManagerReconciliationTest {
         assertEquals(expectedFullActivePartitionsToAssign, onTasksAssignedCallbackExecuted.assignedPartitions());
         assertEquals(expectedNewPartitionsToAssign, onTasksAssignedCallbackExecuted.addedPartitions());
 
-        acknowledging(onTasksAssignedCallbackExecuted);
+        stable(onTasksAssignedCallbackExecuted);
 
         verify(subscriptionState).assignFromSubscribedAwaitingCallback(expectedFullActivePartitionsToAssign, expectedNewPartitionsToAssign);
-        verifyInStateAcknowledgingAfterOnTaskAssignedCallbackExecuted(expectedFullActivePartitionsToAssign);
+        verifyInStateStableAfterOnTaskAssignedCallbackExecuted(expectedFullActivePartitionsToAssign);
         verifyThatNoTasksHaveBeenRevoked();
 
         membershipManager.onHeartbeatRequestGenerated();
@@ -462,6 +508,9 @@ public class StreamsMembershipManagerReconciliationTest {
             SUBTOPOLOGY_ID_1, List.of(PARTITION_0)
         ));
         final StreamsTasksAssignedEvent partialAssignment = verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            Set.of(initialTask, unresolvedTask),
+            Set.of(),
+            Set.of(),
             Set.of(initialTask),
             Set.of(),
             Set.of(),
@@ -509,6 +558,9 @@ public class StreamsMembershipManagerReconciliationTest {
             Set.of(initialTask, unresolvedTask),
             Set.of(),
             Set.of(),
+            Set.of(initialTask, unresolvedTask),
+            Set.of(),
+            Set.of(),
             expectedFullPartitionsToAssign,
             Set.of(),
             Set.of(),
@@ -522,7 +574,10 @@ public class StreamsMembershipManagerReconciliationTest {
         completeAssignment(resolvedAssignment);
 
         verify(subscriptionState).assignFromSubscribedAwaitingCallback(expectedFullPartitionsToAssign, expectedNewPartitionsToAssign);
-        verifyInStateAcknowledgingAfterOnTaskAssignedCallbackExecuted(expectedFullPartitionsToAssign);
+        // Task ownership was already acknowledged during the first reconciliation.
+        // Resolving the remaining tasks without changing ownership, local epoch, or group
+        // readiness transitions the member to STABLE without another ACK.
+        verifyInStateStableAfterOnTaskAssignedCallbackExecuted(expectedFullPartitionsToAssign);
         assertFalse(membershipManager.isReconciliationInProgress());
         assertFalse(membershipManager.isPartialAssignmentReconciled());
         verifyThatNoTasksHaveBeenRevoked();
@@ -540,6 +595,10 @@ public class StreamsMembershipManagerReconciliationTest {
         );
         final StreamsRebalanceData.TaskId previouslyAssignedTask = new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_2);
         final StreamsRebalanceData.TaskId newlyAssignedTask = new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_1, PARTITION_0);
+        final Set<StreamsRebalanceData.TaskId> ownedActiveTasks = Set.of(
+            new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_2),
+            new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_1, PARTITION_0)
+        );
         final Set<TopicPartition> previouslyAssignedPartitions = Set.of(new TopicPartition(TOPIC_0, PARTITION_2));
         joining();
 
@@ -549,7 +608,11 @@ public class StreamsMembershipManagerReconciliationTest {
         ));
 
         final StreamsTasksAssignedEvent partialAssignment =
-            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(Set.of(previouslyAssignedTask), Set.of(), Set.of(), previouslyAssignedPartitions, Set.of(), Set.of(), 0L);
+            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                ownedActiveTasks, Set.of(), Set.of(),
+                Set.of(previouslyAssignedTask), Set.of(), Set.of(),
+                previouslyAssignedPartitions, Set.of(), Set.of(), 0L
+            );
         assertEquals(previouslyAssignedPartitions, partialAssignment.assignedPartitions());
 
         assertTrue(membershipManager.isReconciliationInProgress());
@@ -577,6 +640,9 @@ public class StreamsMembershipManagerReconciliationTest {
         );
         final Set<TopicPartition> expectedNewPartitionsToAssign = Set.of(new TopicPartition(TOPIC_1, PARTITION_0));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted = verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            ownedActiveTasks,
+            Set.of(),
+            Set.of(),
             Set.of(previouslyAssignedTask, newlyAssignedTask),
             Set.of(),
             Set.of(),
@@ -588,10 +654,10 @@ public class StreamsMembershipManagerReconciliationTest {
         assertEquals(expectedFullActivePartitionsToAssign, onTasksAssignedCallbackExecuted.assignedPartitions());
         assertEquals(expectedNewPartitionsToAssign, onTasksAssignedCallbackExecuted.addedPartitions());
 
-        acknowledging(onTasksAssignedCallbackExecuted);
+        stable(onTasksAssignedCallbackExecuted);
 
         verify(subscriptionState).assignFromSubscribedAwaitingCallback(expectedFullActivePartitionsToAssign, expectedNewPartitionsToAssign);
-        verifyInStateAcknowledgingAfterOnTaskAssignedCallbackExecuted(expectedFullActivePartitionsToAssign);
+        verifyInStateStableAfterOnTaskAssignedCallbackExecuted(expectedFullActivePartitionsToAssign);
         verifyThatNoTasksHaveBeenRevoked();
 
         membershipManager.onHeartbeatRequestGenerated();
@@ -606,6 +672,10 @@ public class StreamsMembershipManagerReconciliationTest {
             TestUtils.clusterWith(1, Map.of(TOPIC_0, 3))
         );
         final StreamsRebalanceData.TaskId previouslyAssignedTask = new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_2);
+        final Set<StreamsRebalanceData.TaskId> ownedActiveTasks = Set.of(
+            new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_2),
+            new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_1, PARTITION_0)
+        );
         final StreamsRebalanceData.TaskId newlyAssignedTask = new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_1, PARTITION_0);
         final Set<TopicPartition> previouslyAssignedPartitions = Set.of(new TopicPartition(TOPIC_0, PARTITION_2));
         joining();
@@ -616,7 +686,12 @@ public class StreamsMembershipManagerReconciliationTest {
         ));
 
         final StreamsTasksAssignedEvent partialAssignment =
-            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(Set.of(previouslyAssignedTask), Set.of(), Set.of(), previouslyAssignedPartitions, Set.of(), Set.of(), 0L);
+            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                ownedActiveTasks, Set.of(), Set.of(),
+                Set.of(previouslyAssignedTask), Set.of(), Set.of(),
+                previouslyAssignedPartitions, Set.of(), Set.of(),
+                0L
+            );
         assertEquals(previouslyAssignedPartitions, partialAssignment.assignedPartitions());
 
         assertTrue(membershipManager.isReconciliationInProgress());
@@ -644,6 +719,9 @@ public class StreamsMembershipManagerReconciliationTest {
         );
         final Set<TopicPartition> expectedNewActivePartitionsToAssign = Set.of(new TopicPartition(TOPIC_1, PARTITION_0));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted = verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            ownedActiveTasks,
+            Set.of(),
+            Set.of(),
             Set.of(previouslyAssignedTask, newlyAssignedTask),
             Set.of(),
             Set.of(),
@@ -654,9 +732,9 @@ public class StreamsMembershipManagerReconciliationTest {
         );
         assertEquals(expectedFullActivePartitionsToAssign, onTasksAssignedCallbackExecuted.assignedPartitions());
         assertEquals(expectedNewActivePartitionsToAssign, onTasksAssignedCallbackExecuted.addedPartitions());
-        acknowledging(onTasksAssignedCallbackExecuted);
+        stable(onTasksAssignedCallbackExecuted);
         verify(subscriptionState).assignFromSubscribedAwaitingCallback(expectedFullActivePartitionsToAssign, expectedNewActivePartitionsToAssign);
-        verifyInStateAcknowledgingAfterOnTaskAssignedCallbackExecuted(expectedFullActivePartitionsToAssign);
+        verifyInStateStableAfterOnTaskAssignedCallbackExecuted(expectedFullActivePartitionsToAssign);
         verifyThatNoTasksHaveBeenRevoked();
 
         membershipManager.onHeartbeatRequestGenerated();
@@ -677,6 +755,9 @@ public class StreamsMembershipManagerReconciliationTest {
 
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
         final StreamsTasksAssignedEvent initialAssignment = verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            activeTasks,
+            Set.of(),
+            Set.of(),
             activeTasks,
             Set.of(),
             Set.of(),
@@ -701,6 +782,9 @@ public class StreamsMembershipManagerReconciliationTest {
         ));
 
         final StreamsTasksAssignedEvent pendingAssignment = verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            activeTasks,
+            standbyTasks,
+            Set.of(),
             activeTasks,
             standbyTasks,
             Set.of(),
@@ -743,7 +827,12 @@ public class StreamsMembershipManagerReconciliationTest {
         joining();
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_2)));
         final StreamsTasksAssignedEvent initialAssignment =
-            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(activeTasks, Set.of(), Set.of(), initialPartitions, Set.of(), Set.of(), 0L);
+            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks, Set.of(), Set.of(),
+                activeTasks, Set.of(), Set.of(),
+                initialPartitions, Set.of(), Set.of(),
+                0L
+            );
         assertEquals(initialPartitions, initialAssignment.assignedPartitions());
         acknowledging(initialAssignment);
         verify(subscriptionState).assignFromSubscribedAwaitingCallback(initialPartitions, initialPartitions);
@@ -785,7 +874,12 @@ public class StreamsMembershipManagerReconciliationTest {
         joining();
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_2)));
         final StreamsTasksAssignedEvent initialAssignment =
-            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(activeTasks, Set.of(), Set.of(), initialPartitions, Set.of(), Set.of(), 0L);
+            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks, Set.of(), Set.of(),
+                activeTasks, Set.of(), Set.of(),
+                initialPartitions, Set.of(), Set.of(),
+                0L
+            );
         assertEquals(initialPartitions, initialAssignment.assignedPartitions());
         acknowledging(initialAssignment);
         verify(subscriptionState).assignFromSubscribedAwaitingCallback(initialPartitions, initialPartitions);
@@ -827,7 +921,12 @@ public class StreamsMembershipManagerReconciliationTest {
         joining();
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_2)));
         final StreamsTasksAssignedEvent initialAssignment =
-            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(activeTasks, Set.of(), Set.of(), initialPartitions, Set.of(), Set.of(), 0L);
+            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks, Set.of(), Set.of(),
+                activeTasks, Set.of(), Set.of(),
+                initialPartitions, Set.of(), Set.of(),
+                0L
+            );
         assertEquals(initialPartitions, initialAssignment.assignedPartitions());
         acknowledging(initialAssignment);
         when(subscriptionState.assignedPartitions()).thenReturn(initialPartitions);
@@ -869,7 +968,12 @@ public class StreamsMembershipManagerReconciliationTest {
             new TopicPartition(TOPIC_0, PARTITION_2)
         );
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
-            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(expectedActiveTasks, Set.of(), Set.of(), expectedFullPartitionsToAssign, Set.of(), Set.of(), 1L);
+            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                expectedActiveTasks, Set.of(), Set.of(),
+                expectedActiveTasks, Set.of(), Set.of(),
+                expectedFullPartitionsToAssign, Set.of(), Set.of(),
+                1L
+            );
         assertEquals(expectedFullPartitionsToAssign, onTasksAssignedCallbackExecuted.assignedPartitions());
         assertEquals(expectedNewPartitionsToAssign, onTasksAssignedCallbackExecuted.addedPartitions());
         verify(subscriptionState, times(1)).assignFromSubscribedAwaitingCallback(any(), any());
@@ -900,7 +1004,12 @@ public class StreamsMembershipManagerReconciliationTest {
         joining();
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
         final StreamsTasksAssignedEvent initialAssignment =
-            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(initialActiveTasks, Set.of(), Set.of(), initialPartitions, Set.of(), Set.of(), 0L);
+            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                initialActiveTasks, Set.of(), Set.of(),
+                initialActiveTasks, Set.of(), Set.of(),
+                initialPartitions, Set.of(), Set.of(),
+                0L
+            );
         membershipManager.applyAssignment(initialAssignment.assignedPartitions(), initialAssignment.addedPartitions());
         when(subscriptionState.assignedPartitions()).thenReturn(initialPartitions);
 
@@ -923,7 +1032,12 @@ public class StreamsMembershipManagerReconciliationTest {
         );
         final Set<TopicPartition> expectedNewPartitionsToAssign = Set.of(new TopicPartition(TOPIC_0, PARTITION_1));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
-            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(nextActiveTasks, Set.of(), Set.of(), expectedFullPartitionsToAssign, Set.of(), Set.of(), 1L);
+            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                nextActiveTasks, Set.of(), Set.of(),
+                nextActiveTasks, Set.of(), Set.of(),
+                expectedFullPartitionsToAssign, Set.of(), Set.of(),
+                1L
+            );
         assertEquals(expectedFullPartitionsToAssign, onTasksAssignedCallbackExecuted.assignedPartitions());
         assertEquals(expectedNewPartitionsToAssign, onTasksAssignedCallbackExecuted.addedPartitions());
         completeAssignment(onTasksAssignedCallbackExecuted);
@@ -973,6 +1087,11 @@ public class StreamsMembershipManagerReconciliationTest {
         verifyInStateAcknowledging(membershipManager);
     }
 
+    private void verifyInStateStableAfterOnTaskAssignedCallbackExecuted(Collection<TopicPartition> expectedNewPartitionsToAssign) {
+        verify(subscriptionState).enablePartitionsAwaitingCallback(expectedNewPartitionsToAssign);
+        verifyInStateStable(membershipManager);
+    }
+
     private static void verifyInStateReconciling(final StreamsMembershipManager membershipManager) {
         assertEquals(MemberState.RECONCILING, membershipManager.state());
         assertFalse(membershipManager.shouldNotWaitForHeartbeatInterval());
@@ -1015,7 +1134,10 @@ public class StreamsMembershipManagerReconciliationTest {
         assertFalse(membershipManager.isLeavingGroup());
     }
 
-    private StreamsTasksAssignedEvent verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(final Set<StreamsRebalanceData.TaskId> activeTasks,
+    private StreamsTasksAssignedEvent verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(final Set<StreamsRebalanceData.TaskId> ownedActiveTasks,
+                                                                                                            final Set<StreamsRebalanceData.TaskId> ownedStandbyTasks,
+                                                                                                            final Set<StreamsRebalanceData.TaskId> ownedWarmupTasks,
+                                                                                                            final Set<StreamsRebalanceData.TaskId> activeTasks,
                                                                                                             final Set<StreamsRebalanceData.TaskId> standbyTasks,
                                                                                                             final Set<StreamsRebalanceData.TaskId> warmupTasks,
                                                                                                             final Set<TopicPartition> assignedActivePartitions,
@@ -1026,6 +1148,9 @@ public class StreamsMembershipManagerReconciliationTest {
         final StreamsTasksAssignedEvent streamsTasksAssignedEvent = tasksAssignedEventCaptor.getValue();
         assertEquals(
             new StreamsRebalanceData.Assignment(
+                ownedActiveTasks,
+                ownedStandbyTasks,
+                ownedWarmupTasks,
                 activeTasks,
                 standbyTasks,
                 warmupTasks,
@@ -1115,6 +1240,11 @@ public class StreamsMembershipManagerReconciliationTest {
     private void acknowledging(final StreamsTasksAssignedEvent event) {
         completeAssignment(event);
         verifyInStateAcknowledging(membershipManager);
+    }
+
+    private void stable(final StreamsTasksAssignedEvent event) {
+        completeAssignment(event);
+        verifyInStateStable(membershipManager);
     }
 
     private StreamsGroupHeartbeatResponse makeHeartbeatResponseWithActiveTasks(final String subtopologyId,

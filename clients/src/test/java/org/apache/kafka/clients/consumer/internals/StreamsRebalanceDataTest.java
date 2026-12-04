@@ -98,6 +98,9 @@ public class StreamsRebalanceDataTest {
             Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 1)),
             Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 2)),
             Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 3)),
+            Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 1)),
+            Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 2)),
+            Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 3)),
             Set.of(new TopicPartition("topic", 1)),
             Set.of(new TopicPartition("standby-topic", 1)),
             Set.of(new TopicPartition("warmup-topic", 1)),
@@ -133,24 +136,33 @@ public class StreamsRebalanceDataTest {
 
     @Test
     public void assignmentShouldNotAcceptNulls() {
-        final Exception exception1 = assertThrows(NullPointerException.class, () -> new StreamsRebalanceData.Assignment(null, Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1L, true));
-        assertEquals("Active tasks cannot be null", exception1.getMessage());
-        final Exception exception2 = assertThrows(NullPointerException.class, () -> new StreamsRebalanceData.Assignment(Set.of(), null, Set.of(), Set.of(), Set.of(), Set.of(), 1L, true));
-        assertEquals("Standby tasks cannot be null", exception2.getMessage());
-        final Exception exception3 = assertThrows(NullPointerException.class, () -> new StreamsRebalanceData.Assignment(Set.of(), Set.of(), null, Set.of(), Set.of(), Set.of(), 1L, true));
-        assertEquals("Warmup tasks cannot be null", exception3.getMessage());
-        final Exception exception4 = assertThrows(NullPointerException.class, () -> new StreamsRebalanceData.Assignment(Set.of(), Set.of(), Set.of(), null, Set.of(), Set.of(), 1L, true));
-        assertEquals("assigned active partitions cannot be null", exception4.getMessage());
-        final Exception exception5 = assertThrows(NullPointerException.class, () -> new StreamsRebalanceData.Assignment(Set.of(), Set.of(), Set.of(), Set.of(), null, Set.of(), 1L, true));
-        assertEquals("assigned standby partitions cannot be null", exception5.getMessage());
-        final Exception exception6 = assertThrows(NullPointerException.class, () -> new StreamsRebalanceData.Assignment(Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), null, 1L, true));
-        assertEquals("assigned warmup partitions cannot be null", exception6.getMessage());
+        final Exception exception1 = assertThrows(NullPointerException.class, () -> new StreamsRebalanceData.Assignment(null, Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1L, true));
+        assertEquals("Owned active tasks cannot be null", exception1.getMessage());
+        final Exception exception2 = assertThrows(NullPointerException.class, () -> new StreamsRebalanceData.Assignment(Set.of(), null, Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1L, true));
+        assertEquals("Owned standby tasks cannot be null", exception2.getMessage());
+        final Exception exception3 = assertThrows(NullPointerException.class, () -> new StreamsRebalanceData.Assignment(Set.of(), Set.of(), null, Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1L, true));
+        assertEquals("Owned warmup tasks cannot be null", exception3.getMessage());
+        final Exception exception4 = assertThrows(NullPointerException.class, () -> new StreamsRebalanceData.Assignment(Set.of(), Set.of(), Set.of(), null, Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1L, true));
+        assertEquals("Active tasks cannot be null", exception4.getMessage());
+        final Exception exception5 = assertThrows(NullPointerException.class, () -> new StreamsRebalanceData.Assignment(Set.of(), Set.of(), Set.of(), Set.of(), null, Set.of(), Set.of(), Set.of(), Set.of(), 1L, true));
+        assertEquals("Standby tasks cannot be null", exception5.getMessage());
+        final Exception exception6 = assertThrows(NullPointerException.class, () -> new StreamsRebalanceData.Assignment(Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), null, Set.of(), Set.of(), Set.of(), 1L, true));
+        assertEquals("Warmup tasks cannot be null", exception6.getMessage());
+        final Exception exception7 = assertThrows(NullPointerException.class, () -> new StreamsRebalanceData.Assignment(Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), null, Set.of(), Set.of(), 1L, true));
+        assertEquals("assigned active partitions cannot be null", exception7.getMessage());
+        final Exception exception8 = assertThrows(NullPointerException.class, () -> new StreamsRebalanceData.Assignment(Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), null, Set.of(), 1L, true));
+        assertEquals("assigned standby partitions cannot be null", exception8.getMessage());
+        final Exception exception9 = assertThrows(NullPointerException.class, () -> new StreamsRebalanceData.Assignment(Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), null, 1L, true));
+        assertEquals("assigned warmup partitions cannot be null", exception9.getMessage());
     }
 
     @Test
     public void testAssignmentEqualsAndHashCode() {
         final StreamsRebalanceData.TaskId additionalTask = new StreamsRebalanceData.TaskId("subtopologyId2", 1);
         final StreamsRebalanceData.Assignment assignment = new StreamsRebalanceData.Assignment(
+            Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 1)),
+            Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 2)),
+            Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 3)),
             Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 1)),
             Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 2)),
             Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 3)),
@@ -161,6 +173,9 @@ public class StreamsRebalanceDataTest {
             true
         );
         final StreamsRebalanceData.Assignment assignmentEqual = new StreamsRebalanceData.Assignment(
+            assignment.ownedActiveTasks(),
+            assignment.ownedStandbyTasks(),
+            assignment.ownedWarmupTasks(),
             assignment.activeTasks(),
             assignment.standbyTasks(),
             assignment.warmupTasks(),
@@ -173,6 +188,9 @@ public class StreamsRebalanceDataTest {
         Set<StreamsRebalanceData.TaskId> unequalActiveTasks = new HashSet<>(assignment.activeTasks());
         unequalActiveTasks.add(additionalTask);
         final StreamsRebalanceData.Assignment assignmentUnequalActiveTasks = new StreamsRebalanceData.Assignment(
+            assignment.ownedActiveTasks(),
+            assignment.ownedStandbyTasks(),
+            assignment.ownedWarmupTasks(),
             unequalActiveTasks,
             assignment.standbyTasks(),
             assignment.warmupTasks(),
@@ -185,6 +203,9 @@ public class StreamsRebalanceDataTest {
         Set<StreamsRebalanceData.TaskId> unequalStandbyTasks = new HashSet<>(assignment.standbyTasks());
         unequalStandbyTasks.add(additionalTask);
         final StreamsRebalanceData.Assignment assignmentUnequalStandbyTasks = new StreamsRebalanceData.Assignment(
+            assignment.ownedActiveTasks(),
+            assignment.ownedStandbyTasks(),
+            assignment.ownedWarmupTasks(),
             assignment.activeTasks(),
             unequalStandbyTasks,
             assignment.warmupTasks(),
@@ -197,6 +218,9 @@ public class StreamsRebalanceDataTest {
         Set<StreamsRebalanceData.TaskId> unequalWarmupTasks = new HashSet<>(assignment.warmupTasks());
         unequalWarmupTasks.add(additionalTask);
         final StreamsRebalanceData.Assignment assignmentUnequalWarmupTasks = new StreamsRebalanceData.Assignment(
+            assignment.ownedActiveTasks(),
+            assignment.ownedStandbyTasks(),
+            assignment.ownedWarmupTasks(),
             assignment.activeTasks(),
             assignment.standbyTasks(),
             unequalWarmupTasks,
@@ -206,9 +230,13 @@ public class StreamsRebalanceDataTest {
             assignment.localEpoch(),
             assignment.isGroupReady()
         );
+
         Set<TopicPartition> unequalAssignedActivePartitions = new HashSet<>(assignment.assignedActivePartitions());
         unequalAssignedActivePartitions.add(new TopicPartition("topic", 2));
         final StreamsRebalanceData.Assignment assignmentUnequalAssignedActivePartitions = new StreamsRebalanceData.Assignment(
+            assignment.ownedActiveTasks(),
+            assignment.ownedStandbyTasks(),
+            assignment.ownedWarmupTasks(),
             assignment.activeTasks(),
             assignment.standbyTasks(),
             assignment.warmupTasks(),
@@ -221,6 +249,9 @@ public class StreamsRebalanceDataTest {
         Set<TopicPartition> unequalAssignedStandbyPartitions = new HashSet<>(assignment.assignedStandbyPartitions());
         unequalAssignedStandbyPartitions.add(new TopicPartition("topic", 2));
         final StreamsRebalanceData.Assignment assignmentUnequalAssignedStandbyPartitions = new StreamsRebalanceData.Assignment(
+            assignment.ownedActiveTasks(),
+            assignment.ownedStandbyTasks(),
+            assignment.ownedWarmupTasks(),
             assignment.activeTasks(),
             assignment.standbyTasks(),
             assignment.warmupTasks(),
@@ -233,6 +264,9 @@ public class StreamsRebalanceDataTest {
         Set<TopicPartition> unequalAssignedWarmupPartitions = new HashSet<>(assignment.assignedWarmupPartitions());
         unequalAssignedWarmupPartitions.add(new TopicPartition("topic", 2));
         final StreamsRebalanceData.Assignment assignmentUnequalAssignedWarmupPartitions = new StreamsRebalanceData.Assignment(
+            assignment.ownedActiveTasks(),
+            assignment.ownedStandbyTasks(),
+            assignment.ownedWarmupTasks(),
             assignment.activeTasks(),
             assignment.standbyTasks(),
             assignment.warmupTasks(),
@@ -243,6 +277,9 @@ public class StreamsRebalanceDataTest {
             assignment.isGroupReady()
         );
         final StreamsRebalanceData.Assignment assignmentUnequalLocalEpoch = new StreamsRebalanceData.Assignment(
+            assignment.ownedActiveTasks(),
+            assignment.ownedStandbyTasks(),
+            assignment.ownedWarmupTasks(),
             assignment.activeTasks(),
             assignment.standbyTasks(),
             assignment.warmupTasks(),
@@ -253,6 +290,9 @@ public class StreamsRebalanceDataTest {
             assignment.isGroupReady()
         );
         final StreamsRebalanceData.Assignment assignmentUnequalIsGroupReady = new StreamsRebalanceData.Assignment(
+            assignment.ownedActiveTasks(),
+            assignment.ownedStandbyTasks(),
+            assignment.ownedWarmupTasks(),
             assignment.activeTasks(),
             assignment.standbyTasks(),
             assignment.warmupTasks(),
@@ -284,8 +324,94 @@ public class StreamsRebalanceDataTest {
     }
 
     @Test
+    public void testAssignmentEqualsAndHashCodeForOwnedTasks() {
+        final StreamsRebalanceData.TaskId additionalTask = new StreamsRebalanceData.TaskId("subtopologyId2", 1);
+        final StreamsRebalanceData.Assignment assignment = new StreamsRebalanceData.Assignment(
+            Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 1)),
+            Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 2)),
+            Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 3)),
+            Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 1)),
+            Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 2)),
+            Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 3)),
+            Set.of(new TopicPartition("topic", 1)),
+            Set.of(new TopicPartition("standby-topic", 1)),
+            Set.of(new TopicPartition("warmup-topic", 1)),
+            1L,
+            true
+        );
+        final StreamsRebalanceData.Assignment assignmentEqual = new StreamsRebalanceData.Assignment(
+            assignment.ownedActiveTasks(),
+            assignment.ownedStandbyTasks(),
+            assignment.ownedWarmupTasks(),
+            assignment.activeTasks(),
+            assignment.standbyTasks(),
+            assignment.warmupTasks(),
+            assignment.assignedActivePartitions(),
+            assignment.assignedStandbyPartitions(),
+            assignment.assignedWarmupPartitions(),
+            assignment.localEpoch(),
+            assignment.isGroupReady()
+        );
+        Set<StreamsRebalanceData.TaskId> unequalActiveTasks = new HashSet<>(assignment.activeTasks());
+        unequalActiveTasks.add(additionalTask);
+        final StreamsRebalanceData.Assignment assignmentUnequalOwnedActiveTasks = new StreamsRebalanceData.Assignment(
+            unequalActiveTasks,
+            assignment.ownedStandbyTasks(),
+            assignment.ownedWarmupTasks(),
+            assignment.activeTasks(),
+            assignment.standbyTasks(),
+            assignment.warmupTasks(),
+            assignment.assignedActivePartitions(),
+            assignment.assignedStandbyPartitions(),
+            assignment.assignedWarmupPartitions(),
+            assignment.localEpoch(),
+            assignment.isGroupReady()
+        );
+        Set<StreamsRebalanceData.TaskId> unequalStandbyTasks = new HashSet<>(assignment.standbyTasks());
+        unequalStandbyTasks.add(additionalTask);
+        final StreamsRebalanceData.Assignment assignmentUnequalOwnedStandbyTasks = new StreamsRebalanceData.Assignment(
+            assignment.ownedActiveTasks(),
+            unequalStandbyTasks,
+            assignment.ownedWarmupTasks(),
+            assignment.activeTasks(),
+            assignment.standbyTasks(),
+            assignment.warmupTasks(),
+            assignment.assignedActivePartitions(),
+            assignment.assignedStandbyPartitions(),
+            assignment.assignedWarmupPartitions(),
+            assignment.localEpoch(),
+            assignment.isGroupReady()
+        );
+        Set<StreamsRebalanceData.TaskId> unequalWarmupTasks = new HashSet<>(assignment.warmupTasks());
+        unequalWarmupTasks.add(additionalTask);
+        final StreamsRebalanceData.Assignment assignmentUnequalOwnedWarmupTasks = new StreamsRebalanceData.Assignment(
+            assignment.ownedActiveTasks(),
+            assignment.ownedStandbyTasks(),
+            unequalWarmupTasks,
+            assignment.activeTasks(),
+            assignment.standbyTasks(),
+            assignment.warmupTasks(),
+            assignment.assignedActivePartitions(),
+            assignment.assignedStandbyPartitions(),
+            assignment.assignedWarmupPartitions(),
+            assignment.localEpoch(),
+            assignment.isGroupReady()
+        );
+        assertEquals(assignment, assignmentEqual);
+        assertNotEquals(assignment, assignmentUnequalOwnedActiveTasks);
+        assertNotEquals(assignment, assignmentUnequalOwnedStandbyTasks);
+        assertNotEquals(assignment, assignmentUnequalOwnedWarmupTasks);
+        assertNotEquals(assignment.hashCode(), assignmentUnequalOwnedActiveTasks.hashCode());
+        assertNotEquals(assignment.hashCode(), assignmentUnequalOwnedStandbyTasks.hashCode());
+        assertNotEquals(assignment.hashCode(), assignmentUnequalOwnedWarmupTasks.hashCode());
+    }
+
+    @Test
     public void shouldCopyAssignment() {
         final StreamsRebalanceData.Assignment assignment = new StreamsRebalanceData.Assignment(
+            Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 1)),
+            Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 2)),
+            Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 3)),
             Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 1)),
             Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 2)),
             Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 3)),

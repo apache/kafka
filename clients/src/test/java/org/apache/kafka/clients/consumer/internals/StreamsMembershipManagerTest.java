@@ -316,6 +316,7 @@ public class StreamsMembershipManagerTest {
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
                 activeTasks, Set.of(), Set.of(),
+                activeTasks, Set.of(), Set.of(),
                 expectedFullPartitionsToAssign, Set.of(), Set.of(),
                 0L
             );
@@ -347,6 +348,7 @@ public class StreamsMembershipManagerTest {
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecutedSetup =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
                 activeTasksSetup, Set.of(), Set.of(),
+                activeTasksSetup, Set.of(), Set.of(),
                 topicPartitions, Set.of(), Set.of(),
                 0L
             );
@@ -367,6 +369,7 @@ public class StreamsMembershipManagerTest {
         onTasksRevokedCallbackExecuted.complete(null);
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks, Set.of(), Set.of(),
                 activeTasks, Set.of(), Set.of(),
                 expectedFullPartitionsToAssign, Set.of(), Set.of(),
                 1L
@@ -397,6 +400,7 @@ public class StreamsMembershipManagerTest {
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecutedSetup =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
                 activeTasksSetup, Set.of(), Set.of(),
+                activeTasksSetup, Set.of(), Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
                 0L
             );
@@ -410,6 +414,7 @@ public class StreamsMembershipManagerTest {
         );
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks, Set.of(), Set.of(),
                 activeTasks, Set.of(), Set.of(),
                 expectedFullPartitionsToAssign, Set.of(), Set.of(),
                 1L
@@ -445,6 +450,7 @@ public class StreamsMembershipManagerTest {
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecutedSetup =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
                 activeTasksSetup, Set.of(), Set.of(),
+                activeTasksSetup, Set.of(), Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0), new TopicPartition(TOPIC_0, PARTITION_1)),
                 Set.of(), Set.of(),
                 0L
@@ -467,6 +473,7 @@ public class StreamsMembershipManagerTest {
         verifyInStateReconcilingBeforeOnTaskAssignedCallbackExecuted(expectedFullPartitionsToAssign, expectedNewPartitionsToAssign);
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks, Set.of(), Set.of(),
                 activeTasks, Set.of(), Set.of(),
                 expectedFullPartitionsToAssign, Set.of(), Set.of(),
                 1L
@@ -502,6 +509,7 @@ public class StreamsMembershipManagerTest {
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
                 activeTasks, Set.of(), Set.of(),
+                activeTasks, Set.of(), Set.of(),
                 expectedFullPartitionsToAssign, Set.of(), Set.of(),
                 0L
             );
@@ -535,6 +543,9 @@ public class StreamsMembershipManagerTest {
                 activeTasksSetup,
                 Set.of(),
                 Set.of(),
+                activeTasksSetup,
+                Set.of(),
+                Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)),
                 Set.of(),
                 Set.of(),
@@ -558,6 +569,9 @@ public class StreamsMembershipManagerTest {
         verifyInStateReconcilingBeforeOnTaskAssignedCallbackExecuted(expectedFullPartitionsToAssign, expectedNewPartitionsToAssign);
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                Set.of(),
+                standbyTasks,
+                Set.of(),
                 Set.of(),
                 standbyTasks,
                 Set.of(),
@@ -593,6 +607,9 @@ public class StreamsMembershipManagerTest {
                 activeTasksSetup,
                 Set.of(),
                 Set.of(),
+                activeTasksSetup,
+                Set.of(),
+                Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)),
                 Set.of(),
                 Set.of(),
@@ -621,6 +638,9 @@ public class StreamsMembershipManagerTest {
                 warmupTasks,
                 Set.of(),
                 Set.of(),
+                warmupTasks,
+                Set.of(),
+                Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_1)),
                 1L
             );
@@ -640,6 +660,9 @@ public class StreamsMembershipManagerTest {
 
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                Set.of(),
+                standbyTasks,
+                Set.of(),
                 Set.of(),
                 standbyTasks,
                 Set.of(),
@@ -674,6 +697,9 @@ public class StreamsMembershipManagerTest {
                 standbyTasksSetup,
                 Set.of(),
                 Set.of(),
+                standbyTasksSetup,
+                Set.of(),
+                Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)),
                 Set.of(),
                 0L
@@ -686,6 +712,9 @@ public class StreamsMembershipManagerTest {
 
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                Set.of(),
+                standbyTasks,
+                Set.of(),
                 Set.of(),
                 standbyTasks,
                 Set.of(),
@@ -721,6 +750,9 @@ public class StreamsMembershipManagerTest {
                 standbyTasksSetup,
                 Set.of(),
                 Set.of(),
+                standbyTasksSetup,
+                Set.of(),
+                Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)),
                 Set.of(),
                 0L
@@ -736,6 +768,9 @@ public class StreamsMembershipManagerTest {
         verifyInStateReconcilingBeforeOnTaskAssignedCallbackExecuted(expectedFullPartitionsToAssign, expectedNewPartitionsToAssign);
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                Set.of(),
+                standbyTasks,
+                Set.of(),
                 Set.of(),
                 standbyTasks,
                 Set.of(),
@@ -768,6 +803,9 @@ public class StreamsMembershipManagerTest {
                 standbyTasksSetup,
                 Set.of(),
                 Set.of(),
+                standbyTasksSetup,
+                Set.of(),
+                Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0), new TopicPartition(TOPIC_0, PARTITION_1)),
                 Set.of(),
                 0L
@@ -783,6 +821,9 @@ public class StreamsMembershipManagerTest {
         verifyInStateReconcilingBeforeOnTaskAssignedCallbackExecuted(expectedFullPartitionsToAssign, expectedNewPartitionsToAssign);
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                Set.of(),
+                standbyTasks,
+                Set.of(),
                 Set.of(),
                 standbyTasks,
                 Set.of(),
@@ -820,6 +861,9 @@ public class StreamsMembershipManagerTest {
                 standbyTasksSetup,
                 Set.of(),
                 Set.of(),
+                standbyTasksSetup,
+                Set.of(),
+                Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)),
                 Set.of(),
                 0L
@@ -833,6 +877,7 @@ public class StreamsMembershipManagerTest {
         verifyInStateReconcilingBeforeOnTaskAssignedCallbackExecuted(expectedFullPartitionsToAssign, expectedNewPartitionsToAssign);
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks, Set.of(), Set.of(),
                 activeTasks, Set.of(), Set.of(),
                 expectedFullPartitionsToAssign, Set.of(), Set.of(),
                 1L
@@ -860,6 +905,9 @@ public class StreamsMembershipManagerTest {
                 standbyTasksSetup,
                 Set.of(),
                 Set.of(),
+                standbyTasksSetup,
+                Set.of(),
+                Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)),
                 Set.of(),
                 0L
@@ -872,6 +920,9 @@ public class StreamsMembershipManagerTest {
 
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                Set.of(),
+                Set.of(),
+                warmupTasks,
                 Set.of(),
                 Set.of(),
                 warmupTasks,
@@ -900,6 +951,9 @@ public class StreamsMembershipManagerTest {
 
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                Set.of(),
+                Set.of(),
+                warmupTasks,
                 Set.of(),
                 Set.of(),
                 warmupTasks,
@@ -935,6 +989,9 @@ public class StreamsMembershipManagerTest {
                 warmupTasksSetup,
                 Set.of(),
                 Set.of(),
+                warmupTasksSetup,
+                Set.of(),
+                Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)),
                 0L
             );
@@ -946,6 +1003,9 @@ public class StreamsMembershipManagerTest {
 
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                Set.of(),
+                Set.of(),
+                warmupTasks,
                 Set.of(),
                 Set.of(),
                 warmupTasks,
@@ -982,6 +1042,9 @@ public class StreamsMembershipManagerTest {
                 warmupTasksSetup,
                 Set.of(),
                 Set.of(),
+                warmupTasksSetup,
+                Set.of(),
+                Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)),
                 0L
             );
@@ -993,6 +1056,9 @@ public class StreamsMembershipManagerTest {
 
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                Set.of(),
+                Set.of(),
+                warmupTasks,
                 Set.of(),
                 Set.of(),
                 warmupTasks,
@@ -1029,6 +1095,9 @@ public class StreamsMembershipManagerTest {
                 warmupTasksSetup,
                 Set.of(),
                 Set.of(),
+                warmupTasksSetup,
+                Set.of(),
+                Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0), new TopicPartition(TOPIC_0, PARTITION_1)),
                 0L
             );
@@ -1040,6 +1109,9 @@ public class StreamsMembershipManagerTest {
 
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                Set.of(),
+                Set.of(),
+                warmupTasks,
                 Set.of(),
                 Set.of(),
                 warmupTasks,
@@ -1081,6 +1153,9 @@ public class StreamsMembershipManagerTest {
                 warmupTasksSetup,
                 Set.of(),
                 Set.of(),
+                warmupTasksSetup,
+                Set.of(),
+                Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)),
                 0L
             );
@@ -1091,6 +1166,9 @@ public class StreamsMembershipManagerTest {
         final Set<TopicPartition> expectedFullPartitionsToAssign = Set.of(new TopicPartition(TOPIC_0, PARTITION_1));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks,
+                Set.of(),
+                Set.of(),
                 activeTasks,
                 Set.of(),
                 Set.of(),
@@ -1125,6 +1203,9 @@ public class StreamsMembershipManagerTest {
                 warmupTasksSetup,
                 Set.of(),
                 Set.of(),
+                warmupTasksSetup,
+                Set.of(),
+                Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)),
                 0L
             );
@@ -1136,6 +1217,9 @@ public class StreamsMembershipManagerTest {
 
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                Set.of(),
+                standbyTasks,
+                Set.of(),
                 Set.of(),
                 standbyTasks,
                 Set.of(),
@@ -1167,6 +1251,9 @@ public class StreamsMembershipManagerTest {
         final Set<TopicPartition> expectedFullPartitionsToAssign = Set.of(new TopicPartition(TOPIC_0, PARTITION_0));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks,
+                Set.of(),
+                Set.of(),
                 activeTasks,
                 Set.of(),
                 Set.of(),
@@ -1208,6 +1295,9 @@ public class StreamsMembershipManagerTest {
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecutedSetup =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasksSetup,
+                Set.of(),
+                Set.of(),
                 activeTasksSetup,
                 Set.of(),
                 Set.of(),
@@ -1264,6 +1354,9 @@ public class StreamsMembershipManagerTest {
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecutedSetup =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasksSetup,
+                Set.of(),
+                Set.of(),
                 activeTasksSetup,
                 Set.of(),
                 Set.of(),
@@ -1326,6 +1419,9 @@ public class StreamsMembershipManagerTest {
                 activeTasksSetup,
                 Set.of(),
                 Set.of(),
+                activeTasksSetup,
+                Set.of(),
+                Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)),
                 Set.of(),
                 Set.of(),
@@ -1382,6 +1478,9 @@ public class StreamsMembershipManagerTest {
                 activeTasksSetup,
                 Set.of(),
                 Set.of(),
+                activeTasksSetup,
+                Set.of(),
+                Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)),
                 Set.of(),
                 Set.of(),
@@ -1409,6 +1508,9 @@ public class StreamsMembershipManagerTest {
         membershipManager.maybeRejoinStaleMember();
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks,
+                Set.of(),
+                Set.of(),
                 activeTasks,
                 Set.of(),
                 Set.of(),
@@ -1445,6 +1547,9 @@ public class StreamsMembershipManagerTest {
                 activeTasksSetup,
                 Set.of(),
                 Set.of(),
+                activeTasksSetup,
+                Set.of(),
+                Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)),
                 Set.of(),
                 Set.of(),
@@ -1472,6 +1577,9 @@ public class StreamsMembershipManagerTest {
 
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks,
+                Set.of(),
+                Set.of(),
                 activeTasks,
                 Set.of(),
                 Set.of(),
@@ -1507,6 +1615,7 @@ public class StreamsMembershipManagerTest {
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecutedSetup =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks, Set.of(), Set.of(),
                 activeTasks, Set.of(), Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
                 0L
@@ -1609,6 +1718,9 @@ public class StreamsMembershipManagerTest {
                 activeTasks,
                 Set.of(),
                 Set.of(),
+                activeTasks,
+                Set.of(),
+                Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)),
                 Set.of(),
                 Set.of(),
@@ -1663,6 +1775,9 @@ public class StreamsMembershipManagerTest {
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecutedSetup =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks,
+                Set.of(),
+                Set.of(),
                 activeTasks,
                 Set.of(),
                 Set.of(),
@@ -1725,6 +1840,7 @@ public class StreamsMembershipManagerTest {
         final StreamsTasksAssignedEvent pendingAssignmentEvent =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
                 activeTasks, Set.of(), Set.of(),
+                activeTasks, Set.of(), Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
                 0L
             );
@@ -1746,6 +1862,7 @@ public class StreamsMembershipManagerTest {
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
         verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
             activeTasks, Set.of(), Set.of(),
+            activeTasks, Set.of(), Set.of(),
             Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
             0L
         );
@@ -1763,6 +1880,7 @@ public class StreamsMembershipManagerTest {
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecuted =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks, Set.of(), Set.of(),
                 activeTasks, Set.of(), Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
                 0L
@@ -1809,6 +1927,9 @@ public class StreamsMembershipManagerTest {
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecutedSetup =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasksSetup,
+                Set.of(),
+                Set.of(),
                 activeTasksSetup,
                 Set.of(),
                 Set.of(),
@@ -1884,6 +2005,9 @@ public class StreamsMembershipManagerTest {
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecutedSetup =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasksSetup,
+                Set.of(),
+                Set.of(),
                 activeTasksSetup,
                 Set.of(),
                 Set.of(),
@@ -2008,6 +2132,7 @@ public class StreamsMembershipManagerTest {
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
                 Set.of(), Set.of(), Set.of(),
                 Set.of(), Set.of(), Set.of(),
+                Set.of(), Set.of(), Set.of(),
                 0L
             );
         completeAssignment(onTasksAssignedCallbackExecuted);
@@ -2031,6 +2156,7 @@ public class StreamsMembershipManagerTest {
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecutedSetup =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks, Set.of(), Set.of(),
                 activeTasks, Set.of(), Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
                 0L
@@ -2072,6 +2198,7 @@ public class StreamsMembershipManagerTest {
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecutedSetup =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
                 activeTasks, Set.of(), Set.of(),
+                activeTasks, Set.of(), Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
                 0L
             );
@@ -2094,6 +2221,7 @@ public class StreamsMembershipManagerTest {
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecutedSetup =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks, Set.of(), Set.of(),
                 activeTasks, Set.of(), Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
                 0L
@@ -2216,6 +2344,7 @@ public class StreamsMembershipManagerTest {
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecutedSetup =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
                 activeTasks, Set.of(), Set.of(),
+                activeTasks, Set.of(), Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
                 0L
             );
@@ -2236,6 +2365,7 @@ public class StreamsMembershipManagerTest {
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecutedSetup =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks, Set.of(), Set.of(),
                 activeTasks, Set.of(), Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
                 0L
@@ -2332,6 +2462,7 @@ public class StreamsMembershipManagerTest {
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecutedSetup =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
                 activeTasksSetup, Set.of(), Set.of(),
+                activeTasksSetup, Set.of(), Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
                 0L
             );
@@ -2355,6 +2486,7 @@ public class StreamsMembershipManagerTest {
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecutedSetup =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
                 activeTasksSetup, Set.of(), Set.of(),
+                activeTasksSetup, Set.of(), Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
                 0L
             );
@@ -2376,6 +2508,7 @@ public class StreamsMembershipManagerTest {
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
         final StreamsTasksAssignedEvent onTasksAssignedCallbackExecutedSetup =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasksSetup, Set.of(), Set.of(),
                 activeTasksSetup, Set.of(), Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
                 0L
@@ -2652,6 +2785,9 @@ public class StreamsMembershipManagerTest {
             Set.of(),
             Set.of(),
             Set.of(),
+            Set.of(),
+            Set.of(),
+            Set.of(),
             Collections.emptySortedSet(),
             Set.of(),
             Set.of(),
@@ -2685,6 +2821,9 @@ public class StreamsMembershipManagerTest {
         membershipManager.poll(time.milliseconds());
 
         final StreamsTasksAssignedEvent tasksAssignedEvent = verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            Set.of(),
+            Set.of(),
+            Set.of(),
             Set.of(),
             Set.of(),
             Set.of(),
@@ -2724,6 +2863,9 @@ public class StreamsMembershipManagerTest {
             Set.of(),
             Set.of(),
             Set.of(),
+            Set.of(),
+            Set.of(),
+            Set.of(),
             Collections.emptySortedSet(),
             Set.of(),
             Set.of(),
@@ -2760,6 +2902,9 @@ public class StreamsMembershipManagerTest {
             Set.of(),
             Set.of(),
             Set.of(),
+            Set.of(),
+            Set.of(),
+            Set.of(),
             Collections.emptySortedSet(),
             Set.of(),
             Set.of(),
@@ -2787,6 +2932,9 @@ public class StreamsMembershipManagerTest {
         membershipManager.poll(time.milliseconds());
 
         final StreamsTasksAssignedEvent tasksAssignedEvent = verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            Set.of(),
+            Set.of(),
+            Set.of(),
             Set.of(),
             Set.of(),
             Set.of(),
@@ -2826,6 +2974,9 @@ public class StreamsMembershipManagerTest {
             Set.of(),
             Set.of(),
             Set.of(),
+            Set.of(),
+            Set.of(),
+            Set.of(),
             Collections.emptySortedSet(),
             Set.of(),
             Set.of(),
@@ -2853,6 +3004,9 @@ public class StreamsMembershipManagerTest {
         membershipManager.poll(time.milliseconds());
 
         final StreamsTasksAssignedEvent tasksAssignedEvent1 = verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            Set.of(),
+            Set.of(),
+            Set.of(),
             Set.of(),
             Set.of(),
             Set.of(),
@@ -2885,6 +3039,9 @@ public class StreamsMembershipManagerTest {
             Set.of(),
             Set.of(),
             Set.of(),
+            Set.of(),
+            Set.of(),
+            Set.of(),
             Collections.emptySortedSet(),
             Set.of(),
             Set.of(),
@@ -2908,6 +3065,7 @@ public class StreamsMembershipManagerTest {
         joining();
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
         acknowledging(verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            activeTasks, Set.of(), Set.of(),
             activeTasks, Set.of(), Set.of(),
             Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
             0L, true
@@ -2946,6 +3104,7 @@ public class StreamsMembershipManagerTest {
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
         acknowledging(verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
             activeTasks, Set.of(), Set.of(),
+            activeTasks, Set.of(), Set.of(),
             Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
             0L, true
         ));
@@ -2969,6 +3128,7 @@ public class StreamsMembershipManagerTest {
 
         verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
             activeTasks, Set.of(), Set.of(),
+            activeTasks, Set.of(), Set.of(),
             Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
             1L, false
         );
@@ -2987,6 +3147,7 @@ public class StreamsMembershipManagerTest {
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
         final StreamsTasksAssignedEvent tasksAssignedEvent =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks, Set.of(), Set.of(),
                 activeTasks, Set.of(), Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
                 0L, true
@@ -3017,6 +3178,7 @@ public class StreamsMembershipManagerTest {
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
         acknowledging(verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
             activeTasks, Set.of(), Set.of(),
+            activeTasks, Set.of(), Set.of(),
             Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
             0L, true
         ));
@@ -3030,6 +3192,7 @@ public class StreamsMembershipManagerTest {
         ));
         final StreamsTasksAssignedEvent tasksAssignedEvent =
             verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks, Set.of(), Set.of(),
                 activeTasks, Set.of(), Set.of(),
                 Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
                 1L, false
@@ -3059,6 +3222,7 @@ public class StreamsMembershipManagerTest {
         joining();
         reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
         acknowledging(verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            activeTasks, Set.of(), Set.of(),
             activeTasks, Set.of(), Set.of(),
             Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
             0L, true
@@ -3189,7 +3353,10 @@ public class StreamsMembershipManagerTest {
         assertFalse(membershipManager.isLeavingGroup());
     }
 
-    private StreamsTasksAssignedEvent verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(final Set<StreamsRebalanceData.TaskId> activeTasks,
+    private StreamsTasksAssignedEvent verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(final Set<StreamsRebalanceData.TaskId> ownedActiveTasks,
+                                                                                                            final Set<StreamsRebalanceData.TaskId> ownedStandbyTasks,
+                                                                                                            final Set<StreamsRebalanceData.TaskId> ownedWarmupTasks,
+                                                                                                            final Set<StreamsRebalanceData.TaskId> activeTasks,
                                                                                                             final Set<StreamsRebalanceData.TaskId> standbyTasks,
                                                                                                             final Set<StreamsRebalanceData.TaskId> warmupTasks,
                                                                                                             final Set<TopicPartition> assignedActivePartitions,
@@ -3197,13 +3364,17 @@ public class StreamsMembershipManagerTest {
                                                                                                             final Set<TopicPartition> assignedWarmupPartitions,
                                                                                                             final long localEpoch) {
         return verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            ownedActiveTasks, ownedStandbyTasks, ownedWarmupTasks,
             activeTasks, standbyTasks, warmupTasks,
             assignedActivePartitions, assignedStandbyPartitions, assignedWarmupPartitions,
             localEpoch, true
         );
     }
 
-    private StreamsTasksAssignedEvent verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(final Set<StreamsRebalanceData.TaskId> activeTasks,
+    private StreamsTasksAssignedEvent verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(final Set<StreamsRebalanceData.TaskId> ownedActiveTasks,
+                                                                                                            final Set<StreamsRebalanceData.TaskId> ownedStandbyTasks,
+                                                                                                            final Set<StreamsRebalanceData.TaskId> ownedWarmupTasks,
+                                                                                                            final Set<StreamsRebalanceData.TaskId> activeTasks,
                                                                                                             final Set<StreamsRebalanceData.TaskId> standbyTasks,
                                                                                                             final Set<StreamsRebalanceData.TaskId> warmupTasks,
                                                                                                             final Set<TopicPartition> assignedActivePartitions,
@@ -3214,6 +3385,7 @@ public class StreamsMembershipManagerTest {
         verify(backgroundEventHandler, times(++tasksAssignedAddCount)).add(tasksAssignedEventCaptor.capture());
         final StreamsTasksAssignedEvent streamsTasksAssignedEvent = tasksAssignedEventCaptor.getValue();
         final StreamsRebalanceData.Assignment expectedAssignment = new StreamsRebalanceData.Assignment(
+            ownedActiveTasks, ownedStandbyTasks, ownedWarmupTasks,
             activeTasks, standbyTasks, warmupTasks,
             assignedActivePartitions, assignedStandbyPartitions, assignedWarmupPartitions,
             localEpoch, isGroupReady
@@ -3252,6 +3424,7 @@ public class StreamsMembershipManagerTest {
                                               final Set<TopicPartition> activePartitions,
                                               final long localEpoch) {
         final StreamsRebalanceData.Assignment expectedAssignment = new StreamsRebalanceData.Assignment(
+            activeTasks, Set.of(), Set.of(),
             activeTasks, Set.of(), Set.of(),
             activePartitions, Set.of(), Set.of(),
             localEpoch, true

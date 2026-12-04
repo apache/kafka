@@ -175,6 +175,12 @@ public class StreamsRebalanceData {
 
         public static final Assignment EMPTY = new Assignment();
 
+        private final Set<TaskId> ownedActiveTasks;
+
+        private final Set<TaskId> ownedStandbyTasks;
+
+        private final Set<TaskId> ownedWarmupTasks;
+
         private final Set<TaskId> activeTasks;
 
         private final Set<TaskId> standbyTasks;
@@ -192,6 +198,9 @@ public class StreamsRebalanceData {
         private final long localEpoch;
 
         private Assignment() {
+            this.ownedActiveTasks = Set.of();
+            this.ownedStandbyTasks = Set.of();
+            this.ownedWarmupTasks = Set.of();
             this.activeTasks = Set.of();
             this.standbyTasks = Set.of();
             this.warmupTasks = Set.of();
@@ -202,7 +211,10 @@ public class StreamsRebalanceData {
             this.isGroupReady = false;
         }
 
-        public Assignment(final Set<TaskId> activeTasks,
+        public Assignment(final Set<TaskId> ownedActiveTasks,
+                          final Set<TaskId> ownedStandbyTasks,
+                          final Set<TaskId> ownedWarmupTasks,
+                          final Set<TaskId> activeTasks,
                           final Set<TaskId> standbyTasks,
                           final Set<TaskId> warmupTasks,
                           final Set<TopicPartition> assignedActivePartitions,
@@ -210,6 +222,9 @@ public class StreamsRebalanceData {
                           final Set<TopicPartition> assignedWarmupPartitions,
                           final long localEpoch,
                           final boolean isGroupReady) {
+            this.ownedActiveTasks = Set.copyOf(Objects.requireNonNull(ownedActiveTasks, "Owned active tasks cannot be null"));
+            this.ownedStandbyTasks = Set.copyOf(Objects.requireNonNull(ownedStandbyTasks, "Owned standby tasks cannot be null"));
+            this.ownedWarmupTasks = Set.copyOf(Objects.requireNonNull(ownedWarmupTasks, "Owned warmup tasks cannot be null"));
             this.activeTasks = Set.copyOf(Objects.requireNonNull(activeTasks, "Active tasks cannot be null"));
             this.standbyTasks = Set.copyOf(Objects.requireNonNull(standbyTasks, "Standby tasks cannot be null"));
             this.warmupTasks = Set.copyOf(Objects.requireNonNull(warmupTasks, "Warmup tasks cannot be null"));
@@ -218,6 +233,18 @@ public class StreamsRebalanceData {
             this.assignedWarmupPartitions = Set.copyOf(Objects.requireNonNull(assignedWarmupPartitions, "assigned warmup partitions cannot be null"));
             this.localEpoch = localEpoch;
             this.isGroupReady = isGroupReady;
+        }
+
+        public Set<TaskId> ownedActiveTasks() {
+            return ownedActiveTasks;
+        }
+
+        public Set<TaskId> ownedStandbyTasks() {
+            return ownedStandbyTasks;
+        }
+
+        public Set<TaskId> ownedWarmupTasks() {
+            return ownedWarmupTasks;
         }
 
         public Set<TaskId> activeTasks() {
@@ -252,6 +279,15 @@ public class StreamsRebalanceData {
             return localEpoch;
         }
 
+        public boolean isSameAssignment(Assignment that) {
+            return that != null
+                && Objects.equals(ownedActiveTasks, that.ownedActiveTasks)
+                && Objects.equals(ownedStandbyTasks, that.ownedStandbyTasks)
+                && Objects.equals(ownedWarmupTasks, that.ownedWarmupTasks)
+                && localEpoch == that.localEpoch
+                && isGroupReady == that.isGroupReady;
+        }
+
         @Override
         public boolean equals(final Object o) {
             if (this == o) {
@@ -261,7 +297,10 @@ public class StreamsRebalanceData {
                 return false;
             }
             final Assignment that = (Assignment) o;
-            return Objects.equals(activeTasks, that.activeTasks)
+            return Objects.equals(ownedActiveTasks, that.ownedActiveTasks)
+                && Objects.equals(ownedStandbyTasks, that.ownedStandbyTasks)
+                && Objects.equals(ownedWarmupTasks, that.ownedWarmupTasks)
+                && Objects.equals(activeTasks, that.activeTasks)
                 && Objects.equals(standbyTasks, that.standbyTasks)
                 && Objects.equals(warmupTasks, that.warmupTasks)
                 && Objects.equals(assignedActivePartitions, that.assignedActivePartitions)
@@ -273,17 +312,44 @@ public class StreamsRebalanceData {
 
         @Override
         public int hashCode() {
-            return Objects.hash(activeTasks, standbyTasks, warmupTasks, assignedActivePartitions, assignedStandbyPartitions, assignedWarmupPartitions, localEpoch, isGroupReady);
+            return Objects.hash(
+                ownedActiveTasks,
+                ownedStandbyTasks,
+                ownedWarmupTasks,
+                activeTasks,
+                standbyTasks,
+                warmupTasks,
+                assignedActivePartitions,
+                assignedStandbyPartitions,
+                assignedWarmupPartitions,
+                localEpoch,
+                isGroupReady
+            );
         }
 
         public Assignment copy() {
-            return new Assignment(activeTasks, standbyTasks, warmupTasks, assignedActivePartitions, assignedStandbyPartitions, assignedWarmupPartitions, localEpoch, isGroupReady);
+            return new Assignment(
+                ownedActiveTasks,
+                ownedStandbyTasks,
+                ownedWarmupTasks,
+                activeTasks,
+                standbyTasks,
+                warmupTasks,
+                assignedActivePartitions,
+                assignedStandbyPartitions,
+                assignedWarmupPartitions,
+                localEpoch,
+                isGroupReady
+            );
         }
 
         @Override
         public String toString() {
             return "Assignment{" +
-                "activeTasks=" + activeTasks +
+                "ownedActiveTasks=" + ownedActiveTasks +
+                ", ownedStandbyTasks=" + ownedStandbyTasks +
+                ", ownedWarmupTasks=" + ownedWarmupTasks +
+                ", activeTasks=" + activeTasks +
                 ", standbyTasks=" + standbyTasks +
                 ", warmupTasks=" + warmupTasks +
                 ", assignedActivePartitions=" + assignedActivePartitions +
