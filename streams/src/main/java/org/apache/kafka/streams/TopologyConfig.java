@@ -305,9 +305,7 @@ public final class TopologyConfig extends AbstractConfig {
         }
 
         ensureExplicitInternalResourceNaming = globalAppConfigs.getBoolean(ENSURE_EXPLICIT_INTERNAL_RESOURCE_NAMING_CONFIG);
-        this.transactionalStateStoresEnabled = Boolean.parseBoolean(
-            String.valueOf(globalAppConfigs.originals()
-                .getOrDefault(StreamsConfig.TRANSACTIONAL_STATE_STORES_CONFIG, "false")));
+        this.transactionalStateStoresEnabled = globalAppConfigs.getBoolean(StreamsConfig.TRANSACTIONAL_STATE_STORES_CONFIG);
     }
 
     @SuppressWarnings("deprecation")

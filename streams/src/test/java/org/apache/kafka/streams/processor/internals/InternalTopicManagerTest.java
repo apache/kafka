@@ -1249,6 +1249,35 @@ public class InternalTopicManagerTest {
     }
 
     @Test
+    public void shouldIgnoreWhitespaceInTopicConfigsWhenValidating() {
+        final Map<String, String> windowedConfig = windowedChangelogConfig(1000);
+        windowedConfig.put(TopicConfig.RETENTION_MS_CONFIG, " 1000");
+        setupTopicInMockAdminClient(topic1, windowedConfig);
+        final Map<String, String> versionedConfig = versionedChangelogConfig(1000);
+        versionedConfig.put(TopicConfig.MIN_COMPACTION_LAG_MS_CONFIG, "1000 ");
+        setupTopicInMockAdminClient(topic2, versionedConfig);
+        final Map<String, String> repartitionConfig = repartitionTopicConfig();
+        repartitionConfig.put(TopicConfig.RETENTION_MS_CONFIG, " -1");
+        setupTopicInMockAdminClient(topic3, repartitionConfig);
+
+        final InternalTopicConfig windowed = new WindowedChangelogTopicConfig(
+            topic1, mkMap(mkEntry(TopicConfig.RETENTION_MS_CONFIG, "1000 ")), 10);
+        windowed.setNumberOfPartitions(1);
+        final InternalTopicConfig versioned = new VersionedChangelogTopicConfig(
+            topic2, mkMap(mkEntry(TopicConfig.MIN_COMPACTION_LAG_MS_CONFIG, " 1000")), 12);
+        versioned.setNumberOfPartitions(1);
+
+        final ValidationResult validationResult = internalTopicManager.validate(mkMap(
+            mkEntry(topic1, windowed),
+            mkEntry(topic2, versioned),
+            mkEntry(topic3, setupRepartitionTopicConfig(topic3, 1))
+        ));
+
+        assertTrue(validationResult.missingTopics().isEmpty());
+        assertEquals(Map.of(), validationResult.misconfigurationsForTopics());
+    }
+
+    @Test
     public void shouldReportMisconfigurationsOfCleanupPolicyForVersionedChangelogTopics() {
         final long compactionLagMs = 1000;
         final long shorterCompactionLagMs = 900;

@@ -851,6 +851,80 @@ public class ReplicationControlManagerTest {
         assertEquals(3, replicationControl.getTopicEffectiveMinIsr("foo"));
     }
 
+    @ParameterizedTest
+    @CsvSource(ignoreLeadingAndTrailingWhitespace = false, value = {
+        "TOPIC,foo,2", "TOPIC,foo,' 2'", "TOPIC,foo,'2 '", "TOPIC,foo,'\t2'",
+        "BROKER,,2", "BROKER,,' 2'", "BROKER,,'2 '",
+        "BROKER,0,2", "BROKER,0,' 2'"
+    })
+    public void testEffectiveMinIsrIgnoresSurroundingWhitespace(ConfigResource.Type type, String name, String value) {
+        ReplicationControlTestContext ctx = new ReplicationControlTestContext.Builder().build();
+        ctx.registerBrokers(0, 1, 2);
+        ctx.unfenceBrokers(0, 1, 2);
+        ctx.createTestTopic("foo", new int[][]{new int[]{0, 1, 2}});
+        ctx.configurationControl.replay(new ConfigRecord().
+            setResourceType(type.id()).
+            setResourceName(name == null ? "" : name).
+            setName(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG).
+            setValue(value));
+        assertEquals(2, ctx.replicationControl.getTopicEffectiveMinIsr("foo"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"garbage", "", " ", "1.5", "${env:MIN_ISR}"})
+    public void testInvalidStoredMinIsrFallsBackToStaticConfig(String value) {
+        ReplicationControlTestContext ctx = new ReplicationControlTestContext.Builder().
+            setStaticConfig(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, "2").
+            build();
+        ctx.registerBrokers(0, 1, 2);
+        ctx.unfenceBrokers(0, 1, 2);
+        Uuid fooId = ctx.createTestTopic("foo", new int[][]{new int[]{0, 1, 2}}).topicId();
+        ctx.configurationControl.replay(new ConfigRecord().
+            setResourceType(ConfigResource.Type.BROKER.id()).
+            setResourceName("").
+            setName(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG).
+            setValue(value));
+        assertEquals(2, ctx.replicationControl.getTopicEffectiveMinIsr("foo"));
+        ctx.fenceBrokers(0);
+        assertEquals(1, ctx.replicationControl.getPartition(fooId, 0).leader);
+    }
+
+    @Test
+    public void testBrokerIsFencedWhenStoredMinIsrHasWhitespace() {
+        ReplicationControlTestContext ctx = new ReplicationControlTestContext.Builder().build();
+        ctx.registerBrokers(0, 1, 2);
+        ctx.unfenceBrokers(0, 1, 2);
+        Uuid fooId = ctx.createTestTopic("foo", new int[][]{new int[]{0, 1, 2}}).topicId();
+        assertEquals(0, ctx.replicationControl.getPartition(fooId, 0).leader);
+        ctx.configurationControl.replay(new ConfigRecord().
+            setResourceType(ConfigResource.Type.TOPIC.id()).
+            setResourceName("foo").
+            setName(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG).
+            setValue(" 1"));
+        ctx.fenceBrokers(0);
+        assertEquals(1, ctx.replicationControl.getPartition(fooId, 0).leader);
+    }
+
+    @ParameterizedTest
+    @CsvSource(ignoreLeadingAndTrailingWhitespace = false, value = {
+        "true,true", "' true',true", "'true ',true", "' TRUE',true",
+        "false,false", "' false',false", "'',false", "garbage,false"
+    })
+    public void testUncleanLeaderElectionEnabledParsing(String value, boolean expected) {
+        ReplicationControlTestContext ctx = new ReplicationControlTestContext.Builder().build();
+        for (ConfigResource resource : List.of(
+            new ConfigResource(ConfigResource.Type.TOPIC, "foo"),
+            new ConfigResource(ConfigResource.Type.BROKER, ""))) {
+            ctx.configurationControl.replay(new ConfigRecord().
+                setResourceType(resource.type().id()).
+                setResourceName(resource.name()).
+                setName(TopicConfig.UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG).
+                setValue(value));
+            String topic = resource.type() == ConfigResource.Type.TOPIC ? "foo" : "bar";
+            assertEquals(expected, ctx.configurationControl.uncleanLeaderElectionEnabledForTopic(topic));
+        }
+    }
+
     @Test
     public void testEligibleLeaderReplicas_CleanElection() {
         ReplicationControlTestContext ctx = new ReplicationControlTestContext.Builder()

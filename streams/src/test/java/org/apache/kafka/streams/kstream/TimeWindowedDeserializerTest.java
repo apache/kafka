@@ -80,6 +80,16 @@ public class TimeWindowedDeserializerTest {
         }
     }
 
+    @Test
+    public void shouldIgnoreWhitespaceInWindowSizeMsConfig() {
+        props.put(TimeWindowedDeserializer.WINDOW_SIZE_MS_CONFIG, " 500 ");
+        props.put(TimeWindowedDeserializer.WINDOWED_INNER_DESERIALIZER_CLASS, Serdes.ByteArraySerde.class.getName());
+        try (final TimeWindowedDeserializer<?> deserializer = new TimeWindowedDeserializer<>()) {
+            deserializer.configure(props, false);
+            assertEquals(500L, deserializer.getWindowSize());
+        }
+    }
+
     @Deprecated
     @Test
     public void shouldHaveSameConfigNameForWindowSizeMs() {

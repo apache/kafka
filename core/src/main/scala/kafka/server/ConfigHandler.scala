@@ -21,6 +21,7 @@ import java.util.{Collections, Properties}
 import org.apache.kafka.server.quota.QuotaFactory.QuotaManagers
 import kafka.utils.Logging
 import org.apache.kafka.server.config.QuotaConfig
+import org.apache.kafka.common.config.ConfigDef
 import org.apache.kafka.common.metrics.Quota._
 import org.apache.kafka.coordinator.group.GroupCoordinator
 import org.apache.kafka.server.ClientMetricsManager
@@ -156,10 +157,13 @@ class BrokerConfigHandler(private val brokerConfig: KafkaConfig,
     val updatedDynamicBrokerConfigs = brokerConfig.dynamicConfig.currentDynamicBrokerConfigs
     val updatedDynamicDefaultConfigs = brokerConfig.dynamicConfig.currentDynamicDefaultConfigs
 
+    def parseLong(prop: String, value: String): Long =
+      ConfigDef.parseType(prop, value, ConfigDef.Type.LONG).asInstanceOf[Long]
+
     def getOrDefault(prop: String): Long = updatedDynamicBrokerConfigs get prop match {
-      case Some(value) => value.toLong
+      case Some(value) => parseLong(prop, value)
       case None => updatedDynamicDefaultConfigs get prop match {
-        case Some(defaultValue) => defaultValue.toLong
+        case Some(defaultValue) => parseLong(prop, defaultValue)
         case None => QuotaConfig.QUOTA_BYTES_PER_SECOND_DEFAULT
       }
     }

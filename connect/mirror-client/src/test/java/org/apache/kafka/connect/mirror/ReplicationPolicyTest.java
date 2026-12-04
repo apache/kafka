@@ -68,6 +68,15 @@ public class ReplicationPolicyTest {
     }
 
     @Test
+    public void internalTopicSeparatorEnabled_shouldIgnoreWhitespace() {
+        Map<String, Object> config =  new HashMap<>();
+        config.put(MirrorClientConfig.REPLICATION_POLICY_SEPARATOR, "__");
+        config.put(MirrorClientConfig.INTERNAL_TOPIC_SEPARATOR_ENABLED, " true ");
+        DEFAULT_REPLICATION_POLICY.configure(config);
+        assertEquals("mm2-offset-syncs__CLUSTER__internal", DEFAULT_REPLICATION_POLICY.offsetSyncsTopic("CLUSTER"));
+    }
+
+    @Test
     public void checkpointsTopic_shouldBeEffectedByInternalTopicSeparatorEnabled() {
         Map<String, Object> config =  new HashMap<>();
         config.put(MirrorClientConfig.REPLICATION_POLICY_SEPARATOR, "__");
