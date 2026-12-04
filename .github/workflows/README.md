@@ -74,9 +74,9 @@ opened by non-committers.
   PRs that have not been reviewed after 7 days. Also includes a cron job to 
   remove the `triage` and `needs-attention` labels from PRs which have been reviewed. 
 
-[pr-opened-signal.yml](pr-opened-signal.yml) and [pr-synchronized-signal.yml](pr-synchronized-signal.yml)
-listen for pull request events. The labeler runs from the default branch when either
-signal is requested, so it can label fork PRs while the signal is awaiting approval.
+pr-update.yml runs from the default branch, so it can label fork PRs while their runs are
+awaiting approval. The labeler runs when the CI workflow of a PR is requested, and the
+`triage` label is added when [pr-opened-signal.yml](pr-opened-signal.yml) is requested.
 
 For committers to avoid having this label added, their membership in the ASF GitHub
 organization must be public. Here are the steps to take:

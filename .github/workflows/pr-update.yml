@@ -15,8 +15,10 @@
 
 name: Pull Request
 on:
+  # The labeler runs when the CI workflow of a PR is requested. The triage label is added when
+  # "Pull Request Opened" is requested, because a CI run does not tell whether the PR was opened.
   workflow_run:
-    workflows: [Pull Request Opened, Pull Request Synchronized]
+    workflows: [CI, Pull Request Opened]
     types: [requested]
 
 permissions: {}
@@ -69,6 +71,7 @@ jobs:
     name: Labeler
     needs: find-pr
     if: |
+      github.event.workflow_run.name == 'CI' &&
       needs.find-pr.outputs.number != '' &&
       needs.find-pr.outputs.current-head == 'true'
     permissions:
