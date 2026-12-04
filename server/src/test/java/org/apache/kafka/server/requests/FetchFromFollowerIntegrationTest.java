@@ -54,7 +54,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -159,55 +158,54 @@ public class FetchFromFollowerIntegrationTest {
     }
 
     @ClusterTest
-    public void testFetchFromFollowerWithRoll(ClusterInstance cluster) throws Exception {
-        for (GroupProtocol groupProtocol : cluster.supportedGroupProtocols()) {
-            verifyFetchFromFollowerWithRoll(cluster, groupProtocol);
-        }
+    public void testFetchFromFollowerWithRollWithClassicProtocol(ClusterInstance cluster) throws Exception {
+        verifyFetchFromFollowerWithRoll(cluster, GroupProtocol.CLASSIC);
+    }
+
+    @ClusterTest
+    public void testFetchFromFollowerWithRollWithConsumerProtocol(ClusterInstance cluster) throws Exception {
+        verifyFetchFromFollowerWithRoll(cluster, GroupProtocol.CONSUMER);
     }
 
     private void verifyFetchFromFollowerWithRoll(ClusterInstance cluster, GroupProtocol groupProtocol) throws Exception {
-        // Each protocol gets its own topic and group ids so that the iterations of
-        // testFetchFromFollowerWithRoll, which share a single cluster, stay independent.
-        String protocolName = groupProtocol.name().toLowerCase(Locale.ROOT);
-        String topic = TOPIC + "-" + protocolName;
-        cluster.createTopicWithAssignment(topic, Map.of(0, List.of(LEADER_BROKER_ID, FOLLOWER_BROKER_ID)));
-        TestUtils.awaitLeaderChange(cluster, new TopicPartition(topic, 0), Optional.empty());
+        cluster.createTopicWithAssignment(TOPIC, Map.of(0, List.of(LEADER_BROKER_ID, FOLLOWER_BROKER_ID)));
+        TestUtils.awaitLeaderChange(cluster, new TopicPartition(TOPIC, 0), Optional.empty());
 
         // Create consumer with client.rack = follower id.
         var consumerProps = new HashMap<String, Object>();
         consumerProps.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, cluster.bootstrapServers());
-        consumerProps.put(ConsumerConfig.GROUP_ID_CONFIG, "test-group-" + protocolName);
+        consumerProps.put(ConsumerConfig.GROUP_ID_CONFIG, "test-group");
         consumerProps.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
         consumerProps.put(ConsumerConfig.CLIENT_RACK_CONFIG, String.valueOf(FOLLOWER_BROKER_ID));
         consumerProps.put(ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name());
 
         try (Consumer<byte[], byte[]> consumer = cluster.consumer(consumerProps)) {
-            consumer.subscribe(List.of(topic));
+            consumer.subscribe(List.of(TOPIC));
 
             // Wait until preferred replica is set to follower.
             waitForCondition(
-                    () -> getPreferredReplica(cluster, topic) == FOLLOWER_BROKER_ID,
-                    "Preferred replica is not set to follower for " + protocolName
+                    () -> getPreferredReplica(cluster, TOPIC) == FOLLOWER_BROKER_ID,
+                    "Preferred replica is not set to follower"
             );
 
             // Produce and consume.
-            produceMessages(cluster, topic, 1);
+            produceMessages(cluster, TOPIC, 1);
             consumeRecords(consumer, 1);
 
             // Shutdown follower, produce and consume should work.
             cluster.shutdownBroker(FOLLOWER_BROKER_ID);
-            produceMessages(cluster, topic, 1);
+            produceMessages(cluster, TOPIC, 1);
             consumeRecords(consumer, 1);
 
             // Start the follower and wait until preferred replica is set to follower.
             cluster.startBroker(FOLLOWER_BROKER_ID);
             waitForCondition(
-                    () -> getPreferredReplica(cluster, topic) == FOLLOWER_BROKER_ID,
-                    "Preferred replica is not set to follower after restart for " + protocolName
+                    () -> getPreferredReplica(cluster, TOPIC) == FOLLOWER_BROKER_ID,
+                    "Preferred replica is not set to follower after restart"
             );
 
             // Produce and consume should still work.
-            produceMessages(cluster, topic, 1);
+            produceMessages(cluster, TOPIC, 1);
             consumeRecords(consumer, 1);
         }
     }
