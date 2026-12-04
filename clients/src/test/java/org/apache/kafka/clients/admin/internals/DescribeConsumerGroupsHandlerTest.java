@@ -60,6 +60,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import static java.util.Collections.emptyList;
+import static java.util.Collections.emptyMap;
 import static java.util.Collections.emptySet;
 import static java.util.Collections.singleton;
 import static java.util.Collections.singletonList;
@@ -287,6 +288,35 @@ public class DescribeConsumerGroupsHandlerTest {
                 ConsumerGroupState.STABLE,
                 coordinator);
         assertCompleted(handleClassicGroupWithError(Errors.NONE, ""), expected);
+    }
+
+    @Test
+    public void testHandleClassicGroupResponseWithMalformedAssignment() {
+        DescribeGroupsResponse response = buildResponse(Errors.NONE, "");
+        DescribedGroup group = response.data().groups().get(0);
+        // Version 0 followed by a bogus array length, as seen with custom assignment formats.
+        group.members().get(0).setMemberAssignment(new byte[]{0, 0, 0x71, 0x75, 0x69, 0x63, 0x6b});
+        List<DescribedGroupMember> groupMembers = new ArrayList<>(group.members());
+        groupMembers.add(new DescribedGroupMember()
+            .setClientHost("host")
+            .setClientId("clientId2")
+            .setMemberId("memberId2")
+            .setMemberAssignment(ConsumerProtocol.serializeAssignment(
+                new Assignment(new ArrayList<>(tps))).array()));
+        group.setMembers(groupMembers);
+
+        DescribeConsumerGroupsHandler handler = new DescribeConsumerGroupsHandler(true, logContext);
+        AdminApiHandler.ApiResult<CoordinatorKey, ConsumerGroupDescription> result =
+            handler.handleResponse(coordinator, singleton(CoordinatorKey.byGroupId(groupId1)), response);
+
+        assertEquals(emptyMap(), result.failedKeys);
+        ConsumerGroupDescription description = result.completedKeys.get(CoordinatorKey.byGroupId(groupId1));
+        List<MemberDescription> members = new ArrayList<>(description.members());
+        assertEquals(2, members.size());
+        assertEquals("memberId", members.get(0).consumerId());
+        assertEquals(emptySet(), members.get(0).assignment().topicPartitions());
+        assertEquals("memberId2", members.get(1).consumerId());
+        assertEquals(tps, members.get(1).assignment().topicPartitions());
     }
 
     @Test

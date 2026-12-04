@@ -28,6 +28,7 @@ import org.apache.kafka.common.acl.AclOperation;
 import org.apache.kafka.common.message.DescribeGroupsRequestData;
 import org.apache.kafka.common.message.DescribeGroupsResponseData;
 import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.protocol.types.SchemaException;
 import org.apache.kafka.common.requests.AbstractResponse;
 import org.apache.kafka.common.requests.DescribeGroupsRequest;
 import org.apache.kafka.common.requests.DescribeGroupsResponse;
@@ -128,8 +129,16 @@ public class DescribeClassicGroupsHandler extends AdminApiHandler.Batched<Coordi
                 Set<TopicPartition> partitions = Collections.emptySet();
                 if (isConsumerGroup && groupMember.memberAssignment().length > 0) {
                     // We can only deserialize the assignment for a classic consumer group
-                    final Assignment assignment = ConsumerProtocol.deserializeAssignment(ByteBuffer.wrap(groupMember.memberAssignment()));
-                    partitions = new HashSet<>(assignment.partitions());
+                    try {
+                        final Assignment assignment = ConsumerProtocol.deserializeAssignment(ByteBuffer.wrap(groupMember.memberAssignment()));
+                        partitions = new HashSet<>(assignment.partitions());
+                    } catch (SchemaException e) {
+                        // A member may use a custom assignment format which cannot be parsed
+                        // with the consumer protocol. Do not fail the whole describe call.
+                        log.warn("Failed to deserialize the assignment of member {} in group {}. " +
+                            "Reporting an empty assignment for this member.",
+                            groupMember.memberId(), groupIdKey.idValue, e);
+                    }
                 }
                 memberDescriptions.add(new MemberDescription(
                     groupMember.memberId(),
