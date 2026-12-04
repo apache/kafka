@@ -997,6 +997,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(warmupTaskId), // this is technically incorrect, but ensures that `acceptable.recovery.lag == -1` is tested correctly
             Set.of(),
             Set.of(),
+            Set.of(warmupTaskId), // this is technically incorrect, but ensures that `acceptable.recovery.lag == -1` is tested correctly
+            Set.of(),
+            Set.of(),
             Set.of(new TopicPartition(SOURCE_TOPIC_1, warmupTaskId.partitionId())),
             1L,
             true
@@ -1045,6 +1048,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
             () -> Map.of(warmupTaskId, 1000L)
         );
         rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
+            Set.of(),
+            Set.of(),
+            Set.of(warmupTaskId),
             Set.of(),
             Set.of(),
             Set.of(warmupTaskId),
@@ -1145,6 +1151,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(hotWarmup, coldWarmup),
             Set.of(),
             Set.of(),
+            Set.of(hotWarmup, coldWarmup),
+            Set.of(),
+            Set.of(),
             Set.of(new TopicPartition(SOURCE_TOPIC_1, hotWarmup.partitionId()), new TopicPartition(SOURCE_TOPIC_3, coldWarmup.partitionId())),
             1L,
             true
@@ -1217,6 +1226,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(standbyTask),
             Set.of(warmupTask),
             Set.of(),
+            Set.of(standbyTask),
+            Set.of(warmupTask),
+            Set.of(),
             Set.of(new TopicPartition(SOURCE_TOPIC_1, standbyTask.partitionId())),
             Set.of(new TopicPartition(SOURCE_TOPIC_3, warmupTask.partitionId())),
             1L,
@@ -1278,6 +1290,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(warmupTaskId),
             Set.of(),
             Set.of(),
+            Set.of(warmupTaskId),
+            Set.of(),
+            Set.of(),
             Set.of(new TopicPartition(SOURCE_TOPIC_1, warmupTaskId.partitionId())),
             1L,
             true
@@ -1320,6 +1335,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
             () -> endOffsets
         );
         rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
+            Set.of(),
+            Set.of(),
+            Set.of(warmupTaskId),
             Set.of(),
             Set.of(),
             Set.of(warmupTaskId),
@@ -1395,6 +1413,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(activeTaskId),
             Set.of(),
             Set.of(),
+            Set.of(activeTaskId),
+            Set.of(),
+            Set.of(),
             Set.of(
                 new TopicPartition(SOURCE_TOPIC_1, activeTaskId.partitionId()),
                 new TopicPartition(SOURCE_TOPIC_2, activeTaskId.partitionId()),
@@ -1448,6 +1469,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
             endOffsets::get
         );
         rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
+            Set.of(activeTaskId),
+            Set.of(),
+            Set.of(),
             Set.of(activeTaskId),
             Set.of(),
             Set.of(),
@@ -1526,6 +1550,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
             () -> Map.of(standbyTaskId, 1000L)
         );
         rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
+            Set.of(activeTaskId),
+            Set.of(standbyTaskId),
+            Set.of(),
             Set.of(activeTaskId),
             Set.of(standbyTaskId),
             Set.of(),
@@ -1630,6 +1657,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
         // unchanged, so nothing is sent. The interval timer must stay at 0 (not advance to 500).
         time.sleep(500);
         rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
+            Set.of(task), // moved from standby to active so the assignment differs -> assignmentChanged
+            Set.of(),
+            Set.of(),     // no warmups, so hasAtLeastOneHotWarmupTask cannot be a trigger later
             Set.of(task), // moved from standby to active so the assignment differs -> assignmentChanged
             Set.of(),
             Set.of(),     // no warmups, so hasAtLeastOneHotWarmupTask cannot be a trigger later
@@ -1780,6 +1810,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(warmup),
             Set.of(),
             Set.of(),
+            Set.of(warmup),
+            Set.of(),
+            Set.of(),
             Set.of(new TopicPartition(SOURCE_TOPIC_1, warmup.partitionId())),
             1L,
             true
@@ -1836,6 +1869,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(standbyTaskId),
             Set.of(),
             Set.of(),
+            Set.of(standbyTaskId),
+            Set.of(),
+            Set.of(),
             Set.of(new TopicPartition(SOURCE_TOPIC_1, standbyTaskId.partitionId())),
             Set.of(),
             1L,
@@ -1871,6 +1907,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(warmupTaskId),
             Set.of(),
             Set.of(),
+            Set.of(warmupTaskId),
+            Set.of(),
+            Set.of(),
             Set.of(new TopicPartition(SOURCE_TOPIC_1, warmupTaskId.partitionId())),
             1L,
             true
@@ -1896,6 +1935,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
             () -> endOffsets
         );
         rebalanceData.setReconciledAssignment(new StreamsRebalanceData.Assignment(
+            Set.of(activeTaskId),
+            Set.of(),
+            Set.of(),
             Set.of(activeTaskId),
             Set.of(),
             Set.of(),
@@ -2038,22 +2080,25 @@ class StreamsGroupHeartbeatRequestManagerTest {
         assertEquals(List.of(), joiningRequestData.standbyTasks());
         assertEquals(List.of(), joiningRequestData.warmupTasks());
 
+        Set<StreamsRebalanceData.TaskId> activeTasks = Set.of(
+            new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 0),
+            new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 1),
+            new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_2, 2)
+        );
+        Set<StreamsRebalanceData.TaskId> standbyTasks = Set.of(
+            new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 2)
+        );
+        Set<StreamsRebalanceData.TaskId> warmupTasks = Set.of(
+            new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 3),
+            new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 4),
+            new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 5)
+        );
+
         when(membershipManager.state()).thenReturn(memberState);
         streamsRebalanceData.setReconciledAssignment(
             new StreamsRebalanceData.Assignment(
-                Set.of(
-                    new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 0),
-                    new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 1),
-                    new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_2, 2)
-                ),
-                Set.of(
-                    new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 2)
-                ),
-                Set.of(
-                    new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 3),
-                    new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 4),
-                    new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 5)
-                ),
+                activeTasks, standbyTasks, warmupTasks,
+                activeTasks, standbyTasks, warmupTasks,
                 Set.of(
                     new TopicPartition(SOURCE_TOPIC_1, 0),
                     new TopicPartition(SOURCE_TOPIC_1, 1),
@@ -2119,6 +2164,14 @@ class StreamsGroupHeartbeatRequestManagerTest {
                 Set.of(
                 ),
                 Set.of(
+                    new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 0)
+                ),
+                Set.of(
+                    new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 2)
+                ),
+                Set.of(
+                ),
+                Set.of(
                     new TopicPartition(SOURCE_TOPIC_1, 0),
                     new TopicPartition(SOURCE_TOPIC_2, 0),
                     new TopicPartition(REPARTITION_SOURCE_TOPIC_1, 0),
@@ -2160,6 +2213,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
 
         // A new local epoch must resend all owned tasks even when the assignment contents are unchanged.
         final StreamsRebalanceData.Assignment assignmentWithNewEpoch = new StreamsRebalanceData.Assignment(
+            assignment.ownedActiveTasks(),
+            assignment.ownedStandbyTasks(),
+            assignment.ownedWarmupTasks(),
             assignment.activeTasks(),
             assignment.standbyTasks(),
             assignment.warmupTasks(),
@@ -2225,15 +2281,18 @@ class StreamsGroupHeartbeatRequestManagerTest {
                     case ACTIVE:
                         return new StreamsRebalanceData.Assignment(
                             tasksOfChangingRole, otherStandbyTasks, otherWarmupTasks,
+                            tasksOfChangingRole, otherStandbyTasks, otherWarmupTasks,
                             changingPartitions, otherStandbyPartitions, otherWarmupPartitions,
                             1L, true);
                     case STANDBY:
                         return new StreamsRebalanceData.Assignment(
                             otherActiveTasks, tasksOfChangingRole, otherWarmupTasks,
+                            otherActiveTasks, tasksOfChangingRole, otherWarmupTasks,
                             otherActivePartitions, changingPartitions, otherWarmupPartitions,
                             1L, true);
                     default:
                         return new StreamsRebalanceData.Assignment(
+                            otherActiveTasks, otherStandbyTasks, tasksOfChangingRole,
                             otherActiveTasks, otherStandbyTasks, tasksOfChangingRole,
                             otherActivePartitions, otherStandbyPartitions, changingPartitions,
                             1L, true);
@@ -2264,9 +2323,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
         assertNotNull(actual.activeTasks(), "active tasks were not reported");
         assertNotNull(actual.standbyTasks(), "standby tasks were not reported");
         assertNotNull(actual.warmupTasks(), "warm-up tasks were not reported");
-        assertTaskIdsEquals(toTaskIds(expected.activeTasks()), actual.activeTasks());
-        assertTaskIdsEquals(toTaskIds(expected.standbyTasks()), actual.standbyTasks());
-        assertTaskIdsEquals(toTaskIds(expected.warmupTasks()), actual.warmupTasks());
+        assertTaskIdsEquals(toTaskIds(expected.ownedActiveTasks()), actual.activeTasks());
+        assertTaskIdsEquals(toTaskIds(expected.ownedStandbyTasks()), actual.standbyTasks());
+        assertTaskIdsEquals(toTaskIds(expected.ownedWarmupTasks()), actual.warmupTasks());
     }
 
     private static List<StreamsGroupHeartbeatRequestData.TaskIds> toTaskIds(
@@ -2300,6 +2359,19 @@ class StreamsGroupHeartbeatRequestManagerTest {
         when(membershipManager.state()).thenReturn(memberState);
         streamsRebalanceData.setReconciledAssignment(
             new StreamsRebalanceData.Assignment(
+                Set.of(
+                    new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 0),
+                    new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 1),
+                    new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_2, 2)
+                ),
+                Set.of(
+                    new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 2)
+                ),
+                Set.of(
+                    new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 3),
+                    new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 4),
+                    new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 5)
+                ),
                 Set.of(
                     new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 0),
                     new StreamsRebalanceData.TaskId(SUBTOPOLOGY_NAME_1, 1),
