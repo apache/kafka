@@ -139,10 +139,10 @@ class StreamsBrokerBounceTest(Test):
                       'configs': {"min.insync.replicas": 2} },
             'avg' : { 'partitions': self.partitions, 'replication-factor': self.replication,
                       'configs': {"min.insync.replicas": 2} },
-            'wcnt' : { 'partitions': self.partitions, 'replication-factor': self.replication,
-                       'configs': {"min.insync.replicas": 2} },
             'tagg' : { 'partitions': self.partitions, 'replication-factor': self.replication,
                        'configs': {"min.insync.replicas": 2} },
+            'fk' : { 'partitions': self.partitions, 'replication-factor': self.replication,
+                     'configs': {"min.insync.replicas": 2} },
             '__consumer_offsets' : { 'partitions': self.partitions, 'replication-factor': self.replication,
                                      'configs': {"min.insync.replicas": 2} }
         }
