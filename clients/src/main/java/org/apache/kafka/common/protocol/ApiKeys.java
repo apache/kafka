@@ -308,11 +308,7 @@ public enum ApiKeys {
     }
 
     public short latestVersionForRequestHeader(short headerVersion) {
-        return latestVersionForRequestHeader(headerVersion, true);
-    }
-
-    public short latestVersionForRequestHeader(short headerVersion, boolean enableUnstableLastVersion) {
-        for (short version = latestVersion(enableUnstableLastVersion); version >= oldestVersion(); version--) {
+        for (short version = latestVersion(); version >= oldestVersion(); version--) {
             if (requestHeaderVersion(version) <= headerVersion) return version;
         }
         throw new UnsupportedVersionException(this + " has no version using request header v" + headerVersion + " or lower");
