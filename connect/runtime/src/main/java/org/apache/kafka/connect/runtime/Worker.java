@@ -2181,8 +2181,7 @@ public final class Worker {
         // We use a connector-specific store (i.e., a dedicated KafkaOffsetBackingStore for this connector)
         // if the worker supports per-connector offsets topics (which may be the case in distributed but not standalone mode, for example)
         // and if the connector is explicitly configured with an offsets topic
-        final boolean usesConnectorSpecificStore = connectorSpecificOffsetsTopic != null
-                && config.connectorOffsetsTopicsPermitted();
+        final boolean usesConnectorSpecificStore = regularSourceTaskUsesConnectorSpecificOffsetsStore(sourceConfig);
 
         if (usesConnectorSpecificStore) {
             Map<String, Object> consumerProps = regularSourceOffsetsConsumerConfigs(
