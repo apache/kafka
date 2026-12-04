@@ -288,7 +288,7 @@ public class RecordAccumulatorTest {
         assertEquals(1, batches.size());
         ProducerBatch batch = batches.get(0);
 
-        Iterator<Record> iter = batch.records().records().iterator();
+        Iterator<Record> iter = TestUtils.records(batch.records()).iterator();
         for (int i = 0; i < appends; i++) {
             Record record = iter.next();
             assertEquals(ByteBuffer.wrap(key), record.key(), "Keys should match");
@@ -323,7 +323,7 @@ public class RecordAccumulatorTest {
         assertEquals(1, recordBatches.size());
         MutableRecordBatch recordBatch = recordBatches.get(0);
         assertEquals(0L, recordBatch.baseOffset());
-        List<Record> records = TestUtils.toList(recordBatch);
+        List<Record> records = TestUtils.records(recordBatch);
         assertEquals(1, records.size());
         Record record = records.get(0);
         assertEquals(0L, record.offset());
@@ -362,7 +362,7 @@ public class RecordAccumulatorTest {
         assertEquals(1, recordBatches.size());
         MutableRecordBatch recordBatch = recordBatches.get(0);
         assertEquals(0L, recordBatch.baseOffset());
-        List<Record> records = TestUtils.toList(recordBatch);
+        List<Record> records = TestUtils.records(recordBatch);
         assertEquals(1, records.size());
         Record record = records.get(0);
         assertEquals(0L, record.offset());
@@ -385,7 +385,7 @@ public class RecordAccumulatorTest {
         assertEquals(1, batches.size());
         ProducerBatch batch = batches.get(0);
 
-        Iterator<Record> iter = batch.records().records().iterator();
+        Iterator<Record> iter = TestUtils.records(batch.records()).iterator();
         Record record = iter.next();
         assertEquals(ByteBuffer.wrap(key), record.key(), "Keys should match");
         assertEquals(ByteBuffer.wrap(value), record.value(), "Values should match");
@@ -439,7 +439,7 @@ public class RecordAccumulatorTest {
             List<ProducerBatch> batches = accum.drain(metadataCache, nodes, 5 * 1024, 0).get(node1.id());
             if (batches != null) {
                 for (ProducerBatch batch : batches) {
-                    for (@SuppressWarnings("UnusedLocalVariable") Record ignored : batch.records().records())
+                    for (@SuppressWarnings("UnusedLocalVariable") Record ignored : TestUtils.records(batch.records()))
                         read++;
                     accum.completeAndDeallocateBatch(batch);
                 }
@@ -1056,6 +1056,50 @@ public class RecordAccumulatorTest {
         assertEquals(Collections.singleton(readyNode.id()), secondDrained.keySet());
         List<ProducerBatch> batches = secondDrained.get(readyNode.id());
         assertEquals(1, batches.size());
+    }
+
+    @ParameterizedTest
+    @MethodSource("allocationStrategies")
+    public void testPartitionAtBrokerDeduplicationWindowDoesNotStarveOtherPartitions(String allocationStrategy) throws Exception {
+        int batchSize = 1025;
+        int deliveryTimeoutMs = 3200;
+        int lingerMs = 10;
+        long totalSize = 10 * batchSize;
+
+        TransactionManager transactionManager = Mockito.mock(TransactionManager.class);
+        RecordAccumulator accumulator = createTestRecordAccumulator(allocationStrategy, transactionManager,
+            deliveryTimeoutMs, batchSize, totalSize, Compression.NONE, lingerMs);
+
+        ProducerIdAndEpoch producerIdAndEpoch = new ProducerIdAndEpoch(12345L, (short) 5);
+        Mockito.when(transactionManager.producerIdAndEpoch()).thenReturn(producerIdAndEpoch);
+        Mockito.when(transactionManager.isSendToPartitionAllowed(Mockito.any())).thenReturn(true);
+        Mockito.when(transactionManager.firstInFlightSequence(Mockito.any())).thenReturn(RecordBatch.NO_SEQUENCE);
+        // tp1 has already filled up the window the broker retains for duplicate detection, tp2 has not. Both are
+        // led by node1.
+        Mockito.when(transactionManager.wouldExceedBrokerDeduplicationWindow(tp1)).thenReturn(true);
+        Mockito.when(transactionManager.wouldExceedBrokerDeduplicationWindow(tp2)).thenReturn(false);
+
+        accumulator.append(topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null, maxBlockTimeMs,
+            time.milliseconds(), cluster);
+        accumulator.append(topic, partition2, 0L, key, value, Record.EMPTY_HEADERS, null, maxBlockTimeMs,
+            time.milliseconds(), cluster);
+        time.sleep(lingerMs + 1);
+
+        Map<Integer, List<ProducerBatch>> drained = accumulator.drain(metadataCache, Set.of(node1),
+            Integer.MAX_VALUE, time.milliseconds());
+        // Only tp2 is drained; tp1 being capped must not stop the drain for the rest of the node.
+        List<ProducerBatch> batches = drained.get(node1.id());
+        assertEquals(1, batches.size());
+        assertEquals(tp2, batches.get(0).topicPartition);
+        assertTrue(accumulator.hasUndrained());
+
+        // Once tp1 has room again it is drained as well.
+        Mockito.when(transactionManager.wouldExceedBrokerDeduplicationWindow(tp1)).thenReturn(false);
+        drained = accumulator.drain(metadataCache, Set.of(node1), Integer.MAX_VALUE, time.milliseconds());
+        batches = drained.get(node1.id());
+        assertEquals(1, batches.size());
+        assertEquals(tp1, batches.get(0).topicPartition);
+        assertFalse(accumulator.hasUndrained());
     }
 
     @Test
@@ -1966,7 +2010,7 @@ public class RecordAccumulatorTest {
 
             // Extract the record and its key
             MemoryRecords batchRecords = batch.records();
-            Iterator<Record> recordIterator = batchRecords.records().iterator();
+            Iterator<Record> recordIterator = TestUtils.records(batchRecords).iterator();
             Record singleRecord = recordIterator.next();
 
             // Track keys to ensure no duplicates (putIfAbsent returns null if the key

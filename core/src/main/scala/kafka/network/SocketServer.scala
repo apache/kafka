@@ -25,7 +25,7 @@ import java.util.Optional
 import java.util.concurrent._
 import java.util.concurrent.atomic._
 import org.apache.kafka.network.{CloseConnectionResponse, EndThrottlingResponse, NoOpResponse, Response, SendResponse, StartThrottlingResponse}
-import kafka.server.{BrokerReconfigurable, KafkaConfig}
+import kafka.server.KafkaConfig
 import org.apache.kafka.common.message.ApiMessageType.ListenerType
 import kafka.utils._
 import org.apache.kafka.common.config.ConfigException
@@ -43,7 +43,7 @@ import org.apache.kafka.common.{Endpoint, KafkaException, MetricName, Reconfigur
 import org.apache.kafka.network.{ConnectionQuotaEntity, ConnectionThrottledException, Processor => JProcessor, Request, SocketServer => JSocketServer, SocketServerConfigs, TooManyConnectionsException}
 import org.apache.kafka.security.CredentialProvider
 import org.apache.kafka.server.{ApiVersionManager, ServerSocketFactory}
-import org.apache.kafka.server.config.QuotaConfig
+import org.apache.kafka.server.config.{AbstractKafkaConfig, BrokerReconfigurable, QuotaConfig}
 import org.apache.kafka.common.metrics.internals.MetricsUtils
 import org.apache.kafka.common.utils.internals.KafkaThread
 import org.apache.kafka.server.metrics.KafkaMetricsGroup
@@ -312,11 +312,11 @@ class SocketServer(
 
   override def reconfigurableConfigs: util.Set[String] = JSocketServer.RECONFIGURABLE_CONFIGS
 
-  override def validateReconfiguration(newConfig: KafkaConfig): Unit = {
+  override def validateReconfiguration(newConfig: AbstractKafkaConfig): Unit = {
 
   }
 
-  override def reconfigure(oldConfig: KafkaConfig, newConfig: KafkaConfig): Unit = {
+  override def reconfigure(oldConfig: AbstractKafkaConfig, newConfig: AbstractKafkaConfig): Unit = {
     val maxConnectionsPerIp = newConfig.maxConnectionsPerIp
     if (maxConnectionsPerIp != oldConfig.maxConnectionsPerIp) {
       info(s"Updating maxConnectionsPerIp: $maxConnectionsPerIp")
@@ -828,8 +828,8 @@ private[kafka] class Processor(
   private val expiredConnectionsKilledCountMetricName = metrics.metricName("expired-connections-killed-count", JSocketServer.METRICS_GROUP, metricTags)
   metrics.addMetric(expiredConnectionsKilledCountMetricName, expiredConnectionsKilledCount)
 
-  private[network] val selector = createSelector(
-    ChannelBuilders.serverChannelBuilder(
+  private[network] val (selector, reconfigurableChannelBuilder) = {
+    val channelBuilder = ChannelBuilders.serverChannelBuilder(
       listenerName,
       listenerName == config.interBrokerListenerName,
       securityProtocol,
@@ -838,16 +838,20 @@ private[kafka] class Processor(
       credentialProvider.tokenCache,
       time,
       logContext,
-      version => apiVersionManager.apiVersionResponse(0, version < 4)
+      version => apiVersionManager.apiVersionResponse(0, version < 4),
+      apiVersionManager.enableUnstableLastVersion
     )
-  )
+    val reconfigurableChannelBuilder = channelBuilder match {
+      case reconfigurable: Reconfigurable =>
+        config.addReconfigurable(reconfigurable)
+        Some(reconfigurable)
+      case _ => None
+    }
+    (createSelector(channelBuilder), reconfigurableChannelBuilder)
+  }
 
   // Visible to override for testing
   protected[network] def createSelector(channelBuilder: ChannelBuilder): KSelector = {
-    channelBuilder match {
-      case reconfigurable: Reconfigurable => config.addReconfigurable(reconfigurable)
-      case _ =>
-    }
     new KSelector(
       maxRequestSize,
       connectionsMaxIdleMs,
@@ -1163,6 +1167,7 @@ private[kafka] class Processor(
    * Close the selector and all open connections
    */
   private def closeAll(): Unit = {
+    reconfigurableChannelBuilder.foreach(config.removeReconfigurable)
     while (!newConnections.isEmpty) {
       newConnections.poll().close()
     }

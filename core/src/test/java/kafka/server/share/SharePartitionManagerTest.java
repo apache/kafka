@@ -59,6 +59,7 @@ import org.apache.kafka.server.purgatory.DelayedOperationPurgatory;
 import org.apache.kafka.server.quota.ReplicaQuota;
 import org.apache.kafka.server.share.CachedSharePartition;
 import org.apache.kafka.server.share.ErroneousAndValidPartitionData;
+import org.apache.kafka.server.share.ShareGroupListener;
 import org.apache.kafka.server.share.SharePartitionKey;
 import org.apache.kafka.server.share.acknowledge.ShareAcknowledgementBatch;
 import org.apache.kafka.server.share.context.FinalContext;
@@ -118,6 +119,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
@@ -133,6 +136,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -3065,6 +3069,151 @@ public class SharePartitionManagerTest {
         Mockito.verify(sp0, times(1)).markFenced();
         Mockito.verify(sp1, times(1)).markFenced();
         Mockito.verify(mockReplicaManager, times(2)).removeListener(any(), any());
+    }
+
+    @Test
+    public void testShareGroupListenerReleasesAcquiredRecordsOnGenuineMemberLeave() {
+        String groupId = "grp";
+        TopicIdPartition tp0 = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0));
+        String memberId = Uuid.randomUuid().toString();
+
+        SharePartition sp0 = mock(SharePartition.class);
+        when(sp0.releaseAcquiredRecords(memberId)).thenReturn(CompletableFuture.completedFuture(null));
+
+        ImplicitLinkedHashCollection<CachedSharePartition> partitionMap = new ImplicitLinkedHashCollection<>();
+        partitionMap.add(new CachedSharePartition(tp0, false));
+
+        ShareSessionCache cache = new ShareSessionCache(10);
+        cache.maybeCreateSession(groupId, memberId, partitionMap, CONNECTION_ID);
+
+        SharePartitionCache partitionCache = new SharePartitionCache();
+        partitionCache.computeIfAbsent(new SharePartitionKey(groupId, tp0), k -> sp0);
+
+        sharePartitionManager = SharePartitionManagerBuilder.builder()
+            .withCache(cache)
+            .withPartitionCache(partitionCache)
+            .withReplicaManager(mockReplicaManager)
+            .build();
+
+        assertEquals(1, cache.size());
+
+        // Simulate a genuine disconnect (the member never reconnected): its acquired records must be released.
+        cache.connectionDisconnectListener().onDisconnect(CONNECTION_ID);
+
+        assertEquals(0, cache.size());
+        Mockito.verify(sp0, times(1)).releaseAcquiredRecords(memberId);
+    }
+
+    @Test
+    public void testShareGroupListenerSkipsReleaseWhenSessionAlreadyReplacedByReconnect() {
+        String groupId = "grp";
+        TopicIdPartition tp0 = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0));
+        String memberId = Uuid.randomUuid().toString();
+
+        SharePartition sp0 = mock(SharePartition.class);
+        when(sp0.releaseAcquiredRecords(memberId)).thenReturn(CompletableFuture.completedFuture(null));
+
+        ImplicitLinkedHashCollection<CachedSharePartition> partitionMap = new ImplicitLinkedHashCollection<>();
+        partitionMap.add(new CachedSharePartition(tp0, false));
+
+        ShareSessionCache cache = new ShareSessionCache(10);
+        cache.maybeCreateSession(groupId, memberId, partitionMap, CONNECTION_ID);
+
+        SharePartitionCache partitionCache = new SharePartitionCache();
+        partitionCache.computeIfAbsent(new SharePartitionKey(groupId, tp0), k -> sp0);
+
+        sharePartitionManager = SharePartitionManagerBuilder.builder()
+            .withCache(cache)
+            .withPartitionCache(partitionCache)
+            .withReplicaManager(mockReplicaManager)
+            .build();
+
+        // Simulate the member reconnecting on a new connection before the broker processes the old
+        // connection's disconnect (e.g. disconnect detection lagged behind the reconnect).
+        ImplicitLinkedHashCollection<CachedSharePartition> newPartitionMap = new ImplicitLinkedHashCollection<>();
+        newPartitionMap.add(new CachedSharePartition(tp0, false));
+        cache.remove(new ShareSessionKey(groupId, memberId));
+        cache.maybeCreateSession(groupId, memberId, newPartitionMap, "new-connection");
+
+        // The disconnect notification for the OLD connection now arrives.
+        cache.connectionDisconnectListener().onDisconnect(CONNECTION_ID);
+
+        // The reconnected member's session and acquired records must be left untouched.
+        assertEquals(1, cache.size());
+        assertNotNull(cache.get(new ShareSessionKey(groupId, memberId)));
+        Mockito.verify(sp0, times(0)).releaseAcquiredRecords(memberId);
+    }
+
+    @Test
+    public void testMemberLeaveRacingWithReconnectDoesNotEvictOrReleaseNewSession() {
+        String groupId = "grp";
+        TopicIdPartition tp0 = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0));
+        String memberId = Uuid.randomUuid().toString();
+        ShareSessionKey key = new ShareSessionKey(groupId, memberId);
+
+        SharePartition sp0 = mock(SharePartition.class);
+        when(sp0.releaseAcquiredRecords(memberId)).thenReturn(CompletableFuture.completedFuture(null));
+        SharePartitionCache partitionCache = new SharePartitionCache();
+        partitionCache.computeIfAbsent(new SharePartitionKey(groupId, tp0), k -> sp0);
+
+        // Capture the listener which the share partition manager registers with the cache.
+        AtomicReference<ShareGroupListener> registeredListener = new AtomicReference<>();
+        ShareSessionCache cache = new ShareSessionCache(10) {
+            @Override
+            public synchronized void registerShareGroupListener(ShareGroupListener shareGroupListener) {
+                registeredListener.set(shareGroupListener);
+                super.registerShareGroupListener(shareGroupListener);
+            }
+        };
+        sharePartitionManager = SharePartitionManagerBuilder.builder()
+            .withCache(cache)
+            .withPartitionCache(partitionCache)
+            .withReplicaManager(mockReplicaManager)
+            .build();
+        ShareGroupListener managerListener = registeredListener.get();
+        assertNotNull(managerListener);
+
+        // Establish the share session on the old connection.
+        sharePartitionManager.newContext(groupId, List.of(tp0), EMPTY_PART_LIST, memberId, ShareRequestMetadata.INITIAL_EPOCH, false, CONNECTION_ID);
+        assertEquals(CONNECTION_ID, cache.get(key).connectionId());
+
+        // The cache notifies the listener of a member leave outside its lock. Register a listener which reconnects
+        // the member on a new connection within that window, before delegating to the manager's listener, to
+        // reproduce the race between the handling of the disconnect and the reconnect of the member.
+        AtomicInteger memberLeaveNotifications = new AtomicInteger();
+        cache.registerShareGroupListener(new ShareGroupListener() {
+            @Override
+            public void onMemberLeave(String leaveGroupId, String leaveMemberId, String connectionId) {
+                memberLeaveNotifications.incrementAndGet();
+                sharePartitionManager.newContext(groupId, List.of(tp0), EMPTY_PART_LIST, memberId, ShareRequestMetadata.INITIAL_EPOCH, false, "conn-new");
+                managerListener.onMemberLeave(leaveGroupId, leaveMemberId, connectionId);
+            }
+
+            @Override
+            public void onGroupEmpty(String emptyGroupId) {
+                managerListener.onGroupEmpty(emptyGroupId);
+            }
+        });
+
+        // The disconnect of the old connection is processed.
+        cache.connectionDisconnectListener().onDisconnect(CONNECTION_ID);
+
+        // The session established by the reconnect must survive both the manager's listener and the cache's
+        // trailing removal, the member must still be counted and its acquired records must not be released.
+        assertEquals(1, memberLeaveNotifications.get());
+        assertEquals(1, cache.size());
+        assertEquals(1, cache.numMembers(groupId));
+        assertEquals("conn-new", cache.get(key).connectionId());
+        verify(sp0, times(0)).releaseAcquiredRecords(memberId);
+
+        // The new connection continues to use the session, and a genuine disconnect of the new connection
+        // releases the session and the acquired records.
+        assertDoesNotThrow(() -> sharePartitionManager.newContext(groupId, EMPTY_PART_LIST, EMPTY_PART_LIST, memberId, 1, false, "conn-new"));
+        cache.registerShareGroupListener(managerListener);
+        cache.connectionDisconnectListener().onDisconnect("conn-new");
+        assertEquals(0, cache.size());
+        assertNull(cache.numMembers(groupId));
+        verify(sp0, times(1)).releaseAcquiredRecords(memberId);
     }
 
     @Test
