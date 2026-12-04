@@ -2302,6 +2302,7 @@ org.apache.kafka.clients.consumer.internals.HeartbeatRequestStateTest:
 - testCanSendRequestAndTimeToNextHeartbeatMs
 - testOnFailedAttempt
 - testResetTimer
+- testTimeToNextHeartbeatMsWhileRequestInFlightDoesNotSpin
 - testUpdateHeartbeatIntervalMs
 - testUpdateHeartbeatIntervalMsWithSameInterval
 org.apache.kafka.clients.consumer.internals.HeartbeatTest:
@@ -3549,6 +3550,8 @@ org.apache.kafka.clients.producer.internals.SenderTest:
 - testNewBatchesAreHeldBackWhileOldestInFlightBatchCouldLeaveBrokerDeduplicationWindow
 - testNoBufferReuseWhenBatchExpires
 - testNoDoubleDeallocation
+- testNoInitProducerIdRetrySentAfterForceCloseDuringRetryBackoff
+- testNoInitProducerIdSentAfterForceCloseWhileAwaitingCoordinator
 - testNodeLatencyStats
 - testNodeNotReady
 - testProducerBatchRetriesWhenPartitionLeaderChanges
