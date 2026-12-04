@@ -142,7 +142,7 @@ public class FetchFromFollowerIntegrationTest {
         produceMessages(cluster, TOPIC, 10);
         assertEquals(1, getPreferredReplica(cluster, TOPIC));
 
-        cluster.brokers().get(FOLLOWER_BROKER_ID).shutdown();
+        cluster.shutdownBroker(FOLLOWER_BROKER_ID);
         TopicPartition topicPartition = new TopicPartition(TOPIC, 0);
 
         waitForCondition(
