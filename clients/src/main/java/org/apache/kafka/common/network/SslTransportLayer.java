@@ -633,22 +633,25 @@ public class SslTransportLayer implements TransportLayer {
                 if (unwrapResult.getStatus() == Status.OK) {
                     read += readFromAppBuffer(dst);
                 } else if (unwrapResult.getStatus() == Status.BUFFER_OVERFLOW) {
-                    int currentApplicationBufferSize = applicationBufferSize();
-                    int previousCapacity = appReadBuffer.capacity();
-                    appReadBuffer = Utils.ensureCapacity(appReadBuffer, currentApplicationBufferSize);
-                    // An empty appReadBuffer of the session's application buffer size must fit any record, so the engine
-                    // misreported that size and unwrapping again would loop forever.
-                    if (appReadBuffer.position() == 0 && appReadBuffer.capacity() == previousCapacity) {
-                        throw new IllegalStateException("Buffer overflow when unwrapping into an empty application buffer of size " +
-                                                        previousCapacity + ", application buffer size (" + currentApplicationBufferSize + ")");
+                    if (appReadBuffer.position() > 0) {
+                        // The plaintext that dst had no room for takes up appReadBuffer: read it into dst before
+                        // unwrapping again, or stop if dst is full. If appReadBuffer is also too small, it grows once
+                        // it is empty.
+                        if (dst.hasRemaining())
+                            read += readFromAppBuffer(dst);
+                        else
+                            break;
+                    } else {
+                        // An empty appReadBuffer overflows only if it is smaller than the session's application buffer
+                        // size. If it already has that size, the engine misreported it and unwrapping again would loop
+                        // forever.
+                        int currentApplicationBufferSize = applicationBufferSize();
+                        if (appReadBuffer.capacity() >= currentApplicationBufferSize) {
+                            throw new IllegalStateException("Buffer overflow when unwrapping into an empty application buffer of size " +
+                                                            appReadBuffer.capacity() + ", application buffer size (" + currentApplicationBufferSize + ")");
+                        }
+                        appReadBuffer = ByteBuffer.allocate(currentApplicationBufferSize);
                     }
-
-                    // appReadBuffer either grew to currentApplicationBufferSize, or holds plaintext that dst had no room
-                    // for: read it into dst before unwrapping again, or stop if dst is full.
-                    if (dst.hasRemaining())
-                        read += readFromAppBuffer(dst);
-                    else
-                        break;
                 } else if (unwrapResult.getStatus() == Status.BUFFER_UNDERFLOW) {
                     int currentNetReadBufferSize = netReadBufferSize();
                     netReadBuffer = Utils.ensureCapacity(netReadBuffer, currentNetReadBufferSize);
