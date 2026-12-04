@@ -3205,7 +3205,7 @@ class KafkaApisTest extends Logging {
         new TxnMarkerEntry(1, 1.toShort, 0, TransactionResult.COMMIT, util.List.of(topicPartition), TransactionVersion.TV_2.featureLevel()),
         new TxnMarkerEntry(2, 1.toShort, 0, TransactionResult.COMMIT, util.List.of(topicPartition), TransactionVersion.TV_2.featureLevel())
       ),
-      ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion), true).build()
+      ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion)).build()
     val request = buildRequest(writeTxnMarkersRequest)
     val capturedResponse: ArgumentCaptor[WriteTxnMarkersResponse] = ArgumentCaptor.forClass(classOf[WriteTxnMarkersResponse])
 
@@ -3351,8 +3351,7 @@ class KafkaApisTest extends Logging {
           TransactionVersion.TV_2.featureLevel()
         )
       ),
-      ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion),
-      true
+      ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion)
     ).build()
 
     val requestChannelRequest = buildRequest(writeTxnMarkersRequest)
@@ -3471,8 +3470,7 @@ class KafkaApisTest extends Logging {
           TransactionVersion.TV_2.featureLevel()
         )
       ),
-      ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion),
-      true
+      ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion)
     ).build()
 
     val requestChannelRequest = buildRequest(writeTxnMarkersRequest)
@@ -3541,8 +3539,7 @@ class KafkaApisTest extends Logging {
           transactionVersion
         )
       ),
-      ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion),
-      true
+      ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion)
     ).build()
     
     val requestChannelRequest = buildRequest(writeTxnMarkersRequest)
@@ -10804,7 +10801,7 @@ class KafkaApisTest extends Logging {
   private def createWriteTxnMarkersRequest(partitions: util.List[TopicPartition]) = {
     val writeTxnMarkersRequest = new WriteTxnMarkersRequest.Builder(
       util.List.of(new TxnMarkerEntry(1, 1.toShort, 0, TransactionResult.COMMIT, partitions, TransactionVersion.TV_1.featureLevel())),
-      ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion), true).build()
+      ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion)).build()
     (writeTxnMarkersRequest, buildRequest(writeTxnMarkersRequest))
   }
 

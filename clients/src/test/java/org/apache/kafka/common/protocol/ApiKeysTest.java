@@ -111,14 +111,6 @@ public class ApiKeysTest {
     }
 
     @Test
-    public void testLatestVersionForRequestHeaderWithUnstableLastVersion() {
-        assertEquals(ApiKeys.WRITE_TXN_MARKERS.latestVersion(false),
-            ApiKeys.WRITE_TXN_MARKERS.latestVersionForRequestHeader((short) 3, false));
-        assertEquals(ApiKeys.WRITE_TXN_MARKERS.latestVersion(true),
-            ApiKeys.WRITE_TXN_MARKERS.latestVersionForRequestHeader((short) 3, true));
-    }
-
-    @Test
     public void testHtmlOnlyHaveStableApi() {
         String html = ApiKeys.toHtml();
         for (ApiKeys apiKeys : ApiKeys.clientApis()) {
