@@ -70,7 +70,6 @@ import static org.apache.kafka.server.config.ReplicationConfigs.REPLICA_SELECTOR
 import static org.apache.kafka.server.config.ServerConfigs.BROKER_RACK_CONFIG;
 import static org.apache.kafka.server.config.ServerConfigs.CONTROLLED_SHUTDOWN_ENABLE_CONFIG;
 import static org.apache.kafka.server.config.ServerLogConfigs.NUM_PARTITIONS_CONFIG;
-import static org.apache.kafka.test.TestUtils.DEFAULT_MAX_WAIT_MS;
 import static org.apache.kafka.test.TestUtils.waitForCondition;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -98,7 +97,7 @@ public class FetchFromFollowerIntegrationTest {
     @Timeout(15)
     public void testFollowerCompleteDelayedFetchesOnReplication(ClusterInstance cluster) throws Exception {
         cluster.createTopicWithAssignment(TOPIC, Map.of(0, List.of(LEADER_BROKER_ID, FOLLOWER_BROKER_ID)));
-        int leaderId = waitUntilLeaderIsKnown(cluster.brokers().values(), new TopicPartition(TOPIC, 0));
+        int leaderId = TestUtils.awaitLeaderChange(cluster, new TopicPartition(TOPIC, 0), Optional.empty());
 
         var topicPartition = new TopicPartition(TOPIC, 0);
         assertEquals(LEADER_BROKER_ID, leaderId);
@@ -138,7 +137,7 @@ public class FetchFromFollowerIntegrationTest {
     @ClusterTest
     public void testFetchFromLeaderWhilePreferredReadReplicaIsUnavailable(ClusterInstance cluster) throws Exception {
         cluster.createTopicWithAssignment(TOPIC, Map.of(0, List.of(LEADER_BROKER_ID, FOLLOWER_BROKER_ID)));
-        waitUntilLeaderIsKnown(cluster.brokers().values(), new TopicPartition(TOPIC, 0));
+        TestUtils.awaitLeaderChange(cluster, new TopicPartition(TOPIC, 0), Optional.empty());
 
         produceMessages(cluster, TOPIC, 10);
         assertEquals(1, getPreferredReplica(cluster, TOPIC));
@@ -172,7 +171,7 @@ public class FetchFromFollowerIntegrationTest {
         String protocolName = groupProtocol.name().toLowerCase(Locale.ROOT);
         String topic = TOPIC + "-" + protocolName;
         cluster.createTopicWithAssignment(topic, Map.of(0, List.of(LEADER_BROKER_ID, FOLLOWER_BROKER_ID)));
-        waitUntilLeaderIsKnown(cluster.brokers().values(), new TopicPartition(topic, 0));
+        TestUtils.awaitLeaderChange(cluster, new TopicPartition(topic, 0), Optional.empty());
 
         var followerConsumerProps = new HashMap<String, Object>();
         followerConsumerProps.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, cluster.bootstrapServers());
@@ -451,11 +450,5 @@ public class FetchFromFollowerIntegrationTest {
         var reversed = new ArrayList<>(list);
         Collections.reverse(reversed);
         return reversed;
-    }
-
-    private static int waitUntilLeaderIsKnown(
-            Collection<KafkaBroker> brokers,
-            TopicPartition tp) throws InterruptedException {
-        return TestUtils.awaitLeaderChange(brokers, tp, Optional.empty(), Optional.empty(), DEFAULT_MAX_WAIT_MS);
     }
 }
