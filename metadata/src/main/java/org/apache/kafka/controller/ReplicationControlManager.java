@@ -94,6 +94,7 @@ import org.apache.kafka.metadata.placement.PlacementSpec;
 import org.apache.kafka.metadata.placement.TopicAssignment;
 import org.apache.kafka.metadata.placement.UsableBroker;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
+import org.apache.kafka.server.common.MinInSyncReplicas;
 import org.apache.kafka.server.common.TopicIdPartition;
 import org.apache.kafka.server.mutable.BoundedList;
 import org.apache.kafka.server.policy.CreateTopicPolicy;
@@ -2012,12 +2013,11 @@ public class ReplicationControlManager {
                 additional, e.throttleTimeMs());
             throw e;
         }
-        Iterator<PartitionRegistration> iterator = topicInfo.parts.values().iterator();
-        if (!iterator.hasNext()) {
+        PartitionRegistration partitionInfo = topicInfo.parts.get(0);
+        if (partitionInfo == null) {
             throw new UnknownServerException("Invalid state: topic " + topic.name() +
-                " appears to have no partitions.");
+                " appears to have no partition 0.");
         }
-        PartitionRegistration partitionInfo = iterator.next();
         if (partitionInfo.replicas.length > Short.MAX_VALUE) {
             throw new UnknownServerException("Invalid replication factor " +
                 partitionInfo.replicas.length + ": expected a number equal to less than " +
@@ -2508,7 +2508,7 @@ public class ReplicationControlManager {
         int currentMinIsr = Integer.parseInt(minIsrConfig);
         Uuid topicId = topicsByName.get(topicName);
         int replicationFactor = topics.get(topicId).parts.get(0).replicas.length;
-        return Math.min(currentMinIsr, replicationFactor);
+        return MinInSyncReplicas.effectiveMinIsr(currentMinIsr, replicationFactor);
     }
 
     /**

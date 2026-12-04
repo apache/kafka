@@ -172,9 +172,9 @@ public class StoreChangelogReader implements ChangelogReader {
 
         @Override
         public String toString() {
-            final Long currentOffset = storeMetadata.offset();
+            final Long storeOffset = storeMetadata.offset();
             return changelogState + " " + stateManager.taskType() +
-                " (currentOffset " + currentOffset + ", endOffset " + restoreEndOffset + ")";
+                " (storeOffset " + storeOffset + ", endOffset " + restoreEndOffset + ")";
         }
 
         // for testing only below
@@ -479,17 +479,22 @@ public class StoreChangelogReader implements ChangelogReader {
             .collect(Collectors.toSet());
     }
 
-    // Report a conservative value (higher than the real value) as fallback.
-    // Only "source topic optimized" changelogs have a logical end offset from `ChangelogMetadata` (the committed offset on the source topic).
-    // If not known (not set yet, or no "source topic optimization"), fall back to physical end offset.
+    // the restore end offset if known: for an active task the end offset of the partition, capped at the committed
+    // offset of the source topic for a source-topic changelog, and for a standby task on a source-topic changelog the
+    // committed offset; otherwise one past the store's last changelog offset;
+    // unknown for a registered standby changelog on a source topic, whose restore end offset is still the 0L from register()
     @Override
     public Map<TopicPartition, Long> logicalChangelogEndOffsets() {
         final Map<TopicPartition, Long> endOffsets = new HashMap<>(changelogs.size());
         for (final Map.Entry<TopicPartition, ChangelogMetadata> entry : changelogs.entrySet()) {
             final ChangelogMetadata metadata = entry.getValue();
             Long endOffset = metadata.restoreEndOffset;
-            if (endOffset == null) {
-                endOffset = metadata.storeMetadata.endOffset();
+            if (metadata.changelogState == ChangelogState.REGISTERED &&
+                metadata.stateManager.taskType() == Task.TaskType.STANDBY &&
+                metadata.stateManager.changelogAsSource(entry.getKey())) {
+                endOffset = null;
+            } else if (endOffset == null && metadata.storeMetadata.lastChangelogOffset() != null) {
+                endOffset = metadata.storeMetadata.lastChangelogOffset() + 1L;
             }
             endOffsets.put(entry.getKey(), endOffset);
         }
@@ -516,23 +521,21 @@ public class StoreChangelogReader implements ChangelogReader {
 
         final Set<TopicPartition> restoringChangelogs = restoringChangelogs();
         if (!restoringChangelogs.isEmpty()) {
-            final ConsumerRecords<byte[], byte[]> polledRecords = pollRecordsFromRestoreConsumer(tasks, restoringChangelogs);
+            final Set<TopicPartition> fetchableChangelogs = fetchableChangelogs(tasks, restoringChangelogs);
+            final ConsumerRecords<byte[], byte[]> polledRecords =
+                pollRecordsFromRestoreConsumer(restoringChangelogs, fetchableChangelogs);
 
             for (final TopicPartition partition : polledRecords.partitions()) {
                 bufferChangelogRecords(restoringChangelogByPartition(partition), polledRecords.records(partition));
             }
 
-            for (final TopicPartition partition : restoringChangelogs) {
+            for (final TopicPartition partition : fetchableChangelogs) {
                 // even if some partition do not have any accumulated data, we still trigger
                 // restoring since some changelog may not need to restore any at all, and the
                 // restore to end check needs to be executed still.
                 // TODO: we always try to restore as a batch when some records are accumulated, which may result in
                 //       small batches; this can be optimized in the future, e.g. wait longer for larger batches.
-                final TaskId taskId = changelogs.get(partition).stateManager.taskId();
-                final Task task = tasks.get(taskId);
-                if (task == null) {
-                    continue;
-                }
+                final Task task = tasks.get(changelogs.get(partition).stateManager.taskId());
 
                 try {
                     final ChangelogMetadata changelogMetadata = changelogs.get(partition);
@@ -553,12 +556,14 @@ public class StoreChangelogReader implements ChangelogReader {
         return totalRestored;
     }
 
-    private ConsumerRecords<byte[], byte[]> pollRecordsFromRestoreConsumer(final Map<TaskId, Task> tasks,
-                                                                           final Set<TopicPartition> restoringChangelogs) {
+    private ConsumerRecords<byte[], byte[]> pollRecordsFromRestoreConsumer(
+        final Set<TopicPartition> restoringChangelogs,
+        final Set<TopicPartition> fetchableChangelogs
+    ) {
         final ConsumerRecords<byte[], byte[]> polledRecords;
 
         try {
-            pauseResumePartitions(tasks, restoringChangelogs);
+            pauseResumePartitions(restoringChangelogs, fetchableChangelogs);
 
             polledRecords = restoreConsumer.poll(pollTime);
 
@@ -583,50 +588,33 @@ public class StoreChangelogReader implements ChangelogReader {
         return polledRecords;
     }
 
-    private void pauseResumePartitions(final Map<TaskId, Task> tasks,
-                                       final Set<TopicPartition> restoringChangelogs) {
-        if (state == ChangelogReaderState.ACTIVE_RESTORING) {
-            updatePartitionsByType(tasks, restoringChangelogs, TaskType.ACTIVE);
-        } else {
-            updatePartitionsByType(tasks, restoringChangelogs, TaskType.STANDBY);
-            // Paused active tasks keep their changelogs registered and restoring, so pause them explicitly while
-            // updating standbys.
-            final Set<TopicPartition> activeRestoringChangelogs = activeRestoringChangelogs();
-            if (!activeRestoringChangelogs.isEmpty()) {
-                restoreConsumer.pause(activeRestoringChangelogs);
-            }
-        }
-    }
-
-    private void updatePartitionsByType(final Map<TaskId, Task> tasks,
-                                        final Set<TopicPartition> restoringChangelogs,
-                                        final TaskType taskType) {
-        final Collection<TopicPartition> toResume =
-            restoringChangelogs.stream().filter(t -> shouldResume(tasks, t, taskType)).collect(Collectors.toList());
-        final Collection<TopicPartition> toPause =
-            restoringChangelogs.stream().filter(t -> shouldPause(tasks, t, taskType)).collect(Collectors.toList());
-        restoreConsumer.resume(toResume);
+    private void pauseResumePartitions(
+        final Set<TopicPartition> restoringChangelogs,
+        final Set<TopicPartition> fetchableChangelogs
+    ) {
+        final Set<TopicPartition> toPause = new HashSet<>(restoringChangelogs);
+        toPause.removeAll(fetchableChangelogs);
+        restoreConsumer.resume(fetchableChangelogs);
         restoreConsumer.pause(toPause);
     }
 
-    private boolean shouldResume(final Map<TaskId, Task> tasks, final TopicPartition partition, final TaskType taskType) {
-        final ProcessorStateManager manager = changelogs.get(partition).stateManager;
-        final TaskId taskId = manager.taskId();
-        final Task task = tasks.get(taskId);
-        if (manager.taskType() == taskType) {
-            return task != null;
-        }
-        return false;
-    }
-
-    private boolean shouldPause(final Map<TaskId, Task> tasks, final TopicPartition partition, final TaskType taskType) {
-        final ProcessorStateManager manager = changelogs.get(partition).stateManager;
-        final TaskId taskId = manager.taskId();
-        final Task task = tasks.get(taskId);
-        if (manager.taskType() == taskType) {
-            return task == null;
-        }
-        return false;
+    /**
+     * The restoring changelogs the restore consumer fetches from in this state: those of active tasks while
+     * {@link ChangelogReaderState#ACTIVE_RESTORING}, those of standby tasks while
+     * {@link ChangelogReaderState#STANDBY_UPDATING}, and in both cases only for tasks in {@code tasks}, which
+     * excludes paused tasks.
+     */
+    private Set<TopicPartition> fetchableChangelogs(
+        final Map<TaskId, Task> tasks,
+        final Set<TopicPartition> restoringChangelogs
+    ) {
+        final TaskType fetchedTaskType = state == ChangelogReaderState.ACTIVE_RESTORING ? TaskType.ACTIVE : TaskType.STANDBY;
+        return restoringChangelogs.stream()
+            .filter(partition -> {
+                final ProcessorStateManager manager = changelogs.get(partition).stateManager;
+                return manager.taskType() == fetchedTaskType && tasks.containsKey(manager.taskId());
+            })
+            .collect(Collectors.toSet());
     }
 
     private void maybeLogRestorationProgress() {
@@ -677,9 +665,13 @@ public class StoreChangelogReader implements ChangelogReader {
             // for other changelog partitions we do not need to update limit offset at all since we never need to
             // check when it completes based on limit offset anyways: the end offset would keep increasing and the
             // standby never need to stop
+            // changelogs of paused tasks, which are not in tasks, are skipped: they are not restored until resumed, so
+            // their limit offsets are not needed, and their tasks shouldn't have their task timeout started when the
+            // lookup of committed offsets fails
             final Set<TopicPartition> changelogsWithLimitOffsets = changelogs.entrySet().stream()
                 .filter(entry -> entry.getValue().stateManager.taskType() == Task.TaskType.STANDBY &&
-                    entry.getValue().stateManager.changelogAsSource(entry.getKey()))
+                    entry.getValue().stateManager.changelogAsSource(entry.getKey()) &&
+                    tasks.containsKey(entry.getValue().stateManager.taskId()))
                 .map(Map.Entry::getKey).collect(Collectors.toSet());
 
             if (changelogsWithLimitOffsets.stream().anyMatch(partition -> !changelogs.get(partition).bufferedRecords().isEmpty())) {
@@ -721,8 +713,8 @@ public class StoreChangelogReader implements ChangelogReader {
 
         if (numRecords != 0) {
             final List<ConsumerRecord<byte[], byte[]>> records = changelogMetadata.bufferedRecords.subList(0, numRecords);
-            // where restoration had reached before this batch; null until the first batch is restored
-            final Long offsetBeforeRestore = storeMetadata.offset();
+            // null while unknown
+            final Long storeOffsetBeforeRestore = storeMetadata.offset();
             final OptionalLong optionalLag = restoreConsumer.currentLag(partition);
             stateManager.restore(storeMetadata, records, optionalLag);
 
@@ -735,11 +727,11 @@ public class StoreChangelogReader implements ChangelogReader {
                 changelogMetadata.bufferedRecords.clear();
             }
 
-            final long currentOffset = storeMetadata.offset();
-            recordRestorationProgress(task, changelogMetadata, numRecords, offsetBeforeRestore, currentOffset + 1);
+            final long lastRestoredOffset = storeMetadata.offset();
+            recordRestorationProgress(task, changelogMetadata, numRecords, storeOffsetBeforeRestore, lastRestoredOffset + 1);
 
-            log.trace("Restored {} records from changelog {} to store {}, end offset is {}, current offset is {}",
-                numRecords, partition, storeName, recordEndOffset(changelogMetadata.restoreEndOffset), currentOffset);
+            log.trace("Restored {} records from changelog {} to store {}, end offset is {}, last restored offset is {}",
+                numRecords, partition, storeName, recordEndOffset(changelogMetadata.restoreEndOffset), lastRestoredOffset);
 
             changelogMetadata.bufferedLimitIndex = 0;
             changelogMetadata.totalRestored += numRecords;
@@ -747,13 +739,13 @@ public class StoreChangelogReader implements ChangelogReader {
             // do not trigger restore listener if we are processing standby tasks
             if (changelogMetadata.stateManager.taskType() == Task.TaskType.ACTIVE) {
                 try {
-                    stateRestoreListener.onBatchRestored(partition, storeName, currentOffset, numRecords);
+                    stateRestoreListener.onBatchRestored(partition, storeName, lastRestoredOffset, numRecords);
                 } catch (final Exception e) {
                     throw new StreamsException("State restore listener failed on batch restored", e);
                 }
             } else if (changelogMetadata.stateManager.taskType() == TaskType.STANDBY) {
                 try {
-                    standbyUpdateListener.onBatchLoaded(partition, storeName, stateManager.taskId(), currentOffset, numRecords, storeMetadata.endOffset());
+                    standbyUpdateListener.onBatchLoaded(partition, storeName, stateManager.taskId(), lastRestoredOffset, numRecords, storeMetadata.lastChangelogOffset());
                 } catch (final Exception e) {
                     throw new StreamsException("Standby updater listener failed on batch loaded", e);
                 }
@@ -799,7 +791,8 @@ public class StoreChangelogReader implements ChangelogReader {
      * Advance a standby store's restored offset only once restoration has actually reached the end
      * offset — the limit offset for changelogs piggy-backed on a source topic. A zero-record poll is
      * not sufficient: retention seeks, source buffering, and incomplete fetches can leave the consumer
-     * at a non-zero position while records remain to apply.
+     * at a non-zero position while records remain to apply. A dedicated changelog that has reached its end also
+     * records its last changelog offset.
      */
     private void maybeAdvanceStandbyRestoredOffset(final ProcessorStateManager stateManager,
                                                    final ChangelogMetadata changelogMetadata,
@@ -808,8 +801,8 @@ public class StoreChangelogReader implements ChangelogReader {
         if (!changelogMetadata.bufferedRecords().isEmpty()) {
             return;
         }
-        // position() uses a zero timeout: this runs on every restore loop for every standby changelog
-        // (including paused ones while actives restore), so it must never block on an unresolved position
+        // position() uses a zero timeout: this runs on every restore loop for every standby changelog being
+        // updated, so it must never block on an unresolved position
         try {
             final Long restoreEndOffset = changelogMetadata.restoreEndOffset;
             if (restoreEndOffset == null) {
@@ -818,7 +811,11 @@ public class StoreChangelogReader implements ChangelogReader {
                 // the next offset to fetch, not last-applied
                 final OptionalLong lag = restoreConsumer.currentLag(partition);
                 if (lag.isPresent() && lag.getAsLong() == 0L) {
-                    stateManager.advanceRestoredOffsetTo(storeMetadata, restoreConsumer.position(partition, Duration.ZERO));
+                    final long position = restoreConsumer.position(partition, Duration.ZERO);
+                    stateManager.advanceRestoredOffsetTo(storeMetadata, position);
+                    // the last changelog offset is otherwise only learned from a restored batch, which never comes
+                    // when there is nothing to restore; -1 for an empty changelog
+                    storeMetadata.setLastChangelogOffset(position - 1L);
                 }
             } else if (restoreEndOffset > 0L) {
                 // source changelog: restoreEndOffset is the committed-offset limit; advance only up to
@@ -837,21 +834,21 @@ public class StoreChangelogReader implements ChangelogReader {
     /**
      * Record restoration progress: restore-total/restore-rate advance by the records restored
      * ({@code numRecords}), while the remaining-records metric is decremented by the offset slots
-     * between {@code lastRestoredOffset} (or {@code restoreStartOffset} if null) and {@code restoredToOffset}.
+     * between {@code storeOffsetBeforeRestore} (or {@code restoreStartOffset} if null) and {@code restoredToOffset}.
      * Measuring the latter in offset slots accounts for offsets the restore consumer never returns
      * (transaction markers, compacted records) so it reaches exactly zero on completion.
      */
     private void recordRestorationProgress(final Task task,
                                            final ChangelogMetadata changelogMetadata,
                                            final long numRecords,
-                                           final Long lastRestoredOffset, // this is not a "position" so we need to correct it below
+                                           final Long storeOffsetBeforeRestore,
                                            final long restoredToOffset) {
-        // clamp to the position restoration started from: after skipping past a stored offset, the first
-        // batch's lastRestoredOffset is the stored offset, which is behind restoreStartOffset; measuring
-        // from the stored offset would decrement the remaining-records metric by the whole skipped gap
-        final long restoredFromOffset = lastRestoredOffset == null
+        // clamp to the position restoration started from: after skipping past the store offset, the first
+        // batch's storeOffsetBeforeRestore is behind restoreStartOffset; measuring from it would decrement
+        // the remaining-records metric by the whole skipped gap
+        final long restoredFromOffset = storeOffsetBeforeRestore == null
             ? changelogMetadata.restoreStartOffset
-            : Math.max(changelogMetadata.restoreStartOffset, lastRestoredOffset + 1);
+            : Math.max(changelogMetadata.restoreStartOffset, storeOffsetBeforeRestore + 1);
         final long numOffsets = Math.max(restoredToOffset - restoredFromOffset, 0L);
         task.recordRestoration(time, numRecords, numOffsets, false);
     }
@@ -866,11 +863,7 @@ public class StoreChangelogReader implements ChangelogReader {
     }
 
     private void clearTaskTimeout(final Set<Task> tasks) {
-        tasks.forEach(t -> {
-            if (t != null) {
-                t.clearTaskTimeout();
-            }
-        });
+        tasks.forEach(Task::clearTaskTimeout);
     }
 
     private void maybeInitTaskTimeoutOrThrow(final Set<Task> tasks,
@@ -968,6 +961,25 @@ public class StoreChangelogReader implements ChangelogReader {
         }
     }
 
+    /**
+     * Removes the standby changelogs whose committed offset was not found from {@code newPartitionsToRestore}, so they
+     * stay registered and the next loop retries the lookup, like for an active changelog without an end offset.
+     */
+    private void removeStandbyChangelogsWithoutCommittedOffset(
+        final Set<ChangelogMetadata> newPartitionsToRestore,
+        final Set<TopicPartition> partitionsToFindCommittedOffset,
+        final Map<TopicPartition, Long> committedOffsets
+    ) {
+        for (final TopicPartition partition : partitionsToFindCommittedOffset) {
+            final ChangelogMetadata changelogMetadata = changelogs.get(partition);
+            if (changelogMetadata.stateManager.taskType() == Task.TaskType.STANDBY && !committedOffsets.containsKey(partition)) {
+                newPartitionsToRestore.remove(changelogMetadata);
+
+                log.debug("Committed offset for changelog {} cannot be found; will retry in the next time.", partition);
+            }
+        }
+    }
+
     private void initializeChangelogs(final Map<TaskId, Task> tasks,
                                       final Set<ChangelogMetadata> newPartitionsToRestore) {
         // for those changelog partitions whose tasks are not included, in means those tasks
@@ -1029,6 +1041,8 @@ public class StoreChangelogReader implements ChangelogReader {
                 log.info("End offset for changelog {} cannot be found; will retry in the next time.", partition);
             }
         }
+
+        removeStandbyChangelogsWithoutCommittedOffset(newPartitionsToRestore, newPartitionsToFindCommittedOffset, committedOffsets);
 
         // try initializing limit offsets for standby tasks for the first time
         if (!committedOffsets.isEmpty()) {
@@ -1121,26 +1135,26 @@ public class StoreChangelogReader implements ChangelogReader {
         for (final ChangelogMetadata changelogMetadata : newPartitionsToRestore) {
             final StateStoreMetadata storeMetadata = changelogMetadata.storeMetadata;
             final TopicPartition partition = storeMetadata.changelogPartition();
-            final Long currentOffset = storeMetadata.offset();
+            final Long storeOffset = storeMetadata.offset();
             final Long endOffset = changelogs.get(partition).restoreEndOffset;
 
-            if (currentOffset != null) {
-                // the current offset is the offset of the last record, so the "next" record to fetch is
+            if (storeOffset != null) {
+                // the store offset is the offset of the last restored record, so the "next" record to fetch is
                 // that offset + 1; it is also the floor the probe may never seek below, since doing so
                 // would re-apply applied records and rewind the stored offset
-                final long floor = currentOffset + 1;
+                final long floor = storeOffset + 1;
                 if (shouldProbePastStoredOffset(changelogMetadata, partition, floor, endOffset)) {
                     newWindowedPartitionsRetention.put(partition, storeMetadata.retentionPeriod());
                     newPartitionsFloor.put(partition, floor);
 
                     log.debug("Start restoring windowed changelog partition {} by probing to skip expired data " +
-                        "past stored offset {} to end offset {}.", partition, currentOffset, recordEndOffset(endOffset));
+                        "past stored offset {} to end offset {}.", partition, storeOffset, recordEndOffset(endOffset));
                 } else {
                     // seek is not a blocking call so there's nothing to capture
                     restoreConsumer.seek(partition, floor);
 
-                    log.debug("Start restoring changelog partition {} from current offset {} to end offset {}.",
-                        partition, currentOffset, recordEndOffset(endOffset));
+                    log.debug("Start restoring changelog partition {} past stored offset {} to end offset {}.",
+                        partition, storeOffset, recordEndOffset(endOffset));
                 }
             } else {
                 final long retentionPeriod = storeMetadata.retentionPeriod();
@@ -1521,11 +1535,11 @@ public class StoreChangelogReader implements ChangelogReader {
                             }
                         } else if (changelogMetadata.stateManager.taskType() == TaskType.STANDBY) {
                             final StateStoreMetadata storeMetadata = changelogMetadata.stateManager.storeMetadata(partition);
-                            // endOffset and storeOffset may be unknown at this point
+                            // storeOffset and lastChangelogOffset may be unknown at this point
                             final long storeOffset = storeMetadata.offset() != null ? storeMetadata.offset() : -1;
-                            final long endOffset = storeMetadata.endOffset() != null ? storeMetadata.endOffset() : -1;
+                            final long lastChangelogOffset = storeMetadata.lastChangelogOffset() != null ? storeMetadata.lastChangelogOffset() : -1;
                             try {
-                                standbyUpdateListener.onUpdateSuspended(partition, storeName, storeOffset, endOffset, reason);
+                                standbyUpdateListener.onUpdateSuspended(partition, storeName, storeOffset, lastChangelogOffset, reason);
                             } catch (final Exception e) {
                                 throw new StreamsException("Standby updater listener failed on update suspended", e);
                             }
