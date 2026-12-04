@@ -113,8 +113,8 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      * @param statefulSubtopologies
      *        The IDs of the stateful subtopologies.
      *
-     * @return The target owner for each stateful active task that is not on its target owner yet. Empty when every task
-     *         is in place.
+     * @return The target owner for each stateful active task that is not on its target owner yet.
+     *         Empty when every task is in place.
      */
     static Map<TaskId, String> misplacedTasks(
         final Map<String, StreamsGroupMember> members,
