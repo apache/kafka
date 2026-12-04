@@ -320,12 +320,7 @@ public class ChunkedByteBufferOutputStream extends ByteBufferOutputStream {
     @Override
     public int position() {
         ensureNotDeallocated();
-        // Written bytes only live in chunks up to currentChunk, later chunks are untouched.
-        int total = 0;
-        for (int i = 0; i <= currentChunkIndex; i++) {
-            total += chunks.get(i).position();
-        }
-        return total;
+        return currentChunkIndex * chunkSize + currentChunk.position();
     }
 
     /**

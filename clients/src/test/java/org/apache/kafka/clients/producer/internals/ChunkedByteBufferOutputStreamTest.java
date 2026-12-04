@@ -235,6 +235,126 @@ public class ChunkedByteBufferOutputStreamTest {
         }
     }
 
+    /**
+     * Pins the invariant {@link ChunkedByteBufferOutputStream#position()} relies on, that every chunk before
+     * the current one is full, for a growable stream growing from the pool.
+     * See {@link #writeAndAssertPositionTracksBytesWritten}.
+     */
+    @Test
+    public void testPositionTracksBytesWrittenWhenGrowingFromPool() throws Exception {
+        int chunkSize = 8;
+        int chunksNeeded = chunksFor(positionTestTotalBytes(chunkSize), chunkSize);
+        long total = (long) chunksNeeded * chunkSize;
+        BufferPool p = pool(total, chunkSize);
+        for (int firstPath = 0; firstPath < 3; firstPath++) {
+            try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), chunkSize, p, true)) {
+                writeAndAssertPositionTracksBytesWritten(stream, chunkSize, firstPath);
+                assertEquals(0, stream.fallbackAllocations(), "growth should come from the pool, not the heap");
+                assertEquals(chunksNeeded * chunkSize, stream.attachedCapacity());
+
+                stream.deallocate();
+            }
+            assertEquals(total, p.availableMemory());
+        }
+    }
+
+    /**
+     * Same as {@link #testPositionTracksBytesWrittenWhenGrowingFromPool}, for a non-growable stream pre-sized to
+     * exactly the chunks the writes need.
+     */
+    @Test
+    public void testPositionTracksBytesWrittenWhenPreSized() throws Exception {
+        int chunkSize = 8;
+        int chunksNeeded = chunksFor(positionTestTotalBytes(chunkSize), chunkSize);
+        long total = (long) chunksNeeded * chunkSize;
+        BufferPool p = pool(total, chunkSize);
+        for (int firstPath = 0; firstPath < 3; firstPath++) {
+            try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, chunksNeeded), chunkSize, p, false)) {
+                writeAndAssertPositionTracksBytesWritten(stream, chunkSize, firstPath);
+                assertEquals(0, stream.fallbackAllocations());
+                assertEquals(chunksNeeded * chunkSize, stream.attachedCapacity());
+
+                stream.deallocate();
+            }
+            assertEquals(total, p.availableMemory());
+        }
+    }
+
+    /**
+     * Same as {@link #testPositionTracksBytesWrittenWhenGrowingFromPool}, for a growable stream whose pool holds
+     * only its initial chunk, so all growth falls back to the heap.
+     */
+    @Test
+    public void testPositionTracksBytesWrittenWhenGrowingFromHeap() throws Exception {
+        int chunkSize = 8;
+        int chunksNeeded = chunksFor(positionTestTotalBytes(chunkSize), chunkSize);
+        BufferPool p = pool(chunkSize, chunkSize);
+        for (int firstPath = 0; firstPath < 3; firstPath++) {
+            try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), chunkSize, p, true)) {
+                writeAndAssertPositionTracksBytesWritten(stream, chunkSize, firstPath);
+                assertEquals(chunksNeeded - 1, stream.fallbackAllocations(), "every grown chunk should come from the heap");
+                assertEquals(chunksNeeded * chunkSize, stream.attachedCapacity());
+
+                stream.deallocate();
+            }
+            assertEquals(chunkSize, p.availableMemory());
+        }
+    }
+
+    /**
+     * Write lengths for {@link #writeAndAssertPositionTracksBytesWritten}: starting from a full chunk, they land
+     * on exact chunk boundaries (after the 2nd, 3rd and 5th writes), cross several chunks in one write, and
+     * include an empty write at a boundary.
+     */
+    private static int[] positionTestWriteLengths(int chunkSize) {
+        return new int[]{1, chunkSize - 1, chunkSize, 3, 3 * chunkSize - 3, 0, 1};
+    }
+
+    private static int positionTestTotalBytes(int chunkSize) {
+        return chunkSize + Arrays.stream(positionTestWriteLengths(chunkSize)).sum();
+    }
+
+    private static int chunksFor(int bytes, int chunkSize) {
+        return (bytes + chunkSize - 1) / chunkSize;
+    }
+
+    /**
+     * Sets the position to {@code chunkSize} (chunk 0 full but still current, an exact boundary), then writes
+     * {@link #positionTestWriteLengths}, rotating through {@code write(int)}, {@code write(byte[], int, int)} and
+     * {@code write(ByteBuffer)} starting at {@code firstPath}, and checks {@code position()} against a running
+     * count of the bytes written after each write, across {@code close()} and on the flattened buffer.
+     */
+    private static void writeAndAssertPositionTracksBytesWritten(ChunkedByteBufferOutputStream stream, int chunkSize, int firstPath) {
+        stream.position(chunkSize);
+        int written = chunkSize;
+        assertEquals(written, stream.position());
+
+        int[] lengths = positionTestWriteLengths(chunkSize);
+        for (int i = 0; i < lengths.length; i++) {
+            int len = lengths[i];
+            int path = (firstPath + i) % 3;
+            if (path == 0) {
+                for (int b = 0; b < len; b++) {
+                    stream.write(b);
+                    written++;
+                    assertEquals(written, stream.position(), "after write(int), write " + i);
+                }
+            } else if (path == 1) {
+                stream.write(new byte[len + 1], 1, len);
+                written += len;
+            } else {
+                stream.write(ByteBuffer.wrap(new byte[len]));
+                written += len;
+            }
+            assertEquals(written, stream.position(), "after write " + i + " of " + len + " bytes on path " + path);
+        }
+
+        stream.close();
+        assertEquals(written, stream.position(), "close() must not change position()");
+        assertEquals(written, stream.buffer().position(), "the flattened buffer should hold every byte written");
+        assertEquals(written, stream.position(), "buffer() must not change position()");
+    }
+
     @Test
     public void testDeallocateReturnsAllChunks() throws Exception {
         int chunkSize = 8;
