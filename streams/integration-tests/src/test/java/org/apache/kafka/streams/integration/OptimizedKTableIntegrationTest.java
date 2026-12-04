@@ -90,6 +90,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class OptimizedKTableIntegrationTest {
     private static final Logger LOG = LoggerFactory.getLogger(OptimizedKTableIntegrationTest.class);
     private static final int NUM_BROKERS = 1;
+    private static final int MAX_POLL_RECORDS = 100;
     private static int port = 0;
     private static final String INPUT_TOPIC_NAME = "input-topic";
     private static final String TABLE_NAME = "source-table";
@@ -255,9 +256,9 @@ public class OptimizedKTableIntegrationTest {
                 () -> standbyNextOffset.get() == 1_000L && standbyPolls.paused.contains(partition),
                 () -> "Standby did not apply the records before the limit or did not pause the partition, next offset: "
                     + standbyNextOffset.get() + ", records polled: " + (standbyPolls.polledRecords.get() - polledBefore));
-            // max.poll.records is 100, so the standby must stop fetching after one poll
+            // the standby must stop fetching after one poll
             final long polled = standbyPolls.polledRecords.get() - polledBefore;
-            assertTrue(polled <= 100, "Standby polled " + polled + " records after the gate was removed");
+            assertTrue(polled <= MAX_POLL_RECORDS, "Standby polled " + polled + " records after the gate was removed");
 
             // the active task commits the new records, so the limit of the standby moves forward
             // and the standby must resume the partition
@@ -392,7 +393,7 @@ public class OptimizedKTableIntegrationTest {
         config.put(StreamsConfig.NUM_STANDBY_REPLICAS_CONFIG, 1);
         config.put(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, 100L);
         config.put(StreamsConfig.STATESTORE_CACHE_MAX_BYTES_CONFIG, 0);
-        config.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, 100);
+        config.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, MAX_POLL_RECORDS);
         config.put(ConsumerConfig.HEARTBEAT_INTERVAL_MS_CONFIG, 200);
         config.put(ConsumerConfig.SESSION_TIMEOUT_MS_CONFIG, 1000);
         return config;
