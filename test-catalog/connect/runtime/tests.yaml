@@ -691,6 +691,7 @@ org.apache.kafka.connect.runtime.WorkerTest:
 - testStartTaskWithTooManyTaskConfigsButMaxNotEnforced
 - testStopInvalidConnector
 - testTaskStatusMetricsStatuses
+- testWarnWhenStartingSinkTaskWithConsumerGroupProtocol
 - testWorkerMetrics
 - testZombieFencing
 org.apache.kafka.connect.runtime.WorkerTransactionContextTest:

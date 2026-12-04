@@ -5330,6 +5330,9 @@ org.apache.kafka.common.security.oauthbearer.BrokerJwtValidatorTest:
 - testAllowUnverifiedAudience
 - testAllowUnverifiedIssuer
 - testAllowUnverifiedIssuerAndAudience
+- testCloseReleasesFactoryCreatedVerificationKeyResolver
+- testCloseReleasesVerificationKeyResolverAfterConfigureFails
+- testCloseReleasesVerificationKeyResolverOnlyOnce
 - testConfigureFailsWhenExpectedAudienceUnset
 - testConfigureFailsWhenExpectedIssuerUnset
 - testConfigureFailsWhenNeitherExpectedSet
@@ -5412,6 +5415,7 @@ org.apache.kafka.common.security.oauthbearer.DefaultJwtValidatorTest:
 - testConfigureWithJwksUrl
 - testConfigureWithVerificationKeyResolver
 - testConfigureWithoutVerificationKeyResolver
+- testDoesNotConfigureOrCloseInjectedVerificationKeyResolver
 - testRejectsAttackerIssuerViaDefaultJwtValidatorWithJwksUrl
 org.apache.kafka.common.security.oauthbearer.JwtBearerJwtRetrieverTest:
 - testConfigure
@@ -5601,6 +5605,9 @@ org.apache.kafka.common.security.oauthbearer.internals.secured.RetryTest:
 org.apache.kafka.common.security.oauthbearer.internals.secured.VerificationKeyResolverFactoryTest:
 - testConfigureRefreshingFileVerificationKeyResolver
 - testConfigureRefreshingFileVerificationKeyResolverWithInvalidDirectory
+- testConfiguresDelegateOnceAndClosesItWithLastReference
+- testGetSharesResolverUntilLastClose
+- testRetriesConfiguringDelegateAfterFailure
 - testSaslOauthbearerTokenEndpointUrlIsNotAllowed
 org.apache.kafka.common.security.oauthbearer.internals.secured.assertion.AssertionSupplierFactoryTest:
 - testCreateWithAssertionFile
