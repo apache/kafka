@@ -91,13 +91,12 @@ public class StateDirectoryTest {
     private StateDirectory directory;
     private File appDir;
 
-    private void initializeStateDirectory(final boolean createStateDirectory, final boolean hasNamedTopology) throws IOException {
-        initializeStateDirectory(createStateDirectory, hasNamedTopology, false);
+    private void initializeStateDirectory(final boolean createStateDirectory) throws IOException {
+        initializeStateDirectory(createStateDirectory, false);
     }
 
     private void initializeStateDirectory(
             final boolean createStateDirectory,
-            final boolean hasNamedTopology,
             final boolean allowOsGroupWriteAccess
     ) throws IOException {
         stateDir = new File(TestUtils.IO_TMP_DIR, "kafka-" + TestUtils.randomString(5));
@@ -110,13 +109,13 @@ public class StateDirectoryTest {
                 StreamsConfig.STATE_DIR_CONFIG, stateDir.getPath(),
                 StreamsConfig.ALLOW_OS_GROUP_WRITE_ACCESS_CONFIG, allowOsGroupWriteAccess
         ));
-        directory = new StateDirectory(config, time, createStateDirectory, hasNamedTopology);
+        directory = new StateDirectory(config, time, createStateDirectory);
         appDir = new File(stateDir, applicationId);
     }
 
     @BeforeEach
     public void before() throws IOException {
-        initializeStateDirectory(true, false);
+        initializeStateDirectory(true);
     }
 
     @AfterEach
@@ -141,7 +140,7 @@ public class StateDirectoryTest {
     @Test
     public void shouldHaveSecurePermissionsIfGroupWriteAccessAllowed() throws IOException {
         cleanup();
-        initializeStateDirectory(true, false, true);
+        initializeStateDirectory(true, true);
         assertPermissions(stateDir, true);
         assertPermissions(appDir, true);
     }
@@ -151,11 +150,11 @@ public class StateDirectoryTest {
         assertPermissions(stateDir, false);
         assertPermissions(appDir, false);
 
-        initializeStateDirectory(true, false, true);
+        initializeStateDirectory(true, true);
         assertPermissions(stateDir, true);
         assertPermissions(appDir, true);
 
-        initializeStateDirectory(true, false, false);
+        initializeStateDirectory(true, false);
         assertPermissions(stateDir, false);
         assertPermissions(appDir, false);
     }
@@ -322,9 +321,9 @@ public class StateDirectoryTest {
             directory.lock(task0);
             directory.lock(task1);
 
-            final TaskDirectory dir0 = new TaskDirectory(new File(appDir, toTaskDirString(task0)), null);
-            final TaskDirectory dir1 = new TaskDirectory(new File(appDir, toTaskDirString(task1)), null);
-            final TaskDirectory dir2 = new TaskDirectory(new File(appDir, toTaskDirString(task2)), null);
+            final TaskDirectory dir0 = new TaskDirectory(new File(appDir, toTaskDirString(task0)));
+            final TaskDirectory dir1 = new TaskDirectory(new File(appDir, toTaskDirString(task1)));
+            final TaskDirectory dir2 = new TaskDirectory(new File(appDir, toTaskDirString(task2)));
 
             List<TaskDirectory> files = directory.listAllTaskDirectories();
             assertEquals(Set.of(dir0, dir1, dir2), new HashSet<>(files));
@@ -390,7 +389,7 @@ public class StateDirectoryTest {
 
     @Test
     public void shouldReturnEmptyArrayForNonPersistentApp() throws IOException {
-        initializeStateDirectory(false, false);
+        initializeStateDirectory(false);
         assertTrue(directory.listAllTaskDirectories().isEmpty());
     }
 
@@ -413,8 +412,7 @@ public class StateDirectoryTest {
                 }
             }),
             time,
-            true,
-            false);
+            true);
         appDir = new File(stateDir, applicationId);
 
         // make sure the File#listFiles returns null and StateDirectory#listAllTaskDirectories is able to handle null
@@ -428,8 +426,8 @@ public class StateDirectoryTest {
     @Test
     public void shouldOnlyListNonEmptyTaskDirectories() throws IOException {
         TestUtils.tempDirectory(stateDir.toPath(), "foo");
-        final TaskDirectory taskDir1 = new TaskDirectory(directory.getOrCreateDirectoryForTask(new TaskId(0, 0)), null);
-        final TaskDirectory taskDir2 = new TaskDirectory(directory.getOrCreateDirectoryForTask(new TaskId(0, 1)), null);
+        final TaskDirectory taskDir1 = new TaskDirectory(directory.getOrCreateDirectoryForTask(new TaskId(0, 0)));
+        final TaskDirectory taskDir2 = new TaskDirectory(directory.getOrCreateDirectoryForTask(new TaskId(0, 1)));
 
         final File storeDir = new File(taskDir1.file(), "store");
         assertTrue(storeDir.mkdir());
@@ -456,8 +454,7 @@ public class StateDirectoryTest {
                 }
             }),
             time,
-            true,
-            false);
+            true);
         final File taskDir = stateDirectory.getOrCreateDirectoryForTask(new TaskId(0, 0));
         assertTrue(stateDir.exists());
         assertTrue(taskDir.exists());
@@ -522,7 +519,7 @@ public class StateDirectoryTest {
     @Test
     public void shouldNotCreateBaseDirectory() throws IOException {
         try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(StateDirectory.class)) {
-            initializeStateDirectory(false, false);
+            initializeStateDirectory(false);
             assertFalse(stateDir.exists());
             assertFalse(appDir.exists());
             assertFalse(appender.getMessages().stream().anyMatch(message ->
@@ -532,7 +529,7 @@ public class StateDirectoryTest {
 
     @Test
     public void shouldNotCreateTaskStateDirectory() throws IOException {
-        initializeStateDirectory(false, false);
+        initializeStateDirectory(false);
         final TaskId taskId = new TaskId(0, 0);
         final File taskDirectory = directory.getOrCreateDirectoryForTask(taskId);
         assertFalse(taskDirectory.exists());
@@ -540,14 +537,14 @@ public class StateDirectoryTest {
 
     @Test
     public void shouldNotCreateGlobalStateDirectory() throws IOException {
-        initializeStateDirectory(false, false);
+        initializeStateDirectory(false);
         final File globalStateDir = directory.globalStateDir();
         assertFalse(globalStateDir.exists());
     }
 
     @Test
     public void shouldLockTaskStateDirectoryWhenDirectoryCreationDisabled() throws IOException {
-        initializeStateDirectory(false, false);
+        initializeStateDirectory(false);
         final TaskId taskId = new TaskId(0, 0);
         assertTrue(directory.lock(taskId));
     }
@@ -651,8 +648,7 @@ public class StateDirectoryTest {
                     )
                 ),
                 new MockTime(),
-                true,
-                false
+                true
             );
             assertTrue(appender.getMessages().contains(
                 "Using an OS temp directory in the state.dir property can cause failures with writing the" +
@@ -662,129 +658,6 @@ public class StateDirectoryTest {
     }
 
     /* Named Topology Tests */
-
-    @Test
-    public void shouldCreateTaskDirectoriesUnderNamedTopologyDirs() throws IOException {
-        initializeStateDirectory(true, true);
-
-        directory.getOrCreateDirectoryForTask(new TaskId(0, 0, "topology1"));
-        directory.getOrCreateDirectoryForTask(new TaskId(0, 1, "topology1"));
-        directory.getOrCreateDirectoryForTask(new TaskId(0, 0, "topology2"));
-
-        assertTrue(new File(appDir, "__topology1__").exists());
-        assertTrue(new File(appDir, "__topology1__").isDirectory());
-        assertTrue(new File(appDir, "__topology2__").exists());
-        assertTrue(new File(appDir, "__topology2__").isDirectory());
-
-        assertTrue(new File(new File(appDir, "__topology1__"), "0_0").exists());
-        assertTrue(new File(new File(appDir, "__topology1__"), "0_0").isDirectory());
-        assertTrue(new File(new File(appDir, "__topology1__"), "0_1").exists());
-        assertTrue(new File(new File(appDir, "__topology1__"), "0_1").isDirectory());
-        assertTrue(new File(new File(appDir, "__topology2__"), "0_0").exists());
-        assertTrue(new File(new File(appDir, "__topology2__"), "0_0").isDirectory());
-    }
-
-    @Test
-    public void shouldOnlyListNonEmptyTaskDirectoriesInNamedTopologies() throws IOException {
-        initializeStateDirectory(true, true);
-
-        TestUtils.tempDirectory(appDir.toPath(), "foo");
-        final TaskDirectory taskDir1 = new TaskDirectory(directory.getOrCreateDirectoryForTask(new TaskId(0, 0, "topology1")), "topology1");
-        final TaskDirectory taskDir2 = new TaskDirectory(directory.getOrCreateDirectoryForTask(new TaskId(0, 1, "topology1")), "topology1");
-        final TaskDirectory taskDir3 = new TaskDirectory(directory.getOrCreateDirectoryForTask(new TaskId(0, 0, "topology2")), "topology2");
-
-        final File storeDir = new File(taskDir1.file(), "store");
-        assertTrue(storeDir.mkdir());
-
-        assertEquals(Set.of(taskDir1, taskDir2, taskDir3), new HashSet<>(directory.listAllTaskDirectories()));
-        assertEquals(List.of(taskDir1), directory.listNonEmptyTaskDirectories());
-
-        Utils.delete(taskDir1.file());
-
-        assertEquals(Set.of(taskDir2, taskDir3), new HashSet<>(directory.listAllTaskDirectories()));
-        assertTrue(directory.listNonEmptyTaskDirectories().isEmpty());
-    }
-
-    @Test
-    public void shouldRemoveNonEmptyNamedTopologyDirsWhenCallingClean() throws Exception {
-        initializeStateDirectory(true, true);
-        final File taskDir = directory.getOrCreateDirectoryForTask(new TaskId(2, 0, "topology1"));
-        final File namedTopologyDir = new File(appDir, "__topology1__");
-
-        assertTrue(taskDir.exists());
-        assertTrue(namedTopologyDir.exists());
-        directory.clean();
-        assertFalse(taskDir.exists());
-        assertFalse(namedTopologyDir.exists());
-    }
-
-    @Test
-    public void shouldRemoveEmptyNamedTopologyDirsWhenCallingClean() throws IOException {
-        initializeStateDirectory(true, true);
-        final File namedTopologyDir = new File(appDir, "__topology1__");
-        assertTrue(namedTopologyDir.mkdir());
-        assertTrue(namedTopologyDir.exists());
-        directory.clean();
-        assertFalse(namedTopologyDir.exists());
-    }
-
-    @Test
-    public void shouldRemoveNonEmptyNamedTopologyDirsWhenCallingClearLocalStateForNamedTopology() throws Exception {
-        initializeStateDirectory(true, true);
-        final String topologyName = "topology1";
-        final File taskDir = directory.getOrCreateDirectoryForTask(new TaskId(2, 0, topologyName));
-        final File namedTopologyDir = new File(appDir, "__" + topologyName + "__");
-
-        assertTrue(taskDir.exists());
-        assertTrue(namedTopologyDir.exists());
-        directory.clearLocalStateForNamedTopology(topologyName);
-        assertFalse(taskDir.exists());
-        assertFalse(namedTopologyDir.exists());
-    }
-
-    @Test
-    public void shouldRemoveEmptyNamedTopologyDirsWhenCallingClearLocalStateForNamedTopology() throws IOException {
-        initializeStateDirectory(true, true);
-        final String topologyName = "topology1";
-        final File namedTopologyDir = new File(appDir, "__" + topologyName + "__");
-        assertTrue(namedTopologyDir.mkdir());
-        assertTrue(namedTopologyDir.exists());
-        directory.clearLocalStateForNamedTopology(topologyName);
-        assertFalse(namedTopologyDir.exists());
-    }
-
-    @Test
-    public void shouldNotRemoveDirsThatDoNotMatchNamedTopologyDirsWhenCallingClean() throws IOException {
-        initializeStateDirectory(true, true);
-        final File someDir = new File(appDir, "_not-a-valid-named-topology_dir_name_");
-        assertTrue(someDir.mkdir());
-        assertTrue(someDir.exists());
-        directory.clean();
-        assertTrue(someDir.exists());
-    }
-
-    @Test
-    public void shouldCleanupObsoleteTaskDirectoriesInNamedTopologiesAndDeleteTheParentDirectories() throws IOException {
-        initializeStateDirectory(true, true);
-
-        final File taskDir = directory.getOrCreateDirectoryForTask(new TaskId(2, 0, "topology1"));
-        final File namedTopologyDir = new File(appDir, "__topology1__");
-        assertTrue(namedTopologyDir.exists());
-        assertTrue(taskDir.exists());
-        assertTrue(new File(taskDir, "store").mkdir());
-        assertEquals(1, directory.listAllTaskDirectories().size());
-        assertEquals(1, directory.listNonEmptyTaskDirectories().size());
-
-        try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(StateDirectory.class)) {
-            time.sleep(5000);
-            directory.cleanRemovedTasks(0);
-            assertFalse(taskDir.exists());
-            assertFalse(namedTopologyDir.exists());
-            assertEquals(0, directory.listAllTaskDirectories().size());
-            assertEquals(0, directory.listNonEmptyTaskDirectories().size());
-            assertTrue(appender.getMessages().stream().anyMatch(message -> message.contains("Deleting obsolete state directory")));
-        }
-    }
 
     @Test
     public void shouldPersistProcessIdAcrossRestart() {
@@ -919,9 +792,9 @@ public class StateDirectoryTest {
         dir1File.setLastModified(outdatedModifiedTime);
         final File dir2File = new File(appDir, toTaskDirString(task2));
 
-        final TaskDirectory dir0 = new TaskDirectory(dir0File, null);
-        final TaskDirectory dir1 = new TaskDirectory(dir1File, null);
-        final TaskDirectory dir2 = new TaskDirectory(dir2File, null);
+        final TaskDirectory dir0 = new TaskDirectory(dir0File);
+        final TaskDirectory dir1 = new TaskDirectory(dir1File);
+        final TaskDirectory dir2 = new TaskDirectory(dir2File);
 
         List<TaskDirectory> files = directory.listAllTaskDirectories();
         assertEquals(Set.of(dir0, dir1, dir2), new HashSet<>(files));
@@ -949,8 +822,7 @@ public class StateDirectoryTest {
                     }
                 }),
                 time,
-                true,
-                false);
+                true);
 
         final File appStateDir = new File(stateDir, applicationId);
         final File processFile = new File(appStateDir, PROCESS_FILE_NAME);
@@ -988,8 +860,7 @@ public class StateDirectoryTest {
                     }
                 }),
                 time,
-                true,
-                false);
+                true);
 
         final File appStateDir = new File(stateDir, applicationId);
         final File lockFile = new File(appStateDir, LOCK_FILE_NAME);
@@ -1026,8 +897,7 @@ public class StateDirectoryTest {
                     }
                 }),
                 time,
-                true,
-                false);
+                true);
 
         final File appStateDir = new File(stateDir, applicationId);
         final File processFile = new File(appStateDir, PROCESS_FILE_NAME);
