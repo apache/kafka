@@ -372,7 +372,7 @@ Here is a sample config for a broker that is ready for migration:
 _Note: Once the final ZK broker has been restarted with the necessary configuration, the migration will automatically begin._ When the migration is complete, an INFO level log can be observed on the active controller: 
     
     
-    Completed migration of metadata from Zookeeper to KRaft
+    Completed migration of metadata from ZooKeeper to KRaft
 
 ### Migrating brokers to KRaft
 
