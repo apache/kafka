@@ -72,8 +72,8 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
             return targetAssignment;
         }
 
-        final CurrentAssignmentIndex currentAssignment =
-            indexCurrentAssignment(members, taskOffsets, statefulSubtopologies, acceptableRecoveryLag);
+        final CurrentAssignmentIndex currentAssignment = indexCurrentAssignment(
+            members, taskOffsets, statefulSubtopologies, acceptableRecoveryLag, targetOwnerByMisplacedTask.keySet());
         final TargetStandbyHolders targetStandbyHolders =
             new TargetStandbyHolders(targetAssignment, statefulSubtopologies);
         final TaskDecisions decisions = analyzeTasks(
@@ -159,7 +159,9 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      * incarnation left on disk. Those reports are indexed per process as {@link CurrentAssignmentIndex#onDiskByProcess}
      * and are what lets the case analysis hand such a task straight back to the process that can reopen it.
      *
-     * <p>The same pass counts each process's load ({@link CurrentAssignmentIndex#processLoad}), from the same tasks.
+     * <p>Only the misplaced tasks are indexed. Each process's load ({@link CurrentAssignmentIndex#processLoad}) and the
+     * members restoring an active task ({@link CurrentAssignmentIndex#membersRestoringAnActive}) are computed from all
+     * tasks.
      *
      * @param members
      *        All members of the group.
@@ -169,6 +171,8 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      *        The IDs of the stateful subtopologies.
      * @param acceptableRecoveryLag
      *        The lag at or below which a task's state counts as caught up.
+     * @param misplacedTasks
+     *        The stateful active tasks that are not on their target owner yet.
      *
      * @return The current assignment, indexed by task.
      */
@@ -176,31 +180,37 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         final Map<String, StreamsGroupMember> members,
         final Map<String, MemberTaskOffsets> taskOffsets,
         final Set<String> statefulSubtopologies,
-        final long acceptableRecoveryLag
+        final long acceptableRecoveryLag,
+        final Set<TaskId> misplacedTasks
     ) {
         final Map<TaskId, ActiveHolder> activeHolder = new HashMap<>();
         final Map<TaskId, List<TaskCopy>> taskCopies = new HashMap<>();
         final Map<String, Set<TaskId>> reportedByProcess = new HashMap<>();
         final Map<String, Set<TaskId>> heldByProcess = new HashMap<>();
+        final Set<String> membersRestoringAnActive = new HashSet<>();
         final Map<String, ProcessLoad> processLoad = new HashMap<>();
 
         for (final StreamsGroupMember member : members.values()) {
             final MemberTaskOffsets offsets = taskOffsets.getOrDefault(member.memberId(), MemberTaskOffsets.EMPTY);
             final Set<TaskId> heldOnProcess = heldByProcess.computeIfAbsent(member.processId(), __ -> new HashSet<>());
-            // Counted rather than read off heldOnProcess, so that the load does not depend on the invariant that
-            // a process never holds two copies of one task.
             final PrimitiveRef.IntRef statefulTaskCount = PrimitiveRef.ofInt(0);
 
             forEachStatefulActiveTask(
                 member.assignedTasks().activeTasksWithEpochs(),
                 statefulSubtopologies,
                 task -> {
-                    activeHolder.put(task, new ActiveHolder(
-                        member.memberId(),
-                        isRestoring(offsets, task),
-                        isCaughtUp(offsets, task, acceptableRecoveryLag)
-                    ));
-                    heldOnProcess.add(task);
+                    final boolean restoring = isRestoring(offsets, task);
+                    if (restoring) {
+                        membersRestoringAnActive.add(member.memberId());
+                    }
+                    if (misplacedTasks.contains(task)) {
+                        activeHolder.put(task, new ActiveHolder(
+                            member.memberId(),
+                            restoring,
+                            isCaughtUp(offsets, task, acceptableRecoveryLag)
+                        ));
+                        heldOnProcess.add(task);
+                    }
                     statefulTaskCount.value++;
                 }
             );
@@ -209,8 +219,10 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
                 member.assignedTasks().standbyTasks(),
                 statefulSubtopologies,
                 task -> {
-                    addTaskCopy(taskCopies, task, member, TaskRole.STANDBY, offsets, acceptableRecoveryLag);
-                    heldOnProcess.add(task);
+                    if (misplacedTasks.contains(task)) {
+                        addTaskCopy(taskCopies, task, member, TaskRole.STANDBY, offsets, acceptableRecoveryLag);
+                        heldOnProcess.add(task);
+                    }
                     statefulTaskCount.value++;
                 }
             );
@@ -219,8 +231,10 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
                 member.assignedTasks().warmupTasks(),
                 statefulSubtopologies,
                 task -> {
-                    addTaskCopy(taskCopies, task, member, TaskRole.WARMUP, offsets, acceptableRecoveryLag);
-                    heldOnProcess.add(task);
+                    if (misplacedTasks.contains(task)) {
+                        addTaskCopy(taskCopies, task, member, TaskRole.WARMUP, offsets, acceptableRecoveryLag);
+                        heldOnProcess.add(task);
+                    }
                     statefulTaskCount.value++;
                 }
             );
@@ -228,7 +242,11 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
             forEachStatefulReportedTask(
                 offsets.taskOffsets(),
                 statefulSubtopologies,
-                task -> reportedByProcess.computeIfAbsent(member.processId(), __ -> new HashSet<>()).add(task)
+                task -> {
+                    if (misplacedTasks.contains(task)) {
+                        reportedByProcess.computeIfAbsent(member.processId(), __ -> new HashSet<>()).add(task);
+                    }
+                }
             );
 
             processLoad.merge(member.processId(), new ProcessLoad(statefulTaskCount.value, 1), ProcessLoad::plus);
@@ -242,7 +260,8 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
             }
         });
 
-        return new CurrentAssignmentIndex(activeHolder, taskCopies, onDiskByProcess, processLoad);
+        return new CurrentAssignmentIndex(
+            activeHolder, taskCopies, onDiskByProcess, processLoad, membersRestoringAnActive);
     }
 
     /**
@@ -744,12 +763,7 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         final TaskDecisions decisions,
         final Map<String, StreamsGroupMember> members
     ) {
-        final Set<String> restoringAnActive = new HashSet<>();
-        currentAssignment.activeHolder().forEach((task, holder) -> {
-            if (holder.restoring()) {
-                restoringAnActive.add(holder.memberId());
-            }
-        });
+        final Set<String> restoringAnActive = new HashSet<>(currentAssignment.membersRestoringAnActive());
 
         for (final TaskGrant grant : decisions.grantedTasks()) {
             if (startsARestore(currentAssignment, grant, members)) {
@@ -1238,7 +1252,8 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
     }
 
     /**
-     * The members' current assignment, indexed by task. Only stateful tasks appear.
+     * The members' current assignment of the misplaced tasks, indexed by task. The process load and the members
+     * restoring an active task are computed from all tasks.
      *
      * @param activeHolder
      *        The member holding each task as an active task. A task that only sits in some member's pending revocation
@@ -1259,12 +1274,15 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      *        load of zero.
      *        The count covers the tasks a member has been granted ({@link StreamsGroupMember#assignedTasks()}); a task
      *        on its way out ({@link StreamsGroupMember#tasksPendingRevocation()}) is no part of the load.
+     * @param membersRestoringAnActive
+     *        The members that are restoring at least one of their active tasks.
      */
     record CurrentAssignmentIndex(
         Map<TaskId, ActiveHolder> activeHolder,
         Map<TaskId, List<TaskCopy>> taskCopies,
         Map<String, Set<TaskId>> onDiskByProcess,
-        Map<String, ProcessLoad> processLoad
+        Map<String, ProcessLoad> processLoad,
+        Set<String> membersRestoringAnActive
     ) {
     }
 
