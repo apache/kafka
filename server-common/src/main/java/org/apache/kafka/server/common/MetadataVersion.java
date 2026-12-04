@@ -38,12 +38,12 @@ import java.util.stream.Collectors;
  * <br>
  * Since the API protocol may change multiple times during the development of a single release, we use internal versions to
  * represent each protocol change.
- * For example, when the first protocol change is introduced during the development of 3.5, we add the config value `3.5-IV0`
- * and the corresponding enum constant `IBP_3_5_IV0`.
- * If the protocol changes again during the development of 3.5, we add `3.5-IV1` and `IBP_3_5_IV1`.
- * This way, users deploying builds from trunk can use `3.5-IV0`, `3.5-IV1`, and later internal versions to upgrade incrementally.
- * Once 3.5 becomes production-ready, the release version `3.5` maps to the latest production internal version for that release.
- * For most people who just want to use released versions, they can simply specify `3.5` when upgrading to the 3.5 release.
+ * For example, when the first protocol change is introduced during the development of 3.5, we add the config value {@code 3.5-IV0}
+ * and the corresponding enum constant {@code IBP_3_5_IV0}.
+ * If the protocol changes again during the development of 3.5, we add {@code 3.5-IV1} and {@code IBP_3_5_IV1}.
+ * This way, users deploying builds from trunk can use {@code 3.5-IV0}, {@code 3.5-IV1}, and later internal versions to upgrade incrementally.
+ * Once 3.5 becomes production-ready, the release version {@code 3.5} maps to the latest production internal version for that release.
+ * For most people who just want to use released versions, they can simply specify {@code 3.5} when upgrading to the 3.5 release.
  */
 public enum MetadataVersion {
 
