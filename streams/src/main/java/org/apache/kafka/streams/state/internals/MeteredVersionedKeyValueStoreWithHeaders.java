@@ -58,6 +58,8 @@ import static org.apache.kafka.streams.processor.internals.metrics.StreamsMetric
  *   <li>{@code get(key)}, {@code get(key, asOfTimestamp)} and {@code delete(key, timestamp)} return the
  *       {@link ValueTimestampHeaders} format {@code [headersSize(varint)][headers][timestamp(8)][value]}.</li>
  * </ul>
+ * Note that no {@link VersionedBytesStore} returns this format yet: {@link VersionedKeyValueToBytesStoreAdapter}
+ * returns {@code [timestamp(8)][value]}. A headers-aware adapter and store are added in a follow-up.
  *
  * @param <K> The key type
  * @param <V> The (raw) value type
@@ -120,12 +122,13 @@ public class MeteredVersionedKeyValueStoreWithHeaders<K, V>
                 final long validTo = maybeMeasureLatency(
                     () -> {
                         final Headers headers = value.headers();
-                        // the value is serialized before the headers, so that headers a header-aware
-                        // serializer adds are stored as well
+                        // the key and the value are serialized before the headers, so that headers a
+                        // header-aware serializer adds are stored as well
+                        final Bytes rawKey = serializeKey(key, headers);
                         final byte[] rawValue = value.value() == null
                             ? null
                             : Utils.rawValueWithHeaders(plainValueSerdes.rawValue(value.value(), headers), headers);
-                        return inner.put(serializeKey(key, headers), rawValue, value.timestamp());
+                        return inner.put(rawKey, rawValue, value.timestamp());
                     },
                     time,
                     putSensor

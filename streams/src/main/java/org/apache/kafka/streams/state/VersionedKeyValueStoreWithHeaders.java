@@ -48,7 +48,8 @@ public interface VersionedKeyValueStoreWithHeaders<K, V> extends StateStore {
      * @param value The value, timestamp, and headers of the new record version. A {@code null}
      *              {@link ValueTimestampHeaders#value() value} (see
      *              {@link ValueTimestampHeaders#makeAllowNullable(Object, long, org.apache.kafka.common.header.Headers)})
-     *              is interpreted as a delete at {@link ValueTimestampHeaders#timestamp()}.
+     *              is interpreted as a delete at {@link ValueTimestampHeaders#timestamp()}. A delete is
+     *              stored as a plain tombstone, so the headers passed in with it are not stored.
      * @return The validTo timestamp of the newly put record, or one of the special values
      *         {@link VersionedKeyValueStore#PUT_RETURN_CODE_VALID_TO_UNDEFINED} and
      *         {@link VersionedKeyValueStore#PUT_RETURN_CODE_NOT_PUT}, with the same meaning as

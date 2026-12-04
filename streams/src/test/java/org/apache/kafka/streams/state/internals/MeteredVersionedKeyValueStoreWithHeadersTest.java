@@ -22,9 +22,11 @@ import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.metrics.KafkaMetric;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.serialization.Deserializer;
 import org.apache.kafka.common.serialization.Serde;
 import org.apache.kafka.common.serialization.Serdes;
 import org.apache.kafka.common.serialization.Serdes.StringSerde;
+import org.apache.kafka.common.serialization.Serializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.common.utils.Bytes;
@@ -32,6 +34,7 @@ import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.internals.InternalProcessorContext;
+import org.apache.kafka.streams.processor.internals.ProcessorStateManager;
 import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
 import org.apache.kafka.streams.query.FailureReason;
 import org.apache.kafka.streams.query.QueryResult;
@@ -43,6 +46,8 @@ import org.apache.kafka.streams.state.VersionedRecordWithHeaders;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -66,6 +71,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -164,48 +170,122 @@ public class MeteredVersionedKeyValueStoreWithHeadersTest {
 
     @Test
     public void shouldStoreHeadersAddedByValueSerializer() {
-        final Serde<String> headerAddingValueSerde = Serdes.serdeFrom(
-            new StringSerializer() {
-                @Override
-                public byte[] serialize(final String topic, final Headers headers, final String data) {
-                    headers.add("added-by-serializer", new byte[] {1});
-                    return super.serialize(topic, headers, data);
-                }
-            },
-            new StringDeserializer()
-        );
         store.close();
-        store = newMeteredStore(STRING_SERDE, headerAddingValueSerde);
+        store = newMeteredStore(STRING_SERDE, headerAddingSerde("added-by-value-serializer"));
+
+        final Headers storedHeaders = putAndCaptureStoredHeaders();
+
+        assertArrayEquals("1".getBytes(StandardCharsets.UTF_8), storedHeaders.lastHeader("h").value());
+        assertArrayEquals(new byte[] {1}, storedHeaders.lastHeader("added-by-value-serializer").value());
+    }
+
+    @Test
+    public void shouldStoreHeadersAddedByKeySerializer() {
+        store.close();
+        store = newMeteredStore(headerAddingSerde("added-by-key-serializer"), STRING_SERDE);
+
+        final Headers storedHeaders = putAndCaptureStoredHeaders();
+
+        assertArrayEquals("1".getBytes(StandardCharsets.UTF_8), storedHeaders.lastHeader("h").value());
+        assertArrayEquals(new byte[] {1}, storedHeaders.lastHeader("added-by-key-serializer").value());
+    }
+
+    private Headers putAndCaptureStoredHeaders() {
         final ArgumentCaptor<byte[]> rawValue = ArgumentCaptor.forClass(byte[].class);
         when(inner.put(eq(RAW_KEY), rawValue.capture(), eq(TIMESTAMP))).thenReturn(PUT_RETURN_CODE_VALID_TO_UNDEFINED);
 
         store.put(KEY, ValueTimestampHeaders.make(VALUE, TIMESTAMP, headers("h", "1")));
 
-        final Headers storedHeaders = Utils.headers(rawValue.getValue());
-        assertArrayEquals("1".getBytes(StandardCharsets.UTF_8), storedHeaders.lastHeader("h").value());
-        assertArrayEquals(new byte[] {1}, storedHeaders.lastHeader("added-by-serializer").value());
+        return Utils.headers(rawValue.getValue());
     }
 
-    @Test
-    public void shouldDelegateAndRecordMetricsOnGet() {
-        final Headers headers = headers("h", "1");
-        when(inner.get(RAW_KEY)).thenReturn(Utils.rawValueTimestampHeaders(RAW_VALUE, TIMESTAMP, headers));
+    private static Serde<String> headerAddingSerde(final String headerKey) {
+        return Serdes.serdeFrom(
+            new StringSerializer() {
+                @Override
+                public byte[] serialize(final String topic, final Headers headers, final String data) {
+                    headers.add(headerKey, new byte[] {1});
+                    return super.serialize(topic, headers, data);
+                }
+            },
+            new StringDeserializer()
+        );
+    }
 
-        final VersionedRecordWithHeaders<String> result = store.get(KEY);
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void shouldDelegateAndRecordMetricsOnGet(final boolean withTimestamp) {
+        final Headers headers = headers("h", "1");
+        final byte[] rawValueTimestampHeaders = Utils.rawValueTimestampHeaders(RAW_VALUE, TIMESTAMP, headers);
+
+        final VersionedRecordWithHeaders<String> result;
+        if (withTimestamp) {
+            when(inner.get(RAW_KEY, TIMESTAMP)).thenReturn(rawValueTimestampHeaders);
+            result = store.get(KEY, TIMESTAMP);
+        } else {
+            when(inner.get(RAW_KEY)).thenReturn(rawValueTimestampHeaders);
+            result = store.get(KEY);
+        }
 
         assertEquals(new VersionedRecordWithHeaders<>(VALUE, TIMESTAMP, headers), result);
         assertTrue((Double) getMetric("get-rate").metricValue() > 0);
     }
 
+    @SuppressWarnings({"unchecked", "rawtypes"})
     @Test
-    public void shouldDelegateAndRecordMetricsOnGetWithTimestamp() {
+    public void shouldNotThrowExceptionIfSerdesCorrectlySetFromProcessorContext() {
+        when(context.keySerde()).thenReturn((Serde) Serdes.String());
+        when(context.valueSerde()).thenReturn((Serde) Serdes.Long());
+        store.close();
+        final MeteredVersionedKeyValueStoreWithHeaders<String, Long> storeWithContextSerdes =
+            new MeteredVersionedKeyValueStoreWithHeaders<>(inner, METRICS_SCOPE, mockTime, null, null);
+        storeWithContextSerdes.init(context, storeWithContextSerdes);
         final Headers headers = headers("h", "1");
-        when(inner.get(RAW_KEY, TIMESTAMP)).thenReturn(Utils.rawValueTimestampHeaders(RAW_VALUE, TIMESTAMP, headers));
+        final byte[] rawLong = Serdes.Long().serializer().serialize(null, 42L);
+        when(inner.get(RAW_KEY)).thenReturn(Utils.rawValueTimestampHeaders(rawLong, TIMESTAMP, headers));
 
-        final VersionedRecordWithHeaders<String> result = store.get(KEY, TIMESTAMP);
+        storeWithContextSerdes.put(KEY, ValueTimestampHeaders.make(42L, TIMESTAMP, headers));
 
-        assertEquals(new VersionedRecordWithHeaders<>(VALUE, TIMESTAMP, headers), result);
-        assertTrue((Double) getMetric("get-rate").metricValue() > 0);
+        verify(inner).put(RAW_KEY, Utils.rawValueWithHeaders(rawLong, headers), TIMESTAMP);
+        assertEquals(new VersionedRecordWithHeaders<>(42L, TIMESTAMP, headers), storeWithContextSerdes.get(KEY));
+    }
+
+    @Test
+    public void shouldPassChangelogTopicNameToStateStoreSerde() {
+        final String changelogTopicName = "changelog-topic";
+        when(context.changelogFor(STORE_NAME)).thenReturn(changelogTopicName);
+        doShouldPassChangelogTopicNameToStateStoreSerde(changelogTopicName);
+    }
+
+    @Test
+    public void shouldPassDefaultChangelogTopicNameToStateStoreSerdeIfLoggingDisabled() {
+        final String defaultChangelogTopicName =
+            ProcessorStateManager.storeChangelogTopic(APPLICATION_ID, STORE_NAME, TASK_ID.topologyName());
+        when(context.changelogFor(STORE_NAME)).thenReturn(null);
+        doShouldPassChangelogTopicNameToStateStoreSerde(defaultChangelogTopicName);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void doShouldPassChangelogTopicNameToStateStoreSerde(final String changelogTopicName) {
+        // recreate store with mock serdes
+        final Serde<String> keySerde = mock(Serde.class);
+        final Serializer<String> keySerializer = mock(Serializer.class);
+        final Serde<String> valueSerde = mock(Serde.class);
+        final Serializer<String> valueSerializer = mock(Serializer.class);
+        final Deserializer<String> valueDeserializer = mock(Deserializer.class);
+        when(keySerde.serializer()).thenReturn(keySerializer);
+        when(valueSerde.serializer()).thenReturn(valueSerializer);
+        when(valueSerde.deserializer()).thenReturn(valueDeserializer);
+        store.close();
+        store = newMeteredStore(keySerde, valueSerde);
+        final Headers headers = headers("h", "1");
+
+        store.put(KEY, ValueTimestampHeaders.make(VALUE, TIMESTAMP, headers));
+
+        verify(keySerializer).serialize(changelogTopicName, headers, KEY);
+        verify(valueSerializer).serialize(changelogTopicName, headers, VALUE);
+        verify(keySerializer, never()).serialize(changelogTopicName, KEY);
+        verify(valueSerializer, never()).serialize(changelogTopicName, VALUE);
     }
 
     @Test
@@ -232,18 +312,8 @@ public class MeteredVersionedKeyValueStoreWithHeadersTest {
 
     @Test
     public void shouldNotModifyInputRecordHeadersOnDelete() {
-        final Serde<String> headerAddingKeySerde = Serdes.serdeFrom(
-            new StringSerializer() {
-                @Override
-                public byte[] serialize(final String topic, final Headers headers, final String data) {
-                    headers.add("added-by-serializer", new byte[] {1});
-                    return super.serialize(topic, headers, data);
-                }
-            },
-            new StringDeserializer()
-        );
         store.close();
-        store = newMeteredStore(headerAddingKeySerde, STRING_SERDE);
+        store = newMeteredStore(headerAddingSerde("added-by-key-serializer"), STRING_SERDE);
         final Headers inputHeaders = headers("h", "1");
         when(context.headers()).thenReturn(inputHeaders);
 
