@@ -124,17 +124,13 @@ public class KafkaNetworkChannel implements NetworkChannel {
                 request.createdTimeMs(),
                 request.destination(),
                 buildRequest(request.data()),
-                response -> sendOnCompleted(request, response, future)
+                response -> future.complete(toInboundResponse(request, response))
             )
         );
         return future;
     }
 
-    private void sendOnCompleted(
-        RaftRequest.Outbound request,
-        ClientResponse clientResponse,
-        CompletableFuture<RaftResponse.Inbound> future
-    ) {
+    private RaftResponse.Inbound toInboundResponse(RaftRequest.Outbound request, ClientResponse clientResponse) {
         ApiMessage response;
         if (clientResponse.versionMismatch() != null) {
             log.error("Request {} failed due to unsupported version error", request, clientResponse.versionMismatch());
@@ -152,13 +148,7 @@ public class KafkaNetworkChannel implements NetworkChannel {
             response = clientResponse.responseBody().data();
         }
 
-        future.complete(
-            new RaftResponse.Inbound(
-                request.correlationId(),
-                response,
-                request.destination()
-            )
-        );
+        return new RaftResponse.Inbound(request.correlationId(), response, request.destination());
     }
 
     private ApiMessage errorResponse(ApiMessage request, Errors error) {
