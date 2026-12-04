@@ -4385,6 +4385,9 @@ org.apache.kafka.common.network.ServerConnectionIdTest:
 - testParseHostPort
 - testParseHostPortInvalid
 org.apache.kafka.common.network.SslTransportLayerTest:
+- BCJSSE
+- Conscrypt
+- SunJSSE
 - testApplicationBufferResize
 - testClientAuthenticationDisabledNotProvided
 - testClientAuthenticationDisabledUntrustedProvided
@@ -4410,6 +4413,7 @@ org.apache.kafka.common.network.SslTransportLayerTest:
 - testGatheringWrite
 - testGracefulRemoteCloseDuringHandshakeRead
 - testGracefulRemoteCloseDuringHandshakeWrite
+- testHandshakeFailsWhenEngineOverflowsApplicationBuffer
 - testHandshakeUnwrapContinuesUnwrappingOnNeedUnwrapAfterAllBytesRead
 - testHasBytesBufferedOnceInboundIsDone
 - testIOExceptionsDuringHandshakeRead
@@ -4432,6 +4436,9 @@ org.apache.kafka.common.network.SslTransportLayerTest:
 - testPemFiles
 - testPemFilesWithoutClientKeyPassword
 - testPemFilesWithoutServerKeyPassword
+- testReadFailsWhenEngineOverflowsEmptyApplicationBuffer
+- testReadRetriesWhenEmptyApplicationBufferGrowsOnOverflow
+- testReadWithApplicationBufferSizeEqualToMaxRecordSize
 - testSSLEngineCloseInboundInvokedOnClose
 - testScatteringRead
 - testScatteringReadReturnsBytesReadBeforeEof
@@ -5262,6 +5269,7 @@ org.apache.kafka.common.security.authenticator.SaslAuthenticatorTest:
 - testInsufficientScopeSaslOauthBearerMechanism
 - testInvalidApiVersionsRequest
 - testInvalidApiVersionsRequestSequence
+- testInvalidFrameWhileCloseIsDelayedDoesNotHoldUpOtherDelayedCloses
 - testInvalidLoginModule
 - testInvalidMechanism
 - testInvalidPasswordSaslPlain
