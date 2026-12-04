@@ -128,7 +128,7 @@ public class RequestContext implements AuthorizableRequestContext {
      * @param fromPrivilegedListener    whether the request was received on a privileged listener
      * @param principalSerde            the serde used to serialize the principal when forwarding the request, if any
      * @param enableUnstableLastVersion whether an unstable last version of {@link ApiVersionsRequest} is enabled.
-     *                                  If false, a request with such a version is treated liked any other unsupported
+     *                                  If false, a request with such a version is treated like any other unsupported
      *                                  {@link ApiVersionsRequest}, and the range of supported versions returned in
      *                                  the UNSUPPORTED_VERSION error response does not include it.
      */

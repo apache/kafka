@@ -91,7 +91,7 @@ public class ApiVersionsRequest extends AbstractRequest {
      * @param data                      the request data
      * @param version                   the version of the request, which is 0 if the version sent by the client
      *                                  is not supported
-     * @param unsupportedRequestVersion the unsupported version sent by the client, or null of the version sent
+     * @param unsupportedRequestVersion the unsupported version sent by the client, or null if the version sent
      *                                  by the client is supported
      * @param enableUnstableLastVersion whether an unstable last version is included in the range of supported
      *                                  versions returned in an UNSUPPORTED_VERSION error response
