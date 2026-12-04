@@ -579,8 +579,8 @@ public class ReplicationControlManager {
             // Remove the entries for this topic in brokersToIsrs.
             for (int i = 0; i < partition.isr.length; i++) {
                 brokersToIsrs.removeTopicEntryForBroker(topic.id, partition.isr[i]);
-                updatePartitionDirectories(topic.id, partitionId, partition.directories, null);
             }
+            updatePartitionDirectories(topic.id, partitionId, partition.directories, null);
 
             for (int elrMember : partition.elr) {
                 brokersToElrs.removeTopicEntryForBroker(topic.id, elrMember);
