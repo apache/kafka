@@ -303,7 +303,7 @@ public class FetchFromFollowerIntegrationTest {
                 .collect(Collectors.toSet()));
         var partitionMap = new LinkedHashMap<TopicPartition, FetchRequest.PartitionData>();
         for (TopicPartition tp : topicPartitions) {
-            Uuid topicId = topicIds.getOrDefault(tp.topic(), Uuid.ZERO_UUID);
+            Uuid topicId = topicIds.get(tp.topic());
             long fetchOffset = offsetMap.getOrDefault(tp, 0L);
             partitionMap.put(tp, new FetchRequest.PartitionData(
                     topicId,
