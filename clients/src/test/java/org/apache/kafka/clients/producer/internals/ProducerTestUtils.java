@@ -16,12 +16,35 @@
  */
 package org.apache.kafka.clients.producer.internals;
 
+import org.apache.kafka.common.Cluster;
+import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.record.internal.DefaultRecord;
+import org.apache.kafka.common.record.internal.Record;
+
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ProducerTestUtils {
     private static final int MAX_TRIES = 10;
+
+    static RecordAccumulator.RecordAppendResult append(
+        RecordAccumulator accum,
+        String topic,
+        int partition,
+        long timestamp,
+        byte[] key,
+        byte[] value,
+        Header[] headers,
+        RecordAccumulator.AppendCallbacks callbacks,
+        long maxTimeToBlock,
+        long nowMs,
+        Cluster cluster
+    ) throws InterruptedException {
+        Header[] recordHeaders = headers == null ? Record.EMPTY_HEADERS : headers;
+        return accum.append(topic, partition, timestamp, key, value, recordHeaders,
+            DefaultRecord.sizeOfKeyValueAndHeaders(key, value, recordHeaders), callbacks, maxTimeToBlock, nowMs, cluster);
+    }
 
     static void runUntil(
         Sender sender,
