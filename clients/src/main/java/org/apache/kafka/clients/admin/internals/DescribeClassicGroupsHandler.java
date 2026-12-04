@@ -63,7 +63,7 @@ public class DescribeClassicGroupsHandler extends AdminApiHandler.Batched<Coordi
         LogContext logContext
     ) {
         this.includeAuthorizedOperations = includeAuthorizedOperations;
-        this.log = logContext.logger(DescribeConsumerGroupsHandler.class);
+        this.log = logContext.logger(DescribeClassicGroupsHandler.class);
         this.lookupStrategy = new CoordinatorStrategy(CoordinatorType.GROUP, logContext);
     }
 
@@ -135,8 +135,11 @@ public class DescribeClassicGroupsHandler extends AdminApiHandler.Batched<Coordi
                     } catch (SchemaException e) {
                         // A member may use a custom assignment format which cannot be parsed
                         // with the consumer protocol. Do not fail the whole describe call.
-                        log.warn("Failed to deserialize the assignment of member {} in group {}. " +
+                        log.warn("Failed to deserialize the assignment of member {} in group {}: {}. " +
                             "Reporting an empty assignment for this member.",
+                            groupMember.memberId(), groupIdKey.idValue,
+                            e.getCause() != null ? e.getCause().toString() : e.getMessage());
+                        log.debug("Failed to deserialize the assignment of member {} in group {}.",
                             groupMember.memberId(), groupIdKey.idValue, e);
                     }
                 }
