@@ -230,34 +230,32 @@ public class OptimizedKTableIntegrationTest {
         produceValueRange(topic, 1, 0, 950);
 
         try (final Admin admin = CLUSTER.createAdminClient()) {
-            // the limit of the standby is a cached copy of the committed offset of the active task, and the standby
-            // refreshes it only while it has buffered records. After the standby applied all 950 records, its limit stays at 950
             TestUtils.waitForCondition(
                 () -> standbyNextOffset.get() == 950L && committedOffset(admin, applicationId, partition) == 950L,
                 () -> "Standby did not apply the first 950 records or the active task did not commit, next offset of the standby: " + standbyNextOffset.get());
 
-            // the gate drops these 50 records, so the standby buffers nothing and its limit stays at 950
-            // while the committed offset of the active task moves to 1,000
+            // hold the standby at offset 950, 50 records behind the active task, to test below that the remaining
+            // 50 records are still restored and don't get stuck in the buffer when the standby pauses the partition
             standbyPolls.gate.set(950L);
             produceValueRange(topic, 1, 950, 1_000);
             TestUtils.waitForCondition(
                 () -> committedOffset(admin, applicationId, partition) == 1_000L,
                 "Active task did not commit offset 1,000");
+            assertEquals(950L, standbyNextOffset.get(), "Standby applied records beyond the gate");
 
             // the active task stops making progress, so its committed offset stays at 1,000
             active.pause();
             produceValueRange(topic, 1, 1_000, 2_000);
+
+            // without the gate, the standby must restore the remaining 50 records up to offset 1,000,
+            // and must pause the partition instead of fetching all new records
             final long polledBefore = standbyPolls.polledRecords.get();
             standbyPolls.gate.set(Long.MAX_VALUE);
-
-            // the next poll returns only records at or beyond the stale limit of 950, so the standby pauses the partition
-            // before it applies anything. It must still refresh the limit and apply the 50 records before offset 1,000,
-            // and must not fetch all new records
             TestUtils.waitForCondition(
                 () -> standbyNextOffset.get() == 1_000L && standbyPolls.paused.contains(partition),
                 () -> "Standby did not apply the records before the limit or did not pause the partition, next offset: "
                     + standbyNextOffset.get() + ", records polled: " + (standbyPolls.polledRecords.get() - polledBefore));
-            // one poll of 100 records: the 50 records before offset 1,000 and 50 records beyond it
+            // max.poll.records is 100, so the standby must stop fetching after one poll
             final long polled = standbyPolls.polledRecords.get() - polledBefore;
             assertTrue(polled <= 100, "Standby polled " + polled + " records after the gate was removed");
 
