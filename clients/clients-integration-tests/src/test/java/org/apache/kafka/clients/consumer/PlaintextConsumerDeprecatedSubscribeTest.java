@@ -191,7 +191,7 @@ public class PlaintextConsumerDeprecatedSubscribeTest {
         try (Consumer<byte[], byte[]> consumer = cluster.consumer(Map.of(
             GROUP_PROTOCOL_CONFIG, groupProtocol.name().toLowerCase(Locale.ROOT),
             ENABLE_AUTO_COMMIT_CONFIG, "false",
-            MAX_POLL_INTERVAL_MS_CONFIG, "1000"
+            MAX_POLL_INTERVAL_MS_CONFIG, "500"
         ))) {
             consumer.subscribe(List.of(topic), listener);
             ClientsTestUtils.pollUntilTrue(
@@ -201,7 +201,7 @@ public class PlaintextConsumerDeprecatedSubscribeTest {
             );
 
             // Exceed max.poll.interval.ms so the consumer leaves the group and its partitions are lost
-            TimeUnit.MILLISECONDS.sleep(3000);
+            TimeUnit.MILLISECONDS.sleep(1000);
             ClientsTestUtils.pollUntilTrue(
                 consumer,
                 () -> lostPartitions.get() != null,
@@ -319,7 +319,7 @@ public class PlaintextConsumerDeprecatedSubscribeTest {
         try (Consumer<byte[], byte[]> consumer = cluster.consumer(Map.of(
             GROUP_PROTOCOL_CONFIG, groupProtocol.name().toLowerCase(Locale.ROOT),
             ENABLE_AUTO_COMMIT_CONFIG, "false",
-            MAX_POLL_INTERVAL_MS_CONFIG, "1000"
+            MAX_POLL_INTERVAL_MS_CONFIG, "500"
         ))) {
             consumer.setRebalanceListener(listener);
             consumer.subscribe(List.of(topic));
@@ -330,7 +330,7 @@ public class PlaintextConsumerDeprecatedSubscribeTest {
             );
 
             // Exceed max.poll.interval.ms so the consumer leaves the group and its partitions are lost
-            TimeUnit.MILLISECONDS.sleep(3000);
+            TimeUnit.MILLISECONDS.sleep(1000);
             ClientsTestUtils.pollUntilTrue(
                 consumer,
                 partitionsLost::get,
