@@ -17,7 +17,7 @@ import os
 
 from kafkatest.services.kafka.util import fix_opts_for_new_jvm, get_log4j_config_param, get_log4j_config_for_tools
 from kafkatest.services.performance import PerformanceService
-from kafkatest.version import get_version, V_3_4_0, DEV_BRANCH
+from kafkatest.version import get_version, V_3_5_0, DEV_BRANCH
 
 
 
@@ -106,7 +106,7 @@ class EndToEndLatencyService(PerformanceService):
         self.results[idx-1] = results
 
     def java_class_name(self, node):
-        if get_version(node) <= V_3_4_0:
+        if get_version(node) < V_3_5_0:
             return "kafka.tools.EndToEndLatency"
         else:
             return "org.apache.kafka.tools.EndToEndLatency"
