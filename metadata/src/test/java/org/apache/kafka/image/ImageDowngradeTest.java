@@ -165,7 +165,7 @@ public class ImageDowngradeTest {
         MetadataDelta delta = new MetadataDelta.Builder().build();
         RecordTestUtils.replayAll(delta, expectedOutputs);
         TopicImage topic = delta.apply(MetadataProvenance.EMPTY).topics().getTopic(topicRecord.topicId());
-        assertEquals(new TopicImage.NoMirror(), topic.mirror());
+        assertEquals(new TopicImage.UnboundMirror(), topic.mirror());
     }
 
     private static void writeWithExpectedLosses(

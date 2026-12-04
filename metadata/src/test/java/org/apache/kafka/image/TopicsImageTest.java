@@ -147,7 +147,7 @@ public class TopicsImageTest {
                 new MirrorTopicStateChangeRecord()
                     .setTopicName("baz")
                     .setMirrorName("test-mirror")
-                    .setDesiredState(MirrorPartitionState.LOG_ALIGNMENT.value()),
+                    .setDesiredState(MirrorPartitionState.MIRRORING.value()),
                 MIRROR_TOPIC_STATE_CHANGE_RECORD.highestSupportedVersion()
             )
         );
@@ -170,13 +170,13 @@ public class TopicsImageTest {
             changes.followers().keySet()
         );
         assertEquals(
-            Map.of(BAZ_UUID, new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.LOG_ALIGNMENT)),
+            Map.of(BAZ_UUID, new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING)),
             changes.mirrorTopicStates()
         );
 
         TopicsImage finalImage = delta.apply();
         TopicImage baz = finalImage.getTopic(BAZ_UUID);
-        assertEquals(new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.LOG_ALIGNMENT), baz.mirror());
+        assertEquals(new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING), baz.mirror());
 
         List<ApiMessageAndVersion> imageRecords = getImageRecords(IMAGE1);
         imageRecords.addAll(topicRecords);
@@ -765,13 +765,13 @@ public class TopicsImageTest {
         assertEquals(Map.of(), changes.leaders());
         assertEquals(Map.of(), changes.followers());
         assertEquals(
-            Map.of(topicId, new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.MIRRORING)),
+            Map.of(topicId, new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING)),
             changes.mirrorTopicStates()
         );
 
         TopicsImage finalImage = delta.apply();
         TopicImage topic = finalImage.getTopic(topicId);
-        assertEquals(new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.MIRRORING), topic.mirror());
+        assertEquals(new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING), topic.mirror());
         assertEquals(image.getTopic(topicId).partitions(), topic.partitions());
 
         List<ApiMessageAndVersion> imageRecords = getImageRecords(image);
@@ -791,7 +791,7 @@ public class TopicsImageTest {
                 TOPIC_RECORD.highestSupportedVersion()
             )
         );
-        topicRecords.add(newMirrorTopicStateChangeRecord("topic", "test-mirror", MirrorPartitionState.LOG_ALIGNMENT));
+        topicRecords.add(newMirrorTopicStateChangeRecord("topic", "test-mirror", MirrorPartitionState.MIRRORING));
         topicRecords.add(newPartitionRecord(topicId, 0, List.of(localId, 1, 2)));
 
         TopicsDelta delta = new TopicsDelta(TopicsImage.EMPTY);
@@ -800,13 +800,13 @@ public class TopicsImageTest {
         LocalReplicaChanges changes = delta.localChanges(localId);
         assertEquals(Set.of(new TopicPartition("topic", 0)), changes.electedLeaders().keySet());
         assertEquals(
-            Map.of(topicId, new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.LOG_ALIGNMENT)),
+            Map.of(topicId, new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING)),
             changes.mirrorTopicStates()
         );
 
         TopicsImage finalImage = delta.apply();
         TopicImage topic = finalImage.getTopic(topicId);
-        assertEquals(new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.LOG_ALIGNMENT), topic.mirror());
+        assertEquals(new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING), topic.mirror());
         assertEquals(1, topic.partitions().size());
 
         testToImage(finalImage, Optional.of(topicRecords));
@@ -822,7 +822,7 @@ public class TopicsImageTest {
             newTopicImage(
                 "topic",
                 topicId,
-                new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.MIRRORING),
+                new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING),
                 newPartition(new int[] {localId, 1, 2})
             )
         );
@@ -836,13 +836,13 @@ public class TopicsImageTest {
 
         LocalReplicaChanges changes = delta.localChanges(localId);
         assertEquals(
-            Map.of(topicId, new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.PAUSED)),
+            Map.of(topicId, new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.PAUSED)),
             changes.mirrorTopicStates()
         );
 
         TopicsImage finalImage = delta.apply();
         TopicImage topic = finalImage.getTopic(topicId);
-        assertEquals(new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.PAUSED), topic.mirror());
+        assertEquals(new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.PAUSED), topic.mirror());
 
         List<ApiMessageAndVersion> imageRecords = getImageRecords(image, MetadataVersion.IBP_4_5_IV1);
         imageRecords.addAll(topicRecords);
@@ -873,12 +873,12 @@ public class TopicsImageTest {
         RecordTestUtils.replayAll(delta, topicRecords);
 
         assertEquals(
-            Map.of(topicId, new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.STOPPED)),
+            Map.of(topicId, new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.STOPPED)),
             delta.localChanges(localId).mirrorTopicStates()
         );
 
         TopicsImage finalImage = delta.apply();
-        assertEquals(MirrorPartitionState.STOPPED, ((TopicImage.ActiveMirror) finalImage.getTopic(topicId).mirror()).desiredState());
+        assertEquals(MirrorPartitionState.STOPPED, ((TopicImage.BoundMirror) finalImage.getTopic(topicId).mirror()).desiredState());
 
         List<ApiMessageAndVersion> imageRecords = getImageRecords(image);
         imageRecords.addAll(topicRecords);
@@ -895,7 +895,7 @@ public class TopicsImageTest {
             newTopicImage(
                 "topic",
                 topicId,
-                new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.STOPPED),
+                new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.STOPPED),
                 newPartition(new int[] {localId, 1, 2})
             )
         );
@@ -906,12 +906,12 @@ public class TopicsImageTest {
         TopicsDelta delta = new TopicsDelta(image);
         RecordTestUtils.replayAll(delta, topicRecords);
         assertEquals(
-            Map.of(topicId, new TopicImage.NoMirror()),
+            Map.of(topicId, new TopicImage.UnboundMirror()),
             delta.localChanges(localId).mirrorTopicStates()
         );
 
         TopicsImage finalImage = delta.apply();
-        assertEquals(new TopicImage.NoMirror(), finalImage.getTopic(topicId).mirror());
+        assertEquals(new TopicImage.UnboundMirror(), finalImage.getTopic(topicId).mirror());
 
         List<ApiMessageAndVersion> imageRecords = getImageRecords(image, MetadataVersion.IBP_4_5_IV1);
         imageRecords.addAll(topicRecords);
@@ -927,7 +927,7 @@ public class TopicsImageTest {
             newTopicImage(
                 "topic",
                 topicId,
-                new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.STOPPED),
+                new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.STOPPED),
                 newPartition(new int[] {3, 1, 2})
             )
         );
@@ -950,7 +950,7 @@ public class TopicsImageTest {
                 newTopicImage(
                         "topic",
                         topicId,
-                        new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.MIRRORING),
+                        new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING),
                         newPartition(new int[] {3, 1, 2})
                 )
         );
@@ -961,7 +961,7 @@ public class TopicsImageTest {
         TopicsDelta delta = new TopicsDelta(image);
         RuntimeException ex = assertThrows(RuntimeException.class, () -> RecordTestUtils.replayAll(delta, topicRecords));
         assertEquals(IllegalArgumentException.class, ex.getCause().getClass());
-        assertEquals("invalid active mirror: name=test-mirror, desiredState=FAILED", ex.getCause().getMessage());
+        assertEquals("invalid bound mirror: name=test-mirror, desiredState=FAILED", ex.getCause().getMessage());
     }
 
     @Test
@@ -975,7 +975,7 @@ public class TopicsImageTest {
             newTopicImage(
                 "topic",
                 topicId,
-                new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.MIRRORING),
+                new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING),
                 newPartition(new int[] {localId, 1, 2})
             )
         );
@@ -983,7 +983,7 @@ public class TopicsImageTest {
             newTopicImage(
                 "other-topic",
                 otherTopicId,
-                new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.PAUSED),
+                new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.PAUSED),
                 newPartition(new int[] {localId, 1, 2})
             )
         );
@@ -1010,8 +1010,8 @@ public class TopicsImageTest {
         // MirrorTopicStateChangeRecord for it. The other topic is reported because its record is replayed.
         assertEquals(
             Map.of(
-                topicId, new TopicImage.NoMirror(),
-                otherTopicId, new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.PAUSED)
+                topicId, new TopicImage.UnboundMirror(),
+                otherTopicId, new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.PAUSED)
             ),
             delta.localChanges(localId).mirrorTopicStates()
         );
@@ -1019,20 +1019,20 @@ public class TopicsImageTest {
         // The topic-level deltas report the same changes: the cleared association is detected because the
         // delta compares against the topic image in the parent TopicsImage, not against its own fresh image.
         assertEquals(
-            Map.of(topicId, new TopicImage.NoMirror()),
+            Map.of(topicId, new TopicImage.UnboundMirror()),
             delta.changedTopic(topicId).localChanges(localId).mirrorTopicStates()
         );
         assertEquals(
-            Map.of(otherTopicId, new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.PAUSED)),
+            Map.of(otherTopicId, new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.PAUSED)),
             delta.changedTopic(otherTopicId).localChanges(localId).mirrorTopicStates()
         );
 
         TopicsImage finalImage = delta.apply();
         assertEquals(snapshotImage, finalImage);
         TopicImage topic = finalImage.getTopic(topicId);
-        assertEquals(new TopicImage.NoMirror(), topic.mirror());
+        assertEquals(new TopicImage.UnboundMirror(), topic.mirror());
         TopicImage otherTopic = finalImage.getTopic(otherTopicId);
-        assertEquals(new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.PAUSED), otherTopic.mirror());
+        assertEquals(new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.PAUSED), otherTopic.mirror());
 
         testToImage(finalImage, Optional.of(snapshotRecords));
     }
@@ -1047,7 +1047,7 @@ public class TopicsImageTest {
             newTopicImage(
                 "topic",
                 topicId,
-                new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.MIRRORING),
+                new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING),
                 newPartition(new int[] {localId, 1, 2})
             )
         );
@@ -1060,7 +1060,7 @@ public class TopicsImageTest {
         RecordTestUtils.replayAll(delta, topicRecords);
 
         // Re-writing the current state must still be reported, so that brokers re-process the mirror partitions.
-        TopicImage.Mirror expected = new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.MIRRORING);
+        TopicImage.Mirror expected = new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING);
         assertEquals(Map.of(topicId, expected), delta.localChanges(localId).mirrorTopicStates());
         assertEquals(Map.of(topicId, expected), delta.changedTopic(topicId).localChanges(localId).mirrorTopicStates());
 
@@ -1110,7 +1110,7 @@ public class TopicsImageTest {
         LocalReplicaChanges changes = delta.localChanges(localId);
         assertEquals(Set.of(new TopicPartition("topic", 0)), changes.deletes());
         assertEquals(
-            Map.of(topicId2, new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.MIRRORING)),
+            Map.of(topicId2, new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING)),
             changes.mirrorTopicStates()
         );
 
@@ -1118,7 +1118,7 @@ public class TopicsImageTest {
         assertNull(finalImage.getTopic(topicId));
         TopicImage topic = finalImage.getTopic("topic");
         assertEquals(topicId2, topic.id());
-        assertEquals(new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.MIRRORING), topic.mirror());
+        assertEquals(new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING), topic.mirror());
 
         List<ApiMessageAndVersion> imageRecords = getImageRecords(image);
         imageRecords.addAll(topicRecords);
@@ -1136,7 +1136,7 @@ public class TopicsImageTest {
             newTopicImage(
                 "topic",
                 topicId,
-                new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.MIRRORING),
+                new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING),
                 newPartition(new int[] {localId, 1, 2})
             )
         );
@@ -1165,7 +1165,7 @@ public class TopicsImageTest {
         TopicsImage finalImage = delta.apply();
         TopicImage topic = finalImage.getTopic("topic");
         assertEquals(topicId2, topic.id());
-        assertEquals(new TopicImage.NoMirror(), topic.mirror());
+        assertEquals(new TopicImage.UnboundMirror(), topic.mirror());
 
         List<ApiMessageAndVersion> imageRecords = getImageRecords(image, MetadataVersion.IBP_4_5_IV1);
         imageRecords.addAll(topicRecords);

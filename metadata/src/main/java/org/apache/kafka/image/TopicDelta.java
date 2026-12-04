@@ -130,12 +130,12 @@ public final class TopicDelta {
         }
         mirrorRecordReplayed = true;
         mirror = record.mirrorName() == null ?
-            new TopicImage.NoMirror() :
-            new TopicImage.ActiveMirror(record.mirrorName(), MirrorPartitionState.fromValue(record.desiredState()));
+            new TopicImage.UnboundMirror() :
+            new TopicImage.BoundMirror(record.mirrorName(), MirrorPartitionState.fromValue(record.desiredState()));
     }
 
     /**
-     * Returns the mirror state after this delta is applied, or {@link TopicImage.NoMirror} if the topic is not mirrored.
+     * Returns the mirror state after this delta is applied, or {@link TopicImage.UnboundMirror} if the topic is not mirrored.
      */
     public TopicImage.Mirror mirror() {
         return mirrorRecordReplayed ? mirror : image.mirror();
@@ -152,7 +152,7 @@ public final class TopicDelta {
      * </p>
      */
     public Optional<TopicImage.Mirror> mirrorTopicStateChange() {
-        TopicImage.Mirror prevMirror = prevImage == null ? new TopicImage.NoMirror() : prevImage.mirror();
+        TopicImage.Mirror prevMirror = prevImage == null ? new TopicImage.UnboundMirror() : prevImage.mirror();
         TopicImage.Mirror newMirror = mirror();
         if (!mirrorRecordReplayed && prevMirror.equals(newMirror)) {
             return Optional.empty();

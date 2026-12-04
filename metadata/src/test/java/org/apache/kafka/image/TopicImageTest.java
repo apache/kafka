@@ -72,7 +72,7 @@ public class TopicImageTest {
             build();
 
     private static final TopicImage MIRRORED_TOPIC = new TopicImage("foo", TOPIC_ID,
-            new TopicImage.ActiveMirror("test-mirror", MirrorPartitionState.MIRRORING), Map.of(0, PARTITION0, 1, PARTITION1));
+            new TopicImage.BoundMirror("test-mirror", MirrorPartitionState.MIRRORING), Map.of(0, PARTITION0, 1, PARTITION1));
 
     private static final TopicImage DISASSOCIATED_TOPIC = new TopicImage("foo", TOPIC_ID,
             Map.of(0, PARTITION0, 1, PARTITION1));
@@ -95,8 +95,8 @@ public class TopicImageTest {
         if (withMirrorRecord) {
             records.add(new ApiMessageAndVersion(new MirrorTopicStateChangeRecord().
                     setTopicName(image.name()).
-                    setMirrorName(((TopicImage.ActiveMirror) image.mirror()).name()).
-                    setDesiredState(((TopicImage.ActiveMirror) image.mirror()).desiredState().value()), (short) 0));
+                    setMirrorName(((TopicImage.BoundMirror) image.mirror()).name()).
+                    setDesiredState(((TopicImage.BoundMirror) image.mirror()).desiredState().value()), (short) 0));
         }
         image.partitions().forEach((partitionId, partition) ->
                 records.add(partition.toRecord(image.id(), partitionId, options)));
@@ -147,17 +147,17 @@ public class TopicImageTest {
     }
 
     @Test
-    public void testActiveMirrorValidation() {
-        assertThrows(NullPointerException.class, () -> new TopicImage.ActiveMirror(null, MirrorPartitionState.MIRRORING));
-        assertThrows(NullPointerException.class, () -> new TopicImage.ActiveMirror("test-mirror", null));
-        assertThrows(IllegalArgumentException.class, () -> new TopicImage.ActiveMirror(" ", MirrorPartitionState.MIRRORING));
+    public void testBoundMirrorValidation() {
+        assertThrows(NullPointerException.class, () -> new TopicImage.BoundMirror(null, MirrorPartitionState.MIRRORING));
+        assertThrows(NullPointerException.class, () -> new TopicImage.BoundMirror("test-mirror", null));
+        assertThrows(IllegalArgumentException.class, () -> new TopicImage.BoundMirror(" ", MirrorPartitionState.MIRRORING));
 
         for (MirrorPartitionState state : MirrorPartitionState.values()) {
-            if (state == MirrorPartitionState.UNKNOWN || state == MirrorPartitionState.FAILED) {
-                IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new TopicImage.ActiveMirror("test-mirror", state));
-                assertEquals("invalid active mirror: name=test-mirror, desiredState=" + state.name(), ex.getMessage());
+            if (state == MirrorPartitionState.MIRRORING || state == MirrorPartitionState.PAUSED || state == MirrorPartitionState.STOPPED) {
+                assertDoesNotThrow(() -> new TopicImage.BoundMirror("test-mirror", state));
             } else {
-                assertDoesNotThrow(() -> new TopicImage.ActiveMirror("test-mirror", state));
+                IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new TopicImage.BoundMirror("test-mirror", state));
+                assertEquals("invalid bound mirror: name=test-mirror, desiredState=" + state.name(), ex.getMessage());
             }
         }
     }

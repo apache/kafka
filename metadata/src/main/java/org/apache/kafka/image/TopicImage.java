@@ -27,6 +27,7 @@ import org.apache.kafka.metadata.PartitionRegistration;
 import org.apache.kafka.server.mirror.MirrorPartitionState;
 
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
@@ -39,7 +40,7 @@ import java.util.Objects;
  */
 public record TopicImage(String name, Uuid id, Mirror mirror, Map<Integer, PartitionRegistration> partitions) {
 
-    public sealed interface Mirror permits ActiveMirror, NoMirror {
+    public sealed interface Mirror permits BoundMirror, UnboundMirror {
 
     }
 
@@ -49,33 +50,38 @@ public record TopicImage(String name, Uuid id, Mirror mirror, Map<Integer, Parti
      * @param name         The name of the mirror. Never null.
      * @param desiredState The desired mirror partition state.
      */
-    public record ActiveMirror(String name, MirrorPartitionState desiredState) implements Mirror {
-        public ActiveMirror {
+    public record BoundMirror(String name, MirrorPartitionState desiredState) implements Mirror {
+        private static final EnumSet<MirrorPartitionState> ALLOWED_DESIRED_STATES = EnumSet.of(
+                MirrorPartitionState.MIRRORING,
+                MirrorPartitionState.PAUSED,
+                MirrorPartitionState.STOPPED);
+
+        public BoundMirror {
             Objects.requireNonNull(name, "mirror name must not be null");
             Objects.requireNonNull(desiredState, "desiredState must not be null");
-            if (name.isBlank() || desiredState == MirrorPartitionState.UNKNOWN || desiredState == MirrorPartitionState.FAILED) {
-                throw new IllegalArgumentException("invalid active mirror: name=" + name + ", desiredState=" + desiredState);
+            if (name.isBlank() || !ALLOWED_DESIRED_STATES.contains(desiredState)) {
+                throw new IllegalArgumentException("invalid bound mirror: name=" + name + ", desiredState=" + desiredState);
             }
         }
     }
 
     /**
-     * The mirror state when no mirror exists on a topic.
+     * The mirror state when no mirror is associated with the topic.
      */
-    public record NoMirror() implements Mirror {
+    public record UnboundMirror() implements Mirror {
     }
 
     /**
      * Creates an image of a topic which is not associated with a mirror.
      */
     public TopicImage(String name, Uuid id, Map<Integer, PartitionRegistration> partitions) {
-        this(name, id, new NoMirror(), partitions);
+        this(name, id, new UnboundMirror(), partitions);
     }
 
     /**
      * Creates an image of a topic.
      *
-     * @param mirror The mirror state. Must not be null; use {@link NoMirror} if the topic is not
+     * @param mirror The mirror state. Must not be null; use {@link UnboundMirror} if the topic is not
      *               associated with a mirror.
      */
     public TopicImage {
@@ -87,14 +93,14 @@ public record TopicImage(String name, Uuid id, Mirror mirror, Map<Integer, Parti
         writer.write(0, new TopicRecord().
                 setName(name).
                 setTopicId(id));
-        if (mirror instanceof ActiveMirror activeMirror) {
+        if (mirror instanceof BoundMirror boundMirror) {
             if (!options.metadataVersion().isClusterMirroringSupported()) {
                 options.handleLoss("cluster mirror topic state change");
             } else {
                 writer.write(0, new MirrorTopicStateChangeRecord().
                         setTopicName(name).
-                        setMirrorName(activeMirror.name()).
-                        setDesiredState(activeMirror.desiredState().value()));
+                        setMirrorName(boundMirror.name()).
+                        setDesiredState(boundMirror.desiredState().value()));
             }
         }
         for (Entry<Integer, PartitionRegistration> entry : partitions.entrySet()) {
