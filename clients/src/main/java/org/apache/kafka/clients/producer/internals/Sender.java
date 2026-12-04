@@ -456,7 +456,7 @@ public class Sender implements Runnable {
 
     /**
      * Returns true if a transactional request is sent or polled, if a FindCoordinator request is enqueued,
-     * or if the sender is closing and the transaction was completed locally without sending EndTxn
+     * or if the transaction was completed locally without sending EndTxn
      */
     private boolean maybeSendAndPollTransactionalRequest() {
         if (transactionManager.hasInFlightRequest()) {
@@ -474,7 +474,7 @@ public class Sender implements Runnable {
         boolean wasCompleting = transactionManager.isCompleting();
         TransactionManager.TxnRequestHandler nextRequestHandler = transactionManager.nextRequest(accumulator.hasIncomplete());
         if (nextRequestHandler == null)
-            return !running && wasCompleting && !transactionManager.hasOngoingTransaction();
+            return wasCompleting && !transactionManager.hasOngoingTransaction();
 
         AbstractRequest.Builder<?> requestBuilder = nextRequestHandler.requestBuilder();
         Node targetNode = null;
