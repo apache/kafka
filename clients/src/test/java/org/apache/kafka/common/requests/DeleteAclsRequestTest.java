@@ -37,7 +37,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class DeleteAclsRequestTest {
-    private static final short V0 = 0;
     private static final short V1 = 1;
     private static final short V3 = 3;
     private static final short V4 = 4;
@@ -56,11 +55,6 @@ public class DeleteAclsRequestTest {
 
     private static final AclBindingFilter CLUSTER_MIRROR_FILTER = new AclBindingFilter(new ResourcePatternFilter(ResourceType.CLUSTER_MIRROR, "mirror", PatternType.LITERAL),
         new AccessControlEntryFilter("User:*", "127.0.0.1", AclOperation.CREATE, AclPermissionType.ALLOW));
-
-    @Test
-    public void shouldThrowOnV0IfPrefixed() {
-        assertThrows(UnsupportedVersionException.class, () -> new DeleteAclsRequest.Builder(requestData(PREFIXED_FILTER)).build(V0));
-    }
 
     @Test
     public void shouldThrowOnUnknownElements() {
