@@ -170,7 +170,9 @@ public class TierStateMachine {
         // The truncation wrote an empty snapshot at nextOffset and the producer state manager tracks it. Remove it
         // first, otherwise the reload below deletes the restored snapshot because it is moved to the same path.
         unifiedLog.producerStateManager().truncateFullyAndReloadSnapshots();
-        Utils.atomicMoveWithFallback(tmpSnapshotFile, snapshotFile.toPath(), false);
+        // The restored snapshot cannot be rebuilt from the local log, so flush the file and its parent directory.
+        Utils.flushPath(tmpSnapshotFile);
+        Utils.atomicMoveWithFallback(tmpSnapshotFile, snapshotFile.toPath());
 
         // Reload producer snapshots.
         unifiedLog.producerStateManager().truncateFullyAndReloadSnapshots();
