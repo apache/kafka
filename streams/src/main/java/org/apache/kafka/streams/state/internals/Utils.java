@@ -149,6 +149,7 @@ public class Utils {
 
     /**
      * Build a serialized value-with-headers from a plain value and headers (no timestamp).
+     * {@code null} headers are treated as empty headers; the given headers are not modified.
      *
      * Format conversion:
      * Input:  [value], headers
