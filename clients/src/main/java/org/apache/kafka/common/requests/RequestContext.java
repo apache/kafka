@@ -117,8 +117,20 @@ public class RequestContext implements AuthorizableRequestContext {
     }
 
     /**
-     * @param enableUnstableLastVersion whether an unstable last version is included in the range of supported
-     *                                  versions returned in an UNSUPPORTED_VERSIONS error response
+     * @param header                    the request header
+     * @param connectionId              the ID of the connection on which the request was received
+     * @param clientAddress             the address of the client
+     * @param clientPort                the port of the client, if known
+     * @param principal                 the authenticated principal of the client
+     * @param listenerName              the name of the listener on which the request was received
+     * @param securityProtocol          the security protocol of the listener
+     * @param clientInformation         the software name and version of the client
+     * @param fromPrivilegedListener    whether the request was received on a privileged listener
+     * @param principalSerde            the serde used to serialize the principal when forwarding the request, if any
+     * @param enableUnstableLastVersion whether an unstable last version of {@link ApiVersionsRequest} is enabled.
+     *                                  If false, a request with such a version is treated liked any other unsupported
+     *                                  {@link ApiVersionsRequest}, and the range of supported versions returned in
+     *                                  the UNSUPPORTED_VERSION error response does not include it.
      */
     public RequestContext(RequestHeader header,
                           String connectionId,

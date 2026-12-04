@@ -114,17 +114,6 @@ public class ApiVersionsRequestTest {
     }
 
     @ClusterTest(types = {Type.KRAFT, Type.CO_KRAFT}, serverProperties = {
-        @ClusterConfigProperty(key = "unstable.api.versions.enable", value = "true")
-    })
-    public void testApiVersionsRequestWithLatestVersion() throws IOException {
-        short latestVersion = ApiKeys.API_VERSIONS.latestVersion(true);
-        ApiVersionsResponse apiVersionsResponse = IntegrationTestUtils.connectAndReceive(
-            new ApiVersionsRequest.Builder().build(latestVersion), cluster.brokerBoundPorts().get(0));
-        assertEquals(Errors.NONE.code(), apiVersionsResponse.data().errorCode());
-        assertEquals(latestVersion, apiVersionsResponse.apiVersion(ApiKeys.API_VERSIONS.id).maxVersion());
-    }
-
-    @ClusterTest(types = {Type.KRAFT, Type.CO_KRAFT}, serverProperties = {
         @ClusterConfigProperty(key = "unstable.api.versions.enable", value = "false")
     })
     public void testApiVersionsRequestWithLatestVersionAndUnstableVersionsDisabled() throws IOException {

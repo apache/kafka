@@ -1014,7 +1014,8 @@ private[kafka] class Processor(
                 // and version. It is done here to avoid wiring things up to the api layer.
                 if (header.apiKey == ApiKeys.API_VERSIONS) {
                   val apiVersionsRequest = req.body(classOf[ApiVersionsRequest])
-                  if (apiVersionsRequest.isValid) {
+                  // A request with an unsupported version is treated as v0, which carries no client information.
+                  if (apiVersionsRequest.isValid && !apiVersionsRequest.hasUnsupportedRequestVersion) {
                     channel.channelMetadataRegistry.registerClientInformation(new ClientInformation(
                       apiVersionsRequest.data.clientSoftwareName,
                       apiVersionsRequest.data.clientSoftwareVersion))

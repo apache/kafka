@@ -84,16 +84,17 @@ public class ApiVersionsRequest extends AbstractRequest {
     private final ApiVersionsRequestData data;
 
     public ApiVersionsRequest(ApiVersionsRequestData data, short version) {
-        this(data, version, null);
-    }
-
-    public ApiVersionsRequest(ApiVersionsRequestData data, short version, Short unsupportedRequestVersion) {
-        this(data, version, unsupportedRequestVersion, true);
+        this(data, version, null, true);
     }
 
     /**
+     * @param data                      the request data
+     * @param version                   the version of the request, which is 0 if the version sent by the client
+     *                                  is not supported
+     * @param unsupportedRequestVersion the unsupported version sent by the client, or null of the version sent
+     *                                  by the client is supported
      * @param enableUnstableLastVersion whether an unstable last version is included in the range of supported
-     *                                  versions returned in an UNSUPPORTED_VERSIONS error response
+     *                                  versions returned in an UNSUPPORTED_VERSION error response
      */
     public ApiVersionsRequest(ApiVersionsRequestData data, short version, Short unsupportedRequestVersion,
                               boolean enableUnstableLastVersion) {
@@ -147,7 +148,7 @@ public class ApiVersionsRequest extends AbstractRequest {
         // versions of the ApiVersionsRequest when an UNSUPPORTED_VERSION error is returned.
         if (Errors.forException(e) == Errors.UNSUPPORTED_VERSION) {
             ApiVersionCollection apiKeys = new ApiVersionCollection();
-            ApiKeys.API_VERSIONS.toApiVersion(enableUnstableLastVersion).map(apiKeys::add);
+            ApiKeys.API_VERSIONS.toApiVersion(enableUnstableLastVersion).ifPresent(apiKeys::add);
             data.setApiKeys(apiKeys);
         }
 
