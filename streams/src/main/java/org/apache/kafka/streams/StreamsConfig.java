@@ -469,8 +469,10 @@ public class StreamsConfig extends AbstractConfig {
     @SuppressWarnings("WeakerAccess")
     public static final String BOOTSTRAP_SERVERS_CONFIG = CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG;
 
-    /** {@code buffered.records.per.partition} */
+    /** {@code buffered.records.per.partition}
+     * @deprecated Since 4.5. Use {@link #INPUT_BUFFER_MAX_BYTES_CONFIG "input.buffer.max.bytes"} instead. */
     @SuppressWarnings("WeakerAccess")
+    @Deprecated
     public static final String BUFFERED_RECORDS_PER_PARTITION_CONFIG = "buffered.records.per.partition";
     @Deprecated
     public static final String BUFFERED_RECORDS_PER_PARTITION_DOC = "Maximum number of records to buffer per partition.";
@@ -571,7 +573,7 @@ public class StreamsConfig extends AbstractConfig {
     static final String DSL_STORE_SUPPLIERS_CLASS_DOC = "Defines which store implementations to plug in to DSL operators. Must implement the <code>org.apache.kafka.streams.state.DslStoreSuppliers</code> interface.";
     static final Class<?> DSL_STORE_SUPPLIERS_CLASS_DEFAULT = BuiltInDslStoreSuppliers.RocksDBDslStoreSuppliers.class;
 
-    /** {@code dsl.store.suppliers.class } */
+    /** {@code dsl.store.format } */
     public static final String DSL_STORE_FORMAT_CONFIG = "dsl.store.format";
     public static final String DSL_STORE_FORMAT_DEFAULT = "DEFAULT";
     public static final String DSL_STORE_FORMAT_HEADERS = "HEADERS";
@@ -648,6 +650,11 @@ public class StreamsConfig extends AbstractConfig {
             "If a custom deserialization/production or processing exception handler is set, this parameter is ignored for this handler.\n" +
             "Note: This configuration applies only to regular stream processing tasks. It does not apply to global state store updates (global threads).";
 
+    /** {@code input.buffer.max.bytes} */
+    @SuppressWarnings("WeakerAccess")
+    public static final String INPUT_BUFFER_MAX_BYTES_CONFIG = "input.buffer.max.bytes";
+    private static final String INPUT_BUFFER_MAX_BYTES_DOC = "Maximum bytes of records to buffer across all threads";
+
     /** {@code log.summary.interval.ms} */
     public static final String LOG_SUMMARY_INTERVAL_MS_CONFIG = "log.summary.interval.ms";
     private static final String LOG_SUMMARY_INTERVAL_MS_DOC = "The output interval in milliseconds for logging summary information.\n" +
@@ -672,7 +679,7 @@ public class StreamsConfig extends AbstractConfig {
 
     /** {@code max.warmup.replicas} */
     public static final String MAX_WARMUP_REPLICAS_CONFIG = "max.warmup.replicas";
-    private static final String MAX_WARMUP_REPLICAS_DOC = "The maximum number of warmup replicas (extra standbys beyond the configured num.standbys) that can be assigned at once for the purpose of keeping " +
+    private static final String MAX_WARMUP_REPLICAS_DOC = "The maximum number of warmup replicas (extra standbys beyond the configured num.standby.replicas) that can be assigned at once for the purpose of keeping " +
                                                               " the task available on one instance while it is warming up on another instance it has been reassigned to. Used to throttle how much extra broker " +
                                                               " traffic and cluster state can be used for high availability. Must be at least 1." +
                                                               "Note that one warmup replica corresponds to one Stream Task. Furthermore, note that each warmup replica can only be promoted to an active task " +
@@ -1016,6 +1023,12 @@ public class StreamsConfig extends AbstractConfig {
                     atLeast(-1),
                     Importance.LOW,
                     STATESTORE_UNCOMMITTED_MAX_BYTES_DOC)
+            .define(INPUT_BUFFER_MAX_BYTES_CONFIG,
+                    Type.LONG,
+                    512 * 1024 * 1024L,
+                    atLeast(0),
+                    Importance.MEDIUM,
+                    INPUT_BUFFER_MAX_BYTES_DOC)
             .define(CLIENT_ID_CONFIG,
                     Type.STRING,
                     "",
