@@ -31,10 +31,7 @@ import java.util.stream.Collectors;
  * This enum contains the different Kafka metadata versions.
  * Metadata versions govern compatibility during cluster upgrades, including interactions
  * between brokers, controllers, and clients.
- * Metadata versions also affect which API versions brokers support.
- * For client-broker communication, brokers advertise their supported API version ranges
- * in ApiVersions responses.
- * For each request, clients select an API version supported by both the client and the broker.
+ * Metadata versions also determine which API versions brokers advertise to clients.
  * <br>
  * Note that the order of the versions in this enum is important.
  * Versions are compared by their position in the enum rather than lexicographically.
