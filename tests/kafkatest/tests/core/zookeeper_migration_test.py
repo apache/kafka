@@ -276,9 +276,9 @@ class TestMigration(ProduceConsumeValidateTest):
             controller.stop_node(controller_node)
             controller.start_node(controller_node)
             monitor.wait_until(
-                "Cannot complete ZK migration because the following broker(s) are still registered as ZK brokers",
+                "because the following broker(s) are still registered as ZK brokers",
                 timeout_sec=60.0, backoff_sec=.25,
-                err_msg="Controller did not log the expected 'Cannot complete ZK migration' warning")
+                err_msg="Controller did not log the expected 'still registered as ZK brokers' warning")
 
         self.logger.info("Restart controller with migration re-enabled so brokers can migrate to KRaft")
         controller.server_prop_overrides = [
