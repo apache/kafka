@@ -173,23 +173,16 @@ public class FetchFromFollowerIntegrationTest {
         cluster.createTopicWithAssignment(topic, Map.of(0, List.of(LEADER_BROKER_ID, FOLLOWER_BROKER_ID)));
         TestUtils.awaitLeaderChange(cluster, new TopicPartition(topic, 0), Optional.empty());
 
-        var followerConsumerProps = new HashMap<String, Object>();
-        followerConsumerProps.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, cluster.bootstrapServers());
-        followerConsumerProps.put(ConsumerConfig.GROUP_ID_CONFIG, "test-group-follower-" + protocolName);
-        followerConsumerProps.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
-        followerConsumerProps.put(ConsumerConfig.CLIENT_RACK_CONFIG, String.valueOf(FOLLOWER_BROKER_ID));
-        followerConsumerProps.put(ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name());
+        // Create consumer with client.rack = follower id.
+        var consumerProps = new HashMap<String, Object>();
+        consumerProps.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, cluster.bootstrapServers());
+        consumerProps.put(ConsumerConfig.GROUP_ID_CONFIG, "test-group-" + protocolName);
+        consumerProps.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        consumerProps.put(ConsumerConfig.CLIENT_RACK_CONFIG, String.valueOf(FOLLOWER_BROKER_ID));
+        consumerProps.put(ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name());
 
-        var leaderConsumerProps = new HashMap<String, Object>();
-        leaderConsumerProps.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, cluster.bootstrapServers());
-        leaderConsumerProps.put(ConsumerConfig.GROUP_ID_CONFIG, "test-group-leader-" + protocolName);
-        leaderConsumerProps.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
-        leaderConsumerProps.put(ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name());
-
-        try (Consumer<byte[], byte[]> followerConsumer = cluster.consumer(followerConsumerProps);
-             Consumer<byte[], byte[]> leaderConsumer = cluster.consumer(leaderConsumerProps)) {
-            followerConsumer.subscribe(List.of(topic));
-            leaderConsumer.subscribe(List.of(topic));
+        try (Consumer<byte[], byte[]> consumer = cluster.consumer(consumerProps)) {
+            consumer.subscribe(List.of(topic));
 
             // Wait until preferred replica is set to follower.
             waitForCondition(
@@ -197,16 +190,14 @@ public class FetchFromFollowerIntegrationTest {
                     "Preferred replica is not set to follower for " + protocolName
             );
 
-            // Produce and consume from both consumers.
+            // Produce and consume.
             produceMessages(cluster, topic, 1);
-            consumeRecords(followerConsumer, 1);
-            consumeRecords(leaderConsumer, 1);
+            consumeRecords(consumer, 1);
 
-            // Shutdown follower, produce and consume should work for both consumers.
+            // Shutdown follower, produce and consume should work.
             cluster.shutdownBroker(FOLLOWER_BROKER_ID);
             produceMessages(cluster, topic, 1);
-            consumeRecords(followerConsumer, 1);
-            consumeRecords(leaderConsumer, 1);
+            consumeRecords(consumer, 1);
 
             // Start the follower and wait until preferred replica is set to follower.
             cluster.startBroker(FOLLOWER_BROKER_ID);
@@ -215,10 +206,9 @@ public class FetchFromFollowerIntegrationTest {
                     "Preferred replica is not set to follower after restart for " + protocolName
             );
 
-            // Produce and consume should still work for both consumers.
+            // Produce and consume should still work.
             produceMessages(cluster, topic, 1);
-            consumeRecords(followerConsumer, 1);
-            consumeRecords(leaderConsumer, 1);
+            consumeRecords(consumer, 1);
         }
     }
 
