@@ -67,7 +67,6 @@ import org.apache.kafka.streams.GroupProtocol;
 import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.StreamsConfig.InternalConfig;
 import org.apache.kafka.streams.ThreadMetadata;
-import org.apache.kafka.streams.TopologyConfig;
 import org.apache.kafka.streams.errors.LogAndContinueExceptionHandler;
 import org.apache.kafka.streams.errors.MissingSourceTopicException;
 import org.apache.kafka.streams.errors.StreamsException;
@@ -4177,57 +4176,6 @@ public class StreamThreadTest {
     }
 
     @Test
-    public void testNamedTopologyWithStreamsProtocol() {
-        final Properties props = configProps(false, false);
-        props.setProperty(StreamsConfig.GROUP_PROTOCOL_CONFIG, GroupProtocol.STREAMS.toString());
-        final StreamsConfig config = new StreamsConfig(props);
-        final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(
-            new TopologyConfig(
-                "my-topology",
-                config,
-                new Properties())
-        );
-
-        final StreamsMetricsImpl streamsMetrics = new StreamsMetricsImpl(
-            metrics,
-            APPLICATION_ID,
-            mockTime
-        );
-
-        final TopologyMetadata topologyMetadata = new TopologyMetadata(topologyBuilder, config);
-        topologyMetadata.buildAndRewriteTopology();
-
-        stateDirectory = new StateDirectory(config, mockTime, true);
-        final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
-            new TopologyMetadata(internalTopologyBuilder, config),
-            StreamsMetadataState.UNKNOWN_HOST,
-            new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
-        );
-        final IllegalStateException exception = assertThrows(IllegalStateException.class, () ->
-            StreamThread.create(
-                topologyMetadata,
-                config,
-                clientSupplier,
-                clientSupplier.getAdmin(config.getAdminConfigs(CLIENT_ID)),
-                PROCESS_ID,
-                CLIENT_ID,
-                streamsMetrics,
-                mockTime,
-                streamsMetadataState,
-                0,
-            -1L,
-                stateDirectory,
-                new MockStateRestoreListener(),
-                new MockStandbyUpdateListener(),
-                threadIdx,
-                null,
-                HANDLER
-            )
-        );
-        assertEquals("Named topologies and the STREAMS protocol cannot be used at the same time.", exception.getMessage());
-    }
-
-    @Test
     public void testStreamsRebalanceDataWithClassicProtocol() {
         final Properties props = configProps(false, false);
         props.setProperty(StreamsConfig.GROUP_PROTOCOL_CONFIG, GroupProtocol.CLASSIC.toString());
@@ -4298,7 +4246,7 @@ public class StreamThreadTest {
         final StreamsConfig config = new StreamsConfig(props);
         final InternalTopologyBuilder topologyBuilder = mock(InternalTopologyBuilder.class);
         when(topologyBuilder.subtopologyToTopicsInfo()).thenReturn(Map.of(
-            new TopologyMetadata.Subtopology(1, "subTopology1"),
+            new TopologyMetadata.Subtopology(1),
             new InternalTopologyBuilder.TopicsInfo(
                 Set.of("repartitionSource1"),
                 Set.of("source1"),

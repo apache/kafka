@@ -84,7 +84,7 @@ public class CompositeReadOnlyKeyValueStoreTest {
         final InternalMockProcessorContext<String, String> context =
             new InternalMockProcessorContext<>(
                 new StateSerdes<>(
-                    ProcessorStateManager.storeChangelogTopic("appId", storeName, null),
+                    ProcessorStateManager.storeChangelogTopic("appId", storeName),
                     Serdes.String(),
                     Serdes.String()
                 ),

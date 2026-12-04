@@ -29,7 +29,6 @@ import org.apache.kafka.streams.errors.LogAndContinueExceptionHandler;
 import org.apache.kafka.streams.errors.LogAndFailExceptionHandler;
 import org.apache.kafka.streams.errors.TopologyException;
 import org.apache.kafka.streams.internals.AutoOffsetResetInternal;
-import org.apache.kafka.streams.kstream.Materialized;
 import org.apache.kafka.streams.processor.StateStore;
 import org.apache.kafka.streams.processor.TopicNameExtractor;
 import org.apache.kafka.streams.processor.api.FixedKeyProcessor;
@@ -647,9 +646,9 @@ public class InternalTopologyBuilderTest {
         final Map<Subtopology, InternalTopologyBuilder.TopicsInfo> topicGroups = builder.subtopologyToTopicsInfo();
 
         final Map<Subtopology, InternalTopologyBuilder.TopicsInfo> expectedTopicGroups = new HashMap<>();
-        final String store1 = ProcessorStateManager.storeChangelogTopic("X", "store-1", builder.topologyName());
-        final String store2 = ProcessorStateManager.storeChangelogTopic("X", "store-2", builder.topologyName());
-        final String store3 = ProcessorStateManager.storeChangelogTopic("X", "store-3", builder.topologyName());
+        final String store1 = ProcessorStateManager.storeChangelogTopic("X", "store-1");
+        final String store2 = ProcessorStateManager.storeChangelogTopic("X", "store-2");
+        final String store3 = ProcessorStateManager.storeChangelogTopic("X", "store-3");
         expectedTopicGroups.put(SUBTOPOLOGY_0, new InternalTopologyBuilder.TopicsInfo(
             Collections.emptySet(), Set.of("topic-1", "topic-1x", "topic-2"),
             Collections.emptyMap(),
@@ -1019,7 +1018,7 @@ public class InternalTopologyBuilderTest {
         globalProps.put(StreamsConfig.MAX_TASK_IDLE_MS_CONFIG, 100L);
         final StreamsConfig globalStreamsConfig = new StreamsConfig(globalProps);
         final InternalTopologyBuilder topologyBuilder = builder.rewriteTopology(globalStreamsConfig);
-        assertEquals(new TopologyConfig(null, globalStreamsConfig, new Properties()), topologyBuilder.topologyConfigs());
+        assertEquals(new TopologyConfig(globalStreamsConfig), topologyBuilder.topologyConfigs());
         assertEquals(100L, topologyBuilder.topologyConfigs().getTaskConfig().maxTaskIdleMs);
     }
 
@@ -1031,53 +1030,19 @@ public class InternalTopologyBuilderTest {
         globalProps.put(StreamsConfig.CACHE_MAX_BYTES_BUFFERING_CONFIG, 100L);
         final StreamsConfig globalStreamsConfig = new StreamsConfig(globalProps);
         final InternalTopologyBuilder topologyBuilder = builder.rewriteTopology(globalStreamsConfig);
-        assertEquals(new TopologyConfig(null, globalStreamsConfig, new Properties()), topologyBuilder.topologyConfigs());
+        assertEquals(new TopologyConfig(globalStreamsConfig), topologyBuilder.topologyConfigs());
         assertEquals(200L, topologyBuilder.topologyConfigs().cacheSize);
     }
 
     @SuppressWarnings("deprecation")
     @Test
-    public void shouldOverrideGlobalStreamsConfigWhenGivenNamedTopologyProps() {
-        final Properties topologyOverrides = new Properties();
-        topologyOverrides.put(StreamsConfig.STATESTORE_CACHE_MAX_BYTES_CONFIG, 12345L);
-        topologyOverrides.put(StreamsConfig.MAX_TASK_IDLE_MS_CONFIG, 500L);
-        topologyOverrides.put(StreamsConfig.TASK_TIMEOUT_MS_CONFIG, 1000L);
-        topologyOverrides.put(StreamsConfig.BUFFERED_RECORDS_PER_PARTITION_CONFIG, 15);
-        topologyOverrides.put(StreamsConfig.DEFAULT_TIMESTAMP_EXTRACTOR_CLASS_CONFIG, MockTimestampExtractor.class);
-        topologyOverrides.put(StreamsConfig.DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG, LogAndContinueExceptionHandler.class);
-        topologyOverrides.put(StreamsConfig.DEFAULT_DSL_STORE_CONFIG, StreamsConfig.IN_MEMORY);
-
-        final StreamsConfig config = new StreamsConfig(StreamsTestUtils.getStreamsConfig());
-        final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(
-            new TopologyConfig(
-                "my-topology",
-                config,
-                topologyOverrides)
-        );
-
-        assertEquals(12345L, topologyBuilder.topologyConfigs().cacheSize);
-        assertEquals(500L, topologyBuilder.topologyConfigs().getTaskConfig().maxTaskIdleMs);
-        assertEquals(1000L, topologyBuilder.topologyConfigs().getTaskConfig().taskTimeoutMs);
-        assertEquals(15, topologyBuilder.topologyConfigs().getTaskConfig().maxBufferedSize);
-        assertEquals(MockTimestampExtractor.class, topologyBuilder.topologyConfigs().getTaskConfig().timestampExtractor.getClass());
-        assertEquals(LogAndContinueExceptionHandler.class, topologyBuilder.topologyConfigs().getTaskConfig().deserializationExceptionHandler.getClass());
-        assertEquals(Materialized.StoreType.IN_MEMORY, topologyBuilder.topologyConfigs().parseStoreType());
-    }
-
-    @SuppressWarnings("deprecation")
-    @Test
     public void newDeserializationExceptionHandlerConfigShouldOverwriteOldOne() {
-        final Properties topologyOverrides = new Properties();
-        topologyOverrides.put(StreamsConfig.DEFAULT_DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG, LogAndFailExceptionHandler.class);
-        topologyOverrides.put(StreamsConfig.DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG, LogAndContinueExceptionHandler.class);
+        final Properties streamsProps = StreamsTestUtils.getStreamsConfig();
+        streamsProps.put(StreamsConfig.DEFAULT_DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG, LogAndFailExceptionHandler.class);
+        streamsProps.put(StreamsConfig.DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG, LogAndContinueExceptionHandler.class);
 
-        final StreamsConfig config = new StreamsConfig(StreamsTestUtils.getStreamsConfig());
-        final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(
-            new TopologyConfig(
-                "my-topology",
-                config,
-                topologyOverrides)
-        );
+        final StreamsConfig config = new StreamsConfig(streamsProps);
+        final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(new TopologyConfig(config));
 
         assertEquals(LogAndContinueExceptionHandler.class, topologyBuilder.topologyConfigs().getTaskConfig().deserializationExceptionHandler.getClass());
     }
@@ -1094,12 +1059,7 @@ public class InternalTopologyBuilderTest {
         streamsProps.put(StreamsConfig.DEFAULT_DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG, LogAndContinueExceptionHandler.class);
 
         final StreamsConfig config = new StreamsConfig(streamsProps);
-        final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(
-            new TopologyConfig(
-                "my-topology",
-                config,
-                new Properties())
-        );
+        final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(new TopologyConfig(config));
         assertEquals(12345L, topologyBuilder.topologyConfigs().cacheSize);
         assertEquals(500L, topologyBuilder.topologyConfigs().getTaskConfig().maxTaskIdleMs);
         assertEquals(1000L, topologyBuilder.topologyConfigs().getTaskConfig().taskTimeoutMs);
