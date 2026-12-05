@@ -33,6 +33,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -40,6 +41,13 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class DefaultSslEngineFactoryTest {
+
+    private static final String SUPPORTED_A = "TLS_AES_128_GCM_SHA256";
+    private static final String SUPPORTED_B = "TLS_AES_256_GCM_SHA384";
+    private static final String SUPPORTED_C = "TLS_CHACHA20_POLY1305_SHA256";
+    private static final String[] SUPPORTED = {SUPPORTED_A, SUPPORTED_B, SUPPORTED_C};
+    private static final String UNAVAILABLE_A = "TLS_AES_128_CCM_SHA256";
+    private static final String UNAVAILABLE_B = "TLS_AES_128_CCM_8_SHA256";
 
     /*
      * Key and certificates were extracted using openssl from a key store file created with 100 years validity using:
@@ -330,6 +338,54 @@ public class DefaultSslEngineFactoryTest {
         assertNotNull(keyStore.getCertificate("kafka"), "Certificate not found");
         assertNotNull(keyStore.getKey("kafka", KEY_PASSWORD.value().toCharArray()), "Private key not found");
         assertEquals(KeyStore.getDefaultType(), keyStore.getType());
+    }
+
+    @Test
+    public void testNoCipherSuitesConfiguredUsesJdkDefaults() throws Exception {
+        factory.configure(configs);
+        assertNotNull(factory.createServerSslEngine("localhost", 9092));
+    }
+
+    @Test
+    public void testAllSupportedCipherSuitesPassThrough() {
+        List<String> configured = Arrays.asList(SUPPORTED_A, SUPPORTED_B);
+        assertArrayEquals(configured.toArray(new String[0]), DefaultSslEngineFactory.filterCipherSuites(configured, SUPPORTED));
+    }
+
+    @Test
+    public void testUnsupportedCipherSuiteIsFiltered() {
+        List<String> configured = Arrays.asList(SUPPORTED_A, UNAVAILABLE_A);
+        assertArrayEquals(new String[]{SUPPORTED_A}, DefaultSslEngineFactory.filterCipherSuites(configured, SUPPORTED));
+    }
+
+    @Test
+    public void testAllUnsupportedCipherSuitesThrows() {
+        List<String> configured = Arrays.asList(UNAVAILABLE_A, UNAVAILABLE_B);
+        assertThrows(InvalidConfigurationException.class,
+                () -> DefaultSslEngineFactory.filterCipherSuites(configured, SUPPORTED));
+    }
+
+    @Test
+    public void testMisspelledCipherSuiteThrows() {
+        String misspelled = "TLS_AES_128_GCM_SHA265";
+        List<String> configured = Arrays.asList(SUPPORTED_A, misspelled);
+        assertThrows(InvalidConfigurationException.class,
+                () -> DefaultSslEngineFactory.filterCipherSuites(configured, SUPPORTED));
+    }
+
+    @Test
+    public void testProviderSpecificCipherSuiteSupportedByProviderPassesThrough() {
+        // A name outside the IANA registry is accepted when the provider reports it as supported
+        String providerSpecific = "SSL_RSA_FIPS_WITH_AES_128_CBC_SHA";
+        List<String> configured = Arrays.asList(SUPPORTED_A, providerSpecific);
+        String[] supported = {SUPPORTED_A, providerSpecific};
+        assertArrayEquals(configured.toArray(new String[0]), DefaultSslEngineFactory.filterCipherSuites(configured, supported));
+    }
+
+    @Test
+    public void testNullSupportedCipherSuitesPassThrough() {
+        List<String> configured = Arrays.asList(SUPPORTED_A, "TLS_NOT_A_REAL_CIPHER");
+        assertArrayEquals(configured.toArray(new String[0]), DefaultSslEngineFactory.filterCipherSuites(configured, null));
     }
 
     @Test
