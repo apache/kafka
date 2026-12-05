@@ -25,6 +25,7 @@ import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.record.internal.AbstractRecords;
 import org.apache.kafka.common.record.internal.CompressionRatioEstimator;
 import org.apache.kafka.common.record.internal.CompressionType;
+import org.apache.kafka.common.record.internal.DefaultRecord;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.MemoryRecordsBuilder;
 import org.apache.kafka.common.record.internal.MutableRecordBatch;
@@ -162,17 +163,19 @@ public class ProducerBatch {
     }
 
     /**
-     * Append the record to the current record set and return the relative offset within that record set
+     * Append the record to the current record set and return the relative offset within that record set, given the
+     * record's precomputed {@link DefaultRecord#sizeOfKeyValueAndHeaders}, so its headers are walked only to write them.
      *
      * @return The RecordSend corresponding to this record or null if there isn't sufficient room.
      */
-    public FutureRecordMetadata tryAppend(long timestamp, byte[] key, byte[] value, Header[] headers, Callback callback, long now) {
-        if (!recordsBuilder.hasRoomFor(timestamp, key, value, headers)) {
+    public FutureRecordMetadata tryAppend(long timestamp, byte[] key, byte[] value, Header[] headers,
+                                          int keyValueAndHeadersSize, Callback callback, long now) {
+        if (!recordsBuilder.hasRoomFor(timestamp, key, value, keyValueAndHeadersSize)) {
             return null;
         } else {
-            this.recordsBuilder.append(timestamp, key, value, headers);
+            this.recordsBuilder.append(timestamp, key, value, headers, keyValueAndHeadersSize);
             this.maxRecordSize = Math.max(this.maxRecordSize, AbstractRecords.estimateSizeInBytesUpperBound(magic(),
-                    recordsBuilder.compression().type(), key, value, headers));
+                    recordsBuilder.compression().type(), key, value, keyValueAndHeadersSize));
             this.lastAppendTime = now;
             FutureRecordMetadata future = new FutureRecordMetadata(this.produceFuture, this.recordCount,
                                                                    timestamp,

@@ -17,6 +17,8 @@
 package org.apache.kafka.common.record.internal;
 
 import org.apache.kafka.common.compress.Compression;
+import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.common.message.LeaderChangeMessage;
 import org.apache.kafka.common.message.LeaderChangeMessage.Voter;
 import org.apache.kafka.common.record.TimestampType;
@@ -472,6 +474,36 @@ public class MemoryRecordsBuilderTest {
         Record record = records.get(0);
         assertEquals(ByteBuffer.wrap(key), record.key());
         assertEquals(ByteBuffer.wrap(value), record.value());
+    }
+
+    @ParameterizedTest
+    @ArgumentsSource(MemoryRecordsBuilderArgumentsProvider.class)
+    public void testPrecomputedKeyValueAndHeadersSizeMatchesComputedSize(Args args) {
+        byte[] key = "foo".getBytes();
+        byte[] value = "bar".getBytes();
+        // Records below v2 cannot carry headers.
+        Header[] headers = args.magic < MAGIC_VALUE_V2 ? Record.EMPTY_HEADERS
+                : new Header[] {new RecordHeader("header-key", "header-value".getBytes())};
+        int keyValueAndHeadersSize = DefaultRecord.sizeOfKeyValueAndHeaders(key, value, headers);
+        int writeLimit = 512;
+        MemoryRecordsBuilder computed = new MemoryRecordsBuilder(allocateBuffer(1024, args), args.magic,
+                args.compression, TimestampType.CREATE_TIME, 0L, LegacyRecord.NO_TIMESTAMP, RecordBatch.NO_PRODUCER_ID,
+                RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, false,
+                RecordBatch.NO_PARTITION_LEADER_EPOCH, writeLimit);
+        MemoryRecordsBuilder precomputed = new MemoryRecordsBuilder(allocateBuffer(1024, args), args.magic,
+                args.compression, TimestampType.CREATE_TIME, 0L, LegacyRecord.NO_TIMESTAMP, RecordBatch.NO_PRODUCER_ID,
+                RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, false,
+                RecordBatch.NO_PARTITION_LEADER_EPOCH, writeLimit);
+
+        long timestamp = 0L;
+        while (computed.hasRoomFor(timestamp, key, value, headers)) {
+            assertTrue(precomputed.hasRoomFor(timestamp, key, value, keyValueAndHeadersSize));
+            computed.append(timestamp, key, value, headers);
+            precomputed.append(timestamp, key, value, headers, keyValueAndHeadersSize);
+            timestamp++;
+        }
+        assertFalse(precomputed.hasRoomFor(timestamp, key, value, keyValueAndHeadersSize));
+        assertEquals(computed.build(), precomputed.build());
     }
 
     @ParameterizedTest

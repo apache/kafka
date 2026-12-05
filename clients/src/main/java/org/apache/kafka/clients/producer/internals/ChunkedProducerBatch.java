@@ -56,13 +56,13 @@ public class ChunkedProducerBatch extends ProducerBatch {
      * never writes to, and once the attached capacity covers the batch-size limit that chunk could
      * never be used at all.
      */
-    int extensionBytesNeeded(long timestamp, byte[] key, byte[] value, Header[] headers) {
-        if (!recordsBuilder.hasRoomFor(timestamp, key, value, headers))
+    int extensionBytesNeeded(long timestamp, byte[] key, byte[] value, int keyValueAndHeadersSize) {
+        if (!recordsBuilder.hasRoomFor(timestamp, key, value, keyValueAndHeadersSize))
             return 0;
         // Size against the batch's projected total output after this record (header counted once,
         // ratio-adjusted when compressed), not per-record. Per-record sizing would over-count the
         // header and miss the compressor's flush-accumulation behavior.
-        int target = recordsBuilder.estimatedBytesWrittenAfter(timestamp, key, value, headers);
+        int target = recordsBuilder.estimatedBytesWrittenAfter(timestamp, key, value, keyValueAndHeadersSize);
         return Math.max(0, target - stream().attachedCapacity());
     }
 
@@ -82,12 +82,13 @@ public class ChunkedProducerBatch extends ProducerBatch {
      * @throws IllegalStateException if the stream was not pre-sized to hold the batch's first record
      */
     @Override
-    public FutureRecordMetadata tryAppend(long timestamp, byte[] key, byte[] value, Header[] headers, Callback callback, long now) {
-        if (recordCount == 0 && extensionBytesNeeded(timestamp, key, value, headers) != 0)
+    public FutureRecordMetadata tryAppend(long timestamp, byte[] key, byte[] value, Header[] headers,
+                                          int keyValueAndHeadersSize, Callback callback, long now) {
+        if (recordCount == 0 && extensionBytesNeeded(timestamp, key, value, keyValueAndHeadersSize) != 0)
             throw new IllegalStateException(
                     "Unexpected append to a chunked batch whose chunks lack capacity for the record; " +
                             "the stream should have been pre-sized for the batch's first record");
-        return super.tryAppend(timestamp, key, value, headers, callback, now);
+        return super.tryAppend(timestamp, key, value, headers, keyValueAndHeadersSize, callback, now);
     }
 
     /**

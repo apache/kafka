@@ -27,9 +27,11 @@ import org.apache.kafka.common.Cluster;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.compress.Compression;
+import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.protocol.Errors;
-import org.apache.kafka.common.record.internal.Record;
+import org.apache.kafka.common.record.internal.DefaultRecord;
 import org.apache.kafka.common.requests.MetadataResponse;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.internals.LogContext;
@@ -138,9 +140,17 @@ public class ProducerAppendPathBenchmark {
     @Param({"100", "1024"})
     private int valueSize;
 
+    /**
+     * Headers per record. Sizing a record walks its headers (keys are UTF-8 measured) while key and value
+     * sizes are read off their lengths, so this loads the cost of sizing a record on each append.
+     */
+    @Param({"0", "10"})
+    private int numHeaders;
+
     private Time time;
     private byte[] key;
     private byte[] value;
+    private Header[] headers;
     private Set<Node> nodes;
     private MetadataSnapshot metadataSnapshot;
     /** Covers only {@link #STEADY_STATE_PARTITION}. See {@link #resetAccumulator()}. */
@@ -156,6 +166,10 @@ public class ProducerAppendPathBenchmark {
         time = Time.SYSTEM;
         key = "key".getBytes(StandardCharsets.UTF_8);
         value = new byte[valueSize];
+        headers = new Header[numHeaders];
+        for (int i = 0; i < numHeaders; i++) {
+            headers[i] = new RecordHeader("header-key-" + i, ("header-value-" + i).getBytes(StandardCharsets.UTF_8));
+        }
 
         Node node = new Node(0, "localhost", 1111);
         nodes = Set.of(node);
@@ -216,8 +230,7 @@ public class ProducerAppendPathBenchmark {
     public void steadyStateAppend(Blackhole blackhole) throws InterruptedException {
         long nowMs = time.milliseconds();
         for (int i = 0; i < STEADY_STATE_RECORDS; i++) {
-            blackhole.consume(accum.append(TOPIC, STEADY_STATE_PARTITION, 0L, key, value, Record.EMPTY_HEADERS,
-                    null, 1000L, nowMs, cluster));
+            blackhole.consume(append(STEADY_STATE_PARTITION, nowMs));
         }
     }
 
@@ -227,8 +240,7 @@ public class ProducerAppendPathBenchmark {
     public void newBatchAppend(Blackhole blackhole) throws InterruptedException {
         long nowMs = time.milliseconds();
         for (int partition = 0; partition < NUM_PARTITIONS; partition++) {
-            blackhole.consume(accum.append(TOPIC, partition, 0L, key, value, Record.EMPTY_HEADERS,
-                    null, 1000L, nowMs, cluster));
+            blackhole.consume(append(partition, nowMs));
         }
     }
 
@@ -241,9 +253,17 @@ public class ProducerAppendPathBenchmark {
     public void builtInPartitionerAppend(Blackhole blackhole) throws InterruptedException {
         long nowMs = time.milliseconds();
         for (int i = 0; i < STEADY_STATE_RECORDS; i++) {
-            blackhole.consume(accum.append(TOPIC, RecordMetadata.UNKNOWN_PARTITION, 0L, key, value,
-                    Record.EMPTY_HEADERS, null, 1000L, nowMs, cluster));
+            blackhole.consume(append(RecordMetadata.UNKNOWN_PARTITION, nowMs));
         }
+    }
+
+    /**
+     * Appends one record as {@code KafkaProducer} does: the record's size is computed on every append, so its cost
+     * is measured along with the append.
+     */
+    private RecordAccumulator.RecordAppendResult append(int partition, long nowMs) throws InterruptedException {
+        int keyValueAndHeadersSize = DefaultRecord.sizeOfKeyValueAndHeaders(key, value, headers);
+        return accum.append(TOPIC, partition, 0L, key, value, headers, keyValueAndHeadersSize, null, 1000L, nowMs, cluster);
     }
 
     private RecordAccumulator createAccumulator() {
