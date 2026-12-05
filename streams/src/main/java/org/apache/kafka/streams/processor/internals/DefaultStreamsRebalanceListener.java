@@ -70,8 +70,11 @@ public class DefaultStreamsRebalanceListener implements StreamsRebalanceListener
     public void onTasksRevoked(final Set<StreamsRebalanceData.TaskId> tasks) {
         final Map<TaskId, Set<TopicPartition>> activeTasksToRevokeWithPartitions =
             pairWithTopicPartitions(tasks.stream());
+
+        final StreamsRebalanceData.Assignment assignment = streamsRebalanceData.reconciledAssignment();
         final Set<TopicPartition> partitionsToRevoke = activeTasksToRevokeWithPartitions.values().stream()
             .flatMap(Collection::stream)
+            .filter(topicPartitions -> assignment.assignedActivePartitions().contains(topicPartitions))
             .collect(Collectors.toSet());
 
         final long start = time.milliseconds();
@@ -97,11 +100,17 @@ public class DefaultStreamsRebalanceListener implements StreamsRebalanceListener
         final StreamsRebalanceData.Assignment runningAssignment = deduplicateTasks(assignment);
         final Map<TaskId, Set<TopicPartition>> activeTasksWithPartitions =
             pairWithTopicPartitions(runningAssignment.activeTasks().stream());
+        activeTasksWithPartitions.values().forEach(partitions -> partitions.retainAll(assignment.assignedActivePartitions()));
         final Map<TaskId, Set<TopicPartition>> standbyTasksWithPartitions =
             pairWithTopicPartitions(Stream.concat(
                 runningAssignment.standbyTasks().stream(),
                 runningAssignment.warmupTasks().stream()
             ));
+
+        final Set<TopicPartition> standbyAndWarmupAssignedPartitions = new HashSet<>();
+        standbyAndWarmupAssignedPartitions.addAll(assignment.assignedStandbyPartitions());
+        standbyAndWarmupAssignedPartitions.addAll(assignment.assignedWarmupPartitions());
+        standbyTasksWithPartitions.values().forEach(partitions -> partitions.retainAll(standbyAndWarmupAssignedPartitions));
 
         log.info("Processing new assignment {} from Streams Rebalance Protocol", runningAssignment);
 
@@ -131,20 +140,20 @@ public class DefaultStreamsRebalanceListener implements StreamsRebalanceListener
     private StreamsRebalanceData.Assignment deduplicateTasks(final StreamsRebalanceData.Assignment assignment) {
         // The overlaps below are only used to warn about them, so they are kept sorted to give the log a
         // deterministic and readable task order.
-        final SortedSet<StreamsRebalanceData.TaskId> standbyAndWarmup = new TreeSet<>(assignment.standbyTasks());
-        standbyAndWarmup.retainAll(assignment.warmupTasks());
-        if (!standbyAndWarmup.isEmpty()) {
+        final SortedSet<StreamsRebalanceData.TaskId> ownedStandbyAndWarmup = new TreeSet<>(assignment.ownedStandbyTasks());
+        ownedStandbyAndWarmup.retainAll(assignment.ownedWarmupTasks());
+        if (!ownedStandbyAndWarmup.isEmpty()) {
             log.warn("Tasks {} were assigned as standby tasks and as warm-up tasks. A standby task and a warm-up " +
                 "task are the same thing on the client, so the two assignments are merged into a single task each.",
-                standbyAndWarmup);
+                ownedStandbyAndWarmup);
         }
 
-        final SortedSet<StreamsRebalanceData.TaskId> activeAndReplica = new TreeSet<>(assignment.standbyTasks());
-        activeAndReplica.addAll(assignment.warmupTasks());
-        activeAndReplica.retainAll(assignment.activeTasks());
-        if (!activeAndReplica.isEmpty()) {
+        final SortedSet<StreamsRebalanceData.TaskId> ownedActiveAndReplica = new TreeSet<>(assignment.ownedStandbyTasks());
+        ownedActiveAndReplica.addAll(assignment.ownedWarmupTasks());
+        ownedActiveAndReplica.retainAll(assignment.ownedActiveTasks());
+        if (!ownedActiveAndReplica.isEmpty()) {
             log.warn("Tasks {} were assigned as active tasks and also as standby or warm-up tasks. The standby and " +
-                "warm-up assignment is ignored, and the tasks are run as active tasks.", activeAndReplica);
+                "warm-up assignment is ignored, and the tasks are run as active tasks.", ownedActiveAndReplica);
         }
 
         // The client runs one task per task id, so it reports one role for it. A task assigned as both standby and
@@ -156,10 +165,23 @@ public class DefaultStreamsRebalanceListener implements StreamsRebalanceListener
         warmupTasks.removeAll(assignment.activeTasks());
         warmupTasks.removeAll(standbyTasks);
 
+        final Set<StreamsRebalanceData.TaskId> ownedStandbyTasks = new HashSet<>(assignment.ownedStandbyTasks());
+        ownedStandbyTasks.removeAll(assignment.ownedActiveTasks());
+        final Set<StreamsRebalanceData.TaskId> ownedWarmupTasks = new HashSet<>(assignment.ownedWarmupTasks());
+        ownedWarmupTasks.removeAll(assignment.ownedActiveTasks());
+        ownedWarmupTasks.removeAll(ownedStandbyTasks);
+
         return new StreamsRebalanceData.Assignment(
+            assignment.ownedActiveTasks(),
+            ownedStandbyTasks,
+            ownedWarmupTasks,
             assignment.activeTasks(),
             standbyTasks,
             warmupTasks,
+            assignment.assignedActivePartitions(),
+            assignment.assignedStandbyPartitions(),
+            assignment.assignedWarmupPartitions(),
+            assignment.localEpoch(),
             assignment.isGroupReady()
         );
     }

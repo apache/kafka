@@ -34,6 +34,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * This class holds the data that is needed to participate in the Streams rebalance protocol.
@@ -173,29 +175,115 @@ public class StreamsRebalanceData {
 
         public static final Assignment EMPTY = new Assignment();
 
+        /**
+         * Active tasks owned by this member for reporting to the broker, including
+         * tasks whose input partitions have not yet been resolved from local metadata.
+         */
+        private final Set<TaskId> ownedActiveTasks;
+
+        /**
+         * Standby tasks owned by this member for reporting to the broker, including
+         * tasks whose input partitions have not yet been resolved from local metadata.
+         */
+        private final Set<TaskId> ownedStandbyTasks;
+
+        /**
+         * Warm-up tasks owned by this member for reporting to the broker, including
+         * tasks whose input partitions have not yet been resolved from local metadata.
+         */
+        private final Set<TaskId> ownedWarmupTasks;
+
+        /**
+         * Active tasks whose input partitions have been resolved from local metadata
+         * for assignment to the Streams runtime. May be a subset of {@link #ownedActiveTasks}.
+         */
         private final Set<TaskId> activeTasks;
 
+        /**
+         * Standby tasks whose input partitions have been resolved from local metadata
+         * for assignment to the Streams runtime. May be a subset of {@link #ownedStandbyTasks}.
+         */
         private final Set<TaskId> standbyTasks;
 
+        /**
+         * Warm-up tasks whose input partitions have been resolved from local metadata
+         * for assignment to the Streams runtime. May be a subset of {@link #ownedWarmupTasks}.
+         */
         private final Set<TaskId> warmupTasks;
+
+        /**
+         * Input partitions resolved for the active task assignment, captured from
+         * local metadata when this assignment was resolved.
+         * These partitions are assigned to the main consumer.
+         */
+        private final Set<TopicPartition> assignedActivePartitions;
+
+        /**
+         * Input partitions resolved for the standby task assignment, captured from
+         * local metadata when this assignment was resolved.
+         * These are input partitions of the tasks, not their changelog partitions.
+         */
+        private final Set<TopicPartition> assignedStandbyPartitions;
+
+        /**
+         * Input partitions resolved for the warm-up task assignment, captured from
+         * local metadata when this assignment was resolved.
+         * These are input partitions of the tasks, not their changelog partitions.
+         */
+        private final Set<TopicPartition> assignedWarmupPartitions;
 
         private final boolean isGroupReady;
 
+        private final long localEpoch;
+
         private Assignment() {
+            this.ownedActiveTasks = Set.of();
+            this.ownedStandbyTasks = Set.of();
+            this.ownedWarmupTasks = Set.of();
             this.activeTasks = Set.of();
             this.standbyTasks = Set.of();
             this.warmupTasks = Set.of();
+            this.assignedActivePartitions = Set.of();
+            this.assignedStandbyPartitions = Set.of();
+            this.assignedWarmupPartitions = Set.of();
+            this.localEpoch = -1L;
             this.isGroupReady = false;
         }
 
-        public Assignment(final Set<TaskId> activeTasks,
+        public Assignment(final Set<TaskId> ownedActiveTasks,
+                          final Set<TaskId> ownedStandbyTasks,
+                          final Set<TaskId> ownedWarmupTasks,
+                          final Set<TaskId> activeTasks,
                           final Set<TaskId> standbyTasks,
                           final Set<TaskId> warmupTasks,
+                          final Set<TopicPartition> assignedActivePartitions,
+                          final Set<TopicPartition> assignedStandbyPartitions,
+                          final Set<TopicPartition> assignedWarmupPartitions,
+                          final long localEpoch,
                           final boolean isGroupReady) {
+            this.ownedActiveTasks = Set.copyOf(Objects.requireNonNull(ownedActiveTasks, "Owned active tasks cannot be null"));
+            this.ownedStandbyTasks = Set.copyOf(Objects.requireNonNull(ownedStandbyTasks, "Owned standby tasks cannot be null"));
+            this.ownedWarmupTasks = Set.copyOf(Objects.requireNonNull(ownedWarmupTasks, "Owned warmup tasks cannot be null"));
             this.activeTasks = Set.copyOf(Objects.requireNonNull(activeTasks, "Active tasks cannot be null"));
             this.standbyTasks = Set.copyOf(Objects.requireNonNull(standbyTasks, "Standby tasks cannot be null"));
             this.warmupTasks = Set.copyOf(Objects.requireNonNull(warmupTasks, "Warmup tasks cannot be null"));
+            this.assignedActivePartitions = Set.copyOf(Objects.requireNonNull(assignedActivePartitions, "assigned active partitions cannot be null"));
+            this.assignedStandbyPartitions = Set.copyOf(Objects.requireNonNull(assignedStandbyPartitions, "assigned standby partitions cannot be null"));
+            this.assignedWarmupPartitions = Set.copyOf(Objects.requireNonNull(assignedWarmupPartitions, "assigned warmup partitions cannot be null"));
+            this.localEpoch = localEpoch;
             this.isGroupReady = isGroupReady;
+        }
+
+        public Set<TaskId> ownedActiveTasks() {
+            return ownedActiveTasks;
+        }
+
+        public Set<TaskId> ownedStandbyTasks() {
+            return ownedStandbyTasks;
+        }
+
+        public Set<TaskId> ownedWarmupTasks() {
+            return ownedWarmupTasks;
         }
 
         public Set<TaskId> activeTasks() {
@@ -210,8 +298,33 @@ public class StreamsRebalanceData {
             return warmupTasks;
         }
 
+        public Set<TopicPartition> assignedActivePartitions() {
+            return assignedActivePartitions;
+        }
+
+        public Set<TopicPartition> assignedStandbyPartitions() {
+            return assignedStandbyPartitions;
+        }
+
+        public Set<TopicPartition> assignedWarmupPartitions() {
+            return assignedWarmupPartitions;
+        }
+
         public boolean isGroupReady() {
             return isGroupReady;
+        }
+
+        public long localEpoch() {
+            return localEpoch;
+        }
+
+        public boolean hasSameOwnership(Assignment that) {
+            return that != null
+                && Objects.equals(ownedActiveTasks, that.ownedActiveTasks)
+                && Objects.equals(ownedStandbyTasks, that.ownedStandbyTasks)
+                && Objects.equals(ownedWarmupTasks, that.ownedWarmupTasks)
+                && localEpoch == that.localEpoch
+                && isGroupReady == that.isGroupReady;
         }
 
         @Override
@@ -223,27 +336,65 @@ public class StreamsRebalanceData {
                 return false;
             }
             final Assignment that = (Assignment) o;
-            return Objects.equals(activeTasks, that.activeTasks)
+            return Objects.equals(ownedActiveTasks, that.ownedActiveTasks)
+                && Objects.equals(ownedStandbyTasks, that.ownedStandbyTasks)
+                && Objects.equals(ownedWarmupTasks, that.ownedWarmupTasks)
+                && Objects.equals(activeTasks, that.activeTasks)
                 && Objects.equals(standbyTasks, that.standbyTasks)
                 && Objects.equals(warmupTasks, that.warmupTasks)
+                && Objects.equals(assignedActivePartitions, that.assignedActivePartitions)
+                && Objects.equals(assignedStandbyPartitions, that.assignedStandbyPartitions)
+                && Objects.equals(assignedWarmupPartitions, that.assignedWarmupPartitions)
+                && localEpoch == that.localEpoch
                 && isGroupReady == that.isGroupReady;
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(activeTasks, standbyTasks, warmupTasks, isGroupReady);
+            return Objects.hash(
+                ownedActiveTasks,
+                ownedStandbyTasks,
+                ownedWarmupTasks,
+                activeTasks,
+                standbyTasks,
+                warmupTasks,
+                assignedActivePartitions,
+                assignedStandbyPartitions,
+                assignedWarmupPartitions,
+                localEpoch,
+                isGroupReady
+            );
         }
 
         public Assignment copy() {
-            return new Assignment(activeTasks, standbyTasks, warmupTasks, isGroupReady);
+            return new Assignment(
+                ownedActiveTasks,
+                ownedStandbyTasks,
+                ownedWarmupTasks,
+                activeTasks,
+                standbyTasks,
+                warmupTasks,
+                assignedActivePartitions,
+                assignedStandbyPartitions,
+                assignedWarmupPartitions,
+                localEpoch,
+                isGroupReady
+            );
         }
 
         @Override
         public String toString() {
             return "Assignment{" +
-                "activeTasks=" + activeTasks +
+                "ownedActiveTasks=" + ownedActiveTasks +
+                ", ownedStandbyTasks=" + ownedStandbyTasks +
+                ", ownedWarmupTasks=" + ownedWarmupTasks +
+                ", activeTasks=" + activeTasks +
                 ", standbyTasks=" + standbyTasks +
                 ", warmupTasks=" + warmupTasks +
+                ", assignedActivePartitions=" + assignedActivePartitions +
+                ", assignedStandbyPartitions=" + assignedStandbyPartitions +
+                ", assignedWarmupPartitions=" + assignedWarmupPartitions +
+                ", localEpoch=" + localEpoch +
                 ", isGroupReady=" + isGroupReady +
                 '}';
         }
@@ -256,6 +407,7 @@ public class StreamsRebalanceData {
         private final Map<String, TopicInfo> stateChangelogTopics;
         private final Map<String, TopicInfo> repartitionSourceTopics;
         private final Collection<Set<String>> copartitionGroups;
+        private final Set<String> inputTopics;
 
         public Subtopology(final Set<String> sourceTopics,
                            final Set<String> repartitionSinkTopics,
@@ -276,6 +428,10 @@ public class StreamsRebalanceData {
                     "Co-partition groups cannot be null"
                     )
                 );
+            this.inputTopics = Stream.concat(
+                this.sourceTopics.stream(),
+                this.repartitionSourceTopics.keySet().stream()
+            ).collect(Collectors.toUnmodifiableSet());
         }
 
         public Set<String> sourceTopics() {
@@ -296,6 +452,10 @@ public class StreamsRebalanceData {
 
         public Collection<Set<String>> copartitionGroups() {
             return copartitionGroups;
+        }
+
+        public Set<String> inputTopics() {
+            return inputTopics;
         }
 
         @Override
