@@ -1322,6 +1322,44 @@ public final class Utils {
     }
 
     /**
+     * Trying to write data in source buffers to a {@link TransferableChannel}, we may need to call this method multiple
+     * times since this method doesn't ensure the data in the source buffers can be fully written to the destination channel.
+     * The source buffers are treated as one buffer split into several: each holds its part of the data from index 0 up
+     * to its limit, and its current position is not used. Their positions and limits are not modified.
+     *
+     * @param destChannel The destination channel
+     * @param position From which the source buffers, taken as one, will be written
+     * @param length The max size of bytes can be written
+     * @param sourceBuffers The source buffers
+     *
+     * @return The length of the actual written data
+     * @throws IOException If an I/O error occurs
+     */
+    public static int tryWriteTo(TransferableChannel destChannel,
+                                  int position,
+                                  int length,
+                                  ByteBuffer[] sourceBuffers) throws IOException {
+
+        // Narrow a duplicate of each buffer to the bytes that fall in the range; a buffer entirely outside it
+        // ends up empty.
+        ByteBuffer[] dups = new ByteBuffer[sourceBuffers.length];
+        int toSkip = position;
+        int toTake = length;
+        for (int i = 0; i < sourceBuffers.length; i++) {
+            ByteBuffer dup = sourceBuffers[i].duplicate();
+            int skipped = Math.min(toSkip, dup.limit());
+            dup.position(skipped);
+            toSkip -= skipped;
+            int taken = Math.min(toTake, dup.remaining());
+            dup.limit(skipped + taken);
+            toTake -= taken;
+            dups[i] = dup;
+        }
+        // safe to cast to int since `length` is an int
+        return (int) destChannel.write(dups);
+    }
+
+    /**
      * Write the contents of a buffer to an output stream. The bytes are copied from the current position
      * in the buffer.
      * @param out The output to write to
