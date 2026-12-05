@@ -28,8 +28,10 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -98,6 +100,94 @@ public class RateTest {
             // make sure measurements are repeatable with the same timestamp
             double measuredAgain = rate.measure(config, time.milliseconds());
             assertEquals(observedRate, measuredAgain);
+        }
+    }
+
+    @Test
+    public void testLargeBurstAndLaterSmallWrite() {
+        MetricConfig config = new MetricConfig().samples(11).timeWindow(1, SECONDS);
+        rate.record(config, 600, 0);
+        assertEquals(60, rate.measure(config, 0));
+        rate.record(config, 1, 1000);
+        assertEquals(60.1, rate.measure(config, 1000), EPS);
+        assertEquals(0.1, rate.measure(config, 11000), EPS);
+        rate.record(config, 1, 290000);
+        assertEquals(0.1, rate.measure(config, 290000), EPS);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1, 0", "2, 0", "11, 0", "100, 0", "11, 250"})
+    public void testRateMatchesUncachedSamples(int numSamples, long explicitWindowMs) {
+        Rate expected = new Rate(MILLISECONDS, new UncachedWindowedSum(), explicitWindowMs);
+        Rate actual = new Rate(MILLISECONDS, new WindowedSum(), explicitWindowMs);
+        MetricConfig config = new MetricConfig().samples(numSamples).timeWindow(1, SECONDS);
+        Random random = new Random(31L * numSamples + explicitWindowMs);
+        long now = 0;
+
+        for (int step = 0; step < 5000; step++) {
+            switch (random.nextInt(10)) {
+                case 0:
+                    config.samples(1 + random.nextInt(20));
+                    break;
+                case 1:
+                    config.timeWindow(1 + random.nextInt(2000), MILLISECONDS);
+                    break;
+                case 2:
+                    config.eventWindow(1 + random.nextInt(5));
+                    break;
+                case 3:
+                    now -= random.nextInt(5000);
+                    break;
+                case 4:
+                    now += 30000;
+                    break;
+                default:
+                    now += random.nextInt(100);
+                    break;
+            }
+
+            if (random.nextBoolean()) {
+                double value = random.nextDouble() * 200 - 100;
+                expected.record(config, value, now);
+                actual.record(config, value, now);
+            }
+            assertEquals(expected.measure(config, now), actual.measure(config, now), "Rate at step " + step);
+            assertEquals(expected.windowSize(config, now), actual.windowSize(config, now), "Window at step " + step);
+            assertEquals(expected.measure(config, now), actual.measure(config, now), "Repeated rate at step " + step);
+        }
+    }
+
+    // Reference the original full scans to check that caching preserves the sampled rate exactly.
+    private static class UncachedWindowedSum extends WindowedSum {
+        private long timeWindowMs = -1;
+
+        @Override
+        protected void withTimeWindow(long window, TimeUnit unit) {
+            super.withTimeWindow(window, unit);
+            timeWindowMs = MILLISECONDS.convert(window, unit);
+        }
+
+        @Override
+        public Sample oldest(long now) {
+            if (samples.isEmpty())
+                samples.add(newSample(now));
+            Sample oldest = samples.get(0);
+            for (int i = 1; i < samples.size(); i++) {
+                Sample sample = samples.get(i);
+                if (sample.startTimeMs < oldest.startTimeMs)
+                    oldest = sample;
+            }
+            return oldest;
+        }
+
+        @Override
+        protected void purgeObsoleteSamples(MetricConfig config, long now) {
+            long windowMs = timeWindowMs > 0 ? timeWindowMs : config.timeWindowMs();
+            long expireAge = config.samples() * windowMs;
+            for (Sample sample : samples) {
+                if (now - sample.lastEventMs >= expireAge)
+                    sample.reset(now);
+            }
         }
     }
 }
