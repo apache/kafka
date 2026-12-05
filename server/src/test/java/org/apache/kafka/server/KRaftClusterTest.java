@@ -28,6 +28,7 @@ import org.apache.kafka.clients.admin.FeatureUpdate;
 import org.apache.kafka.clients.admin.NewPartitionReassignment;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.QuorumInfo;
+import org.apache.kafka.clients.admin.RemoveRaftVoterOptions;
 import org.apache.kafka.clients.admin.SupportedVersionRange;
 import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.common.Endpoint;
@@ -399,7 +400,9 @@ public class KRaftClusterTest {
 
                 admin.removeRaftVoter(
                     controllerIdToUnregister,
-                    initialVoters.get(controllerIdToUnregister)
+                    new RemoveRaftVoterOptions().setVoterDirectoryId(
+                        Optional.of(initialVoters.get(controllerIdToUnregister))
+                    )
                 ).all().get();
 
                 assertDoesNotThrow(() -> admin.unregisterController(controllerIdToUnregister).all().get());

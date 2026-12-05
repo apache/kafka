@@ -117,9 +117,9 @@ public final class RaftClientTestContext {
     final Uuid metadataTopicId = Uuid.METADATA_TOPIC_ID;
     final int electionBackoffMaxMs = Builder.ELECTION_BACKOFF_MAX_MS;
     final int fetchMaxWaitMs = Builder.FETCH_MAX_WAIT_MS;
-    final int fetchTimeoutMs = Builder.FETCH_TIMEOUT_MS;
-    final int checkQuorumTimeoutMs = (int) (fetchTimeoutMs * CHECK_QUORUM_TIMEOUT_FACTOR);
-    final int beginQuorumEpochTimeoutMs = fetchTimeoutMs / 2;
+    int fetchTimeoutMs;
+    int checkQuorumTimeoutMs;
+    int beginQuorumEpochTimeoutMs;
     final int retryBackoffMs = Builder.RETRY_BACKOFF_MS;
     final int fetchMaxBytes;
 
@@ -178,6 +178,7 @@ public final class RaftClientTestContext {
 
         private int requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS;
         private int electionTimeoutMs = DEFAULT_ELECTION_TIMEOUT_MS;
+        private int fetchTimeoutMs = FETCH_TIMEOUT_MS;
         private int appendLingerMs = DEFAULT_APPEND_LINGER_MS;
         private MemoryPool memoryPool = MemoryPool.NONE;
         private Optional<List<InetSocketAddress>> bootstrapServers = Optional.empty();
@@ -185,6 +186,7 @@ public final class RaftClientTestContext {
         private boolean canBecomeVoter = false;
         private VoterSet startingVoters = VoterSet.empty();
         private Endpoints localListeners = Endpoints.empty();
+        private NodeEndpointProvider nodeEndpointProvider = NodeEndpointProvider.NOOP;
         private boolean isStartingVotersStatic = false;
         private boolean autoJoin = false;
         private int fetchSnapshotMaxBytes = QuorumConfig.DEFAULT_QUORUM_FETCH_SNAPSHOT_MAX_BYTES;
@@ -294,6 +296,11 @@ public final class RaftClientTestContext {
             return this;
         }
 
+        Builder withFetchTimeoutMs(int fetchTimeoutMs) {
+            this.fetchTimeoutMs = fetchTimeoutMs;
+            return this;
+        }
+
         Builder withRequestTimeoutMs(int requestTimeoutMs) {
             this.requestTimeoutMs = requestTimeoutMs;
             return this;
@@ -391,6 +398,11 @@ public final class RaftClientTestContext {
             return this;
         }
 
+        Builder withNodeEndpointProvider(NodeEndpointProvider nodeEndpointProvider) {
+            this.nodeEndpointProvider = nodeEndpointProvider;
+            return this;
+        }
+
         Builder withAutoJoin(boolean autoJoin) {
             this.autoJoin = autoJoin;
             return this;
@@ -439,7 +451,7 @@ public final class RaftClientTestContext {
             configMap.put(QuorumConfig.QUORUM_RETRY_BACKOFF_MS_CONFIG, RETRY_BACKOFF_MS);
             configMap.put(QuorumConfig.QUORUM_ELECTION_TIMEOUT_MS_CONFIG, electionTimeoutMs);
             configMap.put(QuorumConfig.QUORUM_ELECTION_BACKOFF_MAX_MS_CONFIG, ELECTION_BACKOFF_MAX_MS);
-            configMap.put(QuorumConfig.QUORUM_FETCH_TIMEOUT_MS_CONFIG, FETCH_TIMEOUT_MS);
+            configMap.put(QuorumConfig.QUORUM_FETCH_TIMEOUT_MS_CONFIG, fetchTimeoutMs);
             configMap.put(QuorumConfig.QUORUM_LINGER_MS_CONFIG, appendLingerMs);
             configMap.put(QuorumConfig.QUORUM_AUTO_JOIN_ENABLE_CONFIG, autoJoin);
             configMap.put(QuorumConfig.QUORUM_FETCH_SNAPSHOT_MAX_BYTES_CONFIG, fetchSnapshotMaxBytes);
@@ -473,6 +485,7 @@ public final class RaftClientTestContext {
                 clusterId,
                 computedBootstrapServers,
                 localListeners,
+                nodeEndpointProvider,
                 Feature.KRAFT_VERSION.supportedVersionRange(true),
                 logContext,
                 random,
@@ -515,6 +528,9 @@ public final class RaftClientTestContext {
             );
 
             context.electionTimeoutMs = electionTimeoutMs;
+            context.fetchTimeoutMs = fetchTimeoutMs;
+            context.checkQuorumTimeoutMs = (int) (fetchTimeoutMs * CHECK_QUORUM_TIMEOUT_FACTOR);
+            context.beginQuorumEpochTimeoutMs = fetchTimeoutMs / 2;
             context.requestTimeoutMs = requestTimeoutMs;
             context.appendLingerMs = appendLingerMs;
 
@@ -2367,7 +2383,9 @@ public final class RaftClientTestContext {
         // HWM in FETCH request support
         KIP_1166_PROTOCOL,
         // autoJoin support
-        KIP_1186_PROTOCOL;
+        KIP_1186_PROTOCOL,
+        // add/remove voter convenience support
+        KIP_1141_PROTOCOL;
 
         boolean isReconfigSupported() {
             return isAtLeast(KIP_853_PROTOCOL);
@@ -2430,7 +2448,9 @@ public final class RaftClientTestContext {
         }
 
         short addVoterRpcVersion() {
-            if (isAtLeast(KIP_1186_PROTOCOL)) {
+            if (isAtLeast(KIP_1141_PROTOCOL)) {
+                return 2;
+            } else if (isAtLeast(KIP_1186_PROTOCOL)) {
                 return 1;
             } else if (isAtLeast(KIP_853_PROTOCOL)) {
                 return 0;
@@ -2440,7 +2460,9 @@ public final class RaftClientTestContext {
         }
 
         short removeVoterRpcVersion() {
-            if (isAtLeast(KIP_853_PROTOCOL)) {
+            if (isAtLeast(KIP_1141_PROTOCOL)) {
+                return 1;
+            } else if (isAtLeast(KIP_853_PROTOCOL)) {
                 return 0;
             } else {
                 throw new IllegalStateException("Reconfiguration must be enabled by calling withRaftProtocol(KIP_853_PROTOCOL)");

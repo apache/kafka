@@ -16,8 +16,10 @@
  */
 package org.apache.kafka.tools;
 
+import org.apache.kafka.clients.admin.AddRaftVoterResult;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.RaftVoterEndpoint;
+import org.apache.kafka.clients.admin.RemoveRaftVoterOptions;
 import org.apache.kafka.clients.admin.RemoveRaftVoterResult;
 import org.apache.kafka.clients.admin.UnregisterControllerResult;
 import org.apache.kafka.common.Uuid;
@@ -25,6 +27,7 @@ import org.apache.kafka.common.errors.UnknownServerException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.errors.VoterNotFoundException;
 import org.apache.kafka.common.internals.KafkaFutureImpl;
+import org.apache.kafka.common.internals.UnsupportedProtocolFieldException;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.metadata.properties.MetaProperties;
 import org.apache.kafka.metadata.properties.MetaPropertiesEnsemble;
@@ -39,9 +42,11 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -287,6 +292,49 @@ public class MetadataQuorumCommandUnitTest {
         }
     }
 
+    @Test
+    public void testAddControllerByIdDryRun() {
+        List<String> outputs = List.of(
+            ToolsTestUtils.captureStandardOut(() ->
+                assertEquals(0, MetadataQuorumCommand.mainNoExit("--bootstrap-server", "localhost:9092",
+                    "add-controller",
+                    "--controller-id", "5",
+                    "--dry-run"))).split("\n"));
+        assertTrue(outputs.contains("DRY RUN of adding KRaft controller 5"),
+            "Failed to find expected output in stdout: " + outputs);
+    }
+
+    @Test
+    public void testAddControllerByIdWithCommandConfigDryRun() throws Exception {
+        try (MetadataQuorumCommandUnitTestEnv testEnv =
+                 new MetadataQuorumCommandUnitTestEnv(Optional.
+                     of(Uuid.fromString("wZoXPqWoSu6F6c8MkmdyAg")))) {
+            // When --controller-id is provided, --command-config is only used to configure the
+            // Admin client, so the controller properties in the file (node.id=5) are ignored.
+            File propsFile = testEnv.writePropertiesFile();
+            List<String> outputs = List.of(
+                ToolsTestUtils.captureStandardOut(() ->
+                    assertEquals(0, MetadataQuorumCommand.mainNoExit("--bootstrap-server", "localhost:9092",
+                        "--command-config", propsFile.getAbsolutePath(),
+                        "add-controller",
+                        "--controller-id", "7",
+                        "--dry-run"))).split("\n"));
+            assertEquals(List.of("DRY RUN of adding KRaft controller 7"), outputs);
+        }
+    }
+
+    @Test
+    public void testRemoveControllerWithoutDirectoryIdDryRun() {
+        List<String> outputs = List.of(
+            ToolsTestUtils.captureStandardOut(() ->
+                assertEquals(0, MetadataQuorumCommand.mainNoExit("--bootstrap-server", "localhost:9092",
+                    "remove-controller",
+                    "--controller-id", "3",
+                    "--dry-run"))).split("\n"));
+        assertTrue(outputs.contains("DRY RUN of removing KRaft controller 3"),
+            "Failed to find expected output in stdout: " + outputs);
+    }
+
     private static final int REMOVE_CONTROLLER_ID = 2;
     private static final String REMOVE_DIRECTORY_ID_STRING = "_KWDkTahTVaiVVVTaugNew";
     private static final Uuid REMOVE_DIRECTORY_ID = Uuid.fromString(REMOVE_DIRECTORY_ID_STRING);
@@ -310,7 +358,9 @@ public class MetadataQuorumCommandUnitTest {
         Admin admin = mock(Admin.class);
         RemoveRaftVoterResult removeResult = mock(RemoveRaftVoterResult.class);
         when(removeResult.all()).thenReturn(removeRaftVoterFuture);
-        when(admin.removeRaftVoter(REMOVE_CONTROLLER_ID, REMOVE_DIRECTORY_ID)).thenReturn(removeResult);
+        when(admin.removeRaftVoter(REMOVE_CONTROLLER_ID,
+            new RemoveRaftVoterOptions().setVoterDirectoryId(Optional.of(REMOVE_DIRECTORY_ID)))
+        ).thenReturn(removeResult);
         if (unregisterControllerFuture != null) {
             UnregisterControllerResult unregisterResult = mock(UnregisterControllerResult.class);
             when(unregisterResult.all()).thenReturn(unregisterControllerFuture);
@@ -346,6 +396,68 @@ public class MetadataQuorumCommandUnitTest {
         assertTrue(e.getMessage().contains("kafka-cluster.sh unregister-controller --id "
                 + REMOVE_CONTROLLER_ID),
             "Expected kafka-cluster.sh hint; got: " + e.getMessage());
+    }
+
+    @Test
+    public void testRemoveControllerWithoutDirectoryIdFailsWithUnsupportedVersion() {
+        Admin admin = mock(Admin.class);
+        RemoveRaftVoterResult removeResult = mock(RemoveRaftVoterResult.class);
+        when(removeResult.all()).thenReturn(failedFuture(new UnsupportedProtocolFieldException(
+            "zero voterDirectoryId", "REMOVE_RAFT_VOTER", 0, 1)));
+        when(admin.removeRaftVoter(REMOVE_CONTROLLER_ID,
+            new RemoveRaftVoterOptions().setVoterDirectoryId(Optional.of(Uuid.ZERO_UUID))))
+            .thenReturn(removeResult);
+        TerseException e = assertThrows(TerseException.class,
+            () -> MetadataQuorumCommand.handleRemoveController(admin, REMOVE_CONTROLLER_ID,
+                null, false, true));
+        assertTrue(e.getMessage().contains("Specify --controller-directory-id and retry"),
+            "Expected --controller-directory-id hint; got: " + e.getMessage());
+        assertTrue(!e.getMessage().contains("kafka-cluster.sh unregister-controller"),
+            "Unexpected kafka-cluster.sh hint; got: " + e.getMessage());
+    }
+
+    @Test
+    public void testAddControllerByIdFailsWithUnsupportedVersion() {
+        Admin admin = mock(Admin.class);
+        AddRaftVoterResult addResult = mock(AddRaftVoterResult.class);
+        when(addResult.all()).thenReturn(failedFuture(new UnsupportedProtocolFieldException(
+            "zero voterDirectoryId", "ADD_RAFT_VOTER", 1, 2)));
+        when(admin.addRaftVoter(5)).thenReturn(addResult);
+        TerseException e = assertThrows(TerseException.class,
+            () -> MetadataQuorumCommand.handleAddControllerById(admin, false, 5));
+        assertTrue(e.getMessage().contains("Use --command-config"),
+            "Expected --command-config hint; got: " + e.getMessage());
+    }
+
+    @Test
+    public void testAddControllerByIdFailsWithKraftVersion0() {
+        // The active controller supports AddRaftVoter v2, but kraft.version 0 doesn't support
+        // reconfiguration, so --command-config wouldn't help either
+        Admin admin = mock(Admin.class);
+        AddRaftVoterResult addResult = mock(AddRaftVoterResult.class);
+        when(addResult.all()).thenReturn(failedFuture(new UnsupportedVersionException(
+            "kraft.version 0 doesn't support reconfiguration")));
+        when(admin.addRaftVoter(5)).thenReturn(addResult);
+        ExecutionException e = assertThrows(ExecutionException.class,
+            () -> MetadataQuorumCommand.handleAddControllerById(admin, false, 5));
+        assertInstanceOf(UnsupportedVersionException.class, e.getCause());
+    }
+
+    @Test
+    public void testRemoveControllerWithoutDirectoryIdFailsWithKraftVersion0() {
+        // The active controller supports RemoveRaftVoter v1, but kraft.version 0 doesn't support
+        // reconfiguration, so --controller-directory-id wouldn't help either
+        Admin admin = mock(Admin.class);
+        RemoveRaftVoterResult removeResult = mock(RemoveRaftVoterResult.class);
+        when(removeResult.all()).thenReturn(failedFuture(new UnsupportedVersionException(
+            "kraft.version 0 doesn't support reconfiguration")));
+        when(admin.removeRaftVoter(REMOVE_CONTROLLER_ID,
+            new RemoveRaftVoterOptions().setVoterDirectoryId(Optional.of(Uuid.ZERO_UUID))))
+            .thenReturn(removeResult);
+        ExecutionException e = assertThrows(ExecutionException.class,
+            () -> MetadataQuorumCommand.handleRemoveController(admin, REMOVE_CONTROLLER_ID,
+                null, false, false));
+        assertInstanceOf(UnsupportedVersionException.class, e.getCause());
     }
 
     @Test

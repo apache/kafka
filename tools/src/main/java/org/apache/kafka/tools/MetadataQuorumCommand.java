@@ -16,14 +16,17 @@
  */
 package org.apache.kafka.tools;
 
+import org.apache.kafka.clients.admin.AddRaftVoterOptions;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.QuorumInfo;
 import org.apache.kafka.clients.admin.RaftVoterEndpoint;
+import org.apache.kafka.clients.admin.RemoveRaftVoterOptions;
 import org.apache.kafka.common.Endpoint;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.errors.VoterNotFoundException;
+import org.apache.kafka.common.internals.UnsupportedProtocolFieldException;
 import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.utils.Utils;
@@ -111,7 +114,8 @@ public class MetadataQuorumCommand {
         parser.addArgument("--command-config")
             .type(Arguments.fileType())
             .help("Property file containing configs to be passed to Admin Client. " +
-                "For add-controller, the file is used to specify the controller properties as well.");
+                "For add-controller, the file is used to specify the controller properties as well " +
+                "unless --controller-id is provided.");
         Subparsers subparsers = parser.addSubparsers().dest("command");
         addDescribeSubParser(subparsers);
         addAddControllerSubParser(subparsers);
@@ -146,13 +150,19 @@ public class MetadataQuorumCommand {
                     }
                 }
                 case "add-controller" -> {
-                    if (optionalCommandConfig == null) {
-                        throw new TerseException("You must supply the configuration file of the controller you are " +
-                            "adding when using add-controller.");
+                    Integer controllerId = namespace.getInt("controller_id");
+                    if (controllerId != null) {
+                        handleAddControllerById(admin,
+                            namespace.getBoolean("dry_run"),
+                            controllerId);
+                    } else if (optionalCommandConfig != null) {
+                        handleAddController(admin,
+                            namespace.getBoolean("dry_run"),
+                            props);
+                    } else {
+                        throw new TerseException(
+                            "You must use --command-config or --controller-id to add a controller.");
                     }
-                    handleAddController(admin,
-                        namespace.getBoolean("dry_run"),
-                        props);
                 }
                 case "remove-controller" -> handleRemoveController(admin,
                     namespace.getInt("controller_id"),
@@ -338,6 +348,17 @@ public class MetadataQuorumCommand {
             .help("Add a controller to the KRaft controller cluster");
 
         addControllerParser
+            .addArgument("--controller-id", "-i")
+            .help("The node ID of the controller to add. When provided the server derives the " +
+                "directory ID and endpoints from its in-memory state, so --command-config is not " +
+                "required for controller properties. Note that adding a controller by ID is not " +
+                "idempotent: the directory ID is derived from the current state of the active " +
+                "controller, so running the same command again may add a different replica with " +
+                "the same node ID, e.g. after the controller restarted with a new log directory.")
+            .type(Integer.class)
+            .action(Arguments.store());
+
+        addControllerParser
             .addArgument("--dry-run")
             .help("True if we should print what would be done, but not do it.")
             .action(Arguments.storeTrue());
@@ -420,6 +441,36 @@ public class MetadataQuorumCommand {
         return results;
     }
 
+    static void handleAddControllerById(
+        Admin admin,
+        boolean dryRun,
+        int controllerId
+    ) throws TerseException, ExecutionException, InterruptedException {
+        if (controllerId < 0) {
+            throw new TerseException("Invalid negative --controller-id: " + controllerId);
+        }
+        if (!dryRun) {
+            try {
+                admin.addRaftVoter(controllerId).all().get();
+            } catch (ExecutionException e) {
+                // Only thrown by the client when the active controller doesn't support
+                // AddRaftVoter v2. A plain UnsupportedVersionException from the server, e.g.
+                // kraft.version 0, can't be fixed by using --command-config.
+                if (e.getCause() instanceof UnsupportedProtocolFieldException) {
+                    throw new TerseException("Failed to add KRaft controller " + controllerId
+                        + ": " + e.getCause().getMessage()
+                        + ". The active controller does not support adding a controller by "
+                        + "--controller-id only. Use --command-config with the configuration "
+                        + "file of the controller you are adding instead.");
+                }
+                throw e;
+            }
+        }
+        System.out.printf("%s KRaft controller %d%n",
+            dryRun ? "DRY RUN of adding" : "Added",
+            controllerId);
+    }
+
     static void handleAddController(
         Admin admin,
         boolean dryRun,
@@ -430,8 +481,9 @@ public class MetadataQuorumCommand {
         Uuid directoryId = getMetadataDirectoryId(metadataDirectory);
         Set<RaftVoterEndpoint> endpoints = getControllerAdvertisedListeners(props);
         if (!dryRun) {
-            admin.addRaftVoter(controllerId, directoryId, endpoints).
-                all().get();
+            admin.addRaftVoter(controllerId, new AddRaftVoterOptions()
+                .setVoterDirectoryId(Optional.of(directoryId))
+                .setEndpoints(endpoints)).all().get();
         }
         StringBuilder output = new StringBuilder();
         if (dryRun) {
@@ -472,8 +524,11 @@ public class MetadataQuorumCommand {
 
         removeControllerParser
             .addArgument("--controller-directory-id", "-d")
-            .help("The directory ID of the controller to remove.")
-            .required(true)
+            .help("The directory ID of the controller to remove. If not provided the server " +
+                "will derive the directory ID from its in-memory state. Note that removing a " +
+                "controller without its directory ID is not idempotent: running the same command " +
+                "again may remove a different replica with the same node ID, e.g. after the " +
+                "controller was added back with a new log directory.")
             .action(Arguments.store());
 
         removeControllerParser
@@ -497,19 +552,14 @@ public class MetadataQuorumCommand {
         if (controllerId < 0) {
             throw new TerseException("Invalid negative --controller-id: " + controllerId);
         }
-        Uuid directoryId;
-        try {
-            directoryId = Uuid.fromString(controllerDirectoryIdString);
-        } catch (IllegalArgumentException e) {
-            throw new TerseException("Failed to parse --controller-directory-id: " + e.getMessage());
-        }
+        Uuid directoryId = parseControllerDirectoryId(controllerDirectoryIdString);
         if (!dryRun) {
             removeRaftVoter(admin, controllerId, directoryId, unregister);
         }
-        System.out.printf("%sKRaft controller %d with directory id %s%n",
-            dryRun ? "DRY RUN of removing " : "Removed ",
+        System.out.printf("%s KRaft controller %d%s%n",
+            dryRun ? "DRY RUN of removing" : "Removed",
             controllerId,
-            directoryId);
+            directoryId.equals(Uuid.ZERO_UUID) ? "" : " with directory id " + directoryId);
         if (unregister) {
             if (!dryRun) {
                 unregisterController(admin, controllerId);
@@ -520,6 +570,20 @@ public class MetadataQuorumCommand {
         }
     }
 
+    private static Uuid parseControllerDirectoryId(String controllerDirectoryIdString) throws TerseException {
+        // if controllerDirectoryIdString is null or empty, which means no directory ID provided:
+        // send ZERO_UUID to let the server derive it from its in-memory state.
+        if (controllerDirectoryIdString == null || controllerDirectoryIdString.isEmpty()) {
+            return Uuid.ZERO_UUID;
+        }
+
+        try {
+            return Uuid.fromString(controllerDirectoryIdString);
+        } catch (IllegalArgumentException e) {
+            throw new TerseException("Failed to parse --controller-directory-id: " + e.getMessage());
+        }
+    }
+
     private static void removeRaftVoter(
         Admin admin,
         int controllerId,
@@ -527,9 +591,21 @@ public class MetadataQuorumCommand {
         boolean unregister
     ) throws TerseException, ExecutionException, InterruptedException {
         try {
-            admin.removeRaftVoter(controllerId, directoryId).all().get();
+            admin.removeRaftVoter(controllerId,
+                new RemoveRaftVoterOptions().setVoterDirectoryId(Optional.of(directoryId))
+            ).all().get();
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
+            // Only thrown by the client when the active controller doesn't support
+            // RemoveRaftVoter v1. A plain UnsupportedVersionException from the server, e.g.
+            // kraft.version 0, can't be fixed by specifying --controller-directory-id.
+            if (directoryId.equals(Uuid.ZERO_UUID) &&
+                cause instanceof UnsupportedProtocolFieldException) {
+                throw new TerseException("Failed to remove KRaft voter " + controllerId
+                    + ": " + cause.getMessage()
+                    + ". The active controller does not support removing a controller without "
+                    + "its directory ID. Specify --controller-directory-id and retry.");
+            }
             if (unregister && (cause instanceof UnsupportedVersionException ||
                 cause instanceof VoterNotFoundException)) {
                 throw new TerseException("Failed to remove KRaft voter " + controllerId
