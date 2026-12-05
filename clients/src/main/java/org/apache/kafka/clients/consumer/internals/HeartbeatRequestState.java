@@ -16,9 +16,9 @@
  */
 package org.apache.kafka.clients.consumer.internals;
 
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Timer;
+import org.apache.kafka.common.utils.internals.LogContext;
 
 /**
  * Represents the state of a heartbeat request, including logic for timing, retries, and exponential backoff.
@@ -60,12 +60,21 @@ public class HeartbeatRequestState extends RequestState {
         return heartbeatIntervalMs;
     }
 
+    public long retryBackoffMs() {
+        return exponentialBackoff.initialInterval();
+    }
+
     public void resetTimer() {
         this.heartbeatTimer.reset(heartbeatIntervalMs);
     }
 
     public long timeToNextHeartbeatMs(final long currentTimeMs) {
         if (heartbeatTimer.isExpired()) {
+            if (requestInFlight()) {
+                // The heartbeat timer can expire while a request is in flight, and the backoff since the
+                // last response may already be exhausted. Wait the retry backoff to avoid a busy loop.
+                return retryBackoffMs();
+            }
             return remainingBackoffMs(currentTimeMs);
         }
         return heartbeatTimer.remainingMs();

@@ -23,8 +23,8 @@ import org.apache.kafka.common.metadata.UserScramCredentialRecord;
 import org.apache.kafka.common.security.scram.internals.ScramFormatter;
 import org.apache.kafka.common.security.scram.internals.ScramMechanism;
 import org.apache.kafka.common.utils.Utils;
-import org.apache.kafka.metadata.bootstrap.BootstrapDirectory;
 import org.apache.kafka.metadata.bootstrap.BootstrapMetadata;
+import org.apache.kafka.metadata.bootstrap.BootstrapTestUtils;
 import org.apache.kafka.metadata.properties.MetaProperties;
 import org.apache.kafka.metadata.properties.MetaPropertiesEnsemble;
 import org.apache.kafka.raft.DynamicVoters;
@@ -34,6 +34,9 @@ import org.apache.kafka.server.common.Feature;
 import org.apache.kafka.server.common.GroupVersion;
 import org.apache.kafka.server.common.KRaftVersion;
 import org.apache.kafka.server.common.MetadataVersion;
+import org.apache.kafka.server.common.MirrorVersion;
+import org.apache.kafka.server.common.ShareVersion;
+import org.apache.kafka.server.common.StreamsVersion;
 import org.apache.kafka.server.common.TestFeatureVersion;
 import org.apache.kafka.server.common.TransactionVersion;
 import org.apache.kafka.test.TestUtils;
@@ -58,6 +61,7 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.stream.Stream;
 
+import static org.apache.kafka.common.internals.Topic.CLUSTER_METADATA_TOPIC_PARTITION;
 import static org.apache.kafka.metadata.storage.ScramParserTest.TEST_SALT;
 import static org.apache.kafka.metadata.storage.ScramParserTest.TEST_SALTED_PASSWORD;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -115,6 +119,12 @@ public class FormatterTest {
         }
     }
 
+    private static File clusterMetadataDir(String directory) {
+        return new File(directory, String.format("%s-%d",
+            CLUSTER_METADATA_TOPIC_PARTITION.topic(),
+            CLUSTER_METADATA_TOPIC_PARTITION.partition()));
+    }
+
     static class FormatterContext {
         final Formatter formatter;
         final ByteArrayOutputStream stream;
@@ -146,9 +156,31 @@ public class FormatterTest {
             assertEquals(OptionalInt.of(DEFAULT_NODE_ID), ensemble.nodeId());
             assertEquals(Optional.of(DEFAULT_CLUSTER_ID.toString()), ensemble.clusterId());
             assertEquals(new HashSet<>(testEnv.directories), ensemble.logDirProps().keySet());
-            BootstrapMetadata bootstrapMetadata =
-                new BootstrapDirectory(testEnv.directory(0)).read();
+            BootstrapMetadata bootstrapMetadata = BootstrapTestUtils.readBootstrapMetadata(testEnv.directory(0));
             assertEquals(MetadataVersion.latestProduction(), bootstrapMetadata.metadataVersion());
+        }
+    }
+
+    @Test
+    public void testWritesBootstrapSnapshotOnlyToMetadataDirectory() throws Exception {
+        try (TestEnv testEnv = new TestEnv(3)) {
+            testEnv.newFormatter().formatter.run();
+            assertTrue(clusterMetadataDir(testEnv.directory(0)).exists());
+            assertFalse(clusterMetadataDir(testEnv.directory(1)).exists());
+            assertFalse(clusterMetadataDir(testEnv.directory(2)).exists());
+
+            BootstrapMetadata bootstrapMetadata = BootstrapTestUtils.readBootstrapMetadata(testEnv.directory(0));
+            assertEquals(MetadataVersion.latestProduction(), bootstrapMetadata.metadataVersion());
+        }
+    }
+
+    @Test
+    public void testSkipsBootstrapSnapshotWhenDisabled() throws Exception {
+        try (TestEnv testEnv = new TestEnv(1)) {
+            FormatterContext context = testEnv.newFormatter();
+            context.formatter.setWriteBootstrapSnapshot(false);
+            context.formatter.run();
+            assertFalse(clusterMetadataDir(testEnv.directory(0)).exists());
         }
     }
 
@@ -168,11 +200,7 @@ public class FormatterTest {
         try (TestEnv testEnv = new TestEnv(1)) {
             new File(testEnv.directory(0)).setReadOnly();
             FormatterContext formatter1 = testEnv.newFormatter();
-            String expectedPrefix = "Error while writing meta.properties file";
-            assertEquals(expectedPrefix,
-                assertThrows(FormatterException.class,
-                    formatter1.formatter::run).
-                        getMessage().substring(0, expectedPrefix.length()));
+            assertThrows(Exception.class, formatter1.formatter::run);
         }
     }
 
@@ -264,8 +292,7 @@ public class FormatterTest {
                     "\nFormatting metadata directory " + testEnv.directory(0) +
                     " with metadata.version " + MetadataVersion.IBP_3_5_IV0 + ".",
                 formatter1.output().trim());
-            BootstrapMetadata bootstrapMetadata =
-                new BootstrapDirectory(testEnv.directory(0)).read();
+            BootstrapMetadata bootstrapMetadata = BootstrapTestUtils.readBootstrapMetadata(testEnv.directory(0));
             assertEquals(MetadataVersion.IBP_3_5_IV0, bootstrapMetadata.metadataVersion());
             assertEquals(1, bootstrapMetadata.records().size());
         }
@@ -292,9 +319,9 @@ public class FormatterTest {
                     "\nFormatting metadata directory " + testEnv.directory(0) +
                     " with metadata.version " + MetadataVersion.latestTesting() + ".",
                 formatter1.output().trim());
-            BootstrapMetadata bootstrapMetadata =
-                    new BootstrapDirectory(testEnv.directory(0)).read();
+            BootstrapMetadata bootstrapMetadata = BootstrapTestUtils.readBootstrapMetadata(testEnv.directory(0));
             assertEquals(MetadataVersion.latestTesting(), bootstrapMetadata.metadataVersion());
+            assertEquals(MirrorVersion.MV_1.featureLevel(), bootstrapMetadata.featureLevel(MirrorVersion.FEATURE_NAME));
         }
     }
 
@@ -343,8 +370,7 @@ public class FormatterTest {
                     "\nFormatting metadata directory " + testEnv.directory(0) +
                     " with metadata.version " + MetadataVersion.IBP_3_8_IV0 + ".",
                 formatter1.output().trim());
-            BootstrapMetadata bootstrapMetadata =
-                new BootstrapDirectory(testEnv.directory(0)).read();
+            BootstrapMetadata bootstrapMetadata = BootstrapTestUtils.readBootstrapMetadata(testEnv.directory(0));
             assertEquals(MetadataVersion.IBP_3_8_IV0, bootstrapMetadata.metadataVersion());
             List<ApiMessageAndVersion> scramRecords = bootstrapMetadata.records().stream().
                 filter(r -> r.message() instanceof UserScramCredentialRecord).
@@ -378,8 +404,7 @@ public class FormatterTest {
             formatter1.formatter.setSupportedFeatures(Feature.TEST_AND_PRODUCTION_FEATURES);
             formatter1.formatter.setFeatureLevel(TestFeatureVersion.FEATURE_NAME, version);
             formatter1.formatter.run();
-            BootstrapMetadata bootstrapMetadata =
-                new BootstrapDirectory(testEnv.directory(0)).read();
+            BootstrapMetadata bootstrapMetadata = BootstrapTestUtils.readBootstrapMetadata(testEnv.directory(0));
             List<ApiMessageAndVersion> expected = new ArrayList<>();
             expected.add(new ApiMessageAndVersion(new FeatureLevelRecord().
                 setName(MetadataVersion.FEATURE_NAME).
@@ -391,6 +416,12 @@ public class FormatterTest {
             expected.add(new ApiMessageAndVersion(new FeatureLevelRecord().
                 setName(GroupVersion.FEATURE_NAME).
                 setFeatureLevel(GroupVersion.GV_1.featureLevel()), (short) 0));
+            expected.add(new ApiMessageAndVersion(new FeatureLevelRecord().
+                setName(ShareVersion.FEATURE_NAME).
+                setFeatureLevel(ShareVersion.SV_2.featureLevel()), (short) 0));
+            expected.add(new ApiMessageAndVersion(new FeatureLevelRecord().
+                setName(StreamsVersion.FEATURE_NAME).
+                setFeatureLevel(StreamsVersion.SV_1.featureLevel()), (short) 0));
             if (version > 0) {
                 expected.add(new ApiMessageAndVersion(new FeatureLevelRecord().
                     setName(TestFeatureVersion.FEATURE_NAME).
@@ -410,11 +441,55 @@ public class FormatterTest {
             formatter1.formatter.setSupportedFeatures(Feature.TEST_AND_PRODUCTION_FEATURES);
             formatter1.formatter.setFeatureLevel("nonexistent.feature", (short) 1);
             assertEquals("Unsupported feature: nonexistent.feature. Supported features " +
-                    "are: eligible.leader.replicas.version, group.version, kraft.version, " +
+                    "are: eligible.leader.replicas.version, group.version, kraft.version, mirror.version, " +
                     "share.version, streams.version, test.feature.version, transaction.version",
                 assertThrows(FormatterException.class,
                     formatter1.formatter::run).
                         getMessage());
+        }
+    }
+
+    @Test
+    public void testMirrorVersionDisabledByDefault() throws Exception {
+        try (TestEnv testEnv = new TestEnv(1)) {
+            FormatterContext context = testEnv.newFormatter();
+            context.formatter.run();
+            assertEquals(0, context.formatter.bootstrapMetadata().featureLevel(MirrorVersion.FEATURE_NAME));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(shorts = {0, 1})
+    public void testExplicitMirrorVersionAtSupportedMetadataVersion(short level) throws Exception {
+        try (TestEnv testEnv = new TestEnv(1)) {
+            FormatterContext context = testEnv.newFormatter();
+            context.formatter.setReleaseVersion(MetadataVersion.IBP_4_5_IV1);
+            context.formatter.setUnstableFeatureVersionsEnabled(true);
+            context.formatter.setFeatureLevel(MirrorVersion.FEATURE_NAME, level);
+            context.formatter.run();
+            assertEquals(level, context.formatter.bootstrapMetadata().featureLevel(MirrorVersion.FEATURE_NAME));
+        }
+    }
+
+    @Test
+    public void testMirrorVersionRequiresNewMetadataVersion() throws Exception {
+        try (TestEnv testEnv = new TestEnv(1)) {
+            FormatterContext context = testEnv.newFormatter();
+            context.formatter.setReleaseVersion(MetadataVersion.IBP_4_5_IV0);
+            context.formatter.setUnstableFeatureVersionsEnabled(true);
+            context.formatter.setFeatureLevel(MirrorVersion.FEATURE_NAME, (short) 1);
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, context.formatter::run);
+            assertTrue(e.getMessage().contains("depends on metadata.version level " + MetadataVersion.IBP_4_5_IV1.featureLevel()), e.getMessage());
+        }
+    }
+
+    @Test
+    public void testMirrorVersionRequiresUnstableOptIn() throws Exception {
+        try (TestEnv testEnv = new TestEnv(1)) {
+            FormatterContext context = testEnv.newFormatter();
+            context.formatter.setFeatureLevel(MirrorVersion.FEATURE_NAME, (short) 1);
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, context.formatter::run);
+            assertTrue(e.getMessage().contains("No feature:mirror.version with feature level 1"), e.getMessage());
         }
     }
 

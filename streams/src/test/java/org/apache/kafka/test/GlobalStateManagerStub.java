@@ -35,8 +35,9 @@ public class GlobalStateManagerStub implements GlobalStateManager {
     private final File baseDirectory;
     public boolean initialized;
     public boolean closed;
-    public boolean flushed;
-    public boolean checkpointWritten;
+    public boolean committed;
+    public long approximateNumUncommittedBytes;
+    public long maxStoreUncommittedBytes;
 
     public GlobalStateManagerStub(final Set<String> storeNames,
                                   final Map<TopicPartition, Long> offsets,
@@ -66,8 +67,18 @@ public class GlobalStateManagerStub implements GlobalStateManager {
                               final CommitCallback checkpoint) {}
 
     @Override
-    public void flush() {
-        flushed = true;
+    public void commit() {
+        committed = true;
+    }
+
+    @Override
+    public long approximateNumUncommittedBytes() {
+        return approximateNumUncommittedBytes;
+    }
+
+    @Override
+    public long maxStoreUncommittedBytes() {
+        return maxStoreUncommittedBytes;
     }
 
     @Override
@@ -78,11 +89,6 @@ public class GlobalStateManagerStub implements GlobalStateManager {
     @Override
     public void updateChangelogOffsets(final Map<TopicPartition, Long> writtenOffsets) {
         this.offsets.putAll(writtenOffsets);
-    }
-
-    @Override
-    public void checkpoint() {
-        checkpointWritten = true;
     }
 
     @Override

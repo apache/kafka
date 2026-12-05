@@ -27,14 +27,15 @@ import org.apache.kafka.common.message.AssignReplicasToDirsResponseData;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AssignReplicasToDirsRequest;
 import org.apache.kafka.common.requests.AssignReplicasToDirsResponse;
-import org.apache.kafka.common.utils.ExponentialBackoff;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.internals.ExponentialBackoff;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.image.MetadataImage;
 import org.apache.kafka.image.TopicImage;
 import org.apache.kafka.queue.EventQueue;
 import org.apache.kafka.queue.KafkaEventQueue;
 import org.apache.kafka.server.common.ControllerRequestCompletionHandler;
+import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.common.NodeToControllerChannelManager;
 import org.apache.kafka.server.common.TopicIdPartition;
 import org.apache.kafka.server.metrics.KafkaYammerMetrics;
@@ -353,14 +354,17 @@ public final class AssignmentsManager {
         log.info("maybeSendAssignments: sending {} assignments; invalidated {} assignments " +
             "prior to sending.", newInFlight.size(), numInvalid);
         if (!newInFlight.isEmpty()) {
-            sendAssignments(image.cluster().brokerEpoch(nodeId), newInFlight);
+            // The metadata version is unknown until the first metadata image is loaded.
+            MetadataVersion metadataVersion = image.features().metadataVersion().orElse(MetadataVersion.MINIMUM_VERSION);
+            sendAssignments(image.cluster().brokerEpoch(nodeId), newInFlight,
+                metadataVersion.assignReplicasToDirsRequestHeaderVersion());
         }
     }
 
-    void sendAssignments(long brokerEpoch, Map<TopicIdPartition, Assignment> newInflight) {
+    void sendAssignments(long brokerEpoch, Map<TopicIdPartition, Assignment> newInflight, short requestHeaderVersion) {
         CompletionHandler completionHandler = new CompletionHandler(newInflight);
         channelManager.sendRequest(new AssignReplicasToDirsRequest.Builder(
-            buildRequestData(nodeId, brokerEpoch, newInflight)),
+            buildRequestData(nodeId, brokerEpoch, newInflight), requestHeaderVersion),
             completionHandler);
         inflight = newInflight;
     }

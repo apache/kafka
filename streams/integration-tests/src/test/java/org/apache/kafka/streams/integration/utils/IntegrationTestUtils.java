@@ -18,6 +18,7 @@ package org.apache.kafka.streams.integration.utils;
 
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.ConsumerGroupDescription;
+import org.apache.kafka.clients.admin.StreamsGroupDescription;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -49,7 +50,6 @@ import org.apache.kafka.streams.processor.StateRestoreListener;
 import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.internals.StreamThread;
 import org.apache.kafka.streams.processor.internals.ThreadStateTransitionValidator;
-import org.apache.kafka.streams.processor.internals.namedtopology.KafkaStreamsNamedTopologyWrapper;
 import org.apache.kafka.streams.query.FailureReason;
 import org.apache.kafka.streams.query.QueryResult;
 import org.apache.kafka.streams.query.StateQueryRequest;
@@ -93,9 +93,7 @@ import java.util.stream.Collectors;
 import static java.util.Collections.singletonList;
 import static org.apache.kafka.common.utils.Utils.sleep;
 import static org.apache.kafka.test.TestUtils.retryOnExceptionWithTimeout;
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.greaterThanOrEqualTo;
-import static org.hamcrest.Matchers.is;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
@@ -103,7 +101,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  */
 public class IntegrationTestUtils {
 
-    public static final long DEFAULT_TIMEOUT = 60 * 1000L;
+    public static final long DEFAULT_TIMEOUT_MS = 60 * 1000L;
     private static final Logger LOG = LoggerFactory.getLogger(IntegrationTestUtils.class);
 
     /**
@@ -121,7 +119,7 @@ public class IntegrationTestUtils {
         final Set<Integer> partitions) {
 
         final long start = System.currentTimeMillis();
-        final long deadline = start + DEFAULT_TIMEOUT;
+        final long deadline = start + DEFAULT_TIMEOUT_MS;
 
         do {
             if (Thread.currentThread().isInterrupted()) {
@@ -151,7 +149,7 @@ public class IntegrationTestUtils {
         final StateQueryRequest<R> request) {
 
         final long start = System.currentTimeMillis();
-        final long deadline = start + DEFAULT_TIMEOUT;
+        final long deadline = start + DEFAULT_TIMEOUT_MS;
 
         StateQueryResult<R> result;
         do {
@@ -628,7 +626,7 @@ public class IntegrationTestUtils {
     public static <K, V> List<ConsumerRecord<K, V>> waitUntilMinRecordsReceived(final Properties consumerConfig,
                                                                                 final String topic,
                                                                                 final int expectedNumRecords) throws Exception {
-        return waitUntilMinRecordsReceived(consumerConfig, topic, expectedNumRecords, DEFAULT_TIMEOUT);
+        return waitUntilMinRecordsReceived(consumerConfig, topic, expectedNumRecords, DEFAULT_TIMEOUT_MS);
     }
 
     /**
@@ -659,7 +657,7 @@ public class IntegrationTestUtils {
                 final List<ConsumerRecord<K, V>> readData =
                     readRecords(topic, consumer, waitTime, expectedNumRecords);
                 accumData.addAll(readData);
-                assertThat(reason, accumData.size(), is(greaterThanOrEqualTo(expectedNumRecords)));
+                assertTrue(accumData.size() >= expectedNumRecords, reason);
             });
         }
         return accumData;
@@ -678,7 +676,7 @@ public class IntegrationTestUtils {
     public static <K, V> List<KeyValue<K, V>> waitUntilMinKeyValueRecordsReceived(final Properties consumerConfig,
                                                                                   final String topic,
                                                                                   final int expectedNumRecords) throws Exception {
-        return waitUntilMinKeyValueRecordsReceived(consumerConfig, topic, expectedNumRecords, DEFAULT_TIMEOUT);
+        return waitUntilMinKeyValueRecordsReceived(consumerConfig, topic, expectedNumRecords, DEFAULT_TIMEOUT_MS);
     }
 
     /**
@@ -709,7 +707,8 @@ public class IntegrationTestUtils {
                 final List<KeyValue<K, V>> readData =
                     readKeyValues(topic, consumer, waitTime, expectedNumRecords);
                 accumData.addAll(readData);
-                assertThat(reason + ",  currently accumulated data is " + accumData, accumData.size(), is(greaterThanOrEqualTo(expectedNumRecords)));
+                assertTrue(accumData.size() >= expectedNumRecords,
+                    reason + ",  currently accumulated data is " + accumData);
             });
         }
         return accumData;
@@ -742,7 +741,7 @@ public class IntegrationTestUtils {
                 final List<KeyValueTimestamp<K, V>> readData =
                     readKeyValuesWithTimestamp(topic, consumer, waitTime, expectedNumRecords);
                 accumData.addAll(readData);
-                assertThat(reason, accumData.size(), is(greaterThanOrEqualTo(expectedNumRecords)));
+                assertTrue(accumData.size() >= expectedNumRecords, reason);
             });
         }
         return accumData;
@@ -762,7 +761,7 @@ public class IntegrationTestUtils {
     public static <K, V> List<KeyValue<K, V>> waitUntilFinalKeyValueRecordsReceived(final Properties consumerConfig,
                                                                                     final String topic,
                                                                                     final List<KeyValue<K, V>> expectedRecords) throws Exception {
-        return waitUntilFinalKeyValueRecordsReceived(consumerConfig, topic, expectedRecords, DEFAULT_TIMEOUT);
+        return waitUntilFinalKeyValueRecordsReceived(consumerConfig, topic, expectedRecords, DEFAULT_TIMEOUT_MS);
     }
 
     /**
@@ -779,7 +778,7 @@ public class IntegrationTestUtils {
     public static <K, V> List<KeyValueTimestamp<K, V>> waitUntilFinalKeyValueTimestampRecordsReceived(final Properties consumerConfig,
                                                                                                       final String topic,
                                                                                                       final List<KeyValueTimestamp<K, V>> expectedRecords) throws Exception {
-        return waitUntilFinalKeyValueRecordsReceived(consumerConfig, topic, expectedRecords, DEFAULT_TIMEOUT, true);
+        return waitUntilFinalKeyValueRecordsReceived(consumerConfig, topic, expectedRecords, DEFAULT_TIMEOUT_MS, true);
     }
 
     /**
@@ -880,7 +879,7 @@ public class IntegrationTestUtils {
                 final List<V> readData =
                     readValues(topic, consumer, waitTime, expectedNumRecords);
                 accumData.addAll(readData);
-                assertThat(reason, accumData.size(), is(greaterThanOrEqualTo(expectedNumRecords)));
+                assertTrue(accumData.size() >= expectedNumRecords, reason);
             });
         }
         return accumData;
@@ -891,7 +890,7 @@ public class IntegrationTestUtils {
     }
 
     public static void startApplicationAndWaitUntilRunning(final List<KafkaStreams> streamsList) throws Exception {
-        startApplicationAndWaitUntilRunning(streamsList, Duration.ofSeconds(DEFAULT_TIMEOUT));
+        startApplicationAndWaitUntilRunning(streamsList, Duration.ofMillis(DEFAULT_TIMEOUT_MS));
     }
 
     /**
@@ -984,6 +983,22 @@ public class IntegrationTestUtils {
         }
     }
 
+    private static class StreamGroupInactiveCondition implements TestCondition {
+        private final Admin adminClient;
+        private final String applicationId;
+
+        private StreamGroupInactiveCondition(final Admin adminClient,
+                                               final String applicationId) {
+            this.adminClient = adminClient;
+            this.applicationId = applicationId;
+        }
+
+        @Override
+        public boolean conditionMet() {
+            return isEmptyStreamGroup(adminClient, applicationId);
+        }
+    }
+
     public static void waitForEmptyConsumerGroup(final Admin adminClient,
                                                  final String applicationId,
                                                  final long timeoutMs) throws Exception {
@@ -991,6 +1006,16 @@ public class IntegrationTestUtils {
             new IntegrationTestUtils.ConsumerGroupInactiveCondition(adminClient, applicationId),
             timeoutMs,
             "Test consumer group " + applicationId + " still active even after waiting " + timeoutMs + " ms."
+        );
+    }
+
+    public static void waitForEmptyStreamGroup(final Admin adminClient,
+                                                 final String applicationId,
+                                                 final long timeoutMs) throws Exception {
+        TestUtils.waitForCondition(
+                new IntegrationTestUtils.StreamGroupInactiveCondition(adminClient, applicationId),
+                timeoutMs,
+                "Test stream group " + applicationId + " still active even after waiting " + timeoutMs + " ms."
         );
     }
 
@@ -1010,18 +1035,27 @@ public class IntegrationTestUtils {
         }
     }
 
-    @SuppressWarnings("deprecation")
+    public static boolean isEmptyStreamGroup(final Admin adminClient,
+                                             final String applicationId) {
+        try {
+            final StreamsGroupDescription groupDescription =
+                    adminClient.describeStreamsGroups(singletonList(applicationId))
+                            .describedGroups()
+                            .get(applicationId)
+                            .get();
+            return groupDescription.members().isEmpty();
+        } catch (final ExecutionException e) {
+            return e.getCause() instanceof GroupIdNotFoundException;
+        } catch (final InterruptedException e) {
+            return false;
+        }
+    }
+
     private static StateListener getStateListener(final KafkaStreams streams) {
         try {
-            if (streams instanceof KafkaStreamsNamedTopologyWrapper) {
-                final Field field = streams.getClass().getSuperclass().getDeclaredField("stateListener");
-                field.setAccessible(true);
-                return (StateListener) field.get(streams);
-            } else {
-                final Field field = streams.getClass().getDeclaredField("stateListener");
-                field.setAccessible(true);
-                return (StateListener) field.get(streams);
-            }
+            final Field field = streams.getClass().getDeclaredField("stateListener");
+            field.setAccessible(true);
+            return (StateListener) field.get(streams);
         } catch (final IllegalAccessException | NoSuchFieldException e) {
             throw new RuntimeException("Failed to get StateListener through reflection", e);
         }
@@ -1169,10 +1203,9 @@ public class IntegrationTestUtils {
         consumer.subscribe(singletonList(topic));
         final int pollIntervalMs = 100;
         consumerRecords = new ArrayList<>();
-        int totalPollTimeMs = 0;
-        while (totalPollTimeMs < waitTime &&
+        final long deadline = System.currentTimeMillis() + waitTime;
+        while (System.currentTimeMillis() < deadline &&
             continueConsuming(consumerRecords.size(), maxMessages)) {
-            totalPollTimeMs += pollIntervalMs;
             final ConsumerRecords<K, V> records = consumer.poll(Duration.ofMillis(pollIntervalMs));
 
             for (final ConsumerRecord<K, V> record : records) {
@@ -1229,7 +1262,7 @@ public class IntegrationTestUtils {
         });
         driver.start();
         try {
-            latch.await(DEFAULT_TIMEOUT, TimeUnit.MILLISECONDS);
+            latch.await(DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         } catch (final InterruptedException e) {
             throw new RuntimeException("Streams didn't start in time.", e);
         }
@@ -1239,14 +1272,14 @@ public class IntegrationTestUtils {
     public static <S> S getStore(final String storeName,
                                  final KafkaStreams streams,
                                  final QueryableStoreType<S> storeType) throws Exception {
-        return getStore(DEFAULT_TIMEOUT, storeName, streams, storeType);
+        return getStore(DEFAULT_TIMEOUT_MS, storeName, streams, storeType);
     }
 
     public static <S> S getStore(final String storeName,
                                  final KafkaStreams streams,
                                  final boolean enableStaleQuery,
                                  final QueryableStoreType<S> storeType) throws Exception {
-        return getStore(DEFAULT_TIMEOUT, storeName, streams, enableStaleQuery, storeType);
+        return getStore(DEFAULT_TIMEOUT_MS, storeName, streams, enableStaleQuery, storeType);
     }
 
     public static <S> S getStore(final long waitTime,
@@ -1269,7 +1302,7 @@ public class IntegrationTestUtils {
 
     public static <S> S getStore(final KafkaStreams streams,
                                  final StoreQueryParameters<S> param) throws Exception {
-        return getStore(DEFAULT_TIMEOUT, streams, param);
+        return getStore(DEFAULT_TIMEOUT_MS, streams, param);
     }
 
     public static <S> S getStore(final long waitTime,
@@ -1321,9 +1354,13 @@ public class IntegrationTestUtils {
 
     public static void waitUntilStreamsHasPolled(final KafkaStreams kafkaStreams, final int pollNumber)
         throws InterruptedException {
-        final Double initialCount = getStreamsPollNumber(kafkaStreams);
+        final double initialCount = getStreamsPollNumber(kafkaStreams);
+        final double expectedCount = initialCount + pollNumber;
         retryOnExceptionWithTimeout(10000, () -> {
-            assertThat(getStreamsPollNumber(kafkaStreams), is(greaterThanOrEqualTo(initialCount + pollNumber)));
+            final double currentCount = getStreamsPollNumber(kafkaStreams);
+            assertTrue(currentCount >= expectedCount,
+                () -> "Expected poll-total to reach at least " + expectedCount
+                    + " (initial " + initialCount + " + " + pollNumber + "), but was " + currentCount);
         });
     }
 
@@ -1362,7 +1399,7 @@ public class IntegrationTestUtils {
         @Override
         public void onBatchRestored(final TopicPartition topicPartition,
                                     final String storeName,
-                                    final long batchEndOffset,
+                                    final long lastBatchOffset,
                                     final long numRestored) {
             changelogToTotalNumRestored.get(topicPartition).addAndGet(numRestored);
         }
@@ -1401,12 +1438,12 @@ public class IntegrationTestUtils {
         }
 
         @Override
-        public void onBatchLoaded(final TopicPartition topicPartition, final String storeName, final TaskId taskId, final long batchEndOffset, final long batchSize, final long currentEndOffset) {
+        public void onBatchLoaded(final TopicPartition topicPartition, final String storeName, final TaskId taskId, final long lastBatchOffset, final long batchSize, final long lastChangelogOffset) {
 
         }
 
         @Override
-        public void onUpdateSuspended(final TopicPartition topicPartition, final String storeName, final long storeOffset, final long currentEndOffset, final SuspendReason reason) {
+        public void onUpdateSuspended(final TopicPartition topicPartition, final String storeName, final long storeOffset, final long lastChangelogOffset, final SuspendReason reason) {
             if (reason.equals(SuspendReason.PROMOTED)) {
                 promotedPartitions.add(topicPartition);
             }

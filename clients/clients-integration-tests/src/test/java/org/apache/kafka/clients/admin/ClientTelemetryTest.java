@@ -17,7 +17,7 @@
 
 package org.apache.kafka.clients.admin;
 
-import kafka.admin.ConfigCommand;
+import kafka.server.KafkaBroker;
 
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
@@ -31,22 +31,31 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.MetricName;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
-import org.apache.kafka.common.errors.InvalidConfigurationException;
+import org.apache.kafka.common.message.GetTelemetrySubscriptionsRequestData;
+import org.apache.kafka.common.message.PushTelemetryRequestData;
 import org.apache.kafka.common.metrics.KafkaMetric;
 import org.apache.kafka.common.metrics.MetricsReporter;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.requests.GetTelemetrySubscriptionsRequest;
+import org.apache.kafka.common.requests.GetTelemetrySubscriptionsResponse;
+import org.apache.kafka.common.requests.PushTelemetryRequest;
+import org.apache.kafka.common.requests.PushTelemetryResponse;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.Type;
+import org.apache.kafka.server.IntegrationTestUtils;
+import org.apache.kafka.server.metrics.ClientMetricsConfigs;
 import org.apache.kafka.server.telemetry.ClientTelemetryExporter;
 import org.apache.kafka.server.telemetry.ClientTelemetryExporterProvider;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -56,12 +65,10 @@ import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.stream.Collectors;
 
-import static java.util.Arrays.asList;
 import static org.apache.kafka.clients.admin.AdminClientConfig.METRIC_REPORTER_CLASSES_CONFIG;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ClientTelemetryTest {
@@ -76,11 +83,9 @@ public class ClientTelemetryTest {
         Map<String, Object> configs = new HashMap<>();
         configs.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, clusterInstance.bootstrapServers());
         configs.put(AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG, true);
+        String testTopicName = "test_topic";
+        clusterInstance.createTopic(testTopicName, 1, (short) 1);
         try (Admin admin = Admin.create(configs)) {
-            String testTopicName = "test_topic";
-            admin.createTopics(Collections.singletonList(new NewTopic(testTopicName, 1, (short) 1)));
-            clusterInstance.waitTopicCreation(testTopicName, 1);
-
             Map<String, Object> producerConfigs = new HashMap<>();
             producerConfigs.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, clusterInstance.bootstrapServers());
             producerConfigs.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
@@ -123,18 +128,6 @@ public class ClientTelemetryTest {
         }
     }
 
-    @ClusterTest(types = {Type.CO_KRAFT, Type.KRAFT})
-    public void testIntervalMsParser(ClusterInstance clusterInstance) {
-        List<String> alterOpts = asList("--bootstrap-server", clusterInstance.bootstrapServers(),
-                "--alter", "--entity-type", "client-metrics", "--entity-name", "test", "--add-config", "interval.ms=bbb");
-        try (Admin client = clusterInstance.admin()) {
-            ConfigCommand.ConfigCommandOptions addOpts = new ConfigCommand.ConfigCommandOptions(toArray(Set.of(alterOpts)));
-
-            Throwable e = assertThrows(ExecutionException.class, () -> ConfigCommand.alterConfig(client, addOpts));
-            assertTrue(e.getMessage().contains(InvalidConfigurationException.class.getSimpleName()));
-        }
-    }
-
     @ClusterTest(types = Type.KRAFT)
     public void testMetrics(ClusterInstance clusterInstance) {
         Map<String, Object> configs = new HashMap<>();
@@ -152,8 +145,24 @@ public class ClientTelemetryTest {
         }
     }
 
-    private static String[] toArray(Collection<List<String>> lists) {
-        return lists.stream().flatMap(List::stream).toArray(String[]::new);
+    @ClusterTest(types = Type.KRAFT, brokers = 1)
+    public void testTelemetryApisAreInaccessibleWithoutExporter(ClusterInstance clusterInstance) throws IOException {
+        int port = clusterInstance.brokerBoundPorts().get(0);
+
+        GetTelemetrySubscriptionsResponse subscriptionResponse = IntegrationTestUtils.connectAndReceive(
+            new GetTelemetrySubscriptionsRequest.Builder(new GetTelemetrySubscriptionsRequestData()).build((short) 0), port);
+        assertEquals(Errors.UNSUPPORTED_VERSION.code(), subscriptionResponse.data().errorCode());
+
+        PushTelemetryResponse pushResponse = IntegrationTestUtils.connectAndReceive(
+            new PushTelemetryRequest.Builder(new PushTelemetryRequestData()
+                .setClientInstanceId(Uuid.randomUuid())
+                .setMetrics(ByteBuffer.allocate(0))).build((short) 0), port);
+        assertEquals(Errors.UNSUPPORTED_VERSION.code(), pushResponse.data().errorCode());
+
+        // A rejected request must not leave a client instance (and its sensors) behind on the broker.
+        KafkaBroker broker = clusterInstance.brokers().values().iterator().next();
+        assertTrue(broker.metrics().metrics().keySet().stream()
+            .noneMatch(name -> name.tags().containsKey(ClientMetricsConfigs.CLIENT_INSTANCE_ID)));
     }
 
     @SuppressWarnings("unused")

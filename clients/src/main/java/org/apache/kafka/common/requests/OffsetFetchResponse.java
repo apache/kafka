@@ -33,7 +33,7 @@ import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-import static org.apache.kafka.common.record.RecordBatch.NO_PARTITION_LEADER_EPOCH;
+import static org.apache.kafka.common.record.internal.RecordBatch.NO_PARTITION_LEADER_EPOCH;
 import static org.apache.kafka.common.requests.OffsetFetchRequest.BATCH_MIN_VERSION;
 import static org.apache.kafka.common.requests.OffsetFetchRequest.TOP_LEVEL_ERROR_AND_NULL_TOPICS_MIN_VERSION;
 
@@ -219,11 +219,6 @@ public class OffsetFetchResponse extends AbstractResponse {
     @Override
     public OffsetFetchResponseData data() {
         return data;
-    }
-
-    @Override
-    public boolean shouldClientThrottle(short version) {
-        return version >= 4;
     }
 
     public static OffsetFetchResponseData.OffsetFetchResponseGroup groupError(

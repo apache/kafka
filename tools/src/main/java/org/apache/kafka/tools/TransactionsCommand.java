@@ -31,9 +31,9 @@ import org.apache.kafka.clients.admin.TransactionListing;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.TopicPartitionInfo;
 import org.apache.kafka.common.errors.TransactionalIdNotFoundException;
-import org.apache.kafka.common.utils.Exit;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.Exit;
 
 import net.sourceforge.argparse4j.ArgumentParsers;
 import net.sourceforge.argparse4j.inf.ArgumentGroup;
@@ -980,7 +980,7 @@ public abstract class TransactionsCommand {
 
     static ArgumentParser buildBaseParser() {
         ArgumentParser parser = ArgumentParsers
-            .newArgumentParser("kafka-transactions.sh");
+            .newFor("kafka-transactions.sh").build();
 
         parser.description("This tool is used to analyze the transactional state of producers in the cluster. " +
             "It can be used to detect and recover from hanging transactions.");

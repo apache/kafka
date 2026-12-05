@@ -22,11 +22,12 @@ import java.nio.file.Files
 import java.nio.file.Paths
 import java.util.{OptionalInt, Collection => JCollection, Map => JMap}
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
 import kafka.server.KafkaConfig
-import kafka.utils.CoreUtils
 import kafka.utils.Logging
-import org.apache.kafka.clients.{ApiVersions, ManualMetadataUpdater, MetadataRecoveryStrategy, NetworkClient}
+import org.apache.kafka.clients.{ApiVersions, BootstrapConfiguration, ManualMetadataUpdater, MetadataRecoveryStrategy, NetworkClient}
 import org.apache.kafka.common.KafkaException
+import org.apache.kafka.common.Reconfigurable
 import org.apache.kafka.common.TopicPartition
 import org.apache.kafka.common.Uuid
 import org.apache.kafka.common.metrics.Metrics
@@ -36,8 +37,10 @@ import org.apache.kafka.common.requests.RequestContext
 import org.apache.kafka.common.requests.RequestHeader
 import org.apache.kafka.common.security.JaasContext
 import org.apache.kafka.common.security.auth.SecurityProtocol
-import org.apache.kafka.common.utils.{LogContext, Time, Utils}
-import org.apache.kafka.raft.{Endpoints, ExternalKRaftMetrics, FileQuorumStateStore, KafkaNetworkChannel, KafkaRaftClient, KafkaRaftClientDriver, MetadataLogConfig, QuorumConfig, RaftManager, ReplicatedLog, TimingWheelExpirationService}
+import org.apache.kafka.common.utils.{Time, Utils}
+import org.apache.kafka.common.utils.internals.LogContext
+import org.apache.kafka.raft.internals.KafkaRaftLog
+import org.apache.kafka.raft.{Endpoints, ExternalKRaftMetrics, FileQuorumStateStore, KafkaNetworkChannel, KafkaRaftClient, KafkaRaftClientDriver, MetadataLogConfig, QuorumConfig, RaftLog, RaftManager, TimingWheelExpirationService}
 import org.apache.kafka.server.ProcessRole
 import org.apache.kafka.server.common.Feature
 import org.apache.kafka.server.common.serialization.RecordSerde
@@ -114,7 +117,7 @@ class KafkaRaftManager[T](
     val differentMetadataLogDir = KafkaRaftManager.hasDifferentLogDir(config)
 
     // Or this node is only a controller
-    val isOnlyController = config.processRoles == Set(ProcessRole.ControllerRole)
+    val isOnlyController = config.processRoles.asScala == Set(ProcessRole.ControllerRole)
 
     if (differentMetadataLogDir || isOnlyController) {
       Some(KafkaRaftManager.lockDataDir(new File(config.metadataLogDir)))
@@ -123,7 +126,7 @@ class KafkaRaftManager[T](
     }
   }
 
-  override val replicatedLog: ReplicatedLog = buildMetadataLog()
+  override val raftLog: RaftLog = buildMetadataLog()
   private val netChannel = buildNetworkChannel()
   private val expirationTimer = new SystemTimer("raft-expiration-executor")
   private val expirationService = new TimingWheelExpirationService(expirationTimer)
@@ -142,13 +145,13 @@ class KafkaRaftManager[T](
   }
 
   def shutdown(): Unit = {
-    CoreUtils.swallow(expirationService.shutdown(), this)
+    Utils.swallow(this.logger.underlying, () => expirationService.shutdown())
     Utils.closeQuietly(expirationTimer, "expiration timer")
-    CoreUtils.swallow(clientDriver.shutdown(), this)
-    CoreUtils.swallow(scheduler.shutdown(), this)
+    Utils.swallow(this.logger.underlying, () => clientDriver.shutdown())
+    Utils.swallow(this.logger.underlying, () => scheduler.shutdown())
     Utils.closeQuietly(netChannel, "net channel")
-    Utils.closeQuietly(replicatedLog, "replicated log")
-    CoreUtils.swallow(dataDirLock.foreach(_.destroy()), this)
+    Utils.closeQuietly(raftLog, "raft log")
+    Utils.swallow(this.logger.underlying, () => dataDirLock.foreach(_.destroy()))
   }
 
   override def handleRequest(
@@ -156,7 +159,7 @@ class KafkaRaftManager[T](
     header: RequestHeader,
     request: ApiMessage,
     createdTimeMs: Long
-  ): CompletableFuture[ApiMessage] = {
+  ): CompletionStage[ApiMessage] = {
     clientDriver.handleRequest(context, header, request, createdTimeMs)
   }
 
@@ -166,7 +169,7 @@ class KafkaRaftManager[T](
       metadataLogDirUuid,
       recordSerde,
       netChannel,
-      replicatedLog,
+      raftLog,
       time,
       expirationService,
       logContext,
@@ -175,7 +178,7 @@ class KafkaRaftManager[T](
       clusterId,
       bootstrapServers,
       localListeners,
-      Feature.KRAFT_VERSION.supportedVersionRange(),
+      Feature.KRAFT_VERSION.supportedVersionRange(config.unstableFeatureVersionsEnabled),
       raftConfig
     )
   }
@@ -190,14 +193,14 @@ class KafkaRaftManager[T](
     KafkaRaftManager.createLogDirectory(new File(config.metadataLogDir), logDirName)
   }
 
-  private def buildMetadataLog(): KafkaMetadataLog = {
-    KafkaMetadataLog(
+  private def buildMetadataLog(): KafkaRaftLog = {
+    KafkaRaftLog.createLog(
       topicPartition,
       topicId,
       dataDir,
       time,
       scheduler,
-      config = new MetadataLogConfig(config),
+      new MetadataLogConfig(config),
       config.nodeId
     )
   }
@@ -215,6 +218,12 @@ class KafkaRaftManager[T](
       time,
       logContext
     )
+
+    channelBuilder match {
+      case reconfigurable: Reconfigurable =>
+        config.addReconfigurable(reconfigurable)
+      case _ =>
+    }
 
     val metricGroupPrefix = "raft-channel"
     val collectPerConnectionMetrics = false
@@ -236,7 +245,6 @@ class KafkaRaftManager[T](
     val reconnectBackoffMs = 50
     val reconnectBackoffMsMs = 500
     val discoverBrokerVersions = true
-
     val networkClient = new NetworkClient(
       selector,
       new ManualMetadataUpdater(),
@@ -253,7 +261,9 @@ class KafkaRaftManager[T](
       discoverBrokerVersions,
       apiVersions,
       logContext,
-      MetadataRecoveryStrategy.NONE
+      MetadataRecoveryStrategy.NONE,
+      BootstrapConfiguration.DISABLED,
+      false
     )
 
     (controllerListenerName, networkClient)

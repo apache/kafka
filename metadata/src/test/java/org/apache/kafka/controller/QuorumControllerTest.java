@@ -67,9 +67,9 @@ import org.apache.kafka.common.requests.ApiError;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.test.api.Flaky;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.controller.QuorumController.ConfigResourceExistenceChecker;
 import org.apache.kafka.image.AclsDelta;
 import org.apache.kafka.image.AclsImage;
@@ -97,9 +97,11 @@ import org.apache.kafka.metadata.PartitionRegistration;
 import org.apache.kafka.metadata.RecordTestUtils;
 import org.apache.kafka.metadata.RecordTestUtils.ImageDeltaPair;
 import org.apache.kafka.metadata.RecordTestUtils.TestThroughAllIntermediateImagesLeadingToFinalImageHelper;
+import org.apache.kafka.metadata.SupportedConfigChecker;
 import org.apache.kafka.metadata.bootstrap.BootstrapMetadata;
 import org.apache.kafka.metadata.util.BatchFileWriter;
 import org.apache.kafka.raft.Batch;
+import org.apache.kafka.raft.KRaftConfigs;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
 import org.apache.kafka.server.common.EligibleLeaderReplicasVersion;
 import org.apache.kafka.server.common.Feature;
@@ -116,6 +118,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -199,14 +202,14 @@ public class QuorumControllerTest {
     private void testConfigurationOperations(QuorumController controller) throws Throwable {
         assertEquals(Map.of(BROKER0, ApiError.NONE),
             controller.incrementalAlterConfigs(ANONYMOUS_CONTEXT, Map.of(
-                BROKER0, Map.of("baz", entry(SET, "123"))), true).get());
+                BROKER0, Map.of("baz", entry(SET, "123"))), true, false).get());
         assertEquals(Map.of(BROKER0,
             new ResultOrError<>(Map.of())),
             controller.describeConfigs(ANONYMOUS_CONTEXT, Map.of(
                 BROKER0, List.of())).get());
         assertEquals(Map.of(BROKER0, ApiError.NONE),
             controller.incrementalAlterConfigs(ANONYMOUS_CONTEXT, Map.of(
-                BROKER0, Map.of("baz", entry(SET, "123"))), false).get());
+                BROKER0, Map.of("baz", entry(SET, "123"))), false, false).get());
         assertEquals(Map.of(BROKER0, new ResultOrError<>(Map.of("baz", "123"))),
             controller.describeConfigs(ANONYMOUS_CONTEXT, Map.of(
                 BROKER0, List.of())).get());
@@ -244,7 +247,7 @@ public class QuorumControllerTest {
         clientEnv.raftClients().forEach(m -> m.setMaxReadOffset(1L));
         CompletableFuture<Map<ConfigResource, ApiError>> future1 =
             controller.incrementalAlterConfigs(ANONYMOUS_CONTEXT, Map.of(
-                BROKER0, Map.of("baz", entry(SET, "123"))), false);
+                BROKER0, Map.of("baz", entry(SET, "123"))), false, false);
         assertFalse(future1.isDone());
         assertEquals(Map.of(BROKER0,
             new ResultOrError<>(Map.of())),
@@ -298,10 +301,10 @@ public class QuorumControllerTest {
             CreateTopicsRequestData createTopicsRequestData = new CreateTopicsRequestData().setTopics(
                 new CreatableTopicCollection(Set.of(
                     new CreatableTopic().setName("foo").setNumPartitions(numberOfPartitions).
-                        setReplicationFactor(replicationFactor)).iterator()));
+                        setReplicationFactor(replicationFactor))));
             CreateTopicsResponseData createTopicsResponseData = active.createTopics(
                 ANONYMOUS_CONTEXT, createTopicsRequestData,
-                Set.of("foo")).get();
+                Set.of("foo"), false).get();
             assertEquals(Errors.NONE, Errors.forCode(createTopicsResponseData.topics().find("foo").errorCode()));
             Uuid topicIdFoo = createTopicsResponseData.topics().find("foo").topicId();
 
@@ -419,10 +422,10 @@ public class QuorumControllerTest {
             CreateTopicsRequestData createTopicsRequestData = new CreateTopicsRequestData().setTopics(
                 new CreatableTopicCollection(Set.of(
                     new CreatableTopic().setName("foo").setNumPartitions(1).
-                        setReplicationFactor(replicationFactor)).iterator()));
+                        setReplicationFactor(replicationFactor))));
             CreateTopicsResponseData createTopicsResponseData = active.createTopics(
                 ANONYMOUS_CONTEXT, createTopicsRequestData,
-                Set.of("foo")).get();
+                Set.of("foo"), false).get();
             assertEquals(Errors.NONE, Errors.forCode(createTopicsResponseData.topics().find("foo").errorCode()));
             Uuid topicIdFoo = createTopicsResponseData.topics().find("foo").topicId();
             ConfigRecord configRecord = new ConfigRecord()
@@ -558,10 +561,10 @@ public class QuorumControllerTest {
             CreateTopicsRequestData createTopicsRequestData = new CreateTopicsRequestData().setTopics(
                 new CreatableTopicCollection(Set.of(
                     new CreatableTopic().setName("foo").setNumPartitions(1).
-                        setReplicationFactor(replicationFactor)).iterator()));
+                        setReplicationFactor(replicationFactor))));
             CreateTopicsResponseData createTopicsResponseData = active.createTopics(
                 ANONYMOUS_CONTEXT, createTopicsRequestData,
-                Set.of("foo")).get();
+                Set.of("foo"), false).get();
             assertEquals(Errors.NONE, Errors.forCode(createTopicsResponseData.topics().find("foo").errorCode()));
             Uuid topicIdFoo = createTopicsResponseData.topics().find("foo").topicId();
 
@@ -655,10 +658,10 @@ public class QuorumControllerTest {
                         setReplicationFactor(replicationFactor),
                     new CreatableTopic().setName("bar").setNumPartitions(1).
                         setReplicationFactor(replicationFactor)
-                ).iterator()));
+                )));
             CreateTopicsResponseData createTopicsResponseData = active.createTopics(
                 ANONYMOUS_CONTEXT, createTopicsRequestData,
-                Set.of("foo", "bar")).get();
+                Set.of("foo", "bar"), false).get();
             assertEquals(Errors.NONE, Errors.forCode(createTopicsResponseData.topics().find("foo").errorCode()));
             assertEquals(Errors.NONE, Errors.forCode(createTopicsResponseData.topics().find("bar").errorCode()));
             Uuid topicIdFoo = createTopicsResponseData.topics().find("foo").topicId();
@@ -707,7 +710,7 @@ public class QuorumControllerTest {
             // First, decrease the min ISR config to 1. This should clear the ELR fields.
             ControllerResult<Map<ConfigResource, ApiError>> result = active.configurationControl().incrementalAlterConfigs(toMap(
                     entry(new ConfigResource(TOPIC, "foo"), toMap(entry(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, entry(SET, "1"))))),
-                true);
+                true, false);
             assertEquals(2, result.records().size(), result.records().toString());
             RecordTestUtils.replayAll(active.configurationControl(), List.of(result.records().get(0)));
             RecordTestUtils.replayAll(active.replicationControl(), List.of(result.records().get(1)));
@@ -723,7 +726,7 @@ public class QuorumControllerTest {
 
             result = active.configurationControl().incrementalAlterConfigs(toMap(
                     entry(new ConfigResource(BROKER, ""), toMap(entry(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, entry(SET, "1"))))),
-                true);
+                true, false);
             assertEquals(2, result.records().size(), result.records().toString());
             RecordTestUtils.replayAll(active.configurationControl(), List.of(result.records().get(0)));
             RecordTestUtils.replayAll(active.replicationControl(), List.of(result.records().get(1)));
@@ -780,9 +783,9 @@ public class QuorumControllerTest {
             CreateTopicsRequestData createTopicsRequestData = new CreateTopicsRequestData().setTopics(
                 new CreatableTopicCollection(Set.of(
                     new CreatableTopic().setName("foo").setNumPartitions(numberOfPartitions).
-                        setReplicationFactor(replicationFactor)).iterator()));
+                        setReplicationFactor(replicationFactor))));
             CreateTopicsResponseData createTopicsResponseData = active.createTopics(
-                ANONYMOUS_CONTEXT, createTopicsRequestData, Set.of("foo")).get();
+                ANONYMOUS_CONTEXT, createTopicsRequestData, Set.of("foo"), false).get();
             assertEquals(Errors.NONE, Errors.forCode(createTopicsResponseData.topics().find("foo").errorCode()));
             Uuid topicIdFoo = createTopicsResponseData.topics().find("foo").topicId();
 
@@ -853,7 +856,8 @@ public class QuorumControllerTest {
             alterPartitionRequest.topics().add(topicData);
 
             active.alterPartition(ANONYMOUS_CONTEXT, new AlterPartitionRequest
-                .Builder(alterPartitionRequest).build(ApiKeys.ALTER_PARTITION.oldestVersion()).data()).get();
+                .Builder(alterPartitionRequest, ApiKeys.ALTER_PARTITION.requestHeaderVersion(ApiKeys.ALTER_PARTITION.oldestVersion()))
+                .build(ApiKeys.ALTER_PARTITION.oldestVersion()).data()).get();
 
             AtomicLong lastHeartbeatMs = new AtomicLong(getMonotonicMs(active.time()));
             sendBrokerHeartbeatToUnfenceBrokers(active, allBrokers, brokerEpochs);
@@ -1005,21 +1009,21 @@ public class QuorumControllerTest {
                 new CreateTopicsRequestData().setTopics(
                     new CreatableTopicCollection(Set.of(
                         new CreatableTopic().setName("foo").setNumPartitions(1).
-                            setReplicationFactor((short) 1)).iterator()));
+                            setReplicationFactor((short) 1))));
             assertEquals(Errors.INVALID_REPLICATION_FACTOR.code(), active.createTopics(
                 ANONYMOUS_CONTEXT,
-                createTopicsRequestData, Set.of("foo")).get().
+                createTopicsRequestData, Set.of("foo"), false).get().
                     topics().find("foo").errorCode());
             assertEquals("Unable to replicate the partition 1 time(s): All brokers " +
-                "are currently fenced.", active.createTopics(ANONYMOUS_CONTEXT,
-                    createTopicsRequestData, Set.of("foo")).
+                "are currently fenced, or have all their log directories cordoned.", active.createTopics(ANONYMOUS_CONTEXT,
+                    createTopicsRequestData, Set.of("foo"), false).
                         get().topics().find("foo").errorMessage());
             assertEquals(new BrokerHeartbeatReply(true, false, false, false),
                 active.processBrokerHeartbeat(ANONYMOUS_CONTEXT, new BrokerHeartbeatRequestData().
                         setWantFence(false).setBrokerEpoch(6L).setBrokerId(0).
                         setCurrentMetadataOffset(100000L)).get());
             assertEquals(Errors.NONE.code(), active.createTopics(ANONYMOUS_CONTEXT,
-                createTopicsRequestData, Set.of("foo")).
+                createTopicsRequestData, Set.of("foo"), false).
                     get().topics().find("foo").errorCode());
             CompletableFuture<TopicIdPartition> topicPartitionFuture = active.appendReadEvent(
                 "debugGetPartition", OptionalLong.empty(), () -> {
@@ -1081,7 +1085,7 @@ public class QuorumControllerTest {
                                     setHost("localhost").
                                     setPort(8000 + i).
                                     setSecurityProtocol(SecurityProtocol.PLAINTEXT.id)
-                                ).iterator()
+                                )
                         )).
                         setFeatures(new ControllerRegistrationRequestData.FeatureCollection(
                             List.of(
@@ -1089,7 +1093,7 @@ public class QuorumControllerTest {
                                     setName(MetadataVersion.FEATURE_NAME).
                                     setMinSupportedVersion(MetadataVersion.MINIMUM_VERSION.featureLevel()).
                                     setMaxSupportedVersion(MetadataVersion.IBP_3_7_IV0.featureLevel())
-                            ).iterator()
+                            )
                         ))).get();
             }
             for (int i = 0; i < numBrokers; i++) {
@@ -1102,7 +1106,7 @@ public class QuorumControllerTest {
                         setIncarnationId(Uuid.fromString("kxAT73dKQsitIedpiPtwB" + i)).
                         setListeners(new ListenerCollection(List.of(new Listener().
                             setName("PLAINTEXT").setHost("localhost").
-                            setPort(9092 + i)).iterator()))).get();
+                            setPort(9092 + i))))).get();
                 brokerEpochs.put(i, reply.epoch());
             }
             for (int i = 0; i < numBrokers - 1; i++) {
@@ -1122,9 +1126,8 @@ public class QuorumControllerTest {
                                     setBrokerIds(List.of(0, 1, 2)),
                                     new CreatableReplicaAssignment().
                                         setPartitionIndex(1).
-                                        setBrokerIds(List.of(1, 2, 0))).
-                                            iterator()))).iterator())),
-                Set.of("foo")).get();
+                                        setBrokerIds(List.of(1, 2, 0)))))))),
+                Set.of("foo"), false).get();
             fooId = fooData.topics().find("foo").topicId();
             active.allocateProducerIds(ANONYMOUS_CONTEXT,
                 new AllocateProducerIdsRequestData().setBrokerId(0).setBrokerEpoch(brokerEpochs.get(0))).get();
@@ -1152,13 +1155,13 @@ public class QuorumControllerTest {
                             setName("CONTROLLER").
                             setHost("localhost").
                             setPort(8000).
-                            setSecurityProtocol(SecurityProtocol.PLAINTEXT.id)).iterator())).
+                            setSecurityProtocol(SecurityProtocol.PLAINTEXT.id)))).
                 setFeatures(new RegisterControllerRecord.ControllerFeatureCollection(
                     List.of(
                         new RegisterControllerRecord.ControllerFeature().
                             setName(MetadataVersion.FEATURE_NAME).
                             setMinSupportedVersion(MetadataVersion.MINIMUM_VERSION.featureLevel()).
-                            setMaxSupportedVersion(MetadataVersion.IBP_3_7_IV0.featureLevel())).iterator())),
+                            setMaxSupportedVersion(MetadataVersion.IBP_3_7_IV0.featureLevel())))),
                     (short) 0),
             new ApiMessageAndVersion(new RegisterControllerRecord().
                 setControllerId(1).
@@ -1169,13 +1172,13 @@ public class QuorumControllerTest {
                             setName("CONTROLLER").
                             setHost("localhost").
                             setPort(8001).
-                            setSecurityProtocol(SecurityProtocol.PLAINTEXT.id)).iterator())).
+                            setSecurityProtocol(SecurityProtocol.PLAINTEXT.id)))).
                 setFeatures(new RegisterControllerRecord.ControllerFeatureCollection(
                     List.of(
                         new RegisterControllerRecord.ControllerFeature().
                             setName(MetadataVersion.FEATURE_NAME).
                             setMinSupportedVersion(MetadataVersion.MINIMUM_VERSION.featureLevel()).
-                            setMaxSupportedVersion(MetadataVersion.IBP_3_7_IV0.featureLevel())).iterator())),
+                            setMaxSupportedVersion(MetadataVersion.IBP_3_7_IV0.featureLevel())))),
                     (short) 0),
             new ApiMessageAndVersion(new RegisterControllerRecord().
                 setControllerId(2).
@@ -1186,20 +1189,20 @@ public class QuorumControllerTest {
                             setName("CONTROLLER").
                             setHost("localhost").
                             setPort(8002).
-                            setSecurityProtocol(SecurityProtocol.PLAINTEXT.id)).iterator())).
+                            setSecurityProtocol(SecurityProtocol.PLAINTEXT.id)))).
                 setFeatures(new RegisterControllerRecord.ControllerFeatureCollection(
                     List.of(
                         new RegisterControllerRecord.ControllerFeature().
                             setName(MetadataVersion.FEATURE_NAME).
                             setMinSupportedVersion(MetadataVersion.MINIMUM_VERSION.featureLevel()).
-                            setMaxSupportedVersion(MetadataVersion.IBP_3_7_IV0.featureLevel())).iterator())),
+                            setMaxSupportedVersion(MetadataVersion.IBP_3_7_IV0.featureLevel())))),
                 (short) 0),
             new ApiMessageAndVersion(new RegisterBrokerRecord().
                 setBrokerId(0).setBrokerEpoch(brokerEpochs.get(0)).
                 setIncarnationId(Uuid.fromString("kxAT73dKQsitIedpiPtwB0")).
                 setEndPoints(new BrokerEndpointCollection(
                     List.of(new BrokerEndpoint().setName("PLAINTEXT").setHost("localhost").
-                        setPort(9092).setSecurityProtocol((short) 0)).iterator())).
+                        setPort(9092).setSecurityProtocol((short) 0)))).
                 setFeatures(registrationFeatures(MetadataVersion.MINIMUM_VERSION, MetadataVersion.IBP_3_7_IV0)).
                 setRack(null).
                 setFenced(true), (short) 2),
@@ -1208,7 +1211,7 @@ public class QuorumControllerTest {
                 setIncarnationId(Uuid.fromString("kxAT73dKQsitIedpiPtwB1")).
                 setEndPoints(new BrokerEndpointCollection(List.of(
                     new BrokerEndpoint().setName("PLAINTEXT").setHost("localhost").
-                        setPort(9093).setSecurityProtocol((short) 0)).iterator())).
+                        setPort(9093).setSecurityProtocol((short) 0)))).
                 setFeatures(registrationFeatures(MetadataVersion.MINIMUM_VERSION, MetadataVersion.IBP_3_7_IV0)).
                 setRack(null).
                 setFenced(true), (short) 2),
@@ -1217,7 +1220,7 @@ public class QuorumControllerTest {
                 setIncarnationId(Uuid.fromString("kxAT73dKQsitIedpiPtwB2")).
                 setEndPoints(new BrokerEndpointCollection(
                     List.of(new BrokerEndpoint().setName("PLAINTEXT").setHost("localhost").
-                        setPort(9094).setSecurityProtocol((short) 0)).iterator())).
+                        setPort(9094).setSecurityProtocol((short) 0)))).
                 setFeatures(registrationFeatures(MetadataVersion.MINIMUM_VERSION, MetadataVersion.IBP_3_7_IV0)).
                 setRack(null).
                 setFenced(true), (short) 2),
@@ -1226,7 +1229,7 @@ public class QuorumControllerTest {
                 setIncarnationId(Uuid.fromString("kxAT73dKQsitIedpiPtwB3")).
                 setEndPoints(new BrokerEndpointCollection(List.of(
                     new BrokerEndpoint().setName("PLAINTEXT").setHost("localhost").
-                        setPort(9095).setSecurityProtocol((short) 0)).iterator())).
+                        setPort(9095).setSecurityProtocol((short) 0)))).
                 setFeatures(registrationFeatures(MetadataVersion.MINIMUM_VERSION, MetadataVersion.IBP_3_7_IV0)).
                 setRack(null).
                 setFenced(true), (short) 2),
@@ -1279,8 +1282,8 @@ public class QuorumControllerTest {
             CompletableFuture<CreateTopicsResponseData> createFuture =
                 controller.createTopics(context0, new CreateTopicsRequestData().setTimeoutMs(0).
                     setTopics(new CreatableTopicCollection(Set.of(
-                        new CreatableTopic().setName("foo")).iterator())),
-                    Set.of());
+                        new CreatableTopic().setName("foo")))),
+                    Set.of(), false);
             CompletableFuture<Map<Uuid, ApiError>> deleteFuture =
                 controller.deleteTopics(context0, List.of(Uuid.ZERO_UUID));
             CompletableFuture<Map<String, ResultOrError<Uuid>>> findTopicIdsFuture =
@@ -1337,7 +1340,7 @@ public class QuorumControllerTest {
             CountDownLatch countDownLatch = pause(controller);
             CompletableFuture<CreateTopicsResponseData> createFuture =
                 controller.createTopics(ANONYMOUS_CONTEXT, new CreateTopicsRequestData().
-                    setTimeoutMs(120000), Set.of());
+                    setTimeoutMs(120000), Set.of(), false);
             CompletableFuture<Map<Uuid, ApiError>> deleteFuture =
                 controller.deleteTopics(ANONYMOUS_CONTEXT, List.of());
             CompletableFuture<Map<String, ResultOrError<Uuid>>> findTopicIdsFuture =
@@ -1378,8 +1381,8 @@ public class QuorumControllerTest {
                 setTopics(new CreatableTopicCollection(Set.of(
                     new CreatableTopic().setName("foo").
                         setReplicationFactor((short) 3).
-                        setNumPartitions(1)).iterator())),
-                Set.of("foo")).get();
+                        setNumPartitions(1)))),
+                Set.of("foo"), false).get();
             ConfigResourceExistenceChecker checker =
                 active.new ConfigResourceExistenceChecker();
             // A ConfigResource with type=BROKER and name=(empty string) represents
@@ -1401,6 +1404,62 @@ public class QuorumControllerTest {
                 () -> checker.accept(new ConfigResource(TOPIC, "bar")));
 
             testToImages(clientEnv.allRecords());
+        }
+    }
+
+    @Test
+    public void testUnregisterControllerInVoterSet() throws Throwable {
+        try (
+            MockRaftClientTestEnv clientEnv = new MockRaftClientTestEnv.Builder(1).build();
+            QuorumControllerTestEnv controlEnv = new QuorumControllerTestEnv.Builder(clientEnv).
+                setControllerBuilderInitializer(builder ->
+                    builder.setQuorumFeatures(new QuorumFeatures(
+                        0,
+                        QuorumFeatures.defaultSupportedFeatureMap(true),
+                        () -> Set.of(0, 1)))).
+                build()
+        ) {
+            QuorumController active = controlEnv.activeController();
+
+            // Controller 0 and 1 are part of the voter set
+            assertEquals("Cannot unregister controller 0 because it is part of the voter set.",
+                assertThrows(ExecutionException.class,
+                    () -> active.unregisterController(ANONYMOUS_CONTEXT, 0).get()).getCause().getMessage());
+
+            assertEquals("Cannot unregister controller 1 because it is part of the voter set.",
+                    assertThrows(ExecutionException.class,
+                            () -> active.unregisterController(ANONYMOUS_CONTEXT, 1).get()).getCause().getMessage());
+
+            // Controller 2 is not part of the voter set, so the voter set check passes
+            assertEquals("Controller ID 2 is not currently registered.",
+                assertThrows(ExecutionException.class,
+                    () -> active.unregisterController(ANONYMOUS_CONTEXT, 2).get()).getCause().getMessage());
+        }
+    }
+
+    @Test
+    public void testIsNodeIdRegisteredWithDynamicQuorum() throws Throwable {
+        try (
+            MockRaftClientTestEnv clientEnv = new MockRaftClientTestEnv.Builder(3).build();
+            QuorumControllerTestEnv controlEnv = new QuorumControllerTestEnv.Builder(clientEnv).build()
+        ) {
+            QuorumController active = controlEnv.activeController();
+            ConfigResourceExistenceChecker checker = active.new ConfigResourceExistenceChecker();
+            
+            // Register dynamic controller with ID 100
+            active.registerController(ANONYMOUS_CONTEXT,
+                new ControllerRegistrationRequestData()
+                    .setControllerId(100)
+                    .setIncarnationId(Uuid.randomUuid())
+                    .setZkMigrationReady(false)
+                    .setListeners(new ControllerRegistrationRequestData.ListenerCollection())
+                    .setFeatures(new ControllerRegistrationRequestData.FeatureCollection())).get();
+            
+            checker.accept(new ConfigResource(BROKER, "100"));
+            
+            // Unregistered node should throw exception
+            assertThrows(BrokerIdNotRegisteredException.class,
+                () -> checker.accept(new ConfigResource(BROKER, "999")));
         }
     }
 
@@ -1560,13 +1619,18 @@ public class QuorumControllerTest {
                 (short) 0);
     }
 
-    @Test
-    public void testAppendRecords() {
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2, 3, 4, 5, 10})
+    public void testAppendRecords(int maxRecordsPerBatch) {
         TestAppender appender = new TestAppender();
         assertEquals(5, QuorumController.appendRecords(log,
             ControllerResult.of(List.of(rec(0), rec(1), rec(2), rec(3), rec(4)), null),
-            2,
-            appender));
+            maxRecordsPerBatch,
+            batch -> {
+                assertFalse(batch.isEmpty(), "Raft appends must not be empty");
+                assertTrue(batch.size() <= maxRecordsPerBatch, "Batch exceeds the maximum record count");
+                return appender.apply(batch);
+            }));
     }
 
     @Test
@@ -1584,6 +1648,7 @@ public class QuorumControllerTest {
         SnapshotRegistry snapshotRegistry = new SnapshotRegistry(new LogContext());
         FeatureControlManager featureControlManager = new FeatureControlManager.Builder()
                 .setSnapshotRegistry(snapshotRegistry)
+                .setMaxRecordsPerBatch(KRaftConfigs.CONTROLLER_MAX_RECORDS_PER_BATCH_DEFAULT)
                 .build();
         featureControlManager.replay(new FeatureLevelRecord()
             .setName(MetadataVersion.FEATURE_NAME)
@@ -1649,7 +1714,7 @@ public class QuorumControllerTest {
             new ImageDeltaPair<>(() -> AclsImage.EMPTY, AclsDelta::new),
             new ImageDeltaPair<>(() -> ClientQuotasImage.EMPTY, ClientQuotasDelta::new),
             new ImageDeltaPair<>(() -> ClusterImage.EMPTY, ClusterDelta::new),
-            new ImageDeltaPair<>(() -> ConfigurationsImage.EMPTY, ConfigurationsDelta::new),
+            new ImageDeltaPair<>(() -> ConfigurationsImage.EMPTY, image -> new ConfigurationsDelta(image, SupportedConfigChecker.TRUE)),
             new ImageDeltaPair<>(() -> DelegationTokenImage.EMPTY, DelegationTokenDelta::new),
             new ImageDeltaPair<>(() -> FeaturesImage.EMPTY, FeaturesDelta::new),
             new ImageDeltaPair<>(() -> ProducerIdsImage.EMPTY, ProducerIdsDelta::new),

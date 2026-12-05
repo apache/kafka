@@ -18,7 +18,7 @@
 package org.apache.kafka.clients.admin;
 
 import org.apache.kafka.common.KafkaFuture;
-import org.apache.kafka.common.annotation.InterfaceStability;
+import org.apache.kafka.common.annotation.InterfaceAudience;
 
 import java.util.Collection;
 import java.util.HashMap;
@@ -26,11 +26,9 @@ import java.util.Map;
 import java.util.concurrent.ExecutionException;
 
 /**
- * The result of the {@link KafkaAdminClient#describeShareGroups(Collection, DescribeShareGroupsOptions)}} call.
- * <p>
- * The API of this class is evolving, see {@link Admin} for details.
+ * The result of the {@link KafkaAdminClient#describeShareGroups(Collection, DescribeShareGroupsOptions)} call.
  */
-@InterfaceStability.Evolving
+@InterfaceAudience.Public
 public class DescribeShareGroupsResult {
 
     private final Map<String, KafkaFuture<ShareGroupDescription>> futures;

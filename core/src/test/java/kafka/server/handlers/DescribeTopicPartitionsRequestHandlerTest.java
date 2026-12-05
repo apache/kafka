@@ -17,10 +17,7 @@
 
 package kafka.server.handlers;
 
-import kafka.network.RequestChannel;
-import kafka.server.AuthHelper;
 import kafka.server.KafkaConfig;
-import kafka.server.metadata.KRaftMetadataCache;
 import kafka.utils.TestUtils;
 
 import org.apache.kafka.common.Uuid;
@@ -51,21 +48,24 @@ import org.apache.kafka.common.resource.ResourceType;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.common.security.auth.KafkaPrincipalSerde;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
-import org.apache.kafka.common.utils.SecurityUtils;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.SecurityUtils;
 import org.apache.kafka.image.ClusterImage;
 import org.apache.kafka.image.MetadataDelta;
 import org.apache.kafka.image.MetadataImage;
 import org.apache.kafka.image.MetadataProvenance;
+import org.apache.kafka.metadata.KRaftMetadataCache;
 import org.apache.kafka.metadata.LeaderRecoveryState;
+import org.apache.kafka.network.Request;
 import org.apache.kafka.network.SocketServerConfigs;
 import org.apache.kafka.network.metrics.RequestChannelMetrics;
+import org.apache.kafka.raft.KRaftConfigs;
 import org.apache.kafka.raft.QuorumConfig;
+import org.apache.kafka.server.AuthHelper;
 import org.apache.kafka.server.authorizer.Action;
 import org.apache.kafka.server.authorizer.AuthorizationResult;
 import org.apache.kafka.server.authorizer.Authorizer;
 import org.apache.kafka.server.common.KRaftVersion;
-import org.apache.kafka.server.config.KRaftConfigs;
 
 import org.junit.jupiter.api.Test;
 
@@ -79,9 +79,8 @@ import java.util.Optional;
 import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.fail;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
@@ -111,7 +110,7 @@ class DescribeTopicPartitionsRequestHandlerTest {
         .setSecurityProtocol(SecurityProtocol.PLAINTEXT.id);
 
     @Test
-    void testDescribeTopicPartitionsRequest() {
+    void testDescribeTopicPartitionsRequest() throws Exception {
         // 1. Set up authorizer
         Authorizer authorizer = mock(Authorizer.class);
         Plugin<Authorizer> authorizerPlugin = Plugin.wrapInstance(authorizer, null, "authorizer.class.name");
@@ -192,7 +191,7 @@ class DescribeTopicPartitionsRequestHandlerTest {
         KRaftMetadataCache metadataCache = new KRaftMetadataCache(0, () -> KRaftVersion.KRAFT_VERSION_1);
         updateKraftMetadataCache(metadataCache, records);
         DescribeTopicPartitionsRequestHandler handler =
-            new DescribeTopicPartitionsRequestHandler(metadataCache, new AuthHelper(scala.Option.apply(authorizerPlugin)), createKafkaDefaultConfig());
+            new DescribeTopicPartitionsRequestHandler(metadataCache, new AuthHelper(Optional.ofNullable(authorizerPlugin)), createKafkaDefaultConfig());
 
         // 3.1 Basic test
         DescribeTopicPartitionsRequest describeTopicPartitionsRequest = new DescribeTopicPartitionsRequest(
@@ -202,13 +201,7 @@ class DescribeTopicPartitionsRequestHandlerTest {
                     new DescribeTopicPartitionsRequestData.TopicRequest().setName(unauthorizedTopic)
                 ))
         );
-        RequestChannel.Request request;
-        try {
-            request = buildRequest(describeTopicPartitionsRequest, plaintextListener);
-        } catch (Exception e) {
-            fail(e.getMessage());
-            return;
-        }
+        Request request = buildRequest(describeTopicPartitionsRequest, plaintextListener);
         DescribeTopicPartitionsResponseData response = handler.handleDescribeTopicPartitionsRequest(request);
         List<DescribeTopicPartitionsResponseTopic> topics = response.topics().valuesList();
         assertEquals(2, topics.size());
@@ -232,12 +225,7 @@ class DescribeTopicPartitionsRequestHandlerTest {
             .setCursor(new DescribeTopicPartitionsRequestData.Cursor().setTopicName(authorizedTopic).setPartitionIndex(1))
         );
 
-        try {
-            request = buildRequest(describeTopicPartitionsRequest, plaintextListener);
-        } catch (Exception e) {
-            fail(e.getMessage());
-            return;
-        }
+        request = buildRequest(describeTopicPartitionsRequest, plaintextListener);
         response = handler.handleDescribeTopicPartitionsRequest(request);
         topics = response.topics().valuesList();
         assertEquals(2, topics.size());
@@ -254,12 +242,7 @@ class DescribeTopicPartitionsRequestHandlerTest {
 
         // 3.3 Fetch all topics
         describeTopicPartitionsRequest = new DescribeTopicPartitionsRequest(new DescribeTopicPartitionsRequestData());
-        try {
-            request = buildRequest(describeTopicPartitionsRequest, plaintextListener);
-        } catch (Exception e) {
-            fail(e.getMessage());
-            return;
-        }
+        request = buildRequest(describeTopicPartitionsRequest, plaintextListener);
         response = handler.handleDescribeTopicPartitionsRequest(request);
         topics = response.topics().valuesList();
         assertEquals(1, topics.size());
@@ -273,12 +256,7 @@ class DescribeTopicPartitionsRequestHandlerTest {
         describeTopicPartitionsRequest = new DescribeTopicPartitionsRequest(
             new DescribeTopicPartitionsRequestData().setCursor(
                 new DescribeTopicPartitionsRequestData.Cursor().setTopicName(authorizedTopic).setPartitionIndex(1)));
-        try {
-            request = buildRequest(describeTopicPartitionsRequest, plaintextListener);
-        } catch (Exception e) {
-            fail(e.getMessage());
-            return;
-        }
+        request = buildRequest(describeTopicPartitionsRequest, plaintextListener);
         response = handler.handleDescribeTopicPartitionsRequest(request);
         topics = response.topics().valuesList();
         assertEquals(1, topics.size());
@@ -292,12 +270,7 @@ class DescribeTopicPartitionsRequestHandlerTest {
         describeTopicPartitionsRequest = new DescribeTopicPartitionsRequest(
                 new DescribeTopicPartitionsRequestData().setResponsePartitionLimit(1)
         );
-        try {
-            request = buildRequest(describeTopicPartitionsRequest, plaintextListener);
-        } catch (Exception e) {
-            fail(e.getMessage());
-            return;
-        }
+        request = buildRequest(describeTopicPartitionsRequest, plaintextListener);
         response = handler.handleDescribeTopicPartitionsRequest(request);
         topics = response.topics().valuesList();
         assertEquals(1, topics.size());
@@ -311,7 +284,7 @@ class DescribeTopicPartitionsRequestHandlerTest {
     }
 
     @Test
-    void testDescribeTopicPartitionsRequestWithEdgeCases() {
+    void testDescribeTopicPartitionsRequestWithEdgeCases() throws Exception {
         // 1. Set up authorizer
         Authorizer authorizer = mock(Authorizer.class);
         Plugin<Authorizer> authorizerPlugin = Plugin.wrapInstance(authorizer, null, "authorizer.class.name");
@@ -390,7 +363,7 @@ class DescribeTopicPartitionsRequestHandlerTest {
         KRaftMetadataCache metadataCache = new KRaftMetadataCache(0, () -> KRaftVersion.KRAFT_VERSION_1);
         updateKraftMetadataCache(metadataCache, records);
         DescribeTopicPartitionsRequestHandler handler =
-            new DescribeTopicPartitionsRequestHandler(metadataCache, new AuthHelper(scala.Option.apply(authorizerPlugin)), createKafkaDefaultConfig());
+            new DescribeTopicPartitionsRequestHandler(metadataCache, new AuthHelper(Optional.ofNullable(authorizerPlugin)), createKafkaDefaultConfig());
 
         // 3.1 With cursor point to the first one
         DescribeTopicPartitionsRequest describeTopicPartitionsRequest = new DescribeTopicPartitionsRequest(new DescribeTopicPartitionsRequestData()
@@ -401,13 +374,7 @@ class DescribeTopicPartitionsRequestHandlerTest {
             .setCursor(new DescribeTopicPartitionsRequestData.Cursor().setTopicName(authorizedTopic).setPartitionIndex(1))
         );
 
-        RequestChannel.Request request;
-        try {
-            request = buildRequest(describeTopicPartitionsRequest, plaintextListener);
-        } catch (Exception e) {
-            fail(e.getMessage());
-            return;
-        }
+        Request request = buildRequest(describeTopicPartitionsRequest, plaintextListener);
         DescribeTopicPartitionsResponseData response = handler.handleDescribeTopicPartitionsRequest(request);
         List<DescribeTopicPartitionsResponseTopic> topics = response.topics().valuesList();
         assertEquals(2, topics.size());
@@ -432,12 +399,7 @@ class DescribeTopicPartitionsRequestHandlerTest {
             .setCursor(new DescribeTopicPartitionsRequestData.Cursor().setTopicName(authorizedTopic2).setPartitionIndex(0))
         );
 
-        try {
-            request = buildRequest(describeTopicPartitionsRequest, plaintextListener);
-        } catch (Exception e) {
-            fail(e.getMessage());
-            return;
-        }
+        request = buildRequest(describeTopicPartitionsRequest, plaintextListener);
         response = handler.handleDescribeTopicPartitionsRequest(request);
         topics = response.topics().valuesList();
         assertEquals(1, topics.size());
@@ -456,11 +418,9 @@ class DescribeTopicPartitionsRequestHandlerTest {
             .setCursor(new DescribeTopicPartitionsRequestData.Cursor().setTopicName("Non-existing").setPartitionIndex(0))
         );
 
-        try {
-            handler.handleDescribeTopicPartitionsRequest(buildRequest(describeTopicPartitionsRequest, plaintextListener));
-        } catch (Exception e) {
-            assertInstanceOf(InvalidRequestException.class, e, e.getMessage());
-        }
+        Request nonExistingTopicCursorRequest = buildRequest(describeTopicPartitionsRequest, plaintextListener);
+        assertThrows(InvalidRequestException.class,
+            () -> handler.handleDescribeTopicPartitionsRequest(nonExistingTopicCursorRequest));
 
         // 3.4 With cursor point to a negative partition id. Exception should be thrown if not querying all the topics.
         describeTopicPartitionsRequest = new DescribeTopicPartitionsRequest(new DescribeTopicPartitionsRequestData()
@@ -471,11 +431,9 @@ class DescribeTopicPartitionsRequestHandlerTest {
             .setCursor(new DescribeTopicPartitionsRequestData.Cursor().setTopicName(authorizedTopic).setPartitionIndex(-1))
         );
 
-        try {
-            handler.handleDescribeTopicPartitionsRequest(buildRequest(describeTopicPartitionsRequest, plaintextListener));
-        } catch (Exception e) {
-            assertInstanceOf(InvalidRequestException.class, e, e.getMessage());
-        }
+        Request negativePartitionCursorRequest = buildRequest(describeTopicPartitionsRequest, plaintextListener);
+        assertThrows(InvalidRequestException.class,
+            () -> handler.handleDescribeTopicPartitionsRequest(negativePartitionCursorRequest));
     }
 
     void updateKraftMetadataCache(KRaftMetadataCache kRaftMetadataCache, List<ApiMessage> records) {
@@ -497,7 +455,7 @@ class DescribeTopicPartitionsRequestHandlerTest {
         kRaftMetadataCache.setImage(delta.apply(new MetadataProvenance(100L, 10, 1000L, true)));
     }
 
-    private RequestChannel.Request buildRequest(AbstractRequest request,
+    private Request buildRequest(AbstractRequest request,
                                                 ListenerName listenerName
     ) throws UnknownHostException {
         ByteBuffer buffer = request.serializeWithHeader(
@@ -512,8 +470,7 @@ class DescribeTopicPartitionsRequestHandlerTest {
         RequestContext context = new RequestContext(header, "1", InetAddress.getLocalHost(), Optional.empty(), new KafkaPrincipal(KafkaPrincipal.USER_TYPE, "Alice"),
                 listenerName, SecurityProtocol.SSL, ClientInformation.EMPTY, false,
                 Optional.of(kafkaPrincipalSerde));
-        return new RequestChannel.Request(1, context, 0, MemoryPool.NONE, buffer,
-                requestChannelMetrics, scala.Option.apply(null));
+        return new Request(1, context, 0, MemoryPool.NONE, buffer, requestChannelMetrics);
     }
 
     KafkaConfig createKafkaDefaultConfig() {

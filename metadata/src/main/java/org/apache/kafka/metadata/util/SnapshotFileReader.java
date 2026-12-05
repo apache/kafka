@@ -19,12 +19,13 @@ package org.apache.kafka.metadata.util;
 
 import org.apache.kafka.common.message.LeaderChangeMessage;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
-import org.apache.kafka.common.record.ControlRecordType;
-import org.apache.kafka.common.record.FileLogInputStream.FileChannelRecordBatch;
-import org.apache.kafka.common.record.FileRecords;
-import org.apache.kafka.common.record.Record;
-import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.record.internal.ControlRecordType;
+import org.apache.kafka.common.record.internal.FileLogInputStream.FileChannelRecordBatch;
+import org.apache.kafka.common.record.internal.FileRecords;
+import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.internals.BufferSupplier;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.metadata.MetadataRecordSerde;
 import org.apache.kafka.queue.EventQueue;
 import org.apache.kafka.queue.KafkaEventQueue;
@@ -58,7 +59,6 @@ public final class SnapshotFileReader implements AutoCloseable {
     private final CompletableFuture<Void> caughtUpFuture;
     private FileRecords fileRecords;
     private Iterator<FileChannelRecordBatch> batchIterator;
-    private final MetadataRecordSerde serde = new MetadataRecordSerde();
     private long lastOffset = -1L;
     private volatile OptionalLong highWaterMark = OptionalLong.empty();
 
@@ -128,45 +128,50 @@ public final class SnapshotFileReader implements AutoCloseable {
     }
 
     private void handleControlBatch(FileChannelRecordBatch batch) {
-        for (Record record : batch) {
-            try {
-                short typeId = ControlRecordType.parseTypeId(record.key());
-                ControlRecordType type = ControlRecordType.fromTypeId(typeId);
-                switch (type) {
-                    case LEADER_CHANGE:
-                        LeaderChangeMessage message = new LeaderChangeMessage();
-                        message.read(new ByteBufferAccessor(record.value()), (short) 0);
-                        listener.handleLeaderChange(new LeaderAndEpoch(
-                            OptionalInt.of(message.leaderId()),
-                            batch.partitionLeaderEpoch()
-                        ));
-                        break;
-                    // The following case is used for raft layer, and
-                    // it is not used in metadata cache, so we just ignore them.
-                    case SNAPSHOT_HEADER:
-                    case SNAPSHOT_FOOTER:
-                    case KRAFT_VERSION:
-                    case KRAFT_VOTERS:
-                        break;
-                    default:
-                        log.error("Ignoring control record with type {} at offset {}",
-                            type, record.offset());
+        try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+            while (iterator.hasNext()) {
+                Record record = iterator.next();
+                try {
+                    ControlRecordType type = ControlRecordType.parse(record.key());
+                    switch (type) {
+                        case LEADER_CHANGE:
+                            LeaderChangeMessage message = new LeaderChangeMessage();
+                            message.read(new ByteBufferAccessor(record.value()), (short) 0);
+                            listener.handleLeaderChange(new LeaderAndEpoch(
+                                OptionalInt.of(message.leaderId()),
+                                batch.partitionLeaderEpoch()
+                            ));
+                            break;
+                        // The following case is used for raft layer, and
+                        // it is not used in metadata cache, so we just ignore them.
+                        case SNAPSHOT_HEADER:
+                        case SNAPSHOT_FOOTER:
+                        case KRAFT_VERSION:
+                        case KRAFT_VOTERS:
+                            break;
+                        default:
+                            log.error("Ignoring control record with type {} at offset {}",
+                                type, record.offset());
+                    }
+                } catch (Throwable e) {
+                    log.error("unable to read control record at offset {}", record.offset(), e);
                 }
-            } catch (Throwable e) {
-                log.error("unable to read control record at offset {}", record.offset(), e);
             }
         }
     }
 
     private void handleMetadataBatch(FileChannelRecordBatch batch) {
         List<ApiMessageAndVersion> messages = new ArrayList<>();
-        for (Record record : batch) {
-            ByteBufferAccessor accessor = new ByteBufferAccessor(record.value());
-            try {
-                ApiMessageAndVersion messageAndVersion = serde.read(accessor, record.valueSize());
-                messages.add(messageAndVersion);
-            } catch (Throwable e) {
-                log.error("unable to read metadata record at offset {}", record.offset(), e);
+        try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+            while (iterator.hasNext()) {
+                Record record = iterator.next();
+                ByteBufferAccessor accessor = new ByteBufferAccessor(record.value());
+                try {
+                    ApiMessageAndVersion messageAndVersion = MetadataRecordSerde.INSTANCE.read(accessor, record.valueSize());
+                    messages.add(messageAndVersion);
+                } catch (Throwable e) {
+                    log.error("unable to read metadata record at offset {}", record.offset(), e);
+                }
             }
         }
         listener.handleCommit(

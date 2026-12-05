@@ -75,7 +75,13 @@ Do you have all of these setup?"""
 
 def release_announcement_email(release_version, contributors):
     contributors_str = ", ".join(contributors)
-    num_contributors = len(contributors)
+    num_contributors_str = f"{len(contributors)} {'contributor' if len(contributors) == 1 else 'contributors'}"
+    # The downloads page on kafka-site is Hugo-generated and strips dots from version numbers when
+    # deriving heading anchors (e.g. "4.2.2" -> "#422"), so the anchor here must match that format.
+    # Link to the real page directly rather than the https://kafka.apache.org/downloads shortcut,
+    # since that shortcut is a client-side meta-refresh (not an HTTP redirect) and does not carry
+    # the URL fragment over to the page it points to.
+    downloads_anchor = release_version.replace(".", "")
     return f"""
 To: announce@apache.org, dev@kafka.apache.org, users@kafka.apache.org, kafka-clients@googlegroups.com
 Subject: [ANNOUNCE] Apache Kafka {release_version}
@@ -92,7 +98,7 @@ An overview of the release can be found in our announcement blog post:
 https://kafka.apache.org/blog
 
 You can download the source and binary release (Scala <VERSIONS>) from:
-https://kafka.apache.org/downloads#{release_version}
+https://kafka.apache.org/community/downloads/#{downloads_anchor}
 
 ---------------------------------------------------------------------------------------------------
 
@@ -130,7 +136,7 @@ Apache Kafka is in use at large and small companies worldwide, including
 Capital One, Goldman Sachs, ING, LinkedIn, Netflix, Pinterest, Rabobank,
 Target, The New York Times, Uber, Yelp, and Zalando, among others.
 
-A big thank you for the following {num_contributors} contributors to this release! (Please report an unintended omission)
+A big thank you for the following {num_contributors_str} to this release! (Please report an unintended omission)
 
 {contributors_str}
 
@@ -154,8 +160,9 @@ Go to https://repository.apache.org/#stagingRepositories and hit 'Close' for the
 There will be more than one repository entries created, please close all of them.
 In some cases, you may get errors on some repositories while closing them, see KAFKA-15033.
 If this is not the first RC, you need to 'Drop' the previous artifacts.
-Confirm the correct artifacts are visible at https://repository.apache.org/content/groups/staging/org/apache/kafka/ and build the
-jvm and native Docker images following these instructions: https://cwiki.apache.org/confluence/pages/viewpage.action?pageId=34840886#ReleaseProcess-CreateJVMApacheKafkaDockerArtifacts(Forversions>=3.7.0)
+Confirm the correct artifacts are visible at https://repository.apache.org/content/groups/staging/org/apache/kafka/
+Docker image builds will be triggered automatically by this script after the RC tag is pushed.
+If the automation fails, fall back to the manual procedure: https://cwiki.apache.org/confluence/pages/viewpage.action?pageId=34840886#ReleaseProcess-CreateJVMApacheKafkaDockerArtifacts(Forversions>=3.7.0)
 """
 
 def sanity_check_instructions(release_version, rc_tag):
@@ -174,12 +181,8 @@ Some suggested steps:
  * Validate GPG signatures on at least one file:
       wget https://dist.apache.org/repos/dist/dev/kafka/{rc_tag}/kafka-{release_version}-src.tgz &&
       wget https://dist.apache.org/repos/dist/dev/kafka/{rc_tag}/kafka-{release_version}-src.tgz.asc &&
-      wget https://dist.apache.org/repos/dist/dev/kafka/{rc_tag}/kafka-{release_version}-src.tgz.md5 &&
-      wget https://dist.apache.org/repos/dist/dev/kafka/{rc_tag}/kafka-{release_version}-src.tgz.sha1 &&
       wget https://dist.apache.org/repos/dist/dev/kafka/{rc_tag}/kafka-{release_version}-src.tgz.sha512 &&
       gpg --verify kafka-{release_version}-src.tgz.asc kafka-{release_version}-src.tgz &&
-      gpg --print-md md5 kafka-{release_version}-src.tgz | diff - kafka-{release_version}-src.tgz.md5 &&
-      gpg --print-md sha1 kafka-{release_version}-src.tgz | diff - kafka-{release_version}-src.tgz.sha1 &&
       gpg --print-md sha512 kafka-{release_version}-src.tgz | diff - kafka-{release_version}-src.tgz.sha512 &&
       rm kafka-{release_version}-src.tgz* &&
       echo "OK" || echo "Failed"
@@ -207,7 +210,7 @@ https://dist.apache.org/repos/dist/dev/kafka/{rc_tag}/RELEASE_NOTES.html
 <THE RELEASE POLICY (https://www.apache.org/legal/release-policy.html#release-approval) REQUIRES VOTES TO BE OPEN FOR MINIMUM OF 3 DAYS THEREFORE VOTING DEADLINE SHOULD BE AT LEAST 72 HOURS FROM THE TIME THIS EMAIL IS SENT.>
 
 Kafka's KEYS file containing PGP keys we use to sign the release:
-https://kafka.apache.org/KEYS
+https://downloads.apache.org/kafka/KEYS
 
 * Release artifacts to be voted upon (source and binary):
 https://dist.apache.org/repos/dist/dev/kafka/{rc_tag}/
@@ -230,7 +233,7 @@ https://github.com/apache/kafka/releases/tag/{rc_tag}
 https://kafka.apache.org/{docs_version}/documentation.html
 
 * Protocol:
-https://kafka.apache.org/{docs_version}/protocol.html
+https://kafka.apache.org/{docs_version}/design/protocol
 
 * Successful CI builds for the {dev_branch} branch:
 Unit/integration tests: https://github.com/apache/kafka/actions/runs/<RUN_NUMBER>
@@ -267,6 +270,17 @@ Note that all substitutions are annotated with <> around them.
 """
 
 
+def github_token_instructions():
+    return """
+A GitHub Personal Access Token with `repo` scope is required to trigger the
+Docker image workflows. See the "GitHub Personal Access Token" section of
+release/README.md for step-by-step generation instructions.
+
+The token will be cached in .release-settings.json so it only needs to be
+entered once per release cycle.
+"""
+
+
 def cmd_failed():
     return """
 *************************************************
@@ -289,6 +303,7 @@ IMPORTANT: Note that there are still some substitutions that need to be made in 
   - Describe major changes in this release
   - Scala versions
   - Fill in your name in the signature
+  - Check the contributor names printed before the template, if any
   - You will need to use your apache email address to send out the email (otherwise, it won't be delivered to announce@apache.org)
   - Finally, validate all the links before shipping!
 Note that all substitutions are annotated with <> around them.

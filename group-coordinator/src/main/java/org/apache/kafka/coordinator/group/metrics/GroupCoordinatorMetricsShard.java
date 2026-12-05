@@ -50,22 +50,22 @@ public class GroupCoordinatorMetricsShard implements CoordinatorMetricsShard {
 
     }
     /**
-     * Classic group size gauge counters keyed by the metric name.
+     * Classic group size gauge counters keyed by the group state.
      */
     private volatile Map<ClassicGroupState, Long> classicGroupGauges;
 
     /**
-     * Consumer group size gauge counters keyed by the metric name.
+     * Consumer group size gauge counters keyed by the group state.
      */
     private volatile Map<ConsumerGroupState, Long> consumerGroupGauges;
 
     /**
-     * Share group size gauge counters keyed by the metric name.
+     * Share group size gauge counters keyed by the group state.
      */
     private volatile Map<ShareGroupState, Long> shareGroupGauges;
 
     /**
-     * Streams group size gauge counters keyed by the metric name.
+     * Streams group size gauge counters keyed by the group state.
      */
     private volatile Map<StreamsGroupState, Long> streamsGroupGauges;
 
@@ -79,10 +79,6 @@ public class GroupCoordinatorMetricsShard implements CoordinatorMetricsShard {
      */
     private final TimelineGaugeCounter numOffsetsTimelineGaugeCounter;
 
-    /**
-     * The number of classic groups metric counter.
-     */
-    private final TimelineGaugeCounter numClassicGroupsTimelineCounter;
 
     /**
      * The topic partition.
@@ -96,7 +92,6 @@ public class GroupCoordinatorMetricsShard implements CoordinatorMetricsShard {
     ) {
         Objects.requireNonNull(snapshotRegistry);
         numOffsetsTimelineGaugeCounter = new TimelineGaugeCounter(new TimelineLong(snapshotRegistry), new AtomicLong(0));
-        numClassicGroupsTimelineCounter = new TimelineGaugeCounter(new TimelineLong(snapshotRegistry), new AtomicLong(0));
 
         this.classicGroupGauges = Map.of();
         this.consumerGroupGauges = Map.of();
@@ -283,11 +278,6 @@ public class GroupCoordinatorMetricsShard implements CoordinatorMetricsShard {
 
     @Override
     public void commitUpTo(long offset) {
-        synchronized (numClassicGroupsTimelineCounter.timelineLong) {
-            long value = numClassicGroupsTimelineCounter.timelineLong.get(offset);
-            numClassicGroupsTimelineCounter.atomicLong.set(value);
-        }
-
         synchronized (numOffsetsTimelineGaugeCounter.timelineLong) {
             long value = numOffsetsTimelineGaugeCounter.timelineLong.get(offset);
             numOffsetsTimelineGaugeCounter.atomicLong.set(value);

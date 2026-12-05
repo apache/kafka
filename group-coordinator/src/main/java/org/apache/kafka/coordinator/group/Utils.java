@@ -33,12 +33,15 @@ import com.dynatrace.hash4j.hashing.Hashing;
 import com.google.re2j.Pattern;
 import com.google.re2j.PatternSyntaxException;
 
+import org.slf4j.Logger;
+
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -94,10 +97,40 @@ public class Utils {
     }
 
     /**
+     * @return The provided assignment with epochs as a String.
+     *
+     * Example:
+     * [topicid1-0@5, topicid1-1@5, topicid2-0@3, topicid2-1@3]
+     */
+    public static String assignmentWithEpochsToString(
+        Map<Uuid, Map<Integer, Integer>> assignmentWithEpochs
+    ) {
+        StringBuilder builder = new StringBuilder("[");
+        Iterator<Map.Entry<Uuid, Map<Integer, Integer>>> topicsIterator = assignmentWithEpochs.entrySet().iterator();
+        while (topicsIterator.hasNext()) {
+            Map.Entry<Uuid, Map<Integer, Integer>> entry = topicsIterator.next();
+            Iterator<Map.Entry<Integer, Integer>> partitionsIterator = entry.getValue().entrySet().iterator();
+            while (partitionsIterator.hasNext()) {
+                Map.Entry<Integer, Integer> partitionEpoch = partitionsIterator.next();
+                builder.append(entry.getKey());
+                builder.append("-");
+                builder.append(partitionEpoch.getKey());
+                builder.append("@");
+                builder.append(partitionEpoch.getValue());
+                if (partitionsIterator.hasNext() || topicsIterator.hasNext()) {
+                    builder.append(", ");
+                }
+            }
+        }
+        builder.append("]");
+        return builder.toString();
+    }
+
+    /**
      * Decrements value by 1; returns null when reaching zero. This helper is
      * meant to be used with Map#compute.
      */
-    public static Integer decValue(String key, Integer value) {
+    public static Integer decValue(Object key, Integer value) {
         if (value == null) return null;
         return value == 1 ? null : value - 1;
     }
@@ -105,7 +138,7 @@ public class Utils {
     /**
      * Increments value by 1; This helper is meant to be used with Map#compute.
      */
-    public static Integer incValue(String key, Integer value) {
+    public static Integer incValue(Object key, Integer value) {
         return value == null ? 1 : value + 1;
     }
 
@@ -157,26 +190,6 @@ public class Utils {
     }
 
     /**
-     * Converts a map of topic id and partition set to a ConsumerProtocolAssignment.
-     *
-     * @param consumerProtocolAssignment The ConsumerProtocolAssignment.
-     * @param metadataImage              The Metadata image.
-     * @return The converted map.
-     */
-    public static Map<Uuid, Set<Integer>> toTopicPartitionMap(
-        ConsumerProtocolAssignment consumerProtocolAssignment,
-        CoordinatorMetadataImage metadataImage
-    ) {
-        Map<Uuid, Set<Integer>> topicPartitionMap = new HashMap<>();
-        consumerProtocolAssignment.assignedPartitions().forEach(topicPartition -> {
-            metadataImage.topicMetadata(topicPartition.topic()).ifPresent(topicMetadata -> {
-                topicPartitionMap.put(topicMetadata.id(), new HashSet<>(topicPartition.partitions()));
-            });
-        });
-        return topicPartitionMap;
-    }
-
-    /**
      * Converts a ConsumerProtocolSubscription.TopicPartitionCollection to a list of ConsumerGroupHeartbeatRequestData.TopicPartitions.
      *
      * @param topicPartitionCollection The TopicPartitionCollection to convert.
@@ -201,17 +214,79 @@ public class Utils {
     }
 
     /**
-     * Creates a map of topic id and partition set from a list of consumer group TopicPartitions.
+     * Creates a map of topic id and partition with assignment epochs from a list of consumer group TopicPartitions.
      *
-     * @param topicPartitionsList   The list of TopicPartitions.
-     * @return a map of topic id and partition set.
+     * @param log The logger to use for logging errors.
+     * @param groupId The group id for logging context.
+     * @param topicPartitions The list of TopicPartitions.
+     * @param defaultEpoch The default epoch to use when the epoch information is not available for a partition.
+     * @return a map of topic id and partitions with assignment epochs.
      */
-    public static Map<Uuid, Set<Integer>> assignmentFromTopicPartitions(
-        List<ConsumerGroupCurrentMemberAssignmentValue.TopicPartitions> topicPartitionsList
+    public static Map<Uuid, Map<Integer, Integer>> assignmentFromTopicPartitions(
+        Logger log,
+        String groupId,
+        List<ConsumerGroupCurrentMemberAssignmentValue.TopicPartitions> topicPartitions,
+        int defaultEpoch
     ) {
-        return topicPartitionsList.stream().collect(Collectors.toMap(
-            ConsumerGroupCurrentMemberAssignmentValue.TopicPartitions::topicId,
-            topicPartitions -> Collections.unmodifiableSet(new HashSet<>(topicPartitions.partitions()))));
+        // For legacy static member, the defaultEpoch could be -2 (LEAVE_GROUP_STATIC_MEMBER_EPOCH).
+        // But we want to ensure the default memberEpoch assigned is non-negative.
+        int adjustedDefaultEpoch = Math.max(defaultEpoch, 0);
+        Map<Uuid, Map<Integer, Integer>> assignmentWithEpochs = new HashMap<>();
+
+        for (ConsumerGroupCurrentMemberAssignmentValue.TopicPartitions tp : topicPartitions) {
+            Map<Integer, Integer> partitionEpochs = new HashMap<>();
+            List<Integer> partitions = tp.partitions();
+            List<Integer> epochs = tp.assignmentEpochs();
+
+            if (epochs != null && epochs.size() == partitions.size()) {
+                for (int i = 0; i < partitions.size(); i++) {
+                    partitionEpochs.put(partitions.get(i), epochs.get(i));
+                }
+            } else {
+                if (epochs != null) {
+                    log.error("[GroupId {}] Size of assignment epochs {} is not equal to partitions {} for topic {}. " +
+                            "Using default epoch {} for all partitions.",
+                        groupId, epochs.size(), partitions.size(), tp.topicId(), adjustedDefaultEpoch);
+                }
+                for (Integer partition : partitions) {
+                    partitionEpochs.put(partition, adjustedDefaultEpoch);
+                }
+            }
+
+            assignmentWithEpochs.put(tp.topicId(), Collections.unmodifiableMap(partitionEpochs));
+        }
+        return Collections.unmodifiableMap(assignmentWithEpochs);
+    }
+
+    /**
+     * Adds the given assignment epoch to an assignment without epochs.
+     */
+    public static Map<Uuid, Map<Integer, Integer>> toAssignmentWithEpochs(
+        Map<Uuid, Set<Integer>> assignment,
+        int epoch
+    ) {
+        Map<Uuid, Map<Integer, Integer>> result = new HashMap<>();
+        for (Map.Entry<Uuid, Set<Integer>> entry : assignment.entrySet()) {
+            Map<Integer, Integer> partitionEpochs = new HashMap<>();
+            for (Integer partition : entry.getValue()) {
+                partitionEpochs.put(partition, epoch);
+            }
+            result.put(entry.getKey(), Collections.unmodifiableMap(partitionEpochs));
+        }
+        return Collections.unmodifiableMap(result);
+    }
+
+    /**
+     * Discards the assignment epochs from an assignment with epochs.
+     */
+    public static Map<Uuid, Set<Integer>> toAssignmentWithoutEpochs(
+        Map<Uuid, Map<Integer, Integer>> assignmentWithEpochs
+    ) {
+        Map<Uuid, Set<Integer>> result = new HashMap<>();
+        for (Map.Entry<Uuid, Map<Integer, Integer>> entry : assignmentWithEpochs.entrySet()) {
+            result.put(entry.getKey(), Collections.unmodifiableSet(new HashSet<>(entry.getValue().keySet())));
+        }
+        return Collections.unmodifiableMap(result);
     }
 
     /**
@@ -268,22 +343,6 @@ public class Utils {
         String error
     ) throws InvalidRequestException {
         if (value == null || !value.isEmpty()) {
-            throw new InvalidRequestException(error);
-        }
-    }
-
-    /**
-     * Throws an InvalidRequestException if the value is not null and non-empty.
-     *
-     * @param value The value.
-     * @param error The error message.
-     * @throws InvalidRequestException
-     */
-    static void throwIfNotNullOrEmpty(
-        Collection<?> value,
-        String error
-    ) throws InvalidRequestException {
-        if (value != null && !value.isEmpty()) {
             throw new InvalidRequestException(error);
         }
     }
@@ -425,5 +484,43 @@ public class Utils {
         }
 
         return hasher.getAsLong();
+    }
+
+    /**
+     * Constructs a HashMap that can hold the expected number of mappings without resizing. This is
+     * equivalent to HashMap.newHashMap which is introduced in Java 19.
+     * @param numMappings The expected number of mappings.
+     * @return The newly created map.
+     */
+    public static <K, V> HashMap<K, V> newHashMap(int numMappings) {
+        return new HashMap<>(hashCapacity(numMappings));
+    }
+
+    /**
+     * Constructs a HashSet that can hold the expected number of elements without resizing. This is
+     * equivalent to HashSet.newHashSet which is introduced in Java 19.
+     * @param numElements The expected number of elements.
+     * @return The newly created set.
+     */
+    public static <E> HashSet<E> newHashSet(int numElements) {
+        return new HashSet<>(hashCapacity(numElements));
+    }
+
+    /**
+     * Constructs a LinkedHashSet that can hold the expected number of elements without resizing.
+     * This is equivalent to LinkedHashSet.newLinkedHashSet which is introduced in Java 19.
+     * @param numElements The expected number of elements.
+     * @return The newly created set.
+     */
+    public static <E> LinkedHashSet<E> newLinkedHashSet(int numElements) {
+        return new LinkedHashSet<>(hashCapacity(numElements));
+    }
+
+    /**
+     * @return The smallest initial capacity of a HashMap or HashSet, with the default load factor
+     * of 0.75, that holds the given number of entries without resizing.
+     */
+    static int hashCapacity(int numEntries) {
+        return (int) Math.ceil(numEntries / 0.75);
     }
 }

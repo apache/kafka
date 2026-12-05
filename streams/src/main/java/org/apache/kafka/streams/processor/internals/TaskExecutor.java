@@ -21,8 +21,8 @@ import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.TimeoutException;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.streams.errors.StreamsException;
 import org.apache.kafka.streams.errors.TaskCorruptedException;
 import org.apache.kafka.streams.errors.TaskMigratedException;
@@ -31,7 +31,6 @@ import org.apache.kafka.streams.processor.TaskId;
 import org.slf4j.Logger;
 
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -66,20 +65,11 @@ public class TaskExecutor {
      */
     int process(final int maxNumRecords, final Time time) {
         int totalProcessed = 0;
-        Task lastProcessed = null;
 
-        for (final Task task : tasks.activeTasks()) {
+        for (final StreamTask task : tasks.activeInitializedTasks()) {
             final long now = time.milliseconds();
-            try {
-                if (executionMetadata.canProcessTask(task, now)) {
-                    lastProcessed = task;
-                    totalProcessed += processTask(task, maxNumRecords, now, time);
-                }
-            } catch (final Throwable t) {
-                executionMetadata.registerTaskError(task, t, now);
-                executionMetadata.removeTaskFromSuccessfullyProcessedBeforeClosing(lastProcessed);
-                commitSuccessfullyProcessedTasks();
-                throw t;
+            if (executionMetadata.canProcessTask(task, now)) {
+                totalProcessed += processTask(task, maxNumRecords, now, time);
             }
         }
 
@@ -95,11 +85,6 @@ public class TaskExecutor {
             while (processed < maxNumRecords && task.process(now)) {
                 task.clearTaskTimeout();
                 processed++;
-            }
-            // TODO: enable regardless of whether using named topologies
-            if (processed > 0 && executionMetadata.hasNamedTopologies() && executionMetadata.processingMode() != EXACTLY_ONCE_V2) {
-                log.trace("Successfully processed task {}", task.id());
-                executionMetadata.addToSuccessfullyProcessed(task);
             }
         } catch (final TimeoutException timeoutException) {
             // TODO consolidate TimeoutException retries with general error handling
@@ -124,6 +109,8 @@ public class TaskExecutor {
         } finally {
             now = time.milliseconds();
             task.recordProcessBatchTime(now - then);
+            // record terminal e2e latency for the batch against this single end-of-batch time
+            task.maybeFlushTerminalE2ELatency(now);
         }
         return processed;
     }
@@ -136,7 +123,7 @@ public class TaskExecutor {
      * @param consumedOffsetsAndMetadata an empty map that will be filled in with the prepared offsets
      * @return number of committed offsets, or -1 if we are in the middle of a rebalance and cannot commit
      */
-    int commitTasksAndMaybeUpdateCommittableOffsets(final Collection<Task> tasksToCommit,
+    int commitTasksAndMaybeUpdateCommittableOffsets(final Collection<? extends Task> tasksToCommit,
                                                     final Map<Task, Map<TopicPartition, OffsetAndMetadata>> consumedOffsetsAndMetadata) {
         int committed = 0;
         for (final Task task : tasksToCommit) {
@@ -233,26 +220,14 @@ public class TaskExecutor {
 
     private void updateTaskCommitMetadata(final Map<TopicPartition, OffsetAndMetadata> allOffsets) {
         if (!allOffsets.isEmpty()) {
-            for (final Task task : tasks.activeTasks()) {
-                if (task instanceof StreamTask) {
-                    for (final TopicPartition topicPartition : task.inputPartitions()) {
-                        if (allOffsets.containsKey(topicPartition)) {
-                            ((StreamTask) task).updateCommittedOffsets(topicPartition, allOffsets.get(topicPartition).offset());
-                        }
+            for (final StreamTask task : tasks.activeInitializedTasks()) {
+                for (final TopicPartition topicPartition : task.inputPartitions()) {
+                    if (allOffsets.containsKey(topicPartition)) {
+                        task.updateCommittedOffsets(topicPartition, allOffsets.get(topicPartition).offset());
                     }
                 }
             }
         }
-    }
-
-    private void commitSuccessfullyProcessedTasks() {
-        if (!executionMetadata.successfullyProcessed().isEmpty()) {
-            log.info("Streams encountered an error when processing tasks." +
-                " Will commit all previously successfully processed tasks {}",
-                executionMetadata.successfullyProcessed().stream().map(Task::id));
-            commitTasksAndMaybeUpdateCommittableOffsets(executionMetadata.successfullyProcessed(), new HashMap<>());
-        }
-        executionMetadata.clearSuccessfullyProcessed();
     }
 
     /**
@@ -261,7 +236,7 @@ public class TaskExecutor {
     int punctuate() {
         int punctuated = 0;
 
-        for (final Task task : tasks.activeTasks()) {
+        for (final StreamTask task : tasks.activeInitializedTasks()) {
             try {
                 if (executionMetadata.canPunctuateTask(task)) {
                     if (task.maybePunctuateStreamTime()) {

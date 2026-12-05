@@ -16,8 +16,6 @@
  */
 package org.apache.kafka.coordinator.transaction;
 
-import kafka.coordinator.transaction.TransactionLog;
-
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
@@ -28,17 +26,17 @@ import org.apache.kafka.common.protocol.types.RawTaggedField;
 import org.apache.kafka.common.protocol.types.Schema;
 import org.apache.kafka.common.protocol.types.Struct;
 import org.apache.kafka.common.protocol.types.Type;
-import org.apache.kafka.common.record.MemoryRecords;
-import org.apache.kafka.common.record.RecordBatch;
-import org.apache.kafka.common.record.SimpleRecord;
+import org.apache.kafka.common.record.internal.MemoryRecords;
+import org.apache.kafka.common.record.internal.RecordBatch;
+import org.apache.kafka.common.record.internal.SimpleRecord;
 import org.apache.kafka.coordinator.transaction.generated.TransactionLogKey;
 import org.apache.kafka.coordinator.transaction.generated.TransactionLogValue;
+import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
-import java.nio.ByteBuffer;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -52,8 +50,8 @@ import static org.apache.kafka.server.common.TransactionVersion.LATEST_PRODUCTIO
 import static org.apache.kafka.server.common.TransactionVersion.TV_0;
 import static org.apache.kafka.server.common.TransactionVersion.TV_2;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 class TransactionLogTest {
@@ -66,18 +64,6 @@ class TransactionLogTest {
         new TopicPartition("topic2", 2)
     );
 
-    private sealed interface TxnKeyResult {
-        record UnknownVersion(short version) implements TxnKeyResult { }
-        record TransactionalId(String id) implements TxnKeyResult { }
-    }
-
-    private static TxnKeyResult readTxnRecordKey(ByteBuffer buf) {
-        var e = TransactionLog.readTxnRecordKey(buf);
-        return e.isLeft()
-            ? new TxnKeyResult.UnknownVersion((Short) e.left().get())
-            : new TxnKeyResult.TransactionalId(e.right().get());
-    }
-
     private static TransactionMetadata TransactionMetadata(TransactionState state) {
         return new TransactionMetadata(
             "transactionalId",
@@ -85,6 +71,7 @@ class TransactionLogTest {
             RecordBatch.NO_PRODUCER_ID,
             RecordBatch.NO_PRODUCER_ID,
             (short) 0,
+            RecordBatch.NO_PRODUCER_EPOCH,
             RecordBatch.NO_PRODUCER_EPOCH,
             1000,
             state,
@@ -123,12 +110,12 @@ class TransactionLogTest {
             txnMetadata.addPartitions(topicPartitions);
         }
 
-        var record = MemoryRecords.withRecords(Compression.NONE, new SimpleRecord(
+        var record = TestUtils.records(MemoryRecords.withRecords(Compression.NONE, new SimpleRecord(
             TransactionLog.keyToBytes(txnMetadata.transactionalId()),
             TransactionLog.valueToBytes(txnMetadata.prepareNoTransit(), TV_2)
-        )).records().iterator().next();
-        var txnIdResult = assertInstanceOf(TxnKeyResult.TransactionalId.class, readTxnRecordKey(record.key()));
-        var deserialized = TransactionLog.readTxnRecordValue(txnIdResult.id(), record.value()).get();
+        ))).iterator().next();
+        var readResult = assertInstanceOf(TransactionLog.TxnRecord.class, TransactionLog.read(record.key(), record.value()));
+        var deserialized = readResult.metadata();
 
         assertEquals(txnMetadata.producerId(), deserialized.producerId());
         assertEquals(txnMetadata.producerEpoch(), deserialized.producerEpoch());
@@ -143,15 +130,88 @@ class TransactionLogTest {
     }
   
     @Test
+    void shouldRoundTripPreviousAndNextProducerIds() {
+        var txnTransitMetadata = new TxnTransitMetadata(
+            200L,       // producerId
+            100L,       // prevProducerId
+            201L,       // nextProducerId
+            (short) 5,  // producerEpoch
+            (short) 4,  // lastProducerEpoch
+            RecordBatch.NO_PRODUCER_EPOCH, // nextProducerEpoch
+            1000,       // txnTimeoutMs
+            TransactionState.PREPARE_COMMIT,
+            new HashSet<>(Set.of(new TopicPartition("topic", 0))),
+            0L,         // txnStartTimestamp
+            0L,         // txnLastUpdateTimestamp
+            TV_2
+        );
+
+        // Serialize to bytes and deserialize the raw TransactionLogValue
+        var bytes = TransactionLog.valueToBytes(txnTransitMetadata, TV_2);
+        var buffer = wrap(bytes);
+        buffer.getShort(); // skip version prefix
+        var value = new TransactionLogValue(new ByteBufferAccessor(buffer), (short) 1);
+
+        assertEquals(4, value.lastProducerEpoch());
+        assertEquals(200L, value.producerId());
+        assertEquals(100L, value.previousProducerId());
+        assertEquals(201L, value.nextProducerId());
+    }
+
+    @Test
+    void shouldNotPersistProducerIdsAtVersion0() {
+        // Version 0 is non-flexible, so tagged fields (previousProducerId,
+        // nextProducerId, lastProducerEpoch) cannot be written. They fall back to defaults (-1).
+        var txnTransitMetadata = new TxnTransitMetadata(
+            200L,       // producerId
+            100L,       // prevProducerId — not persisted at v0
+            201L,       // nextProducerId — not persisted at v0
+            (short) 5,  // producerEpoch
+            (short) 4,  // lastProducerEpoch - not persisted at v0
+            RecordBatch.NO_PRODUCER_EPOCH, // nextProducerEpoch
+            1000,       // txnTimeoutMs
+            TransactionState.PREPARE_COMMIT,
+            new HashSet<>(Set.of(new TopicPartition("topic", 0))),
+            0L,         // txnStartTimestamp
+            0L,         // txnLastUpdateTimestamp
+            TV_0
+        );
+
+        var record = TestUtils.records(MemoryRecords.withRecords(Compression.NONE, new SimpleRecord(
+            TransactionLog.keyToBytes("transactionalId"),
+            TransactionLog.valueToBytes(txnTransitMetadata, TV_0)
+        ))).iterator().next();
+        var readResult = assertInstanceOf(TransactionLog.TxnRecord.class, TransactionLog.read(record.key(), record.value()));
+        var deserialized = readResult.metadata();
+
+        assertEquals(RecordBatch.NO_PRODUCER_EPOCH, deserialized.lastProducerEpoch());
+        assertEquals(200L, deserialized.producerId());
+        assertEquals(-1L, deserialized.prevProducerId());
+    }
+
+    @Test
     void testSerializeTransactionLogValueToHighestNonFlexibleVersion() {
-        var txnTransitMetadata = new TxnTransitMetadata(1L, 1L, 1L, (short) 1, (short) 1, 1000, TransactionState.COMPLETE_COMMIT, new HashSet<>(), 500L, 500L, TV_0);
+        var txnTransitMetadata = new TxnTransitMetadata(1L, 1L, 1L, (short) 1, (short) 1, RecordBatch.NO_PRODUCER_EPOCH, 1000, TransactionState.COMPLETE_COMMIT, new HashSet<>(), 500L, 500L, TV_0);
         var txnLogValueBuffer = wrap(TransactionLog.valueToBytes(txnTransitMetadata, TV_0));
         assertEquals(TV_0.transactionLogValueVersion(), txnLogValueBuffer.getShort());
     }
 
     @Test
+    void testSerializeClientTransactionVersionToNonFlexibleVersion() {
+        // ClientTransactionVersion is a tagged field, it can only be written at the flexible version and
+        // falls back to the default (TV_0) at the non-flexible version, like the other tagged fields.
+        var txnTransitMetadata = new TxnTransitMetadata(1L, 1L, 1L, (short) 1, (short) 1, RecordBatch.NO_PRODUCER_EPOCH, 1000, TransactionState.COMPLETE_COMMIT, new HashSet<>(), 500L, 500L, TV_2);
+        var record = TestUtils.records(MemoryRecords.withRecords(Compression.NONE, new SimpleRecord(
+            TransactionLog.keyToBytes("transactionalId"),
+            TransactionLog.valueToBytes(txnTransitMetadata, TV_0)
+        ))).iterator().next();
+        var readResult = assertInstanceOf(TransactionLog.TxnRecord.class, TransactionLog.read(record.key(), record.value()));
+        assertEquals(TV_0, readResult.metadata().clientTransactionVersion());
+    }
+
+    @Test
     void testSerializeTransactionLogValueToFlexibleVersion() {
-        var txnTransitMetadata = new TxnTransitMetadata(1L, 1L, 1L, (short) 1, (short) 1, 1000, TransactionState.COMPLETE_COMMIT, new HashSet<>(), 500L, 500L, TV_2);
+        var txnTransitMetadata = new TxnTransitMetadata(1L, 1L, 1L, (short) 1, (short) 1, RecordBatch.NO_PRODUCER_EPOCH, 1000, TransactionState.COMPLETE_COMMIT, new HashSet<>(), 500L, 500L, TV_2);
         var txnLogValueBuffer = wrap(TransactionLog.valueToBytes(txnTransitMetadata, TV_2));
         assertEquals(TransactionLogValue.HIGHEST_SUPPORTED_VERSION, txnLogValueBuffer.getShort());
     }
@@ -165,17 +225,21 @@ class TransactionLogTest {
         var txnLogValue = new TransactionLogValue()
             .setProducerId(100)
             .setProducerEpoch((short) 50)
+            .setLastProducerEpoch((short) 49)
             .setTransactionStatus(TransactionState.COMPLETE_COMMIT.id())
             .setTransactionStartTimestampMs(750L)
             .setTransactionLastUpdateTimestampMs(1000L)
             .setTransactionTimeoutMs(500)
             .setTransactionPartitions(List.of(txnPartitions));
 
-        var serialized = MessageUtil.toVersionPrefixedByteBuffer((short) 1, txnLogValue);
-        var deserialized = TransactionLog.readTxnRecordValue("transactionId", serialized).get();
+        var keyBuffer = wrap(TransactionLog.keyToBytes("transactionId"));
+        var valueBuffer = MessageUtil.toVersionPrefixedByteBuffer((short) 1, txnLogValue);
+        var readResult = assertInstanceOf(TransactionLog.TxnRecord.class, TransactionLog.read(keyBuffer, valueBuffer));
+        var deserialized = readResult.metadata();
 
         assertEquals(100, deserialized.producerId());
         assertEquals(50, deserialized.producerEpoch());
+        assertEquals(49, deserialized.lastProducerEpoch());
         assertEquals(TransactionState.COMPLETE_COMMIT, deserialized.state());
         assertEquals(750L, deserialized.txnStartTimestamp());
         assertEquals(1000L, deserialized.txnLastUpdateTimestamp());
@@ -184,6 +248,52 @@ class TransactionLogTest {
         var actualTxnPartitions = deserialized.topicPartitions();
         assertEquals(1, actualTxnPartitions.size());
         assertTrue(actualTxnPartitions.contains(new TopicPartition("topic", 0)));
+    }
+
+    @Test
+    void testAllPersistedFieldsRoundTrip() {
+        // Test that all persisted fields can be written and read back correctly.
+
+        var partitionsWithData = Set.of(
+            new TopicPartition("topic-a", 0),
+            new TopicPartition("topic-a", 1),
+            new TopicPartition("topic-b", 2)
+        );
+        var txnTransitMetadataWithPartitions = new TxnTransitMetadata(
+            100L,                           // producerId
+            50L,                            // prevProducerId
+            200L,                           // nextProducerId
+            (short) 5,                      // producerEpoch
+            (short) 3,                      // lastProducerEpoch
+            (short) 10,                     // nextProducerEpoch
+            1000,                           // txnTimeoutMs
+            TransactionState.PREPARE_COMMIT, // state
+            new HashSet<>(partitionsWithData), // topicPartitions
+            500L,                           // txnStartTimestamp
+            750L,                           // txnLastUpdateTimestamp
+            TV_2                            // clientTransactionVersion
+        );
+
+        var recordWithPartitions = TestUtils.records(MemoryRecords.withRecords(Compression.NONE, new SimpleRecord(
+            TransactionLog.keyToBytes("test-txn-id"),
+            TransactionLog.valueToBytes(txnTransitMetadataWithPartitions, TV_2)
+        ))).iterator().next();
+        var readResultWithPartitions = assertInstanceOf(TransactionLog.TxnRecord.class,
+            TransactionLog.read(recordWithPartitions.key(), recordWithPartitions.value()));
+        var deserializedWithPartitions = readResultWithPartitions.metadata();
+
+        assertEquals(100L, deserializedWithPartitions.producerId());
+        assertEquals(50L, deserializedWithPartitions.prevProducerId());
+        assertEquals(200L, deserializedWithPartitions.nextProducerId());
+        assertEquals((short) 5, deserializedWithPartitions.producerEpoch());
+        assertEquals((short) 3, deserializedWithPartitions.lastProducerEpoch());
+        assertEquals((short) 10, deserializedWithPartitions.nextProducerEpoch());
+        assertEquals(TransactionState.PREPARE_COMMIT, deserializedWithPartitions.state());
+        assertEquals(1000, deserializedWithPartitions.txnTimeoutMs());
+        assertEquals(500L, deserializedWithPartitions.txnStartTimestamp());
+        assertEquals(750L, deserializedWithPartitions.txnLastUpdateTimestamp());
+        assertEquals(partitionsWithData, deserializedWithPartitions.topicPartitions());
+        assertEquals(TV_2, deserializedWithPartitions.clientTransactionVersion());
     }
 
     @Test
@@ -253,11 +363,11 @@ class TransactionLogTest {
 
         // Read the buffer with readTxnRecordValue.
         buffer.rewind();
-        var txnMetadata = TransactionLog.readTxnRecordValue("transaction-id", buffer);
-        
-        assertFalse(txnMetadata.isEmpty(), "Expected transaction metadata but got none");
+        var keyBuffer = wrap(TransactionLog.keyToBytes("transaction-id"));
+        var readResult = assertInstanceOf(TransactionLog.TxnRecord.class, TransactionLog.read(keyBuffer, buffer));
+        var metadata = readResult.metadata();
 
-        var metadata = txnMetadata.get();
+        assertNotNull(metadata, "Expected transaction metadata but got none");
         assertEquals(1000L, metadata.producerId());
         assertEquals(100, metadata.producerEpoch());
         assertEquals(1000, metadata.txnTimeoutMs());
@@ -268,16 +378,24 @@ class TransactionLogTest {
     }
 
     @Test
-    void testReadTxnRecordKeyCanReadUnknownMessage() {
-        var unknownRecord = MessageUtil.toVersionPrefixedBytes(Short.MAX_VALUE, new TransactionLogKey());
-        var result = readTxnRecordKey(wrap(unknownRecord));
-        
-        var uv = assertInstanceOf(TxnKeyResult.UnknownVersion.class, result);
-        assertEquals(Short.MAX_VALUE, uv.version());
+    void testReadReturnsUnknownKeyVersionForInvalidKey() {
+        var unknownKeyBuffer = MessageUtil.toVersionPrefixedByteBuffer(Short.MAX_VALUE, new TransactionLogKey());
+        var readResult = assertInstanceOf(TransactionLog.UnknownKeyVersion.class, TransactionLog.read(unknownKeyBuffer, null));
+        assertEquals(Short.MAX_VALUE, readResult.version());
     }
-   
+
     @Test
-    void shouldReturnEmptyWhenForTombstoneRecord() {
-        assertTrue(TransactionLog.readTxnRecordValue("transaction-id", null).isEmpty());
+    void testReadReturnsUnknownValueVersionForInvalidValue() {
+        var keyBuffer = wrap(TransactionLog.keyToBytes("transaction-id"));
+        var unknownValueBuffer = MessageUtil.toVersionPrefixedByteBuffer(Short.MAX_VALUE, new TransactionLogValue());
+        var readResult = assertInstanceOf(TransactionLog.UnknownValueVersion.class, TransactionLog.read(keyBuffer, unknownValueBuffer));
+        assertEquals(Short.MAX_VALUE, readResult.version());
+    }
+
+    @Test
+    void shouldReturnTxnTombstoneForNullValue() {
+        var keyBuffer = wrap(TransactionLog.keyToBytes("transaction-id"));
+        var readResult = assertInstanceOf(TransactionLog.TxnTombstone.class, TransactionLog.read(keyBuffer, null));
+        assertEquals("transaction-id", readResult.transactionId());
     }
 }

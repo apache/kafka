@@ -17,7 +17,6 @@
 
 package org.apache.kafka.common.test;
 
-import kafka.server.BrokerServer;
 import kafka.server.ControllerServer;
 import kafka.server.KafkaBroker;
 
@@ -25,7 +24,6 @@ import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.NewTopic;
-import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.GroupProtocol;
@@ -35,13 +33,12 @@ import org.apache.kafka.clients.consumer.ShareConsumer;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerConfig;
-import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.acl.AccessControlEntry;
 import org.apache.kafka.common.acl.AclBindingFilter;
 import org.apache.kafka.common.config.SaslConfigs;
-import org.apache.kafka.common.errors.LeaderNotAvailableException;
-import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
+import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
+import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
@@ -53,26 +50,20 @@ import org.apache.kafka.common.test.api.Type;
 import org.apache.kafka.server.authorizer.Authorizer;
 import org.apache.kafka.server.fault.FaultHandlerException;
 import org.apache.kafka.storage.internals.checkpoint.OffsetCheckpointFile;
-import org.apache.kafka.storage.internals.log.UnifiedLog;
 
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
-
-import scala.jdk.javaapi.CollectionConverters;
 
 import static org.apache.kafka.clients.consumer.GroupProtocol.CLASSIC;
 import static org.apache.kafka.clients.consumer.GroupProtocol.CONSUMER;
@@ -152,7 +143,7 @@ public interface ClusterInstance {
         props.putIfAbsent(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
         props.putIfAbsent(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
         props.putIfAbsent(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers());
-        return new KafkaProducer<>(setClientSaslConfig(props));
+        return new KafkaProducer<>(setClientSaslConfig(setClientSslConfig(props)));
     }
 
     default <K, V> Producer<K, V> producer() {
@@ -166,7 +157,7 @@ public interface ClusterInstance {
         props.putIfAbsent(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
         props.putIfAbsent(ConsumerConfig.GROUP_ID_CONFIG, "group_" + TestUtils.randomString(5));
         props.putIfAbsent(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers());
-        return new KafkaConsumer<>(setClientSaslConfig(props));
+        return new KafkaConsumer<>(setClientSaslConfig(setClientSslConfig(props)));
     }
 
     default <K, V> Consumer<K, V> consumer() {
@@ -191,7 +182,7 @@ public interface ClusterInstance {
         }
         props.putIfAbsent(ConsumerConfig.GROUP_ID_CONFIG, "group_" + TestUtils.randomString(5));
         props.putIfAbsent(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers());
-        return new KafkaShareConsumer<>(setClientSaslConfig(props), keyDeserializer, valueDeserializer);
+        return new KafkaShareConsumer<>(setClientSaslConfig(setClientSslConfig(props)), keyDeserializer, valueDeserializer);
     }
 
     default Admin admin(Map<String, Object> configs, boolean usingBootstrapControllers) {
@@ -203,24 +194,38 @@ public interface ClusterInstance {
             props.putIfAbsent(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers());
             props.remove(AdminClientConfig.BOOTSTRAP_CONTROLLERS_CONFIG);
         }
-        return Admin.create(setClientSaslConfig(props));
+        return Admin.create(setClientSaslConfig(setClientSslConfig(props)));
     }
 
     default Map<String, Object> setClientSaslConfig(Map<String, Object> configs) {
         Map<String, Object> props = new HashMap<>(configs);
         if (config().brokerSecurityProtocol() == SecurityProtocol.SASL_PLAINTEXT) {
+            String mechanism = clientSaslMechanism();
             props.putIfAbsent(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, SecurityProtocol.SASL_PLAINTEXT.name);
-            props.putIfAbsent(SaslConfigs.SASL_MECHANISM, "PLAIN");
-            props.putIfAbsent(
-                SaslConfigs.SASL_JAAS_CONFIG,
-                String.format(
-                    "org.apache.kafka.common.security.plain.PlainLoginModule required username=\"%s\" password=\"%s\";",
-                    JaasUtils.KAFKA_PLAIN_ADMIN, JaasUtils.KAFKA_PLAIN_ADMIN_PASSWORD
-                )
-            );
+            props.putIfAbsent(SaslConfigs.SASL_MECHANISM, mechanism);
+            if (mechanism.equalsIgnoreCase("PLAIN")) {
+                props.putIfAbsent(
+                    SaslConfigs.SASL_JAAS_CONFIG,
+                    String.format(
+                        "org.apache.kafka.common.security.plain.PlainLoginModule required username=\"%s\" password=\"%s\";",
+                        JaasUtils.KAFKA_PLAIN_ADMIN, JaasUtils.KAFKA_PLAIN_ADMIN_PASSWORD
+                    )
+                );
+            }
         }
         return props;
     }
+
+    default String clientSaslMechanism() {
+        String mechanisms = config().serverProperties().get(BrokerSecurityConfigs.SASL_ENABLED_MECHANISMS_CONFIG);
+        if (mechanisms == null) return "PLAIN";
+        for (String m : mechanisms.split(",")) {
+            if (m.trim().equalsIgnoreCase("PLAIN")) return "PLAIN";
+        }
+        return mechanisms.split(",")[0].trim();
+    }
+
+    Map<String, Object> setClientSslConfig(Map<String, Object> configs);
 
     default Admin admin(Map<String, Object> configs) {
         return admin(configs, false);
@@ -263,8 +268,23 @@ public interface ClusterInstance {
 
     void startBroker(int brokerId);
 
+    void restartBroker(int brokerId, Map<String, Object> propOverrides);
+
+    void restartBrokersWithSwappedClientListenerPorts(int brokerId1, int brokerId2);
+
     //---------------------------[wait]---------------------------//
 
+    /**
+     * Waits for topic deletion to propagate to all live brokers.
+     *
+     * <p>Also verifies that partition 0 has no online replica, is absent from log managers
+     * and cleaner checkpoints, and has no active log directories. These directories are
+     * soft-deleted by renaming them with a unique ID and a {@link org.apache.kafka.storage.internals.log.LogFileUtils#DELETE_DIR_SUFFIX DELETE_DIR_SUFFIX} suffix.
+     * Physical file cleanup happens asynchronously and is not awaited.
+     *
+     * @param topic The name of the deleted topic
+     * @throws InterruptedException If the wait is interrupted
+     */
     default void waitTopicDeletion(String topic) throws InterruptedException {
         Collection<KafkaBroker> brokers = aliveBrokers().values();
         // wait for metadata
@@ -273,7 +293,7 @@ public interface ClusterInstance {
                 broker -> broker.metadataCache().numPartitions(topic).isEmpty()),
                 60000L, topic + " metadata not propagated after 60000 ms");
 
-        ensureConsistentMetadata(brokers, controllers().values());
+        ensureConsistentMetadata();
 
         TopicPartition topicPartition = new TopicPartition(topic, 0);
 
@@ -289,7 +309,7 @@ public interface ClusterInstance {
 
         // Ensure that the topic is removed from all cleaner offsets
         TestUtils.waitForCondition(() -> brokers.stream().allMatch(broker -> {
-            List<File> liveLogDirs = CollectionConverters.asJava(broker.logManager().liveLogDirs());
+            Collection<File> liveLogDirs = broker.logManager().liveLogDirs();
             return liveLogDirs.stream().allMatch(logDir -> {
                 OffsetCheckpointFile checkpointFile;
                 try {
@@ -306,24 +326,32 @@ public interface ClusterInstance {
                 broker.config().logDirs().stream().allMatch(logDir ->
                     !new File(logDir, topicPartition.topic() + "-" + topicPartition.partition()).exists())
         ), "Failed to soft-delete the data to a delete directory");
-
-        // Ensure that the topic directories are hard-deleted
-        TestUtils.waitForCondition(() -> brokers.stream().allMatch(broker ->
-                broker.config().logDirs().stream().allMatch(logDir ->
-                    Arrays.stream(Objects.requireNonNull(new File(logDir).list())).noneMatch(partitionDirectoryName ->
-                        partitionDirectoryName.startsWith(topicPartition.topic() + "-" + topicPartition.partition()) &&
-                            partitionDirectoryName.endsWith(UnifiedLog.DELETE_DIR_SUFFIX)))
-        ), "Failed to hard-delete the delete directory");
     }
 
-    default void createTopic(String topicName, int partitions, short replicas) throws InterruptedException {
+    default void createTopic(String topicName, int partitions, short replicas) {
         createTopic(topicName, partitions, replicas, Map.of());
     }
 
-    default void createTopic(String topicName, int partitions, short replicas, Map<String, String> props) throws InterruptedException {
+    default void createTopic(String topicName, int partitions, short replicas, Map<String, String> props) {
+        createTopicAndWait(new NewTopic(topicName, partitions, replicas).configs(props), partitions);
+    }
+
+    default void createTopicWithAssignment(String topicName, Map<Integer, List<Integer>> replicaAssignment) {
+        createTopicWithAssignment(topicName, replicaAssignment, Map.of());
+    }
+
+    default void createTopicWithAssignment(String topicName, Map<Integer, List<Integer>> replicaAssignment, Map<String, String> props) {
+        createTopicAndWait(new NewTopic(topicName, replicaAssignment).configs(props), replicaAssignment.size());
+    }
+
+    private void createTopicAndWait(NewTopic newTopic, int partitions) {
         try (Admin admin = admin()) {
-            admin.createTopics(List.of(new NewTopic(topicName, partitions, replicas).configs(props)));
-            waitTopicCreation(topicName, partitions);
+            admin.createTopics(List.of(newTopic)).all().get();
+            waitTopicCreation(newTopic.name(), partitions);
+        } catch (InterruptedException e) {
+            throw new InterruptException(e);
+        } catch (ExecutionException e) {
+            throw new RuntimeException("Failed to create topic " + newTopic.name(), e.getCause());
         }
     }
 
@@ -331,12 +359,15 @@ public interface ClusterInstance {
      * Deletes a topic and waits for the deletion to complete.
      *
      * @param topicName The name of the topic to delete
-     * @throws InterruptedException If the operation is interrupted
      */
-    default void deleteTopic(String topicName) throws InterruptedException, ExecutionException {
+    default void deleteTopic(String topicName) {
         try (Admin admin = admin()) {
-            admin.deleteTopics(List.of(topicName));
+            admin.deleteTopics(List.of(topicName)).all().get();
             waitTopicDeletion(topicName);
+        } catch (InterruptedException e) {
+            throw new InterruptException(e);
+        } catch (ExecutionException e) {
+            throw new RuntimeException("Failed to delete topic " + topicName, e.getCause());
         }
     }
 
@@ -353,21 +384,13 @@ public interface ClusterInstance {
             () -> brokers.stream().allMatch(broker -> broker.metadataCache().numPartitions(topic).filter(p -> p == partitions).isPresent()),
                 60000L, topic + " metadata not propagated after 60000 ms");
 
-        ensureConsistentMetadata(brokers, controllers().values());
+        ensureConsistentMetadata();
     }
 
-    default void ensureConsistentMetadata() throws InterruptedException  {
-        ensureConsistentMetadata(aliveBrokers().values(), controllers().values());
-    }
-
-    default void ensureConsistentMetadata(Collection<KafkaBroker> brokers, Collection<ControllerServer> controllers) throws InterruptedException  {
-        for (ControllerServer controller : controllers) {
-            long controllerOffset = controller.raftManager().replicatedLog().endOffset().offset() - 1;
-            TestUtils.waitForCondition(
-                () -> brokers.stream().allMatch(broker -> ((BrokerServer) broker).sharedServer().loader().lastAppliedOffset() >= controllerOffset),
-                60000L, "Timeout waiting for controller metadata propagating to brokers");
-        }
-    }
+    /**
+     * Waits until every broker in {@link #aliveBrokers()} has applied all metadata records in the controllers' logs.
+     */
+    void ensureConsistentMetadata() throws InterruptedException;
 
     default List<Authorizer> authorizers() {
         List<Authorizer> authorizers = new ArrayList<>();
@@ -390,64 +413,5 @@ public interface ClusterInstance {
                 return accessControlEntrySet.containsAll(entries) && entries.containsAll(accessControlEntrySet);
             }, "expected acls: " + entries + ", actual acls: " + actualEntries.get());
         }
-    }
-
-    /**
-     * Returns the broker id of leader partition.
-     */
-    default int getLeaderBrokerId(TopicPartition topicPartition) throws ExecutionException, InterruptedException {
-        try (var admin = admin()) {
-            String topic = topicPartition.topic();
-            TopicDescription description = admin.describeTopics(List.of(topic)).topicNameValues().get(topic).get();
-
-            return description.partitions().stream()
-                    .filter(tp -> tp.partition() == topicPartition.partition())
-                    .mapToInt(tp -> tp.leader().id())
-                    .findFirst()
-                    .orElseThrow(() -> new RuntimeException("Leader not found for tp " + topicPartition));
-        }
-    }
-
-    /**
-     * Wait for a leader to be elected or changed using the provided admin client.
-     */
-    default int waitUntilLeaderIsElectedOrChangedWithAdmin(Admin admin,
-                                                           String topic,
-                                                           int partitionNumber,
-                                                           long timeoutMs) throws Exception {
-        long startTime = System.currentTimeMillis();
-        TopicPartition topicPartition = new TopicPartition(topic, partitionNumber);
-
-        while (System.currentTimeMillis() < startTime + timeoutMs) {
-            try {
-                TopicDescription topicDescription = admin.describeTopics(List.of(topic))
-                        .allTopicNames().get().get(topic);
-
-                Optional<Integer> leader = topicDescription.partitions().stream()
-                        .filter(partitionInfo -> partitionInfo.partition() == partitionNumber)
-                        .findFirst()
-                        .map(partitionInfo -> {
-                            int leaderId = partitionInfo.leader().id();
-                            return leaderId == Node.noNode().id() ? null : leaderId;
-                        });
-
-                if (leader.isPresent()) {
-                    return leader.get();
-                }
-            } catch (ExecutionException e) {
-                Throwable cause = e.getCause();
-                if (cause instanceof UnknownTopicOrPartitionException ||
-                        cause instanceof LeaderNotAvailableException) {
-                    continue;
-                } else {
-                    throw e;
-                }
-            }
-
-            TimeUnit.MILLISECONDS.sleep(Math.min(100L, timeoutMs));
-        }
-
-        throw new AssertionError("Timing out after " + timeoutMs +
-                " ms since a leader was not elected for partition " + topicPartition);
     }
 }

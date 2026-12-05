@@ -70,7 +70,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -103,7 +102,6 @@ public class ProcessorContextImplTest {
     private static final String REGISTERED_STORE_NAME = "registered-store";
     private static final TopicPartition CHANGELOG_PARTITION = new TopicPartition("store-changelog", 1);
 
-    private boolean flushExecuted = false;
     private boolean putExecuted = false;
     private boolean putWithTimestampExecuted;
     private boolean putIfAbsentExecuted = false;
@@ -154,13 +152,13 @@ public class ProcessorContextImplTest {
 
         mockProcessorNodeWithLocalKeyValueStore();
         doTest("GlobalKeyValueStore", (Consumer<KeyValueStore<String, Long>>) store -> {
-            verifyStoreCannotBeInitializedOrClosed(store);
+            verifyStoreCannotBeInitializedOrClosed(store, AbstractReadOnlyDecorator.ERROR_MESSAGE);
 
-            checkThrowsUnsupportedOperation(store::flush, "flush()");
-            checkThrowsUnsupportedOperation(() -> store.put("1", 1L), "put()");
-            checkThrowsUnsupportedOperation(() -> store.putIfAbsent("1", 1L), "putIfAbsent()");
-            checkThrowsUnsupportedOperation(() -> store.putAll(Collections.emptyList()), "putAll()");
-            checkThrowsUnsupportedOperation(() -> store.delete("1"), "delete()");
+            checkThrowsUnsupportedOperation(store::flush, "flush()", AbstractReadOnlyDecorator.ERROR_MESSAGE);
+            checkThrowsUnsupportedOperation(() -> store.put("1", 1L), "put()", AbstractReadOnlyDecorator.ERROR_MESSAGE);
+            checkThrowsUnsupportedOperation(() -> store.putIfAbsent("1", 1L), "putIfAbsent()", AbstractReadOnlyDecorator.ERROR_MESSAGE);
+            checkThrowsUnsupportedOperation(() -> store.putAll(Collections.emptyList()), "putAll()", AbstractReadOnlyDecorator.ERROR_MESSAGE);
+            checkThrowsUnsupportedOperation(() -> store.delete("1"), "delete()", AbstractReadOnlyDecorator.ERROR_MESSAGE);
 
             assertEquals((Long) VALUE, store.get(KEY));
             assertEquals(rangeIter, store.range("one", "two"));
@@ -185,13 +183,13 @@ public class ProcessorContextImplTest {
         mockProcessorNodeWithLocalKeyValueStore();
 
         doTest("GlobalTimestampedKeyValueStore", (Consumer<TimestampedKeyValueStore<String, Long>>) store -> {
-            verifyStoreCannotBeInitializedOrClosed(store);
+            verifyStoreCannotBeInitializedOrClosed(store, AbstractReadOnlyDecorator.ERROR_MESSAGE);
 
-            checkThrowsUnsupportedOperation(store::flush, "flush()");
-            checkThrowsUnsupportedOperation(() -> store.put("1", ValueAndTimestamp.make(1L, 2L)), "put()");
-            checkThrowsUnsupportedOperation(() -> store.putIfAbsent("1", ValueAndTimestamp.make(1L, 2L)), "putIfAbsent()");
-            checkThrowsUnsupportedOperation(() -> store.putAll(Collections.emptyList()), "putAll()");
-            checkThrowsUnsupportedOperation(() -> store.delete("1"), "delete()");
+            checkThrowsUnsupportedOperation(store::flush, "flush()", AbstractReadOnlyDecorator.ERROR_MESSAGE);
+            checkThrowsUnsupportedOperation(() -> store.put("1", ValueAndTimestamp.make(1L, 2L)), "put()", AbstractReadOnlyDecorator.ERROR_MESSAGE);
+            checkThrowsUnsupportedOperation(() -> store.putIfAbsent("1", ValueAndTimestamp.make(1L, 2L)), "putIfAbsent()", AbstractReadOnlyDecorator.ERROR_MESSAGE);
+            checkThrowsUnsupportedOperation(() -> store.putAll(Collections.emptyList()), "putAll()", AbstractReadOnlyDecorator.ERROR_MESSAGE);
+            checkThrowsUnsupportedOperation(() -> store.delete("1"), "delete()", AbstractReadOnlyDecorator.ERROR_MESSAGE);
 
             assertEquals(VALUE_AND_TIMESTAMP, store.get(KEY));
             assertEquals(timestampedRangeIter, store.range("one", "two"));
@@ -218,10 +216,10 @@ public class ProcessorContextImplTest {
         mockProcessorNodeWithLocalKeyValueStore();
 
         doTest("GlobalWindowStore", (Consumer<WindowStore<String, Long>>) store -> {
-            verifyStoreCannotBeInitializedOrClosed(store);
+            verifyStoreCannotBeInitializedOrClosed(store, AbstractReadOnlyDecorator.ERROR_MESSAGE);
 
-            checkThrowsUnsupportedOperation(store::flush, "flush()");
-            checkThrowsUnsupportedOperation(() -> store.put("1", 1L, 1L), "put()");
+            checkThrowsUnsupportedOperation(store::flush, "flush()", AbstractReadOnlyDecorator.ERROR_MESSAGE);
+            checkThrowsUnsupportedOperation(() -> store.put("1", 1L, 1L), "put()", AbstractReadOnlyDecorator.ERROR_MESSAGE);
 
             assertEquals(iters.get(0), store.fetchAll(0L, 0L));
             assertEquals(windowStoreIter, store.fetch(KEY, 0L, 1L));
@@ -249,10 +247,10 @@ public class ProcessorContextImplTest {
         mockProcessorNodeWithLocalKeyValueStore();
 
         doTest("GlobalTimestampedWindowStore", (Consumer<TimestampedWindowStore<String, Long>>) store -> {
-            verifyStoreCannotBeInitializedOrClosed(store);
+            verifyStoreCannotBeInitializedOrClosed(store, AbstractReadOnlyDecorator.ERROR_MESSAGE);
 
-            checkThrowsUnsupportedOperation(store::flush, "flush()");
-            checkThrowsUnsupportedOperation(() -> store.put("1", ValueAndTimestamp.make(1L, 1L), 1L), "put() [with timestamp]");
+            checkThrowsUnsupportedOperation(store::flush, "flush()", AbstractReadOnlyDecorator.ERROR_MESSAGE);
+            checkThrowsUnsupportedOperation(() -> store.put("1", ValueAndTimestamp.make(1L, 1L), 1L), "put() [with timestamp]", AbstractReadOnlyDecorator.ERROR_MESSAGE);
 
             assertEquals(timestampedIters.get(0), store.fetchAll(0L, 0L));
             assertEquals(windowStoreIter, store.fetch(KEY, 0L, 1L));
@@ -280,11 +278,11 @@ public class ProcessorContextImplTest {
         mockProcessorNodeWithLocalKeyValueStore();
 
         doTest("GlobalSessionStore", (Consumer<SessionStore<String, Long>>) store -> {
-            verifyStoreCannotBeInitializedOrClosed(store);
+            verifyStoreCannotBeInitializedOrClosed(store, AbstractReadOnlyDecorator.ERROR_MESSAGE);
 
-            checkThrowsUnsupportedOperation(store::flush, "flush()");
-            checkThrowsUnsupportedOperation(() -> store.remove(null), "remove()");
-            checkThrowsUnsupportedOperation(() -> store.put(null, null), "put()");
+            checkThrowsUnsupportedOperation(store::flush, "flush()", AbstractReadOnlyDecorator.ERROR_MESSAGE);
+            checkThrowsUnsupportedOperation(() -> store.remove(null), "remove()", AbstractReadOnlyDecorator.ERROR_MESSAGE);
+            checkThrowsUnsupportedOperation(() -> store.put(null, null), "put()", AbstractReadOnlyDecorator.ERROR_MESSAGE);
 
             assertEquals(iters.get(3), store.findSessions(KEY, 1L, 2L));
             assertEquals(iters.get(4), store.findSessions(KEY, KEY, 1L, 2L));
@@ -300,7 +298,6 @@ public class ProcessorContextImplTest {
 
         final KeyValueStore<String, Long> keyValueStoreMock = mock(KeyValueStore.class);
         when(stateManager.store("LocalKeyValueStore")).thenAnswer(answer -> keyValueStoreMock(keyValueStoreMock));
-        mockStateStoreFlush(keyValueStoreMock);
         mockKeyValueStoreOperation(keyValueStoreMock);
 
         context = buildProcessorContextImpl(streamsConfig, stateManager);
@@ -311,10 +308,9 @@ public class ProcessorContextImplTest {
         mockProcessorNodeWithLocalKeyValueStore();
 
         doTest("LocalKeyValueStore", (Consumer<KeyValueStore<String, Long>>) store -> {
-            verifyStoreCannotBeInitializedOrClosed(store);
+            verifyStoreCannotBeInitializedOrClosed(store, AbstractReadWriteDecorator.ERROR_MESSAGE);
 
             store.flush();
-            assertTrue(flushExecuted);
 
             store.put("1", 1L);
             assertTrue(putExecuted);
@@ -344,7 +340,6 @@ public class ProcessorContextImplTest {
         when(stateManager.store("LocalTimestampedKeyValueStore"))
             .thenAnswer(answer -> timestampedKeyValueStoreMock(timestampedKeyValueStoreMock));
         mockTimestampedKeyValueOperation(timestampedKeyValueStoreMock);
-        mockStateStoreFlush(timestampedKeyValueStoreMock);
 
         context = buildProcessorContextImpl(streamsConfig, stateManager);
 
@@ -354,10 +349,9 @@ public class ProcessorContextImplTest {
         mockProcessorNodeWithLocalKeyValueStore();
 
         doTest("LocalTimestampedKeyValueStore", (Consumer<TimestampedKeyValueStore<String, Long>>) store -> {
-            verifyStoreCannotBeInitializedOrClosed(store);
+            verifyStoreCannotBeInitializedOrClosed(store, AbstractReadWriteDecorator.ERROR_MESSAGE);
 
             store.flush();
-            assertTrue(flushExecuted);
 
             store.put("1", ValueAndTimestamp.make(1L, 2L));
             assertTrue(putExecuted);
@@ -387,7 +381,6 @@ public class ProcessorContextImplTest {
 
         final WindowStore<String, Long> windowStore = mock(WindowStore.class);
         when(stateManager.store("LocalWindowStore")).thenAnswer(answer -> windowStoreMock(windowStore));
-        mockStateStoreFlush(windowStore);
 
         doAnswer(answer -> {
             putExecuted = true;
@@ -402,10 +395,9 @@ public class ProcessorContextImplTest {
         mockProcessorNodeWithLocalKeyValueStore();
 
         doTest("LocalWindowStore", (Consumer<WindowStore<String, Long>>) store -> {
-            verifyStoreCannotBeInitializedOrClosed(store);
+            verifyStoreCannotBeInitializedOrClosed(store, AbstractReadWriteDecorator.ERROR_MESSAGE);
 
             store.flush();
-            assertTrue(flushExecuted);
 
             store.put("1", 1L, 1L);
             assertTrue(putExecuted);
@@ -427,7 +419,6 @@ public class ProcessorContextImplTest {
 
         final TimestampedWindowStore<String, Long> windowStore = mock(TimestampedWindowStore.class);
         when(stateManager.store("LocalTimestampedWindowStore")).thenAnswer(answer -> timestampedWindowStoreMock(windowStore));
-        mockStateStoreFlush(windowStore);
 
         doAnswer(answer -> {
             putExecuted = true;
@@ -445,10 +436,9 @@ public class ProcessorContextImplTest {
         mockProcessorNodeWithLocalKeyValueStore();
 
         doTest("LocalTimestampedWindowStore", (Consumer<TimestampedWindowStore<String, Long>>) store -> {
-            verifyStoreCannotBeInitializedOrClosed(store);
+            verifyStoreCannotBeInitializedOrClosed(store, AbstractReadWriteDecorator.ERROR_MESSAGE);
 
             store.flush();
-            assertTrue(flushExecuted);
 
             store.put("1", ValueAndTimestamp.make(1L, 1L), 1L);
             assertTrue(putExecuted);
@@ -473,7 +463,6 @@ public class ProcessorContextImplTest {
 
         final SessionStore<String, Long> sessionStore = mock(SessionStore.class);
         when(stateManager.store("LocalSessionStore")).thenAnswer(answer -> sessionStoreMock(sessionStore));
-        mockStateStoreFlush(sessionStore);
 
         doAnswer(answer -> {
             putExecuted = true;
@@ -493,10 +482,9 @@ public class ProcessorContextImplTest {
         mockProcessorNodeWithLocalKeyValueStore();
 
         doTest("LocalSessionStore", (Consumer<SessionStore<String, Long>>) store -> {
-            verifyStoreCannotBeInitializedOrClosed(store);
+            verifyStoreCannotBeInitializedOrClosed(store, AbstractReadWriteDecorator.ERROR_MESSAGE);
 
             store.flush();
-            assertTrue(flushExecuted);
 
             store.remove(null);
             assertTrue(removeExecuted);
@@ -524,15 +512,16 @@ public class ProcessorContextImplTest {
         mockProcessorNodeWithLocalKeyValueStore();
 
         final StreamTask task1 = mock(StreamTask.class);
+        final Headers headers = new RecordHeaders();
 
         context.transitionToActive(task1, recordCollector, null);
-        context.logChange(REGISTERED_STORE_NAME, KEY_BYTES, VALUE_BYTES, TIMESTAMP, Position.emptyPosition());
+        context.logChange(REGISTERED_STORE_NAME, KEY_BYTES, VALUE_BYTES, TIMESTAMP, headers, Position.emptyPosition());
 
         verify(recordCollector).send(
             CHANGELOG_PARTITION.topic(),
             KEY_BYTES,
             VALUE_BYTES,
-            null,
+            headers,
             CHANGELOG_PARTITION.partition(),
             TIMESTAMP,
             BYTES_KEY_SERIALIZER,
@@ -557,7 +546,7 @@ public class ProcessorContextImplTest {
         context = buildProcessorContextImpl(streamsConfigWithConsistencyMock(), stateManager);
 
         context.transitionToActive(task1, recordCollector, null);
-        context.logChange(REGISTERED_STORE_NAME, KEY_BYTES, VALUE_BYTES, TIMESTAMP, position);
+        context.logChange(REGISTERED_STORE_NAME, KEY_BYTES, VALUE_BYTES, TIMESTAMP, headers, position);
 
         verify(recordCollector).send(
             CHANGELOG_PARTITION.topic(),
@@ -577,7 +566,7 @@ public class ProcessorContextImplTest {
         context = getStandbyContext();
         assertThrows(
             UnsupportedOperationException.class,
-            () -> context.logChange("Store", Bytes.wrap("k".getBytes()), null, 0L, Position.emptyPosition())
+            () -> context.logChange("Store", Bytes.wrap("k".getBytes()), null, 0L, new RecordHeaders(), Position.emptyPosition())
         );
     }
 
@@ -907,13 +896,6 @@ public class ProcessorContextImplTest {
         when(stateStore.isOpen()).thenReturn(true);
     }
 
-    private void mockStateStoreFlush(final StateStore stateStore) {
-        doAnswer(answer -> {
-            flushExecuted = true;
-            return null;
-        }).when(stateStore).flush();
-    }
-
     @SuppressWarnings("rawtypes")
     private <T extends StateStore> void doTest(final String name, final Consumer<T> checker) {
         final Processor<String, Long, String, Long> processor = new Processor<>() {
@@ -937,21 +919,18 @@ public class ProcessorContextImplTest {
         processor.init((ProcessorContext) context);
     }
 
-    private void verifyStoreCannotBeInitializedOrClosed(final StateStore store) {
+    private void verifyStoreCannotBeInitializedOrClosed(final StateStore store, final String expectedMessage) {
         assertEquals(STORE_NAME, store.name());
         assertTrue(store.persistent());
         assertTrue(store.isOpen());
 
-        checkThrowsUnsupportedOperation(() -> store.init(null, null), "init()");
-        checkThrowsUnsupportedOperation(store::close, "close()");
+        checkThrowsUnsupportedOperation(() -> store.init(null, null), "init()", expectedMessage);
+        checkThrowsUnsupportedOperation(store::close, "close()", expectedMessage);
     }
 
-    private void checkThrowsUnsupportedOperation(final Runnable check, final String name) {
-        try {
-            check.run();
-            fail(name + " should throw exception");
-        } catch (final UnsupportedOperationException e) {
-            //ignore.
-        }
+    private void checkThrowsUnsupportedOperation(final Runnable check, final String name, final String expectedMessage) {
+        final UnsupportedOperationException e = assertThrows(UnsupportedOperationException.class, check::run,
+            name + " should throw exception");
+        assertEquals(expectedMessage, e.getMessage(), name + " threw an unexpected message");
     }
 }

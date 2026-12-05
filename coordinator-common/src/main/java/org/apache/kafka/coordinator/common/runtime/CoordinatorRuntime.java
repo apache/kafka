@@ -20,28 +20,32 @@ import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.errors.CoordinatorLoadInProgressException;
+import org.apache.kafka.common.errors.InvalidProducerEpochException;
 import org.apache.kafka.common.errors.NotCoordinatorException;
+import org.apache.kafka.common.errors.NotLeaderOrFollowerException;
+import org.apache.kafka.common.errors.RecordBatchTooLargeException;
+import org.apache.kafka.common.errors.RecordTooLargeException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.protocol.Errors;
-import org.apache.kafka.common.record.AbstractRecords;
-import org.apache.kafka.common.record.CompressionType;
-import org.apache.kafka.common.record.ControlRecordType;
-import org.apache.kafka.common.record.EndTransactionMarker;
-import org.apache.kafka.common.record.MemoryRecords;
-import org.apache.kafka.common.record.MemoryRecordsBuilder;
-import org.apache.kafka.common.record.RecordBatch;
-import org.apache.kafka.common.record.SimpleRecord;
 import org.apache.kafka.common.record.TimestampType;
+import org.apache.kafka.common.record.internal.AbstractRecords;
+import org.apache.kafka.common.record.internal.CompressionType;
+import org.apache.kafka.common.record.internal.ControlRecordType;
+import org.apache.kafka.common.record.internal.EndTransactionMarker;
+import org.apache.kafka.common.record.internal.MemoryRecords;
+import org.apache.kafka.common.record.internal.MemoryRecordsBuilder;
+import org.apache.kafka.common.record.internal.RecordBatch;
+import org.apache.kafka.common.record.internal.SimpleRecord;
 import org.apache.kafka.common.requests.TransactionResult;
-import org.apache.kafka.common.utils.BufferSupplier;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.BufferSupplier;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.deferred.DeferredEvent;
 import org.apache.kafka.deferred.DeferredEventQueue;
+import org.apache.kafka.server.common.TransactionVersion;
 import org.apache.kafka.server.util.timer.Timer;
 import org.apache.kafka.server.util.timer.TimerTask;
-import org.apache.kafka.storage.internals.log.LogConfig;
 import org.apache.kafka.storage.internals.log.VerificationGuard;
 import org.apache.kafka.timeline.SnapshotRegistry;
 
@@ -50,8 +54,6 @@ import org.slf4j.Logger;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -60,36 +62,37 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static java.lang.Math.min;
 import static org.apache.kafka.coordinator.common.runtime.CoordinatorRuntime.CoordinatorWriteEvent.NOT_QUEUED;
 
 /**
- * The CoordinatorRuntime provides a framework to implement coordinators such as the group coordinator
- * or the transaction coordinator.
+ * The CoordinatorRuntime provides a framework to implement coordinators such as the group
+ * coordinator and the share coordinator.
  *
- * The runtime framework maps each underlying partitions (e.g. __consumer_offsets) that that broker is a
- * leader of to a coordinator replicated state machine. A replicated state machine holds the hard and soft
- * state of all the objects (e.g. groups or offsets) assigned to the partition. The hard state is stored in
- * timeline datastructures backed by a SnapshotRegistry. The runtime supports two type of operations
- * on state machines: (1) Writes and (2) Reads.
+ * The runtime framework maps each underlying partition (e.g. a partition of __consumer_offsets)
+ * that the broker is a leader of to a coordinator replicated state machine. A replicated state
+ * machine holds the hard and soft state of all the objects (e.g. groups or offsets) assigned to the
+ * partition. The hard state is stored in timeline datastructures backed by a SnapshotRegistry. The
+ * runtime supports two types of operations on state machines: (1) Writes and (2) Reads.
  *
- * (1) A write operation, aka a request, can read the full and potentially **uncommitted** state from state
- * machine to handle the operation. A write operation typically generates a response and a list of
- * records. The records are applied to the state machine and persisted to the partition. The response
- * is parked until the records are committed and delivered when they are.
+ * (1) A write operation, aka a request, can read the full and potentially uncommitted state from
+ * the state machine to handle the operation. A write operation typically generates a response and a
+ * list of records. The records are applied to the state machine and persisted to the partition. The
+ * response is parked until the records are committed and delivered when they are.
  *
- * (2) A read operation, aka a request, can only read the committed state from the state machine to handle
- * the operation. A read operation typically generates a response that is immediately completed.
+ * (2) A read operation, aka a request, can only read the committed state from the state machine to
+ * handle the operation. A read operation typically generates a response that is immediately
+ * completed.
  *
  * The runtime framework exposes an asynchronous, future based, API to the world. All the operations
- * are executed by an CoordinatorEventProcessor. The processor guarantees that operations for a
+ * are executed by a CoordinatorEventProcessor. The processor guarantees that operations for a
  * single partition or state machine are not processed concurrently.
  *
  * @param <S> The type of the state machine.
@@ -112,13 +115,14 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
         private CoordinatorShardBuilderSupplier<S, U> coordinatorShardBuilderSupplier;
         private Time time = Time.SYSTEM;
         private Timer timer;
-        private Duration defaultWriteTimeout;
+        private Duration writeTimeout;
         private CoordinatorRuntimeMetrics runtimeMetrics;
         private CoordinatorMetrics coordinatorMetrics;
         private Serializer<U> serializer;
         private Compression compression;
-        private int appendLingerMs;
+        private OptionalInt appendLingerMs;
         private ExecutorService executorService;
+        private Supplier<Integer> cachedBufferMaxBytesSupplier;
 
         public Builder<S, U> withLogPrefix(String logPrefix) {
             this.logPrefix = logPrefix;
@@ -160,8 +164,8 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
             return this;
         }
 
-        public Builder<S, U> withDefaultWriteTimeOut(Duration defaultWriteTimeout) {
-            this.defaultWriteTimeout = defaultWriteTimeout;
+        public Builder<S, U> withWriteTimeout(Duration writeTimeout) {
+            this.writeTimeout = writeTimeout;
             return this;
         }
 
@@ -185,7 +189,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
             return this;
         }
 
-        public Builder<S, U> withAppendLingerMs(int appendLingerMs) {
+        public Builder<S, U> withAppendLingerMs(OptionalInt appendLingerMs) {
             this.appendLingerMs = appendLingerMs;
             return this;
         }
@@ -195,6 +199,12 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
             return this;
         }
 
+        public Builder<S, U> withCachedBufferMaxBytesSupplier(Supplier<Integer> cachedBufferMaxBytesSupplier) {
+            this.cachedBufferMaxBytesSupplier = cachedBufferMaxBytesSupplier;
+            return this;
+        }
+
+        @SuppressWarnings("checkstyle:CyclomaticComplexity")
         public CoordinatorRuntime<S, U> build() {
             if (logPrefix == null)
                 logPrefix = "";
@@ -203,11 +213,11 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
             if (eventProcessor == null)
                 throw new IllegalArgumentException("Event processor must be set.");
             if (partitionWriter == null)
-                throw new IllegalArgumentException("Partition write must be set.");
+                throw new IllegalArgumentException("Partition writer must be set.");
             if (loader == null)
                 throw new IllegalArgumentException("Loader must be set.");
             if (coordinatorShardBuilderSupplier == null)
-                throw new IllegalArgumentException("State machine supplier must be set.");
+                throw new IllegalArgumentException("Coordinator shard builder supplier must be set.");
             if (time == null)
                 throw new IllegalArgumentException("Time must be set.");
             if (timer == null)
@@ -220,10 +230,14 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
                 throw new IllegalArgumentException("Serializer must be set.");
             if (compression == null)
                 compression = Compression.NONE;
-            if (appendLingerMs < 0)
-                throw new IllegalArgumentException("AppendLinger must be >= 0");
+            if (appendLingerMs == null)
+                appendLingerMs = OptionalInt.empty();
+            if (appendLingerMs.isPresent() && appendLingerMs.getAsInt() < 0)
+                throw new IllegalArgumentException("AppendLinger must be empty or >= 0.");
             if (executorService == null)
                 throw new IllegalArgumentException("ExecutorService must be set.");
+            if (cachedBufferMaxBytesSupplier == null)
+                throw new IllegalArgumentException("Cached buffer max bytes supplier must be set.");
 
             return new CoordinatorRuntime<>(
                 logPrefix,
@@ -234,13 +248,14 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
                 coordinatorShardBuilderSupplier,
                 time,
                 timer,
-                defaultWriteTimeout,
+                writeTimeout,
                 runtimeMetrics,
                 coordinatorMetrics,
                 serializer,
                 compression,
                 appendLingerMs,
-                executorService
+                executorService,
+                cachedBufferMaxBytesSupplier
             );
         }
     }
@@ -303,165 +318,13 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
     }
 
     /**
-     * The EventBasedCoordinatorTimer implements the CoordinatorTimer interface and provides an event based
-     * timer which turns timeouts of a regular {@link Timer} into {@link CoordinatorWriteEvent} events which
-     * are executed by the {@link CoordinatorEventProcessor} used by this coordinator runtime. This is done
-     * to ensure that the timer respects the threading model of the coordinator runtime.
-     *
-     * The {@link CoordinatorWriteEvent} events pushed by the coordinator timer wraps the
-     * {@link TimeoutOperation} operations scheduled by the coordinators.
-     *
-     * It also keeps track of all the scheduled {@link TimerTask}. This allows timeout operations to be
-     * cancelled or rescheduled. When a timer is cancelled or overridden, the previous timer is guaranteed to
-     * not be executed even if it already expired and got pushed to the event processor.
-     *
-     * When a timer fails with an unexpected exception, the timer is rescheduled with a backoff.
-     */
-    class EventBasedCoordinatorTimer implements CoordinatorTimer<Void, U> {
-        /**
-         * The logger.
-         */
-        final Logger log;
-
-        /**
-         * The topic partition.
-         */
-        final TopicPartition tp;
-
-        /**
-         * The scheduled timers keyed by their key.
-         */
-        final Map<String, TimerTask> tasks = new HashMap<>();
-
-        EventBasedCoordinatorTimer(TopicPartition tp, LogContext logContext) {
-            this.tp = tp;
-            this.log = logContext.logger(EventBasedCoordinatorTimer.class);
-        }
-
-        @Override
-        public void schedule(
-            String key,
-            long delay,
-            TimeUnit unit,
-            boolean retry,
-            TimeoutOperation<Void, U> operation
-        ) {
-            schedule(key, delay, unit, retry, 500, operation);
-        }
-
-        @Override
-        public void schedule(
-            String key,
-            long delay,
-            TimeUnit unit,
-            boolean retry,
-            long retryBackoff,
-            TimeoutOperation<Void, U> operation
-        ) {
-            // The TimerTask wraps the TimeoutOperation into a CoordinatorWriteEvent. When the TimerTask
-            // expires, the event is pushed to the queue of the coordinator runtime to be executed. This
-            // ensures that the threading model of the runtime is respected.
-            TimerTask task = new TimerTask(unit.toMillis(delay)) {
-                @Override
-                public void run() {
-                    String eventName = "Timeout(tp=" + tp + ", key=" + key + ")";
-                    CoordinatorWriteEvent<Void> event = new CoordinatorWriteEvent<>(eventName, tp, defaultWriteTimeout, coordinator -> {
-                        log.debug("Executing write event {} for timer {}.", eventName, key);
-
-                        // If the task is different, it means that the timer has been
-                        // cancelled while the event was waiting to be processed.
-                        if (!tasks.remove(key, this)) {
-                            throw new RejectedExecutionException("Timer " + key + " was overridden or cancelled");
-                        }
-
-                        // Execute the timeout operation.
-                        return operation.generateRecords();
-                    });
-
-                    // If the write event fails, it is rescheduled with a small backoff except if retry
-                    // is disabled or if the error is fatal.
-                    event.future.exceptionally(ex -> {
-                        if (ex instanceof RejectedExecutionException) {
-                            log.debug("The write event {} for the timer {} was not executed because it was " +
-                                "cancelled or overridden.", event.name, key);
-                            return null;
-                        }
-
-                        if (ex instanceof NotCoordinatorException || ex instanceof CoordinatorLoadInProgressException) {
-                            log.debug("The write event {} for the timer {} failed due to {}. Ignoring it because " +
-                                "the coordinator is not active.", event.name, key, ex.getMessage());
-                            return null;
-                        }
-
-                        if (retry) {
-                            log.info("The write event {} for the timer {} failed due to {}. Rescheduling it. ",
-                                event.name, key, ex.getMessage());
-                            schedule(key, retryBackoff, TimeUnit.MILLISECONDS, true, retryBackoff, operation);
-                        } else {
-                            log.error("The write event {} for the timer {} failed due to {}. Ignoring it. ",
-                                event.name, key, ex.getMessage(), ex);
-                        }
-
-                        return null;
-                    });
-
-                    log.debug("Scheduling write event {} for timer {}.", event.name, key);
-                    try {
-                        enqueueLast(event);
-                    } catch (NotCoordinatorException ex) {
-                        log.info("Failed to enqueue write event {} for timer {} because the runtime is closed. Ignoring it.",
-                            event.name, key);
-                    }
-                }
-            };
-
-            log.debug("Registering timer {} with delay of {}ms.", key, unit.toMillis(delay));
-            TimerTask prevTask = tasks.put(key, task);
-            if (prevTask != null) prevTask.cancel();
-
-            timer.add(task);
-        }
-
-        @Override
-        public void scheduleIfAbsent(
-            String key,
-            long delay,
-            TimeUnit unit,
-            boolean retry,
-            TimeoutOperation<Void, U> operation
-        ) {
-            if (!tasks.containsKey(key)) {
-                schedule(key, delay, unit, retry, 500, operation);
-            }
-        }
-
-        @Override
-        public void cancel(String key) {
-            TimerTask prevTask = tasks.remove(key);
-            if (prevTask != null) prevTask.cancel();
-        }
-
-        public void cancelAll() {
-            Iterator<Map.Entry<String, TimerTask>> iterator = tasks.entrySet().iterator();
-            while (iterator.hasNext()) {
-                iterator.next().getValue().cancel();
-                iterator.remove();
-            }
-        }
-
-        public int size() {
-            return tasks.size();
-        }
-    }
-
-    /**
      * A simple container class to hold all the attributes
      * related to a pending batch.
      */
     private static class CoordinatorBatch {
         /**
          * The base (or first) offset of the batch. If the batch fails
-         * for any reason, the state machines is rolled back to it.
+         * for any reason, the state machine is rolled back to it.
          */
         final long baseOffset;
 
@@ -469,11 +332,6 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
          * The time at which the batch was created.
          */
         final long appendTimeMs;
-
-        /**
-         * The max batch size.
-         */
-        final int maxBatchSize;
 
         /**
          * The verification guard associated to the batch if it is
@@ -490,6 +348,11 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
          * The records builder.
          */
         final MemoryRecordsBuilder builder;
+
+        /**
+         * The maximum size of the batch in bytes.
+         */
+        final int maxBatchSize;
 
         /**
          * The timer used to enforce the append linger time if
@@ -512,19 +375,19 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
             Logger log,
             long baseOffset,
             long appendTimeMs,
-            int maxBatchSize,
             VerificationGuard verificationGuard,
             ByteBuffer buffer,
             MemoryRecordsBuilder builder,
+            int maxBatchSize,
             Optional<TimerTask> lingerTimeoutTask
         ) {
             this.baseOffset = baseOffset;
             this.nextOffset = baseOffset;
             this.appendTimeMs = appendTimeMs;
-            this.maxBatchSize = maxBatchSize;
             this.verificationGuard = verificationGuard;
             this.buffer = buffer;
             this.builder = builder;
+            this.maxBatchSize = maxBatchSize;
             this.lingerTimeoutTask = lingerTimeoutTask;
             this.deferredEvents = new DeferredEventCollection(log);
         }
@@ -559,17 +422,17 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
         /**
          * The coordinator timer.
          */
-        final EventBasedCoordinatorTimer timer;
+        final CoordinatorTimerImpl<U> timer;
 
         /**
          * The coordinator executor.
          */
-        final CoordinatorExecutorImpl<S, U> executor;
+        final CoordinatorExecutorImpl<U> executor;
 
         /**
          * The current state.
          */
-        CoordinatorState state;
+        volatile CoordinatorState state;
 
         /**
          * The current epoch of the coordinator. This represents
@@ -595,9 +458,20 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
         BufferSupplier bufferSupplier;
 
         /**
+         * The cached buffer size.
+         */
+        AtomicLong cachedBufferSize;
+
+        /**
          * The current (or pending) batch.
          */
         CoordinatorBatch currentBatch;
+
+        /**
+         * The batch epoch. Incremented every time a new batch is started.
+         * Only valid for the lifetime of the CoordinatorContext. The first batch has an epoch of 1.
+         */
+        int batchEpoch;
 
         /**
          * Constructor.
@@ -617,15 +491,26 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
             this.state = CoordinatorState.INITIAL;
             this.epoch = -1;
             this.deferredEventQueue = new DeferredEventQueue(logContext);
-            this.timer = new EventBasedCoordinatorTimer(tp, logContext);
+            this.timer = new CoordinatorTimerImpl<>(
+                logContext,
+                CoordinatorRuntime.this.timer,
+                (operationName, operation) -> scheduleWriteOperation(
+                    operationName,
+                    tp,
+                    coordinator -> operation.generate()
+                )
+            );
             this.executor = new CoordinatorExecutorImpl<>(
                 logContext,
-                tp,
-                CoordinatorRuntime.this,
                 executorService,
-                defaultWriteTimeout
+                (operationName, operation) -> scheduleWriteOperation(
+                    operationName,
+                    tp,
+                    coordinator -> operation.generate()
+                )
             );
             this.bufferSupplier = new BufferSupplier.GrowableBufferSupplier();
+            this.cachedBufferSize = new AtomicLong(0);
         }
 
         /**
@@ -639,12 +524,11 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
             if (!newState.canTransitionFrom(state)) {
                 throw new IllegalStateException("Cannot transition from " + state + " to " + newState);
             }
-            CoordinatorState oldState = state;
 
             log.debug("Transition from {} to {}.", state, newState);
             switch (newState) {
                 case LOADING:
-                    state = CoordinatorState.LOADING;
+                    setState(CoordinatorState.LOADING);
                     SnapshotRegistry snapshotRegistry = new SnapshotRegistry(logContext);
                     coordinator = new SnapshottableCoordinator<>(
                         logContext,
@@ -665,27 +549,36 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
                     break;
 
                 case ACTIVE:
-                    state = CoordinatorState.ACTIVE;
+                    setState(CoordinatorState.ACTIVE);
                     highWatermarklistener = new HighWatermarkListener();
                     partitionWriter.registerListener(tp, highWatermarklistener);
                     coordinator.onLoaded(metadataImage);
                     break;
 
                 case FAILED:
-                    state = CoordinatorState.FAILED;
+                    setState(CoordinatorState.FAILED);
                     unload();
                     break;
 
                 case CLOSED:
-                    state = CoordinatorState.CLOSED;
+                    setState(CoordinatorState.CLOSED);
                     unload();
                     break;
 
                 default:
                     throw new IllegalArgumentException("Transitioning to " + newState + " is not supported.");
             }
+        }
 
-            runtimeMetrics.recordPartitionStateChange(oldState, state);
+        /**
+         * Sets the state and records the partition state change.
+         *
+         * @param newState The new state.
+         */
+        private void setState(CoordinatorState newState) {
+            CoordinatorState oldState = state;
+            state = newState;
+            runtimeMetrics.recordPartitionStateChange(oldState, newState);
         }
 
         /**
@@ -699,7 +592,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
             loader.load(tp, coordinator).whenComplete((summary, exception) -> {
                 scheduleInternalOperation("CompleteLoad(tp=" + tp + ", epoch=" + epoch + ")", tp, () -> {
                     CoordinatorContext context = coordinators.get(tp);
-                    if (context != null)  {
+                    if (context != null) {
                         if (context.state != CoordinatorState.LOADING) {
                             log.info("Ignored load completion from {} because context is in {} state.",
                                 context.tp, context.state);
@@ -757,16 +650,49 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
             // Cancel the linger timeout.
             currentBatch.lingerTimeoutTask.ifPresent(TimerTask::cancel);
 
-            // Release the buffer only if it is not larger than the maxBatchSize.
-            int maxBatchSize = partitionWriter.config(tp).maxMessageSize();
+            // Release the buffer only if it is not larger than the cachedBufferMaxBytes.
+            int cachedBufferMaxBytes = cachedBufferMaxBytesSupplier.get();
 
-            if (currentBatch.builder.buffer().capacity() <= maxBatchSize) {
+            if (currentBatch.builder.buffer().capacity() <= cachedBufferMaxBytes) {
                 bufferSupplier.release(currentBatch.builder.buffer());
-            } else if (currentBatch.buffer.capacity() <= maxBatchSize) {
+                cachedBufferSize.set(currentBatch.builder.buffer().capacity());
+            } else if (currentBatch.buffer.capacity() <= cachedBufferMaxBytes) {
                 bufferSupplier.release(currentBatch.buffer);
+                cachedBufferSize.set(currentBatch.buffer.capacity());
+                // If the builder expands the buffer beyond the cachedBufferMaxBytes, that should also increase the discard counter.
+                runtimeMetrics.recordBufferCacheDiscarded();
+            } else {
+                runtimeMetrics.recordBufferCacheDiscarded();
+                cachedBufferSize.set(0L);
             }
 
             currentBatch = null;
+        }
+
+        /**
+         * Adds a flush event to the end of the event queue, after any existing writes in the queue.
+         *
+         * @param expectedBatchEpoch The epoch of the batch to flush.
+         */
+        private void enqueueAdaptiveFlush(int expectedBatchEpoch) {
+            enqueueLast(new CoordinatorInternalEvent("FlushBatch", tp, () -> {
+                withActiveContext(tp, context -> {
+                    // The batch could have already been flushed because it reached the maximum
+                    // batch size or a transactional write came in. When this happens, we want
+                    // to avoid flushing the next batch early.
+                    if (context.currentBatch != null && context.batchEpoch == expectedBatchEpoch) {
+                        try {
+                            context.flushCurrentBatch();
+                        } catch (Throwable t) {
+                            // The failure has already been logged by flushCurrentBatch. We log it
+                            // here too, rather than rely on that, so a failure is always traced on
+                            // the flush path, and we do not propagate it to avoid it being re-logged
+                            // at ERROR by the CoordinatorInternalEvent.
+                            log.debug("Failed to flush the pending records to {}: {}.", tp, t.getMessage());
+                        }
+                    }
+                });
+            }));
         }
 
         /**
@@ -780,7 +706,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
                     if (currentBatch.builder.numRecords() == 0) {
                         // The only way we can get here is if append() has failed in an unexpected
                         // way and left an empty batch. Try to clean it up.
-                        log.debug("Tried to flush an empty batch for {}.", tp);
+                        log.warn("Tried to flush an empty batch for {}.", tp);
                         // There should not be any deferred events attached to the batch. We fail
                         // the batch just in case. As a side effect, coordinator state is also
                         // reverted, but there should be no changes since the batch was empty.
@@ -789,11 +715,14 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
                     }
 
                     long flushStartMs = time.milliseconds();
+                    runtimeMetrics.recordLingerTime(flushStartMs - currentBatch.appendTimeMs);
                     // Write the records to the log and update the last written offset.
+                    // Regular coordinator records use TV_UNKNOWN since they're not transaction markers.
                     long offset = partitionWriter.append(
                         tp,
                         currentBatch.verificationGuard,
-                        currentBatch.builder.build()
+                        currentBatch.builder.build(),
+                        TransactionVersion.TV_UNKNOWN
                     );
                     runtimeMetrics.recordFlushTime(time.milliseconds() - flushStartMs);
                     coordinator.updateLastWrittenOffset(offset);
@@ -820,7 +749,23 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
                     // Free up the current batch.
                     freeCurrentBatch();
                 } catch (Throwable t) {
-                    log.error("Writing records to {} failed due to: {}.", tp, t.getMessage(), t);
+                    if (t instanceof NotCoordinatorException) {
+                        // Thrown above when the state machine is out of sync; it is already logged there.
+                    } else if (t instanceof NotLeaderOrFollowerException) {
+                        log.debug("Failed to write records to {} because this broker is no longer the " +
+                            "leader of the partition.", tp, t);
+                    } else if (t instanceof InvalidProducerEpochException) {
+                        log.debug("Failed to write records to {} because the producer {} with epoch {} has been fenced.",
+                            tp, currentBatch.builder.producerId(), currentBatch.builder.producerEpoch(), t);
+                    } else if (t instanceof RecordTooLargeException || t instanceof RecordBatchTooLargeException) {
+                        log.error("Failed to write a batch of {} record(s) to {} because it is " +
+                            "larger than the maximum batch size of {} bytes. This usually means " +
+                            "that a single record is too large. Consider increasing the maximum " +
+                            "batch size.", currentBatch.builder.numRecords(), tp, currentBatch.maxBatchSize, t);
+                    } else {
+                        log.error("Failed to write records to {} due to an unexpected error: {}.",
+                            tp, t.getMessage(), t);
+                    }
                     failCurrentBatch(t);
                     // We rethrow the exception for the caller to handle it too.
                     throw t;
@@ -833,15 +778,21 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
          */
         private void maybeFlushCurrentBatch(long currentTimeMs) {
             if (currentBatch != null) {
-                if (currentBatch.builder.isTransactional() || (currentTimeMs - currentBatch.appendTimeMs) >= appendLingerMs || !currentBatch.builder.hasRoomFor(0)) {
+                if (currentBatch.builder.isTransactional() ||
+                    // When adaptive linger time is enabled, we avoid flushing here.
+                    // Instead, we rely on the flush event enqueued at the back of the event queue.
+                    (appendLingerMs.isPresent() && (currentTimeMs - currentBatch.appendTimeMs) >= appendLingerMs.getAsInt()) ||
+                    !currentBatch.builder.hasRoomFor(0)) {
                     flushCurrentBatch();
                 }
             }
         }
 
         /**
-         * Fails the current batch, reverts to the snapshot to the base/start offset of the
-         * batch, fails all the associated events.
+         * Fails the current batch, reverts the state machine to the snapshot at the base offset
+         * of the batch and fails all the associated events.
+         *
+         * @param t The exception to complete the associated events with.
          */
         private void failCurrentBatch(Throwable t) {
             if (currentBatch != null) {
@@ -861,8 +812,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
             long currentTimeMs
         ) {
             if (currentBatch == null) {
-                LogConfig logConfig = partitionWriter.config(tp);
-                int maxBatchSize = logConfig.maxMessageSize();
+                int maxBatchSize = partitionWriter.config(tp).maxMessageSize();
                 long prevLastWrittenOffset = coordinator.lastWrittenOffset();
                 ByteBuffer buffer = bufferSupplier.get(min(INITIAL_BUFFER_SIZE, maxBatchSize));
 
@@ -882,39 +832,60 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
                     maxBatchSize
                 );
 
+                batchEpoch++;
+
                 Optional<TimerTask> lingerTimeoutTask = Optional.empty();
-                if (appendLingerMs > 0) {
-                    lingerTimeoutTask = Optional.of(new TimerTask(appendLingerMs) {
-                        @Override
-                        public void run() {
-                            // An event to flush the batch is pushed to the front of the queue
-                            // to ensure that the linger time is respected.
-                            enqueueFirst(new CoordinatorInternalEvent("FlushBatch", tp, () -> {
-                                if (this.isCancelled()) return;
-                                withActiveContextOrThrow(tp, CoordinatorContext::flushCurrentBatch);
-                            }));
-                        }
-                    });
-                    CoordinatorRuntime.this.timer.add(lingerTimeoutTask.get());
+                if (appendLingerMs.isPresent()) {
+                    if (appendLingerMs.getAsInt() > 0) {
+                        lingerTimeoutTask = Optional.of(new TimerTask(appendLingerMs.getAsInt()) {
+                            @Override
+                            public void run() {
+                                // An event to flush the batch is pushed to the front of the queue
+                                // to ensure that the linger time is respected.
+                                enqueueFirst(new CoordinatorInternalEvent("FlushBatch", tp, () -> {
+                                    if (this.isCancelled()) return;
+                                    withActiveContext(tp, context -> {
+                                        try {
+                                            context.flushCurrentBatch();
+                                        } catch (Throwable t) {
+                                            // The failure has already been logged by flushCurrentBatch. We log it
+                                            // here too, rather than rely on that, so a failure is always traced on
+                                            // the flush path, and we do not propagate it to avoid it being re-logged
+                                            // at ERROR by the CoordinatorInternalEvent.
+                                            log.debug("Failed to flush the pending records to {}: {}.", tp, t.getMessage());
+                                        }
+                                    });
+                                }));
+                            }
+                        });
+                        CoordinatorRuntime.this.timer.add(lingerTimeoutTask.get());
+                    }
+                } else {
+                    // Always queue a flush immediately at the end of the queue, unless the batch is
+                    // transactional. Transactional batches are flushed immediately at the end of
+                    // the write, so a flush event is never needed.
+                    if (!builder.isTransactional()) {
+                        enqueueAdaptiveFlush(batchEpoch);
+                    }
                 }
 
                 currentBatch = new CoordinatorBatch(
                     log,
                     prevLastWrittenOffset,
                     currentTimeMs,
-                    maxBatchSize,
                     verificationGuard,
                     buffer,
                     builder,
+                    maxBatchSize,
                     lingerTimeoutTask
                 );
             }
         }
 
         /**
-         * Completes the given event once all pending writes are completed. 
+         * Completes the given event once all pending writes are completed.
          *
-         * @param event             The event to complete once all pending 
+         * @param event             The event to complete once all pending
          *                          writes are completed.
          */
         private void waitForPendingWrites(DeferredEvent event) {
@@ -930,7 +901,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
         }
 
         /**
-         * Appends records to the log and replay them to the state machine.
+         * Appends records to the log and replays them to the state machine.
          *
          * @param producerId        The producer id.
          * @param producerEpoch     The producer epoch.
@@ -1000,7 +971,8 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
                         recordsToAppend
                     );
 
-                    if (!currentBatch.builder.hasRoomFor(estimatedSizeUpperBound)) {
+                    if (currentBatch.builder.numRecords() > 0 &&
+                        !currentBatch.builder.hasRoomFor(estimatedSizeUpperBound)) {
                         // Start a new batch when the total uncompressed data size would exceed
                         // the max batch size. We still allow atomic writes with an uncompressed size
                         // larger than the max batch size as long as they compress down to under the max
@@ -1090,6 +1062,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
          * @param producerEpoch     The producer epoch.
          * @param coordinatorEpoch  The coordinator epoch of the transaction coordinator.
          * @param result            The transaction result.
+         * @param transactionVersion The transaction version (1 = TV1, 2 = TV2, etc.).
          * @param event             The event that must be completed when the
          *                          control record is written.
          */
@@ -1098,6 +1071,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
             short producerEpoch,
             int coordinatorEpoch,
             TransactionResult result,
+            short transactionVersion,
             DeferredEvent event
         ) {
             if (state != CoordinatorState.ACTIVE) {
@@ -1128,13 +1102,27 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
                             result == TransactionResult.COMMIT ? ControlRecordType.COMMIT : ControlRecordType.ABORT,
                             coordinatorEpoch
                         )
-                    )
+                    ),
+                    transactionVersion
                 );
                 runtimeMetrics.recordFlushTime(time.milliseconds() - flushStartMs);
                 coordinator.updateLastWrittenOffset(offset);
 
                 deferredEventQueue.add(offset, DeferredEventCollection.of(log, event));
             } catch (Throwable t) {
+                if (t instanceof NotLeaderOrFollowerException) {
+                    log.debug("Failed to write the transaction marker to {} because this broker is " +
+                        "no longer the leader of the partition.", tp, t);
+                } else if (t instanceof InvalidProducerEpochException) {
+                    log.debug("Failed to write the transaction marker to {} because the producer {} " +
+                        "with epoch {} has been fenced.", tp, producerId, producerEpoch, t);
+                } else if (t instanceof RecordTooLargeException || t instanceof RecordBatchTooLargeException) {
+                    log.error("Failed to write the transaction marker to {} because it is too large " +
+                        "to be persisted. Consider increasing the maximum batch size.", tp, t);
+                } else {
+                    log.error("Failed to write the transaction marker to {} due to an unexpected " +
+                        "error: {}.", tp, t.getMessage(), t);
+                }
                 coordinator.revertLastWrittenOffset(prevLastWrittenOffset);
                 event.complete(t);
             }
@@ -1164,58 +1152,6 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
     }
 
     /**
-     * A collection of {@link DeferredEvent}. When completed, completes all the events in the collection
-     * and logs any exceptions thrown.
-     */
-    static class DeferredEventCollection implements DeferredEvent {
-        /**
-         * The logger.
-         */
-        private final Logger log;
-
-        /**
-         * The list of events.
-         */
-        private final List<DeferredEvent> events = new ArrayList<>();
-
-        public DeferredEventCollection(Logger log) {
-            this.log = log;
-        }
-
-        @Override
-        public void complete(Throwable t) {
-            for (DeferredEvent event : events) {
-                try {
-                    event.complete(t);
-                } catch (Throwable e) {
-                    log.error("Completion of event {} failed due to {}.", event, e.getMessage(), e);
-                }
-            }
-        }
-
-        public boolean add(DeferredEvent event) {
-            return events.add(event);
-        }
-
-        public int size() {
-            return events.size();
-        }
-
-        @Override
-        public String toString() {
-            return "DeferredEventCollection(events=" + events + ")";
-        }
-
-        public static DeferredEventCollection of(Logger log, DeferredEvent... deferredEvents) {
-            DeferredEventCollection collection = new DeferredEventCollection(log);
-            for (DeferredEvent deferredEvent : deferredEvents) {
-                collection.add(deferredEvent);
-            }
-            return collection;
-        }
-    }
-
-    /**
      * A coordinator write operation.
      *
      * @param <S> The type of the coordinator state machine.
@@ -1225,13 +1161,13 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
     public interface CoordinatorWriteOperation<S, T, U> {
         /**
          * Generates the records needed to implement this coordinator write operation. In general,
-         * this operation should not modify the hard state of the coordinator. That modifications
+         * this operation should not modify the hard state of the coordinator. Those modifications
          * will happen later on, when the records generated by this function are applied to the
          * coordinator.
          *
          * @param coordinator The coordinator state machine.
          * @return A result containing a list of records and the RPC result.
-         * @throws KafkaException
+         * @throws KafkaException If the operation fails.
          */
         CoordinatorResult<T, U> generateRecordsAndResult(S coordinator) throws KafkaException;
     }
@@ -1320,7 +1256,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
          *
          * @param name                  The operation name.
          * @param tp                    The topic partition that the operation is applied to.
-         * @param writeTimeout          The write operation timeout
+         * @param writeTimeout          The write operation timeout.
          * @param op                    The write operation.
          */
         CoordinatorWriteEvent(
@@ -1350,7 +1286,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
          * @param producerId                The producer id.
          * @param producerEpoch             The producer epoch.
          * @param verificationGuard         The verification guard.
-         * @param writeTimeout              The write operation timeout
+         * @param writeTimeout              The write operation timeout.
          * @param op                        The write operation.
          */
         CoordinatorWriteEvent(
@@ -1475,13 +1411,13 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
     public interface CoordinatorReadOperation<S, T> {
         /**
          * Generates the response to implement this coordinator read operation. A read
-         * operation received the last committed offset. It must use it to ensure that
+         * operation receives the last committed offset. It must use it to ensure that
          * it does not read uncommitted data from the timeline data structures.
          *
          * @param state     The coordinator state machine.
          * @param offset    The last committed offset.
          * @return A response.
-         * @throws KafkaException
+         * @throws KafkaException If the operation fails.
          */
         T generateResponse(S state, long offset) throws KafkaException;
     }
@@ -1635,6 +1571,11 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
         final TransactionResult result;
 
         /**
+         * The transaction version (1 = TV1, 2 = TV2 etc.).
+         */
+        final short transactionVersion;
+
+        /**
          * Timeout value for the write operation.
          */
         final Duration writeTimeout;
@@ -1667,6 +1608,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
             short producerEpoch,
             int coordinatorEpoch,
             TransactionResult result,
+            short transactionVersion,
             Duration writeTimeout
         ) {
             this.name = name;
@@ -1675,6 +1617,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
             this.producerEpoch = producerEpoch;
             this.coordinatorEpoch = coordinatorEpoch;
             this.result = result;
+            this.transactionVersion = transactionVersion;
             this.writeTimeout = writeTimeout;
             this.future = new CompletableFuture<>();
             this.createdTimeMs = time.milliseconds();
@@ -1702,6 +1645,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
                         producerEpoch,
                         coordinatorEpoch,
                         result,
+                        transactionVersion,
                         this
                     );
 
@@ -1841,7 +1785,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
 
         @Override
         public String toString() {
-            return "InternalEvent(name=" + name + ")";
+            return "CoordinatorInternalEvent(name=" + name + ")";
         }
     }
 
@@ -1898,14 +1842,14 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
                                 context.deferredEventQueue.completeUpTo(newHighWatermark);
                                 coordinatorMetrics.onUpdateLastCommittedOffset(tp, newHighWatermark);
                             } else {
-                                log.debug("Ignored high watermark updated for {} to {} because the coordinator is not active.",
+                                log.debug("Ignored high watermark update for {} to {} because the coordinator is not active.",
                                     tp, newHighWatermark);
                             }
                         } finally {
                             context.lock.unlock();
                         }
                     } else {
-                        log.debug("Ignored high watermark updated for {} to {} because the coordinator does not exist.",
+                        log.debug("Ignored high watermark update for {} to {} because the coordinator does not exist.",
                             tp, newHighWatermark);
                     }
                 }));
@@ -1939,9 +1883,9 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
     private final Timer timer;
 
     /**
-     * The write operation timeout
+     * The write operation timeout.
      */
-    private final Duration defaultWriteTimeout;
+    private final Duration writeTimeout;
 
     /**
      * The coordinators keyed by topic partition.
@@ -1959,7 +1903,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
     private final PartitionWriter partitionWriter;
 
     /**
-     * The coordinator loaded used by the runtime.
+     * The coordinator loader used by the runtime.
      */
     private final CoordinatorLoader<U> loader;
 
@@ -1991,15 +1935,21 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
 
     /**
      * The duration in milliseconds that the coordinator will wait for writes to
-     * accumulate before flushing them to disk.
+     * accumulate before flushing them to disk. {@code OptionalInt.empty()} indicates
+     * an adaptive linger time based on the workload.
      */
-    private final int appendLingerMs;
+    private final OptionalInt appendLingerMs;
 
     /**
      * The executor service used by the coordinator runtime to schedule
      * asynchronous tasks.
      */
     private final ExecutorService executorService;
+
+    /**
+     * The maximum buffer size that the coordinator can cache.
+     */
+    private final Supplier<Integer> cachedBufferMaxBytesSupplier;
 
     /**
      * Atomic boolean indicating whether the runtime is running.
@@ -2022,13 +1972,14 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
      * @param coordinatorShardBuilderSupplier   The coordinator builder.
      * @param time                              The system time.
      * @param timer                             The system timer.
-     * @param defaultWriteTimeout               The write operation timeout.
+     * @param writeTimeout                      The write operation timeout.
      * @param runtimeMetrics                    The runtime metrics.
      * @param coordinatorMetrics                The coordinator metrics.
      * @param serializer                        The serializer.
      * @param compression                       The compression codec.
      * @param appendLingerMs                    The append linger time in ms.
      * @param executorService                   The executor service.
+     * @param cachedBufferMaxBytesSupplier      The cached buffer max bytes supplier.
      */
     @SuppressWarnings("checkstyle:ParameterNumber")
     private CoordinatorRuntime(
@@ -2040,19 +1991,20 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
         CoordinatorShardBuilderSupplier<S, U> coordinatorShardBuilderSupplier,
         Time time,
         Timer timer,
-        Duration defaultWriteTimeout,
+        Duration writeTimeout,
         CoordinatorRuntimeMetrics runtimeMetrics,
         CoordinatorMetrics coordinatorMetrics,
         Serializer<U> serializer,
         Compression compression,
-        int appendLingerMs,
-        ExecutorService executorService
+        OptionalInt appendLingerMs,
+        ExecutorService executorService,
+        Supplier<Integer> cachedBufferMaxBytesSupplier
     ) {
         this.logPrefix = logPrefix;
         this.log = logContext.logger(CoordinatorRuntime.class);
         this.time = time;
         this.timer = timer;
-        this.defaultWriteTimeout = defaultWriteTimeout;
+        this.writeTimeout = writeTimeout;
         this.coordinators = new ConcurrentHashMap<>();
         this.processor = processor;
         this.partitionWriter = partitionWriter;
@@ -2064,11 +2016,14 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
         this.compression = compression;
         this.appendLingerMs = appendLingerMs;
         this.executorService = executorService;
+        this.cachedBufferMaxBytesSupplier = cachedBufferMaxBytesSupplier;
+        this.runtimeMetrics.registerBufferCacheSizeGauge(
+            () -> coordinators.values().stream().mapToLong(c -> c.cachedBufferSize.get()).sum()
+        );
     }
 
     /**
-     * Throws a NotCoordinatorException exception if the runtime is not
-     * running.
+     * Throws a NotCoordinatorException if the runtime is not running.
      */
     private void throwIfNotRunning() {
         if (!isRunning.get()) {
@@ -2105,18 +2060,22 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
     }
 
     /**
-     * @return The coordinator context or a new context if it does not exist.
+     * Returns the context of the given partition and creates it if it does not exist.
      * Package private for testing.
+     *
+     * @param tp    The topic partition.
+     * @return The coordinator context.
      */
     CoordinatorContext maybeCreateContext(TopicPartition tp) {
         return coordinators.computeIfAbsent(tp, CoordinatorContext::new);
     }
 
     /**
-     * @return The coordinator context or thrown an exception if it does
-     * not exist.
-     * @throws NotCoordinatorException
-     * Package private for testing.
+     * Returns the context of the given partition. Package private for testing.
+     *
+     * @param tp    The topic partition.
+     * @return The coordinator context.
+     * @throws NotCoordinatorException If the coordinator does not exist.
      */
     CoordinatorContext contextOrThrow(TopicPartition tp) throws NotCoordinatorException {
         CoordinatorContext context = coordinators.get(tp);
@@ -2135,8 +2094,9 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
      *
      * @param tp    The topic partition.
      * @param func  The function that will receive the context.
-     * @throws NotCoordinatorException
-     * @throws CoordinatorLoadInProgressException
+     * @throws NotCoordinatorException            If the coordinator does not exist or is neither
+     *                                            active nor loading.
+     * @throws CoordinatorLoadInProgressException If the coordinator is loading.
      */
     private void withActiveContextOrThrow(
         TopicPartition tp,
@@ -2144,8 +2104,8 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
     ) throws NotCoordinatorException, CoordinatorLoadInProgressException {
         CoordinatorContext context = contextOrThrow(tp);
 
+        context.lock.lock();
         try {
-            context.lock.lock();
             if (context.state == CoordinatorState.ACTIVE) {
                 func.accept(context);
             } else if (context.state == CoordinatorState.LOADING) {
@@ -2159,11 +2119,36 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
     }
 
     /**
+     * Calls the provided function with the context of the partition if the coordinator
+     * is active and does nothing otherwise. Unlike {@link #withActiveContextOrThrow}, it
+     * does not throw when the coordinator does not exist or is not active. The context
+     * lock is acquired before calling the function and released afterwards.
+     *
+     * @param tp    The topic partition.
+     * @param func  The function that will receive the context.
+     */
+    private void withActiveContext(
+        TopicPartition tp,
+        Consumer<CoordinatorContext> func
+    ) {
+        CoordinatorContext context = coordinators.get(tp);
+        if (context != null) {
+            context.lock.lock();
+            try {
+                if (context.state == CoordinatorState.ACTIVE) {
+                    func.accept(context);
+                }
+            } finally {
+                context.lock.unlock();
+            }
+        }
+    }
+
+    /**
      * Schedules a write operation.
      *
      * @param name      The name of the write operation.
      * @param tp        The address of the coordinator (aka its topic-partitions).
-     * @param timeout   The write operation timeout.
      * @param op        The write operation.
      *
      * @return A future that will be completed with the result of the write operation
@@ -2174,21 +2159,23 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
     public <T> CompletableFuture<T> scheduleWriteOperation(
         String name,
         TopicPartition tp,
-        Duration timeout,
         CoordinatorWriteOperation<S, T, U> op
     ) {
-        throwIfNotRunning();
-        log.debug("Scheduled execution of write operation {}.", name);
-        CoordinatorWriteEvent<T> event = new CoordinatorWriteEvent<>(name, tp, timeout, op);
-        enqueueLast(event);
-        return event.future;
+        try {
+            throwIfNotRunning();
+            log.debug("Scheduled execution of write operation {}.", name);
+            CoordinatorWriteEvent<T> event = new CoordinatorWriteEvent<>(name, tp, writeTimeout, op);
+            enqueueLast(event);
+            return event.future;
+        } catch (Throwable t) {
+            return CompletableFuture.failedFuture(t);
+        }
     }
 
     /**
      * Schedule a write operation for each coordinator.
      *
      * @param name      The name of the write operation.
-     * @param timeout   The write operation timeout.
      * @param op        The write operation.
      *
      * @return A list of futures where each future will be completed with the result of the write operation
@@ -2198,15 +2185,13 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
      */
     public <T> List<CompletableFuture<T>> scheduleWriteAllOperation(
         String name,
-        Duration timeout,
         CoordinatorWriteOperation<S, T, U> op
     ) {
-        throwIfNotRunning();
         log.debug("Scheduled execution of write all operation {}.", name);
         return coordinators
             .keySet()
             .stream()
-            .map(tp -> scheduleWriteOperation(name, tp, timeout, op))
+            .map(tp -> scheduleWriteOperation(name, tp, op))
             .collect(Collectors.toList());
     }
 
@@ -2218,9 +2203,8 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
      * @param transactionalId   The transactional id.
      * @param producerId        The producer id.
      * @param producerEpoch     The producer epoch.
-     * @param timeout           The write operation timeout.
      * @param op                The write operation.
-     * @param apiVersion        The Version of the Txn_Offset_Commit request
+     * @param apiVersion        The version of the TxnOffsetCommit request.
      *
      * @return A future that will be completed with the result of the write operation
      * when the operation is completed or an exception if the write operation failed.
@@ -2233,32 +2217,35 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
         String transactionalId,
         long producerId,
         short producerEpoch,
-        Duration timeout,
         CoordinatorWriteOperation<S, T, U> op,
         int apiVersion
     ) {
-        throwIfNotRunning();
-        log.debug("Scheduled execution of transactional write operation {}.", name);
-        return partitionWriter.maybeStartTransactionVerification(
-            tp,
-            transactionalId,
-            producerId,
-            producerEpoch,
-            apiVersion
-        ).thenCompose(verificationGuard -> {
-            CoordinatorWriteEvent<T> event = new CoordinatorWriteEvent<>(
-                name,
+        try {
+            throwIfNotRunning();
+            log.debug("Scheduled execution of transactional write operation {}.", name);
+            return partitionWriter.maybeStartTransactionVerification(
                 tp,
                 transactionalId,
                 producerId,
                 producerEpoch,
-                verificationGuard,
-                timeout,
-                op
-            );
-            enqueueLast(event);
-            return event.future;
-        });
+                apiVersion
+            ).thenCompose(verificationGuard -> {
+                CoordinatorWriteEvent<T> event = new CoordinatorWriteEvent<>(
+                    name,
+                    tp,
+                    transactionalId,
+                    producerId,
+                    producerEpoch,
+                    verificationGuard,
+                    writeTimeout,
+                    op
+                );
+                enqueueLast(event);
+                return event.future;
+            });
+        } catch (Throwable t) {
+            return CompletableFuture.failedFuture(t);
+        }
     }
 
     /**
@@ -2270,6 +2257,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
      * @param producerEpoch     The producer epoch.
      * @param coordinatorEpoch  The epoch of the transaction coordinator.
      * @param result            The transaction result.
+     * @param transactionVersion The transaction version (1 = TV1, 2 = TV2, etc.).
      *
      * @return A future that will be completed with null when the operation is
      * completed or an exception if the operation failed.
@@ -2281,22 +2269,27 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
         short producerEpoch,
         int coordinatorEpoch,
         TransactionResult result,
-        Duration timeout
+        short transactionVersion
     ) {
-        throwIfNotRunning();
-        log.debug("Scheduled execution of transaction completion for {} with producer id={}, producer epoch={}, " +
-            "coordinator epoch={} and transaction result={}.", tp, producerId, producerEpoch, coordinatorEpoch, result);
-        CoordinatorCompleteTransactionEvent event = new CoordinatorCompleteTransactionEvent(
-            name,
-            tp,
-            producerId,
-            producerEpoch,
-            coordinatorEpoch,
-            result,
-            timeout
-        );
-        enqueueLast(event);
-        return event.future;
+        try {
+            throwIfNotRunning();
+            log.debug("Scheduled execution of transaction completion for {} with producer id={}, producer epoch={}, " +
+                "coordinator epoch={}, transaction version={} and transaction result={}.", tp, producerId, producerEpoch, coordinatorEpoch, transactionVersion, result);
+            CoordinatorCompleteTransactionEvent event = new CoordinatorCompleteTransactionEvent(
+                name,
+                tp,
+                producerId,
+                producerEpoch,
+                coordinatorEpoch,
+                result,
+                transactionVersion,
+                writeTimeout
+            );
+            enqueueLast(event);
+            return event.future;
+        } catch (Throwable t) {
+            return CompletableFuture.failedFuture(t);
+        }
     }
 
     /**
@@ -2316,11 +2309,15 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
         TopicPartition tp,
         CoordinatorReadOperation<S, T> op
     ) {
-        throwIfNotRunning();
-        log.debug("Scheduled execution of read operation {}.", name);
-        CoordinatorReadEvent<T> event = new CoordinatorReadEvent<>(name, tp, op);
-        enqueueLast(event);
-        return event.future;
+        try {
+            throwIfNotRunning();
+            log.debug("Scheduled execution of read operation {}.", name);
+            CoordinatorReadEvent<T> event = new CoordinatorReadEvent<>(name, tp, op);
+            enqueueLast(event);
+            return event.future;
+        } catch (Throwable t) {
+            return CompletableFuture.failedFuture(t);
+        }
     }
 
     /**
@@ -2338,7 +2335,6 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
         String name,
         CoordinatorReadOperation<S, T> op
     ) {
-        throwIfNotRunning();
         log.debug("Scheduled execution of read all operation {}.", name);
         return coordinators
             .keySet()
@@ -2376,7 +2372,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
         int partitionEpoch
     ) {
         throwIfNotRunning();
-        log.info("Scheduling loading of metadata from {} with epoch {}", tp, partitionEpoch);
+        log.info("Scheduling loading of metadata from {} with epoch {}.", tp, partitionEpoch);
 
         // Touch the state to make the runtime immediately aware of the new coordinator.
         maybeCreateContext(tp);
@@ -2408,7 +2404,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
                             log.error("Cannot load coordinator {} in state {}.", tp, context.state);
                     }
                 } else {
-                    log.info("Ignored loading metadata from {} since current epoch {} is larger than or equals to {}.",
+                    log.info("Ignored loading metadata from {} since current epoch {} is larger than or equal to {}.",
                         context.tp, context.epoch, partitionEpoch);
                 }
             } finally {
@@ -2430,7 +2426,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
         OptionalInt partitionEpoch
     ) {
         throwIfNotRunning();
-        log.info("Scheduling unloading of metadata for {} with epoch {}", tp, partitionEpoch);
+        log.info("Scheduling unloading of metadata for {} with epoch {}.", tp, partitionEpoch);
 
         scheduleInternalOperation("UnloadCoordinator(tp=" + tp + ", epoch=" + partitionEpoch + ")", tp, () -> {
             CoordinatorContext context = coordinators.get(tp);
@@ -2469,15 +2465,15 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
     /**
      * A new metadata image is available.
      *
-     * @param newImage  The new metadata image.
-     * @param delta     The metadata delta.
+     * @param delta    The metadata delta.
+     * @param newImage The new metadata image.
      */
-    public void onNewMetadataImage(
-        CoordinatorMetadataImage newImage,
-        CoordinatorMetadataDelta delta
+    public void onMetadataUpdate(
+        CoordinatorMetadataDelta delta,
+        CoordinatorMetadataImage newImage
     ) {
         throwIfNotRunning();
-        log.debug("Scheduling applying of a new metadata image with version {}.", newImage.version());
+        log.debug("Scheduling the application of a new metadata image with version {}.", newImage.version());
 
         // Update global image.
         metadataImage = newImage;
@@ -2493,7 +2489,7 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
                             // The new image can be applied to the coordinator only if the coordinator
                             // exists and is in the active state.
                             log.debug("Applying new metadata image with version {} to {}.", newImage.version(), tp);
-                            context.coordinator.onNewMetadataImage(newImage, delta);
+                            context.coordinator.onMetadataUpdate(delta, newImage);
                         } else {
                             log.debug("Ignored new metadata image with version {} for {} because the coordinator is not active.",
                                 newImage.version(), tp);
@@ -2513,7 +2509,8 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
      * Closes the runtime. This closes all the coordinators currently registered
      * in the runtime.
      *
-     * @throws Exception
+     * @throws Exception Declared by {@link AutoCloseable}. Failures to close the components
+     *                   are logged and not thrown.
      */
     public void close() throws Exception {
         if (!isRunning.compareAndSet(true, false)) {
@@ -2545,20 +2542,15 @@ public class CoordinatorRuntime<S extends CoordinatorShard<U>, U> implements Aut
     }
 
     /**
-     * Util method which returns all the topic partitions for which
-     * the state machine is in active state.
-     * <p>
-     * This could be useful if the caller does not have a specific
-     * target internal topic partition.
-     * @return List of {@link TopicPartition} whose coordinators are active
+     * @return List of {@link TopicPartition} whose coordinators are active.
      */
-    public List<TopicPartition> activeTopicPartitions() {
-        if (coordinators == null || coordinators.isEmpty()) {
+    public List<TopicPartition> activeCoordinators() {
+        if (coordinators.isEmpty()) {
             return List.of();
         }
 
         return coordinators.entrySet().stream()
-            .filter(entry -> entry.getValue().state.equals(CoordinatorState.ACTIVE))
+            .filter(entry -> entry.getValue().state == CoordinatorState.ACTIVE)
             .map(Map.Entry::getKey)
             .toList();
     }

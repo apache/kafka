@@ -29,9 +29,9 @@ import org.apache.kafka.common.serialization.IntegerDeserializer;
 import org.apache.kafka.common.serialization.IntegerSerializer;
 import org.apache.kafka.common.serialization.Serializer;
 import org.apache.kafka.common.utils.LogCaptureAppender;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.errors.LogAndContinueExceptionHandler;
 import org.apache.kafka.streams.processor.TimestampExtractor;
@@ -41,7 +41,6 @@ import org.apache.kafka.test.MockSourceNode;
 import org.apache.kafka.test.MockTimestampExtractor;
 
 import org.apache.logging.log4j.Level;
-import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
@@ -51,22 +50,23 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.apache.kafka.common.utils.Utils.mkEntry;
 import static org.apache.kafka.common.utils.Utils.mkMap;
-import static org.hamcrest.CoreMatchers.is;
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.hasItem;
-import static org.hamcrest.Matchers.notNullValue;
-import static org.hamcrest.Matchers.nullValue;
-import static org.hamcrest.Matchers.startsWith;
+import static org.apache.kafka.streams.processor.internals.ClientUtils.consumerRecordSizeInBytes;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 public class PartitionGroupTest {
 
@@ -90,6 +90,7 @@ public class PartitionGroupTest {
     private final Metrics metrics = new Metrics();
     private final Sensor enforcedProcessingSensor = metrics.sensor(UUID.randomUUID().toString());
     private final MetricName lastLatenessValue = new MetricName("record-lateness-last-value", "", "", mkMap());
+    private final MetricName totalBytesValue = new MetricName("input-buffer-bytes-total", "", "", mkMap());
 
 
     private static Sensor getValueSensor(final Metrics metrics, final MetricName metricName) {
@@ -151,7 +152,7 @@ public class PartitionGroupTest {
     private void testFirstBatch(final PartitionGroup group) {
         StampedRecord record;
         final PartitionGroup.RecordInfo info = new RecordInfo();
-        assertThat(group.numBuffered(), is(0));
+        assertEquals(0, group.numBuffered());
         assertNull(group.headRecordLeaderEpoch(partition1));
         assertNull(group.headRecordLeaderEpoch(partition2));
 
@@ -175,42 +176,42 @@ public class PartitionGroupTest {
         // st: -1 since no records was being processed yet
 
         verifyBuffered(6, 3, 3, group);
-        assertThat(group.partitionTimestamp(partition1), is(RecordQueue.UNKNOWN));
-        assertThat(group.partitionTimestamp(partition2), is(RecordQueue.UNKNOWN));
-        assertThat(group.headRecordOffset(partition1), is(1L));
-        assertThat(group.headRecordOffset(partition2), is(2L));
-        assertThat(group.headRecordLeaderEpoch(partition1), is(Optional.of(0)));
-        assertThat(group.headRecordLeaderEpoch(partition2), is(Optional.of(1)));
-        assertThat(group.streamTime(), is(RecordQueue.UNKNOWN));
-        assertThat(metrics.metric(lastLatenessValue).metricValue(), is(0.0));
+        assertEquals(RecordQueue.UNKNOWN, group.partitionTimestamp(partition1));
+        assertEquals(RecordQueue.UNKNOWN, group.partitionTimestamp(partition2));
+        assertEquals(1L, group.headRecordOffset(partition1));
+        assertEquals(2L, group.headRecordOffset(partition2));
+        assertEquals(Optional.of(0), group.headRecordLeaderEpoch(partition1));
+        assertEquals(Optional.of(1), group.headRecordLeaderEpoch(partition2));
+        assertEquals(RecordQueue.UNKNOWN, group.streamTime());
+        assertEquals(0.0, metrics.metric(lastLatenessValue).metricValue());
 
         // get one record, now the time should be advanced
         record = group.nextRecord(info, time.milliseconds());
         // 1:[3, 5]
         // 2:[2, 4, 6]
         // st: 1
-        assertThat(info.partition(), equalTo(partition1));
-        assertThat(group.partitionTimestamp(partition1), is(1L));
-        assertThat(group.partitionTimestamp(partition2), is(RecordQueue.UNKNOWN));
-        assertThat(group.headRecordOffset(partition1), is(3L));
-        assertThat(group.headRecordOffset(partition2), is(2L));
-        assertThat(group.headRecordLeaderEpoch(partition1), is(Optional.of(0)));
-        assertThat(group.headRecordLeaderEpoch(partition2), is(Optional.of(1)));
+        assertEquals(partition1, info.partition());
+        assertEquals(1L, group.partitionTimestamp(partition1));
+        assertEquals(RecordQueue.UNKNOWN, group.partitionTimestamp(partition2));
+        assertEquals(3L, group.headRecordOffset(partition1));
+        assertEquals(2L, group.headRecordOffset(partition2));
+        assertEquals(Optional.of(0), group.headRecordLeaderEpoch(partition1));
+        assertEquals(Optional.of(1), group.headRecordLeaderEpoch(partition2));
         verifyTimes(record, 1L, 1L, group);
-        assertThat(metrics.metric(lastLatenessValue).metricValue(), is(0.0));
+        assertEquals(0.0, metrics.metric(lastLatenessValue).metricValue());
 
         // get one record, now the time should be advanced
         record = group.nextRecord(info, time.milliseconds());
         // 1:[3, 5]
         // 2:[4, 6]
         // st: 2
-        assertThat(info.partition(), equalTo(partition2));
-        assertThat(group.partitionTimestamp(partition1), is(1L));
-        assertThat(group.partitionTimestamp(partition2), is(2L));
-        assertThat(group.headRecordOffset(partition1), is(3L));
-        assertThat(group.headRecordOffset(partition2), is(4L));
-        assertThat(group.headRecordLeaderEpoch(partition1), is(Optional.of(0)));
-        assertThat(group.headRecordLeaderEpoch(partition2), is(Optional.of(4)));
+        assertEquals(partition2, info.partition());
+        assertEquals(1L, group.partitionTimestamp(partition1));
+        assertEquals(2L, group.partitionTimestamp(partition2));
+        assertEquals(3L, group.headRecordOffset(partition1));
+        assertEquals(4L, group.headRecordOffset(partition2));
+        assertEquals(Optional.of(0), group.headRecordLeaderEpoch(partition1));
+        assertEquals(Optional.of(4), group.headRecordLeaderEpoch(partition2));
         verifyTimes(record, 2L, 2L, group);
         verifyBuffered(4, 2, 2, group);
         assertEquals(0.0, metrics.metric(lastLatenessValue).metricValue());
@@ -230,110 +231,110 @@ public class PartitionGroupTest {
         // 2:[4, 6]
         // st: 2 (just adding records shouldn't change it)
         verifyBuffered(6, 4, 2, group);
-        assertThat(group.partitionTimestamp(partition1), is(1L));
-        assertThat(group.partitionTimestamp(partition2), is(2L));
-        assertThat(group.headRecordOffset(partition1), is(3L));
-        assertThat(group.headRecordOffset(partition2), is(4L));
-        assertThat(group.headRecordLeaderEpoch(partition1), is(Optional.of(0)));
-        assertThat(group.headRecordLeaderEpoch(partition2), is(Optional.of(4)));
-        assertThat(group.streamTime(), is(2L));
-        assertThat(metrics.metric(lastLatenessValue).metricValue(), is(0.0));
+        assertEquals(1L, group.partitionTimestamp(partition1));
+        assertEquals(2L, group.partitionTimestamp(partition2));
+        assertEquals(3L, group.headRecordOffset(partition1));
+        assertEquals(4L, group.headRecordOffset(partition2));
+        assertEquals(Optional.of(0), group.headRecordLeaderEpoch(partition1));
+        assertEquals(Optional.of(4), group.headRecordLeaderEpoch(partition2));
+        assertEquals(2L, group.streamTime());
+        assertEquals(0.0, metrics.metric(lastLatenessValue).metricValue());
 
         // get one record, time should be advanced
         record = group.nextRecord(info, time.milliseconds());
         // 1:[5, 2, 4]
         // 2:[4, 6]
         // st: 3
-        assertThat(info.partition(), equalTo(partition1));
-        assertThat(group.partitionTimestamp(partition1), is(3L));
-        assertThat(group.partitionTimestamp(partition2), is(2L));
-        assertThat(group.headRecordOffset(partition1), is(5L));
-        assertThat(group.headRecordOffset(partition2), is(4L));
-        assertThat(group.headRecordLeaderEpoch(partition1), is(Optional.of(2)));
-        assertThat(group.headRecordLeaderEpoch(partition2), is(Optional.of(4)));
+        assertEquals(partition1, info.partition());
+        assertEquals(3L, group.partitionTimestamp(partition1));
+        assertEquals(2L, group.partitionTimestamp(partition2));
+        assertEquals(5L, group.headRecordOffset(partition1));
+        assertEquals(4L, group.headRecordOffset(partition2));
+        assertEquals(Optional.of(2), group.headRecordLeaderEpoch(partition1));
+        assertEquals(Optional.of(4), group.headRecordLeaderEpoch(partition2));
         verifyTimes(record, 3L, 3L, group);
         verifyBuffered(5, 3, 2, group);
-        assertThat(metrics.metric(lastLatenessValue).metricValue(), is(0.0));
+        assertEquals(0.0, metrics.metric(lastLatenessValue).metricValue());
 
         // get one record, time should be advanced
         record = group.nextRecord(info, time.milliseconds());
         // 1:[5, 2, 4]
         // 2:[6]
         // st: 4
-        assertThat(info.partition(), equalTo(partition2));
-        assertThat(group.partitionTimestamp(partition1), is(3L));
-        assertThat(group.partitionTimestamp(partition2), is(4L));
-        assertThat(group.headRecordOffset(partition1), is(5L));
-        assertThat(group.headRecordOffset(partition2), is(6L));
-        assertThat(group.headRecordLeaderEpoch(partition1), is(Optional.of(2)));
-        assertThat(group.headRecordLeaderEpoch(partition2), is(Optional.of(4)));
+        assertEquals(partition2, info.partition());
+        assertEquals(3L, group.partitionTimestamp(partition1));
+        assertEquals(4L, group.partitionTimestamp(partition2));
+        assertEquals(5L, group.headRecordOffset(partition1));
+        assertEquals(6L, group.headRecordOffset(partition2));
+        assertEquals(Optional.of(2), group.headRecordLeaderEpoch(partition1));
+        assertEquals(Optional.of(4), group.headRecordLeaderEpoch(partition2));
         verifyTimes(record, 4L, 4L, group);
         verifyBuffered(4, 3, 1, group);
-        assertThat(metrics.metric(lastLatenessValue).metricValue(), is(0.0));
+        assertEquals(0.0, metrics.metric(lastLatenessValue).metricValue());
 
         // get one more record, time should be advanced
         record = group.nextRecord(info, time.milliseconds());
         // 1:[2, 4]
         // 2:[6]
         // st: 5
-        assertThat(info.partition(), equalTo(partition1));
-        assertThat(group.partitionTimestamp(partition1), is(5L));
-        assertThat(group.partitionTimestamp(partition2), is(4L));
-        assertThat(group.headRecordOffset(partition1), is(2L));
-        assertThat(group.headRecordOffset(partition2), is(6L));
-        assertThat(group.headRecordLeaderEpoch(partition1), is(Optional.of(5)));
-        assertThat(group.headRecordLeaderEpoch(partition2), is(Optional.of(4)));
+        assertEquals(partition1, info.partition());
+        assertEquals(5L, group.partitionTimestamp(partition1));
+        assertEquals(4L, group.partitionTimestamp(partition2));
+        assertEquals(2L, group.headRecordOffset(partition1));
+        assertEquals(6L, group.headRecordOffset(partition2));
+        assertEquals(Optional.of(5), group.headRecordLeaderEpoch(partition1));
+        assertEquals(Optional.of(4), group.headRecordLeaderEpoch(partition2));
         verifyTimes(record, 5L, 5L, group);
         verifyBuffered(3, 2, 1, group);
-        assertThat(metrics.metric(lastLatenessValue).metricValue(), is(0.0));
+        assertEquals(0.0, metrics.metric(lastLatenessValue).metricValue());
 
         // get one more record, time should not be advanced
         record = group.nextRecord(info, time.milliseconds());
         // 1:[4]
         // 2:[6]
         // st: 5
-        assertThat(info.partition(), equalTo(partition1));
-        assertThat(group.partitionTimestamp(partition1), is(5L));
-        assertThat(group.partitionTimestamp(partition2), is(4L));
-        assertThat(group.headRecordOffset(partition1), is(4L));
-        assertThat(group.headRecordOffset(partition2), is(6L));
-        assertThat(group.headRecordLeaderEpoch(partition1), is(Optional.of(6)));
-        assertThat(group.headRecordLeaderEpoch(partition2), is(Optional.of(4)));
+        assertEquals(partition1, info.partition());
+        assertEquals(5L, group.partitionTimestamp(partition1));
+        assertEquals(4L, group.partitionTimestamp(partition2));
+        assertEquals(4L, group.headRecordOffset(partition1));
+        assertEquals(6L, group.headRecordOffset(partition2));
+        assertEquals(Optional.of(6), group.headRecordLeaderEpoch(partition1));
+        assertEquals(Optional.of(4), group.headRecordLeaderEpoch(partition2));
         verifyTimes(record, 2L, 5L, group);
         verifyBuffered(2, 1, 1, group);
-        assertThat(metrics.metric(lastLatenessValue).metricValue(), is(3.0));
+        assertEquals(3.0, metrics.metric(lastLatenessValue).metricValue());
 
         // get one more record, time should not be advanced
         record = group.nextRecord(info, time.milliseconds());
         // 1:[]
         // 2:[6]
         // st: 5
-        assertThat(info.partition(), equalTo(partition1));
-        assertThat(group.partitionTimestamp(partition1), is(5L));
-        assertThat(group.partitionTimestamp(partition2), is(4L));
+        assertEquals(partition1, info.partition());
+        assertEquals(5L, group.partitionTimestamp(partition1));
+        assertEquals(4L, group.partitionTimestamp(partition2));
         assertNull(group.headRecordOffset(partition1));
-        assertThat(group.headRecordOffset(partition2), is(6L));
-        assertThat(group.headRecordLeaderEpoch(partition1), is(nullValue()));
-        assertThat(group.headRecordLeaderEpoch(partition2), is(Optional.of(4)));
+        assertEquals(6L, group.headRecordOffset(partition2));
+        assertNull(group.headRecordLeaderEpoch(partition1));
+        assertEquals(Optional.of(4), group.headRecordLeaderEpoch(partition2));
         verifyTimes(record, 4L, 5L, group);
         verifyBuffered(1, 0, 1, group);
-        assertThat(metrics.metric(lastLatenessValue).metricValue(), is(1.0));
+        assertEquals(1.0, metrics.metric(lastLatenessValue).metricValue());
 
         // get one more record, time should be advanced
         record = group.nextRecord(info, time.milliseconds());
         // 1:[]
         // 2:[]
         // st: 6
-        assertThat(info.partition(), equalTo(partition2));
-        assertThat(group.partitionTimestamp(partition1), is(5L));
-        assertThat(group.partitionTimestamp(partition2), is(6L));
+        assertEquals(partition2, info.partition());
+        assertEquals(5L, group.partitionTimestamp(partition1));
+        assertEquals(6L, group.partitionTimestamp(partition2));
         assertNull(group.headRecordOffset(partition1));
         assertNull(group.headRecordOffset(partition2));
         assertNull(group.headRecordLeaderEpoch(partition1));
         assertNull(group.headRecordLeaderEpoch(partition2));
         verifyTimes(record, 6L, 6L, group);
         verifyBuffered(0, 0, 0, group);
-        assertThat(metrics.metric(lastLatenessValue).metricValue(), is(0.0));
+        assertEquals(0.0, metrics.metric(lastLatenessValue).metricValue());
     }
 
     @Test
@@ -390,8 +391,8 @@ public class PartitionGroupTest {
                              final long recordTime,
                              final long streamTime,
                              final PartitionGroup group) {
-        assertThat(record.timestamp, is(recordTime));
-        assertThat(group.streamTime(), is(streamTime));
+        assertEquals(recordTime, record.timestamp);
+        assertEquals(streamTime, group.streamTime());
     }
 
     private void verifyBuffered(final int totalBuffered,
@@ -422,7 +423,7 @@ public class PartitionGroupTest {
         final IllegalStateException exception = assertThrows(
             IllegalStateException.class,
             () -> group.addRawRecords(unknownPartition, null));
-        assertThat(errMessage, equalTo(exception.getMessage()));
+        assertEquals(errMessage, exception.getMessage());
     }
 
     @Test
@@ -432,7 +433,7 @@ public class PartitionGroupTest {
         final IllegalStateException exception = assertThrows(
             IllegalStateException.class,
             () -> group.numBuffered(unknownPartition));
-        assertThat(errMessage, equalTo(exception.getMessage()));
+        assertEquals(errMessage, exception.getMessage());
     }
 
     @Test
@@ -442,7 +443,7 @@ public class PartitionGroupTest {
         final IllegalStateException exception = assertThrows(
             IllegalStateException.class,
             () -> group.setPartitionTime(unknownPartition, 0L));
-        assertThat(errMessage, equalTo(exception.getMessage()));
+        assertEquals(errMessage, exception.getMessage());
     }
 
     @Test
@@ -452,7 +453,7 @@ public class PartitionGroupTest {
         final IllegalStateException exception = assertThrows(
             IllegalStateException.class,
             () -> group.partitionTimestamp(unknownPartition));
-        assertThat(errMessage, equalTo(exception.getMessage()));
+        assertEquals(errMessage, exception.getMessage());
     }
 
     @Test
@@ -462,7 +463,7 @@ public class PartitionGroupTest {
         final IllegalStateException exception = assertThrows(
             IllegalStateException.class,
             () -> group.headRecordOffset(unknownPartition));
-        assertThat(errMessage, equalTo(exception.getMessage()));
+        assertEquals(errMessage, exception.getMessage());
     }
 
     @Test
@@ -472,7 +473,7 @@ public class PartitionGroupTest {
         final IllegalStateException exception = assertThrows(
                 IllegalStateException.class,
                 () -> group.headRecordLeaderEpoch(unknownPartition));
-        assertThat(errMessage, equalTo(exception.getMessage()));
+        assertEquals(errMessage, exception.getMessage());
     }
 
     @Test
@@ -486,6 +487,7 @@ public class PartitionGroupTest {
                 tp -> OptionalLong.of(0L),
                 getValueSensor(metrics, lastLatenessValue),
                 enforcedProcessingSensor,
+                getValueSensor(metrics, totalBytesValue),
                 10
             );
 
@@ -501,10 +503,10 @@ public class PartitionGroupTest {
 
         group.clear();
 
-        assertThat(group.numBuffered(), equalTo(0));
-        assertThat(group.streamTime(), equalTo(RecordQueue.UNKNOWN));
-        assertThat(group.nextRecord(new RecordInfo(), time.milliseconds()), equalTo(null));
-        assertThat(group.partitionTimestamp(partition1), equalTo(RecordQueue.UNKNOWN));
+        assertEquals(0, group.numBuffered());
+        assertEquals(RecordQueue.UNKNOWN, group.streamTime());
+        assertNull(group.nextRecord(new RecordInfo(), time.milliseconds()));
+        assertEquals(RecordQueue.UNKNOWN, group.partitionTimestamp(partition1));
         hasNoFetchedLag(group, partition1);
 
         group.addRawRecords(partition1, list);
@@ -537,8 +539,8 @@ public class PartitionGroupTest {
         assertEquals(list2.size(), group.numBuffered());
         assertEquals(1, group.streamTime());
         assertThrows(IllegalStateException.class, () -> group.partitionTimestamp(partition1));
-        assertThat(group.nextRecord(new RecordInfo(), time.milliseconds()), notNullValue());  // can access buffered records
-        assertThat(group.partitionTimestamp(partition2), equalTo(2L));
+        assertNotNull(group.nextRecord(new RecordInfo(), time.milliseconds()));  // can access buffered records
+        assertEquals(2L, group.partitionTimestamp(partition2));
     }
 
     @Test
@@ -549,6 +551,7 @@ public class PartitionGroupTest {
             tp -> OptionalLong.of(0L),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             maxTaskIdleMs
         );
         final List<ConsumerRecord<byte[], byte[]>> list1 = Arrays.asList(
@@ -569,9 +572,9 @@ public class PartitionGroupTest {
         assertFalse(group.allPartitionsBufferedLocally());  // because added new partition
         assertEquals(1, group.numBuffered());
         assertEquals(1, group.streamTime());
-        assertThat(group.partitionTimestamp(partition1), equalTo(1L));
-        assertThat(group.partitionTimestamp(partition2), equalTo(RecordQueue.UNKNOWN));
-        assertThat(group.nextRecord(new RecordInfo(), time.milliseconds()), notNullValue());  // can access buffered records
+        assertEquals(1L, group.partitionTimestamp(partition1));
+        assertEquals(RecordQueue.UNKNOWN, group.partitionTimestamp(partition2));
+        assertNotNull(group.nextRecord(new RecordInfo(), time.milliseconds()));  // can access buffered records
     }
 
     @Test
@@ -582,6 +585,7 @@ public class PartitionGroupTest {
             tp -> OptionalLong.of(0L),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             maxTaskIdleMs
         );
         final List<ConsumerRecord<byte[], byte[]>> list1 = Arrays.asList(
@@ -602,8 +606,8 @@ public class PartitionGroupTest {
         assertEquals(0, group.numBuffered());
         assertEquals(1, group.streamTime());
         assertThrows(IllegalStateException.class, () -> group.partitionTimestamp(partition1));
-        assertThat(group.partitionTimestamp(partition2), equalTo(RecordQueue.UNKNOWN));
-        assertThat(group.nextRecord(new RecordInfo(), time.milliseconds()), nullValue());  // all available records removed
+        assertEquals(RecordQueue.UNKNOWN, group.partitionTimestamp(partition2));
+        assertNull(group.nextRecord(new RecordInfo(), time.milliseconds()));  // all available records removed
     }
 
     @Test
@@ -614,6 +618,7 @@ public class PartitionGroupTest {
             tp -> OptionalLong.of(0L),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             maxTaskIdleMs
         );
         final List<ConsumerRecord<byte[], byte[]>> list1 = Arrays.asList(
@@ -699,6 +704,7 @@ public class PartitionGroupTest {
             tp -> OptionalLong.of(0L),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             StreamsConfig.MAX_TASK_IDLE_MS_DISABLED
         );
 
@@ -707,22 +713,17 @@ public class PartitionGroupTest {
             new ConsumerRecord<>("topic", 1, 5L, recordKey, recordValue));
         group.addRawRecords(partition1, list1);
 
-        assertThat(group.allPartitionsBufferedLocally(), is(false));
+        assertFalse(group.allPartitionsBufferedLocally());
         try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(PartitionGroup.class)) {
             appender.setClassLogger(PartitionGroup.class, Level.TRACE);
-            assertThat(group.readyToProcess(0L), is(true));
-            assertThat(
-                appender.getEvents(),
-                hasItem(Matchers.allOf(
-                    Matchers.hasProperty("level", equalTo("TRACE")),
-                    Matchers.hasProperty("message", equalTo(
-                        "[test] Ready for processing because max.task.idle.ms is disabled.\n" +
-                            "\tThere may be out-of-order processing for this task as a result.\n" +
-                            "\tBuffered partitions: [topic-1]\n" +
-                            "\tNon-buffered partitions: [topic-2]"
-                    ))
-                ))
-            );
+            final AbstractPartitionGroup.ReadyToProcessResult result = group.readyToProcess(0L);
+            assertTrue(result.isReady());
+            assertTrue(result.getLogMessage().isEmpty());
+            assertTrue(appender.getMessages(Level.TRACE).contains(
+                "[test] Ready for processing because max.task.idle.ms is disabled.\n" +
+                    "\tThere may be out-of-order processing for this task as a result.\n" +
+                    "\tBuffered partitions: [topic-1]\n" +
+                    "\tNon-buffered partitions: [topic-2]"));
         }
     }
 
@@ -737,6 +738,7 @@ public class PartitionGroupTest {
             tp -> OptionalLong.of(0L),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             0L
         );
 
@@ -750,17 +752,15 @@ public class PartitionGroupTest {
             new ConsumerRecord<>("topic", 2, 5L, recordKey, recordValue));
         group.addRawRecords(partition2, list2);
 
-        assertThat(group.allPartitionsBufferedLocally(), is(true));
+        assertTrue(group.allPartitionsBufferedLocally());
+
         try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(PartitionGroup.class)) {
             appender.setClassLogger(PartitionGroup.class, Level.TRACE);
-            assertThat(group.readyToProcess(0L), is(true));
-            assertThat(
-                appender.getEvents(),
-                hasItem(Matchers.allOf(
-                    Matchers.hasProperty("level", equalTo("TRACE")),
-                    Matchers.hasProperty("message", equalTo("[test] All partitions were buffered locally, so this task is ready for processing."))
-                ))
-            );
+            final AbstractPartitionGroup.ReadyToProcessResult result = group.readyToProcess(0L);
+            assertTrue(result.isReady());
+            assertTrue(result.getLogMessage().isEmpty());
+            assertTrue(appender.getMessages(Level.TRACE).contains(
+                "[test] All partitions were buffered locally, so this task is ready for processing."));
         }
     }
 
@@ -776,6 +776,7 @@ public class PartitionGroupTest {
             tp -> lags.getOrDefault(tp, OptionalLong.empty()),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             0L
         );
 
@@ -784,21 +785,14 @@ public class PartitionGroupTest {
             new ConsumerRecord<>("topic", 1, 5L, recordKey, recordValue));
         group.addRawRecords(partition1, list1);
 
-        assertThat(group.allPartitionsBufferedLocally(), is(false));
-        try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(PartitionGroup.class)) {
-            appender.setClassLogger(PartitionGroup.class, Level.TRACE);
-            assertThat(group.readyToProcess(0L), is(false));
-            assertThat(
-                appender.getEvents(),
-                hasItem(Matchers.allOf(
-                    Matchers.hasProperty("level", equalTo("TRACE")),
-                    Matchers.hasProperty("message", equalTo("[test] Waiting to fetch data for topic-2"))
-                ))
-            );
-        }
+        assertFalse(group.allPartitionsBufferedLocally());
+        final AbstractPartitionGroup.ReadyToProcessResult result = group.readyToProcess(0L);
+        assertFalse(result.isReady());
+        assertTrue(result.getLogMessage().isPresent() &&
+            result.getLogMessage().get().contains("Waiting to fetch data for topic-2"));
         lags.put(partition2, OptionalLong.of(0L));
         group.updateLags();
-        assertThat(group.readyToProcess(0L), is(true));
+        assertTrue(group.readyToProcess(0L).isReady());
     }
 
     @Test
@@ -813,6 +807,7 @@ public class PartitionGroupTest {
             tp -> lags.getOrDefault(tp, OptionalLong.empty()),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             0L
         );
 
@@ -824,19 +819,12 @@ public class PartitionGroupTest {
         lags.put(partition2, OptionalLong.of(1L));
         group.updateLags();
 
-        assertThat(group.allPartitionsBufferedLocally(), is(false));
+        assertFalse(group.allPartitionsBufferedLocally());
 
-        try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(PartitionGroup.class)) {
-            appender.setClassLogger(PartitionGroup.class, Level.TRACE);
-            assertThat(group.readyToProcess(0L), is(false));
-            assertThat(
-                appender.getEvents(),
-                hasItem(Matchers.allOf(
-                    Matchers.hasProperty("level", equalTo("TRACE")),
-                    Matchers.hasProperty("message", equalTo("[test] Lag for topic-2 is currently 1, but no data is buffered locally. Waiting to buffer some records."))
-                ))
-            );
-        }
+        final AbstractPartitionGroup.ReadyToProcessResult result = group.readyToProcess(0L);
+        assertFalse(result.isReady());
+        assertTrue(result.getLogMessage().isPresent() &&
+            result.getLogMessage().get().contains("Partition topic-2 has current lag 1, but no data is buffered locally. Waiting to buffer some records."));
     }
 
     @Test
@@ -850,6 +838,7 @@ public class PartitionGroupTest {
             tp -> OptionalLong.of(0L),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             1L
         );
         group.updateLags();
@@ -859,87 +848,122 @@ public class PartitionGroupTest {
             new ConsumerRecord<>("topic", 1, 5L, recordKey, recordValue));
         group.addRawRecords(partition1, list1);
 
-        assertThat(group.allPartitionsBufferedLocally(), is(false));
+        assertFalse(group.allPartitionsBufferedLocally());
+
+        final AbstractPartitionGroup.ReadyToProcessResult result1 = group.readyToProcess(0L);
+        assertFalse(result1.isReady());
+        assertTrue(result1.getLogMessage().isPresent() &&
+            result1.getLogMessage().get().contains("Partition topic-2 has current lag 0 and current time is 0. Waiting for new data to be produced for configured idle time 1 (deadline is 1)."));
 
         try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(PartitionGroup.class)) {
             appender.setClassLogger(PartitionGroup.class, Level.TRACE);
-            assertThat(group.readyToProcess(0L), is(false));
-            assertThat(
-                appender.getEvents(),
-                hasItem(Matchers.allOf(
-                    Matchers.hasProperty("level", equalTo("TRACE")),
-                    Matchers.hasProperty("message", equalTo("[test] Lag for topic-2 is currently 0 and current time is 0. Waiting for new data to be produced for configured idle time 1 (deadline is 1)."))
-                ))
-            );
+            final AbstractPartitionGroup.ReadyToProcessResult result2 = group.readyToProcess(1L);
+            assertTrue(result2.isReady());
+            assertTrue(result2.getLogMessage().isEmpty());
+            assertTrue(appender.getMessages(Level.TRACE).contains(
+                "[test] Continuing to process although some partitions are empty on the broker.\n" +
+                    "\tThere may be out-of-order processing for this task as a result.\n" +
+                    "\tPartitions with local data: [topic-1].\n" +
+                    "\tPartitions we gave up waiting for, with their corresponding deadlines: {topic-2=1}.\n" +
+                    "\tConfigured max.task.idle.ms: 1.\n" +
+                    "\tCurrent wall-clock time: 1."));
         }
 
         try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(PartitionGroup.class)) {
             appender.setClassLogger(PartitionGroup.class, Level.TRACE);
-            assertThat(group.readyToProcess(1L), is(true));
-            assertThat(
-                appender.getEvents(),
-                hasItem(Matchers.allOf(
-                    Matchers.hasProperty("level", equalTo("TRACE")),
-                    Matchers.hasProperty("message", equalTo(
-                        "[test] Continuing to process although some partitions are empty on the broker.\n" +
-                            "\tThere may be out-of-order processing for this task as a result.\n" +
-                            "\tPartitions with local data: [topic-1].\n" +
-                            "\tPartitions we gave up waiting for, with their corresponding deadlines: {topic-2=1}.\n" +
-                            "\tConfigured max.task.idle.ms: 1.\n" +
-                            "\tCurrent wall-clock time: 1."
-                    ))
-                ))
-            );
+            final AbstractPartitionGroup.ReadyToProcessResult result3 = group.readyToProcess(2L);
+            assertTrue(result3.isReady());
+            assertTrue(result3.getLogMessage().isEmpty());
+            assertTrue(appender.getMessages(Level.TRACE).contains(
+                "[test] Continuing to process although some partitions are empty on the broker.\n" +
+                    "\tThere may be out-of-order processing for this task as a result.\n" +
+                    "\tPartitions with local data: [topic-1].\n" +
+                    "\tPartitions we gave up waiting for, with their corresponding deadlines: {topic-2=1}.\n" +
+                    "\tConfigured max.task.idle.ms: 1.\n" +
+                    "\tCurrent wall-clock time: 2."));
         }
+    }
 
-        try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(PartitionGroup.class)) {
-            appender.setClassLogger(PartitionGroup.class, Level.TRACE);
-            assertThat(group.readyToProcess(2L), is(true));
-            assertThat(
-                appender.getEvents(),
-                hasItem(Matchers.allOf(
-                    Matchers.hasProperty("level", equalTo("TRACE")),
-                    Matchers.hasProperty("message", equalTo(
-                        "[test] Continuing to process although some partitions are empty on the broker.\n" +
-                            "\tThere may be out-of-order processing for this task as a result.\n" +
-                            "\tPartitions with local data: [topic-1].\n" +
-                            "\tPartitions we gave up waiting for, with their corresponding deadlines: {topic-2=1}.\n" +
-                            "\tConfigured max.task.idle.ms: 1.\n" +
-                            "\tCurrent wall-clock time: 2."
-                    ))
-                ))
-            );
-        }
+    @Test
+    public void shouldNotFormatNotReadyLogMessageUntilRequested() {
+        // KAFKA-21372: readyToProcess runs per record and the caller rarely logs the message
+        final AtomicInteger formatted = new AtomicInteger();
+        final TopicPartition idlePartition = spy(new TopicPartition(partition2.topic(), partition2.partition()));
+        doAnswer(invocation -> {
+            formatted.incrementAndGet();
+            return invocation.callRealMethod();
+        }).when(idlePartition).toString();
+
+        final PartitionGroup group = new PartitionGroup(
+            logContext,
+            mkMap(
+                mkEntry(partition1, queue1),
+                mkEntry(idlePartition, queue2)
+            ),
+            tp -> OptionalLong.of(0L),
+            getValueSensor(metrics, lastLatenessValue),
+            enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
+            1L
+        );
+        group.updateLags();
+        group.addRawRecords(partition1, List.of(new ConsumerRecord<>("topic", 1, 1L, recordKey, recordValue)));
+
+        final AbstractPartitionGroup.ReadyToProcessResult result = group.readyToProcess(0L);
+        assertFalse(result.isReady());
+        assertEquals(0, formatted.get());
+        assertEquals(
+            "Partition topic-2 has fetched lag of 0\n" +
+                "Partition topic-2 has current lag 0 and current time is 0. " +
+                "Waiting for new data to be produced for configured idle time 1 (deadline is 1).",
+            result.getLogMessage().orElseThrow());
+    }
+
+    @Test
+    public void shouldNotBuildTraceLogArgumentsInNextRecordWhenTraceIsDisabled() {
+        // KAFKA-21372: nextRecord runs per record, so its trace calls must not build their arguments
+        final RecordQueue queue = spy(queue1);
+        final PartitionGroup group = new PartitionGroup(
+            logContext,
+            mkMap(mkEntry(partition1, queue)),
+            tp -> OptionalLong.of(0L),
+            getValueSensor(metrics, lastLatenessValue),
+            enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
+            maxTaskIdleMs
+        );
+        group.addRawRecords(partition1, List.of(
+            new ConsumerRecord<>("topic", 1, 1L, recordKey, recordValue),
+            new ConsumerRecord<>("topic", 1, 2L, recordKey, recordValue)));
+        clearInvocations(queue);
+
+        assertNotNull(group.nextRecord(new RecordInfo(), time.milliseconds()));
+        assertEquals(1L, group.streamTime());
+        verify(queue, never()).partition();
     }
 
     private void hasNoFetchedLag(final PartitionGroup group, final TopicPartition partition) {
-        try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(PartitionGroup.class)) {
-            appender.setClassLogger(PartitionGroup.class, Level.TRACE);
-            assertFalse(group.readyToProcess(0L));
-            assertThat(appender.getEvents(), hasItem(Matchers.hasProperty("message",
-                equalTo(String.format("[test] Waiting to fetch data for %s", partition)))));
-        }
+        final AbstractPartitionGroup.ReadyToProcessResult result = group.readyToProcess(0L);
+        assertFalse(result.isReady());
+        assertTrue(result.getLogMessage().isPresent() &&
+            result.getLogMessage().get().contains(String.format("Waiting to fetch data for %s", partition)));
     }
 
     private void hasZeroFetchedLag(final PartitionGroup group, final TopicPartition partition) {
-        try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(PartitionGroup.class)) {
-            appender.setClassLogger(PartitionGroup.class, Level.TRACE);
-            assertFalse(group.readyToProcess(0L));
-            assertThat(appender.getEvents(), hasItem(Matchers.hasProperty("message",
-                startsWith(String.format("[test] Lag for %s is currently 0 and current time is %d. "
-                    + "Waiting for new data to be produced for configured idle time", partition, 0L)))));
-        }
+        final AbstractPartitionGroup.ReadyToProcessResult result = group.readyToProcess(0L);
+        assertFalse(result.isReady());
+        assertTrue(result.getLogMessage().isPresent() &&
+            result.getLogMessage().get().contains(String.format("Partition %s has current lag 0 and current time is %d. "
+            + "Waiting for new data to be produced for configured idle time", partition, 0L)));
     }
 
     @SuppressWarnings("SameParameterValue")
     private void hasNonZeroFetchedLag(final PartitionGroup group, final TopicPartition partition, final long lag) {
-        try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(PartitionGroup.class)) {
-            appender.setClassLogger(PartitionGroup.class, Level.TRACE);
-            assertFalse(group.readyToProcess(0L));
-            assertThat(appender.getEvents(), hasItem(Matchers.hasProperty("message",
-                equalTo(String.format("[test] Lag for %s is currently %d, but no data is buffered locally. "
-                    + "Waiting to buffer some records.", partition, lag)))));
-        }
+        final AbstractPartitionGroup.ReadyToProcessResult result = group.readyToProcess(0L);
+        assertFalse(result.isReady());
+        assertTrue(result.getLogMessage().isPresent() &&
+            result.getLogMessage().get().contains(String.format("Partition %s has current lag %d, but no data is buffered locally. "
+            + "Waiting to buffer some records.", partition, lag)));
     }
 
 
@@ -954,6 +978,7 @@ public class PartitionGroupTest {
             tp -> lags.getOrDefault(tp, OptionalLong.empty()),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             10L
         );
 
@@ -981,6 +1006,40 @@ public class PartitionGroupTest {
         hasNoFetchedLag(group, partition1);
     }
 
+    @Test
+    public void shouldUpdateTotalBytesBufferedOnRecordsAdditionAndConsumption() {
+        final PartitionGroup group = getBasicGroup();
+        final ConsumerRecord<byte[], byte[]> r1 = new ConsumerRecord<>("topic", 1, 1, 1L, TimestampType.CREATE_TIME, 0, 0, recordKey, recordValue, new RecordHeaders(), Optional.empty());
+        final ConsumerRecord<byte[], byte[]> r2 = new ConsumerRecord<>("topic", 2, 1, 2L, TimestampType.CREATE_TIME, 0, 0, recordKey, recordValue, new RecordHeaders(), Optional.empty());
+
+        assertEquals(0L, group.totalBytesBuffered());
+
+        group.addRawRecords(partition1, List.of(r1));
+        group.addRawRecords(partition2, List.of(r2));
+        assertEquals(consumerRecordSizeInBytes(r1) + consumerRecordSizeInBytes(r2), group.totalBytesBuffered());
+
+        final RecordInfo info = new RecordInfo();
+        group.nextRecord(info, 0L);
+        // one record drained — total should drop by that record's size
+        assertEquals(consumerRecordSizeInBytes(r2), group.totalBytesBuffered());
+    }
+
+    @Test
+    public void shouldReportNonEmptyTopicPartitions() {
+        final PartitionGroup group = getBasicGroup();
+        assertEquals(0, group.getNonEmptyTopicPartitions().size());
+
+        final ConsumerRecord<byte[], byte[]> r1 = new ConsumerRecord<>("topic", 1, 1, 1L, TimestampType.CREATE_TIME, 0, 0, recordKey, recordValue, new RecordHeaders(), Optional.empty());
+        group.addRawRecords(partition1, List.of(r1));
+
+        assertEquals(1, group.getNonEmptyTopicPartitions().size());
+        assertTrue(group.getNonEmptyTopicPartitions().contains(partition1));
+
+        final ConsumerRecord<byte[], byte[]> r2 = new ConsumerRecord<>("topic", 2, 1, 2L, TimestampType.CREATE_TIME, 0, 0, recordKey, recordValue, new RecordHeaders(), Optional.empty());
+        group.addRawRecords(partition2, List.of(r2));
+        assertEquals(2, group.getNonEmptyTopicPartitions().size());
+    }
+
     private PartitionGroup getBasicGroup() {
         return new PartitionGroup(
             logContext,
@@ -991,6 +1050,7 @@ public class PartitionGroupTest {
             tp -> OptionalLong.of(0L),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             maxTaskIdleMs
         );
     }

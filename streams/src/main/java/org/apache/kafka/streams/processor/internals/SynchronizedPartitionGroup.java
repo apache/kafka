@@ -32,7 +32,7 @@ class SynchronizedPartitionGroup extends AbstractPartitionGroup {
     }
 
     @Override
-    synchronized boolean readyToProcess(final long wallClockTime) {
+    synchronized ReadyToProcessResult readyToProcess(final long wallClockTime) {
         return wrapped.readyToProcess(wallClockTime);
     }
 
@@ -84,6 +84,16 @@ class SynchronizedPartitionGroup extends AbstractPartitionGroup {
     @Override
     synchronized int numBuffered(final TopicPartition tp) {
         return wrapped.numBuffered(tp);
+    }
+
+    @Override
+    synchronized long totalBytesBuffered() {
+        return wrapped.totalBytesBuffered();
+    }
+
+    @Override
+    synchronized Set<TopicPartition> getNonEmptyTopicPartitions() {
+        return wrapped.getNonEmptyTopicPartitions();
     }
 
     @Override

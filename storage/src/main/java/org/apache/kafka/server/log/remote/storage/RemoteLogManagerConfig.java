@@ -92,6 +92,15 @@ public final class RemoteLogManagerConfig {
             "from remote storage in the local storage.";
     public static final long DEFAULT_REMOTE_LOG_INDEX_FILE_CACHE_TOTAL_SIZE_BYTES = 1024 * 1024 * 1024L;
 
+    public static final String REMOTE_LOG_INDEX_FILE_CACHE_TTL_MS_PROP = "remote.log.index.file.cache.ttl.ms";
+    public static final String REMOTE_LOG_INDEX_FILE_CACHE_TTL_MS_DOC = "The maximum time in milliseconds an index file entry can remain in the cache " +
+            "after its last access. After this duration, the entry will be evicted even if there is available space. " +
+            "This helps prevent stale index files from remaining in cache indefinitely, particularly when a broker is no longer the leader " +
+            "for a partition or when read-from-replica is enabled. Evicted index files are automatically re-fetched from remote storage when needed. " +
+            "Default is 15 minutes (900000 ms), which provides sufficient time for clients to read a partition/segment while ensuring stale entries " +
+            "don't accumulate. Set to -1 to disable time-based eviction and use only size-based eviction.";
+    public static final long DEFAULT_REMOTE_LOG_INDEX_FILE_CACHE_TTL_MS = 900000L; // 15 minutes
+
     public static final String REMOTE_LOG_MANAGER_FOLLOWER_THREAD_POOL_SIZE_PROP = "remote.log.manager.follower.thread.pool.size";
     public static final String REMOTE_LOG_MANAGER_FOLLOWER_THREAD_POOL_SIZE_DOC = "Size of the thread pool used in scheduling follower tasks to read " +
             "the highest-uploaded remote-offset for follower partitions.";
@@ -158,6 +167,28 @@ public final class RemoteLogManagerConfig {
             "Default value is -2, it represents <code>log.retention.bytes</code> value to be used. The effective value should always be " +
             "less than or equal to <code>log.retention.bytes</code> value.";
     public static final Long DEFAULT_LOG_LOCAL_RETENTION_BYTES = -2L;
+
+    public static final String LOG_REMOTE_COPY_LAG_MS_PROP = "log.remote.copy.lag.ms";
+    public static final String LOG_REMOTE_COPY_LAG_MS_DOC = "Controls one of the two upload eligibility checks (time and size) for copying segments to remote storage. " +
+            "A non-active segment is upload-eligible when either this time-based check or <code>log.remote.copy.lag.bytes</code> is satisfied. " +
+            "When set to 0, uploads are immediately eligible regardless of lag checks. " +
+            "When set to a positive value (ms), the segment is time-eligible once elapsed time since its latest record reaches this value. " +
+            "When set to -1, this value is derived from effective local retention time (<code>log.local.retention.ms</code>). " +
+            "If that effective local retention time is unlimited (-1), this time-based check is not applied. " +
+            "A positive value should not exceed effective local retention time unless local retention is unlimited (-1).";
+    public static final Long MAX_LOG_REMOTE_COPY_LAG_MS = -1L; // It indicates the value depends on log.local.retention.ms
+    public static final Long DEFAULT_LOG_REMOTE_COPY_LAG_MS = 0L;
+
+    public static final String LOG_REMOTE_COPY_LAG_BYTES_PROP = "log.remote.copy.lag.bytes";
+    public static final String LOG_REMOTE_COPY_LAG_BYTES_DOC = "Controls one of the two upload eligibility checks (time and size) for copying segments to remote storage. " +
+            "A non-active segment is upload-eligible when either this size-based check or <code>log.remote.copy.lag.ms</code> is satisfied. " +
+            "When set to 0, uploads are immediately eligible regardless of lag checks. " +
+            "When set to a positive value (bytes), the segment is size-eligible once bytes of newer local log data after that segment reaches this value. " +
+            "When set to -1, this value is derived from effective local retention size (<code>log.local.retention.bytes</code>). " +
+            "If that effective local retention size is unlimited (-1), this size-based check is not applied. " +
+            "A positive value should not exceed effective local retention size unless local retention is unlimited (-1).";
+    public static final Long MAX_LOG_REMOTE_COPY_LAG_BYTES = -1L; // It indicates the value depends on log.local.retention.bytes
+    public static final Long DEFAULT_LOG_REMOTE_COPY_LAG_BYTES = MAX_LOG_REMOTE_COPY_LAG_BYTES;
 
     public static final String REMOTE_LOG_MANAGER_COPY_MAX_BYTES_PER_SECOND_PROP = "remote.log.manager.copy.max.bytes.per.second";
     public static final String REMOTE_LOG_MANAGER_COPY_MAX_BYTES_PER_SECOND_DOC = "The maximum number of bytes that can be copied from local storage to remote storage per second. " +
@@ -261,6 +292,12 @@ public final class RemoteLogManagerConfig {
                         atLeast(1),
                         LOW,
                         REMOTE_LOG_INDEX_FILE_CACHE_TOTAL_SIZE_BYTES_DOC)
+                .defineInternal(REMOTE_LOG_INDEX_FILE_CACHE_TTL_MS_PROP,
+                        LONG,
+                        DEFAULT_REMOTE_LOG_INDEX_FILE_CACHE_TTL_MS,
+                        atLeast(-1),
+                        LOW,
+                        REMOTE_LOG_INDEX_FILE_CACHE_TTL_MS_DOC)
                 .define(REMOTE_LOG_MANAGER_THREAD_POOL_SIZE_PROP,
                         INT,
                         DEFAULT_REMOTE_LOG_MANAGER_THREAD_POOL_SIZE,
@@ -332,6 +369,18 @@ public final class RemoteLogManagerConfig {
                         atLeast(DEFAULT_LOG_LOCAL_RETENTION_BYTES),
                         MEDIUM,
                         LOG_LOCAL_RETENTION_BYTES_DOC)
+                .define(LOG_REMOTE_COPY_LAG_MS_PROP,
+                        LONG,
+                        DEFAULT_LOG_REMOTE_COPY_LAG_MS,
+                        atLeast(MAX_LOG_REMOTE_COPY_LAG_MS),
+                        MEDIUM,
+                        LOG_REMOTE_COPY_LAG_MS_DOC)
+                .define(LOG_REMOTE_COPY_LAG_BYTES_PROP,
+                        LONG,
+                        DEFAULT_LOG_REMOTE_COPY_LAG_BYTES,
+                        atLeast(MAX_LOG_REMOTE_COPY_LAG_BYTES),
+                        MEDIUM,
+                        LOG_REMOTE_COPY_LAG_BYTES_DOC)
                 .define(REMOTE_LOG_MANAGER_COPY_MAX_BYTES_PER_SECOND_PROP,
                         LONG,
                         DEFAULT_REMOTE_LOG_MANAGER_COPY_MAX_BYTES_PER_SECOND,
@@ -525,6 +574,10 @@ public final class RemoteLogManagerConfig {
         return config.getLong(REMOTE_LOG_INDEX_FILE_CACHE_TOTAL_SIZE_BYTES_PROP);
     }
 
+    public long remoteLogIndexFileCacheTtlMs() {
+        return config.getLong(REMOTE_LOG_INDEX_FILE_CACHE_TTL_MS_PROP);
+    }
+
     public long remoteLogManagerCopyMaxBytesPerSecond() {
         return config.getLong(REMOTE_LOG_MANAGER_COPY_MAX_BYTES_PER_SECOND_PROP);
     }
@@ -543,6 +596,14 @@ public final class RemoteLogManagerConfig {
 
     public long logLocalRetentionMs() {
         return config.getLong(RemoteLogManagerConfig.LOG_LOCAL_RETENTION_MS_PROP);
+    }
+
+    public long logRemoteCopyLagMs() {
+        return config.getLong(LOG_REMOTE_COPY_LAG_MS_PROP);
+    }
+
+    public long logRemoteCopyLagBytes() {
+        return config.getLong(LOG_REMOTE_COPY_LAG_BYTES_PROP);
     }
 
     public long remoteListOffsetsRequestTimeoutMs() {

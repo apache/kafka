@@ -1133,6 +1133,10 @@ public class RocksDBGenericOptionsToDbOptionsColumnFamilyOptionsAdapter extends 
 
     @Override
     public Options setMinWriteBufferNumberToMerge(final int minWriteBufferNumberToMerge) {
+        if (minWriteBufferNumberToMerge != 1) {
+            log.warn("Kafka Streams enables atomic flush in RocksDB. Setting min_write_buffer_number_to_merge to '{}' will be overridden to 1 when the store is opened",
+                minWriteBufferNumberToMerge);
+        }
         columnFamilyOptions.setMinWriteBufferNumberToMerge(minWriteBufferNumberToMerge);
         return this;
     }
@@ -1236,15 +1240,18 @@ public class RocksDBGenericOptionsToDbOptionsColumnFamilyOptionsAdapter extends 
         return columnFamilyOptions.paranoidFileChecks();
     }
 
-    @Override
-    public Options setMaxWriteBufferNumberToMaintain(final int maxWriteBufferNumberToMaintain) {
-        columnFamilyOptions.setMaxWriteBufferNumberToMaintain(maxWriteBufferNumberToMaintain);
+    @Deprecated(since = "4.5", forRemoval = true)
+    public Options setMaxWriteBufferNumberToMaintain(final int ignored) {
+        log.warn("max_write_buffer_number_to_maintain has been removed in RocksDB v10.5.0." +
+                " See https://github.com/facebook/rocksdb/pull/13491");
         return this;
     }
 
-    @Override
+    @Deprecated(since = "4.5", forRemoval = true)
     public int maxWriteBufferNumberToMaintain() {
-        return columnFamilyOptions.maxWriteBufferNumberToMaintain();
+        log.warn("max_write_buffer_number_to_maintain has been removed in RocksDB v10.5.0." +
+                " See https://github.com/facebook/rocksdb/pull/13491");
+        return 0;
     }
 
     @Override
@@ -1512,7 +1519,7 @@ public class RocksDBGenericOptionsToDbOptionsColumnFamilyOptionsAdapter extends 
 
     @Override
     public Options setAtomicFlush(final boolean atomicFlush) {
-        dbOptions.setAtomicFlush(atomicFlush);
+        log.warn("AtomicFlush is explicitly set to True by Streams in RocksDB. Setting this option to '{}' will be ignored", atomicFlush);
         return this;
     }
 

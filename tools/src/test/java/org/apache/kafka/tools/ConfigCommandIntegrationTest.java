@@ -16,7 +16,6 @@
  */
 package org.apache.kafka.tools;
 
-import kafka.admin.ConfigCommand;
 import kafka.server.KafkaBroker;
 
 import org.apache.kafka.clients.admin.Admin;
@@ -24,7 +23,6 @@ import org.apache.kafka.clients.admin.AdminClientTestUtils;
 import org.apache.kafka.clients.admin.AlterConfigsOptions;
 import org.apache.kafka.clients.admin.AlterConfigsResult;
 import org.apache.kafka.clients.admin.ConfigEntry;
-import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.errors.InvalidConfigurationException;
@@ -33,7 +31,7 @@ import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.Type;
-import org.apache.kafka.common.utils.Exit;
+import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.test.TestUtils;
 
@@ -59,6 +57,7 @@ import static org.apache.kafka.coordinator.group.GroupConfig.CONSUMER_HEARTBEAT_
 import static org.apache.kafka.coordinator.group.GroupConfig.CONSUMER_SESSION_TIMEOUT_MS_CONFIG;
 import static org.apache.kafka.coordinator.group.GroupCoordinatorConfig.OFFSETS_TOPIC_PARTITIONS_CONFIG;
 import static org.apache.kafka.coordinator.group.GroupCoordinatorConfig.OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG;
+import static org.apache.kafka.coordinator.group.GroupCoordinatorConfig.STREAMS_GROUP_MAX_HEARTBEAT_INTERVAL_MS_CONFIG;
 import static org.apache.kafka.server.config.ReplicationConfigs.AUTO_LEADER_REBALANCE_ENABLE_CONFIG;
 import static org.apache.kafka.server.config.ServerConfigs.MESSAGE_MAX_BYTES_CONFIG;
 import static org.apache.kafka.server.config.ServerLogConfigs.AUTO_CREATE_TOPICS_ENABLE_CONFIG;
@@ -101,7 +100,7 @@ public class ConfigCommandIntegrationTest {
             "--entity-type", "brokers",
             "--alter",
             "--add-config", "security.inter.broker.protocol=PLAINTEXT")),
-            errOut -> assertTrue(errOut.contains("Cannot update these configs dynamically: Set(security.inter.broker.protocol)"), errOut));
+            errOut -> assertTrue(errOut.contains("Cannot update these configs dynamically: [security.inter.broker.protocol]"), errOut));
     }
 
     @ClusterTest
@@ -136,7 +135,7 @@ public class ConfigCommandIntegrationTest {
             "--describe"));
         message = captureStandardOut(run(command));
         assertTrue(message.contains("Dynamic configs for group group are:"));
-        assertTrue(message.contains("consumer.session.timeout.ms=50000 sensitive=false synonyms={DYNAMIC_GROUP_CONFIG:consumer.session.timeout.ms=50000}"));
+        assertTrue(message.contains("consumer.session.timeout.ms=50000 sensitive=false synonyms={DYNAMIC_GROUP_CONFIG:consumer.session.timeout.ms=50000, DEFAULT_CONFIG:group.consumer.session.timeout.ms=45000}"));
 
         command = Stream.concat(quorumArgs(), Stream.of(
             "--entity-type", "groups",
@@ -144,7 +143,7 @@ public class ConfigCommandIntegrationTest {
             "--describe"));
         message = captureStandardOut(run(command));
         assertTrue(message.contains("Dynamic configs for group group are:"));
-        assertTrue(message.contains("consumer.session.timeout.ms=50000 sensitive=false synonyms={DYNAMIC_GROUP_CONFIG:consumer.session.timeout.ms=50000}"));
+        assertTrue(message.contains("consumer.session.timeout.ms=50000 sensitive=false synonyms={DYNAMIC_GROUP_CONFIG:consumer.session.timeout.ms=50000, DEFAULT_CONFIG:group.consumer.session.timeout.ms=45000}"));
     }
 
     @ClusterTest(serverProperties = {
@@ -216,24 +215,20 @@ public class ConfigCommandIntegrationTest {
     }
 
     @ClusterTest
-    public void testAddConfigKeyValuesUsingCommand() throws Exception {
-        try (Admin client = cluster.admin()) {
-            NewTopic newTopic = new NewTopic("topic", 1, (short) 1);
-            client.createTopics(Set.of(newTopic)).all().get();
-            cluster.waitTopicCreation("topic", 1);
-            Stream<String> command = Stream.concat(quorumArgs(), Stream.of(
-                    "--entity-type", "topics",
-                    "--entity-name", "topic",
-                    "--alter", "--add-config", "cleanup.policy=[delete,compact]"));
-            String message = captureStandardOut(run(command));
-            assertEquals("Completed updating config for topic topic.", message);
-            command = Stream.concat(quorumArgs(), Stream.of(
-                    "--entity-type", "topics",
-                    "--entity-name", "topic",
-                    "--describe"));
-            message = captureStandardOut(run(command));
-            assertTrue(message.contains("cleanup.policy=delete,compact"), "Config entry was not added correctly");
-        }
+    public void testAddConfigKeyValuesUsingCommand() {
+        cluster.createTopic("topic", 1, (short) 1);
+        Stream<String> command = Stream.concat(quorumArgs(), Stream.of(
+                "--entity-type", "topics",
+                "--entity-name", "topic",
+                "--alter", "--add-config", "cleanup.policy=[delete,compact]"));
+        String message = captureStandardOut(run(command));
+        assertEquals("Completed updating config for topic topic.", message);
+        command = Stream.concat(quorumArgs(), Stream.of(
+                "--entity-type", "topics",
+                "--entity-name", "topic",
+                "--describe"));
+        message = captureStandardOut(run(command));
+        assertTrue(message.contains("cleanup.policy=delete,compact"), "Config entry was not added correctly");
     }
 
     @ClusterTest
@@ -292,13 +287,82 @@ public class ConfigCommandIntegrationTest {
             "--describe", "--all"));
         String message = captureStandardOut(run(command));
 
-        assertTrue(message.contains("streams.heartbeat.interval.ms=5000 sensitive=false synonyms={DEFAULT_CONFIG:streams.heartbeat.interval.ms=5000}"));
-        assertTrue(message.contains("streams.num.standby.replicas=0 sensitive=false synonyms={DEFAULT_CONFIG:streams.num.standby.replicas=0}"));
-        assertTrue(message.contains("streams.session.timeout.ms=45000 sensitive=false synonyms={DEFAULT_CONFIG:streams.session.timeout.ms=45000}"));
+        assertTrue(message.contains("streams.heartbeat.interval.ms=5000 sensitive=false synonyms={DEFAULT_CONFIG:group.streams.heartbeat.interval.ms=5000}"));
+        assertTrue(message.contains("streams.num.standby.replicas=0 sensitive=false synonyms={DEFAULT_CONFIG:group.streams.num.standby.replicas=0}"));
+        assertTrue(message.contains("streams.session.timeout.ms=45000 sensitive=false synonyms={DEFAULT_CONFIG:group.streams.session.timeout.ms=45000}"));
+        assertTrue(message.contains("streams.task.offset.interval.ms=60000 sensitive=false synonyms={DEFAULT_CONFIG:group.streams.task.offset.interval.ms=60000}"));
     }
 
     @ClusterTest
-    public void testAlterStreamsGroupNumOfStandbyReplicas() {
+    public void testAlterStreamsGroupSessionTimeout() {
+        // verify session.timeout.ms
+
+        // Verify the initial config
+        Stream<String> command = Stream.concat(quorumArgs(), Stream.of(
+            "--entity-type", "groups",
+            "--entity-name", "group",
+            "--describe", "--all"));
+        String message = captureStandardOut(run(command));
+        assertTrue(message.contains("streams.session.timeout.ms=45000"));
+
+        // Should fail to set below min
+        command = Stream.concat(quorumArgs(), Stream.of(
+            "--entity-type", "groups",
+            "--entity-name", "group",
+            "--alter", "--add-config", "streams.session.timeout.ms=1"));
+        message = captureStandardErr(run(command));
+        assertTrue(message.contains("org.apache.kafka.common.errors.InvalidConfigurationException: streams.session.timeout.ms must be in the range 45000 to 60000 inclusive."));
+
+        // Should fail to set above max
+        command = Stream.concat(quorumArgs(), Stream.of(
+            "--entity-type", "groups",
+            "--entity-name", "group",
+            "--alter", "--add-config", "streams.session.timeout.ms=100000"));
+        message = captureStandardErr(run(command));
+        assertTrue(message.contains("org.apache.kafka.common.errors.InvalidConfigurationException: streams.session.timeout.ms must be in the range 45000 to 60000 inclusive."));
+    }
+
+    @ClusterTest(serverProperties = {
+        @ClusterConfigProperty(key = STREAMS_GROUP_MAX_HEARTBEAT_INTERVAL_MS_CONFIG, value = "55000"),
+    })
+    public void testAlterStreamsGroupHeartbeatInterval() {
+        // verify heartbeat.interval.ms
+
+        // Verify the initial config
+        Stream<String> command = Stream.concat(quorumArgs(), Stream.of(
+            "--entity-type", "groups",
+            "--entity-name", "group",
+            "--describe", "--all"));
+        String message = captureStandardOut(run(command));
+        assertTrue(message.contains("streams.heartbeat.interval.ms=5000"));
+
+        // Should fail to set below min
+        command = Stream.concat(quorumArgs(), Stream.of(
+            "--entity-type", "groups",
+            "--entity-name", "group",
+            "--alter", "--add-config", "streams.heartbeat.interval.ms=1"));
+        message = captureStandardErr(run(command));
+        assertTrue(message.contains("org.apache.kafka.common.errors.InvalidConfigurationException: streams.heartbeat.interval.ms must be in the range 5000 to 55000 inclusive."));
+
+        // Should fail to set above max
+        command = Stream.concat(quorumArgs(), Stream.of(
+            "--entity-type", "groups",
+            "--entity-name", "group",
+            "--alter", "--add-config", "streams.heartbeat.interval.ms=100000"));
+        message = captureStandardErr(run(command));
+        assertTrue(message.contains("org.apache.kafka.common.errors.InvalidConfigurationException: streams.heartbeat.interval.ms must be in the range 5000 to 55000 inclusive."));
+
+        // Should fail to set above session timeout
+        command = Stream.concat(quorumArgs(), Stream.of(
+            "--entity-type", "groups",
+            "--entity-name", "group",
+            "--alter", "--add-config", "streams.heartbeat.interval.ms=50000"));
+        message = captureStandardErr(run(command));
+        assertTrue(message.contains("org.apache.kafka.common.errors.InvalidConfigurationException: streams.session.timeout.ms must be greater than streams.heartbeat.interval.ms"));
+    }
+
+    @ClusterTest
+    public void testAlterStreamsGroupNumOfStandbyReplicas() throws Exception {
         // Verify the initial config
         Stream<String> command = Stream.concat(quorumArgs(), Stream.of(
             "--entity-type", "groups",
@@ -316,12 +380,94 @@ public class ConfigCommandIntegrationTest {
         assertEquals("Completed updating config for group group.", message);
 
         // Verify the updated config
+        TestUtils.waitForCondition(() -> {
+            final Stream<String> cmd = Stream.concat(quorumArgs(), Stream.of(
+                "--entity-type", "groups",
+                "--entity-name", "group",
+                "--describe"));
+
+            return captureStandardOut(run(cmd)).contains("streams.num.standby.replicas=1");
+        }, "Expected streams.num.standby.replicas=1 for group group");
+
+        // Should fail to set above max standby replicas
         command = Stream.concat(quorumArgs(), Stream.of(
             "--entity-type", "groups",
             "--entity-name", "group",
-            "--describe"));
+            "--alter", "--add-config", "streams.num.standby.replicas=3"));
+        message = captureStandardErr(run(command));
+        assertTrue(message.contains("streams.num.standby.replicas must be less than or equal to 2"));
+    }
+
+    @ClusterTest
+    public void testAlterStreamsGroupTaskOffsetInterval() throws Exception {
+        // Verify the initial config
+        Stream<String> command = Stream.concat(quorumArgs(), Stream.of(
+            "--entity-type", "groups",
+            "--entity-name", "group",
+            "--describe", "--all"));
+        String message = captureStandardOut(run(command));
+        assertTrue(message.contains("streams.task.offset.interval.ms=60000"));
+
+        // Alter task offset interval
+        command = Stream.concat(quorumArgs(), Stream.of(
+            "--entity-type", "groups",
+            "--entity-name", "group",
+            "--alter", "--add-config", "streams.task.offset.interval.ms=45000"));
         message = captureStandardOut(run(command));
-        assertTrue(message.contains("streams.num.standby.replicas=1"));
+        assertEquals("Completed updating config for group group.", message);
+
+        // Verify the updated config
+        TestUtils.waitForCondition(() -> {
+            final Stream<String> cmd = Stream.concat(quorumArgs(), Stream.of(
+                "--entity-type", "groups",
+                "--describe"));
+            return captureStandardOut(run(cmd)).contains("streams.task.offset.interval.ms=45000");
+        },  "Expected streams.task.offset.interval.ms=45000 for group group");
+
+        // Should fail to set below min interval
+        command = Stream.concat(quorumArgs(), Stream.of(
+            "--entity-type", "groups",
+            "--entity-name", "group",
+            "--alter", "--add-config", "streams.task.offset.interval.ms=1"));
+        message = captureStandardErr(run(command));
+        assertTrue(message.contains("streams.task.offset.interval.ms must be greater than or equal to 15000"));
+
+    }
+
+    @ClusterTest
+    public void testAlterStreamsGroupNumWarmupReplicas() throws Exception {
+        // Verify the initial config
+        Stream<String> command = Stream.concat(quorumArgs(), Stream.of(
+            "--entity-type", "groups",
+            "--entity-name", "group",
+            "--describe", "--all"));
+        String message = captureStandardOut(run(command));
+        assertTrue(message.contains("streams.num.warmup.replicas=2"));
+
+        // Alter num warmup replicas
+        command = Stream.concat(quorumArgs(), Stream.of(
+            "--entity-type", "groups",
+            "--entity-name", "group",
+            "--alter", "--add-config", "streams.num.warmup.replicas=5"));
+        message = captureStandardOut(run(command));
+        assertEquals("Completed updating config for group group.", message);
+
+        // Verify the updated config
+        TestUtils.waitForCondition(() -> {
+            final Stream<String> cmd = Stream.concat(quorumArgs(), Stream.of(
+                "--entity-type", "groups",
+                "--describe"));
+
+            return captureStandardOut(run(cmd)).contains("streams.num.warmup.replicas=5");
+        }, "Expected streams.num.warmup.replicas=5 for group group");
+
+        // Should fail to set above max
+        command = Stream.concat(quorumArgs(), Stream.of(
+            "--entity-type", "groups",
+            "--entity-name", "group",
+            "--alter", "--add-config", "streams.num.warmup.replicas=25"));
+        message = captureStandardErr(run(command));
+        assertTrue(message.contains("streams.num.warmup.replicas must be less than or equal to 20"));
     }
 
     private void verifyGroupConfigUpdate(List<String> alterOpts) throws Exception {
@@ -368,6 +514,30 @@ public class ConfigCommandIntegrationTest {
 
             // Unknown config configured should fail
             assertThrows(ExecutionException.class, () -> alterConfigWithAdmin(client, Map.of("unknown.config", "20000"), alterOpts));
+        }
+    }
+
+    @ClusterTest
+    public void testBrokerLoggerConfigUpdate() throws Exception {
+        List<String> alterOpts = Stream.concat(entityOp(Optional.of(defaultBrokerId)).stream(),
+            Stream.of("--entity-type", "broker-loggers", "--alter")).toList();
+
+        verifyBrokerLoggerConfigUpdate(alterOpts);
+
+        // Test for the --broker-logger alias
+        verifyBrokerLoggerConfigUpdate(List.of("--broker-logger", defaultBrokerId, "--alter"));
+    }
+
+    private void verifyBrokerLoggerConfigUpdate(List<String> alterOpts) throws Exception {
+        try (Admin client = cluster.admin()) {
+            // Add config
+            Map<String, String> configs = new HashMap<>();
+            configs.put("org.apache.kafka.server.quota.ClientQuotaManager$ThrottledChannelReaper", "DEBUG");
+            alterAndVerifyBrokerLoggerConfig(client, defaultBrokerId, configs, alterOpts);
+
+            // Delete config
+            configs.put("org.apache.kafka.server.quota.ClientQuotaManager$ThrottledChannelReaper", "ERROR");
+            deleteAndVerifyBrokerLoggerConfigValue(client, defaultBrokerId, configs, alterOpts);
         }
     }
 
@@ -437,35 +607,40 @@ public class ConfigCommandIntegrationTest {
     }
 
     @ClusterTest
-    public void testUpdateInvalidBrokerConfigs() {
+    public void testUpdateInvalidBrokerConfigs() throws Exception {
         updateAndCheckInvalidBrokerConfig(Optional.empty());
         updateAndCheckInvalidBrokerConfig(Optional.of(String.valueOf((cluster.brokers().entrySet().iterator().next().getKey()))));
     }
 
-    private void updateAndCheckInvalidBrokerConfig(Optional<String> brokerIdOrDefault) {
+    private void updateAndCheckInvalidBrokerConfig(Optional<String> brokerIdOrDefault) throws Exception {
         List<String> alterOpts = generateDefaultAlterOpts(cluster.bootstrapServers());
         try (Admin client = cluster.admin()) {
             alterConfigWithAdmin(client, brokerIdOrDefault, Map.of("invalid", "2"), alterOpts);
+            AtomicReference<String> last = new AtomicReference<>("");
 
-            Stream<String> describeCommand = Stream.concat(
-                    Stream.concat(
-                            Stream.of("--bootstrap-server", cluster.bootstrapServers()),
-                            Stream.of(entityOp(brokerIdOrDefault).toArray(new String[0]))),
-                    Stream.of("--entity-type", "brokers", "--describe"));
-            String describeResult = captureStandardOut(run(describeCommand));
+            TestUtils.waitForCondition(() -> {
+                Stream<String> describeCommand = Stream.concat(
+                        Stream.concat(
+                                Stream.of("--bootstrap-server", cluster.bootstrapServers()),
+                                Stream.of(entityOp(brokerIdOrDefault).toArray(new String[0]))),
+                        Stream.of("--entity-type", "brokers", "--describe")
+                );
+                String describeResult = captureStandardOut(run(describeCommand));
+                last.set(describeResult);
 
-            // We will treat unknown config as sensitive
-            assertTrue(describeResult.contains("sensitive=true"), describeResult);
-            // Sensitive config will not return
-            assertTrue(describeResult.contains("invalid=null"), describeResult);
+                return describeResult.contains("invalid=null");
+            }, 5000, () -> "Dynamic broker config was not visible within 5s (missing 'invalid=null').\n" +
+                    "Last describe output:\n" + last.get());
+
+            assertTrue(last.get().contains("sensitive=true"));
         }
     }
 
     @ClusterTest
-    public void testUpdateInvalidTopicConfigs() throws ExecutionException, InterruptedException {
+    public void testUpdateInvalidTopicConfigs() {
         List<String> alterOpts = List.of("--bootstrap-server", cluster.bootstrapServers(), "--entity-type", "topics", "--alter");
         try (Admin client = cluster.admin()) {
-            client.createTopics(List.of(new NewTopic("test-config-topic", 1, (short) 1))).all().get();
+            cluster.createTopic("test-config-topic", 1, (short) 1);
             assertInstanceOf(
                     InvalidConfigurationException.class,
                     assertThrows(
@@ -480,12 +655,77 @@ public class ConfigCommandIntegrationTest {
         }
     }
 
+    @ClusterTest
+    public void testDeleteNonExistentConfigIsIdempotent() throws Exception {
+        String topicName = "test-delete-nonexistent-topic";
+        try (Admin client = cluster.admin()) {
+            cluster.createTopic(topicName, 1, (short) 1);
+
+            ConfigCommand.alterConfig(client, new ConfigCommand.ConfigCommandOptions(toArray(
+                List.of("--bootstrap-server", cluster.bootstrapServers(),
+                    "--entity-type", "topics", "--entity-name", topicName,
+                    "--alter", "--delete-config", "non.existent.config"))));
+
+            ConfigCommand.alterConfig(client, new ConfigCommand.ConfigCommandOptions(toArray(
+                List.of("--bootstrap-server", cluster.bootstrapServers(),
+                    "--entity-type", "brokers", "--entity-name", defaultBrokerId,
+                    "--alter", "--delete-config", "non.existent.config"))));
+
+            ConfigCommand.alterConfig(client, new ConfigCommand.ConfigCommandOptions(toArray(
+                List.of("--bootstrap-server", cluster.bootstrapServers(),
+                    "--entity-type", "brokers", "--entity-default",
+                    "--alter", "--delete-config", "non.existent.config"))));
+        }
+    }
+
+    @ClusterTest
+    public void testDeleteNonExistentConfigIsIdempotentWithBootstrapController() throws Exception {
+        String topicName = "test-delete-nonexistent-topic";
+        try (Admin bootstrapControllerClient = cluster.admin(Map.of(), true)) {
+            cluster.createTopic(topicName, 1, (short) 1);
+            ConfigCommand.alterConfig(bootstrapControllerClient, new ConfigCommand.ConfigCommandOptions(toArray(
+                List.of("--bootstrap-controller", cluster.bootstrapControllers(),
+                    "--entity-type", "topics", "--entity-name", topicName,
+                    "--alter", "--delete-config", "non.existent.config"))));
+
+            ConfigCommand.alterConfig(bootstrapControllerClient, new ConfigCommand.ConfigCommandOptions(toArray(
+                List.of("--bootstrap-controller", cluster.bootstrapControllers(),
+                    "--entity-type", "brokers", "--entity-name", defaultBrokerId,
+                    "--alter", "--delete-config", "non.existent.config"))));
+
+            ConfigCommand.alterConfig(bootstrapControllerClient, new ConfigCommand.ConfigCommandOptions(toArray(
+                List.of("--bootstrap-controller", cluster.bootstrapControllers(),
+                    "--entity-type", "brokers", "--entity-default",
+                    "--alter", "--delete-config", "non.existent.config"))));
+        }
+    }
+
+    @ClusterTest(brokers = 2)
+    public void testAlterBrokerConfigWithOfflineBroker() throws Exception {
+        int offlineBrokerId = cluster.brokerIds().stream()
+            .filter(id -> !cluster.controllerIds().contains(id))
+            .findFirst()
+            .orElseThrow();
+        cluster.shutdownBroker(offlineBrokerId);
+        TestUtils.waitForCondition(
+            () -> !cluster.aliveBrokers().containsKey(offlineBrokerId),
+            "Broker " + offlineBrokerId + " did not shut down in time"
+        );
+
+        try (Admin client = cluster.admin(Map.of(), true)) {
+            ConfigCommand.alterConfig(client, new ConfigCommand.ConfigCommandOptions(toArray(
+                List.of("--bootstrap-controller", cluster.bootstrapControllers(),
+                    "--entity-type", "brokers", "--entity-name", String.valueOf(offlineBrokerId),
+                    "--alter", "--delete-config", "log.retention.ms"))));
+        }
+    }
+
     // Test case from KAFKA-13788
     @ClusterTest(serverProperties = {
         // Must be at greater than 1MB per cleaner thread, set to 2M+2 so that we can set 2 cleaner threads.
         @ClusterConfigProperty(key = "log.cleaner.dedupe.buffer.size", value = "2097154"),
     })
-    public void testUpdateBrokerConfigNotAffectedByInvalidConfig() {
+    public void testUpdateBrokerConfigNotAffectedByInvalidConfig() throws Exception {
         try (Admin client = cluster.admin()) {
             ConfigCommand.alterConfig(client, new ConfigCommand.ConfigCommandOptions(
                     toArray(List.of("--bootstrap-server", cluster.bootstrapServers(),
@@ -500,13 +740,11 @@ public class ConfigCommandIntegrationTest {
                             "--add-config", "log.cleaner.threads=2",
                             "--entity-type", "brokers",
                             "--entity-default"))));
-            kafka.utils.TestUtils.waitUntilTrue(
+            TestUtils.waitForCondition(
                     () -> cluster.brokers().values().stream()
                         .map(KafkaBroker::config)
                         .allMatch(config -> config.getInt("log.cleaner.threads") == 2),
-                    () -> "Timeout waiting for topic config propagating to broker",
-                    org.apache.kafka.test.TestUtils.DEFAULT_MAX_WAIT_MS,
-                    100L);
+                    () -> "Timeout waiting for topic config propagating to broker");
         }
     }
 
@@ -560,6 +798,18 @@ public class ConfigCommandIntegrationTest {
         });
     }
 
+    @ClusterTest
+    public void testIntervalMsParser(ClusterInstance clusterInstance) {
+        List<String> alterOpts = List.of("--bootstrap-server", clusterInstance.bootstrapServers(),
+                "--alter", "--entity-type", "client-metrics", "--entity-name", "test", "--add-config", "interval.ms=bbb");
+        try (Admin client = clusterInstance.admin()) {
+            ConfigCommand.ConfigCommandOptions addOpts = new ConfigCommand.ConfigCommandOptions(alterOpts.toArray(String[]::new));
+
+            Throwable e = assertThrows(ExecutionException.class, () -> ConfigCommand.alterConfig(client, addOpts));
+            assertTrue(e.getMessage().contains(InvalidConfigurationException.class.getSimpleName()));
+        }
+    }
+
     private void assertNonZeroStatusExit(Stream<String> args, Consumer<String> checkErrOut) {
         AtomicReference<Integer> exitStatus = new AtomicReference<>();
         Exit.setExitProcedure((status, __) -> {
@@ -593,7 +843,7 @@ public class ConfigCommandIntegrationTest {
                                       Map<String, String> config,
                                       List<String> alterOpts) throws Exception {
         alterConfigWithAdmin(client, brokerId, config, alterOpts);
-        verifyConfig(client, brokerId, config);
+        verifyBrokerConfig(client, brokerId, config);
     }
 
     private void alterAndVerifyGroupConfig(Admin client,
@@ -612,7 +862,15 @@ public class ConfigCommandIntegrationTest {
         verifyClientMetricsConfig(client, clientMetricsName, config);
     }
 
-    private void alterConfigWithAdmin(Admin client, Optional<String> resourceName, Map<String, String> config, List<String> alterOpts) {
+    private void alterAndVerifyBrokerLoggerConfig(Admin client,
+                                                  String brokerId,
+                                                  Map<String, String> config,
+                                                  List<String> alterOpts) throws Exception {
+        alterConfigWithAdmin(client, config, alterOpts);
+        verifyBrokerLoggerConfig(client, brokerId, config);
+    }
+
+    private void alterConfigWithAdmin(Admin client, Optional<String> resourceName, Map<String, String> config, List<String> alterOpts) throws Exception {
         String configStr = transferConfigMapToString(config);
         List<String> bootstrapOpts = quorumArgs().toList();
         ConfigCommand.ConfigCommandOptions addOpts =
@@ -624,7 +882,7 @@ public class ConfigCommandIntegrationTest {
         ConfigCommand.alterConfig(client, addOpts);
     }
 
-    private void alterConfigWithAdmin(Admin client, Map<String, String> config, List<String> alterOpts) {
+    private void alterConfigWithAdmin(Admin client, Map<String, String> config, List<String> alterOpts) throws Exception {
         String configStr = transferConfigMapToString(config);
         List<String> bootstrapOpts = quorumArgs().toList();
         ConfigCommand.ConfigCommandOptions addOpts =
@@ -635,28 +893,27 @@ public class ConfigCommandIntegrationTest {
         ConfigCommand.alterConfig(client, addOpts);
     }
 
-    private void verifyConfig(Admin client, Optional<String> brokerId, Map<String, String> config) throws Exception {
+    private void verifyBrokerConfig(Admin client, Optional<String> brokerId, Map<String, String> config) throws Exception {
         ConfigResource configResource = new ConfigResource(ConfigResource.Type.BROKER, brokerId.orElse(""));
-        TestUtils.waitForCondition(() -> {
-            Map<String, String> current = getConfigEntryStream(client, configResource)
-                    .filter(configEntry -> Objects.nonNull(configEntry.value()))
-                    .collect(Collectors.toMap(ConfigEntry::name, ConfigEntry::value));
-            return config.entrySet().stream().allMatch(e -> e.getValue().equals(current.get(e.getKey())));
-        }, 10000, config + " are not updated");
+        verifyConfig(client, config, configResource);
     }
 
     private void verifyGroupConfig(Admin client, String groupName, Map<String, String> config) throws Exception {
         ConfigResource configResource = new ConfigResource(ConfigResource.Type.GROUP, groupName);
-        TestUtils.waitForCondition(() -> {
-            Map<String, String> current = getConfigEntryStream(client, configResource)
-                .filter(configEntry -> Objects.nonNull(configEntry.value()))
-                .collect(Collectors.toMap(ConfigEntry::name, ConfigEntry::value));
-            return config.entrySet().stream().allMatch(e -> e.getValue().equals(current.get(e.getKey())));
-        }, 10000, config + " are not updated");
+        verifyConfig(client, config, configResource);
     }
 
     private void verifyClientMetricsConfig(Admin client, String clientMetricsName, Map<String, String> config) throws Exception {
         ConfigResource configResource = new ConfigResource(ConfigResource.Type.CLIENT_METRICS, clientMetricsName);
+        verifyConfig(client, config, configResource);
+    }
+
+    private void verifyBrokerLoggerConfig(Admin client, String brokerId, Map<String, String> config) throws Exception {
+        ConfigResource configResource = new ConfigResource(ConfigResource.Type.BROKER_LOGGER, brokerId);
+        verifyConfig(client, config, configResource);
+    }
+
+    private void verifyConfig(Admin client, Map<String, String> config, ConfigResource configResource) throws InterruptedException {
         TestUtils.waitForCondition(() -> {
             Map<String, String> current = getConfigEntryStream(client, configResource)
                     .filter(configEntry -> Objects.nonNull(configEntry.value()))
@@ -716,6 +973,20 @@ public class ConfigCommandIntegrationTest {
         deleteOpts.checkArgs();
         ConfigCommand.alterConfig(client, deleteOpts);
         verifyClientMetricsConfig(client, clientMetricsName, defaultConfigs);
+    }
+
+    private void deleteAndVerifyBrokerLoggerConfigValue(Admin client,
+                                                        String brokerId,
+                                                        Map<String, String> defaultConfigs,
+                                                        List<String> alterOpts) throws Exception {
+        List<String> bootstrapOpts = quorumArgs().toList();
+        ConfigCommand.ConfigCommandOptions deleteOpts =
+            new ConfigCommand.ConfigCommandOptions(toArray(bootstrapOpts,
+                    alterOpts,
+                    List.of("--delete-config", String.join(",", defaultConfigs.keySet()))));
+        deleteOpts.checkArgs();
+        ConfigCommand.alterConfig(client, deleteOpts);
+        verifyBrokerLoggerConfig(client, brokerId, defaultConfigs);
     }
 
     private void verifyPerBrokerConfigValue(Admin client,

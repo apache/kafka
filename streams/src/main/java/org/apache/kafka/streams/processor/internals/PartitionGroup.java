@@ -19,7 +19,7 @@ package org.apache.kafka.streams.processor.internals;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.metrics.Sensor;
-import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.streams.StreamsConfig;
 
 import org.slf4j.Logger;
@@ -66,10 +66,12 @@ class PartitionGroup extends AbstractPartitionGroup {
     private final Sensor enforcedProcessingSensor;
     private final long maxTaskIdleMs;
     private final Sensor recordLatenessSensor;
+    private final Sensor totalInputBufferBytesSensor;
     private final PriorityQueue<RecordQueue> nonEmptyQueuesByTime;
 
     private long streamTime;
     private int totalBuffered;
+    private long totalBytesBuffered;
     private boolean allBuffered;
     private final Map<TopicPartition, Long> idlePartitionDeadlines = new HashMap<>();
     private final Map<TopicPartition, Long> fetchedLags = new HashMap<>();
@@ -79,6 +81,7 @@ class PartitionGroup extends AbstractPartitionGroup {
                    final Function<TopicPartition, OptionalLong> lagProvider,
                    final Sensor recordLatenessSensor,
                    final Sensor enforcedProcessingSensor,
+                   final Sensor totalInputBufferBytesSensor,
                    final long maxTaskIdleMs) {
         this.logger = logContext.logger(PartitionGroup.class);
         nonEmptyQueuesByTime = new PriorityQueue<>(partitionQueues.size(), Comparator.comparingLong(RecordQueue::headRecordTimestamp));
@@ -87,13 +90,15 @@ class PartitionGroup extends AbstractPartitionGroup {
         this.enforcedProcessingSensor = enforcedProcessingSensor;
         this.maxTaskIdleMs = maxTaskIdleMs;
         this.recordLatenessSensor = recordLatenessSensor;
+        this.totalInputBufferBytesSensor = totalInputBufferBytesSensor;
         totalBuffered = 0;
+        totalBytesBuffered = 0L;
         allBuffered = false;
         streamTime = RecordQueue.UNKNOWN;
     }
 
     @Override
-    boolean readyToProcess(final long wallClockTime) {
+    ReadyToProcessResult readyToProcess(final long wallClockTime) {
         if (maxTaskIdleMs == StreamsConfig.MAX_TASK_IDLE_MS_DISABLED) {
             if (logger.isTraceEnabled() && !allBuffered && totalBuffered > 0) {
                 final Set<TopicPartition> bufferedPartitions = new HashSet<>();
@@ -112,7 +117,7 @@ class PartitionGroup extends AbstractPartitionGroup {
                         bufferedPartitions,
                         emptyPartitions);
             }
-            return true;
+            return new ReadyToProcessResult(true, Optional.empty());
         }
 
         final Set<TopicPartition> queued = new HashSet<>();
@@ -122,30 +127,27 @@ class PartitionGroup extends AbstractPartitionGroup {
             final TopicPartition partition = entry.getKey();
             final RecordQueue queue = entry.getValue();
 
-
             if (!queue.isEmpty()) {
                 // this partition is ready for processing
+                logger.trace("Partition {} has buffered data, ready for processing", partition);
                 idlePartitionDeadlines.remove(partition);
                 queued.add(partition);
             } else {
                 final Long fetchedLag = fetchedLags.getOrDefault(partition, -1L);
 
-                logger.trace("Fetched lag for {} is {}", partition, fetchedLag);
-
                 if (fetchedLag == -1L) {
                     // must wait to fetch metadata for the partition
                     idlePartitionDeadlines.remove(partition);
-                    logger.trace("Waiting to fetch data for {}", partition);
-                    return false;
+                    return new ReadyToProcessResult(false, Optional.of(() ->
+                        "Partition " + partition + " has fetched lag of " + fetchedLag +
+                            "\n\tWaiting to fetch data for " + partition));
                 } else if (fetchedLag > 0L) {
                     // must wait to poll the data we know to be on the broker
                     idlePartitionDeadlines.remove(partition);
-                    logger.trace(
-                            "Lag for {} is currently {}, but no data is buffered locally. Waiting to buffer some records.",
-                            partition,
-                            fetchedLag
-                    );
-                    return false;
+                    return new ReadyToProcessResult(false, Optional.of(() ->
+                        "Partition " + partition + " has fetched lag of " + fetchedLag +
+                            "\nPartition " + partition + " has current lag " + fetchedLag +
+                            ", but no data is buffered locally. Waiting to buffer some records."));
                 } else {
                     // p is known to have zero lag. wait for maxTaskIdleMs to see if more data shows up.
                     // One alternative would be to set the deadline to nullableMetadata.receivedTimestamp + maxTaskIdleMs
@@ -156,16 +158,14 @@ class PartitionGroup extends AbstractPartitionGroup {
                     idlePartitionDeadlines.putIfAbsent(partition, wallClockTime + maxTaskIdleMs);
                     final long deadline = idlePartitionDeadlines.get(partition);
                     if (wallClockTime < deadline) {
-                        logger.trace(
-                                "Lag for {} is currently 0 and current time is {}. Waiting for new data to be produced for configured idle time {} (deadline is {}).",
-                                partition,
-                                wallClockTime,
-                                maxTaskIdleMs,
-                                deadline
-                        );
-                        return false;
+                        return new ReadyToProcessResult(false, Optional.of(() ->
+                            "Partition " + partition + " has fetched lag of " + fetchedLag +
+                                "\nPartition " + partition + " has current lag 0 and current time is " + wallClockTime +
+                                ". Waiting for new data to be produced for configured idle time " + maxTaskIdleMs +
+                                " (deadline is " + deadline + ")."), true);
                     } else {
                         // this partition is ready for processing due to the task idling deadline passing
+                        logger.trace("Partition {} is ready for processing due to the task idling deadline passing", partition);
                         if (enforced == null) {
                             enforced = new HashMap<>();
                         }
@@ -176,10 +176,12 @@ class PartitionGroup extends AbstractPartitionGroup {
         }
         if (enforced == null) {
             logger.trace("All partitions were buffered locally, so this task is ready for processing.");
-            return true;
+            return new ReadyToProcessResult(true, Optional.empty());
         } else if (queued.isEmpty()) {
-            logger.trace("No partitions were buffered locally, so this task is not ready for processing.");
-            return false;
+            final Map<TopicPartition, Long> gaveUpWaiting = enforced;
+            return new ReadyToProcessResult(false, Optional.of(() ->
+                "Partitions we gave up waiting for, with their corresponding deadlines: " + gaveUpWaiting +
+                    "\nNo partitions were buffered locally, so this task is not ready for processing."), true);
         } else {
             enforcedProcessingSensor.record(1.0d, wallClockTime);
             logger.trace("Continuing to process although some partitions are empty on the broker." +
@@ -192,7 +194,7 @@ class PartitionGroup extends AbstractPartitionGroup {
                     enforced,
                     maxTaskIdleMs,
                     wallClockTime);
-            return true;
+            return new ReadyToProcessResult(true, Optional.empty());
         }
     }
 
@@ -217,6 +219,7 @@ class PartitionGroup extends AbstractPartitionGroup {
             if (!newInputPartitions.contains(topicPartition)) {
                 // if partition is removed should delete its queue
                 totalBuffered -= queueEntry.getValue().size();
+                totalBytesBuffered -= queueEntry.getValue().getTotalBytesBuffered();
                 queuesIterator.remove();
                 removedPartitions.add(topicPartition);
             }
@@ -251,28 +254,43 @@ class PartitionGroup extends AbstractPartitionGroup {
         if (queue != null) {
             // get the first record from this queue.
             final int oldSize = queue.size();
+            final long oldBytes = queue.getTotalBytesBuffered();
             record = queue.poll(wallClockTime);
+            final long newBytes = queue.getTotalBytesBuffered();
 
             if (record != null) {
                 totalBuffered -= oldSize - queue.size();
+                totalBytesBuffered -= oldBytes - newBytes;
+                // KAFKA-21372: runs per record; guard the multi-argument trace calls to skip the varargs array and boxing
+                if (logger.isTraceEnabled()) {
+                    logger.trace("Partition {} polling next record:, oldSize={}, newSize={}, totalBuffered={}, recordTimestamp={}",
+                        queue.partition(), oldSize, queue.size(), totalBuffered, record.timestamp);
+                }
 
                 if (queue.isEmpty()) {
                     // if a certain queue has been drained, reset the flag
                     allBuffered = false;
+                    logger.trace("Partition {} queue is now empty, allBuffered=false", queue.partition());
                 } else {
                     nonEmptyQueuesByTime.offer(queue);
                 }
 
                 // always update the stream-time to the record's timestamp yet to be processed if it is larger
                 if (record.timestamp > streamTime) {
+                    final long oldStreamTime = streamTime;
                     streamTime = record.timestamp;
                     recordLatenessSensor.record(0, wallClockTime);
+                    if (logger.isTraceEnabled()) {
+                        logger.trace("Partition {} stream time updated from {} to {}", queue.partition(), oldStreamTime, streamTime);
+                    }
                 } else {
                     recordLatenessSensor.record(streamTime - record.timestamp, wallClockTime);
                 }
+                totalInputBufferBytesSensor.record(totalBytesBuffered, wallClockTime);
             }
+        } else {
+            logger.trace("Partition pulling nextRecord: no queue available");
         }
-
         return record;
     }
 
@@ -285,7 +303,9 @@ class PartitionGroup extends AbstractPartitionGroup {
         }
 
         final int oldSize = recordQueue.size();
+        final long oldBytes = recordQueue.getTotalBytesBuffered();
         final int newSize = recordQueue.addRawRecords(rawRecords);
+        final long newBytes = recordQueue.getTotalBytesBuffered();
 
         // add this record queue to be considered for processing in the future if it was empty before
         if (oldSize == 0 && newSize > 0) {
@@ -300,6 +320,8 @@ class PartitionGroup extends AbstractPartitionGroup {
         }
 
         totalBuffered += newSize - oldSize;
+        totalBytesBuffered += newBytes - oldBytes;
+        totalInputBufferBytesSensor.record(totalBytesBuffered);
 
         return newSize;
     }
@@ -355,6 +377,22 @@ class PartitionGroup extends AbstractPartitionGroup {
         return totalBuffered;
     }
 
+    @Override
+    long totalBytesBuffered() {
+        return totalBytesBuffered;
+    }
+
+    @Override
+    Set<TopicPartition> getNonEmptyTopicPartitions() {
+        final Set<TopicPartition> nonEmpty = new HashSet<>();
+        for (final Map.Entry<TopicPartition, RecordQueue> entry : partitionQueues.entrySet()) {
+            if (!entry.getValue().isEmpty()) {
+                nonEmpty.add(entry.getKey());
+            }
+        }
+        return nonEmpty;
+    }
+
     // for testing only
     boolean allPartitionsBufferedLocally() {
         return allBuffered;
@@ -367,6 +405,7 @@ class PartitionGroup extends AbstractPartitionGroup {
         }
         nonEmptyQueuesByTime.clear();
         totalBuffered = 0;
+        totalBytesBuffered = 0L;
         streamTime = RecordQueue.UNKNOWN;
         fetchedLags.clear();
     }
@@ -392,5 +431,4 @@ class PartitionGroup extends AbstractPartitionGroup {
             }
         }
     }
-
 }

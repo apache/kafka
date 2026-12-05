@@ -24,11 +24,9 @@ import org.apache.kafka.common.errors.StaleMemberEpochException;
 import org.apache.kafka.common.errors.UnknownMemberIdException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.ConsumerGroupDescribeResponseData;
-import org.apache.kafka.common.message.ConsumerProtocolAssignment;
-import org.apache.kafka.common.message.ConsumerProtocolSubscription;
 import org.apache.kafka.common.protocol.Errors;
-import org.apache.kafka.common.protocol.types.SchemaException;
 import org.apache.kafka.common.requests.JoinGroupRequest;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorMetadataImage;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorRecord;
 import org.apache.kafka.coordinator.group.CommitPartitionValidator;
@@ -37,20 +35,17 @@ import org.apache.kafka.coordinator.group.OffsetExpirationCondition;
 import org.apache.kafka.coordinator.group.OffsetExpirationConditionImpl;
 import org.apache.kafka.coordinator.group.Utils;
 import org.apache.kafka.coordinator.group.api.assignor.SubscriptionType;
-import org.apache.kafka.coordinator.group.classic.ClassicGroup;
-import org.apache.kafka.coordinator.group.generated.ConsumerGroupMemberMetadataValue;
 import org.apache.kafka.coordinator.group.modern.Assignment;
 import org.apache.kafka.coordinator.group.modern.MemberState;
 import org.apache.kafka.coordinator.group.modern.ModernGroup;
-import org.apache.kafka.coordinator.group.modern.ModernGroupMember;
 import org.apache.kafka.coordinator.group.modern.SubscriptionCount;
 import org.apache.kafka.timeline.SnapshotRegistry;
 import org.apache.kafka.timeline.TimelineHashMap;
 import org.apache.kafka.timeline.TimelineInteger;
 import org.apache.kafka.timeline.TimelineObject;
 
-import java.nio.ByteBuffer;
-import java.util.Arrays;
+import org.slf4j.Logger;
+
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -60,12 +55,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
-import static org.apache.kafka.coordinator.group.Utils.toOptional;
-import static org.apache.kafka.coordinator.group.Utils.toTopicPartitionMap;
 import static org.apache.kafka.coordinator.group.api.assignor.SubscriptionType.HETEROGENEOUS;
 import static org.apache.kafka.coordinator.group.api.assignor.SubscriptionType.HOMOGENEOUS;
-import static org.apache.kafka.coordinator.group.classic.ClassicGroupMember.EMPTY_ASSIGNMENT;
 import static org.apache.kafka.coordinator.group.modern.consumer.ConsumerGroup.ConsumerGroupState.ASSIGNING;
 import static org.apache.kafka.coordinator.group.modern.consumer.ConsumerGroup.ConsumerGroupState.EMPTY;
 import static org.apache.kafka.coordinator.group.modern.consumer.ConsumerGroup.ConsumerGroupState.RECONCILING;
@@ -105,9 +98,19 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
     }
 
     /**
+     * The logger.
+     */
+    private final Logger log;
+
+    /**
      * The group state.
      */
     private final TimelineObject<ConsumerGroupState> state;
+
+    /**
+     * The number of stable members at each member epoch.
+     */
+    private final TimelineHashMap<Integer, Integer> numStableMembersByEpoch;
 
     /**
      * The static group members.
@@ -149,11 +152,14 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
     private final TimelineObject<Boolean> hasSubscriptionMetadataRecord;
 
     public ConsumerGroup(
+        LogContext logContext,
         SnapshotRegistry snapshotRegistry,
         String groupId
     ) {
         super(snapshotRegistry, groupId);
+        this.log = logContext.logger(ConsumerGroup.class);
         this.state = new TimelineObject<>(snapshotRegistry, EMPTY);
+        this.numStableMembersByEpoch = new TimelineHashMap<>(snapshotRegistry, 0);
         this.staticMembers = new TimelineHashMap<>(snapshotRegistry, 0);
         this.serverAssignors = new TimelineHashMap<>(snapshotRegistry, 0);
         this.numClassicProtocolMembers = new TimelineInteger(snapshotRegistry);
@@ -191,6 +197,7 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
     /**
      * @return The current state as a String with given committedOffset.
      */
+    @Override
     public String stateAsString(long committedOffset) {
         return state.get(committedOffset).toString();
     }
@@ -236,12 +243,12 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
      * is done via the {@link ConsumerGroup#updateMember(ConsumerGroupMember)} method.
      *
      * @param memberId          The member id.
-     * @param createIfNotExists Booleans indicating whether the member must be
-     *                          created if it does not exist.
+     * @param createIfNotExists Whether the member must be created if it does not exist.
      *
      * @return A ConsumerGroupMember.
      * @throws UnknownMemberIdException when the member does not exist and createIfNotExists is false.
      */
+    @Override
     public ConsumerGroupMember getOrMaybeCreateMember(
         String memberId,
         boolean createIfNotExists
@@ -314,7 +321,8 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
         maybeUpdateServerAssignors(oldMember, newMember);
         maybeUpdatePartitionEpoch(oldMember, newMember);
         maybeUpdateSubscribedRegularExpression(oldMember, newMember);
-        updateStaticMember(newMember);
+        updateStaticMember(oldMember, newMember);
+        maybeUpdateNumStableMembers(oldMember, newMember);
         maybeUpdateGroupState();
         maybeUpdateGroupSubscriptionType();
         maybeUpdateNumClassicProtocolMembers(oldMember, newMember);
@@ -324,9 +332,13 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
     /**
      * Updates the member id stored against the instance id if the member is a static member.
      *
+     * @param oldMember The old member state.
      * @param newMember The new member state.
      */
-    private void updateStaticMember(ConsumerGroupMember newMember) {
+    private void updateStaticMember(ConsumerGroupMember oldMember, ConsumerGroupMember newMember) {
+        if (oldMember != null && oldMember.instanceId() != null) {
+            staticMembers.remove(oldMember.instanceId());
+        }
         if (newMember.instanceId() != null) {
             staticMembers.put(newMember.instanceId(), newMember.memberId());
         }
@@ -335,11 +347,18 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
     @Override
     public void removeMember(String memberId) {
         ConsumerGroupMember oldMember = members.remove(memberId);
+
+        // Compaction can remove the target assignment tombstone of the member and keep its member
+        // metadata tombstone, so the member metadata tombstone is treated as authoritative and
+        // the member's target assignment is removed with the member.
+        removeTargetAssignment(memberId);
+
         maybeUpdateSubscribedTopicNames(oldMember, null);
         maybeUpdateServerAssignors(oldMember, null);
         maybeRemovePartitionEpoch(oldMember);
         maybeUpdateSubscribedRegularExpression(oldMember, null);
         removeStaticMember(oldMember);
+        maybeUpdateNumStableMembers(oldMember, null);
         maybeUpdateGroupState();
         maybeUpdateGroupSubscriptionType();
         maybeUpdateNumClassicProtocolMembers(oldMember, null);
@@ -582,41 +601,74 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
     /**
      * Compute the preferred (server side) assignor for the group while
      * taking into account the updated member. The computation relies
-     * on {{@link ConsumerGroup#serverAssignors}} persisted structure
+     * on {@link ConsumerGroup#serverAssignors} persisted structure
      * but it does not update it.
      *
-     * @param oldMember The old member.
-     * @param newMember The new member.
+     * @param oldMember               The old member.
+     * @param newMember               The new member.
+     * @param configuredAssignorNames The names of the configured assignors in order of preference.
      *
-     * @return An Optional containing the preferred assignor.
+     * @return The preferred assignor.
      */
-    public Optional<String> computePreferredServerAssignor(
+    public String computePreferredServerAssignor(
         ConsumerGroupMember oldMember,
-        ConsumerGroupMember newMember
+        ConsumerGroupMember newMember,
+        List<String> configuredAssignorNames
     ) {
         // Copy the current count and update it.
         Map<String, Integer> counts = new HashMap<>(this.serverAssignors);
         maybeUpdateServerAssignors(counts, oldMember, newMember);
 
-        return counts.entrySet().stream()
-            .max(Map.Entry.comparingByValue())
-            .map(Map.Entry::getKey);
+        return selectPreferredServerAssignor(configuredAssignorNames, counts::get);
     }
 
     /**
+     * @param configuredAssignorNames The names of the configured assignors in order of preference.
+     *
      * @return The preferred assignor for the group.
      */
-    public Optional<String> preferredServerAssignor() {
-        return preferredServerAssignor(Long.MAX_VALUE);
+    public String preferredServerAssignor(List<String> configuredAssignorNames) {
+        return preferredServerAssignor(Long.MAX_VALUE, configuredAssignorNames);
     }
 
     /**
+     * @param committedOffset         The committed offset.
+     * @param configuredAssignorNames The names of the configured assignors in order of preference.
+     *
      * @return The preferred assignor for the group with given offset.
      */
-    public Optional<String> preferredServerAssignor(long committedOffset) {
-        return serverAssignors.entrySet(committedOffset).stream()
-            .max(Map.Entry.comparingByValue())
-            .map(Map.Entry::getKey);
+    public String preferredServerAssignor(long committedOffset, List<String> configuredAssignorNames) {
+        return selectPreferredServerAssignor(
+            configuredAssignorNames,
+            assignorName -> serverAssignors.get(assignorName, committedOffset)
+        );
+    }
+
+    /**
+     * Selects the preferred assignor among the configured assignors. The assignor
+     * with the most votes wins. When several assignors have the same number of
+     * votes, the one that comes first in the configured assignors wins. When none
+     * of them has a vote, the first configured assignor is the default.
+     *
+     * @param configuredAssignorNames The names of the configured assignors in order of preference.
+     * @param votes                   The number of votes of an assignor, or null if it has none.
+     *
+     * @return The preferred assignor.
+     */
+    private static String selectPreferredServerAssignor(
+        List<String> configuredAssignorNames,
+        Function<String, Integer> votes
+    ) {
+        String preferredAssignorName = configuredAssignorNames.get(0);
+        int maxVotes = 0;
+        for (String assignorName : configuredAssignorNames) {
+            Integer assignorVotes = votes.apply(assignorName);
+            if (assignorVotes != null && assignorVotes > maxVotes) {
+                preferredAssignorName = assignorName;
+                maxVotes = assignorVotes;
+            }
+        }
+        return preferredAssignorName;
     }
 
     /**
@@ -625,8 +677,7 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
      * @param memberId          The member id.
      * @param groupInstanceId   The group instance id.
      * @param memberEpoch       The member epoch.
-     * @param isTransactional   Whether the offset commit is transactional or not. It has no
-     *                          impact when a consumer group is used.
+     * @param isTransactional   Whether the offset commit is transactional or not.
      * @param apiVersion        The api version.
      * @return A validator for per-partition validation.
      * @throws UnknownMemberIdException     If the member is not found.
@@ -660,11 +711,27 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
         // the member should be using the OffsetCommit API version >= 9.
         if (!isTransactional && !member.useClassicProtocol() && apiVersion < 9) {
             throw new UnsupportedVersionException("OffsetCommit version 9 or above must be used " +
-                "by members using the modern group protocol");
+                "by members using the consumer group protocol");
         }
 
-        validateMemberEpoch(memberEpoch, member.memberEpoch(), member.useClassicProtocol());
-        return CommitPartitionValidator.NO_OP;
+        // For members in a consumer group, the epoch must either match the last epoch sent
+        // in a heartbeat or be greater than or equal to the partition's assignment epoch.
+        if (memberEpoch == member.memberEpoch()) {
+            return CommitPartitionValidator.NO_OP;
+        }
+
+        if (memberEpoch > member.memberEpoch()) {
+            if (member.useClassicProtocol()) {
+                throw new IllegalGenerationException(String.format("Received generation id %d is newer than "
+                    + "current member epoch %d.", memberEpoch, member.memberEpoch()));
+            } else {
+                throw new StaleMemberEpochException(String.format("Received member epoch %d is newer than "
+                    + "current member epoch %d.", memberEpoch, member.memberEpoch()));
+            }
+        }
+
+        // Member epoch is older; validate against per-partition assignment epochs.
+        return createAssignmentEpochValidator(member, memberEpoch);
     }
 
     /**
@@ -730,7 +797,7 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
         members.keySet().forEach(memberId ->
             records.add(GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentTombstoneRecord(groupId, memberId))
         );
-        records.add(GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentEpochTombstoneRecord(groupId));
+        records.add(GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentMetadataTombstoneRecord(groupId));
 
         members.keySet().forEach(memberId ->
             records.add(GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionTombstoneRecord(groupId, memberId))
@@ -767,7 +834,7 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
             String removedMemberId = memberId.equals(leavingMemberId) ? joiningMemberId : memberId;
             records.add(GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentTombstoneRecord(groupId, removedMemberId));
         });
-        records.add(GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentEpochTombstoneRecord(groupId));
+        records.add(GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentMetadataTombstoneRecord(groupId));
 
         members.keySet().forEach(memberId -> {
             String removedMemberId = memberId.equals(leavingMemberId) ? joiningMemberId : memberId;
@@ -825,6 +892,54 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
                     + "the expected member epoch %d.", receivedMemberEpoch, expectedMemberEpoch));
             }
         }
+    }
+
+    /**
+     * Creates a validator that checks if the received member epoch is valid for each partition's assignment epoch.
+     * A commit is rejected if the partition is not assigned to the member
+     * or if the received client-side epoch is older than the partition's assignment epoch (KIP-1251).
+     *
+     * @param member              The consumer whose assignments are being validated.
+     * @param receivedMemberEpoch The received member epoch.
+     * @return A validator for per-partition validation.
+     */
+    private CommitPartitionValidator createAssignmentEpochValidator(
+        ConsumerGroupMember member,
+        int receivedMemberEpoch
+    ) {
+        return (topicName, topicId, partitionId) -> {
+            // Search for the partition in the assigned partitions, then in partitions pending revocation.
+            Integer assignmentEpoch = member.assignmentEpoch(topicId, partitionId);
+            if (assignmentEpoch == null) {
+                assignmentEpoch = member.pendingRevocationEpoch(topicId, partitionId);
+            }
+
+            if (assignmentEpoch == null) {
+                if (member.useClassicProtocol()) {
+                    throw new IllegalGenerationException(String.format(
+                        "Partition %s-%d is not assigned or pending revocation for member.",
+                        topicName, partitionId));
+                } else {
+                    throw new StaleMemberEpochException(String.format(
+                        "Partition %s-%d is not assigned or pending revocation for member.",
+                        topicName, partitionId));
+                }
+            }
+
+            if (receivedMemberEpoch < assignmentEpoch) {
+                if (member.useClassicProtocol()) {
+                    throw new IllegalGenerationException(String.format(
+                        "Received generation id %d is older than assignment epoch %d for partition %s-%d.",
+                        receivedMemberEpoch, assignmentEpoch, topicName, partitionId)
+                    );
+                } else {
+                    throw new StaleMemberEpochException(String.format(
+                        "Received member epoch %d is older than assignment epoch %d for partition %s-%d.",
+                        receivedMemberEpoch, assignmentEpoch, topicName, partitionId)
+                    );
+                }
+            }
+        };
     }
 
     /**
@@ -886,18 +1001,47 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
         ConsumerGroupState newState = STABLE;
         if (members.isEmpty()) {
             newState = EMPTY;
-        } else if (groupEpoch.get() > targetAssignmentEpoch.get()) {
+        } else if (groupEpoch.get() > assignmentEpoch()) {
             newState = ASSIGNING;
         } else {
-            for (ModernGroupMember member : members.values()) {
-                if (!member.isReconciledTo(targetAssignmentEpoch.get())) {
-                    newState = RECONCILING;
-                    break;
-                }
+            Integer numStableMembers = numStableMembersByEpoch.get(assignmentEpoch());
+            if (numStableMembers == null || numStableMembers < members.size()) {
+                newState = RECONCILING;
             }
         }
 
         state.set(newState);
+    }
+
+    /**
+     * Updates the number of stable members at each member epoch.
+     *
+     * @param oldMember The old member.
+     * @param newMember The new member.
+     */
+    private void maybeUpdateNumStableMembers(
+        ConsumerGroupMember oldMember,
+        ConsumerGroupMember newMember
+    ) {
+        boolean oldStable = oldMember != null && oldMember.state() == MemberState.STABLE;
+        boolean newStable = newMember != null && newMember.state() == MemberState.STABLE;
+
+        if (oldStable && newStable && oldMember.memberEpoch() == newMember.memberEpoch()) {
+            // The member is stable at the same member epoch before and after
+            // the update, so the counts do not change.
+            return;
+        }
+
+        if (oldStable) {
+            // The old member is no longer counted at its member epoch. The
+            // entry is removed when its count drops to zero.
+            numStableMembersByEpoch.compute(oldMember.memberEpoch(), Utils::decValue);
+        }
+
+        if (newStable) {
+            // The new member is counted at its member epoch.
+            numStableMembersByEpoch.compute(newMember.memberEpoch(), Utils::incValue);
+        }
     }
 
     /**
@@ -1033,26 +1177,26 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
     }
 
     /**
-     * Removes the partition epochs based on the provided assignment.
+     * Removes the partition epochs based on the provided assignment and member epoch.
      *
-     * @param assignment    The assignment.
-     * @param expectedEpoch The expected epoch.
-     * @throws IllegalStateException if the epoch does not match the expected one.
+     * @param assignment    The assignment with epochs. The assignment epochs are ignored.
+     * @param expectedEpoch The expected member epoch.
      * package-private for testing.
      */
     void removePartitionEpochs(
-        Map<Uuid, Set<Integer>> assignment,
+        Map<Uuid, Map<Integer, Integer>> assignment,
         int expectedEpoch
     ) {
-        assignment.forEach((topicId, assignedPartitions) -> {
+        assignment.forEach((topicId, partitionEpochs) -> {
             currentPartitionEpoch.compute(topicId, (__, partitionsOrNull) -> {
                 if (partitionsOrNull != null) {
-                    assignedPartitions.forEach(partitionId -> {
-                        Integer prevValue = partitionsOrNull.remove(partitionId);
-                        if (prevValue != expectedEpoch) {
-                            throw new IllegalStateException(
-                                String.format("Cannot remove the epoch %d from %s-%s because the partition is " +
-                                    "still owned at a different epoch %d", expectedEpoch, topicId, partitionId, prevValue));
+                    partitionEpochs.keySet().forEach(partitionId -> {
+                        Integer prevValue = partitionsOrNull.get(partitionId);
+                        if (prevValue != null && prevValue == expectedEpoch) {
+                            partitionsOrNull.remove(partitionId);
+                        } else {
+                            log.debug("[GroupId {}] Cannot remove the epoch {} from {}-{} because the partition is " +
+                                    "still owned at a different epoch {}", groupId, expectedEpoch, topicId, partitionId, prevValue);
                         }
                     });
                     if (partitionsOrNull.isEmpty()) {
@@ -1061,34 +1205,36 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
                         return partitionsOrNull;
                     }
                 } else {
-                    throw new IllegalStateException(
-                        String.format("Cannot remove the epoch %d from %s because it does not have any epoch",
-                            expectedEpoch, topicId));
+                    log.debug("[GroupId {}] Cannot remove the epoch {} from {} because it does not have any epoch",
+                            groupId, expectedEpoch, topicId);
+                    return partitionsOrNull;
                 }
             });
         });
     }
 
     /**
-     * Adds the partitions epoch based on the provided assignment.
+     * Adds the partitions epoch based on the provided assignment and member epoch.
      *
-     * @param assignment    The assignment.
-     * @param epoch         The new epoch.
-     * @throws IllegalStateException if the partition already has an epoch assigned.
+     * @param assignment    The assignment with epochs. The assignment epochs are ignored.
+     * @param epoch         The new member epoch.
+     * @throws IllegalStateException if updating a partition with a smaller or equal member epoch.
      * package-private for testing.
      */
     void addPartitionEpochs(
-        Map<Uuid, Set<Integer>> assignment,
+        Map<Uuid, Map<Integer, Integer>> assignment,
         int epoch
     ) {
-        assignment.forEach((topicId, assignedPartitions) -> {
+        assignment.forEach((topicId, partitionEpochs) -> {
             currentPartitionEpoch.compute(topicId, (__, partitionsOrNull) -> {
                 if (partitionsOrNull == null) {
-                    partitionsOrNull = new TimelineHashMap<>(snapshotRegistry, assignedPartitions.size());
+                    partitionsOrNull = new TimelineHashMap<>(snapshotRegistry, partitionEpochs.size());
                 }
-                for (Integer partitionId : assignedPartitions) {
-                    Integer prevValue = partitionsOrNull.put(partitionId, epoch);
-                    if (prevValue != null) {
+                for (Integer partitionId : partitionEpochs.keySet()) {
+                    Integer prevValue = partitionsOrNull.get(partitionId);
+                    if (prevValue == null || prevValue < epoch) {
+                        partitionsOrNull.put(partitionId, epoch);
+                    } else {
                         throw new IllegalStateException(
                             String.format("Cannot set the epoch of %s-%s to %d because the partition is " +
                                 "still owned at epoch %d", topicId, partitionId, epoch, prevValue));
@@ -1101,15 +1247,15 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
 
     public ConsumerGroupDescribeResponseData.DescribedGroup asDescribedGroup(
         long committedOffset,
-        String defaultAssignor,
+        List<String> configuredAssignorNames,
         CoordinatorMetadataImage image
     ) {
         ConsumerGroupDescribeResponseData.DescribedGroup describedGroup = new ConsumerGroupDescribeResponseData.DescribedGroup()
             .setGroupId(groupId)
-            .setAssignorName(preferredServerAssignor(committedOffset).orElse(defaultAssignor))
+            .setAssignorName(preferredServerAssignor(committedOffset, configuredAssignorNames))
             .setGroupEpoch(groupEpoch.get(committedOffset))
             .setGroupState(state.get(committedOffset).toString())
-            .setAssignmentEpoch(targetAssignmentEpoch.get(committedOffset));
+            .setAssignmentEpoch(targetAssignmentMetadata.get(committedOffset).assignmentEpoch());
         members.entrySet(committedOffset).forEach(
             entry -> describedGroup.members().add(
                 entry.getValue().asConsumerGroupDescribeMember(
@@ -1119,87 +1265,6 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
             )
         );
         return describedGroup;
-    }
-
-    /**
-     * Create a new consumer group according to the given classic group.
-     *
-     * @param snapshotRegistry  The SnapshotRegistry.
-     * @param classicGroup      The converted classic group.
-     * @param topicHashCache    The cache for topic hashes.
-     * @param metadataImage     The current metadata image for the Kafka cluster.
-     * @return  The created ConsumerGroup.
-     *
-     * @throws SchemaException if any member's subscription or assignment cannot be deserialized.
-     * @throws UnsupportedVersionException if userData from a custom assignor would be lost.
-     */
-    public static ConsumerGroup fromClassicGroup(
-        SnapshotRegistry snapshotRegistry,
-        ClassicGroup classicGroup,
-        Map<String, Long> topicHashCache,
-        CoordinatorMetadataImage metadataImage
-    ) {
-        String groupId = classicGroup.groupId();
-        ConsumerGroup consumerGroup = new ConsumerGroup(snapshotRegistry, groupId);
-        consumerGroup.setGroupEpoch(classicGroup.generationId());
-        consumerGroup.setTargetAssignmentEpoch(classicGroup.generationId());
-
-        classicGroup.allMembers().forEach(classicGroupMember -> {
-            // The assigned partition can be empty if the member just joined and has never synced.
-            // We should accept the empty assignment.
-            Map<Uuid, Set<Integer>> assignedPartitions;
-            if (Arrays.equals(classicGroupMember.assignment(), EMPTY_ASSIGNMENT)) {
-                assignedPartitions = Map.of();
-            } else {
-                ConsumerProtocolAssignment assignment = ConsumerProtocol.deserializeConsumerProtocolAssignment(
-                    ByteBuffer.wrap(classicGroupMember.assignment())
-                );
-                if (assignment.userData() != null && assignment.userData().hasRemaining()) {
-                    throw new UnsupportedVersionException("userData from a custom assignor would be lost");
-                }
-                assignedPartitions = toTopicPartitionMap(assignment, metadataImage);
-            }
-
-            // Every member is guaranteed to have metadata set when it joins,
-            // so we don't check for empty subscription here.
-            ConsumerProtocolSubscription subscription = ConsumerProtocol.deserializeConsumerProtocolSubscription(
-                ByteBuffer.wrap(classicGroupMember.metadata(classicGroup.protocolName().get()))
-            );
-
-            // The target assignment and the assigned partitions of each member are set based on the last
-            // assignment of the classic group. All the members are put in the Stable state. If the classic
-            // group was in Preparing Rebalance or Completing Rebalance states, the classic members are
-            // asked to rejoin the group to re-trigger a rebalance or collect their assignments.
-            ConsumerGroupMember newMember = new ConsumerGroupMember.Builder(classicGroupMember.memberId())
-                .setMemberEpoch(classicGroup.generationId())
-                .setState(MemberState.STABLE)
-                .setPreviousMemberEpoch(classicGroup.generationId())
-                .setInstanceId(classicGroupMember.groupInstanceId().orElse(null))
-                .setRackId(toOptional(subscription.rackId()).orElse(null))
-                .setRebalanceTimeoutMs(classicGroupMember.rebalanceTimeoutMs())
-                .setClientId(classicGroupMember.clientId())
-                .setClientHost(classicGroupMember.clientHost())
-                .setSubscribedTopicNames(subscription.topics())
-                .setAssignedPartitions(assignedPartitions)
-                .setClassicMemberMetadata(
-                    new ConsumerGroupMemberMetadataValue.ClassicMemberMetadata()
-                        .setSessionTimeoutMs(classicGroupMember.sessionTimeoutMs())
-                        .setSupportedProtocols(ConsumerGroupMember.classicProtocolListFromJoinRequestProtocolCollection(
-                            classicGroupMember.supportedProtocols()
-                        ))
-                )
-                .build();
-            consumerGroup.updateTargetAssignment(newMember.memberId(), new Assignment(assignedPartitions));
-            consumerGroup.updateMember(newMember);
-        });
-
-        consumerGroup.setMetadataHash(ModernGroup.computeMetadataHash(
-            consumerGroup.subscribedTopicNames(),
-            topicHashCache,
-            metadataImage
-        ));
-
-        return consumerGroup;
     }
 
     /**
@@ -1224,7 +1289,7 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
             ))
         );
 
-        records.add(GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentEpochRecord(groupId(), groupEpoch()));
+        records.add(GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentMetadataRecord(groupId(), assignmentEpoch(), assignmentTimestamp()));
 
         members().forEach((__, consumerGroupMember) ->
             records.add(GroupCoordinatorRecordHelpers.newConsumerGroupCurrentAssignmentRecord(groupId(), consumerGroupMember))
@@ -1291,10 +1356,10 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
         if (member.state() == MemberState.UNRELEASED_PARTITIONS) {
             for (Map.Entry<Uuid, Set<Integer>> entry : targetAssignment().get(member.memberId()).partitions().entrySet()) {
                 Uuid topicId = entry.getKey();
-                Set<Integer> assignedPartitions = member.assignedPartitions().getOrDefault(topicId, Set.of());
+                Map<Integer, Integer> assignedPartitions = member.assignedPartitions().getOrDefault(topicId, Map.of());
 
                 for (int partition : entry.getValue()) {
-                    if (!assignedPartitions.contains(partition) && currentPartitionEpoch(topicId, partition) != -1) {
+                    if (!assignedPartitions.containsKey(partition) && currentPartitionEpoch(topicId, partition) != -1) {
                         return true;
                     }
                 }

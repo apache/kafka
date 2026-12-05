@@ -17,7 +17,7 @@
 package org.apache.kafka.server.share.session;
 
 import org.apache.kafka.common.Uuid;
-import org.apache.kafka.common.utils.ImplicitLinkedHashCollection;
+import org.apache.kafka.common.utils.internals.ImplicitLinkedHashCollection;
 import org.apache.kafka.server.share.CachedSharePartition;
 import org.apache.kafka.server.share.ShareGroupListener;
 import org.apache.kafka.test.TestUtils;
@@ -29,12 +29,13 @@ import org.mockito.Mockito;
 import java.util.Iterator;
 import java.util.List;
 
-import static org.apache.kafka.server.share.fetch.ShareFetchTestUtils.clearYammerMetrics;
-import static org.apache.kafka.server.share.fetch.ShareFetchTestUtils.yammerMetricValue;
+import static org.apache.kafka.server.util.ServerTestUtils.clearYammerMetrics;
+import static org.apache.kafka.server.util.ServerTestUtils.yammerMetricValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ShareSessionCacheTest {
 
@@ -177,28 +178,34 @@ public class ShareSessionCacheTest {
         // Remove session and verify listener are not called as connection disconnect listener didn't
         // remove the session.
         cache.remove(key1);
-        Mockito.verify(mockListener, Mockito.times(0)).onMemberLeave(groupId, memberId1);
+        // Session should be marked stale only for memberId1.
+        assertTrue(cache.connectionSessionKeyAndState("conn-1").stale());
+        assertFalse(cache.connectionSessionKeyAndState("conn-2").stale());
+
+        Mockito.verify(mockListener, Mockito.times(0)).onMemberLeave(groupId, memberId1, "conn-1");
         Mockito.verify(mockListener, Mockito.times(0)).onGroupEmpty(groupId);
         // Verify member count is updated
         assertEquals(1, cache.numMembers(groupId));
 
         // Re-create session for memberId1.
         cache.maybeCreateSession(groupId, memberId1, mockedSharePartitionMap(1), "conn-1");
+        // Session should not be stale now.
+        assertFalse(cache.connectionSessionKeyAndState("conn-1").stale());
         assertEquals(2, cache.numMembers(groupId));
 
         // Simulate connection disconnect for memberId1.
         cache.connectionDisconnectListener().onDisconnect("conn-1");
         // Verify only member leave event is triggered for memberId1. Empty group event should not be triggered.
-        Mockito.verify(mockListener, Mockito.times(1)).onMemberLeave(groupId, memberId1);
-        Mockito.verify(mockListener, Mockito.times(0)).onMemberLeave(groupId, memberId2);
+        Mockito.verify(mockListener, Mockito.times(1)).onMemberLeave(groupId, memberId1, "conn-1");
+        Mockito.verify(mockListener, Mockito.times(0)).onMemberLeave(groupId, memberId2, "conn-2");
         Mockito.verify(mockListener, Mockito.times(0)).onGroupEmpty(groupId);
         assertEquals(1, cache.numMembers(groupId));
 
         // Simulate connection disconnect for memberId2.
         cache.connectionDisconnectListener().onDisconnect("conn-2");
         // Verify both member leave event and empty group event should be triggered.
-        Mockito.verify(mockListener, Mockito.times(1)).onMemberLeave(groupId, memberId1);
-        Mockito.verify(mockListener, Mockito.times(1)).onMemberLeave(groupId, memberId2);
+        Mockito.verify(mockListener, Mockito.times(1)).onMemberLeave(groupId, memberId1, "conn-1");
+        Mockito.verify(mockListener, Mockito.times(1)).onMemberLeave(groupId, memberId2, "conn-2");
         Mockito.verify(mockListener, Mockito.times(1)).onGroupEmpty(groupId);
         assertNull(cache.numMembers(groupId));
     }
@@ -225,14 +232,102 @@ public class ShareSessionCacheTest {
 
         // Remove session for group1 and verify listeners are only called for group1.
         cache.connectionDisconnectListener().onDisconnect("conn-1");
-        Mockito.verify(mockListener, Mockito.times(1)).onMemberLeave(groupId1, memberId1);
+        Mockito.verify(mockListener, Mockito.times(1)).onMemberLeave(groupId1, memberId1, "conn-1");
         Mockito.verify(mockListener, Mockito.times(1)).onGroupEmpty(groupId1);
         // Listener should not be called for group2.
-        Mockito.verify(mockListener, Mockito.times(0)).onMemberLeave(groupId2, memberId2);
+        Mockito.verify(mockListener, Mockito.times(0)).onMemberLeave(groupId2, memberId2, "conn-2");
         Mockito.verify(mockListener, Mockito.times(0)).onGroupEmpty(groupId2);
         // Verify member count is updated.
         assertNull(cache.numMembers(groupId1));
         assertEquals(1, cache.numMembers(groupId2));
+    }
+
+    @Test
+    public void testShareGroupListenerEventsOnStaleSession() {
+        ShareGroupListener mockListener = Mockito.mock(ShareGroupListener.class);
+        ShareSessionCache cache = new ShareSessionCache(3);
+        cache.registerShareGroupListener(mockListener);
+
+        String groupId = "grp";
+        String memberId1 = Uuid.randomUuid().toString();
+        ShareSessionKey key1 = cache.maybeCreateSession(groupId, memberId1, mockedSharePartitionMap(1), "conn-1");
+
+        // Verify member count is tracked
+        assertEquals(1, cache.size());
+        assertNotNull(cache.get(key1));
+        assertEquals(1, cache.numMembers(groupId));
+
+        // Remove session and verify listener are not called as connection disconnect listener didn't
+        // remove the session.
+        cache.remove(key1);
+        // Session should be marked stale only for memberId1.
+        assertTrue(cache.connectionSessionKeyAndState("conn-1").stale());
+        Mockito.verify(mockListener, Mockito.times(0)).onMemberLeave(groupId, memberId1, "conn-1");
+        Mockito.verify(mockListener, Mockito.times(0)).onGroupEmpty(groupId);
+        // Verify member count is updated
+        assertEquals(0, cache.numMembers(groupId));
+
+        // Simulate connection disconnect for memberId1.
+        cache.connectionDisconnectListener().onDisconnect("conn-1");
+        // Verify only group empty event is triggered. Member leave event should not be triggered
+        // as session was already removed and marked stale.
+        Mockito.verify(mockListener, Mockito.times(0)).onMemberLeave(groupId, memberId1, "conn-1");
+        Mockito.verify(mockListener, Mockito.times(1)).onGroupEmpty(groupId);
+    }
+
+    @Test
+    public void testRemoveIfConnectionMatches() {
+        ShareSessionCache cache = new ShareSessionCache(3);
+        String groupId = "grp";
+        String memberId = Uuid.randomUuid().toString();
+        ShareSessionKey key = cache.maybeCreateSession(groupId, memberId, mockedSharePartitionMap(1), "conn-1");
+        assertNotNull(key);
+
+        // A connection id that does not own the current session must not remove it.
+        assertNull(cache.removeIfConnectionMatches(key, "conn-2"));
+        assertNotNull(cache.get(key));
+
+        // A key with no session present is a no-op.
+        assertNull(cache.removeIfConnectionMatches(new ShareSessionKey(groupId, Uuid.randomUuid().toString()), "conn-1"));
+
+        // The owning connection id can remove the session.
+        assertNotNull(cache.removeIfConnectionMatches(key, "conn-1"));
+        assertNull(cache.get(key));
+    }
+
+    @Test
+    public void testMemberLeaveNotificationDoesNotEvictSessionReplacedDuringNotification() {
+        ShareGroupListener mockListener = Mockito.mock(ShareGroupListener.class);
+        ShareSessionCache cache = new ShareSessionCache(3);
+        cache.registerShareGroupListener(mockListener);
+
+        String groupId = "grp";
+        String memberId = Uuid.randomUuid().toString();
+        ShareSessionKey key = cache.maybeCreateSession(groupId, memberId, mockedSharePartitionMap(1), "conn-old");
+        assertNotNull(key);
+
+        // Simulate the member reconnecting on a new connection, and the broker replacing the session at
+        // the same key, in the window between the cache reading the old session and acting on its
+        // removal. The listener callback below (triggered by the old connection's disconnect) stands in
+        // for that concurrent reconnect.
+        Mockito.doAnswer(invocation -> {
+            cache.remove(key);
+            cache.maybeCreateSession(groupId, memberId, mockedSharePartitionMap(5), "conn-new");
+            return null;
+        }).when(mockListener).onMemberLeave(groupId, memberId, "conn-old");
+
+        // Trigger the disconnect notification for the OLD connection.
+        cache.connectionDisconnectListener().onDisconnect("conn-old");
+
+        // The listener was notified for the old connection...
+        Mockito.verify(mockListener, Mockito.times(1)).onMemberLeave(groupId, memberId, "conn-old");
+        // ...but the session installed by the reconnect during that notification must survive: the
+        // trailing fallback removal in the cache must not evict it, since it belongs to a different,
+        // still-live connection.
+        ShareSession currentSession = cache.get(key);
+        assertNotNull(currentSession);
+        assertEquals("conn-new", currentSession.connectionId());
+        assertEquals(5, currentSession.size());
     }
 
     @Test

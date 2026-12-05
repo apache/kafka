@@ -78,7 +78,7 @@ import org.apache.kafka.common.metadata.UnregisterBrokerRecord;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AlterPartitionRequest;
 import org.apache.kafka.common.requests.ApiError;
-import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.image.writer.ImageWriterOptions;
 import org.apache.kafka.metadata.BrokerHeartbeatReply;
 import org.apache.kafka.metadata.BrokerRegistration;
@@ -137,7 +137,6 @@ import static org.apache.kafka.common.protocol.Errors.TOPIC_AUTHORIZATION_FAILED
 import static org.apache.kafka.common.protocol.Errors.UNKNOWN_TOPIC_ID;
 import static org.apache.kafka.common.protocol.Errors.UNKNOWN_TOPIC_OR_PARTITION;
 import static org.apache.kafka.controller.PartitionReassignmentReplicas.isReassignmentInProgress;
-import static org.apache.kafka.controller.QuorumController.MAX_RECORDS_PER_USER_OP;
 import static org.apache.kafka.metadata.LeaderConstants.NO_LEADER;
 import static org.apache.kafka.metadata.LeaderConstants.NO_LEADER_CHANGE;
 
@@ -149,7 +148,9 @@ import static org.apache.kafka.metadata.LeaderConstants.NO_LEADER_CHANGE;
  */
 public class ReplicationControlManager {
     static final int MAX_ELECTIONS_PER_IMBALANCE = 1_000;
-    static final int MAX_PARTITIONS_PER_BATCH = 10_000;
+
+    // The file name limit on most filesystems.
+    private static final int MAX_LOG_DIR_NAME_LENGTH = 255;
 
     static class Builder {
         private SnapshotRegistry snapshotRegistry = null;
@@ -158,6 +159,7 @@ public class ReplicationControlManager {
         private int defaultNumPartitions = 1;
 
         private int maxElectionsPerImbalance = MAX_ELECTIONS_PER_IMBALANCE;
+        private int maxRecordsPerBatch;
         private ConfigurationControlManager configurationControl = null;
         private ClusterControlManager clusterControl = null;
         private Optional<CreateTopicPolicy> createTopicPolicy = Optional.empty();
@@ -188,6 +190,11 @@ public class ReplicationControlManager {
             return this;
         }
 
+        Builder setMaxRecordsPerBatch(int maxRecordsPerBatch) {
+            this.maxRecordsPerBatch = maxRecordsPerBatch;
+            return this;
+        }
+
         Builder setConfigurationControl(ConfigurationControlManager configurationControl) {
             this.configurationControl = configurationControl;
             return this;
@@ -213,6 +220,8 @@ public class ReplicationControlManager {
                 throw new IllegalStateException("Configuration control must be set before building");
             } else if (clusterControl == null) {
                 throw new IllegalStateException("Cluster control must be set before building");
+            } else if (maxRecordsPerBatch <= 0) {
+                throw new IllegalStateException("Max records per batch must be greater than zero");
             }
             if (logContext == null) logContext = new LogContext();
             if (snapshotRegistry == null) snapshotRegistry = configurationControl.snapshotRegistry();
@@ -224,6 +233,7 @@ public class ReplicationControlManager {
                 defaultReplicationFactor,
                 defaultNumPartitions,
                 maxElectionsPerImbalance,
+                maxRecordsPerBatch,
                 configurationControl,
                 clusterControl,
                 createTopicPolicy,
@@ -299,6 +309,12 @@ public class ReplicationControlManager {
      * Maximum number of leader elections to perform during one partition leader balancing operation.
      */
     private final int maxElectionsPerImbalance;
+
+    /**
+     * Maximum number of metadata records that a single user-initiated operation (for example
+     * CreateTopics, DeleteTopics, or AlterConfigs) is allowed to generate.
+     */
+    private final int maxRecordsPerBatch;
 
     /**
      * A reference to the controller's configuration control manager.
@@ -384,6 +400,7 @@ public class ReplicationControlManager {
         short defaultReplicationFactor,
         int defaultNumPartitions,
         int maxElectionsPerImbalance,
+        int maxRecordsPerBatch,
         ConfigurationControlManager configurationControl,
         ClusterControlManager clusterControl,
         Optional<CreateTopicPolicy> createTopicPolicy,
@@ -394,6 +411,7 @@ public class ReplicationControlManager {
         this.defaultReplicationFactor = defaultReplicationFactor;
         this.defaultNumPartitions = defaultNumPartitions;
         this.maxElectionsPerImbalance = maxElectionsPerImbalance;
+        this.maxRecordsPerBatch = maxRecordsPerBatch;
         this.configurationControl = configurationControl;
         this.createTopicPolicy = createTopicPolicy;
         this.featureControl = featureControl;
@@ -518,9 +536,15 @@ public class ReplicationControlManager {
         }
 
         if (record.removingReplicas() != null || record.addingReplicas() != null) {
-            log.info("Replayed partition assignment change {} for topic {}", record, topicInfo.name);
+            log.info("Replayed partition assignment change {} for topic {}. " +
+                    "(isr: {} -> {}, replicaSet: {} -> {}, partitionEpoch: {}, leaderEpoch: {})",
+                record, topicInfo.name, prevPartitionInfo.isr, newPartitionInfo.isr, prevPartitionInfo.replicas,
+                newPartitionInfo.replicas, newPartitionInfo.partitionEpoch, newPartitionInfo.leaderEpoch);
         } else if (log.isDebugEnabled()) {
-            log.debug("Replayed partition change {} for topic {}", record, topicInfo.name);
+            log.debug("Replayed partition change {} for topic {}. " +
+                    "(isr: {} -> {}, replicaSet: {} -> {}, partitionEpoch: {}, leaderEpoch: {})",
+                record, topicInfo.name, prevPartitionInfo.isr, newPartitionInfo.isr, prevPartitionInfo.replicas,
+                newPartitionInfo.replicas, newPartitionInfo.partitionEpoch, newPartitionInfo.leaderEpoch);
         }
     }
 
@@ -621,12 +645,13 @@ public class ReplicationControlManager {
     ControllerResult<CreateTopicsResponseData> createTopics(
         ControllerRequestContext context,
         CreateTopicsRequestData request,
-        Set<String> describable
+        Set<String> describable,
+        boolean forwarded
     ) {
         Map<String, ApiError> topicErrors = new HashMap<>();
-        List<ApiMessageAndVersion> records = BoundedList.newArrayBacked(MAX_RECORDS_PER_USER_OP);
+        List<ApiMessageAndVersion> records = BoundedList.newArrayBacked(maxRecordsPerBatch);
 
-        validateTotalNumberOfPartitions(request, defaultNumPartitions);
+        validateTotalNumberOfPartitions(request, defaultNumPartitions, maxRecordsPerBatch);
 
         // Check the topic names.
         validateNewTopicNames(topicErrors, request.topics(), topicsWithCollisionChars);
@@ -651,7 +676,7 @@ public class ReplicationControlManager {
             List<ApiMessageAndVersion> configRecords;
             if (keyToOps != null) {
                 ControllerResult<ApiError> configResult =
-                    configurationControl.incrementalAlterConfig(configResource, keyToOps, true);
+                    configurationControl.incrementalAlterConfig(configResource, keyToOps, true, forwarded);
                 if (configResult.response().isFailure()) {
                     topicErrors.put(topic.name(), configResult.response());
                     continue;
@@ -801,6 +826,7 @@ public class ReplicationControlManager {
             if (error.isFailure()) return error;
         }
         int numPartitions = newParts.size();
+        validateLogDirNameLength(topic.name(), numPartitions);
         try {
             context.applyPartitionChangeQuota(numPartitions); // check controller mutation quota
         } catch (ThrottlingQuotaExceededException e) {
@@ -978,7 +1004,7 @@ public class ReplicationControlManager {
     ControllerResult<Map<Uuid, ApiError>> deleteTopics(ControllerRequestContext context, Collection<Uuid> ids) {
         Map<Uuid, ApiError> results = new HashMap<>(ids.size());
         List<ApiMessageAndVersion> records =
-                BoundedList.newArrayBacked(MAX_RECORDS_PER_USER_OP, ids.size());
+                BoundedList.newArrayBacked(maxRecordsPerBatch, ids.size());
         StringBuilder resultsBuilder = new StringBuilder();
         String resultsPrefix = "";
 
@@ -1127,9 +1153,9 @@ public class ReplicationControlManager {
                     partitionId,
                     new LeaderAcceptor(clusterControl, partition),
                     featureControl.metadataVersionOrThrow(),
-                    getTopicEffectiveMinIsr(topic.name)
-                )
-                    .setEligibleLeaderReplicasEnabled(featureControl.isElrFeatureEnabled());
+                    getTopicMinIsr(topic.name),
+                    featureControl.isElrFeatureEnabled()
+                );
                 if (configurationControl.uncleanLeaderElectionEnabledForTopic(topic.name())) {
                     builder.setElection(PartitionChangeBuilder.Election.UNCLEAN);
                 }
@@ -1141,10 +1167,11 @@ public class ReplicationControlManager {
                 if (record.isPresent()) {
                     records.add(record.get());
                     PartitionChangeRecord change = (PartitionChangeRecord) record.get().message();
-                    partition = partition.merge(change);
+                    PartitionRegistration originalPartition = partition;
+                    partition = originalPartition.merge(change);
                     if (log.isDebugEnabled()) {
-                        log.debug("Node {} has altered ISR for {}-{} to {}.",
-                            request.brokerId(), topic.name, partitionId, change.isr());
+                        log.debug("Node {} has altered ISR for {}-{}. {}",
+                            request.brokerId(), topic.name, partitionId, logPartitionChangeInfo(originalPartition, partition));
                     }
                     if (change.leader() != request.brokerId() &&
                             change.leader() != NO_LEADER_CHANGE) {
@@ -1161,17 +1188,17 @@ public class ReplicationControlManager {
                         // metadata record. We usually only do one or the other.
                         Errors error = NEW_LEADER_ELECTED;
                         log.info("AlterPartition request from node {} for {}-{} completed " +
-                            "the ongoing partition reassignment and triggered a " +
-                            "leadership change. Returning {}.",
-                            request.brokerId(), topic.name, partitionId, error);
+                            "the ongoing partition reassignment and triggered a leadership change {}. Returning {}.",
+                            request.brokerId(), topic.name, partitionId,
+                            logPartitionChangeInfo(originalPartition, partition), error);
                         responseTopicData.partitions().add(new AlterPartitionResponseData.PartitionData().
                             setPartitionIndex(partitionId).
                             setErrorCode(error.code()));
                         continue;
                     } else if (isReassignmentInProgress(partition)) {
                         log.info("AlterPartition request from node {} for {}-{} completed " +
-                            "the ongoing partition reassignment.", request.brokerId(),
-                            topic.name, partitionId);
+                            "the ongoing partition reassignment. {}",
+                            request.brokerId(), topic.name, partitionId, logPartitionChangeInfo(originalPartition, partition));
                     }
                 }
 
@@ -1194,17 +1221,49 @@ public class ReplicationControlManager {
         return ControllerResult.of(records, response);
     }
 
+    private static String logPartitionChangeInfo(PartitionRegistration oldRegistration, PartitionRegistration newRegistration) {
+        return String.format("isr: %s -> %s, replicaSet: %s -> %s, partitionEpoch: %d -> %d, leaderEpoch: %d -> %d",
+            Arrays.toString(oldRegistration.isr), Arrays.toString(newRegistration.isr),
+            Arrays.toString(oldRegistration.replicas), Arrays.toString(newRegistration.replicas),
+            oldRegistration.partitionEpoch, newRegistration.partitionEpoch,
+            oldRegistration.leaderEpoch, newRegistration.leaderEpoch);
+    }
+
     /**
-     * Validates that a batch of topics will create less than {@value MAX_PARTITIONS_PER_BATCH}. Exceeding this number of topics per batch
-     * has led to out-of-memory exceptions. We use this validation to fail earlier to avoid allocating the memory.
-     * Validates an upper bound number of partitions. The actual number may be smaller if some topics are misconfigured.
+     * Validates that the log directory name of the last partition, "topic-partitionId", fits in the
+     * 255 character file name limit. The brokers can never create a longer directory.
+     *
+     * @param topicName the topic name.
+     * @param numPartitions the total number of partitions of the topic.
+     * @throws InvalidPartitionsException if the log directory name would be too long.
+     */
+    static void validateLogDirNameLength(String topicName, int numPartitions) {
+        int lastPartitionId = numPartitions - 1;
+        int logDirNameLength = topicName.length() + 1 + String.valueOf(lastPartitionId).length();
+        if (logDirNameLength > MAX_LOG_DIR_NAME_LENGTH) {
+            throw new InvalidPartitionsException("The log directory name for partition " + lastPartitionId +
+                " would be " + logDirNameLength + " characters, which is longer than the max allowed length " +
+                MAX_LOG_DIR_NAME_LENGTH + ".");
+        }
+    }
+
+    /**
+     * Validates that a batch of topics will create at most maxRecordsPerBatch partitions, using partitions as a
+     * proxy for the number of metadata records the request will generate. Exceeding this number has led to
+     * out-of-memory exceptions. We use this validation to fail earlier to avoid allocating the memory. Validates an
+     * upper bound number of partitions. The actual number may be smaller if some topics are misconfigured.
      *
      * @param request a batch of topics to create.
      * @param defaultNumPartitions default number of partitions to assign if unspecified.
-     * @throws PolicyViolationException if total number of partitions exceeds {@value MAX_PARTITIONS_PER_BATCH}.
+     * @param maxRecordsPerBatch maximum number of records a single user-initiated operation may generate.
+     * @throws PolicyViolationException if total number of partitions exceeds maxRecordsPerBatch.
      */
-    static void validateTotalNumberOfPartitions(CreateTopicsRequestData request, int defaultNumPartitions) {
-        int totalPartitions = 0;
+    static void validateTotalNumberOfPartitions(
+        CreateTopicsRequestData request,
+        int defaultNumPartitions,
+        int maxRecordsPerBatch
+    ) {
+        long totalPartitions = 0;
         for (CreatableTopic topic: request.topics()) {
             if (topic.assignments().isEmpty()) {
                 if (topic.numPartitions() == -1) {
@@ -1215,10 +1274,39 @@ public class ReplicationControlManager {
             } else {
                 totalPartitions += topic.assignments().size();
             }
-
+            if (totalPartitions > maxRecordsPerBatch) {
+                throw new PolicyViolationException("Too many partitions in request.");
+            }
         }
-        if (totalPartitions > MAX_PARTITIONS_PER_BATCH) {
-            throw new PolicyViolationException("Excessively large number of partitions per request.");
+    }
+
+    /**
+     * Validates that a batch of partition changes will create at most {@link #maxRecordsPerBatch} additional partitions.
+     *
+     * @param topicsToCreate a batch of new partitions to create.
+     *
+     * @throws PolicyViolationException if total number of partitions exceeds {@link #maxRecordsPerBatch}.
+     */
+    void validateTotalNumberOfPartitions(List<CreatePartitionsTopic> topicsToCreate) {
+        long totalAdditionalPartitions = 0;
+        for (CreatePartitionsTopic topic : topicsToCreate) {
+            if (topic.count() < 0) {
+                continue;
+            }
+            Uuid topicId = this.topicsByName.get(topic.name());
+            if (topicId == null) {
+                continue;
+            }
+            int additionalPartitions = topic.count() - topics.get(topicId).parts.size();
+            if (additionalPartitions <= 0) {
+                continue;
+            }
+            totalAdditionalPartitions += additionalPartitions;
+            if (totalAdditionalPartitions > this.maxRecordsPerBatch) {
+                throw new PolicyViolationException(
+                    "Excessively large number of additional partitions per request."
+                );
+            }
         }
     }
 
@@ -1252,35 +1340,38 @@ public class ReplicationControlManager {
         // this case to give the leader an opportunity to find the new controller.
         if (partitionData.leaderEpoch() > partition.leaderEpoch) {
             log.debug("Rejecting AlterPartition request from node {} for {}-{} because " +
-                    "the current leader epoch is {}, which is greater than the local value {}.",
-                brokerId, topic.name, partitionId, partition.leaderEpoch, partitionData.leaderEpoch());
+                    "the current leader epoch is {}, which is lower than the request value {}. {}",
+                brokerId, topic.name, partitionId, partition.leaderEpoch, partitionData.leaderEpoch(),
+                logPartitionChangeInfo(partition, partitionData.newIsrWithEpochs()));
             return NOT_CONTROLLER;
         }
         if (partitionData.partitionEpoch() > partition.partitionEpoch) {
             log.debug("Rejecting AlterPartition request from node {} for {}-{} because " +
-                    "the current partition epoch is {}, which is greater than the local value {}.",
-                brokerId, topic.name, partitionId, partition.partitionEpoch, partitionData.partitionEpoch());
+                    "the current partition epoch is {}, which is lower than the request value {}. {}",
+                brokerId, topic.name, partitionId, partition.partitionEpoch, partitionData.partitionEpoch(),
+                logPartitionChangeInfo(partition, partitionData.newIsrWithEpochs()));
             return NOT_CONTROLLER;
         }
         if (partitionData.leaderEpoch() < partition.leaderEpoch) {
             log.debug("Rejecting AlterPartition request from node {} for {}-{} because " +
-                    "the current leader epoch is {}, not {}.", brokerId, topic.name,
-                    partitionId, partition.leaderEpoch, partitionData.leaderEpoch());
+                    "the current leader epoch is {}, not {}. {}", brokerId, topic.name,
+                    partitionId, partition.leaderEpoch, partitionData.leaderEpoch(),
+                    logPartitionChangeInfo(partition, partitionData.newIsrWithEpochs()));
 
             return FENCED_LEADER_EPOCH;
         }
         if (brokerId != partition.leader) {
             log.info("Rejecting AlterPartition request from node {} for {}-{} because " +
-                    "the current leader is {}.", brokerId, topic.name,
-                    partitionId, partition.leader);
+                    "the current leader is {}. {}", brokerId, topic.name,
+                    partitionId, partition.leader, logPartitionChangeInfo(partition, partitionData.newIsrWithEpochs()));
 
             return INVALID_REQUEST;
         }
         if (partitionData.partitionEpoch() < partition.partitionEpoch) {
             log.info("Rejecting AlterPartition request from node {} for {}-{} because " +
-                    "the current partition epoch is {}, not {}.", brokerId,
+                    "the current partition epoch is {}, not {}. {}", brokerId,
                     topic.name, partitionId, partition.partitionEpoch,
-                    partitionData.partitionEpoch());
+                    partitionData.partitionEpoch(), logPartitionChangeInfo(partition, partitionData.newIsrWithEpochs()));
 
             return INVALID_UPDATE_VERSION;
         }
@@ -1290,34 +1381,36 @@ public class ReplicationControlManager {
 
         if (!Replicas.validateIsr(partition.replicas, newIsr)) {
             log.error("Rejecting AlterPartition request from node {} for {}-{} because " +
-                    "it specified an invalid ISR {}.", brokerId,
-                    topic.name, partitionId, partitionData.newIsrWithEpochs());
+                    "it specified an invalid ISR. {}", brokerId,
+                    topic.name, partitionId, logPartitionChangeInfo(partition, partitionData.newIsrWithEpochs()));
 
             return INVALID_REQUEST;
         }
         if (!Replicas.contains(newIsr, partition.leader)) {
             // The ISR must always include the current leader.
             log.error("Rejecting AlterPartition request from node {} for {}-{} because " +
-                    "it specified an invalid ISR {} that doesn't include itself.",
-                    brokerId, topic.name, partitionId, partitionData.newIsrWithEpochs());
+                    "it specified an invalid ISR that doesn't include itself. {}",
+                    brokerId, topic.name, partitionId,
+                    logPartitionChangeInfo(partition, partitionData.newIsrWithEpochs()));
 
             return INVALID_REQUEST;
         }
         LeaderRecoveryState leaderRecoveryState = LeaderRecoveryState.of(partitionData.leaderRecoveryState());
         if (leaderRecoveryState == LeaderRecoveryState.RECOVERING && newIsr.length > 1) {
             log.info("Rejecting AlterPartition request from node {} for {}-{} because " +
-                    "the ISR {} had more than one replica while the leader was still " +
-                    "recovering from an unclean leader election {}.",
-                    brokerId, topic.name, partitionId, partitionData.newIsrWithEpochs(),
-                    leaderRecoveryState);
+                    "the ISR had more than one replica while the leader was still " +
+                    "recovering from an unclean leader election {}. {}",
+                    brokerId, topic.name, partitionId, leaderRecoveryState,
+                    logPartitionChangeInfo(partition, partitionData.newIsrWithEpochs()));
 
             return INVALID_REQUEST;
         }
         if (partition.leaderRecoveryState == LeaderRecoveryState.RECOVERED &&
                 leaderRecoveryState == LeaderRecoveryState.RECOVERING) {
             log.info("Rejecting AlterPartition request from node {} for {}-{} because " +
-                    "the leader recovery state cannot change from RECOVERED to RECOVERING.",
-                    brokerId, topic.name, partitionId);
+                    "the leader recovery state cannot change from RECOVERED to RECOVERING. {}",
+                    brokerId, topic.name, partitionId,
+                    logPartitionChangeInfo(partition, partitionData.newIsrWithEpochs()));
 
             return INVALID_REQUEST;
         }
@@ -1325,12 +1418,23 @@ public class ReplicationControlManager {
         List<IneligibleReplica> ineligibleReplicas = ineligibleReplicasForIsr(partitionData.newIsrWithEpochs());
         if (!ineligibleReplicas.isEmpty()) {
             log.info("Rejecting AlterPartition request from node {} for {}-{} because " +
-                    "it specified ineligible replicas {} in the new ISR {}.",
-                    brokerId, topic.name, partitionId, ineligibleReplicas, partitionData.newIsrWithEpochs());
+                    "it specified ineligible replicas {} in the new ISR. {}",
+                    brokerId, topic.name, partitionId, ineligibleReplicas,
+                    logPartitionChangeInfo(partition, partitionData.newIsrWithEpochs()));
             return INELIGIBLE_REPLICA;
         }
 
         return Errors.NONE;
+    }
+
+    private static String logPartitionChangeInfo(
+        PartitionRegistration partition,
+        List<BrokerState> requestedIsr
+    ) {
+        return String.format("Proposed ISR was %s and current ISR is %s. " +
+                "Current replica set is %s. Current partitionEpoch is %d. Current leaderEpoch is %d.",
+            requestedIsr, Arrays.toString(partition.isr), Arrays.toString(partition.replicas),
+            partition.partitionEpoch, partition.leaderEpoch);
     }
 
     private List<IneligibleReplica> ineligibleReplicasForIsr(List<BrokerState> brokerStates) {
@@ -1500,9 +1604,38 @@ public class ReplicationControlManager {
         }
     }
 
+    /**
+     * Generates the appropriate record to handle a list of directories that are cordoned.
+     *
+     * @param brokerId     The broker id.
+     * @param brokerEpoch  The broker epoch.
+     * @param cordonedDirs The list of directories that are cordoned.
+     * @param records      The record list to append to.
+     */
+    void handleDirectoriesCordoned(
+            int brokerId,
+            long brokerEpoch,
+            List<Uuid> cordonedDirs,
+            List<ApiMessageAndVersion> records
+    ) {
+        // cordonedDirs is null until a broker has caught up with the latest metadata, so just ignore
+        if (cordonedDirs == null) return;
+        BrokerRegistration registration = clusterControl.registration(brokerId);
+        boolean cordonedDirsChanged = registration.cordonedDirChanged(cordonedDirs);
+        if (cordonedDirsChanged) {
+            records.add(new ApiMessageAndVersion(new BrokerRegistrationChangeRecord().
+                    setBrokerId(brokerId).setBrokerEpoch(brokerEpoch).
+                    setCordonedLogDirs(cordonedDirs),
+                    (short) 3));
+            if (log.isDebugEnabled()) {
+                log.debug("Directories {} in broker {} marked cordoned", cordonedDirs, brokerId);
+            }
+        }
+    }
+
     ControllerResult<ElectLeadersResponseData> electLeaders(ElectLeadersRequestData request) {
         ElectionType electionType = electionType(request.electionType());
-        List<ApiMessageAndVersion> records = BoundedList.newArrayBacked(MAX_RECORDS_PER_USER_OP);
+        List<ApiMessageAndVersion> records = BoundedList.newArrayBacked(maxRecordsPerBatch);
         ElectLeadersResponseData response = new ElectLeadersResponseData();
         if (request.topicPartitions() == null) {
             // If topicPartitions is null, we try to elect a new leader for every partition.  There
@@ -1588,10 +1721,10 @@ public class ReplicationControlManager {
             partitionId,
             new LeaderAcceptor(clusterControl, partition),
             featureControl.metadataVersionOrThrow(),
-            getTopicEffectiveMinIsr(topic)
+            getTopicMinIsr(topic),
+            featureControl.isElrFeatureEnabled()
         )
             .setElection(election)
-            .setEligibleLeaderReplicasEnabled(featureControl.isElrFeatureEnabled())
             .setDefaultDirProvider(clusterDescriber)
             .build();
         if (record.isEmpty()) {
@@ -1636,6 +1769,9 @@ public class ReplicationControlManager {
         if (featureControl.metadataVersionOrThrow().isDirectoryAssignmentSupported()) {
             handleDirectoriesOffline(brokerId, brokerEpoch, request.offlineLogDirs(), records);
         }
+        if (featureControl.metadataVersionOrThrow().isCordonedLogDirsSupported()) {
+            handleDirectoriesCordoned(brokerId, brokerEpoch, request.cordonedLogDirs(), records);
+        }
         boolean isCaughtUp = request.currentMetadataOffset() >= registerBrokerRecordOffset;
         BrokerHeartbeatReply reply = new BrokerHeartbeatReply(isCaughtUp,
                 states.next().fenced(),
@@ -1667,7 +1803,7 @@ public class ReplicationControlManager {
             throw new BrokerIdNotRegisteredException("Broker ID " + brokerId +
                 " is not currently registered");
         }
-        List<ApiMessageAndVersion> records = BoundedList.newArrayBacked(MAX_RECORDS_PER_USER_OP);
+        List<ApiMessageAndVersion> records = BoundedList.newArrayBacked(maxRecordsPerBatch);
         handleBrokerUnregistered(brokerId, registration.epoch(), records);
         return ControllerResult.of(records, null);
     }
@@ -1752,10 +1888,10 @@ public class ReplicationControlManager {
                 topicPartition.partitionId(),
                 new LeaderAcceptor(clusterControl, partition),
                 featureControl.metadataVersionOrThrow(),
-                getTopicEffectiveMinIsr(topic.name)
+                getTopicMinIsr(topic.name),
+                featureControl.isElrFeatureEnabled()
             )
                 .setElection(PartitionChangeBuilder.Election.PREFERRED)
-                .setEligibleLeaderReplicasEnabled(featureControl.isElrFeatureEnabled())
                 .setDefaultDirProvider(clusterDescriber)
                 .build().ifPresent(records::add);
         }
@@ -1788,31 +1924,40 @@ public class ReplicationControlManager {
         Iterator<TopicIdPartition> iterator = brokersToIsrs.partitionsWithNoLeader();
         while (iterator.hasNext() && records.size() < maxElections) {
             TopicIdPartition topicIdPartition = iterator.next();
+            int partitionId = topicIdPartition.partitionId();
             TopicControlInfo topic = topics.get(topicIdPartition.topicId());
+
             if (configurationControl.uncleanLeaderElectionEnabledForTopic(topic.name)) {
-                ApiError result = electLeader(topic.name, topicIdPartition.partitionId(),
+                ApiError result = electLeader(topic.name, partitionId,
                         ElectionType.UNCLEAN, records);
                 if (result.error().equals(Errors.NONE)) {
-                    log.info("Triggering unclean leader election for offline partition {}-{}.",
-                            topic.name, topicIdPartition.partitionId());
+                    log.info("Triggering unclean leader election for offline partition {}-{}. {}",
+                            topic.name, partitionId, logPartitionInfo(topic.parts.get(partitionId)));
                 } else {
-                    log.warn("Cannot trigger unclean leader election for offline partition {}-{}: {}",
-                            topic.name, topicIdPartition.partitionId(), result.error());
+                    log.warn("Cannot trigger unclean leader election for offline partition {}-{}: {}. {}",
+                            topic.name, partitionId, result.error(), logPartitionInfo(topic.parts.get(partitionId)));
                 }
             } else if (log.isDebugEnabled()) {
                 log.debug("Cannot trigger unclean leader election for offline partition {}-{} " +
-                                "because unclean leader election is disabled for this topic.",
-                        topic.name, topicIdPartition.partitionId());
+                                "because unclean leader election is disabled for this topic. {}",
+                        topic.name, partitionId, logPartitionInfo(topic.parts.get(partitionId)));
             }
         }
+    }
+
+    private static String logPartitionInfo(PartitionRegistration partition) {
+        return String.format("(isr: %s, replicaSet: %s, partitionEpoch: %d, leaderEpoch: %d)",
+            Arrays.toString(partition.isr), Arrays.toString(partition.replicas), partition.partitionEpoch,
+            partition.leaderEpoch);
     }
 
     ControllerResult<List<CreatePartitionsTopicResult>> createPartitions(
         ControllerRequestContext context,
         List<CreatePartitionsTopic> topics
     ) {
-        List<ApiMessageAndVersion> records = BoundedList.newArrayBacked(MAX_RECORDS_PER_USER_OP);
-        List<CreatePartitionsTopicResult> results = BoundedList.newArrayBacked(MAX_RECORDS_PER_USER_OP);
+        validateTotalNumberOfPartitions(topics);
+        List<ApiMessageAndVersion> records = BoundedList.newArrayBacked(maxRecordsPerBatch);
+        List<CreatePartitionsTopicResult> results = BoundedList.newArrayBacked(maxRecordsPerBatch);
         for (CreatePartitionsTopic topic : topics) {
             ApiError apiError = ApiError.NONE;
             try {
@@ -1850,6 +1995,7 @@ public class ReplicationControlManager {
                 "has " + topicInfo.parts.size() + " partition(s); " + topic.count() +
                 " would not be an increase.");
         }
+        validateLogDirNameLength(topic.name(), topic.count());
         int additional = topic.count() - topicInfo.parts.size();
         if (topic.assignments() != null) {
             if (topic.assignments().size() != additional) {
@@ -1866,12 +2012,11 @@ public class ReplicationControlManager {
                 additional, e.throttleTimeMs());
             throw e;
         }
-        Iterator<PartitionRegistration> iterator = topicInfo.parts.values().iterator();
-        if (!iterator.hasNext()) {
+        PartitionRegistration partitionInfo = topicInfo.parts.get(0);
+        if (partitionInfo == null) {
             throw new UnknownServerException("Invalid state: topic " + topic.name() +
-                " appears to have no partitions.");
+                " appears to have no partition 0.");
         }
-        PartitionRegistration partitionInfo = iterator.next();
         if (partitionInfo.replicas.length > Short.MAX_VALUE) {
             throw new UnknownServerException("Invalid replication factor " +
                 partitionInfo.replicas.length + ": expected a number equal to less than " +
@@ -1943,6 +2088,10 @@ public class ReplicationControlManager {
                 throw new InvalidReplicaAssignmentException("The manual partition " +
                     "assignment includes broker " + brokerId + ", but no such broker is " +
                     "registered.");
+            }
+            if (!clusterControl.brokerRegistrations().get(brokerId).hasUncordonedDirs()) {
+                throw new InvalidReplicaAssignmentException("The manual partition " +
+                    "assignment includes broker " + brokerId + ", but all its log directories are cordoned.");
             }
             if (brokerId.equals(prevBrokerId)) {
                 throw new InvalidReplicaAssignmentException("The manual partition " +
@@ -2022,9 +2171,9 @@ public class ReplicationControlManager {
                 topicIdPart.partitionId(),
                 new LeaderAcceptor(clusterControl, partition, isAcceptableLeader),
                 featureControl.metadataVersionOrThrow(),
-                getTopicEffectiveMinIsr(topic.name)
+                getTopicMinIsr(topic.name),
+                featureControl.isElrFeatureEnabled()
             );
-            builder.setEligibleLeaderReplicasEnabled(featureControl.isElrFeatureEnabled());
             if (configurationControl.uncleanLeaderElectionEnabledForTopic(topic.name)) {
                 builder.setElection(PartitionChangeBuilder.Election.UNCLEAN);
             }
@@ -2061,7 +2210,7 @@ public class ReplicationControlManager {
 
     ControllerResult<AlterPartitionReassignmentsResponseData>
             alterPartitionReassignments(AlterPartitionReassignmentsRequestData request) {
-        List<ApiMessageAndVersion> records = BoundedList.newArrayBacked(MAX_RECORDS_PER_USER_OP);
+        List<ApiMessageAndVersion> records = BoundedList.newArrayBacked(maxRecordsPerBatch);
         boolean allowRFChange = request.allowReplicationFactorChange();
         AlterPartitionReassignmentsResponseData result =
                 new AlterPartitionReassignmentsResponseData().setErrorMessage(null)
@@ -2142,9 +2291,9 @@ public class ReplicationControlManager {
             tp.partitionId(),
             new LeaderAcceptor(clusterControl, part),
             featureControl.metadataVersionOrThrow(),
-            getTopicEffectiveMinIsr(topicName)
+            getTopicMinIsr(topicName),
+            featureControl.isElrFeatureEnabled()
         );
-        builder.setEligibleLeaderReplicasEnabled(featureControl.isElrFeatureEnabled());
         if (configurationControl.uncleanLeaderElectionEnabledForTopic(topicName)) {
             builder.setElection(PartitionChangeBuilder.Election.UNCLEAN);
         }
@@ -2208,9 +2357,9 @@ public class ReplicationControlManager {
             tp.partitionId(),
             new LeaderAcceptor(clusterControl, part),
             featureControl.metadataVersionOrThrow(),
-            getTopicEffectiveMinIsr(topics.get(tp.topicId()).name)
+            getTopicMinIsr(topics.get(tp.topicId()).name),
+            featureControl.isElrFeatureEnabled()
         );
-        builder.setEligibleLeaderReplicasEnabled(featureControl.isElrFeatureEnabled());
         if (!reassignment.replicas().equals(currentReplicas)) {
             builder.setTargetReplicas(reassignment.replicas());
         }
@@ -2291,7 +2440,8 @@ public class ReplicationControlManager {
                                     partitionIndex,
                                     new LeaderAcceptor(clusterControl, partitionRegistration),
                                     featureControl.metadataVersionOrThrow(),
-                                    getTopicEffectiveMinIsr(topicName)
+                                    getTopicMinIsr(topicName),
+                                    featureControl.isElrFeatureEnabled()
                             )
                                     .setDirectory(brokerId, dirId)
                                     .setDefaultDirProvider(clusterDescriber)
@@ -2351,13 +2501,8 @@ public class ReplicationControlManager {
             setReplicas(Replicas.toList(partition.replicas)));
     }
 
-    // Visible to test.
-    int getTopicEffectiveMinIsr(String topicName) {
-        String minIsrConfig = configurationControl.getTopicConfig(topicName, MIN_IN_SYNC_REPLICAS_CONFIG).value();
-        int currentMinIsr = Integer.parseInt(minIsrConfig);
-        Uuid topicId = topicsByName.get(topicName);
-        int replicationFactor = topics.get(topicId).parts.get(0).replicas.length;
-        return Math.min(currentMinIsr, replicationFactor);
+    private int getTopicMinIsr(String topicName) {
+        return Integer.parseInt(configurationControl.getTopicConfig(topicName, MIN_IN_SYNC_REPLICAS_CONFIG).value());
     }
 
     /**

@@ -14,9 +14,10 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+
 package org.apache.kafka.clients.admin;
 
-import org.apache.kafka.common.annotation.InterfaceStability;
+import org.apache.kafka.common.annotation.InterfaceAudience;
 
 import java.util.Collections;
 import java.util.Objects;
@@ -25,7 +26,7 @@ import java.util.Optional;
 /**
  * A detailed description of a single share group member in the cluster.
  */
-@InterfaceStability.Evolving
+@InterfaceAudience.Public
 public class ShareMemberDescription {
     private final String memberId;
     private final Optional<String> rackId;

@@ -21,14 +21,14 @@ import org.apache.kafka.common.compress.GzipCompression;
 import org.apache.kafka.common.compress.Lz4Compression;
 import org.apache.kafka.common.compress.ZstdCompression;
 import org.apache.kafka.common.config.TopicConfig;
-import org.apache.kafka.common.record.CompressionType;
-import org.apache.kafka.common.record.MemoryRecords;
-import org.apache.kafka.common.record.Records;
-import org.apache.kafka.common.record.SimpleRecord;
-import org.apache.kafka.common.utils.CopyOnWriteMap;
-import org.apache.kafka.common.utils.Exit;
+import org.apache.kafka.common.record.internal.CompressionType;
+import org.apache.kafka.common.record.internal.MemoryRecords;
+import org.apache.kafka.common.record.internal.Records;
+import org.apache.kafka.common.record.internal.SimpleRecord;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.CopyOnWriteMap;
+import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.coordinator.transaction.TransactionLogConfig;
 import org.apache.kafka.server.common.RequestLocal;
 import org.apache.kafka.server.util.CommandLineUtils;
@@ -59,6 +59,8 @@ import java.util.concurrent.ThreadLocalRandom;
 import joptsimple.OptionParser;
 import joptsimple.OptionSet;
 import joptsimple.OptionSpec;
+
+import static org.apache.kafka.server.common.TransactionVersion.TV_UNKNOWN;
 
 public class TestLinearWriteSpeed {
 
@@ -269,7 +271,8 @@ public class TestLinearWriteSpeed {
                 0,
                 AppendOrigin.CLIENT,
                 RequestLocal.noCaching(),
-                VerificationGuard.SENTINEL
+                VerificationGuard.SENTINEL,
+                TV_UNKNOWN
             );
             return messages.sizeInBytes();
         }

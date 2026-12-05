@@ -130,8 +130,12 @@ public class Acknowledgements {
      * @param acknowledgeException the exception (will be null if successful)
      */
     public void complete(KafkaException acknowledgeException) {
-        this.acknowledgeException = acknowledgeException;
-        completed = true;
+        if (!completed) {
+            if (acknowledgeException != null) {
+                this.acknowledgeException = acknowledgeException;
+            }
+            completed = true;
+        }
     }
 
     /**
@@ -141,6 +145,15 @@ public class Acknowledgements {
      */
     public KafkaException getAcknowledgeException() {
         return acknowledgeException;
+    }
+
+    /**
+     * Whether an acknowledgement error code was received in the response from the broker.
+     *
+     * @return Whether an acknowledgement error code was received in the response from the broker.
+     */
+    public boolean isCompletedExceptionally() {
+        return acknowledgeException != null;
     }
 
     /**

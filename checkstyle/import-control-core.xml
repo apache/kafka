@@ -32,9 +32,7 @@
   <allow pkg="javax.net.ssl" />
   <allow pkg="javax.security" />
 
-  <allow pkg="kafka.common" />
   <allow pkg="kafka.utils" />
-  <allow pkg="kafka.serializer" />
   <allow pkg="org.apache.kafka.clients"/>
   <allow pkg="org.apache.kafka.common" exact-match="true" />
   <allow pkg="org.apache.kafka.common.utils" />
@@ -48,7 +46,6 @@
   <allow pkg="com.yammer.metrics"/>
 
   <subpackage name="tools">
-    <allow pkg="kafka.admin" />
     <allow pkg="joptsimple" />
   </subpackage>
 
@@ -69,36 +66,8 @@
     <allow pkg="org.apache.kafka" />
   </subpackage>
 
-  <subpackage name="admin">
-    <allow pkg="kafka.admin"/>
-    <allow pkg="kafka.cluster"/>
-    <allow pkg="kafka.log"/>
-    <allow pkg="kafka.security.authorizer"/>
-    <allow pkg="kafka.server"/>
-    <allow pkg="kafka.zk"/>
-    <allow pkg="org.apache.kafka.coordinator.group"/>
-    <allow pkg="org.apache.kafka.metadata"/>
-    <allow pkg="org.apache.kafka.security"/>
-    <allow pkg="org.apache.kafka.storage.internals.checkpoint"/>
-    <allow pkg="org.apache.kafka.storage.internals.log"/>
-    <allow pkg="org.apache.kafka.test"/>
-    <allow pkg="org.apache.logging.log4j"/>
-    <allow pkg="org.apache.kafka.common.test"/>
-    <allow pkg="org.apache.kafka.admin"/>
-  </subpackage>
-
   <subpackage name="security">
-    <allow pkg="org.apache.commons" />
-    <allow pkg="org.apache.directory" />
-    <allow pkg="org.apache.mina.core.service" />
     <allow pkg="org.apache.kafka.test" />
-  </subpackage>
-
-  <subpackage name="utils">
-    <file name="LoggingController.scala">
-      <allow pkg="org.apache.logging.log4j" />
-      <allow pkg="org.apache.logging.log4j.core.config" />
-    </file>
   </subpackage>
 
 </import-control>

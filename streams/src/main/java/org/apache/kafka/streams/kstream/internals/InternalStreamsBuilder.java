@@ -47,9 +47,10 @@ import org.apache.kafka.streams.state.VersionedBytesStoreSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayDeque;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -109,7 +110,7 @@ public class InternalStreamsBuilder implements InternalNameProvider {
         return new KStreamImpl<>(name,
                                  consumed.keySerde(),
                                  consumed.valueSerde(),
-                                 Collections.singleton(name),
+                                 Set.of(name),
                                  false,
                                  streamSourceNode,
                                  this);
@@ -125,7 +126,7 @@ public class InternalStreamsBuilder implements InternalNameProvider {
         return new KStreamImpl<>(name,
                                  consumed.keySerde(),
                                  consumed.valueSerde(),
-                                 Collections.singleton(name),
+                                 Set.of(name),
                                  false,
                                  streamPatternSourceNode,
                                  this);
@@ -160,7 +161,7 @@ public class InternalStreamsBuilder implements InternalNameProvider {
         return new KTableImpl<>(tableSourceName,
                                 consumed.keySerde(),
                                 consumed.valueSerde(),
-                                Collections.singleton(sourceName),
+                                Set.of(sourceName),
                                 materialized.queryableStoreName(),
                                 tableSource,
                                 tableSourceNode,
@@ -343,7 +344,7 @@ public class InternalStreamsBuilder implements InternalNameProvider {
     private void optimizeTopology(final Properties props) {
         final Set<String> optimizationConfigs;
         if (props == null || !props.containsKey(StreamsConfig.TOPOLOGY_OPTIMIZATION_CONFIG)) {
-            optimizationConfigs = Collections.emptySet();
+            optimizationConfigs = Set.of();
         } else {
             optimizationConfigs = StreamsConfig.verifyTopologyOptimizationConfigs(
                 (String) props.get(StreamsConfig.TOPOLOGY_OPTIMIZATION_CONFIG));
@@ -358,7 +359,7 @@ public class InternalStreamsBuilder implements InternalNameProvider {
         }
         if (optimizationConfigs.contains(StreamsConfig.SINGLE_STORE_SELF_JOIN)) {
             LOG.debug("Optimizing the Kafka Streams graph for self-joins");
-            rewriteSingleStoreSelfJoin(root, new IdentityHashMap<>());
+            rewriteSingleStoreSelfJoin();
         }
         LOG.debug("Optimizing the Kafka Streams graph for null-key records");
         rewriteRepartitionNodes();
@@ -436,9 +437,29 @@ public class InternalStreamsBuilder implements InternalNameProvider {
      * this rewriting we only care about the ThisKStreamJoinWindow and the OtherKStreamJoinWindow.
      * We iterate over all the siblings to identify these two nodes so that we can remove the
      * latter.
+     *
+     * The graph is traversed depth-first with an explicit stack of child iterators instead of recursion, because the
+     * recursion depth would grow with the length of the longest processor chain and overflow the call stack for very
+     * deep topologies.
      */
-    private void rewriteSingleStoreSelfJoin(
-        final GraphNode currentNode, final Map<GraphNode, Boolean> visited) {
+    private void rewriteSingleStoreSelfJoin() {
+        final Map<GraphNode, Boolean> visited = new IdentityHashMap<>();
+        final Deque<Iterator<GraphNode>> stack = new ArrayDeque<>();
+        stack.push(visitForSelfJoinRewrite(root, visited));
+        while (!stack.isEmpty()) {
+            final Iterator<GraphNode> children = stack.peek();
+            if (children.hasNext()) {
+                final GraphNode child = children.next();
+                if (!visited.containsKey(child)) {
+                    stack.push(visitForSelfJoinRewrite(child, visited));
+                }
+            } else {
+                stack.pop();
+            }
+        }
+    }
+
+    private Iterator<GraphNode> visitForSelfJoinRewrite(final GraphNode currentNode, final Map<GraphNode, Boolean> visited) {
         visited.put(currentNode, true);
         if (currentNode instanceof StreamStreamJoinNode && currentNode.parentNodes().size() == 1) {
             final StreamStreamJoinNode<?, ?, ?, ?> joinNode = (StreamStreamJoinNode<?, ?, ?, ?>) currentNode;
@@ -462,11 +483,7 @@ public class InternalStreamsBuilder implements InternalNameProvider {
                 throw new IllegalStateException(String.format("Expected the left node %s to have smaller build priority than the right node %s.", left, right));
             }
         }
-        for (final GraphNode child: currentNode.children()) {
-            if (!visited.containsKey(child)) {
-                rewriteSingleStoreSelfJoin(child, visited);
-            }
-        }
+        return currentNode.children().iterator();
     }
 
     private void reuseKTableSourceTopics() {
@@ -688,20 +705,25 @@ public class InternalStreamsBuilder implements InternalNameProvider {
         return isVersionedUpstream(startSeekingNode);
     }
 
-    private GraphNode findParentNodeMatching(final GraphNode startSeekingNode,
+    // Visible for testing.
+    GraphNode findParentNodeMatching(final GraphNode startSeekingNode,
                                              final Predicate<GraphNode> parentNodePredicate) {
         if (parentNodePredicate.test(startSeekingNode)) {
             return startSeekingNode;
         }
-        GraphNode foundParentNode = null;
 
         for (final GraphNode parentNode : startSeekingNode.parentNodes()) {
             if (parentNodePredicate.test(parentNode)) {
                 return parentNode;
             }
-            foundParentNode = findParentNodeMatching(parentNode, parentNodePredicate);
+
+            final GraphNode foundParentNode = findParentNodeMatching(parentNode, parentNodePredicate);
+            if (foundParentNode != null) {
+                return foundParentNode;
+            }
         }
-        return foundParentNode;
+
+        return null;
     }
 
     public GraphNode root() {

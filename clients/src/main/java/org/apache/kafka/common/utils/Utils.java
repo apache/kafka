@@ -20,6 +20,7 @@ import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.network.TransferableChannel;
+import org.apache.kafka.common.utils.internals.OperatingSystem;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,6 +36,7 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
+import java.lang.management.ManagementFactory;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Modifier;
@@ -93,6 +95,9 @@ import java.util.stream.Collector;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import javax.management.MBeanServer;
+import javax.management.ObjectName;
+
 public final class Utils {
 
     private Utils() {}
@@ -104,8 +109,8 @@ public final class Utils {
     private static final Pattern VALID_HOST_CHARACTERS = Pattern.compile("([0-9a-zA-Z\\-%._:]*)");
 
     // Prints up to 2 decimal digits. Used for human-readable printing
-    private static final DecimalFormat TWO_DIGIT_FORMAT = new DecimalFormat("0.##",
-        DecimalFormatSymbols.getInstance(Locale.ENGLISH));
+    private static final ThreadLocal<DecimalFormat> TWO_DIGIT_FORMAT = ThreadLocal.withInitial(
+        () -> new DecimalFormat("0.##", DecimalFormatSymbols.getInstance(Locale.ENGLISH)));
 
     private static final String[] BYTE_SCALE_SUFFIXES = new String[] {"B", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"};
 
@@ -590,11 +595,14 @@ public final class Utils {
         if (bytes < 0) {
             return String.valueOf(bytes);
         }
+        if (bytes == 0) {
+            return "0 " + BYTE_SCALE_SUFFIXES[0];
+        }
         double asDouble = (double) bytes;
         int ordinal = (int) Math.floor(Math.log(asDouble) / Math.log(1024.0));
         double scale = Math.pow(1024.0, ordinal);
         double scaled = asDouble / scale;
-        String formatted = TWO_DIGIT_FORMAT.format(scaled);
+        String formatted = TWO_DIGIT_FORMAT.get().format(scaled);
         try {
             return formatted + " " + BYTE_SCALE_SUFFIXES[ordinal];
         } catch (IndexOutOfBoundsException e) {
@@ -681,8 +689,8 @@ public final class Utils {
     }
 
     /**
-     * Converts a Properties object to a Map<String, String>, calling {@link #toString} to ensure all keys and values
-     * are Strings.
+     * Converts a Properties object to a {@code Map<String, String>}, calling {@link #toString} to ensure all keys and
+     * values are Strings.
      */
     public static Map<String, String> propsToStringMap(Properties props) {
         Map<String, String> result = new HashMap<>();
@@ -898,25 +906,6 @@ public final class Utils {
     }
 
     /**
-     * Returns an empty list if the provided list is null, otherwise returns the list itself.
-     * <p>
-     * This method is useful for avoiding {@code NullPointerException} when working with potentially null lists.
-     *
-     * @param other the list to check for null
-     * @return an empty list if the provided list is null, otherwise the original list
-     */
-    public static <T> List<T> safe(List<T> other) {
-        return other == null ? Collections.emptyList() : other;
-    }
-
-   /**
-    * Get the ClassLoader which loaded Kafka.
-    */
-    public static ClassLoader getKafkaClassLoader() {
-        return Utils.class.getClassLoader();
-    }
-
-    /**
      * Get the Context ClassLoader on this thread or, if not present, the ClassLoader that
      * loaded Kafka.
      * <p>
@@ -925,7 +914,7 @@ public final class Utils {
     public static ClassLoader getContextOrKafkaClassLoader() {
         ClassLoader cl = Thread.currentThread().getContextClassLoader();
         if (cl == null)
-            return getKafkaClassLoader();
+            return Utils.class.getClassLoader();
         else
             return cl;
     }
@@ -963,47 +952,40 @@ public final class Utils {
             }
         } finally {
             if (needFlushParentDir) {
-                flushDir(target.toAbsolutePath().normalize().getParent());
+                flushPath(target.toAbsolutePath().normalize().getParent());
             }
         }
     }
 
     /**
-     * Flushes dirty directories to guarantee crash consistency.
+     * Flushes the dirty file or directory at the given path to guarantee crash consistency.
      * <p>
-     * Note: We don't fsync directories on Windows OS because otherwise it'll throw AccessDeniedException (KAFKA-13391)
+     * This is a no-op if the path is {@code null}.
+     * <p>
+     * Note: We don't fsync on Windows OS and z/OS because otherwise it'll throw AccessDeniedException (KAFKA-13391)
      *
-     * @throws IOException if flushing the directory fails.
+     * @throws NoSuchFileException if the path does not exist.
+     * @throws IOException if flushing the path fails.
      */
-    public static void flushDir(Path path) throws IOException {
+    public static void flushPath(Path path) throws IOException {
         if (path != null && !OperatingSystem.IS_WINDOWS && !OperatingSystem.IS_ZOS) {
-            try (FileChannel dir = FileChannel.open(path, StandardOpenOption.READ)) {
-                dir.force(true);
+            try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ)) {
+                channel.force(true);
             }
         }
     }
 
     /**
-     * Flushes dirty directories to guarantee crash consistency with swallowing {@link NoSuchFileException}
+     * Flushes the dirty file or directory at the given path to guarantee crash consistency,
+     * swallowing {@link NoSuchFileException} if the path does not exist.
      *
-     * @throws IOException if flushing the directory fails.
+     * @throws IOException if flushing the path fails.
      */
-    public static void flushDirIfExists(Path path) throws IOException {
+    public static void flushPathIfExists(Path path) throws IOException {
         try {
-            flushDir(path);
+            flushPath(path);
         } catch (NoSuchFileException e) {
-            log.warn("Failed to flush directory {}", path);
-        }
-    }
-
-    /**
-     * Flushes dirty file with swallowing {@link NoSuchFileException}
-     */
-    public static void flushFileIfExists(Path path) throws IOException {
-        try (FileChannel fileChannel = FileChannel.open(path, StandardOpenOption.READ)) {
-            fileChannel.force(true);
-        } catch (NoSuchFileException e) {
-            log.warn("Failed to flush file {}", path, e);
+            log.debug("Skipped flushing {} since it no longer exists", path);
         }
     }
 
@@ -1035,14 +1017,26 @@ public final class Utils {
         void run() throws Throwable;
     }
 
-    public static void swallow(final Logger log, final Level level, final String what, final SwallowAction code) {
-        swallow(log, level, what, code, null);
+    public static void swallow(final SwallowAction code) {
+        swallow(log, Level.WARN, "Exception while executing the action", code, null);
+    }
+
+    public static void swallow(final Logger log, final SwallowAction code) {
+        swallow(log, Level.WARN, "Exception while executing the action", code, null);
+    }
+
+    public static void swallow(final Logger log, final Level level, final SwallowAction code) {
+        swallow(log, level, "Exception while executing the action", code, null);
+    }
+
+    public static void swallow(final Logger log, final Level level, final String errorMessage, final SwallowAction code) {
+        swallow(log, level, errorMessage, code, null);
     }
 
     /**
      * Run the supplied code. If an exception is thrown, it is swallowed and registered to the firstException parameter.
      */
-    public static void swallow(final Logger log, final Level level, final String what, final SwallowAction code,
+    public static void swallow(final Logger log, final Level level, final String errorMessage, final SwallowAction code,
                                final AtomicReference<Throwable> firstException) {
         if (code != null) {
             try {
@@ -1050,20 +1044,20 @@ public final class Utils {
             } catch (Throwable t) {
                 switch (level) {
                     case INFO:
-                        log.info(what, t);
+                        log.info(errorMessage, t);
                         break;
                     case DEBUG:
-                        log.debug(what, t);
+                        log.debug(errorMessage, t);
                         break;
                     case ERROR:
-                        log.error(what, t);
+                        log.error(errorMessage, t);
                         break;
                     case TRACE:
-                        log.trace(what, t);
+                        log.trace(errorMessage, t);
                         break;
                     case WARN:
                     default:
-                        log.warn(what, t);
+                        log.warn(errorMessage, t);
                 }
                 if (firstException != null)
                     firstException.compareAndSet(null, t);
@@ -1394,11 +1388,16 @@ public final class Utils {
 
     /**
      * A Collector that offers two kinds of convenience:
-     * 1. You can specify the concrete type of the returned Map
-     * 2. You can turn a stream of Entries directly into a Map without having to mess with a key function
-     *    and a value function. In particular, this is handy if all you need to do is apply a filter to a Map's entries.
-     *
-     *
+     * <ol>
+     * <li>
+     * You can specify the concrete type of the returned Map
+     * </li>
+     * <li>
+     * You can turn a stream of Entries directly into a Map without having to mess with a key function
+     * and a value function. In particular, this is handy if all you need to do is apply a filter to a Map's entries.
+     * </li>
+     * </ol>
+     * <p>
      * One thing to be wary of: These types are too "distant" for IDE type checkers to warn you if you
      * try to do something like build a TreeMap of non-Comparable elements. You'd get a runtime exception for that.
      *
@@ -1406,7 +1405,7 @@ public final class Utils {
      * @param <K> The Map key type
      * @param <V> The Map value type
      * @param <M> The type of the Map itself.
-     * @return new Collector<Map.Entry<K, V>, M, M>
+     * @return new {@code Collector<Map.Entry<K, V>, M, M>}
      */
     public static <K, V, M extends Map<K, V>> Collector<Map.Entry<K, V>, M, M> entriesToMap(final Supplier<M> mapSupplier) {
         return new Collector<>() {
@@ -1716,6 +1715,34 @@ public final class Utils {
         ConfigDef all = new ConfigDef();
         configDefs.forEach(configDef -> configDef.configKeys().values().forEach(all::define));
         return all;
+    }
+
+    /**
+     * Register the given mbean with the platform mbean server,
+     * unregistering any mbean that was there before. Note,
+     * this method will not throw an exception if the registration
+     * fails (since there is nothing you can do, and it isn't fatal),
+     * instead it just returns false indicating the registration failed.
+     *
+     * @param mbean The object to register as a mbean
+     * @param name  The name to register this mbean with
+     * @return true if the registration succeeded
+     */
+    public static boolean registerMBean(Object mbean, String name) {
+        try {
+            MBeanServer mbs = ManagementFactory.getPlatformMBeanServer();
+            synchronized (mbs) {
+                ObjectName objName = new ObjectName(name);
+                if (mbs.isRegistered(objName)) {
+                    mbs.unregisterMBean(objName);
+                }
+                mbs.registerMBean(mbean, objName);
+                return true;
+            }
+        } catch (Exception e) {
+            log.error("Failed to register Mbean with name {}", name, e);
+            return false;
+        }
     }
 
     /**

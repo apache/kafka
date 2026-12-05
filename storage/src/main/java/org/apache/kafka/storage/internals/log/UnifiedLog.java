@@ -30,24 +30,24 @@ import org.apache.kafka.common.errors.OffsetOutOfRangeException;
 import org.apache.kafka.common.errors.RecordBatchTooLargeException;
 import org.apache.kafka.common.errors.RecordTooLargeException;
 import org.apache.kafka.common.internals.Topic;
+import org.apache.kafka.common.message.AbortedTxn;
 import org.apache.kafka.common.message.DescribeProducersResponseData;
-import org.apache.kafka.common.record.CompressionType;
-import org.apache.kafka.common.record.FileRecords;
-import org.apache.kafka.common.record.MemoryRecords;
-import org.apache.kafka.common.record.MutableRecordBatch;
-import org.apache.kafka.common.record.Record;
-import org.apache.kafka.common.record.RecordBatch;
-import org.apache.kafka.common.record.RecordValidationStats;
-import org.apache.kafka.common.record.RecordVersion;
-import org.apache.kafka.common.record.Records;
 import org.apache.kafka.common.record.TimestampType;
+import org.apache.kafka.common.record.internal.CompressionType;
+import org.apache.kafka.common.record.internal.FileRecords;
+import org.apache.kafka.common.record.internal.MemoryRecords;
+import org.apache.kafka.common.record.internal.MutableRecordBatch;
+import org.apache.kafka.common.record.internal.RecordBatch;
+import org.apache.kafka.common.record.internal.RecordVersion;
+import org.apache.kafka.common.record.internal.Records;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
-import org.apache.kafka.common.utils.LogContext;
-import org.apache.kafka.common.utils.PrimitiveRef;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.LogContext;
+import org.apache.kafka.common.utils.internals.PrimitiveRef;
 import org.apache.kafka.server.common.OffsetAndEpoch;
 import org.apache.kafka.server.common.RequestLocal;
+import org.apache.kafka.server.common.TransactionVersion;
 import org.apache.kafka.server.log.remote.metadata.storage.TopicBasedRemoteLogMetadataManagerConfig;
 import org.apache.kafka.server.metrics.KafkaMetricsGroup;
 import org.apache.kafka.server.record.BrokerCompressionType;
@@ -70,7 +70,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -79,14 +78,15 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
+import java.util.StringJoiner;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
-import java.util.stream.StreamSupport;
 
 import static org.apache.kafka.common.requests.OffsetsForLeaderEpochResponse.UNDEFINED_EPOCH_OFFSET;
 
@@ -121,6 +121,7 @@ public class UnifiedLog implements AutoCloseable {
     /* A lock that guards all modifications to the log */
     private final Object lock = new Object();
     private final Map<String, Map<String, String>> metricNames = new HashMap<>();
+    private final AtomicInteger retentionSizeInPercentValue = new AtomicInteger(0);
 
     // localLog The LocalLog instance containing non-empty log segments recovered from disk
     private final LocalLog localLog;
@@ -391,7 +392,7 @@ public class UnifiedLog implements AutoCloseable {
         return logStartOffset;
     }
 
-    long highestOffsetInRemoteStorage() {
+    public long highestOffsetInRemoteStorage() {
         return highestOffsetInRemoteStorage;
     }
 
@@ -603,7 +604,7 @@ public class UnifiedLog implements AutoCloseable {
      * known, this will do a lookup in the index and cache the result.
      */
     private LogOffsetMetadata fetchHighWatermarkMetadata() throws IOException {
-        localLog.checkIfMemoryMappedBufferClosed();
+        localLog.checkIfClosed();
         LogOffsetMetadata offsetMetadata = highWatermarkMetadata;
         if (offsetMetadata.messageOffsetOnly()) {
             synchronized (lock) {
@@ -644,7 +645,7 @@ public class UnifiedLog implements AutoCloseable {
     }
 
     private LogOffsetMetadata fetchLastStableOffsetMetadata() throws IOException {
-        localLog.checkIfMemoryMappedBufferClosed();
+        localLog.checkIfClosed();
 
         // cache the current high watermark and the first unstable offset metadata to avoid a concurrent update
         // invalidating the range check breaking the isPresent check
@@ -714,10 +715,29 @@ public class UnifiedLog implements AutoCloseable {
         metricsGroup.newGauge(LogMetricNames.LOG_START_OFFSET, this::logStartOffset, tags);
         metricsGroup.newGauge(LogMetricNames.LOG_END_OFFSET, this::logEndOffset, tags);
         metricsGroup.newGauge(LogMetricNames.SIZE, this::size, tags);
+        metricsGroup.newGauge(LogMetricNames.RETENTION_SIZE_IN_PERCENT, retentionSizeInPercentValue::get, tags);
         metricNames.put(LogMetricNames.NUM_LOG_SEGMENTS, tags);
         metricNames.put(LogMetricNames.LOG_START_OFFSET, tags);
         metricNames.put(LogMetricNames.LOG_END_OFFSET, tags);
         metricNames.put(LogMetricNames.SIZE, tags);
+        metricNames.put(LogMetricNames.RETENTION_SIZE_IN_PERCENT, tags);
+    }
+
+    /**
+     * Calculates the partition size as a percentage of the configured retention size.
+     * This metric is only meaningful for non-tiered topics with size-based retention configured.
+     *
+     * @return The partition size as a percentage of retention.bytes, or 0 if:
+     *         - Remote storage is enabled with remote copy enabled (metric handled by RemoteLogManager)
+     *         - Retention size is not configured (0 or negative)
+     */
+    // Visible for testing
+    int calculateRetentionSizeInPercent() {
+        long retentionSize = localRetentionSize(config(), remoteLogEnabledAndRemoteCopyEnabled());
+        if (!remoteLogEnabledAndRemoteCopyEnabled() && retentionSize > 0) {
+            return (int) ((size() * 100) / retentionSize);
+        }
+        return 0;
     }
 
     public void removeExpiredProducers(long currentTimeMs) {
@@ -804,7 +824,7 @@ public class UnifiedLog implements AutoCloseable {
     // free of all side effects, i.e. it must not update any log-specific state.
     private void rebuildProducerState(long lastOffset, ProducerStateManager producerStateManager) throws IOException {
         synchronized (lock) {
-            localLog.checkIfMemoryMappedBufferClosed();
+            localLog.checkIfClosed();
             UnifiedLog.rebuildProducerState(producerStateManager, localLog.segments(), logStartOffset, lastOffset, time(), false, logIdent);
         }
     }
@@ -924,8 +944,21 @@ public class UnifiedLog implements AutoCloseable {
     }
 
     /**
+     * Append the largest time index entry to the time index of the active segment and trim the log and indexes.
+     * This is the same operation performed when rolling a segment and should be called before flushing and
+     * closing the log during shutdown.
+     */
+    public void prepareActiveSegmentForClose() {
+        maybeHandleIOException(
+                () -> "Error while preparing active segment for close for " + topicPartition() + " in dir " + dir().getParent(),
+                () -> {
+                    localLog.segments().activeSegment().onBecomeInactiveSegment();
+                    return null;
+                });
+    }
+
+    /**
      * Close this log.
-     * The memory mapped buffer for index files of this log will be left open until the log is deleted.
      */
     @Override
     public void close() {
@@ -933,10 +966,10 @@ public class UnifiedLog implements AutoCloseable {
         synchronized (lock) {
             logOffsetsListener = LogOffsetsListener.NO_OP_OFFSETS_LISTENER;
             maybeFlushMetadataFile();
-            localLog.checkIfMemoryMappedBufferClosed();
+            localLog.checkIfClosed();
             producerExpireCheck.cancel(true);
             maybeHandleIOException(
-                    () -> "Error while renaming dir for " + topicPartition() + " in dir " + dir().getParent(),
+                    () -> "Error while taking producer state snapshot for " + topicPartition() + " in dir " + dir().getParent(),
                     () -> {
                         // We take a snapshot at the last written offset to hopefully avoid the need to scan the log
                         // after restarting and to ensure that we cannot inadvertently hit the upgrade optimization
@@ -981,12 +1014,12 @@ public class UnifiedLog implements AutoCloseable {
     }
 
     /**
-     * Close file handlers used by this log but don't write to disk. This is called if the log directory is offline
+     * Close the log, swallowing any exceptions. This is called if the log directory is offline.
      */
-    public void closeHandlers() {
-        logger.debug("Closing handlers");
+    public void closeQuietly() {
+        logger.debug("Closing quietly");
         synchronized (lock) {
-            localLog.closeHandlers();
+            localLog.closeQuietly();
         }
     }
 
@@ -997,7 +1030,7 @@ public class UnifiedLog implements AutoCloseable {
      * @param leaderEpoch the epoch of the replica appending
      */
     public LogAppendInfo appendAsLeader(MemoryRecords records, int leaderEpoch) throws IOException {
-        return appendAsLeader(records, leaderEpoch, AppendOrigin.CLIENT, RequestLocal.noCaching(), VerificationGuard.SENTINEL);
+        return appendAsLeader(records, leaderEpoch, AppendOrigin.CLIENT, RequestLocal.noCaching(), VerificationGuard.SENTINEL, TransactionVersion.TV_UNKNOWN);
     }
 
     /**
@@ -1008,7 +1041,7 @@ public class UnifiedLog implements AutoCloseable {
      * @param origin Declares the origin of the append which affects required validations
      */
     public LogAppendInfo appendAsLeader(MemoryRecords records, int leaderEpoch, AppendOrigin origin) throws IOException {
-        return appendAsLeader(records, leaderEpoch, origin, RequestLocal.noCaching(), VerificationGuard.SENTINEL);
+        return appendAsLeader(records, leaderEpoch, origin, RequestLocal.noCaching(), VerificationGuard.SENTINEL, TransactionVersion.TV_UNKNOWN);
     }
 
     /**
@@ -1018,6 +1051,10 @@ public class UnifiedLog implements AutoCloseable {
      * @param leaderEpoch the epoch of the replica appending
      * @param origin Declares the origin of the append which affects required validations
      * @param requestLocal request local instance
+     * @param verificationGuard verification guard for transaction verification
+     * @param transactionVersion the transaction version for the records (1 for TV1, 2 for TV2, etc.).
+     *                           Defaults to TV_UNKNOWN (-1) to force explicit specification.
+     *                           Used for epoch validation of transaction markers (KIP-1228).
      * @throws KafkaStorageException If the append fails due to an I/O error.
      * @return Information about the appended messages including the first and last offset.
      */
@@ -1025,9 +1062,11 @@ public class UnifiedLog implements AutoCloseable {
                                         int leaderEpoch,
                                         AppendOrigin origin,
                                         RequestLocal requestLocal,
-                                        VerificationGuard verificationGuard) {
+                                        VerificationGuard verificationGuard,
+                                        short transactionVersion) {
         boolean validateAndAssignOffsets = origin != AppendOrigin.RAFT_LEADER;
-        return append(records, origin, validateAndAssignOffsets, leaderEpoch, Optional.of(requestLocal), verificationGuard, false, RecordBatch.CURRENT_MAGIC_VALUE);
+        return append(records, origin, validateAndAssignOffsets, leaderEpoch, Optional.of(requestLocal),
+            verificationGuard, false, RecordBatch.CURRENT_MAGIC_VALUE, transactionVersion);
     }
 
     /**
@@ -1039,7 +1078,7 @@ public class UnifiedLog implements AutoCloseable {
      */
     public LogAppendInfo appendAsLeaderWithRecordVersion(MemoryRecords records, int leaderEpoch, RecordVersion recordVersion) {
         return append(records, AppendOrigin.CLIENT, true, leaderEpoch, Optional.of(RequestLocal.noCaching()),
-                VerificationGuard.SENTINEL, false, recordVersion.value);
+                VerificationGuard.SENTINEL, false, recordVersion.value, TransactionVersion.TV_UNKNOWN);
     }
 
     /**
@@ -1058,7 +1097,8 @@ public class UnifiedLog implements AutoCloseable {
                       Optional.empty(),
                       VerificationGuard.SENTINEL,
                       true,
-                      RecordBatch.CURRENT_MAGIC_VALUE);
+                      RecordBatch.CURRENT_MAGIC_VALUE,
+                      TransactionVersion.TV_UNKNOWN);
     }
 
     /**
@@ -1072,7 +1112,13 @@ public class UnifiedLog implements AutoCloseable {
      * @param validateAndAssignOffsets Should the log assign offsets to this message set or blindly apply what it is given
      * @param leaderEpoch The partition's leader epoch which will be applied to messages when offsets are assigned on the leader
      * @param requestLocal The request local instance if validateAndAssignOffsets is true
+     * @param verificationGuard verification guard for transaction verification
      * @param ignoreRecordSize true to skip validation of record size.
+     * @param toMagic the record version magic value
+     * @param transactionVersion the transaction version for the records (1 for TV1, 2 for TV2, etc.).
+     *                           Defaults to TV_UNKNOWN (-1) to force explicit specification.
+     *                           Used for epoch validation of transaction markers (KIP-1228).
+     *
      * @throws KafkaStorageException If the append fails due to an I/O error.
      * @throws OffsetsOutOfOrderException If out of order offsets found in 'records'
      * @throws UnexpectedAppendOffsetException If the first or last offset in append is less than next offset
@@ -1085,7 +1131,8 @@ public class UnifiedLog implements AutoCloseable {
                                  Optional<RequestLocal> requestLocal,
                                  VerificationGuard verificationGuard,
                                  boolean ignoreRecordSize,
-                                 byte toMagic) {
+                                 byte toMagic,
+                                 short transactionVersion) {
         // We want to ensure the partition metadata file is written to the log dir before any log data is written to disk.
         // This will ensure that any log data can be recovered with the correct topic ID in the case of failure.
         maybeFlushMetadataFile();
@@ -1104,7 +1151,7 @@ public class UnifiedLog implements AutoCloseable {
                         () -> "Error while appending records to " + topicPartition() + " in dir " + dir().getParent(),
                         () -> {
                             MemoryRecords validRecords = trimmedRecords;
-                            localLog.checkIfMemoryMappedBufferClosed();
+                            localLog.checkIfClosed();
                             if (validateAndAssignOffsets) {
                                 // assign offsets to the message set
                                 PrimitiveRef.LongRef offset = PrimitiveRef.ofLong(localLog.logEndOffset());
@@ -1121,7 +1168,8 @@ public class UnifiedLog implements AutoCloseable {
                                         config().messageTimestampBeforeMaxMs,
                                         config().messageTimestampAfterMaxMs,
                                         leaderEpoch,
-                                        origin
+                                        origin,
+                                        config().maxDecompressedMessageBytes()
                                 );
                                 LogValidator.ValidationResult validateAndOffsetAssignResult = validator.validateMessagesAndAssignOffsets(offset,
                                         validatorMetricsRecorder,
@@ -1145,7 +1193,7 @@ public class UnifiedLog implements AutoCloseable {
                                             // to be consistent with pre-compression bytesRejectedRate recording
                                             brokerTopicStats.topicStats(topicPartition().topic()).bytesRejectedRate().mark(records.sizeInBytes());
                                             brokerTopicStats.allTopicsStats().bytesRejectedRate().mark(records.sizeInBytes());
-                                            throw new RecordTooLargeException("Message batch size is " + batch.sizeInBytes() + " bytes in append to" +
+                                            throw new RecordTooLargeException("Message batch size is " + batch.sizeInBytes() + " bytes in append to " +
                                                     "partition " + topicPartition() + " which exceeds the maximum configured size of " + config().maxMessageSize() + ".");
                                         }
                                     });
@@ -1161,9 +1209,10 @@ public class UnifiedLog implements AutoCloseable {
 
                                     String firstOrLast = hasFirstOffset ? "First offset" : "Last offset of the first batch";
                                     List<String> offsets = new ArrayList<>();
-                                    for (Record record : records.records()) {
-                                        offsets.add(String.valueOf(record.offset()));
-                                        if (offsets.size() == 10) break;
+                                    try (var iterator = records.records()) {
+                                        while (offsets.size() < 10 && iterator.hasNext()) {
+                                            offsets.add(String.valueOf(iterator.next().offset()));
+                                        }
                                     }
                                     throw new UnexpectedAppendOffsetException(
                                             "Unexpected offset in append to " + topicPartition() + ". " + firstOrLast + " " +
@@ -1189,8 +1238,8 @@ public class UnifiedLog implements AutoCloseable {
                                 }
                             });
 
-                            // check messages size does not exceed config.segmentSize
-                            if (validRecords.sizeInBytes() > config().segmentSize()) {
+                            // Like KAFKA-9617 for max.message.bytes, KAFKA-17375 lets followers replicate data accepted before segment.bytes was lowered.
+                            if (origin != AppendOrigin.REPLICATION && validRecords.sizeInBytes() > config().segmentSize()) {
                                 throw new RecordBatchTooLargeException("Message batch size is " + validRecords.sizeInBytes() + " bytes in append " +
                                         "to partition " + topicPartition() + ", which exceeds the maximum configured segment size of " + config().segmentSize() + ".");
                             }
@@ -1206,7 +1255,8 @@ public class UnifiedLog implements AutoCloseable {
                             // now that we have valid records, offsets assigned, and timestamps updated, we need to
                             // validate the idempotent/transactional state of the producers and collect some metadata
                             AnalyzeAndValidateProducerStateResult result = analyzeAndValidateProducerState(
-                                    logOffsetMetadata, validRecords, origin, verificationGuard);
+                                logOffsetMetadata, validRecords, origin, verificationGuard, transactionVersion
+                            );
 
                             if (result.maybeDuplicate.isPresent()) {
                                 BatchMetadata duplicate = result.maybeDuplicate.get();
@@ -1276,7 +1326,7 @@ public class UnifiedLog implements AutoCloseable {
 
     private void maybeIncrementFirstUnstableOffset() throws IOException {
         synchronized (lock) {
-            localLog.checkIfMemoryMappedBufferClosed();
+            localLog.checkIfClosed();
 
             Optional<LogOffsetMetadata> updatedFirstUnstableOffset = producerStateManager.firstUnstableOffset();
             if (updatedFirstUnstableOffset.isPresent() &&
@@ -1329,7 +1379,7 @@ public class UnifiedLog implements AutoCloseable {
                             localLogStartOffset = Math.max(newLogStartOffset, localLogStartOffset());
                         }
 
-                        localLog.checkIfMemoryMappedBufferClosed();
+                        localLog.checkIfClosed();
                         if (newLogStartOffset > logStartOffset) {
                             updateLogStartOffset(newLogStartOffset);
                             logger.info("Incremented log start offset to {} due to {}", newLogStartOffset, reason);
@@ -1352,7 +1402,8 @@ public class UnifiedLog implements AutoCloseable {
     private AnalyzeAndValidateProducerStateResult analyzeAndValidateProducerState(LogOffsetMetadata appendOffsetMetadata,
                                                                                   MemoryRecords records,
                                                                                   AppendOrigin origin,
-                                                                                  VerificationGuard requestVerificationGuard) {
+                                                                                  VerificationGuard requestVerificationGuard,
+                                                                                  short transactionVersion) {
         Map<Long, ProducerAppendInfo> updatedProducers = new HashMap<>();
         List<CompletedTxn> completedTxns = new ArrayList<>();
         int relativePositionInSegment = appendOffsetMetadata.relativePositionInSegment;
@@ -1409,7 +1460,13 @@ public class UnifiedLog implements AutoCloseable {
                     ? Optional.of(new LogOffsetMetadata(batch.baseOffset(), appendOffsetMetadata.segmentBaseOffset, relativePositionInSegment))
                     : Optional.empty();
 
-                Optional<CompletedTxn> maybeCompletedTxn = UnifiedLog.updateProducers(producerStateManager, batch, updatedProducers, firstOffsetMetadata, origin);
+                Optional<CompletedTxn> maybeCompletedTxn = UnifiedLog.updateProducers(
+                    producerStateManager,
+                    batch, updatedProducers,
+                    firstOffsetMetadata,
+                    origin,
+                    transactionVersion
+                );
                 maybeCompletedTxn.ifPresent(completedTxns::add);
             }
 
@@ -1532,11 +1589,13 @@ public class UnifiedLog implements AutoCloseable {
             }
 
             if (requireOffsetsMonotonic && !monotonic) {
-                throw new OffsetsOutOfOrderException("Out of order offsets found in append to " + topicPartition() + ": " +
-                        StreamSupport.stream(records.records().spliterator(), false)
-                            .map(Record::offset)
-                            .map(String::valueOf)
-                            .collect(Collectors.joining(",")));
+                StringJoiner offsets = new StringJoiner(",");
+                try (var iterator = records.records()) {
+                    while (iterator.hasNext()) {
+                        offsets.add(String.valueOf(iterator.next().offset()));
+                    }
+                }
+                throw new OffsetsOutOfOrderException("Out of order offsets found in append to " + topicPartition() + ": " + offsets);
             }
         }
         Optional<Integer> lastLeaderEpochOpt = (lastLeaderEpoch != RecordBatch.NO_PARTITION_LEADER_EPOCH)
@@ -1545,7 +1604,7 @@ public class UnifiedLog implements AutoCloseable {
 
         return new LogAppendInfo(firstOffset, lastOffset, lastLeaderEpochOpt, maxTimestamp,
                 RecordBatch.NO_TIMESTAMP, logStartOffset, RecordValidationStats.EMPTY, sourceCompression,
-                validBytesCount, lastOffsetOfFirstBatch, Collections.emptyList(), LeaderHwChange.NONE);
+                validBytesCount, lastOffsetOfFirstBatch, List.of(), LeaderHwChange.NONE);
     }
 
     /**
@@ -1617,7 +1676,7 @@ public class UnifiedLog implements AutoCloseable {
     }
 
     public List<AbortedTxn> collectAbortedTransactions(long startOffset, long upperBoundOffset) {
-        return localLog.collectAbortedTransactions(logStartOffset, startOffset, upperBoundOffset);
+        return localLog.collectAbortedTransactions(startOffset, upperBoundOffset);
     }
 
     /**
@@ -1698,7 +1757,7 @@ public class UnifiedLog implements AutoCloseable {
                         Optional<FileRecords.TimestampAndOffset> timestampAndOffsetOpt = findFirst(
                                 latestTimestampSegment.log().batchesFrom(position.position()),
                                 item -> item.maxTimestamp() == maxTimestampSoFar.timestamp())
-                                    .flatMap(batch -> batch.offsetOfMaxTimestamp()
+                                    .flatMap(batch -> batch.offsetOfMaxTimestamp(config().maxDecompressedMessageBytes())
                                         .map(offset -> new FileRecords.TimestampAndOffset(
                                             batch.maxTimestamp(),
                                             offset,
@@ -1755,12 +1814,33 @@ public class UnifiedLog implements AutoCloseable {
         return logStartOffset == logEndOffset();
     }
 
+    /**
+     * Find the first local record at or after startOffset whose timestamp is at least targetTimestamp.
+     */
     private Optional<FileRecords.TimestampAndOffset> searchOffsetInLocalLog(long targetTimestamp, long startOffset) throws IOException {
         // Cache to avoid race conditions.
-        List<LogSegment> segments = logSegments();
-        for (LogSegment segment : segments) {
+        return searchOffsetInLocalLog(logSegments(), targetTimestamp, startOffset);
+    }
+
+    /**
+     * Find the first record at or after startOffset in the given snapshot of local segments whose timestamp is at
+     * least targetTimestamp. The segments must be sorted by base offset in ascending order.
+     * The starting offset may be below the first segment.
+     */
+    public Optional<FileRecords.TimestampAndOffset> searchOffsetInLocalLog(List<LogSegment> segments, long targetTimestamp,
+                                                                          long startOffset) throws IOException {
+        // Use base offsets to skip segments before the one containing startOffset without reading their tails.
+        int firstSegmentIndex = 0;
+        for (int i = 1; i < segments.size() && segments.get(i).baseOffset() <= startOffset; i++) {
+            firstSegmentIndex = i;
+        }
+        for (LogSegment segment : segments.subList(firstSegmentIndex, segments.size())) {
             if (segment.largestTimestamp() >= targetTimestamp) {
-                return segment.findOffsetByTimestamp(targetTimestamp, startOffset);
+                Optional<FileRecords.TimestampAndOffset> timestampAndOffset =
+                        segment.findOffsetByTimestamp(targetTimestamp, startOffset, config().maxDecompressedMessageBytes());
+                if (timestampAndOffset.isPresent()) {
+                    return timestampAndOffset;
+                }
             }
         }
         return Optional.empty();
@@ -1897,7 +1977,7 @@ public class UnifiedLog implements AutoCloseable {
                                 segmentsToDelete = List.copyOf(deletable);
                             }
                         }
-                        localLog.checkIfMemoryMappedBufferClosed();
+                        localLog.checkIfClosed();
                         if (!segmentsToDelete.isEmpty()) {
                             // increment the local-log-start-offset or log-start-offset before removing the segment for lookups
                             long newLocalLogStartOffset = localLog.segments().higherSegment(segmentsToDelete.get(segmentsToDelete.size() - 1).baseOffset()).get().baseOffset();
@@ -1922,25 +2002,34 @@ public class UnifiedLog implements AutoCloseable {
      * not deletion is enabled, delete any local log segments that are before the log start offset
      */
     public int deleteOldSegments() throws IOException {
-        if (config().delete) {
-            return deleteLogStartOffsetBreachedSegments() +
-                    deleteRetentionSizeBreachedSegments() +
-                    deleteRetentionMsBreachedSegments();
-        } else if (config().compact) {
-            return deleteLogStartOffsetBreachedSegments();
-        } else {
-            // If cleanup.policy is empty and remote storage is enabled, the local log segments will 
-            // be cleaned based on the values of log.local.retention.bytes and log.local.retention.ms
-            if (remoteLogEnabledAndRemoteCopyEnabled()) {
-                return deleteLogStartOffsetBreachedSegments() +
+        int deletedSegments;
+        try {
+            if (config().delete) {
+                deletedSegments = deleteLogStartOffsetBreachedSegments() +
                         deleteRetentionSizeBreachedSegments() +
                         deleteRetentionMsBreachedSegments();
+            } else if (config().compact) {
+                deletedSegments = deleteLogStartOffsetBreachedSegments();
             } else {
-                // If cleanup.policy is empty and remote storage is disabled, we should not delete any local log segments 
-                // unless the log start offset advances through deleteRecords
-                return deleteLogStartOffsetBreachedSegments();
+                // If cleanup.policy is empty and remote storage is enabled, the local log segments will 
+                // be cleaned based on the values of log.local.retention.bytes and log.local.retention.ms
+                if (remoteLogEnabledAndRemoteCopyEnabled()) {
+                    deletedSegments = deleteLogStartOffsetBreachedSegments() +
+                            deleteRetentionSizeBreachedSegments() +
+                            deleteRetentionMsBreachedSegments();
+                } else {
+                    // If cleanup.policy is empty and remote storage is disabled, we should not delete any local log segments 
+                    // unless the log start offset advances through deleteRecords
+                    deletedSegments = deleteLogStartOffsetBreachedSegments();
+                }
             }
+        } finally {
+            // Calculate retentionSizeInPercent in finally block to ensure the metric is updated
+            // even when log deletion encounters errors. This also saves CPU cycles by only
+            // calculating when the log-cleaner thread runs.
+            retentionSizeInPercentValue.set(calculateRetentionSizeInPercent());
         }
+        return deletedSegments;
     }
 
     public interface DeletionCondition {
@@ -1948,39 +2037,34 @@ public class UnifiedLog implements AutoCloseable {
     }
 
     private int deleteRetentionMsBreachedSegments() throws IOException {
-        long retentionMs = UnifiedLog.localRetentionMs(config(), remoteLogEnabledAndRemoteCopyEnabled());
+        boolean remoteLogEnabledAndRemoteCopyEnabled = remoteLogEnabledAndRemoteCopyEnabled();
+        long retentionMs = UnifiedLog.localRetentionMs(config(), remoteLogEnabledAndRemoteCopyEnabled);
         if (retentionMs < 0) return 0;
         long startMs = time().milliseconds();
 
         DeletionCondition shouldDelete = (segment, nextSegmentOpt) -> {
-            if (startMs < segment.largestTimestamp()) {
-                futureTimestampLogger.warn("{} contains future timestamp(s), making it ineligible to be deleted", segment);
+            long anchorTimestamp = segment.largestTimestamp();
+            if (startMs < anchorTimestamp) {
+                if (remoteLogEnabledAndRemoteCopyEnabled) {
+                    anchorTimestamp = segment.lastModified();
+                    futureTimestampLogger.warn("{} contains future timestamp(s), using lastModified time {} as the retention anchor", segment, anchorTimestamp);
+                } else {
+                    futureTimestampLogger.warn("{} contains future timestamp(s), making it ineligible to be deleted", segment);
+                }
             }
-            boolean delete = startMs - segment.largestTimestamp() > retentionMs;
+            boolean delete = startMs - anchorTimestamp > retentionMs;
             logger.debug("{} retentionMs breached: {}, startMs={}, retentionMs={}",
                     segment, delete, startMs, retentionMs);
             return delete;
         };
         return deleteOldSegments(shouldDelete, toDelete -> {
-            long localRetentionMs = UnifiedLog.localRetentionMs(config(), remoteLogEnabledAndRemoteCopyEnabled());
+            String retentionScope = remoteLogEnabledAndRemoteCopyEnabled ? "local log retention" : "log retention";
             for (LogSegment segment : toDelete) {
-                if (segment.largestRecordTimestamp().isPresent()) {
-                    if (remoteLogEnabledAndRemoteCopyEnabled()) {
-                        logger.info("Deleting segment {} due to local log retention time {}ms breach based on the largest " +
-                                "record timestamp in the segment", segment, localRetentionMs);
-                    } else {
-                        logger.info("Deleting segment {} due to log retention time {}ms breach based on the largest " +
-                                "record timestamp in the segment", segment, localRetentionMs);
-                    }
-                } else {
-                    if (remoteLogEnabledAndRemoteCopyEnabled()) {
-                        logger.info("Deleting segment {} due to local log retention time {}ms breach based on the " +
-                                "last modified time of the segment", segment, localRetentionMs);
-                    } else {
-                        logger.info("Deleting segment {} due to log retention time {}ms breach based on the " +
-                                "last modified time of the segment", segment, localRetentionMs);
-                    }
-                }
+                String anchor = segment.largestRecordTimestamp().isEmpty() || (remoteLogEnabledAndRemoteCopyEnabled && startMs < segment.largestTimestamp())
+                        ? "last modified time of the segment"
+                        : "largest record timestamp in the segment";
+                logger.info("Deleting segment {} due to {} time {}ms breach based on the {}",
+                        segment, retentionScope, retentionMs, anchor);
             }
         });
     }
@@ -2052,16 +2136,27 @@ public class UnifiedLog implements AutoCloseable {
 
     /**
      * The log size in bytes for all segments that are only in local log but not yet in remote log.
+     *
+     * <p>A segment is considered "only local" (not yet in remote) when its base-offset is strictly
+     * greater than {@link #highestOffsetInRemoteStorage()}. The strict {@code >} (rather than
+     * {@code >=}) matters: {@code highestOffsetInRemoteStorage} holds the end-offset of the last
+     * segment already copied to remote, so the segment whose base-offset equals that value has
+     * itself been copied. This arises for single-record segments (base-offset == end-offset), which
+     * are common on low-throughput partitions; counting such a segment as local would double-count a
+     * segment that is already in remote storage.
      */
     public long onlyLocalLogSegmentsSize() {
-        return LogSegments.sizeInBytes(logSegments().stream().filter(s -> s.baseOffset() >= highestOffsetInRemoteStorage()).collect(Collectors.toList()));
+        return LogSegments.sizeInBytes(logSegments().stream().filter(s -> s.baseOffset() > highestOffsetInRemoteStorage()).collect(Collectors.toList()));
     }
 
     /**
      * The number of segments that are only in local log but not yet in remote log.
+     *
+     * <p>See {@link #onlyLocalLogSegmentsSize()} for why the base-offset comparison is a strict
+     * {@code >} against {@link #highestOffsetInRemoteStorage()} rather than {@code >=}.
      */
     public long onlyLocalLogSegmentsCount() {
-        return logSegments().stream().filter(s -> s.baseOffset() >= highestOffsetInRemoteStorage()).count();
+        return logSegments().stream().filter(s -> s.baseOffset() > highestOffsetInRemoteStorage()).count();
     }
 
     /**
@@ -2099,7 +2194,7 @@ public class UnifiedLog implements AutoCloseable {
             long maxOffsetInMessages = appendInfo.lastOffset();
 
             if (segment.shouldRoll(new RollParams(config().maxSegmentMs(), config().segmentSize(), appendInfo.maxTimestamp(), appendInfo.lastOffset(), messagesSize, now))) {
-                logger.debug("Rolling new log segment (log_size = {}/{}}, " +
+                logger.debug("Rolling new log segment (log_size = {}/{}, " +
                           "offset_index_size = {}/{}, " +
                           "time_index_size = {}/{}, " +
                           "inactive_time_ms = {}/{}).",
@@ -2226,7 +2321,6 @@ public class UnifiedLog implements AutoCloseable {
             () -> "Error while deleting log for " + topicPartition() + " in dir " + dir().getParent(),
             () -> {
                 synchronized (lock) {
-                    localLog.checkIfMemoryMappedBufferClosed();
                     producerExpireCheck.cancel(true);
                     leaderEpochCache.clear();
                     List<LogSegment> deletedSegments = localLog.deleteAllSegments();
@@ -2240,7 +2334,7 @@ public class UnifiedLog implements AutoCloseable {
     // visible for testing
     public void takeProducerSnapshot() throws IOException {
         synchronized (lock) {
-            localLog.checkIfMemoryMappedBufferClosed();
+            localLog.checkIfClosed();
             producerStateManager.takeSnapshot();
         }
     }
@@ -2269,9 +2363,9 @@ public class UnifiedLog implements AutoCloseable {
     // visible for testing
     public void flushProducerStateSnapshot(Path snapshot) {
         maybeHandleIOException(
-                () -> "Error while deleting producer state snapshot " + snapshot + " for " + topicPartition() + " in dir " + dir().getParent(),
+                () -> "Error while flushing producer state snapshot " + snapshot + " for " + topicPartition() + " in dir " + dir().getParent(),
                 () -> {
-                    Utils.flushFileIfExists(snapshot);
+                    Utils.flushPathIfExists(snapshot);
                     return null;
                 });
     }
@@ -2308,7 +2402,7 @@ public class UnifiedLog implements AutoCloseable {
                     } else {
                         logger.info("Truncating to offset {}", targetOffset);
                         synchronized (lock) {
-                            localLog.checkIfMemoryMappedBufferClosed();
+                            localLog.checkIfClosed();
                             if (localLog.segments().firstSegmentBaseOffset().getAsLong() > targetOffset) {
                                 truncateFullyAndStartAt(targetOffset, Optional.empty());
                             } else {
@@ -2415,7 +2509,7 @@ public class UnifiedLog implements AutoCloseable {
 
     public void replaceSegments(List<LogSegment> newSegments, List<LogSegment> oldSegments) throws IOException {
         synchronized (lock) {
-            localLog.checkIfMemoryMappedBufferClosed();
+            localLog.checkIfClosed();
             List<LogSegment> deletedSegments = LocalLog.replaceSegments(localLog.segments(), newSegments, oldSegments, dir(), topicPartition(),
                     config(), scheduler(), logDirFailureChannel(), logIdent, false);
             deleteProducerSnapshots(deletedSegments, true);
@@ -2602,7 +2696,8 @@ public class UnifiedLog implements AutoCloseable {
                         batch,
                         loadedProducers,
                         Optional.empty(),
-                        AppendOrigin.REPLICATION);
+                        AppendOrigin.REPLICATION,
+                        (short) 0);
                 maybeCompletedTxn.ifPresent(completedTxns::add);
             }
         });
@@ -2614,10 +2709,11 @@ public class UnifiedLog implements AutoCloseable {
                                                          RecordBatch batch,
                                                          Map<Long, ProducerAppendInfo> producers,
                                                          Optional<LogOffsetMetadata> firstOffsetMetadata,
-                                                         AppendOrigin origin) {
+                                                         AppendOrigin origin,
+                                                         short transactionVersion) {
         long producerId = batch.producerId();
         ProducerAppendInfo appendInfo = producers.computeIfAbsent(producerId, __ -> producerStateManager.prepareUpdate(producerId, origin));
-        Optional<CompletedTxn> completedTxn = appendInfo.append(batch, firstOffsetMetadata);
+        Optional<CompletedTxn> completedTxn = appendInfo.append(batch, firstOffsetMetadata, transactionVersion);
         // Whether we wrote a control marker or a data batch, we may be able to remove VerificationGuard since either the transaction is complete or we have a first offset.
         if (batch.isTransactional()) {
             VerificationStateEntry entry = producerStateManager.verificationStateEntry(producerId);
@@ -2727,7 +2823,7 @@ public class UnifiedLog implements AutoCloseable {
         return LogSegments.sizeInBytes(segments);
     }
 
-    public static TopicPartition parseTopicPartitionName(File dir) throws IOException {
+    public static TopicPartition parseTopicPartitionName(File dir) {
         return LocalLog.parseTopicPartitionName(dir);
     }
 }

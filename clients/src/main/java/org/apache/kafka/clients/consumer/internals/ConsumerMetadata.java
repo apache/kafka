@@ -21,7 +21,7 @@ import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.internals.ClusterResourceListeners;
 import org.apache.kafka.common.requests.MetadataRequest;
-import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.internals.LogContext;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -31,7 +31,7 @@ import java.util.Set;
 public class ConsumerMetadata extends Metadata {
     private final boolean includeInternalTopics;
     private final boolean allowAutoTopicCreation;
-    private final SubscriptionState subscription;
+    private final ConsumerSubscriptionState subscription;
     private final Set<String> transientTopics;
 
     public ConsumerMetadata(long refreshBackoffMs,
@@ -39,7 +39,7 @@ public class ConsumerMetadata extends Metadata {
                             long metadataExpireMs,
                             boolean includeInternalTopics,
                             boolean allowAutoTopicCreation,
-                            SubscriptionState subscription,
+                            ConsumerSubscriptionState subscription,
                             LogContext logContext,
                             ClusterResourceListeners clusterResourceListeners) {
         super(refreshBackoffMs, refreshBackoffMaxMs, metadataExpireMs, logContext, clusterResourceListeners);
@@ -50,7 +50,7 @@ public class ConsumerMetadata extends Metadata {
     }
 
     public ConsumerMetadata(ConsumerConfig config,
-                            SubscriptionState subscriptions,
+                            ConsumerSubscriptionState subscriptions,
                             LogContext logContext,
                             ClusterResourceListeners clusterResourceListeners) {
         this(config.getLong(ConsumerConfig.RETRY_BACKOFF_MS_CONFIG),

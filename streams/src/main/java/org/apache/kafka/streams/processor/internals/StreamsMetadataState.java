@@ -18,8 +18,9 @@ package org.apache.kafka.streams.processor.internals;
 
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.header.Headers;
 import org.apache.kafka.common.serialization.Serializer;
-import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.streams.KafkaStreams;
 import org.apache.kafka.streams.KeyQueryMetadata;
 import org.apache.kafka.streams.StreamsMetadata;
@@ -43,7 +44,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.apache.kafka.clients.producer.RecordMetadata.UNKNOWN_PARTITION;
@@ -59,7 +59,7 @@ public class StreamsMetadataState {
     private final TopologyMetadata topologyMetadata;
     private final Set<String> globalStores;
     private final HostInfo thisHost;
-    private List<StreamsMetadata> allMetadata = Collections.emptyList();
+    private List<StreamsMetadata> allMetadata = List.of();
     private Map<String, List<PartitionInfo>> partitionsByTopic;
     private final AtomicReference<StreamsMetadata> localMetadata = new AtomicReference<>(null);
 
@@ -111,23 +111,18 @@ public class StreamsMetadataState {
      */
     public synchronized Collection<StreamsMetadata> allMetadataForStore(final String storeName) {
         Objects.requireNonNull(storeName, "storeName cannot be null");
-        if (topologyMetadata.hasNamedTopologies()) {
-            throw new IllegalArgumentException("Cannot invoke the allMetadataForStore(storeName) method when"
-                                                   + "using named topologies, please use the overload that accepts"
-                                                   + "a topologyName parameter to identify the correct store");
-        }
 
         if (!isInitialized()) {
-            return Collections.emptyList();
+            return List.of();
         }
 
         if (globalStores.contains(storeName)) {
             return allMetadata;
         }
 
-        final Collection<String> sourceTopics = topologyMetadata.sourceTopicsForStore(storeName, null);
+        final Collection<String> sourceTopics = topologyMetadata.sourceTopicsForStore(storeName);
         if (sourceTopics.isEmpty()) {
-            return Collections.emptyList();
+            return List.of();
         }
 
         final ArrayList<StreamsMetadata> results = new ArrayList<>();
@@ -140,57 +135,9 @@ public class StreamsMetadataState {
     }
 
     /**
-     * Find all of the {@link StreamsMetadata}s for a given storeName in the given topology
-     *
-     * @param storeName the storeName to find metadata for
-     * @param topologyName the storeName to find metadata for
-     * @return A collection of {@link StreamsMetadata} that have the provided storeName
-     */
-    public synchronized Collection<StreamsMetadata> allMetadataForStore(final String storeName, final String topologyName) {
-        Objects.requireNonNull(storeName, "storeName cannot be null");
-        Objects.requireNonNull(topologyName, "topologyName cannot be null");
-
-        if (!isInitialized()) {
-            return Collections.emptyList();
-        }
-
-        final Collection<String> sourceTopics = topologyMetadata.sourceTopicsForStore(storeName, topologyName);
-        if (sourceTopics.isEmpty()) {
-            return Collections.emptyList();
-        }
-
-        final ArrayList<StreamsMetadata> results = new ArrayList<>();
-        for (final StreamsMetadata metadata : allMetadata) {
-            final String metadataTopologyName = ((StreamsMetadataImpl) metadata).topologyName();
-            if (metadataTopologyName != null && metadataTopologyName.equals(topologyName)
-                && metadata.stateStoreNames().contains(storeName) || metadata.standbyStateStoreNames().contains(storeName)) {
-                results.add(metadata);
-            }
-        }
-        return results;
-    }
-
-    public synchronized Collection<StreamsMetadata> allMetadataForTopology(final String topologyName) {
-        Objects.requireNonNull(topologyName, "topologyName cannot be null");
-
-        if (!isInitialized()) {
-            return Collections.emptyList();
-        }
-
-        final ArrayList<StreamsMetadata> results = new ArrayList<>();
-        for (final StreamsMetadata metadata : allMetadata) {
-            final String metadataTopologyName = ((StreamsMetadataImpl) metadata).topologyName();
-            if (metadataTopologyName != null && metadataTopologyName.equals(topologyName)) {
-                results.add(metadata);
-            }
-        }
-        return results;
-    }
-
-    /**
      * Find the {@link KeyQueryMetadata}s for a given storeName and key. This method will use the
      * {@link DefaultStreamPartitioner} to locate the store. If a custom partitioner has been used
-     * please use {@link StreamsMetadataState#keyQueryMetadataForKey(String, Object, StreamPartitioner)} instead.
+     * please use {@link StreamsMetadataState#keyQueryMetadataForKey(String, Object, Headers, StreamPartitioner)} instead.
      *
      * Note: the key may not exist in the {@link org.apache.kafka.streams.processor.StateStore},
      * this method provides a way of finding which {@link KeyQueryMetadata} it would exist on.
@@ -205,30 +152,13 @@ public class StreamsMetadataState {
      */
     public synchronized <K> KeyQueryMetadata keyQueryMetadataForKey(final String storeName,
                                                                     final K key,
+                                                                    final Headers headers,
                                                                     final Serializer<K> keySerializer) {
         Objects.requireNonNull(keySerializer, "keySerializer can't be null");
-        if (topologyMetadata.hasNamedTopologies()) {
-            throw new IllegalArgumentException("Cannot invoke the KeyQueryMetadataForKey(storeName, key, keySerializer)"
-                                                   + "method when using named topologies, please use the overload that"
-                                                   + "accepts a topologyName parameter to identify the correct store");
-        }
         return keyQueryMetadataForKey(storeName,
                                       key,
+                                      headers,
                                       new DefaultStreamPartitioner<>(keySerializer));
-    }
-
-    /**
-     * See {@link StreamsMetadataState#keyQueryMetadataForKey(String, Object, Serializer)}
-     */
-    public synchronized <K> KeyQueryMetadata keyQueryMetadataForKey(final String storeName,
-                                                                    final K key,
-                                                                    final Serializer<K> keySerializer,
-                                                                    final String topologyName) {
-        Objects.requireNonNull(keySerializer, "keySerializer can't be null");
-        return keyQueryMetadataForKey(storeName,
-                                      key,
-                                      new DefaultStreamPartitioner<>(keySerializer),
-                                      topologyName);
     }
 
     /**
@@ -239,6 +169,7 @@ public class StreamsMetadataState {
      *
      * @param storeName   Name of the store
      * @param key         Key to use
+     * @param headers     the record headers
      * @param partitioner partitioner to use to find correct partition for key
      * @param <K>         key type
      * @return The {@link KeyQueryMetadata} for the storeName and key or {@link KeyQueryMetadata#NOT_AVAILABLE}
@@ -246,15 +177,12 @@ public class StreamsMetadataState {
      */
     public synchronized <K> KeyQueryMetadata keyQueryMetadataForKey(final String storeName,
                                                                     final K key,
+                                                                    final Headers headers,
                                                                     final StreamPartitioner<? super K, ?> partitioner) {
         Objects.requireNonNull(storeName, "storeName can't be null");
         Objects.requireNonNull(key, "key can't be null");
+        Objects.requireNonNull(headers, "headers can't be null");
         Objects.requireNonNull(partitioner, "partitioner can't be null");
-        if (topologyMetadata.hasNamedTopologies()) {
-            throw new IllegalArgumentException("Cannot invoke the keyQueryMetadataForKey(storeName, key, partitioner)"
-                                                   + "method when using named topologies, please use the overload that"
-                                                   + "accepts a topologyName parameter to identify the correct store");
-        }
 
         if (!isInitialized()) {
             return KeyQueryMetadata.NOT_AVAILABLE;
@@ -264,40 +192,16 @@ public class StreamsMetadataState {
             // global stores are on every node. if we don't have the host info
             // for this host then just pick the first metadata
             if (thisHost.equals(UNKNOWN_HOST)) {
-                return new KeyQueryMetadata(allMetadata.get(0).hostInfo(), Collections.emptySet(), UNKNOWN_PARTITION);
+                return new KeyQueryMetadata(allMetadata.get(0).hostInfo(), Set.of(), UNKNOWN_PARTITION);
             }
-            return new KeyQueryMetadata(localMetadata.get().hostInfo(), Collections.emptySet(), UNKNOWN_PARTITION);
+            return new KeyQueryMetadata(localMetadata.get().hostInfo(), Set.of(), UNKNOWN_PARTITION);
         }
 
         final SourceTopicsInfo sourceTopicsInfo = getSourceTopicsInfo(storeName);
         if (sourceTopicsInfo == null) {
             return null;
         }
-        return keyQueryMetadataForKey(storeName, key, partitioner, sourceTopicsInfo);
-    }
-
-    /**
-     * See {@link StreamsMetadataState#keyQueryMetadataForKey(String, Object, StreamPartitioner)}
-     */
-    public synchronized <K> KeyQueryMetadata keyQueryMetadataForKey(final String storeName,
-                                                                    final K key,
-                                                                    final StreamPartitioner<? super K, ?> partitioner,
-                                                                    final String topologyName) {
-        Objects.requireNonNull(storeName, "storeName can't be null");
-        Objects.requireNonNull(key, "key can't be null");
-        Objects.requireNonNull(partitioner, "partitioner can't be null");
-        Objects.requireNonNull(topologyName, "topologyName can't be null");
-
-
-        if (!isInitialized()) {
-            return KeyQueryMetadata.NOT_AVAILABLE;
-        }
-
-        final SourceTopicsInfo sourceTopicsInfo = getSourceTopicsInfo(storeName, topologyName);
-        if (sourceTopicsInfo == null) {
-            return null;
-        }
-        return keyQueryMetadataForKey(storeName, key, partitioner, sourceTopicsInfo, topologyName);
+        return keyQueryMetadataForKey(storeName, key, headers, partitioner, sourceTopicsInfo);
     }
 
     /**
@@ -343,84 +247,18 @@ public class StreamsMetadataState {
     private void rebuildMetadata(final Map<HostInfo, Set<TopicPartition>> activePartitionHostMap,
                                  final Map<HostInfo, Set<TopicPartition>> standbyPartitionHostMap) {
         if (activePartitionHostMap.isEmpty() && standbyPartitionHostMap.isEmpty()) {
-            allMetadata = Collections.emptyList();
+            allMetadata = List.of();
             localMetadata.set(new StreamsMetadataImpl(
                 thisHost,
-                Collections.emptySet(),
-                Collections.emptySet(),
-                Collections.emptySet(),
-                Collections.emptySet()
+                Set.of(),
+                Set.of(),
+                Set.of(),
+                Set.of()
             ));
             return;
         }
 
-        allMetadata = topologyMetadata.hasNamedTopologies() ?
-            rebuildMetadataForNamedTopologies(activePartitionHostMap, standbyPartitionHostMap) :
-            rebuildMetadataForSingleTopology(activePartitionHostMap, standbyPartitionHostMap);
-    }
-
-    private List<StreamsMetadata> rebuildMetadataForNamedTopologies(final Map<HostInfo, Set<TopicPartition>> activePartitionHostMap,
-                                                                    final Map<HostInfo, Set<TopicPartition>> standbyPartitionHostMap) {
-        final List<StreamsMetadata> rebuiltMetadata = new ArrayList<>();
-        Stream.concat(activePartitionHostMap.keySet().stream(), standbyPartitionHostMap.keySet().stream())
-            .distinct()
-            .sorted(Comparator.comparing(HostInfo::host).thenComparingInt(HostInfo::port))
-            .forEach(hostInfo -> {
-                for (final String topologyName : topologyMetadata.namedTopologiesView()) {
-                    final Map<String, List<String>> storeToSourceTopics =
-                        topologyMetadata.stateStoreNameToSourceTopicsForTopology(topologyName);
-
-                    final Set<TopicPartition> activePartitionsOnHost = new HashSet<>();
-                    final Set<String> activeStoresOnHost = new HashSet<>();
-                    if (activePartitionHostMap.containsKey(hostInfo)) {
-                        // filter out partitions for topics that are not connected to this topology
-                        activePartitionsOnHost.addAll(
-                            activePartitionHostMap.get(hostInfo).stream()
-                                .filter(tp -> topologyMetadata.fullSourceTopicNamesForTopology(topologyName).contains(tp.topic()))
-                                .collect(Collectors.toSet())
-                        );
-                        activeStoresOnHost.addAll(getStoresOnHost(storeToSourceTopics, activePartitionsOnHost));
-                    }
-
-                    final Set<TopicPartition> standbyPartitionsOnHost = new HashSet<>();
-                    final Set<String> standbyStoresOnHost = new HashSet<>();
-                    if (standbyPartitionHostMap.containsKey(hostInfo)) {
-                        standbyPartitionsOnHost.addAll(
-                            standbyPartitionHostMap.get(hostInfo).stream()
-                                .filter(tp -> topologyMetadata.fullSourceTopicNamesForTopology(topologyName).contains(tp.topic()))
-                                .collect(Collectors.toSet()));
-                        standbyStoresOnHost.addAll(getStoresOnHost(storeToSourceTopics, standbyPartitionsOnHost));
-                    }
-
-                    final StreamsMetadata metadata = new StreamsMetadataImpl(
-                        hostInfo,
-                        activeStoresOnHost,
-                        activePartitionsOnHost,
-                        standbyStoresOnHost,
-                        standbyPartitionsOnHost,
-                        topologyName
-                    );
-
-                    rebuiltMetadata.add(metadata);
-                    if (hostInfo.equals(thisHost)) {
-                        localMetadata.set(metadata);
-                    }
-                }
-
-                // Construct metadata across all topologies on this host for the `localMetadata` field
-                final Map<String, List<String>> storeToSourceTopics = topologyMetadata.stateStoreNameToSourceTopics();
-                final Set<TopicPartition> localActivePartitions = activePartitionHostMap.get(thisHost);
-                final Set<TopicPartition> localStandbyPartitions = standbyPartitionHostMap.get(thisHost);
-
-                localMetadata.set(
-                    new StreamsMetadataImpl(thisHost,
-                                            getStoresOnHost(storeToSourceTopics, localActivePartitions),
-                                            localActivePartitions,
-                                            getStoresOnHost(storeToSourceTopics, localStandbyPartitions),
-                                            localStandbyPartitions)
-                );
-            });
-        return rebuiltMetadata;
+        allMetadata = rebuildMetadataForSingleTopology(activePartitionHostMap, standbyPartitionHostMap);
     }
 
     private List<StreamsMetadata> rebuildMetadataForSingleTopology(final Map<HostInfo, Set<TopicPartition>> activePartitionHostMap,
@@ -474,10 +312,11 @@ public class StreamsMetadataState {
 
     private <K> KeyQueryMetadata keyQueryMetadataForKey(final String storeName,
                                                         final K key,
+                                                        final Headers headers,
                                                         final StreamPartitioner<? super K, ?> partitioner,
                                                         final SourceTopicsInfo sourceTopicsInfo) {
 
-        final Integer partition = getPartition.apply(partitioner.partitions(sourceTopicsInfo.topicWithMostPartitions, key, null, sourceTopicsInfo.maxPartitions));
+        final Integer partition = getPartition.apply(partitioner.partitions(sourceTopicsInfo.topicWithMostPartitions, key, null, headers, sourceTopicsInfo.maxPartitions));
         final Set<TopicPartition> matchingPartitions = new HashSet<>();
         for (final String sourceTopic : sourceTopicsInfo.sourceTopics) {
             matchingPartitions.add(new TopicPartition(sourceTopic, partition));
@@ -505,50 +344,8 @@ public class StreamsMetadataState {
         return new KeyQueryMetadata(activeHost, standbyHosts, partition);
     }
 
-    private <K> KeyQueryMetadata keyQueryMetadataForKey(final String storeName,
-                                                        final K key,
-                                                        final StreamPartitioner<? super K, ?> partitioner,
-                                                        final SourceTopicsInfo sourceTopicsInfo,
-                                                        final String topologyName) {
-        Objects.requireNonNull(topologyName, "topology name must not be null");
-        final Integer partition = getPartition.apply(partitioner.partitions(sourceTopicsInfo.topicWithMostPartitions, key, null, sourceTopicsInfo.maxPartitions));
-        final Set<TopicPartition> matchingPartitions = new HashSet<>();
-        for (final String sourceTopic : sourceTopicsInfo.sourceTopics) {
-            matchingPartitions.add(new TopicPartition(sourceTopic, partition));
-        }
-
-        HostInfo activeHost = UNKNOWN_HOST;
-        final Set<HostInfo> standbyHosts = new HashSet<>();
-        for (final StreamsMetadata streamsMetadata : allMetadata) {
-            final String metadataTopologyName = ((StreamsMetadataImpl) streamsMetadata).topologyName();
-            if (metadataTopologyName != null && metadataTopologyName.equals(topologyName)) {
-
-                final Set<String> activeStateStoreNames = streamsMetadata.stateStoreNames();
-                final Set<TopicPartition> topicPartitions = new HashSet<>(streamsMetadata.topicPartitions());
-                final Set<String> standbyStateStoreNames = streamsMetadata.standbyStateStoreNames();
-                final Set<TopicPartition> standbyTopicPartitions = new HashSet<>(streamsMetadata.standbyTopicPartitions());
-
-                topicPartitions.retainAll(matchingPartitions);
-                if (activeStateStoreNames.contains(storeName) && !topicPartitions.isEmpty()) {
-                    activeHost = streamsMetadata.hostInfo();
-                }
-
-                standbyTopicPartitions.retainAll(matchingPartitions);
-                if (standbyStateStoreNames.contains(storeName) && !standbyTopicPartitions.isEmpty()) {
-                    standbyHosts.add(streamsMetadata.hostInfo());
-                }
-            }
-        }
-
-        return new KeyQueryMetadata(activeHost, standbyHosts, partition);
-    }
-
     private SourceTopicsInfo getSourceTopicsInfo(final String storeName) {
-        return getSourceTopicsInfo(storeName, null);
-    }
-
-    private SourceTopicsInfo getSourceTopicsInfo(final String storeName, final String topologyName) {
-        final List<String> sourceTopics = new ArrayList<>(topologyMetadata.sourceTopicsForStore(storeName, topologyName));
+        final List<String> sourceTopics = new ArrayList<>(topologyMetadata.sourceTopicsForStore(storeName));
 
         if (sourceTopics.isEmpty()) {
             return null;
@@ -572,7 +369,7 @@ public class StreamsMetadataState {
         private SourceTopicsInfo(final List<String> sourceTopics) {
             this.sourceTopics = sourceTopics;
             for (final String topic : sourceTopics) {
-                final List<PartitionInfo> partitions = partitionsByTopic.getOrDefault(topic, Collections.emptyList());
+                final List<PartitionInfo> partitions = partitionsByTopic.getOrDefault(topic, List.of());
                 if (partitions.size() > maxPartitions) {
                     maxPartitions = partitions.size();
                     topicWithMostPartitions = topic;

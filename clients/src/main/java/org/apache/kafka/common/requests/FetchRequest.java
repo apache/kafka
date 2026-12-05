@@ -27,10 +27,9 @@ import org.apache.kafka.common.message.FetchResponseData;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.Readable;
-import org.apache.kafka.common.record.RecordBatch;
+import org.apache.kafka.common.record.internal.RecordBatch;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,8 +40,6 @@ import java.util.stream.Collectors;
 public class FetchRequest extends AbstractRequest {
     public static final int CONSUMER_REPLICA_ID = -1;
 
-    // default values for older versions where a request level limit did not exist
-    public static final int DEFAULT_RESPONSE_MAX_BYTES = Integer.MAX_VALUE;
     public static final long INVALID_LOG_START_OFFSET = -1L;
 
     public static final int ORDINARY_CONSUMER_ID = -1;
@@ -157,10 +154,10 @@ public class FetchRequest extends AbstractRequest {
         private final long replicaEpoch;
         private final Map<TopicPartition, PartitionData> toFetch;
         private IsolationLevel isolationLevel = IsolationLevel.READ_UNCOMMITTED;
-        private int maxBytes = DEFAULT_RESPONSE_MAX_BYTES;
+        private int maxBytes = Integer.MAX_VALUE;
         private FetchMetadata metadata = FetchMetadata.LEGACY;
-        private List<TopicIdPartition> removed = Collections.emptyList();
-        private List<TopicIdPartition> replaced = Collections.emptyList();
+        private List<TopicIdPartition> removed = List.of();
+        private List<TopicIdPartition> replaced = List.of();
         private String rackId = "";
 
         public static Builder forConsumer(short maxVersion, int maxWait, int minBytes, Map<TopicPartition, PartitionData> fetchData) {
@@ -245,10 +242,6 @@ public class FetchRequest extends AbstractRequest {
 
         @Override
         public FetchRequest build(short version) {
-            if (version < 3) {
-                maxBytes = DEFAULT_RESPONSE_MAX_BYTES;
-            }
-
             FetchRequestData fetchRequestData = new FetchRequestData();
             fetchRequestData.setMaxWaitMs(maxWait);
             fetchRequestData.setMinBytes(minBytes);

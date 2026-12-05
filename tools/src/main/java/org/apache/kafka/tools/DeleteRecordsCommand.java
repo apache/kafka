@@ -21,8 +21,8 @@ import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.DeleteRecordsResult;
 import org.apache.kafka.clients.admin.RecordsToDelete;
 import org.apache.kafka.common.TopicPartition;
-import org.apache.kafka.common.utils.Exit;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.server.util.CommandDefaultOptions;
 import org.apache.kafka.server.util.CommandLineUtils;
 import org.apache.kafka.server.util.Json;
@@ -77,8 +77,7 @@ public class DeleteRecordsCommand {
     }
 
     static Map<TopicPartition, List<Long>> parseOffsetJsonStringWithoutDedup(String jsonData) throws JsonProcessingException {
-        JsonValue js = Json.parseFull(jsonData)
-            .orElseThrow(() -> new AdminOperationException("The input string is not a valid JSON"));
+        JsonValue js = Json.tryParseFull(jsonData);
 
         Optional<JsonValue> version = js.asJsonObject().get("version");
 

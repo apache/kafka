@@ -29,10 +29,11 @@ import org.apache.kafka.common.metadata.DelegationTokenRecord;
 import org.apache.kafka.common.metadata.RemoveDelegationTokenRecord;
 import org.apache.kafka.common.requests.ApiError;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
+import org.apache.kafka.common.security.token.delegation.DelegationToken;
 import org.apache.kafka.common.security.token.delegation.TokenInformation;
 import org.apache.kafka.common.security.token.delegation.internals.DelegationTokenCache;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.metadata.DelegationTokenData;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
 import org.apache.kafka.server.common.MetadataVersion;
@@ -100,11 +101,11 @@ public class DelegationTokenControlManager {
             if (logContext == null) logContext = new LogContext();
             if (tokenCache == null) tokenCache = new DelegationTokenCache(Set.of());
             return new DelegationTokenControlManager(
-              logContext,
-              tokenCache,
-              tokenSecretKeyString,
-              tokenDefaultMaxLifetimeMs,
-              tokenDefaultRenewLifetimeMs);
+                logContext,
+                tokenCache,
+                tokenSecretKeyString,
+                tokenDefaultMaxLifetimeMs,
+                tokenDefaultRenewLifetimeMs);
         }
     }
 
@@ -338,7 +339,8 @@ public class DelegationTokenControlManager {
         long now = time.milliseconds();
         List<ApiMessageAndVersion> records = new ArrayList<>(0);
 
-        for (TokenInformation oldTokenInformation: tokenCache.tokens()) {
+        for (DelegationToken token : tokenCache.tokens()) {
+            TokenInformation oldTokenInformation = token.tokenInfo();
             if ((oldTokenInformation.maxTimestamp() < now) ||
                 (oldTokenInformation.expiryTimestamp() < now)) {
                 log.info("Delegation token expired for token: {} for owner: {}",

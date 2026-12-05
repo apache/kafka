@@ -18,8 +18,7 @@ package org.apache.kafka.coordinator.common.runtime;
 
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.requests.TransactionResult;
-import org.apache.kafka.common.utils.LogContext;
-import org.apache.kafka.image.MetadataImage;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.timeline.SnapshotRegistry;
 
 import org.slf4j.Logger;
@@ -88,7 +87,7 @@ public class SnapshottableCoordinator<S extends CoordinatorShard<U>, U> implemen
     ) {
         if (offset > lastWrittenOffset) {
             throw new IllegalStateException("New offset " + offset + " of " + tp +
-                " must be smaller than " + lastWrittenOffset + ".");
+                " must be less than or equal to " + lastWrittenOffset + ".");
         }
 
         log.debug("Revert last written offset of {} to {}.", tp, offset);
@@ -200,14 +199,17 @@ public class SnapshottableCoordinator<S extends CoordinatorShard<U>, U> implemen
     }
 
     /**
-     * A new metadata image is available. This is only called after {@link SnapshottableCoordinator#onLoaded(MetadataImage)}
+     * A new metadata image is available. This is only called after {@link SnapshottableCoordinator#onLoaded(CoordinatorMetadataImage)}
      * is called to signal that the coordinator has been fully loaded.
      *
-     * @param newImage  The new metadata image.
-     * @param delta     The delta image.
+     * @param delta    The delta image.
+     * @param newImage The new metadata image.
      */
-    synchronized void onNewMetadataImage(CoordinatorMetadataImage newImage, CoordinatorMetadataDelta delta) {
-        this.coordinator.onNewMetadataImage(newImage, delta);
+    synchronized void onMetadataUpdate(
+        CoordinatorMetadataDelta delta,
+        CoordinatorMetadataImage newImage
+    ) {
+        this.coordinator.onMetadataUpdate(delta, newImage);
     }
 
     /**
@@ -225,9 +227,9 @@ public class SnapshottableCoordinator<S extends CoordinatorShard<U>, U> implemen
     }
 
     /**
-     * @return The snapshot registry.
+     * Returns the snapshot registry. Only used for testing.
      *
-     * Only used for testing.
+     * @return The snapshot registry.
      */
     synchronized SnapshotRegistry snapshotRegistry() {
         return this.snapshotRegistry;

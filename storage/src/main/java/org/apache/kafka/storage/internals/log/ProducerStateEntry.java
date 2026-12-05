@@ -16,7 +16,7 @@
  */
 package org.apache.kafka.storage.internals.log;
 
-import org.apache.kafka.common.record.RecordBatch;
+import org.apache.kafka.common.record.internal.RecordBatch;
 
 import java.util.ArrayDeque;
 import java.util.Collection;
@@ -24,16 +24,14 @@ import java.util.Collections;
 import java.util.Deque;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.stream.Stream;
 
 /**
  * This class represents the state of a specific producer-id.
  * It contains batchMetadata queue which is ordered such that the batch with the lowest sequence is at the head of the
- * queue while the batch with the highest sequence is at the tail of the queue. We will retain at most {@link ProducerStateEntry#NUM_BATCHES_TO_RETAIN}
+ * queue while the batch with the highest sequence is at the tail of the queue. We will retain at most {@link RecordBatch#NUM_BATCHES_RETAINED_PER_PRODUCER}
  * elements in the queue. When the queue is at capacity, we remove the first element to make space for the incoming batch.
  */
 public class ProducerStateEntry {
-    public static final int NUM_BATCHES_TO_RETAIN = 5;
     private final long producerId;
     private final Deque<BatchMetadata> batchMetadata = new ArrayDeque<>();
 
@@ -42,24 +40,24 @@ public class ProducerStateEntry {
     private long lastTimestamp;
     private OptionalLong currentTxnFirstOffset;
 
-    public static ProducerStateEntry empty(long producerId) {
-        return new ProducerStateEntry(producerId, RecordBatch.NO_PRODUCER_EPOCH, -1, RecordBatch.NO_TIMESTAMP, OptionalLong.empty(), Optional.empty());
+    static ProducerStateEntry empty(long producerId) {
+        return new ProducerStateEntry(producerId, RecordBatch.NO_PRODUCER_EPOCH, -1, RecordBatch.NO_TIMESTAMP, OptionalLong.empty());
     }
 
-    public ProducerStateEntry(long producerId, short producerEpoch, int coordinatorEpoch, long lastTimestamp, OptionalLong currentTxnFirstOffset, Optional<BatchMetadata> firstBatchMetadata) {
+    public ProducerStateEntry(long producerId, short producerEpoch, int coordinatorEpoch, long lastTimestamp,
+                              OptionalLong currentTxnFirstOffset) {
         this.producerId = producerId;
         this.producerEpoch = producerEpoch;
         this.coordinatorEpoch = coordinatorEpoch;
         this.lastTimestamp = lastTimestamp;
         this.currentTxnFirstOffset = currentTxnFirstOffset;
-        firstBatchMetadata.ifPresent(batchMetadata::add);
     }
 
-    public int firstSeq() {
+    int firstSeq() {
         return isEmpty() ? RecordBatch.NO_SEQUENCE : batchMetadata.getFirst().firstSeq();
     }
 
-    public int lastSeq() {
+    int lastSeq() {
         return isEmpty() ? RecordBatch.NO_SEQUENCE : batchMetadata.getLast().lastSeq();
     }
 
@@ -71,49 +69,44 @@ public class ProducerStateEntry {
         return isEmpty() ? -1L : batchMetadata.getLast().lastOffset();
     }
 
-    public int lastOffsetDelta() {
+    int lastOffsetDelta() {
         return isEmpty() ? 0 : batchMetadata.getLast().offsetDelta();
     }
 
-    public boolean isEmpty() {
+    boolean isEmpty() {
         return batchMetadata.isEmpty();
     }
 
     /**
-     * Returns a new instance with the provided parameters (when present) and the values from the current instance
-     * otherwise.
+     * Returns a new instance with the provided producer ID and the values from the current instance.
      */
-    public ProducerStateEntry withProducerIdAndBatchMetadata(long producerId, Optional<BatchMetadata> batchMetadata) {
-        return new ProducerStateEntry(producerId, this.producerEpoch(), this.coordinatorEpoch, this.lastTimestamp,
-            this.currentTxnFirstOffset, batchMetadata);
+    ProducerStateEntry withProducerId(long producerId) {
+        return new ProducerStateEntry(producerId, producerEpoch(), coordinatorEpoch, lastTimestamp, currentTxnFirstOffset);
     }
 
-    public void addBatch(short producerEpoch, int lastSeq, long lastOffset, int offsetDelta, long timestamp) {
+    void addBatch(short producerEpoch, int lastSeq, long lastOffset, int offsetDelta, long timestamp) {
         maybeUpdateProducerEpoch(producerEpoch);
         addBatchMetadata(new BatchMetadata(lastSeq, lastOffset, offsetDelta, timestamp));
         this.lastTimestamp = timestamp;
     }
 
-    public boolean maybeUpdateProducerEpoch(short producerEpoch) {
+    private void maybeUpdateProducerEpoch(short producerEpoch) {
         if (this.producerEpoch != producerEpoch) {
             batchMetadata.clear();
             this.producerEpoch = producerEpoch;
-            return true;
-        } else {
-            return false;
         }
     }
 
     private void addBatchMetadata(BatchMetadata batch) {
-        if (batchMetadata.size() == ProducerStateEntry.NUM_BATCHES_TO_RETAIN) batchMetadata.removeFirst();
+        if (batchMetadata.size() == RecordBatch.NUM_BATCHES_RETAINED_PER_PRODUCER) batchMetadata.removeFirst();
         batchMetadata.add(batch);
     }
 
-    public void update(ProducerStateEntry nextEntry) {
+    void update(ProducerStateEntry nextEntry) {
         update(nextEntry.producerEpoch, nextEntry.coordinatorEpoch, nextEntry.lastTimestamp, nextEntry.batchMetadata, nextEntry.currentTxnFirstOffset);
     }
 
-    public void update(short producerEpoch, int coordinatorEpoch, long lastTimestamp) {
+    void update(short producerEpoch, int coordinatorEpoch, long lastTimestamp) {
         update(producerEpoch, coordinatorEpoch, lastTimestamp, new ArrayDeque<>(0), OptionalLong.empty());
     }
 
@@ -127,19 +120,19 @@ public class ProducerStateEntry {
         this.lastTimestamp = lastTimestamp;
     }
 
-    public void setCurrentTxnFirstOffset(long firstOffset) {
+    void setCurrentTxnFirstOffset(long firstOffset) {
         this.currentTxnFirstOffset = OptionalLong.of(firstOffset);
     }
 
-    public Optional<BatchMetadata> findDuplicateBatch(RecordBatch batch) {
-        if (batch.producerEpoch() != producerEpoch) return Optional.empty();
-        else return batchWithSequenceRange(batch.baseSequence(), batch.lastSequence());
+    Optional<BatchMetadata> findDuplicateBatch(RecordBatch batch) {
+        return batch.producerEpoch() != producerEpoch ? Optional.empty() : batchWithSequenceRange(batch.baseSequence(), batch.lastSequence());
     }
 
     // Return the batch metadata of the cached batch having the exact sequence range, if any.
-    Optional<BatchMetadata> batchWithSequenceRange(int firstSeq, int lastSeq) {
-        Stream<BatchMetadata> duplicate = batchMetadata.stream().filter(metadata -> firstSeq == metadata.firstSeq() && lastSeq == metadata.lastSeq());
-        return duplicate.findFirst();
+    private Optional<BatchMetadata> batchWithSequenceRange(int firstSeq, int lastSeq) {
+        return batchMetadata.stream()
+            .filter(metadata -> firstSeq == metadata.firstSeq() && lastSeq == metadata.lastSeq())
+            .findFirst();
     }
 
     public Collection<BatchMetadata> batchMetadata() {

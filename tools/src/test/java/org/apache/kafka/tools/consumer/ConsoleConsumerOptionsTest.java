@@ -18,7 +18,7 @@ package org.apache.kafka.tools.consumer;
 
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
-import org.apache.kafka.common.utils.Exit;
+import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.test.MockDeserializer;
 import org.apache.kafka.tools.ToolsTestUtils;
 
@@ -37,6 +37,20 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ConsoleConsumerOptionsTest {
+
+    @Test
+    public void shouldLoadMirrorStateMessageFormatter() throws IOException {
+        String[] args = new String[]{
+            "--bootstrap-server", "localhost:9092",
+            "--topic", "__mirror_state",
+            "--from-beginning",
+            "--formatter", "org.apache.kafka.tools.consumer.MirrorStateMessageFormatter"
+        };
+
+        ConsoleConsumerOptions config = new ConsoleConsumerOptions(args);
+
+        assertInstanceOf(MirrorStateMessageFormatter.class, config.formatter());
+    }
 
     @Test
     public void shouldParseValidConsumerValidConfig() throws IOException {

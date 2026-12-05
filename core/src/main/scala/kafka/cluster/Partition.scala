@@ -20,10 +20,8 @@ import java.lang.{Long => JLong}
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import java.util.Optional
 import java.util.concurrent.{CompletableFuture, ConcurrentHashMap, CopyOnWriteArrayList}
-import kafka.log._
 import kafka.server._
 import kafka.server.share.DelayedShareFetch
-import kafka.utils.CoreUtils.{inReadLock, inWriteLock}
 import kafka.utils._
 import org.apache.kafka.common.{DirectoryId, IsolationLevel, TopicIdPartition, TopicPartition, Uuid}
 import org.apache.kafka.common.errors._
@@ -31,22 +29,26 @@ import org.apache.kafka.common.message.AlterPartitionRequestData.BrokerState
 import org.apache.kafka.common.message.{DescribeProducersResponseData, FetchResponseData}
 import org.apache.kafka.common.message.OffsetForLeaderEpochResponseData.EpochEndOffset
 import org.apache.kafka.common.protocol.Errors
-import org.apache.kafka.common.record.FileRecords.TimestampAndOffset
-import org.apache.kafka.common.record.{FileRecords, MemoryRecords, RecordBatch}
+import org.apache.kafka.common.record.internal.FileRecords.TimestampAndOffset
+import org.apache.kafka.common.record.internal.{FileRecords, MemoryRecords, RecordBatch}
 import org.apache.kafka.common.requests._
 import org.apache.kafka.common.requests.OffsetsForLeaderEpochResponse.{UNDEFINED_EPOCH, UNDEFINED_EPOCH_OFFSET}
-import org.apache.kafka.common.utils.Time
+import org.apache.kafka.common.utils.{Time, Utils}
 import org.apache.kafka.logger.StateChangeLogger
 import org.apache.kafka.metadata.{LeaderAndIsr, LeaderRecoveryState, MetadataCache, PartitionRegistration}
-import org.apache.kafka.server.common.RequestLocal
+import org.apache.kafka.server.LogDeleteRecordsResult
+import org.apache.kafka.server.common.{MinInSyncReplicas, RequestLocal, TransactionVersion}
 import org.apache.kafka.server.log.remote.TopicPartitionLog
 import org.apache.kafka.server.log.remote.storage.RemoteLogManager
-import org.apache.kafka.storage.internals.log.{AlterPartitionListener, AppendOrigin, AssignmentState, AsyncOffsetReader, CommittedPartitionState, FetchDataInfo, LeaderHwChange, LogAppendInfo, LogOffsetMetadata, LogOffsetSnapshot, LogOffsetsListener, LogReadInfo, LogStartOffsetIncrementReason, OffsetResultHolder, OngoingReassignmentState, PartitionListener, PartitionState, PendingExpandIsr, PendingPartitionChange, PendingShrinkIsr, SimpleAssignmentState, UnifiedLog, VerificationGuard}
+import org.apache.kafka.storage.internals.log.{AppendOrigin, AsyncOffsetReader, FetchDataInfo, LeaderHwChange, LogAppendInfo, LogManager, LogOffsetMetadata, LogOffsetSnapshot, LogOffsetsListener, LogReadInfo, LogStartOffsetIncrementReason, OffsetResultHolder, UnifiedLog, VerificationGuard}
+import org.apache.kafka.common.metrics.internals.MetricsUtils
 import org.apache.kafka.server.metrics.KafkaMetricsGroup
-import org.apache.kafka.server.purgatory.{DelayedDeleteRecords, DelayedOperationPurgatory, TopicPartitionOperationKey}
+import org.apache.kafka.server.partition.{AlterPartitionListener, AlterPartitionManager, AssignmentState, CommittedPartitionState, OngoingReassignmentState, PartitionListener, PartitionState, PendingExpandIsr, PendingPartitionChange, PendingShrinkIsr, SimpleAssignmentState}
+import org.apache.kafka.server.purgatory.{DelayedDeleteRecords, DelayedFetch, DelayedOperationPurgatory, DelayedProduce, TopicPartitionOperationKey}
 import org.apache.kafka.server.replica.Replica
 import org.apache.kafka.server.share.fetch.DelayedShareFetchPartitionKey
 import org.apache.kafka.server.storage.log.{FetchIsolation, FetchParams, UnexpectedAppendOffsetException}
+import org.apache.kafka.server.util.LockUtils.{inReadLock, inWriteLock}
 import org.apache.kafka.storage.internals.checkpoint.OffsetCheckpoints
 import org.slf4j.event.Level
 
@@ -66,11 +68,11 @@ class DelayedOperations(topicId: Option[Uuid],
 
   def checkAndCompleteAll(): Unit = {
     val requestKey = new TopicPartitionOperationKey(topicPartition)
-    CoreUtils.swallow(() -> fetch.checkAndComplete(requestKey), this, Level.ERROR)
-    CoreUtils.swallow(() -> produce.checkAndComplete(requestKey), this, Level.ERROR)
-    CoreUtils.swallow(() -> deleteRecords.checkAndComplete(requestKey), this, Level.ERROR)
-    if (topicId.isDefined) CoreUtils.swallow(() -> shareFetch.checkAndComplete(new DelayedShareFetchPartitionKey(
-      topicId.get, topicPartition.partition())), this, Level.ERROR)
+    Utils.swallow(this.logger.underlying, Level.ERROR, () => fetch.checkAndComplete(requestKey))
+    Utils.swallow(this.logger.underlying, Level.ERROR, () => produce.checkAndComplete(requestKey))
+    Utils.swallow(this.logger.underlying, Level.ERROR, () => deleteRecords.checkAndComplete(requestKey))
+    if (topicId.isDefined) Utils.swallow(this.logger.underlying, Level.ERROR, () => shareFetch.checkAndComplete(
+      new DelayedShareFetchPartitionKey(topicId.get, topicPartition.partition())))
   }
 
   def numDelayedDelete: Int = deleteRecords.numDelayed()
@@ -130,7 +132,7 @@ object Partition {
   }
 
   def removeMetrics(topicPartition: TopicPartition): Unit = {
-    val tags = Map("topic" -> topicPartition.topic, "partition" -> topicPartition.partition.toString).asJava
+    val tags = MetricsUtils.getTags("topic", topicPartition.topic, "partition", topicPartition.partition.toString)
     metricsGroup.removeMetric("UnderReplicated", tags)
     metricsGroup.removeMetric("UnderMinIsr", tags)
     metricsGroup.removeMetric("InSyncReplicasCount", tags)
@@ -214,7 +216,7 @@ class Partition(val topicPartition: TopicPartition,
 
   this.logIdent = s"[Partition $topicPartition broker=$localBrokerId] "
 
-  private val tags = Map("topic" -> topic, "partition" -> partitionId.toString).asJava
+  private val tags = MetricsUtils.getTags("topic", topic, "partition", partitionId.toString)
 
   metricsGroup.newGauge("UnderReplicated", () => if (isUnderReplicated) 1 else 0, tags)
   metricsGroup.newGauge("InSyncReplicasCount", () => if (isLeader) partitionState.isr.size else 0, tags)
@@ -242,7 +244,7 @@ class Partition(val topicPartition: TopicPartition,
  * is returned here.
  */
   private def effectiveMinIsr(leaderLog: UnifiedLog): Int = {
-      leaderLog.config.minInSyncReplicas.min(remoteReplicasMap.size + 1)
+      MinInSyncReplicas.effectiveMinIsr(leaderLog.config.minInSyncReplicas, remoteReplicasMap.size + 1)
   }
 
   /**
@@ -264,8 +266,10 @@ class Partition(val topicPartition: TopicPartition,
 
   def inSyncReplicaIds: Set[Int] = partitionState.isr.asScala.map(_.toInt).toSet
 
+  def isReplicaInSync(replicaId: Int): Boolean = partitionState.isr.contains(replicaId)
+
   def maybeAddListener(listener: PartitionListener): Boolean = {
-    inReadLock(leaderIsrUpdateLock) {
+    inReadLock(leaderIsrUpdateLock, () => {
       // `log` is set to `None` when the partition is failed or deleted.
       log match {
         case Some(_) =>
@@ -275,7 +279,7 @@ class Partition(val topicPartition: TopicPartition,
         case None =>
           false
       }
-    }
+    })
   }
 
   def removeListener(listener: PartitionListener): Unit = {
@@ -294,7 +298,7 @@ class Partition(val topicPartition: TopicPartition,
     // The writeLock is needed to make sure that while the caller checks the log directory of the
     // current replica and the existence of the future replica, no other thread can update the log directory of the
     // current replica or remove the future replica.
-    inWriteLock(leaderIsrUpdateLock) {
+    inWriteLock(leaderIsrUpdateLock, () => {
       val currentLogDir = localLogOrException.parentDir
       if (currentLogDir == logDir) {
         info(s"Current log directory $currentLogDir is same as requested log dir $logDir. " +
@@ -313,7 +317,7 @@ class Partition(val topicPartition: TopicPartition,
             true
         }
       }
-    }
+    })
   }
 
   def createLogIfNotExists(isNew: Boolean, isFutureReplica: Boolean, offsetCheckpoints: OffsetCheckpoints, topicId: Option[Uuid],
@@ -350,11 +354,11 @@ class Partition(val topicPartition: TopicPartition,
     }
 
     logManager.initializingLog(topicPartition)
-    var maybeLog: Option[UnifiedLog] = None
+    var maybeLog: Optional[UnifiedLog] = Optional.empty
     try {
-      val log = logManager.getOrCreateLog(topicPartition, isNew, isFutureReplica, topicId.toJava, targetLogDirectoryId)
+      val log = logManager.getOrCreateLog(topicPartition, isNew, isFutureReplica, topicId.toJava, targetLogDirectoryId.toJava)
       if (!isFutureReplica) log.setLogOffsetsListener(logOffsetsListener)
-      maybeLog = Some(log)
+      maybeLog = Optional.of(log)
       updateHighWatermark(log)
       log
     } finally {
@@ -451,7 +455,7 @@ class Partition(val topicPartition: TopicPartition,
    */
   def topicId: Option[Uuid] = {
     if (_topicId.isEmpty || _topicId.contains(Uuid.ZERO_UUID)) {
-      _topicId = this.log.orElse(logManager.getLog(topicPartition)).flatMap(_.topicId.toScala)
+      _topicId = this.log.orElse(logManager.getLog(topicPartition).toScala).flatMap(_.topicId.toScala)
     }
     _topicId
   }
@@ -461,17 +465,17 @@ class Partition(val topicPartition: TopicPartition,
     remoteReplicasMap.values.asScala
 
   def futureReplicaDirChanged(newDestinationDir: String): Boolean = {
-    inReadLock(leaderIsrUpdateLock) {
+    inReadLock(leaderIsrUpdateLock, () => {
       futureLog.exists(_.parentDir != newDestinationDir)
-    }
+    })
   }
 
   def removeFutureLocalReplica(deleteFromLogDir: Boolean = true): Unit = {
-    inWriteLock(leaderIsrUpdateLock) {
+    inWriteLock[Exception](leaderIsrUpdateLock, () => {
       futureLog = None
       if (deleteFromLogDir)
-        logManager.asyncDelete(topicPartition, isFuture = true)
-    }
+        logManager.asyncDelete(topicPartition, true, true, false)
+    })
   }
 
   // Returns a VerificationGuard if we need to verify. This starts or continues the verification process. Otherwise return the
@@ -503,7 +507,7 @@ class Partition(val topicPartition: TopicPartition,
       if (futureReplicaLEO.contains(localReplicaLEO)) {
         // The write lock is needed to make sure that while ReplicaAlterDirThread checks the LEO of the
         // current replica, no other thread can update LEO of the current replica via log truncation or log append operation.
-        inWriteLock(leaderIsrUpdateLock) {
+        inWriteLock(leaderIsrUpdateLock, () => {
           futureLog match {
             case Some(futurePartitionLog) =>
               if (log.exists(_.logEndOffset == futurePartitionLog.logEndOffset)) {
@@ -517,26 +521,26 @@ class Partition(val topicPartition: TopicPartition,
               // state again to avoid race condition
               false
           }
-        }
+        })
       } else false
     }
   }
 
-  def futureReplicaDirectoryId(): Option[Uuid] = futureLog.flatMap(log => logManager.directoryId(log.dir.getParent))
-  def logDirectoryId(): Option[Uuid] = log.flatMap(log => logManager.directoryId(log.dir.getParent))
+  def futureReplicaDirectoryId(): Option[Uuid] = futureLog.flatMap(log => logManager.directoryId(log.dir.getParent).toScala)
+  def logDirectoryId(): Option[Uuid] = log.flatMap(log => logManager.directoryId(log.dir.getParent).toScala)
   /**
    * Delete the partition. Note that deleting the partition does not delete the underlying logs.
    * The logs are deleted by the ReplicaManager after having deleted the partition.
    */
   def delete(): Unit = {
     // need to hold the lock to prevent appendMessagesToLeader() from hitting I/O exceptions due to log being deleted
-    inWriteLock(leaderIsrUpdateLock) {
+    inWriteLock[Exception](leaderIsrUpdateLock, () => {
       clear()
       listeners.forEach { listener =>
         listener.onDeleted(topicPartition)
       }
       listeners.clear()
-    }
+    })
   }
 
   /**
@@ -544,14 +548,14 @@ class Partition(val topicPartition: TopicPartition,
    * transitions to Offline.
    */
   def markOffline(): Unit = {
-    inWriteLock(leaderIsrUpdateLock) {
+    inWriteLock[Exception](leaderIsrUpdateLock, () => {
       clear()
 
       listeners.forEach { listener =>
         listener.onFailed(topicPartition)
       }
       listeners.clear()
-    }
+    })
   }
 
   /**
@@ -588,7 +592,7 @@ class Partition(val topicPartition: TopicPartition,
                  highWatermarkCheckpoints: OffsetCheckpoints,
                  topicId: Option[Uuid],
                  targetDirectoryId: Option[Uuid] = None): Boolean = {
-    val (leaderHWIncremented, isNewLeader) = inWriteLock(leaderIsrUpdateLock) {
+    val (leaderHWIncremented, isNewLeader) = inWriteLock(leaderIsrUpdateLock, () => {
       // Partition state changes are expected to have a partition epoch larger or equal
       // to the current partition epoch. The latter is allowed because the partition epoch
       // is also updated by the AlterPartition response so the new epoch might be known
@@ -674,7 +678,7 @@ class Partition(val topicPartition: TopicPartition,
 
       // We may need to increment high watermark since ISR could be down to 1.
       (maybeIncrementLeaderHW(leaderLog, currentTimeMs = currentTimeMs), isNewLeader)
-    }
+    })
 
     // Some delayed operations may be unblocked after HW changed.
     if (leaderHWIncremented)
@@ -694,7 +698,7 @@ class Partition(val topicPartition: TopicPartition,
                    highWatermarkCheckpoints: OffsetCheckpoints,
                    topicId: Option[Uuid],
                    targetLogDirectoryId: Option[Uuid] = None): Boolean = {
-    inWriteLock(leaderIsrUpdateLock) {
+    inWriteLock(leaderIsrUpdateLock, () => {
       if (partitionRegistration.partitionEpoch < partitionEpoch) {
         stateChangeLogger.info(s"Skipped the become-follower state change for $topicPartition with topic id $topicId, " +
           s"partition registration $partitionRegistration and isNew=$isNew since the follower is already at a newer partition epoch $partitionEpoch.")
@@ -737,7 +741,7 @@ class Partition(val topicPartition: TopicPartition,
       // We must restart the fetchers when the leader epoch changed regardless of
       // whether the leader changed as well.
       isNewLeaderEpoch
-    }
+    })
   }
 
   private def createLogInAssignedDirectoryId(isNew: Boolean, highWatermarkCheckpoints: OffsetCheckpoints, topicId: Option[Uuid], targetLogDirectoryId: Option[Uuid]): Unit = {
@@ -776,7 +780,7 @@ class Partition(val topicPartition: TopicPartition,
 
     // Apply read lock here to avoid the race between ISR updates and the fetch requests from rebooted follower. It
     // could break the broker epoch checks in the ISR expansion.
-    inReadLock(leaderIsrUpdateLock) {
+    inReadLock[Exception](leaderIsrUpdateLock, () => {
       replica.updateFetchStateOrThrow(
         followerFetchOffsetMetadata,
         followerStartOffset,
@@ -784,7 +788,7 @@ class Partition(val topicPartition: TopicPartition,
         leaderEndOffset,
         brokerEpoch
       )
-    }
+    })
 
     val newLeaderLW = if (delayedOperations.numDelayedDelete > 0) lowWatermarkIfLeader else -1L
     // check if the LW of the partition has incremented
@@ -799,9 +803,9 @@ class Partition(val topicPartition: TopicPartition,
     val leaderHWIncremented = if (prevFollowerEndOffset != replica.stateSnapshot.logEndOffset) {
       // the leader log may be updated by ReplicaAlterLogDirsThread so the following method must be in lock of
       // leaderIsrUpdateLock to prevent adding new hw to invalid log.
-      inReadLock(leaderIsrUpdateLock) {
+      inReadLock(leaderIsrUpdateLock, () => {
         leaderLogIfLocal.exists(leaderLog => maybeIncrementLeaderHW(leaderLog, followerFetchTimeMs))
-      }
+      })
     } else {
       false
     }
@@ -872,11 +876,11 @@ class Partition(val topicPartition: TopicPartition,
    * This function can be triggered when a replica's LEO has incremented.
    */
   private def maybeExpandIsr(followerReplica: Replica): Unit = {
-    val needsIsrUpdate = !partitionState.isInflight && canAddReplicaToIsr(followerReplica.brokerId) && inReadLock(leaderIsrUpdateLock) {
+    val needsIsrUpdate = !partitionState.isInflight && canAddReplicaToIsr(followerReplica.brokerId) && inReadLock(leaderIsrUpdateLock, () => {
       needsExpandIsr(followerReplica)
-    }
+    })
     if (needsIsrUpdate) {
-      val alterIsrUpdateOpt = inWriteLock(leaderIsrUpdateLock) {
+      val alterIsrUpdateOpt = inWriteLock(leaderIsrUpdateLock, () => {
         // check if this replica needs to be added to the ISR
         partitionState match {
           case currentState: CommittedPartitionState if needsExpandIsr(followerReplica) =>
@@ -884,7 +888,7 @@ class Partition(val topicPartition: TopicPartition,
           case _ =>
             None
         }
-      }
+      })
       // Send the AlterPartition request outside of the LeaderAndIsr lock since the completion logic
       // may increment the high watermark (and consequently complete delayed operations).
       alterIsrUpdateOpt.foreach(submitAlterPartition)
@@ -994,7 +998,8 @@ class Partition(val topicPartition: TopicPartition,
    * advancing the HW, the follower's log end offset may keep falling behind the HW (determined by the leader's log end
    * offset) and therefore will never be added to ISR.
    *
-   * The HW can only advance if the ISR size is equal or large than the min ISR(min.insync.replicas).
+   * The HW can only advance if the ISR size is equal to or larger than the effective min ISR
+   * (min(min.insync.replicas, replica count) - see effectiveMinIsr).
    *
    * With the addition of AlterPartition, we also consider newly added replicas as part of the ISR when advancing
    * the HW. These replicas have not yet been committed to the ISR by the controller, so we could revert to the previously
@@ -1007,7 +1012,7 @@ class Partition(val topicPartition: TopicPartition,
    */
   private def maybeIncrementLeaderHW(leaderLog: UnifiedLog, currentTimeMs: Long = time.milliseconds): Boolean = {
     if (isUnderMinIsr) {
-      trace(s"Not increasing HWM because partition is under min ISR(ISR=${partitionState.isr}")
+      trace(s"Not increasing HWM because partition is under min ISR(ISR=${partitionState.isr})")
       return false
     }
     // maybeIncrementLeaderHW is in the hot path, the following code is written to
@@ -1086,13 +1091,13 @@ class Partition(val topicPartition: TopicPartition,
 
   def maybeShrinkIsr(): Unit = {
     def needsIsrUpdate: Boolean = {
-      !partitionState.isInflight && inReadLock(leaderIsrUpdateLock) {
+      !partitionState.isInflight && inReadLock(leaderIsrUpdateLock, () => {
         needsShrinkIsr()
-      }
+      })
     }
 
     if (needsIsrUpdate) {
-      val alterIsrUpdateOpt = inWriteLock(leaderIsrUpdateLock) {
+      val alterIsrUpdateOpt = inWriteLock(leaderIsrUpdateLock, () => {
         leaderLogIfLocal.flatMap { leaderLog =>
           val outOfSyncReplicaIds = getOutOfSyncReplicas(replicaLagTimeMaxMs)
           partitionState match {
@@ -1117,7 +1122,7 @@ class Partition(val topicPartition: TopicPartition,
               None
           }
         }
-      }
+      })
       // Send the AlterPartition request outside of the LeaderAndIsr lock since the completion logic
       // may increment the high watermark (and consequently complete delayed operations).
       alterIsrUpdateOpt.foreach(submitAlterPartition)
@@ -1170,11 +1175,11 @@ class Partition(val topicPartition: TopicPartition,
     if (isFuture) {
       // The read lock is needed to handle race condition if request handler thread tries to
       // remove future replica after receiving AlterReplicaLogDirsRequest.
-      inReadLock(leaderIsrUpdateLock) {
+      inReadLock(leaderIsrUpdateLock, () => {
         // Note the replica may be undefined if it is removed by a non-ReplicaAlterLogDirsThread before
         // this method is called
         futureLog.map { _.appendAsFollower(records, partitionLeaderEpoch) }
-      }
+      })
     } else {
       // The lock is needed to prevent the follower replica from being updated while ReplicaAlterDirThread
       // is executing maybeReplaceCurrentWithFutureReplica() to replace follower replica with the future replica.
@@ -1214,9 +1219,15 @@ class Partition(val topicPartition: TopicPartition,
     }
   }
 
-  def appendRecordsToLeader(records: MemoryRecords, origin: AppendOrigin, requiredAcks: Int,
-                            requestLocal: RequestLocal, verificationGuard: VerificationGuard = VerificationGuard.SENTINEL): LogAppendInfo = {
-    val (info, leaderHWIncremented) = inReadLock(leaderIsrUpdateLock) {
+  def appendRecordsToLeader(
+    records: MemoryRecords,
+    origin: AppendOrigin,
+    requiredAcks: Int,
+    requestLocal: RequestLocal,
+    verificationGuard: VerificationGuard = VerificationGuard.SENTINEL,
+    transactionVersion: Short = TransactionVersion.TV_UNKNOWN
+  ): LogAppendInfo = {
+    val (info, leaderHWIncremented) = inReadLock(leaderIsrUpdateLock, () => {
       leaderLogIfLocal match {
         case Some(leaderLog) =>
           val minIsr = effectiveMinIsr(leaderLog)
@@ -1229,7 +1240,7 @@ class Partition(val topicPartition: TopicPartition,
               s"live replica(s) broker.id are : $inSyncReplicaIds")
           }
 
-          val info = leaderLog.appendAsLeader(records, this.leaderEpoch, origin, requestLocal, verificationGuard)
+          val info = leaderLog.appendAsLeader(records, this.leaderEpoch, origin, requestLocal, verificationGuard, transactionVersion)
 
           // we may need to increment high watermark since ISR could be down to 1
           (info, maybeIncrementLeaderHW(leaderLog))
@@ -1238,7 +1249,7 @@ class Partition(val topicPartition: TopicPartition,
           throw new NotLeaderOrFollowerException("Leader not local for partition %s on broker %d"
             .format(topicPartition, localBrokerId))
       }
-    }
+    })
 
     info.copy(if (leaderHWIncremented) LeaderHwChange.INCREASED else LeaderHwChange.SAME)
   }
@@ -1289,7 +1300,7 @@ class Partition(val topicPartition: TopicPartition,
 
     if (fetchParams.isFromFollower) {
       // Check that the request is from a valid replica before doing the read
-      val (replica, logReadInfo) = inReadLock(leaderIsrUpdateLock) {
+      val (replica, logReadInfo) = inReadLock(leaderIsrUpdateLock, () => {
         val localLog = localLogWithEpochOrThrow(
           fetchPartitionData.currentLeaderEpoch,
           fetchParams.fetchOnlyLeader
@@ -1300,7 +1311,7 @@ class Partition(val topicPartition: TopicPartition,
         )
         val logReadInfo = readFromLocalLog(localLog)
         (replica, logReadInfo)
-      }
+      })
 
       if (updateFetchState && !logReadInfo.divergingEpoch.isPresent) {
         updateFollowerFetchState(
@@ -1315,13 +1326,13 @@ class Partition(val topicPartition: TopicPartition,
 
       logReadInfo
     } else {
-      inReadLock(leaderIsrUpdateLock) {
+      inReadLock(leaderIsrUpdateLock, () => {
         val localLog = localLogWithEpochOrThrow(
           fetchPartitionData.currentLeaderEpoch,
           fetchParams.fetchOnlyLeader
         )
         readFromLocalLog(localLog)
-      }
+      })
     }
   }
 
@@ -1426,7 +1437,7 @@ class Partition(val topicPartition: TopicPartition,
                               isolationLevel: Option[IsolationLevel],
                               currentLeaderEpoch: Optional[Integer],
                               fetchOnlyFromLeader: Boolean,
-                              remoteLogManager: Option[RemoteLogManager] = None): OffsetResultHolder = inReadLock(leaderIsrUpdateLock) {
+                              remoteLogManager: Option[RemoteLogManager] = None): OffsetResultHolder = inReadLock(leaderIsrUpdateLock, () => {
     // decide whether to only fetch from leader
     val localLog = localLogWithEpochOrThrow(currentLeaderEpoch, fetchOnlyFromLeader)
 
@@ -1454,7 +1465,7 @@ class Partition(val topicPartition: TopicPartition,
     def getOffsetByTimestamp: OffsetResultHolder = {
       logManager.getLog(topicPartition)
         .map(log => log.fetchOffsetByTimestamp(timestamp, remoteLogManager.asInstanceOf[Option[AsyncOffsetReader]].toJava))
-        .getOrElse(new OffsetResultHolder(Optional.empty[FileRecords.TimestampAndOffset]()))
+        .orElse(new OffsetResultHolder(Optional.empty[FileRecords.TimestampAndOffset]()))
     }
 
     // If we're in the lagging HW state after a leader election, throw OffsetNotAvailable for "latest" offset
@@ -1471,7 +1482,7 @@ class Partition(val topicPartition: TopicPartition,
         offsetResultHolder.lastFetchableOffset(Optional.of(lastFetchableOffset))
         offsetResultHolder
     }
-  }
+  })
 
   def activeProducerState: DescribeProducersResponseData.PartitionResponse = {
     val producerState = new DescribeProducersResponseData.PartitionResponse()
@@ -1491,16 +1502,16 @@ class Partition(val topicPartition: TopicPartition,
   }
 
   def fetchOffsetSnapshot(currentLeaderEpoch: Optional[Integer],
-                          fetchOnlyFromLeader: Boolean): LogOffsetSnapshot = inReadLock(leaderIsrUpdateLock) {
+                          fetchOnlyFromLeader: Boolean): LogOffsetSnapshot = inReadLock(leaderIsrUpdateLock, () => {
     // decide whether to only fetch from leader
     val localLog = localLogWithEpochOrThrow(currentLeaderEpoch, fetchOnlyFromLeader)
     localLog.fetchOffsetSnapshot
-  }
+  })
 
   def logStartOffset: Long = {
-    inReadLock(leaderIsrUpdateLock) {
+    inReadLock[Long, Exception](leaderIsrUpdateLock, () => {
       leaderLogIfLocal.map(_.logStartOffset).getOrElse(-1)
-    }
+    })
   }
 
   /**
@@ -1509,7 +1520,7 @@ class Partition(val topicPartition: TopicPartition,
    *
    * Return low watermark of the partition.
    */
-  def deleteRecordsOnLeader(offset: Long): LogDeleteRecordsResult = inReadLock(leaderIsrUpdateLock) {
+  def deleteRecordsOnLeader(offset: Long): LogDeleteRecordsResult = inReadLock(leaderIsrUpdateLock, () => {
     leaderLogIfLocal match {
       case Some(leaderLog) =>
         if (!leaderLog.config.delete && leaderLog.config.compact)
@@ -1524,13 +1535,11 @@ class Partition(val topicPartition: TopicPartition,
           throw new OffsetOutOfRangeException(s"The offset $convertedOffset for partition $topicPartition is not valid")
 
         leaderLog.maybeIncrementLogStartOffset(convertedOffset, LogStartOffsetIncrementReason.ClientRecordDeletion)
-        LogDeleteRecordsResult(
-          requestedOffset = convertedOffset,
-          lowWatermark = lowWatermarkIfLeader)
+        new LogDeleteRecordsResult(convertedOffset, lowWatermarkIfLeader, Optional.empty())
       case None =>
         throw new NotLeaderOrFollowerException(s"Leader not local for partition $topicPartition on broker $localBrokerId")
     }
-  }
+  })
 
   /**
     * Truncate the local log of this partition to the specified offset and checkpoint the recovery point to this offset
@@ -1541,9 +1550,9 @@ class Partition(val topicPartition: TopicPartition,
   def truncateTo(offset: Long, isFuture: Boolean): Unit = {
     // The read lock is needed to prevent the follower replica from being truncated while ReplicaAlterDirThread
     // is executing maybeReplaceCurrentWithFutureReplica() to replace follower replica with the future replica.
-    inReadLock(leaderIsrUpdateLock) {
-      logManager.truncateTo(Map(topicPartition -> offset), isFuture = isFuture)
-    }
+    inReadLock[Exception](leaderIsrUpdateLock, () => {
+      logManager.truncateTo(util.Map.of(topicPartition, offset), isFuture)
+    })
   }
 
   /**
@@ -1558,9 +1567,9 @@ class Partition(val topicPartition: TopicPartition,
                               logStartOffsetOpt: Optional[JLong] = Optional.empty): Unit = {
     // The read lock is needed to prevent the follower replica from being truncated while ReplicaAlterDirThread
     // is executing maybeReplaceCurrentWithFutureReplica() to replace follower replica with the future replica.
-    inReadLock(leaderIsrUpdateLock) {
-      logManager.truncateFullyAndStartAt(topicPartition, newOffset, isFuture = isFuture, logStartOffsetOpt)
-    }
+    inReadLock[Exception](leaderIsrUpdateLock, () => {
+      logManager.truncateFullyAndStartAt(topicPartition, newOffset, isFuture, logStartOffsetOpt)
+    })
   }
 
   /**
@@ -1579,7 +1588,7 @@ class Partition(val topicPartition: TopicPartition,
   def lastOffsetForLeaderEpoch(currentLeaderEpoch: Optional[Integer],
                                leaderEpoch: Int,
                                fetchOnlyFromLeader: Boolean): EpochEndOffset = {
-    inReadLock(leaderIsrUpdateLock) {
+    inReadLock(leaderIsrUpdateLock, () => {
       val localLogOrError = getLocalLog(currentLeaderEpoch, fetchOnlyFromLeader)
       localLogOrError match {
         case Left(localLog) =>
@@ -1597,7 +1606,7 @@ class Partition(val topicPartition: TopicPartition,
           .setPartition(partitionId)
           .setErrorCode(error.code)
       }
-    }
+    })
   }
 
   private def prepareIsrExpand(
@@ -1688,7 +1697,7 @@ class Partition(val topicPartition: TopicPartition,
       var hwIncremented = false
       var shouldRetry = false
 
-      inWriteLock(leaderIsrUpdateLock) {
+      inWriteLock[Exception](leaderIsrUpdateLock, () => {
         if (partitionState != proposedIsrState) {
           // This means partitionState was updated through leader election or some other mechanism
           // before we got the AlterPartition response. We don't know what happened on the controller
@@ -1700,7 +1709,7 @@ class Partition(val topicPartition: TopicPartition,
         } else {
           shouldRetry = handleAlterPartitionError(proposedIsrState, Errors.forException(e))
         }
-      }
+      })
 
       if (hwIncremented) {
         tryCompleteDelayedRequests()

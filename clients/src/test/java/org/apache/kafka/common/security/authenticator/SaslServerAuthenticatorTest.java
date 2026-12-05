@@ -17,6 +17,7 @@
 package org.apache.kafka.common.security.authenticator;
 
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
+import org.apache.kafka.common.errors.IllegalSaslStateException;
 import org.apache.kafka.common.errors.InvalidRequestException;
 import org.apache.kafka.common.errors.SaslAuthenticationException;
 import org.apache.kafka.common.message.ApiMessageType;
@@ -31,6 +32,7 @@ import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.network.TransportLayer;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AbstractRequest;
 import org.apache.kafka.common.requests.ApiVersionsRequest;
 import org.apache.kafka.common.requests.ApiVersionsResponse;
@@ -48,9 +50,9 @@ import org.apache.kafka.common.security.kerberos.KerberosShortNamer;
 import org.apache.kafka.common.security.oauthbearer.OAuthBearerLoginModule;
 import org.apache.kafka.common.security.plain.PlainLoginModule;
 import org.apache.kafka.common.security.ssl.SslPrincipalMapper;
-import org.apache.kafka.common.utils.AppInfoParser;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.internals.AppInfoParser;
 import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.Test;
@@ -80,6 +82,7 @@ import javax.security.sasl.SaslServer;
 import static org.apache.kafka.common.security.scram.internals.ScramMechanism.SCRAM_SHA_256;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
@@ -158,6 +161,35 @@ public class SaslServerAuthenticatorTest {
 
         assertThrows(InvalidRequestException.class, authenticator::authenticate);
         verify(transportLayer, times(2)).read(any(ByteBuffer.class));
+    }
+
+    @Test
+    public void testSaslAuthenticateWithDisabledApiVersion() throws IOException {
+        String mechanism = OAuthBearerLoginModule.OAUTHBEARER_MECHANISM;
+        try (
+            MockedStatic<?> ignored = Mockito.mockStatic(Sasl.class, (Answer<SaslServer>) invocation -> mock(SaslServer.class));
+            TransportLayer transportLayer = mockTransportLayer()
+        ) {
+            Map<String, ?> configs = Collections.singletonMap(BrokerSecurityConfigs.SASL_ENABLED_MECHANISMS_CONFIG,
+                    Collections.singletonList(mechanism));
+            SaslServerAuthenticator authenticator = setupAuthenticator(configs, transportLayer, mechanism,
+                    new DefaultChannelMetadataRegistry(), new MockTime(), null, false);
+
+            mockRequest(saslHandshakeRequest(mechanism), transportLayer);
+            authenticator.authenticate();
+
+            assertTrue(ApiKeys.SASL_AUTHENTICATE.messageType.latestVersionUnstable());
+            mockRequest(saslAuthenticateRequest(), transportLayer);
+            Throwable e = assertThrows(IllegalSaslStateException.class, authenticator::authenticate);
+            assertTrue(e.getMessage().contains("disabled api"));
+
+            authenticator.handleAuthenticationFailure();
+            ByteBuffer secondResponseSent = getResponses(transportLayer).get(1);
+            consumeSizeAndHeader(secondResponseSent);
+            SaslAuthenticateResponse response = SaslAuthenticateResponse.parse(new ByteBufferAccessor(secondResponseSent),
+                    ApiKeys.SASL_AUTHENTICATE.latestVersion());
+            assertEquals(Errors.UNSUPPORTED_VERSION, response.error());
+        }
     }
 
     @Test
@@ -304,7 +336,7 @@ public class SaslServerAuthenticatorTest {
                 Collections.singletonList(mechanism));
         ChannelMetadataRegistry metadataRegistry = new DefaultChannelMetadataRegistry();
 
-        return setupAuthenticator(configs, transportLayer, mechanism, metadataRegistry, time, maxReauth);
+        return setupAuthenticator(configs, transportLayer, mechanism, metadataRegistry, time, maxReauth, true);
     }
 
     private MockedStatic<?> mockSaslServer(SaslServer saslServer, String mechanism, Time time, Duration tokenExpirationDuration) throws SaslException {
@@ -420,24 +452,25 @@ public class SaslServerAuthenticatorTest {
 
     private SaslServerAuthenticator setupAuthenticator(Map<String, ?> configs, TransportLayer transportLayer,
                                                        String mechanism, ChannelMetadataRegistry metadataRegistry) {
-        return setupAuthenticator(configs, transportLayer, mechanism, metadataRegistry, new MockTime(), null);
+        return setupAuthenticator(configs, transportLayer, mechanism, metadataRegistry, new MockTime(), null, true);
     }
 
     private SaslServerAuthenticator setupAuthenticator(Map<String, ?> configs, TransportLayer transportLayer,
-                                                       String mechanism, ChannelMetadataRegistry metadataRegistry, Time time, Long maxReauth) {
+                                                       String mechanism, ChannelMetadataRegistry metadataRegistry, Time time, Long maxReauth,
+                                                       boolean enableUnstableLastVersion) {
         TestJaasConfig jaasConfig = new TestJaasConfig();
         jaasConfig.addEntry("jaasContext", PlainLoginModule.class.getName(), new HashMap<>());
         Map<String, Subject> subjects = Collections.singletonMap(mechanism, new Subject());
         Map<String, AuthenticateCallbackHandler> callbackHandlers = Collections.singletonMap(
                 mechanism, new SaslServerCallbackHandler());
         ApiVersionsResponse apiVersionsResponse = TestUtils.defaultApiVersionsResponse(
-                ApiMessageType.ListenerType.BROKER);
+                0, ApiMessageType.ListenerType.BROKER, enableUnstableLastVersion);
         Map<String, Long> connectionsMaxReauthMsByMechanism = maxReauth != null ?
                 Collections.singletonMap(mechanism, maxReauth) : Collections.emptyMap();
 
         return new SaslServerAuthenticator(configs, callbackHandlers, "node", subjects, null,
                 new ListenerName("ssl"), SecurityProtocol.SASL_SSL, transportLayer, connectionsMaxReauthMsByMechanism,
-                metadataRegistry, time, version -> apiVersionsResponse);
+                metadataRegistry, time, version -> apiVersionsResponse, enableUnstableLastVersion);
     }
 
 }
