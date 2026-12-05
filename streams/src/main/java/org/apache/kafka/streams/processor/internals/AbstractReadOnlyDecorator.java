@@ -22,12 +22,15 @@ import org.apache.kafka.streams.KeyValue;
 import org.apache.kafka.streams.kstream.Windowed;
 import org.apache.kafka.streams.processor.StateStore;
 import org.apache.kafka.streams.processor.StateStoreContext;
+import org.apache.kafka.streams.state.AggregationWithHeaders;
 import org.apache.kafka.streams.state.KeyValueIterator;
 import org.apache.kafka.streams.state.KeyValueStore;
 import org.apache.kafka.streams.state.SessionStore;
+import org.apache.kafka.streams.state.SessionStoreWithHeaders;
 import org.apache.kafka.streams.state.TimestampedKeyValueStore;
 import org.apache.kafka.streams.state.TimestampedKeyValueStoreWithHeaders;
 import org.apache.kafka.streams.state.TimestampedWindowStore;
+import org.apache.kafka.streams.state.TimestampedWindowStoreWithHeaders;
 import org.apache.kafka.streams.state.ValueAndTimestamp;
 import org.apache.kafka.streams.state.ValueTimestampHeaders;
 import org.apache.kafka.streams.state.VersionedKeyValueStore;
@@ -79,10 +82,14 @@ abstract class AbstractReadOnlyDecorator<T extends StateStore, K, V> extends Wra
             return new VersionedKeyValueStoreReadOnlyDecorator<>((VersionedKeyValueStore<?, ?>) global);
         } else if (global instanceof KeyValueStore) {
             return new KeyValueStoreReadOnlyDecorator<>((KeyValueStore<?, ?>) global);
+        } else if (global instanceof TimestampedWindowStoreWithHeaders) {
+            return new TimestampedWindowStoreWithHeadersReadOnlyDecorator<>((TimestampedWindowStoreWithHeaders<?, ?>) global);
         } else if (global instanceof TimestampedWindowStore) {
             return new TimestampedWindowStoreReadOnlyDecorator<>((TimestampedWindowStore<?, ?>) global);
         } else if (global instanceof WindowStore) {
             return new WindowStoreReadOnlyDecorator<>((WindowStore<?, ?>) global);
+        } else if (global instanceof SessionStoreWithHeaders) {
+            return new SessionStoreWithHeadersReadOnlyDecorator<>((SessionStoreWithHeaders<?, ?>) global);
         } else if (global instanceof SessionStore) {
             return new SessionStoreReadOnlyDecorator<>((SessionStore<?, ?>) global);
         } else {
@@ -285,6 +292,24 @@ abstract class AbstractReadOnlyDecorator<T extends StateStore, K, V> extends Wra
         implements TimestampedWindowStore<K, V> {
 
         private TimestampedWindowStoreReadOnlyDecorator(final TimestampedWindowStore<K, V> inner) {
+            super(inner);
+        }
+    }
+
+    static class TimestampedWindowStoreWithHeadersReadOnlyDecorator<K, V>
+        extends WindowStoreReadOnlyDecorator<K, ValueTimestampHeaders<V>>
+        implements TimestampedWindowStoreWithHeaders<K, V> {
+
+        private TimestampedWindowStoreWithHeadersReadOnlyDecorator(final TimestampedWindowStoreWithHeaders<K, V> inner) {
+            super(inner);
+        }
+    }
+
+    static class SessionStoreWithHeadersReadOnlyDecorator<K, AGG>
+        extends SessionStoreReadOnlyDecorator<K, AggregationWithHeaders<AGG>>
+        implements SessionStoreWithHeaders<K, AGG> {
+
+        private SessionStoreWithHeadersReadOnlyDecorator(final SessionStoreWithHeaders<K, AGG> inner) {
             super(inner);
         }
     }
