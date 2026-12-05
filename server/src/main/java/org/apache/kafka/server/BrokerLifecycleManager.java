@@ -495,7 +495,7 @@ public class BrokerLifecycleManager {
         if (logger.isDebugEnabled()) {
             logger.debug("Sending broker registration {}", data);
         }
-        channelManager.sendRequest(new BrokerRegistrationRequest.Builder(data),
+        channelManager.sendRequest(new BrokerRegistrationRequest.Builder(data, config.unstableApiVersionsEnabled()),
                 new BrokerRegistrationResponseHandler());
         communicationInFlight = true;
     }
@@ -577,7 +577,7 @@ public class BrokerLifecycleManager {
             logger.trace("Sending broker heartbeat {}", data);
         }
         BrokerHeartbeatResponseHandler handler = new BrokerHeartbeatResponseHandler(offlineDirs.keySet());
-        channelManager.sendRequest(new BrokerHeartbeatRequest.Builder(data), handler);
+        channelManager.sendRequest(new BrokerHeartbeatRequest.Builder(data, config.unstableApiVersionsEnabled()), handler);
         communicationInFlight = true;
     }
 

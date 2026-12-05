@@ -204,7 +204,7 @@ class BrokerRegistrationRequestTest {
 
         BrokerRegistrationResponse resp = this.sendAndReceive(
                 channelManager,
-                new BrokerRegistrationRequest.Builder(req)
+                new BrokerRegistrationRequest.Builder(req, true)
         );
         return Errors.forCode(resp.data().errorCode());
     }

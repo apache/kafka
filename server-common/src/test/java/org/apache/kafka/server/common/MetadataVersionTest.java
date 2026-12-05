@@ -299,4 +299,11 @@ class MetadataVersionTest {
         short expectedVersion = metadataVersion.isAtLeast(IBP_4_5_IV0) ? (short) 3 : (short) 2;
         assertEquals(expectedVersion, metadataVersion.produceRequestHeaderVersion());
     }
+
+    @ParameterizedTest
+    @EnumSource(value = MetadataVersion.class)
+    public void testWriteTxnMarkersRequestHeaderVersion(MetadataVersion metadataVersion) {
+        short expectedVersion = metadataVersion.isAtLeast(IBP_4_5_IV0) ? (short) 3 : (short) 2;
+        assertEquals(expectedVersion, metadataVersion.writeTxnMarkersRequestHeaderVersion());
+    }
 }

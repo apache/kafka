@@ -79,6 +79,8 @@ class TransactionMarkerChannelManagerTest {
 
   private val capturedErrorsCallback: ArgumentCaptor[Errors => Unit] = ArgumentCaptor.forClass(classOf[Errors => Unit])
   private val time = new MockTime
+  private val oldestRequestHeaderVersion = ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.oldestVersion)
+  private val latestRequestHeaderVersion = ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion)
 
   private val channelManager = new TransactionMarkerChannelManager(
     KafkaConfig.fromProps(TestUtils.createBrokerConfig(1)),
@@ -276,6 +278,8 @@ class TransactionMarkerChannelManagerTest {
 
   @Test
   def shouldGenerateEmptyMapWhenNoRequestsOutstanding(): Unit = {
+    when(metadataCache.metadataVersion())
+      .thenReturn(MetadataVersion.latestProduction())
     assertTrue(channelManager.generateRequests().isEmpty)
   }
 
@@ -309,12 +313,14 @@ class TransactionMarkerChannelManagerTest {
       util.List.of(
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId1, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition1), TransactionVersion.TV_2.featureLevel()),
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId2, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition1), TransactionVersion.TV_2.featureLevel())
-      )
+      ),
+      latestRequestHeaderVersion
     ).build()
     val expectedBroker2Request = new WriteTxnMarkersRequest.Builder(
       util.List.of(
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId1, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition2), TransactionVersion.TV_2.featureLevel())
-      )
+      ),
+      latestRequestHeaderVersion
     ).build()
 
     val requests: Map[Node, WriteTxnMarkersRequest] = channelManager.generateRequests().asScala.map { handler =>
@@ -323,6 +329,34 @@ class TransactionMarkerChannelManagerTest {
 
     assertEquals(Map(broker1 -> expectedBroker1Request, broker2 -> expectedBroker2Request), requests)
     assertTrue(channelManager.generateRequests().isEmpty)
+  }
+
+  @Test
+  def testRequestVersionFollowsMetadataVersionChange(): Unit = {
+    mockCache()
+    when(metadataCache.getPartitionLeaderEndpoint(any(), any(), any())).thenReturn(Optional.of(broker1))
+    when(metadataCache.metadataVersion()).thenReturn(MetadataVersion.IBP_4_4_IV2)
+    channelManager.addTxnMarkersToSend(coordinatorEpoch, txnResult, txnMetadata1, txnMetadata1.prepareComplete(time.milliseconds()))
+    assertRequestVersion(channelManager.generateRequests().asScala.head.request.latestAllowedVersion, oldestRequestHeaderVersion)
+
+    when(metadataCache.metadataVersion()).thenReturn(MetadataVersion.IBP_4_5_IV0)
+    channelManager.addTxnMarkersToSend(coordinatorEpoch, txnResult, txnMetadata2, txnMetadata2.prepareComplete(time.milliseconds()))
+    assertRequestVersion(channelManager.generateRequests().asScala.head.request.latestAllowedVersion, latestRequestHeaderVersion)
+  }
+
+  @Test
+  def testRequestVersionFallsBackToMinimumMetadataVersion(): Unit = {
+    mockCache()
+    when(metadataCache.getPartitionLeaderEndpoint(any(), any(), any())).thenReturn(Optional.of(broker1))
+    when(metadataCache.metadataVersion()).thenThrow(new IllegalStateException("Unknown metadata version"))
+    channelManager.addTxnMarkersToSend(coordinatorEpoch, txnResult, txnMetadata1, txnMetadata1.prepareComplete(time.milliseconds()))
+    assertRequestVersion(channelManager.generateRequests().asScala.head.request.latestAllowedVersion,
+      MetadataVersion.MINIMUM_VERSION.writeTxnMarkersRequestHeaderVersion)
+  }
+
+  private def assertRequestVersion(requestVersion: Short, requestHeaderVersion: Short): Unit = {
+    assertEquals(ApiKeys.WRITE_TXN_MARKERS.latestVersionForRequestHeader(requestHeaderVersion), requestVersion)
+    assertEquals(requestHeaderVersion, ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(requestVersion))
   }
 
   @Test
@@ -385,12 +419,14 @@ class TransactionMarkerChannelManagerTest {
       util.List.of(
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId1, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition1), TransactionVersion.TV_2.featureLevel()),
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId2, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition1), TransactionVersion.TV_2.featureLevel())
-      )
+      ),
+      latestRequestHeaderVersion
     ).build()
     val expectedBroker2Request = new WriteTxnMarkersRequest.Builder(
       util.List.of(
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId1, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition2), TransactionVersion.TV_2.featureLevel())
-      )
+      ),
+      latestRequestHeaderVersion
     ).build()
 
     val firstDrainedRequests: Map[Node, WriteTxnMarkersRequest] = channelManager.generateRequests().asScala.map { handler =>
@@ -599,6 +635,8 @@ class TransactionMarkerChannelManagerTest {
       producerEpoch, lastProducerEpoch, RecordBatch.NO_PRODUCER_EPOCH, txnTimeoutMs, prepareState, util.Set.of, 0L, 0L, TransactionVersion.TV_2)
     when(txnStateManager.getTransactionState(ArgumentMatchers.eq(transactionalId1)))
       .thenReturn(Right(Some(new CoordinatorEpochAndTxnMetadata(coordinatorEpoch, txnMetadata))))
+    when(metadataCache.metadataVersion())
+      .thenReturn(MetadataVersion.latestProduction())
 
     val txnTransitionMetadata = txnMetadata.prepareComplete(time.milliseconds())
 
