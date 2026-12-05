@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.streams.state.internals;
 
+import org.apache.kafka.common.metrics.Sensor;
 import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.common.utils.internals.CircularIterator;
 import org.apache.kafka.common.utils.internals.LogContext;
@@ -30,6 +31,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -44,6 +46,8 @@ public class ThreadCache {
 
     // Invariant: equal to sum of sizeInBytes of caches
     private final AtomicLong sizeInBytes = new AtomicLong();
+    // Per-task sum of sizeInBytes of caches, backing the task-level cache-size-bytes-total metric
+    private final Map<String, Long> taskSizeInBytes = new ConcurrentHashMap<>();
 
     // internal stats
     private long numPuts = 0;
@@ -91,7 +95,7 @@ public class ThreadCache {
                 synchronized (cache) {
                     final long oldSize = cache.sizeInBytes();
                     cache.evict();
-                    sizeInBytes.getAndAdd(cache.sizeInBytes() - oldSize);
+                    updateSizeInBytes(cache, cache.sizeInBytes() - oldSize);
                 }
                 numEvicts++;
             }
@@ -146,7 +150,7 @@ public class ThreadCache {
         synchronized (cache) {
             final long oldSize = cache.sizeInBytes();
             cache.flush();
-            sizeInBytes.getAndAdd(cache.sizeInBytes() - oldSize);
+            updateSizeInBytes(cache, cache.sizeInBytes() - oldSize);
         }
 
         if (log.isTraceEnabled()) {
@@ -176,7 +180,7 @@ public class ThreadCache {
         synchronized (cache) {
             final long oldSize = cache.sizeInBytes();
             cache.put(key, value);
-            sizeInBytes.getAndAdd(cache.sizeInBytes() - oldSize);
+            updateSizeInBytes(cache, cache.sizeInBytes() - oldSize);
             maybeEvict(namespace, cache);
         }
     }
@@ -187,7 +191,7 @@ public class ThreadCache {
         synchronized (cache) {
             final long oldSize = cache.sizeInBytes();
             result = cache.putIfAbsent(key, value);
-            sizeInBytes.getAndAdd(cache.sizeInBytes() - oldSize);
+            updateSizeInBytes(cache, cache.sizeInBytes() - oldSize);
             maybeEvict(namespace, cache);
         }
 
@@ -213,7 +217,7 @@ public class ThreadCache {
         synchronized (cache) {
             final long oldSize = cache.sizeInBytes();
             entry = cache.delete(key);
-            sizeInBytes.getAndAdd(cache.sizeInBytes() - oldSize);
+            updateSizeInBytes(cache, cache.sizeInBytes() - oldSize);
         }
         return entry;
     }
@@ -276,7 +280,7 @@ public class ThreadCache {
     synchronized void close(final String namespace) {
         final NamedCache removed = caches.remove(namespace);
         if (removed != null) {
-            sizeInBytes.getAndAdd(-removed.sizeInBytes());
+            updateSizeInBytes(removed, -removed.sizeInBytes());
             removed.close();
         }
     }
@@ -284,8 +288,33 @@ public class ThreadCache {
     synchronized void clear(final String namespace) {
         final NamedCache cleared = caches.get(namespace);
         if (cleared != null) {
-            sizeInBytes.getAndAdd(-cleared.sizeInBytes());
+            updateSizeInBytes(cleared, -cleared.sizeInBytes());
             cleared.clear();
+        }
+    }
+
+    /**
+     * Applies a change in {@code cache}'s size to the thread-level total and to the total of the cache's task.
+     * <p>
+     * All caches of a task share one task-level {@code cache-size-bytes-total} sensor backed by a
+     * {@code Value} stat, so it must be fed the task total; recording a single cache's size would
+     * report whichever store changed last. The per-task total is only maintained when the sensor
+     * records (DEBUG level), to keep the default path unchanged.
+     */
+    private void updateSizeInBytes(final NamedCache cache, final long delta) {
+        if (delta == 0) {
+            return;
+        }
+        sizeInBytes.getAndAdd(delta);
+        final Sensor totalCacheSizeSensor = cache.totalCacheSizeSensor();
+        if (totalCacheSizeSensor.shouldRecord()) {
+            // concurrent map and atomic compute() follow this class's existing defensive locking around sizeInBytes;
+            // the entry is dropped once the task holds no cached bytes, so closed tasks don't leak entries
+            final Long taskSizeBytes = taskSizeInBytes.compute(cache.taskName(), (taskId, size) -> {
+                final long newSize = (size == null ? 0L : size) + delta;
+                return newSize == 0L ? null : newSize;
+            });
+            totalCacheSizeSensor.record(taskSizeBytes == null ? 0L : taskSizeBytes);
         }
     }
 
@@ -301,7 +330,7 @@ public class ThreadCache {
             }
             final long oldSize = cache.sizeInBytes();
             cache.evict();
-            sizeInBytes.getAndAdd(cache.sizeInBytes() - oldSize);
+            updateSizeInBytes(cache, cache.sizeInBytes() - oldSize);
             numEvicts++;
             numEvicted++;
         }

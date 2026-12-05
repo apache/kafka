@@ -18,7 +18,9 @@
 package org.apache.kafka.streams.state.internals;
 
 import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.apache.kafka.common.metrics.MetricConfig;
 import org.apache.kafka.common.metrics.Metrics;
+import org.apache.kafka.common.metrics.Sensor;
 import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.streams.KeyValue;
@@ -618,6 +620,84 @@ public class ThreadCacheTest {
         assertEquals(94, cache.sizeBytes());
         cache.put(namespace1, Bytes.wrap(new byte[]{4}), cleanEntry(new byte[]{0}));
         assertEquals(94, cache.sizeBytes());
+    }
+
+    @Test
+    public void shouldReportTaskTotalCacheSizeAcrossAllStoresOfTask() {
+        final Metrics metrics = debugMetrics();
+        final ThreadCache cache = new ThreadCache(logContext, 100000, new MockStreamsMetrics(metrics));
+        final String task0StoreA = ThreadCache.nameSpaceFromTaskIdAndStore("0_0", "storeA");
+        final String task0StoreB = ThreadCache.nameSpaceFromTaskIdAndStore("0_0", "storeB");
+        final String task1StoreA = ThreadCache.nameSpaceFromTaskIdAndStore("0_1", "storeA");
+
+        cache.put(task0StoreA, Bytes.wrap(new byte[]{1}), cleanEntry(new byte[]{0}));
+        final long entrySize = cache.sizeBytes();
+        cache.put(task0StoreA, Bytes.wrap(new byte[]{2}), cleanEntry(new byte[]{0}));
+        cache.put(task0StoreA, Bytes.wrap(new byte[]{3}), cleanEntry(new byte[]{0}));
+        cache.put(task0StoreB, Bytes.wrap(new byte[]{4}), cleanEntry(new byte[]{0}));
+        cache.put(task1StoreA, Bytes.wrap(new byte[]{5}), cleanEntry(new byte[]{0}));
+
+        assertEquals(4 * entrySize, taskCacheSizeBytes(metrics, "0_0"));
+        assertEquals(entrySize, taskCacheSizeBytes(metrics, "0_1"));
+    }
+
+    @Test
+    public void shouldUpdateTaskCacheSizeWhenCacheIsCleared() {
+        final Metrics metrics = debugMetrics();
+        final ThreadCache cache = new ThreadCache(logContext, 100000, new MockStreamsMetrics(metrics));
+        final String storeA = ThreadCache.nameSpaceFromTaskIdAndStore("0_0", "storeA");
+        final String storeB = ThreadCache.nameSpaceFromTaskIdAndStore("0_0", "storeB");
+
+        cache.put(storeB, Bytes.wrap(new byte[]{1}), cleanEntry(new byte[]{0}));
+        final long entrySize = cache.sizeBytes();
+        cache.put(storeA, Bytes.wrap(new byte[]{2}), cleanEntry(new byte[]{0}));
+        cache.put(storeA, Bytes.wrap(new byte[]{3}), cleanEntry(new byte[]{0}));
+
+        // clear() is the path taken when a task is recycled
+        cache.clear(storeA);
+
+        assertEquals(entrySize, taskCacheSizeBytes(metrics, "0_0"));
+    }
+
+    @Test
+    public void shouldUpdateTaskCacheSizeOnDeleteAndClose() {
+        final Metrics metrics = debugMetrics();
+        final ThreadCache cache = new ThreadCache(logContext, 100000, new MockStreamsMetrics(metrics));
+        final String storeA = ThreadCache.nameSpaceFromTaskIdAndStore("0_0", "storeA");
+        final String storeB = ThreadCache.nameSpaceFromTaskIdAndStore("0_0", "storeB");
+
+        cache.put(storeB, Bytes.wrap(new byte[]{1}), cleanEntry(new byte[]{0}));
+        final long entrySize = cache.sizeBytes();
+        cache.put(storeA, Bytes.wrap(new byte[]{2}), cleanEntry(new byte[]{0}));
+        cache.put(storeA, Bytes.wrap(new byte[]{3}), cleanEntry(new byte[]{0}));
+
+        cache.delete(storeA, Bytes.wrap(new byte[]{2}));
+        assertEquals(2 * entrySize, taskCacheSizeBytes(metrics, "0_0"));
+
+        cache.close(storeB);
+        assertEquals(entrySize, taskCacheSizeBytes(metrics, "0_0"));
+
+        cache.close(storeA);
+        assertEquals(0L, taskCacheSizeBytes(metrics, "0_0"));
+    }
+
+    /**
+     * {@code cache-size-bytes-total} is a DEBUG-level metric, so caches under test must use metrics
+     * recording at DEBUG, otherwise the sensor never records and the metric stays at 0.
+     */
+    private static Metrics debugMetrics() {
+        return new Metrics(new MetricConfig().recordLevel(Sensor.RecordingLevel.DEBUG));
+    }
+
+    private static long taskCacheSizeBytes(final Metrics metrics, final String taskId) {
+        final Object value = metrics.metrics().entrySet().stream()
+            .filter(e -> e.getKey().name().equals("cache-size-bytes-total"))
+            .filter(e -> taskId.equals(e.getKey().tags().get("task-id")))
+            .findFirst()
+            .orElseThrow()
+            .getValue()
+            .metricValue();
+        return ((Double) value).longValue();
     }
 
     private LRUCacheEntry dirtyEntry(final byte[] key) {
