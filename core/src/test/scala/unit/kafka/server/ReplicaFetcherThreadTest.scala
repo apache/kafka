@@ -42,6 +42,7 @@ import org.apache.kafka.server.partition.AlterPartitionListener
 import org.apache.kafka.server.ReplicaState
 import org.apache.kafka.server.PartitionFetchState
 import org.apache.kafka.server.config.ReplicationConfigs
+import org.apache.kafka.server.storage.log.UnexpectedAppendOffsetException
 import org.apache.kafka.server.util.{MockAlterPartitionManager, MockTime, ServerTestUtils}
 
 import org.apache.kafka.server.quota.{ReplicaQuota, ReplicationQuotaManager}
@@ -892,6 +893,59 @@ class ReplicaFetcherThreadTest {
 
   @Test
   def testEmptyFetchDoesNotAdvanceHighWatermarkIntoUnverifiedRecoveryTail(): Unit = {
+    val fixture = buildRecoveryTestFixture(highWatermarkAfterRecovery = 62L)
+    import fixture._
+
+    // The follower fetches from its own log end offset (63). The leader currently has nothing new to
+    // send, but reports its own (higher) high watermark anyway, as a real leader would on any fetch.
+    thread.processPartitionData(tp, 63L, epoch, emptyResponse(fixture, leaderHighWatermark = 70L))
+
+    // The empty fetch must not have moved the high watermark into the unverified tail, nor consumed
+    // the marker: both are needed for the next, genuinely conflicting batch to be repaired correctly.
+    assertEquals(62L, recoveredLog.highWatermark(), "Empty fetch must not advance the high watermark into the unverified tail")
+    assertTrue(recoveredLog.unverifiedRecoveryStartOffset.isPresent, "Empty fetch must not consume the recovery marker")
+
+    // The leader's batch covering offsets 62-65 arrives next (Kafka returns whole batches, so a batch
+    // based at 62 can still be the one covering the follower's requested offset of 63). This replaces
+    // the conflicting local record instead of failing the partition.
+    thread.processPartitionData(tp, 63L, epoch, overlappingResponse(fixture, leaderHighWatermark = 70L))
+
+    assertEquals(66L, recoveredLog.logEndOffset(), "The conflicting record should have been replaced and replication should continue")
+    assertFalse(recoveredLog.unverifiedRecoveryStartOffset.isPresent, "Marker should be cleared once the follower append is reconciled")
+    assertEquals(66L, recoveredLog.highWatermark(), "High watermark should catch up normally once the marker is resolved")
+  }
+
+  @Test
+  def testEmptyFetchDoesNotLowerExistingHighWatermarkBelowCommittedBoundary(): Unit = {
+    // The follower's existing high watermark (63, i.e. equal to its log end offset) already covers the
+    // "unverified" offset 62: the recovery-point checkpoint the marker derives from tracks disk flushes
+    // and can lag behind an already-higher high watermark legitimately established before the crash
+    // (e.g. loaded from the on-disk checkpoint at startup). The follower already treats offset 62 as
+    // committed, and must not have that undone by the recovery cap.
+    val fixture = buildRecoveryTestFixture(highWatermarkAfterRecovery = 63L)
+    import fixture._
+
+    thread.processPartitionData(tp, 63L, epoch, emptyResponse(fixture, leaderHighWatermark = 70L))
+    assertEquals(63L, recoveredLog.highWatermark(), "Empty fetch must not lower an already-higher, already-committed high watermark")
+
+    // The overlapping batch conflicts at offset 62, which is at (not past) the existing high watermark,
+    // so this must still be refused rather than repaired: offset 62 is committed, so it must be left
+    // untouched rather than discarded in favor of the leader's batch.
+    assertThrows(classOf[UnexpectedAppendOffsetException],
+      () => thread.processPartitionData(tp, 63L, epoch, overlappingResponse(fixture, leaderHighWatermark = 70L)))
+
+    assertEquals(63L, recoveredLog.logEndOffset(), "The committed record at offset 62 must be left intact")
+    assertEquals(63L, recoveredLog.highWatermark())
+  }
+
+  private case class RecoveryTestFixture(tp: TopicPartition, epoch: Int, mockTime: MockTime, recoveredLog: UnifiedLog, thread: ReplicaFetcherThread)
+
+  // Builds, independently of the partition's own (empty, logManager-tracked) log, a log that stands in
+  // for what this broker would have on disk after an unclean shutdown: a single stale record at offset
+  // 62 written before the crash, which recovery only validated structurally (CRC), never confirmed
+  // against any leader. Wires it into a real Partition/LogManager/ReplicaFetcherThread so the full
+  // production call path (append, then high-watermark update, then log-start update) is exercised.
+  private def buildRecoveryTestFixture(highWatermarkAfterRecovery: Long): RecoveryTestFixture = {
     val epoch = 7
     val tp = new TopicPartition("recovery-test-topic", 0)
     val mockTime = new MockTime()
@@ -930,11 +984,6 @@ class ReplicaFetcherThreadTest {
       .build()
     partition.makeFollower(partitionRegistration, isNew = false, offsetCheckpoints, None)
 
-    // Build, independently of the partition's own (empty, logManager-tracked) log, a log that stands
-    // in for what this broker would have on disk after an unclean shutdown: a single stale record at
-    // offset 62 written before the crash, which recovery only validated structurally (CRC), never
-    // confirmed against any leader. The high watermark of 62 means this replica does not yet consider
-    // that record committed.
     val restartDir = new File(tmpDir, tp.toString)
     val producerStateManagerConfig = new ProducerStateManagerConfig(TransactionLogConfig.PRODUCER_ID_EXPIRATION_MS_DEFAULT, false)
     val preCrashLog = UnifiedLog.create(
@@ -953,7 +1002,7 @@ class ReplicaFetcherThreadTest {
     assertEquals(63L, recoveredLog.logEndOffset())
     assertTrue(recoveredLog.unverifiedRecoveryStartOffset.isPresent)
     assertEquals(62L, recoveredLog.unverifiedRecoveryStartOffset.getAsLong)
-    recoveredLog.updateHighWatermark(62L)
+    recoveredLog.updateHighWatermark(highWatermarkAfterRecovery)
 
     val currentLogsField = classOf[LogManager].getDeclaredField("currentLogs")
     currentLogsField.setAccessible(true)
@@ -981,37 +1030,28 @@ class ReplicaFetcherThreadTest {
       quota = replicaQuota,
       leaderEndpointBlockingSend = mockBlockingSend)
 
-    // The follower fetches from its own log end offset (63). The leader currently has nothing new to
-    // send, but reports its own (higher) high watermark anyway, as a real leader would on any fetch.
-    val emptyResponse = new FetchResponseData.PartitionData()
-      .setPartitionIndex(tp.partition)
+    RecoveryTestFixture(tp, epoch, mockTime, recoveredLog, thread)
+  }
+
+  private def emptyResponse(fixture: RecoveryTestFixture, leaderHighWatermark: Long, leaderLogStartOffset: Long = 62L): FetchResponseData.PartitionData =
+    new FetchResponseData.PartitionData()
+      .setPartitionIndex(fixture.tp.partition)
       .setRecords(MemoryRecords.EMPTY)
-      .setHighWatermark(70L)
-      .setLogStartOffset(62L)
-    thread.processPartitionData(tp, 63L, epoch, emptyResponse)
+      .setHighWatermark(leaderHighWatermark)
+      .setLogStartOffset(leaderLogStartOffset)
 
-    // The empty fetch must not have moved the high watermark into the unverified tail, nor consumed
-    // the marker: both are needed for the next, genuinely conflicting batch to be repaired correctly.
-    assertEquals(62L, recoveredLog.highWatermark(), "Empty fetch must not advance the high watermark into the unverified tail")
-    assertTrue(recoveredLog.unverifiedRecoveryStartOffset.isPresent, "Empty fetch must not consume the recovery marker")
-
-    // The leader's batch covering offsets 62-65 arrives next (Kafka returns whole batches, so a batch
-    // based at 62 can still be the one covering the follower's requested offset of 63). This replaces
-    // the conflicting local record instead of failing the partition.
+  // The leader's batch covering offsets 62-65 (Kafka returns whole batches, so a batch based at 62 can
+  // still be the one covering the follower's requested offset of 63).
+  private def overlappingResponse(fixture: RecoveryTestFixture, leaderHighWatermark: Long, leaderLogStartOffset: Long = 62L): FetchResponseData.PartitionData = {
     val buf = ByteBuffer.allocate(1024)
     val builder = MemoryRecords.builder(buf, RecordBatch.CURRENT_MAGIC_VALUE, Compression.NONE,
-      TimestampType.CREATE_TIME, 62L, mockTime.milliseconds(), epoch)
+      TimestampType.CREATE_TIME, 62L, fixture.mockTime.milliseconds(), fixture.epoch)
     Seq("leader-62", "leader-63", "leader-64", "leader-65").foreach(v =>
       builder.append(new SimpleRecord(v.getBytes(StandardCharsets.UTF_8))))
-    val overlappingResponse = new FetchResponseData.PartitionData()
-      .setPartitionIndex(tp.partition)
+    new FetchResponseData.PartitionData()
+      .setPartitionIndex(fixture.tp.partition)
       .setRecords(builder.build())
-      .setHighWatermark(70L)
-      .setLogStartOffset(62L)
-    thread.processPartitionData(tp, 63L, epoch, overlappingResponse)
-
-    assertEquals(66L, recoveredLog.logEndOffset(), "The conflicting record should have been replaced and replication should continue")
-    assertFalse(recoveredLog.unverifiedRecoveryStartOffset.isPresent, "Marker should be cleared once the follower append is reconciled")
-    assertEquals(66L, recoveredLog.highWatermark(), "High watermark should catch up normally once the marker is resolved")
+      .setHighWatermark(leaderHighWatermark)
+      .setLogStartOffset(leaderLogStartOffset)
   }
 }

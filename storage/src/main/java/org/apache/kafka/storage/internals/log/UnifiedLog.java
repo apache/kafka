@@ -625,8 +625,12 @@ public class UnifiedLog implements AutoCloseable {
             // without any actual data ever having been exchanged with the leader for it, defeating the
             // high-watermark check in Partition#appendRecordsToFollowerOrFutureReplica's repair guard.
             // Cap the accepted value at the start of that tail until it is resolved by a real append.
+            // The recovery-point checkpoint this marker is derived from tracks local flush position and
+            // can lag an already-higher, legitimately-established high watermark (e.g. loaded from the
+            // on-disk checkpoint at startup), so the cap must only ever hold back an advance past the
+            // tail - it must never lower a high watermark that was already at or beyond it.
             long cappedHw = unverifiedRecoveryStartOffset.isPresent()
-                    ? Math.min(hw, unverifiedRecoveryStartOffset.getAsLong())
+                    ? Math.max(oldHighWatermark.messageOffset, Math.min(hw, unverifiedRecoveryStartOffset.getAsLong()))
                     : hw;
             long newHighWatermark = updateHighWatermark(new LogOffsetMetadata(cappedHw));
             return (newHighWatermark == oldHighWatermark.messageOffset)
