@@ -458,7 +458,7 @@ class ReplicaFetcherThreadTest {
 
     assertEquals(1, mockNetwork.fetchCount)
     verify(partition, times(1)).truncateTo(140, false)
-    verify(log, times(0)).maybeUpdateHighWatermark(anyLong())
+    verify(log, times(0)).maybeUpdateHighWatermark(anyLong(), anyLong())
   }
 
   @Test
@@ -475,7 +475,7 @@ class ReplicaFetcherThreadTest {
     when(log.latestEpoch).thenReturn(Optional.of(lastFetchedEpoch))
     when(log.endOffsetForEpoch(0)).thenReturn(Optional.of(new OffsetAndEpoch(0, 0)))
     when(log.logEndOffset).thenReturn(0)
-    when(log.maybeUpdateHighWatermark(0)).thenReturn(Optional.empty)
+    when(log.maybeUpdateHighWatermark(0, 0)).thenReturn(Optional.empty)
 
     when(replicaManager.metadataCache).thenReturn(metadataCache)
     when(replicaManager.logManager).thenReturn(logManager)
@@ -696,7 +696,7 @@ class ReplicaFetcherThreadTest {
       Optional.empty
     }
     val log: UnifiedLog = mock(classOf[UnifiedLog])
-    when(log.maybeUpdateHighWatermark(highWatermarkReceivedFromLeader))
+    when(log.maybeUpdateHighWatermark(highWatermarkReceivedFromLeader, -1L))
       .thenReturn(maybeNewHighWatermark)
 
     val appendInfo: Option[LogAppendInfo] = Some(mock(classOf[LogAppendInfo]))
@@ -779,7 +779,7 @@ class ReplicaFetcherThreadTest {
     val log: UnifiedLog = mock(classOf[UnifiedLog])
     val records = MemoryRecords.withRecords(Compression.NONE,
       new SimpleRecord(1000, "foo".getBytes(StandardCharsets.UTF_8)))
-    when(log.maybeUpdateHighWatermark(0)).thenReturn(Optional.empty)
+    when(log.maybeUpdateHighWatermark(0, 0)).thenReturn(Optional.empty)
 
     val partition: Partition = mock(classOf[Partition])
     when(partition.localLogOrException).thenReturn(log)
@@ -936,6 +936,24 @@ class ReplicaFetcherThreadTest {
 
     assertEquals(63L, recoveredLog.logEndOffset(), "The committed record at offset 62 must be left intact")
     assertEquals(63L, recoveredLog.highWatermark())
+  }
+
+  @Test
+  def testEmptyFetchAppliesLeaderLogStartAdvanceWithoutFailingThePartition(): Unit = {
+    // The leader's retention has moved past the unverified offset (62): the follower can never verify
+    // that record against the leader again, so an empty fetch reporting both a leader log start offset
+    // and a leader high watermark of 63 must be applied without failing the partition, even though the
+    // recovery marker (which starts at the now-unreachable offset 62) is still set going into this call.
+    val fixture = buildRecoveryTestFixture(highWatermarkAfterRecovery = 62L)
+    import fixture._
+
+    thread.processPartitionData(tp, 63L, epoch,
+      emptyResponse(fixture, leaderHighWatermark = 63L, leaderLogStartOffset = 63L))
+
+    assertEquals(63L, recoveredLog.logStartOffset(), "The follower must apply the leader's new log start offset")
+    assertEquals(63L, recoveredLog.highWatermark())
+    assertFalse(recoveredLog.unverifiedRecoveryStartOffset.isPresent,
+      "The marker must be cleared once the leader's log start passes it, since the data can never be verified now")
   }
 
   private case class RecoveryTestFixture(tp: TopicPartition, epoch: Int, mockTime: MockTime, recoveredLog: UnifiedLog, thread: ReplicaFetcherThread)

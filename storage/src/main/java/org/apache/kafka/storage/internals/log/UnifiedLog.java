@@ -615,7 +615,35 @@ public class UnifiedLog implements AutoCloseable {
      * @return the new high watermark if the high watermark changed, None otherwise.
      */
     public Optional<Long> maybeUpdateHighWatermark(long hw) throws IOException {
+        // No leader log start offset is known here, so fall back to this replica's own log start offset,
+        // which can never exceed the unverified recovery tail; this preserves the capping behavior below
+        // for any caller other than the replication path, which uses the two-argument overload instead.
+        return maybeUpdateHighWatermark(hw, logStartOffset());
+    }
+
+    /**
+     * Update high watermark with a new value. The new high watermark will be lower-bounded by the log start offset
+     * and upper-bounded by the log end offset.
+     *
+     * <p>This method is intended to be used by the follower to update its high watermark after
+     * replication from the leader.
+     *
+     * @param leaderLogStartOffset the leader's current log start offset, as reported on the same fetch
+     *                             response that carried {@code hw}
+     * @return the new high watermark if the high watermark changed, None otherwise.
+     */
+    public Optional<Long> maybeUpdateHighWatermark(long hw, long leaderLogStartOffset) throws IOException {
         synchronized (lock) {
+            // If the leader's retention has advanced past the start of an unverified recovery tail, that
+            // data is gone from the leader for good: there is no longer anything to verify it against, so
+            // stop treating it specially. Otherwise the cap below would hold the high watermark behind
+            // the leader's log start offset, which maybeIncrementLogStartOffset() rejects (log start can
+            // never exceed the high watermark), turning a routine, non-conflicting fetch into a fatal
+            // error for this partition.
+            if (unverifiedRecoveryStartOffset.isPresent() && leaderLogStartOffset > unverifiedRecoveryStartOffset.getAsLong()) {
+                clearUnverifiedRecoveryTail();
+            }
+
             LogOffsetMetadata oldHighWatermark = highWatermarkMetadata;
             // updateHighWatermark() below upper-bounds hw by the log end offset, so a leader-reported
             // value can advance this replica's high watermark all the way to its own log end offset
