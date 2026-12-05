@@ -114,7 +114,6 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
@@ -130,7 +129,6 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import static org.apache.kafka.server.config.ServerLogConfigs.LOG_DIR_CONFIG;
 import static org.apache.kafka.server.log.remote.metadata.storage.TopicBasedRemoteLogMetadataManagerConfig.REMOTE_LOG_METADATA_COMMON_CLIENT_PREFIX;
@@ -189,8 +187,6 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
     private final ConcurrentHashMap<TopicIdPartition, RLMTaskWithFuture> followerRLMTasks = new ConcurrentHashMap<>();
     private final Set<RemoteLogSegmentId> segmentIdsBeingCopied = ConcurrentHashMap.newKeySet();
 
-    // topic ids that are received on leadership changes, this map is cleared on stop partitions
-    private final ConcurrentMap<TopicPartition, Uuid> topicIdByPartitionMap = new ConcurrentHashMap<>();
     private final String clusterId;
     // For compatibility, metrics are defined to be under the `kafka.log.remote.RemoteLogManager` class
     private final KafkaMetricsGroup metricsGroup = new KafkaMetricsGroup("kafka.log.remote", "RemoteLogManager");
@@ -449,17 +445,19 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         return remoteStorageManagerPlugin.get();
     }
 
-    private Stream<TopicPartitionLog> filterPartitions(Set<TopicPartitionLog> partitions) {
+    private Map<TopicIdPartition, Boolean> buildRemoteLogPartitions(Set<TopicPartitionLog> partitions) {
         // We are not specifically checking for internal topics etc here as `log.remoteLogEnabled()` already handles that.
-        return partitions.stream().filter(partition -> partition.unifiedLog().isPresent() && partition.unifiedLog().get().remoteLogEnabled());
-    }
-
-    private void cacheTopicPartitionIds(TopicIdPartition topicIdPartition) {
-        Uuid previousTopicId = topicIdByPartitionMap.put(topicIdPartition.topicPartition(), topicIdPartition.topicId());
-        if (previousTopicId != null && !previousTopicId.equals(topicIdPartition.topicId())) {
-            LOGGER.info("Previous cached topic id {} for {} does not match updated topic id {}",
-                    previousTopicId, topicIdPartition.topicPartition(), topicIdPartition.topicId());
+        Map<TopicIdPartition, Boolean> remoteLogPartitions = new HashMap<>();
+        for (TopicPartitionLog partition : partitions) {
+            partition.unifiedLog().filter(UnifiedLog::remoteLogEnabled).ifPresent(unifiedLog -> {
+                TopicPartition tp = partition.topicPartition();
+                unifiedLog.topicId()
+                        .ifPresentOrElse(
+                                topicId -> remoteLogPartitions.put(new TopicIdPartition(topicId, tp), unifiedLog.config().remoteLogCopyDisable()),
+                                () -> LOGGER.warn("Skipping remote log partition {} because its topic ID is missing", tp));
+            });
         }
+        return remoteLogPartitions;
     }
 
     /**
@@ -469,27 +467,18 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
      *
      * @param partitionsBecomeLeader   partitions that have become leaders on this broker.
      * @param partitionsBecomeFollower partitions that have become followers on this broker.
-     * @param topicIds                 topic name to topic id mappings.
      */
     public void onLeadershipChange(Set<TopicPartitionLog> partitionsBecomeLeader,
-                                   Set<TopicPartitionLog> partitionsBecomeFollower,
-                                   Map<String, Uuid> topicIds) {
+                                   Set<TopicPartitionLog> partitionsBecomeFollower) {
         LOGGER.debug("Received leadership changes for leaders: {} and followers: {}", partitionsBecomeLeader, partitionsBecomeFollower);
 
-        Map<TopicIdPartition, Boolean> leaderPartitions = filterPartitions(partitionsBecomeLeader)
-                .collect(Collectors.toMap(p -> new TopicIdPartition(topicIds.get(p.topicPartition().topic()), p.topicPartition()),
-                        p -> p.unifiedLog().isPresent() ? p.unifiedLog().get().config().remoteLogCopyDisable() : false));
+        Map<TopicIdPartition, Boolean> leaderPartitions = buildRemoteLogPartitions(partitionsBecomeLeader);
 
-        Map<TopicIdPartition, Boolean> followerPartitions = filterPartitions(partitionsBecomeFollower)
-                .collect(Collectors.toMap(p -> new TopicIdPartition(topicIds.get(p.topicPartition().topic()), p.topicPartition()),
-                        p -> p.unifiedLog().isPresent() ? p.unifiedLog().get().config().remoteLogCopyDisable() : false));
+        Map<TopicIdPartition, Boolean> followerPartitions = buildRemoteLogPartitions(partitionsBecomeFollower);
 
         if (!leaderPartitions.isEmpty() || !followerPartitions.isEmpty()) {
             LOGGER.debug("Effective topic partitions after filtering compact and internal topics, leaders: {} and followers: {}",
                     leaderPartitions, followerPartitions);
-
-            leaderPartitions.forEach((tp, __) -> cacheTopicPartitionIds(tp));
-            followerPartitions.forEach((tp, __) -> cacheTopicPartitionIds(tp));
 
             remoteLogMetadataManagerPlugin.get().onPartitionLeadershipChanges(leaderPartitions.keySet(), followerPartitions.keySet());
             followerPartitions.forEach((tp, __) -> doHandleFollowerPartition(tp));
@@ -505,16 +494,17 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
     public void stopLeaderCopyRLMTasks(Set<TopicPartitionLog> partitions) {
         for (TopicPartitionLog partition : partitions) {
             TopicPartition tp = partition.topicPartition();
-            if (topicIdByPartitionMap.containsKey(tp)) {
-                TopicIdPartition tpId = new TopicIdPartition(topicIdByPartitionMap.get(tp), tp);
-                leaderCopyRLMTasks.computeIfPresent(tpId, (topicIdPartition, task) -> {
-                    LOGGER.info("Cancelling the copy RLM task for partition: {}", tpId);
-                    task.cancel();
-                    LOGGER.info("Resetting remote copy lag metrics for partition: {}", tpId);
-                    ((RLMCopyTask) task.rlmTask).resetLagStats();
-                    return null;
-                });
-            }
+            partition.unifiedLog().flatMap(UnifiedLog::topicId)
+                    .ifPresent(topicId -> {
+                        TopicIdPartition tpId = new TopicIdPartition(topicId, tp);
+                        leaderCopyRLMTasks.computeIfPresent(tpId, (topicIdPartition, task) -> {
+                            LOGGER.info("Cancelling the copy RLM task for partition: {}", tpId);
+                            task.cancel();
+                            LOGGER.info("Resetting remote copy lag metrics for partition: {}", tpId);
+                            ((RLMCopyTask) task.rlmTask).resetLagStats();
+                            return null;
+                        });
+                    });
         }
     }
 
@@ -530,10 +520,10 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
                                BiConsumer<TopicPartition, Throwable> errorHandler) {
         LOGGER.debug("Stop partitions: {}", stopPartitions);
         for (StopPartition stopPartition: stopPartitions) {
-            TopicPartition tp = stopPartition.topicPartition;
+            TopicIdPartition tpId = stopPartition.topicIdPartition;
+            TopicPartition tp = tpId.topicPartition();
             try {
-                if (topicIdByPartitionMap.containsKey(tp)) {
-                    TopicIdPartition tpId = new TopicIdPartition(topicIdByPartitionMap.get(tp), tp);
+                if (!tpId.topicId().equals(Uuid.ZERO_UUID)) {
                     leaderCopyRLMTasks.computeIfPresent(tpId, (topicIdPartition, task) -> {
                         LOGGER.info("Cancelling the copy RLM task for partition: {}", tpId);
                         task.cancel();
@@ -557,7 +547,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
                         deleteRemoteLogPartition(tpId);
                     }
                 } else {
-                    LOGGER.warn("StopPartition call is not expected for partition: {}", tp);
+                    LOGGER.warn("StopPartition call is not expected for partition: {}", tpId);
                 }
             } catch (Exception ex) {
                 errorHandler.accept(tp, ex);
@@ -568,12 +558,12 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         // We want to remote topicId map and stopPartition on RLMM for deleteLocalLog or stopRLMM partitions because
         // in both case, they all mean the topic will not be held in this broker anymore.
         Set<TopicIdPartition> pendingActionsPartitions = stopPartitions.stream()
-                .filter(sp -> (sp.stopRemoteLogMetadataManager || sp.deleteLocalLog) && topicIdByPartitionMap.containsKey(sp.topicPartition))
-                .map(sp -> new TopicIdPartition(topicIdByPartitionMap.get(sp.topicPartition), sp.topicPartition))
+                .filter(sp -> sp.stopRemoteLogMetadataManager || sp.deleteLocalLog)
+                .map(sp -> sp.topicIdPartition)
+                .filter(tp -> !Uuid.ZERO_UUID.equals(tp.topicId()))
                 .collect(Collectors.toSet());
 
         if (!pendingActionsPartitions.isEmpty()) {
-            pendingActionsPartitions.forEach(tpId -> topicIdByPartitionMap.remove(tpId.topicPartition()));
             remoteLogMetadataManagerPlugin.get().onStopPartitions(pendingActionsPartitions);
         }
     }
@@ -613,13 +603,15 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         return CompletableFuture.allOf(result.toArray(new CompletableFuture<?>[0]));
     }
 
+    private Optional<Uuid> findTopicId(TopicPartition topicPartition) {
+        return fetchLog.apply(topicPartition).flatMap(UnifiedLog::topicId);
+    }
+
     public Optional<RemoteLogSegmentMetadata> fetchRemoteLogSegmentMetadata(TopicPartition topicPartition,
                                                                             int epochForOffset,
                                                                             long offset) throws RemoteStorageException {
-        Uuid topicId = topicIdByPartitionMap.get(topicPartition);
-        if (topicId == null) {
-            throw new KafkaException("No topic id registered for topic partition: " + topicPartition);
-        }
+        var topicId = findTopicId(topicPartition)
+                .orElseThrow(() -> new KafkaException("No topic id registered for topic partition: " + topicPartition));
         return remoteLogMetadataManagerPlugin.get().remoteLogSegmentMetadata(new TopicIdPartition(topicId, topicPartition), epochForOffset, offset);
     }
 
@@ -635,10 +627,8 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
     public Optional<RemoteLogSegmentMetadata> fetchNextSegmentWithTxnIndex(TopicPartition topicPartition,
                                                                            int epochForOffset,
                                                                            long offset) throws RemoteStorageException {
-        Uuid topicId = topicIdByPartitionMap.get(topicPartition);
-        if (topicId == null) {
-            throw new KafkaException("No topic id registered for topic partition: " + topicPartition);
-        }
+        var topicId = findTopicId(topicPartition)
+                .orElseThrow(() -> new KafkaException("No topic id registered for topic partition: " + topicPartition));
         TopicIdPartition tpId = new TopicIdPartition(topicId, topicPartition);
         return remoteLogMetadataManagerPlugin.get().nextSegmentWithTxnIndex(tpId, epochForOffset, offset);
     }
@@ -722,15 +712,13 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
                                                                           long timestamp,
                                                                           long startingOffset,
                                                                           LeaderEpochFileCache leaderEpochCache) throws RemoteStorageException, IOException {
-        Uuid topicId = topicIdByPartitionMap.get(tp);
-        if (topicId == null) {
-            throw new KafkaException("Topic id does not exist for topic partition: " + tp);
-        }
         Optional<UnifiedLog> unifiedLogOptional = fetchLog.apply(tp);
         if (unifiedLogOptional.isEmpty()) {
             throw new KafkaException("UnifiedLog does not exist for topic partition: " + tp);
         }
         UnifiedLog unifiedLog = unifiedLogOptional.get();
+        Uuid topicId = unifiedLog.topicId()
+                .orElseThrow(() -> new KafkaException("Topic id does not exist for topic partition: " + tp));
         int maxRecordBodySize = unifiedLog.config().maxDecompressedMessageBytes();
 
         // Get the respective epoch in which the starting-offset exists.
@@ -822,11 +810,11 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
     }
 
     public boolean isPartitionReady(TopicPartition partition) {
-        Uuid uuid = topicIdByPartitionMap.get(partition);
-        if (uuid == null) {
+        var topicIdOpt = findTopicId(partition);
+        if (topicIdOpt.isEmpty()) {
             return false;
         }
-        TopicIdPartition topicIdPartition = new TopicIdPartition(uuid, partition);
+        TopicIdPartition topicIdPartition = new TopicIdPartition(topicIdOpt.get(), partition);
         return remoteLogMetadataManagerPlugin.get().isReady(topicIdPartition);
     }
 
