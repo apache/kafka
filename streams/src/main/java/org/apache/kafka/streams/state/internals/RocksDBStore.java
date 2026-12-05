@@ -123,6 +123,9 @@ public class RocksDBStore implements KeyValueStore<Bytes, byte[]>, BatchWritingS
     DBAccessor dbAccessor;
     ColumnFamilyAccessor cfAccessor;
     protected final AtomicBoolean open = new AtomicBoolean(false);
+    // true while init() is running: the database is already open, but the store has not registered
+    // itself yet, so it must not be reported as open (ready to use) until registration is done
+    private volatile boolean registering = false;
     // package-private: read by DualColumnFamilyAccessor
     boolean isTransactional;
 
@@ -175,6 +178,7 @@ public class RocksDBStore implements KeyValueStore<Bytes, byte[]>, BatchWritingS
     public void init(final StateStoreContext stateStoreContext,
                      final StateStore root) {
         this.taskId = stateStoreContext.taskId();
+        registering = true;
         // open the DB dir
         metricsRecorder.init(metricsImpl(stateStoreContext), stateStoreContext.taskId());
         openDB(stateStoreContext.appConfigs(), stateStoreContext.stateDir());
@@ -188,6 +192,7 @@ public class RocksDBStore implements KeyValueStore<Bytes, byte[]>, BatchWritingS
             (RecordBatchingStateRestoreCallback) this::restoreBatch,
             this::writePosition
         );
+        registering = false;
         consistencyEnabled = StreamsConfig.InternalConfig.getBoolean(
             stateStoreContext.appConfigs(),
             IQ_CONSISTENCY_OFFSET_VECTOR_ENABLED,
@@ -473,7 +478,7 @@ public class RocksDBStore implements KeyValueStore<Bytes, byte[]>, BatchWritingS
 
     @Override
     public boolean isOpen() {
-        return open.get();
+        return open.get() && !registering;
     }
 
     private void validateStoreOpen() {
@@ -953,7 +958,9 @@ public class RocksDBStore implements KeyValueStore<Bytes, byte[]>, BatchWritingS
 
     @Override
     public synchronized void close() {
-        if (!isOpen()) {
+        // check the database itself rather than isOpen(), so that a store whose init() failed
+        // after opening the database still releases its native resources
+        if (!open.get()) {
             return;
         }
 
