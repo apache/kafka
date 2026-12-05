@@ -255,15 +255,14 @@ public class OptimizedKTableIntegrationTest {
                 () -> standbyNextOffset.get() == 1_000L && standbyPolls.paused.contains(partition),
                 () -> "Standby did not apply the records before the limit or did not pause the partition, next offset: "
                     + standbyNextOffset.get() + ", highest polled offset: " + standbyPolls.highestPolledOffset.get());
-            // the standby must stop fetching after at most one poll beyond offset 1,000
+            // the poll that crosses offset 1,000 can return at most MAX_POLL_RECORDS records, and fetching must stop after it
             final long highestPolledOffset = standbyPolls.highestPolledOffset.get();
             assertTrue(highestPolledOffset < 1_000L + MAX_POLL_RECORDS, "Standby fetched up to offset " + highestPolledOffset);
 
-            // the committed offset of the active task moves forward, so the standby must resume the partition
             active.resume();
             TestUtils.waitForCondition(
                 () -> !standbyPolls.paused.contains(partition),
-                () -> "Standby did not resume the partition after the committed offset of the active task moved forward");
+                "Standby did not resume the partition after the committed offset of the active task moved forward");
 
             TestUtils.waitForCondition(
                 () -> committedOffset(admin, applicationId, partition) == 2_000L && standbyNextOffset.get() == 2_000L,
@@ -272,7 +271,7 @@ public class OptimizedKTableIntegrationTest {
     }
 
     /**
-     * Tracks the highest offset a restore consumer returned and the partitions it has paused.
+     * Tracks the highest offset a restore consumer returned and the partitions currently paused.
      * It can also hold the consumer back: while a gate is set, the consumer returns only records before the gate offset.
      */
     private static final class RestorePolls {
