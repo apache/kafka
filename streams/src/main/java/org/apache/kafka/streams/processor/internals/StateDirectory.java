@@ -69,7 +69,6 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -89,7 +88,6 @@ import static org.apache.kafka.streams.processor.internals.StateManagerUtil.pars
 public class StateDirectory implements AutoCloseable {
 
     private static final Pattern TASK_DIR_PATH_NAME = Pattern.compile("\\d+_\\d+");
-    private static final Pattern NAMED_TOPOLOGY_DIR_PATH_NAME = Pattern.compile("__.+__"); // named topology dirs follow '__Topology-Name__'
     private static final Logger log = LoggerFactory.getLogger(StateDirectory.class);
     static final String LOCK_FILE_NAME = ".lock";
 
@@ -118,7 +116,6 @@ public class StateDirectory implements AutoCloseable {
     private final String appId;
     private final File stateDir;
     private final boolean hasPersistentStores;
-    private final boolean hasNamedTopologies;
 
     private final ConcurrentMap<TaskId, Thread> lockedTasksToOwner = new ConcurrentHashMap<>();
 
@@ -137,15 +134,13 @@ public class StateDirectory implements AutoCloseable {
      * @param hasPersistentStores only when the application's topology does have stores persisted on local file
      *                            system, we would go ahead and auto-create the corresponding application / task / store
      *                            directories whenever necessary; otherwise no directories would be created.
-     * @param hasNamedTopologies  whether this application is composed of independent named topologies
      *
      * @throws ProcessorStateException if the base state directory or application state directory does not exist
      *                                 and could not be created when hasPersistentStores is enabled.
      */
-    public StateDirectory(final StreamsConfig config, final Time time, final boolean hasPersistentStores, final boolean hasNamedTopologies) {
+    public StateDirectory(final StreamsConfig config, final Time time, final boolean hasPersistentStores) {
         this.time = time;
         this.hasPersistentStores = hasPersistentStores;
-        this.hasNamedTopologies = hasNamedTopologies;
         this.appId = config.getString(StreamsConfig.APPLICATION_ID_CONFIG);
         this.config = config;
         final String stateDirName = config.getString(StreamsConfig.STATE_DIR_CONFIG);
@@ -240,7 +235,7 @@ public class StateDirectory implements AutoCloseable {
             // discover all non-empty task directories in StateDirectory
             for (final TaskDirectory taskDirectory : nonEmptyTaskDirectories) {
                 final String dirName = taskDirectory.file().getName();
-                final TaskId task = parseTaskDirectoryName(dirName, taskDirectory.namedTopology());
+                final TaskId task = parseTaskDirectoryName(dirName);
                 final ProcessorTopology subTopology = topologyMetadata.buildSubtopology(task);
 
                 // we still check if the task's sub-topology is stateful, even though we know its directory contains state,
@@ -257,6 +252,7 @@ public class StateDirectory implements AutoCloseable {
                         eosEnabled,
                         logContext,
                         this,
+                        time,
                         subTopology.storeToChangelogTopic(),
                         inputPartitions
                     );
@@ -310,6 +306,10 @@ public class StateDirectory implements AutoCloseable {
                 .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
+    public Map<TaskId, Long> taskOffsetSums() {
+        return Collections.unmodifiableMap(taskOffsetSums);
+    }
+
     public void updateTaskOffsets(final TaskId taskId, final Map<TopicPartition, Long> changelogOffsets) {
         if (!changelogOffsets.isEmpty()) {
             taskOffsetSums.put(taskId, sumOfChangelogOffsets(taskId, changelogOffsets));
@@ -320,7 +320,7 @@ public class StateDirectory implements AutoCloseable {
         taskOffsetSums.remove(taskId);
     }
 
-    private long sumOfChangelogOffsets(final TaskId taskId, final Map<TopicPartition, Long> changelogOffsets) {
+    static long sumOfChangelogOffsets(final TaskId taskId, final Map<TopicPartition, Long> changelogOffsets) {
         long offsetSum = 0L;
         for (final Map.Entry<TopicPartition, Long> changelogEntry : changelogOffsets.entrySet()) {
             final long offset = changelogEntry.getValue();
@@ -389,8 +389,7 @@ public class StateDirectory implements AutoCloseable {
      * @throws ProcessorStateException if the task directory does not exist and could not be created
      */
     public File getOrCreateDirectoryForTask(final TaskId taskId) {
-        final File taskParentDir = getTaskDirectoryParentName(taskId);
-        final File taskDir = new File(taskParentDir, StateManagerUtil.toTaskDirString(taskId));
+        final File taskDir = new File(stateDir, StateManagerUtil.toTaskDirString(taskId));
         if (hasPersistentStores) {
             if (!taskDir.exists()) {
                 synchronized (taskDirCreationLock) {
@@ -398,10 +397,10 @@ public class StateDirectory implements AutoCloseable {
                     // otherwise, two threads might pass the outer `if` (and enter the `then` block),
                     // one blocks on `synchronized` while the other creates the directory,
                     // and the blocking one fails when trying to create it after it's unblocked
-                    if (!taskParentDir.exists() && !taskParentDir.mkdir()) {
+                    if (!stateDir.exists() && !stateDir.mkdir()) {
                         throw new ProcessorStateException(
                             String.format("Parent [%s] of task directory [%s] doesn't exist and couldn't be created",
-                                taskParentDir.getPath(), taskDir.getPath()));
+                                stateDir.getPath(), taskDir.getPath()));
                     }
                     if (!taskDir.exists() && !taskDir.mkdir()) {
                         throw new ProcessorStateException(
@@ -414,22 +413,6 @@ public class StateDirectory implements AutoCloseable {
             }
         }
         return taskDir;
-    }
-
-    private File getTaskDirectoryParentName(final TaskId taskId) {
-        final String namedTopology = taskId.topologyName();
-        if (namedTopology != null) {
-            if (!hasNamedTopologies) {
-                throw new IllegalStateException("Tried to lookup taskId with named topology, but StateDirectory thinks hasNamedTopologies = false");
-            }
-            return new File(stateDir, getNamedTopologyDirName(namedTopology));
-        } else {
-            return stateDir;
-        }
-    }
-
-    private String getNamedTopologyDirName(final String topologyName) {
-        return "__" + topologyName + "__";
     }
 
     /**
@@ -471,7 +454,7 @@ public class StateDirectory implements AutoCloseable {
     /**
      * Get or create the directory for the global stores.
      * @return directory for the global stores
-     * @throws ProcessorStateException if the global store directory does not exists and could not be created
+     * @throws ProcessorStateException if the global store directory does not exist and could not be created
      */
     public File globalStateDir() {
         final File dir = new File(stateDir, "global");
@@ -583,10 +566,41 @@ public class StateDirectory implements AutoCloseable {
 
         try {
             if (hasPersistentStores && stateDir.exists() && !stateDir.delete()) {
-                log.warn(
-                    String.format("%s Failed to delete state store directory of %s for it is not empty",
-                        logPrefix(), stateDir.getAbsolutePath())
-                );
+                final File[] remainingFiles = stateDir.listFiles();
+                if (remainingFiles == null) {
+                    log.warn("{} Failed to delete state store directory {}. It is not a directory, or it is inaccessible.",
+                            logPrefix(), stateDir.getAbsolutePath());
+                    return;
+                }
+
+                boolean hasProcessOrLockFiles = false;
+                boolean hasUnexpectedFiles = false;
+
+                for (final File file : remainingFiles) {
+                    final String name = file.getName();
+                    if (PROCESS_FILE_NAME.equals(name) || LOCK_FILE_NAME.equals(name)) {
+                        hasProcessOrLockFiles = true;
+                    } else {
+                        hasUnexpectedFiles = true;
+                        break;
+                    }
+                }
+                
+                if (hasProcessOrLockFiles && !hasUnexpectedFiles) {
+                    // KAFKA-10716: The processId file is persisted in the state directory to keep the
+                    // processId stable across restarts. Removing it would cause a new processId to be
+                    // generated and may lead to unnecessary task movements during rebalances.
+                    log.debug(
+                            "{} State store directory {} was not deleted because it still contains expected metadata files ({} and/or {}).",
+                            logPrefix(), stateDir.getAbsolutePath(), PROCESS_FILE_NAME, LOCK_FILE_NAME
+                    );
+                } else {
+                    log.warn(
+                            "{} Failed to fully clean up state store directory {} because unexpected files remain.",
+                            logPrefix(),
+                            stateDir.getAbsolutePath()
+                    );
+                }
             }
         } catch (final SecurityException exception) {
             log.error(
@@ -616,7 +630,7 @@ public class StateDirectory implements AutoCloseable {
     private void cleanRemovedTasksCalledByCleanerThread(final long cleanupDelayMs) {
         for (final TaskDirectory taskDir : listAllTaskDirectories()) {
             final String dirName = taskDir.file().getName();
-            final TaskId id = parseTaskDirectoryName(dirName, taskDir.namedTopology());
+            final TaskId id = parseTaskDirectoryName(dirName);
             if (!lockedTasksToOwner.containsKey(id)) {
                 try {
                     if (lock(id)) {
@@ -641,8 +655,6 @@ public class StateDirectory implements AutoCloseable {
                 }
             }
         }
-        // Ok to ignore returned exception as it should be swallowed
-        maybeCleanEmptyNamedTopologyDirs(true);
     }
 
     /**
@@ -685,73 +697,6 @@ public class StateDirectory implements AutoCloseable {
         }
     }
 
-    /**
-     * Cleans up any leftover named topology directories that are empty, if any exist
-     * @param logExceptionAsWarn if true, an exception will be logged as a warning
-     *                       if false, an exception will be logged as error
-     * @return the first IOException to be encountered
-     */
-    private IOException maybeCleanEmptyNamedTopologyDirs(final boolean logExceptionAsWarn) {
-        if (!hasNamedTopologies) {
-            return null;
-        }
-
-        final AtomicReference<IOException> firstException = new AtomicReference<>(null);
-        final File[] namedTopologyDirs = stateDir.listFiles(pathname ->
-                pathname.isDirectory() && NAMED_TOPOLOGY_DIR_PATH_NAME.matcher(pathname.getName()).matches()
-        );
-        if (namedTopologyDirs != null) {
-            for (final File namedTopologyDir : namedTopologyDirs) {
-                final String topologyName = parseNamedTopologyFromDirectory(namedTopologyDir.getName());
-                final Set<TaskId> taskKeys = taskOffsetSums.keySet();
-                taskKeys.removeIf(taskId -> taskId.topologyName().equals(topologyName));
-                final File[] contents = namedTopologyDir.listFiles();
-                if (contents != null && contents.length == 0) {
-                    try {
-                        Utils.delete(namedTopologyDir);
-                    } catch (final IOException exception) {
-                        if (logExceptionAsWarn) {
-                            log.warn(
-                                String.format("%sSwallowed the following exception during deletion of named topology directory %s",
-                                    logPrefix(), namedTopologyDir.getName()),
-                                exception
-                            );
-                        } else {
-                            log.error(
-                                String.format("%s Failed to delete named topology directory %s with exception:",
-                                    logPrefix(), namedTopologyDir.getName()),
-                                exception
-                            );
-                        }
-                        firstException.compareAndSet(null, exception);
-                    }
-                }
-            }
-        }
-        return firstException.get();
-    }
-
-    /**
-     * Clears out any local state found for the given NamedTopology after it was removed
-     *
-     * @throws StreamsException if cleanup failed
-     */
-    public void clearLocalStateForNamedTopology(final String topologyName) {
-        final File namedTopologyDir = new File(stateDir, getNamedTopologyDirName(topologyName));
-        if (!namedTopologyDir.exists() || !namedTopologyDir.isDirectory()) {
-            log.debug("Tried to clear out the local state for NamedTopology {} but none was found", topologyName);
-        }
-        try {
-            final Set<TaskId> taskKeys = taskOffsetSums.keySet();
-            taskKeys.removeIf(taskId -> taskId.topologyName().equals(topologyName));
-            Utils.delete(namedTopologyDir);
-        } catch (final IOException e) {
-            log.error("Hit an unexpected error while clearing local state for topology " + topologyName, e);
-            throw new StreamsException("Unable to delete state for the named topology " + topologyName,
-                                       e, new TaskId(-1, -1, topologyName)); // use dummy taskid to report source topology for this error
-        }
-    }
-
     private void cleanStateAndTaskDirectoriesCalledByUser() throws Exception {
         if (!lockedTasksToOwner.isEmpty()) {
             log.warn("Found some still-locked task directories when user requested to cleaning up the state, "
@@ -761,7 +706,7 @@ public class StateDirectory implements AutoCloseable {
         final AtomicReference<Exception> firstException = new AtomicReference<>();
         for (final TaskDirectory taskDir : listAllTaskDirectories()) {
             final String dirName = taskDir.file().getName();
-            final TaskId id = parseTaskDirectoryName(dirName, taskDir.namedTopology());
+            final TaskId id = parseTaskDirectoryName(dirName);
             try {
                 log.info("{} Deleting task directory {} for {} as user calling cleanup.",
                     logPrefix(), dirName, id);
@@ -780,8 +725,6 @@ public class StateDirectory implements AutoCloseable {
                 firstException.compareAndSet(null, exception);
             }
         }
-
-        firstException.compareAndSet(null, maybeCleanEmptyNamedTopologyDirs(false));
 
         final Exception exception = firstException.get();
         if (exception != null) {
@@ -804,7 +747,7 @@ public class StateDirectory implements AutoCloseable {
     }
 
     /**
-     * List all of the task directories along with their parent directory if they belong to a named topology
+     * List all of the task directories
      * @return The list of all the existing local directories for stream tasks
      */
     List<TaskDirectory> listAllTaskDirectories() {
@@ -814,35 +757,15 @@ public class StateDirectory implements AutoCloseable {
     private List<TaskDirectory> listTaskDirectories(final FileFilter filter) {
         final List<TaskDirectory> taskDirectories = new ArrayList<>();
         if (hasPersistentStores && stateDir.exists()) {
-            if (hasNamedTopologies) {
-                for (final File namedTopologyDir : listNamedTopologyDirs()) {
-                    final String namedTopology = parseNamedTopologyFromDirectory(namedTopologyDir.getName());
-                    final File[] taskDirs = namedTopologyDir.listFiles(filter);
-                    if (taskDirs != null) {
-                        taskDirectories.addAll(Arrays.stream(taskDirs)
-                            .map(f -> new TaskDirectory(f, namedTopology)).collect(Collectors.toList()));
-                    }
-                }
-            } else {
-                final File[] taskDirs =
-                    stateDir.listFiles(filter);
-                if (taskDirs != null) {
-                    taskDirectories.addAll(Arrays.stream(taskDirs)
-                                               .map(f -> new TaskDirectory(f, null)).collect(Collectors.toList()));
-                }
+            final File[] taskDirs =
+                stateDir.listFiles(filter);
+            if (taskDirs != null) {
+                taskDirectories.addAll(Arrays.stream(taskDirs)
+                                           .map(TaskDirectory::new).collect(Collectors.toList()));
             }
         }
 
         return taskDirectories;
-    }
-
-    private List<File> listNamedTopologyDirs() {
-        final File[] namedTopologyDirectories = stateDir.listFiles(f -> f.getName().startsWith("__") &&  f.getName().endsWith("__"));
-        return namedTopologyDirectories != null ? Arrays.asList(namedTopologyDirectories) : Collections.emptyList();
-    }
-
-    private String parseNamedTopologyFromDirectory(final String dirName) {
-        return dirName.substring(2, dirName.length() - 2);
     }
 
     private FileLock tryLock(final FileChannel channel) throws IOException {
@@ -855,19 +778,13 @@ public class StateDirectory implements AutoCloseable {
 
     public static class TaskDirectory {
         private final File file;
-        private final String namedTopology; // may be null if hasNamedTopologies = false
 
-        TaskDirectory(final File file, final String namedTopology) {
+        TaskDirectory(final File file) {
             this.file = file;
-            this.namedTopology = namedTopology;
         }
 
         public File file() {
             return file;
-        }
-
-        public String namedTopology() {
-            return namedTopology;
         }
 
         @Override
@@ -879,13 +796,12 @@ public class StateDirectory implements AutoCloseable {
                 return false;
             }
             final TaskDirectory that = (TaskDirectory) o;
-            return file.equals(that.file) &&
-                Objects.equals(namedTopology, that.namedTopology);
+            return file.equals(that.file);
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(file, namedTopology);
+            return file.hashCode();
         }
     }
 

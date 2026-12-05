@@ -17,26 +17,133 @@
 
 package org.apache.kafka.common.security.oauthbearer;
 
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.security.oauthbearer.internals.secured.AccessTokenBuilder;
 import org.apache.kafka.common.security.oauthbearer.internals.secured.CloseableVerificationKeyResolver;
+import org.apache.kafka.common.security.oauthbearer.internals.secured.VerificationKeyResolverFactory;
+import org.apache.kafka.common.utils.LogCaptureAppender;
 
+import org.apache.logging.log4j.Level;
 import org.jose4j.jwk.PublicJsonWebKey;
 import org.jose4j.jws.AlgorithmIdentifiers;
 import org.jose4j.lang.InvalidAlgorithmException;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 
+import javax.security.auth.login.AppConfigurationEntry;
+
+import static org.apache.kafka.common.config.SaslConfigs.SASL_OAUTHBEARER_EXPECTED_ISSUER;
+import static org.apache.kafka.common.config.internals.BrokerSecurityConfigs.ALLOWED_SASL_OAUTHBEARER_URLS_CONFIG;
 import static org.apache.kafka.common.security.oauthbearer.OAuthBearerLoginModule.OAUTHBEARER_MECHANISM;
+import static org.apache.kafka.test.TestUtils.tempFile;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 public class BrokerJwtValidatorTest extends JwtValidatorTest {
+
+    private static final String ATTACKER_ISSUER = "https://evil.example/";
+
+    private static final String EXPECTED_ISSUER = "https://legit.example/";
+
+    private static final String ATTACKER_AUDIENCE = "https://evil.example/other-service";
+
+    private static final String EXPECTED_AUDIENCE = "https://legit.example/other-service";
+
+    @AfterEach
+    public void tearDown() {
+        System.clearProperty(ALLOWED_SASL_OAUTHBEARER_URLS_CONFIG);
+    }
 
     @Override
     protected JwtValidator createJwtValidator(AccessTokenBuilder builder) {
         CloseableVerificationKeyResolver resolver = (jws, nestingContext) -> builder.jwk().getKey();
-        return new BrokerJwtValidator(resolver);
+        return createBrokerJwtValidator(resolver);
+    }
+
+    private static BrokerJwtValidator createBrokerJwtValidator(CloseableVerificationKeyResolver resolver) {
+        return new BrokerJwtValidator() {
+            @Override
+            CloseableVerificationKeyResolver createCloseableVerificationKeyResolver(Map<String, ?> configs,
+                                                                                   String saslMechanism,
+                                                                                   List<AppConfigurationEntry> jaasConfigEntries) {
+                return resolver;
+            }
+        };
+    }
+
+    @Test
+    public void testCloseReleasesFactoryCreatedVerificationKeyResolver() throws Exception {
+        String file = tempFile("{\"keys\":[]}").toURI().toString();
+        System.setProperty(ALLOWED_SASL_OAUTHBEARER_URLS_CONFIG, file);
+        Map<String, ?> saslConfigs = getSaslConfigs(Map.of(
+                SaslConfigs.SASL_OAUTHBEARER_JWKS_ENDPOINT_URL, file,
+                SASL_OAUTHBEARER_EXPECTED_ISSUER, EXPECTED_ISSUER,
+                SaslConfigs.SASL_OAUTHBEARER_EXPECTED_AUDIENCE, List.of(EXPECTED_AUDIENCE)));
+
+        BrokerJwtValidator validator = new BrokerJwtValidator();
+        validator.configure(saslConfigs, OAUTHBEARER_MECHANISM, getJaasConfigEntries());
+
+        CloseableVerificationKeyResolver shared = VerificationKeyResolverFactory.get(saslConfigs, OAUTHBEARER_MECHANISM, getJaasConfigEntries());
+        shared.close();
+
+        // The validator still holds its reference, so the resolver stays cached.
+        try (CloseableVerificationKeyResolver resolver = VerificationKeyResolverFactory.get(saslConfigs, OAUTHBEARER_MECHANISM, getJaasConfigEntries())) {
+            assertSame(shared, resolver);
+        }
+
+        validator.close();
+
+        // Closing the validator releases the last reference. The factory should return a new resolver.
+        try (CloseableVerificationKeyResolver resolver = VerificationKeyResolverFactory.get(saslConfigs, OAUTHBEARER_MECHANISM, getJaasConfigEntries())) {
+            assertNotSame(shared, resolver);
+        }
+    }
+
+    @Test
+    public void testCloseReleasesVerificationKeyResolverOnlyOnce() throws Exception {
+        CloseableVerificationKeyResolver resolver = mock(CloseableVerificationKeyResolver.class);
+        BrokerJwtValidator validator = createBrokerJwtValidator(resolver);
+        validator.configure(getSaslConfigs(Map.of(
+                        SASL_OAUTHBEARER_EXPECTED_ISSUER, EXPECTED_ISSUER,
+                        SaslConfigs.SASL_OAUTHBEARER_EXPECTED_AUDIENCE, List.of(EXPECTED_AUDIENCE))),
+                OAUTHBEARER_MECHANISM, getJaasConfigEntries());
+
+        validator.close();
+        validator.close();
+
+        // Releasing the shared resolver twice would close it while other validators still use it.
+        verify(resolver, times(1)).close();
+    }
+
+    @Test
+    public void testCloseReleasesVerificationKeyResolverAfterConfigureFails() throws Exception {
+        CloseableVerificationKeyResolver resolver = mock(CloseableVerificationKeyResolver.class);
+        KafkaException error = new KafkaException("Could not refresh JWKS");
+        doThrow(error).when(resolver).configure(any(), any(), any());
+        BrokerJwtValidator validator = createBrokerJwtValidator(resolver);
+        Map<String, ?> saslConfigs = getSaslConfigs(Map.of(
+                SASL_OAUTHBEARER_EXPECTED_ISSUER, EXPECTED_ISSUER,
+                SaslConfigs.SASL_OAUTHBEARER_EXPECTED_AUDIENCE, List.of(EXPECTED_AUDIENCE)));
+
+        assertSame(error, assertThrows(KafkaException.class,
+                () -> validator.configure(saslConfigs, OAUTHBEARER_MECHANISM, getJaasConfigEntries())));
+
+        // The caller closes the validator after configure() fails, which must release the resolver.
+        validator.close();
+        verify(resolver, times(1)).close();
     }
 
     @Test
@@ -69,10 +176,15 @@ public class BrokerJwtValidatorTest extends JwtValidatorTest {
             .jwk(jwk)
             .alg(AlgorithmIdentifiers.RSA_USING_SHA256)
             .addCustomClaim(subClaimName, subject)
+            .addCustomClaim("iss", EXPECTED_ISSUER)
+            .audience(EXPECTED_AUDIENCE)
             .subjectClaimName(subClaimName)
             .subject(null);
         JwtValidator validator = createJwtValidator(tokenBuilder);
-        Map<String, ?> saslConfigs = getSaslConfigs(SaslConfigs.SASL_OAUTHBEARER_SUB_CLAIM_NAME, subClaimName);
+        Map<String, ?> saslConfigs = getSaslConfigs(Map.of(
+            SaslConfigs.SASL_OAUTHBEARER_SUB_CLAIM_NAME, subClaimName,
+            SASL_OAUTHBEARER_EXPECTED_ISSUER, EXPECTED_ISSUER,
+            SaslConfigs.SASL_OAUTHBEARER_EXPECTED_AUDIENCE, List.of(EXPECTED_AUDIENCE)));
         validator.configure(saslConfigs, OAUTHBEARER_MECHANISM, getJaasConfigEntries());
 
         // Validation should succeed (e.g. signature verification) even if sub claim is missing
@@ -81,10 +193,196 @@ public class BrokerJwtValidatorTest extends JwtValidatorTest {
         assertEquals(subject, token.principalName());
     }
 
+    @Test
+    public void testRejectMissingIssuerClaimWhenExpectedIssuerSet() throws Exception {
+        PublicJsonWebKey jwk = createRsaJwk();
+        AccessTokenBuilder builder = new AccessTokenBuilder()
+                .jwk(jwk)
+                .alg(AlgorithmIdentifiers.RSA_USING_SHA256)
+                .audience(EXPECTED_AUDIENCE);   // valid audience, but no iss claim is set
+        String accessToken = builder.build();
+
+        CloseableVerificationKeyResolver resolver = (jws, nestingContext) -> jwk.getKey();
+        BrokerJwtValidator validator = createBrokerJwtValidator(resolver);
+        Map<String, ?> saslConfigs = getSaslConfigs(Map.of(
+                SASL_OAUTHBEARER_EXPECTED_ISSUER, EXPECTED_ISSUER,
+                SaslConfigs.SASL_OAUTHBEARER_EXPECTED_AUDIENCE, List.of(EXPECTED_AUDIENCE)));
+        validator.configure(saslConfigs, OAUTHBEARER_MECHANISM, getJaasConfigEntries());
+
+        // With an expected issuer configured, jose4j requires the "iss" claim to be present; a token without it
+        // must be rejected at validation time rather than silently accepted.
+        JwtValidatorException e = assertThrows(JwtValidatorException.class,
+                () -> validator.validate(accessToken));
+        assertErrorMessageContains(e.getMessage(), EXPECTED_ISSUER);
+    }
+
+    @Test
+    public void testConfigureFailsWhenExpectedIssuerUnset() throws Exception {
+        PublicJsonWebKey jwk = createRsaJwk();
+        CloseableVerificationKeyResolver resolver = (jws, nestingContext) -> jwk.getKey();
+        BrokerJwtValidator validator = createBrokerJwtValidator(resolver);
+        assertThrowsWithMessage(ConfigException.class,
+                () -> validator.configure(
+                        getSaslConfigs(SaslConfigs.SASL_OAUTHBEARER_EXPECTED_AUDIENCE, List.of(EXPECTED_AUDIENCE)),
+                        OAUTHBEARER_MECHANISM, getJaasConfigEntries()),
+                SASL_OAUTHBEARER_EXPECTED_ISSUER);
+    }
+
+    @Test
+    public void testExpectedIssuerSet() throws Exception {
+        PublicJsonWebKey jwk = createRsaJwk();
+        AccessTokenBuilder builder = new AccessTokenBuilder()
+                .jwk(jwk)
+                .alg(AlgorithmIdentifiers.RSA_USING_SHA256)
+                .addCustomClaim("iss", ATTACKER_ISSUER)
+                .audience(EXPECTED_AUDIENCE);
+        String accessToken = builder.build();
+
+        CloseableVerificationKeyResolver resolver = (jws, nestingContext) -> jwk.getKey();
+        BrokerJwtValidator validator = createBrokerJwtValidator(resolver);
+        Map<String, ?> saslConfigs = getSaslConfigs(Map.of(
+                SASL_OAUTHBEARER_EXPECTED_ISSUER, EXPECTED_ISSUER,
+                SaslConfigs.SASL_OAUTHBEARER_EXPECTED_AUDIENCE, List.of(EXPECTED_AUDIENCE)));
+        validator.configure(saslConfigs, OAUTHBEARER_MECHANISM, getJaasConfigEntries());
+
+        JwtValidatorException e = assertThrows(JwtValidatorException.class,
+                () -> validator.validate(accessToken));
+        // jose4j reports the issuer mismatch; the message includes the offending issuer value
+        assertErrorMessageContains(e.getMessage(), ATTACKER_ISSUER);
+    }
+
+    @Test
+    public void testConfigureFailsWhenExpectedAudienceUnset() throws Exception {
+        PublicJsonWebKey jwk = createRsaJwk();
+        CloseableVerificationKeyResolver resolver = (jws, nestingContext) -> jwk.getKey();
+        BrokerJwtValidator validator = createBrokerJwtValidator(resolver);
+        assertThrowsWithMessage(ConfigException.class,
+                () -> validator.configure(
+                        getSaslConfigs(SASL_OAUTHBEARER_EXPECTED_ISSUER, EXPECTED_ISSUER),
+                        OAUTHBEARER_MECHANISM, getJaasConfigEntries()),
+                SaslConfigs.SASL_OAUTHBEARER_EXPECTED_AUDIENCE);
+    }
+
+    @Test
+    public void testRejectWrongAudienceWhenExpectedAudienceSet() throws Exception {
+        PublicJsonWebKey jwk = createRsaJwk();
+        AccessTokenBuilder builder = new AccessTokenBuilder()
+                .jwk(jwk)
+                .alg(AlgorithmIdentifiers.RSA_USING_SHA256)
+                .addCustomClaim("iss", EXPECTED_ISSUER)
+                .audience(ATTACKER_AUDIENCE);
+        String accessToken = builder.build();
+
+        CloseableVerificationKeyResolver resolver = (jws, nestingContext) -> jwk.getKey();
+        BrokerJwtValidator validator = createBrokerJwtValidator(resolver);
+        Map<String, ?> saslConfigs = getSaslConfigs(Map.of(
+                SASL_OAUTHBEARER_EXPECTED_ISSUER, EXPECTED_ISSUER,
+                SaslConfigs.SASL_OAUTHBEARER_EXPECTED_AUDIENCE, List.of(EXPECTED_AUDIENCE)));
+        validator.configure(saslConfigs, OAUTHBEARER_MECHANISM, getJaasConfigEntries());
+
+        JwtValidatorException e = assertThrows(JwtValidatorException.class,
+                () -> validator.validate(accessToken));
+        // jose4j reports the audience mismatch; the message includes the offending audience value
+        assertErrorMessageContains(e.getMessage(), ATTACKER_AUDIENCE);
+    }
+
+    @Test
+    public void testAllowUnverifiedAudience() throws Exception {
+        PublicJsonWebKey jwk = createRsaJwk();
+        AccessTokenBuilder builder = new AccessTokenBuilder()
+                .jwk(jwk)
+                .alg(AlgorithmIdentifiers.RSA_USING_SHA256)
+                .addCustomClaim("iss", EXPECTED_ISSUER)
+                .audience(ATTACKER_AUDIENCE);   // an audience that matches no expected audience
+        String accessToken = builder.build();
+
+        CloseableVerificationKeyResolver resolver = (jws, nestingContext) -> jwk.getKey();
+        BrokerJwtValidator validator = createBrokerJwtValidator(resolver);
+        Map<String, ?> saslConfigs = getSaslConfigs(Map.of(
+                SASL_OAUTHBEARER_EXPECTED_ISSUER, EXPECTED_ISSUER,
+                SaslConfigs.SASL_OAUTHBEARER_ALLOW_UNVERIFIED_AUDIENCE, true));
+        validator.configure(saslConfigs, OAUTHBEARER_MECHANISM, getJaasConfigEntries());
+
+        OAuthBearerToken token = validator.validate(accessToken);
+        assertEquals(builder.subject(), token.principalName());
+    }
+
+    @Test
+    public void testAllowUnverifiedIssuer() throws Exception {
+        PublicJsonWebKey jwk = createRsaJwk();
+        AccessTokenBuilder builder = new AccessTokenBuilder()
+                .jwk(jwk)
+                .alg(AlgorithmIdentifiers.RSA_USING_SHA256)
+                .addCustomClaim("iss", ATTACKER_ISSUER)   // an issuer that matches no expected issuer
+                .audience(EXPECTED_AUDIENCE);
+        String accessToken = builder.build();
+
+        CloseableVerificationKeyResolver resolver = (jws, nestingContext) -> jwk.getKey();
+        BrokerJwtValidator validator = createBrokerJwtValidator(resolver);
+        Map<String, ?> saslConfigs = getSaslConfigs(Map.of(
+                SaslConfigs.SASL_OAUTHBEARER_EXPECTED_AUDIENCE, List.of(EXPECTED_AUDIENCE),
+                SaslConfigs.SASL_OAUTHBEARER_ALLOW_UNVERIFIED_ISSUER, true));
+        validator.configure(saslConfigs, OAUTHBEARER_MECHANISM, getJaasConfigEntries());
+
+        OAuthBearerToken token = validator.validate(accessToken);
+        assertEquals(builder.subject(), token.principalName());
+    }
+
+    @Test
+    public void testAllowUnverifiedIssuerAndAudience() throws Exception {
+        PublicJsonWebKey jwk = createRsaJwk();
+        AccessTokenBuilder builder = new AccessTokenBuilder()
+                .jwk(jwk)
+                .alg(AlgorithmIdentifiers.RSA_USING_SHA256)
+                .addCustomClaim("iss", ATTACKER_ISSUER)   // neither the issuer nor the audience matches anything expected
+                .audience(ATTACKER_AUDIENCE);
+        String accessToken = builder.build();
+
+        CloseableVerificationKeyResolver resolver = (jws, nestingContext) -> jwk.getKey();
+        BrokerJwtValidator validator = createBrokerJwtValidator(resolver);
+        // Neither expected.issuer nor expected.audience is set; both opt-outs are enabled so configuration succeeds.
+        Map<String, ?> saslConfigs = getSaslConfigs(Map.of(
+                SaslConfigs.SASL_OAUTHBEARER_ALLOW_UNVERIFIED_ISSUER, true,
+                SaslConfigs.SASL_OAUTHBEARER_ALLOW_UNVERIFIED_AUDIENCE, true));
+
+        try (LogCaptureAppender appender = LogCaptureAppender.createAndRegister(BrokerJwtValidator.class)) {
+            appender.setClassLogger(BrokerJwtValidator.class, Level.WARN);
+            validator.configure(saslConfigs, OAUTHBEARER_MECHANISM, getJaasConfigEntries());
+
+            // Each opt-out path must log a WARN naming the config that disabled the check, so the weakened
+            // posture is visible in the broker logs.
+            List<String> warnings = appender.getMessages(Level.WARN);
+            assertTrue(warnings.stream().anyMatch(m -> m.contains(SaslConfigs.SASL_OAUTHBEARER_ALLOW_UNVERIFIED_ISSUER)),
+                    "Expected a WARN mentioning " + SaslConfigs.SASL_OAUTHBEARER_ALLOW_UNVERIFIED_ISSUER + ", got " + warnings);
+            assertTrue(warnings.stream().anyMatch(m -> m.contains(SaslConfigs.SASL_OAUTHBEARER_ALLOW_UNVERIFIED_AUDIENCE)),
+                    "Expected a WARN mentioning " + SaslConfigs.SASL_OAUTHBEARER_ALLOW_UNVERIFIED_AUDIENCE + ", got " + warnings);
+        }
+
+        // With both opt-outs in effect, a token whose issuer and audience match nothing configured is still accepted.
+        OAuthBearerToken token = validator.validate(accessToken);
+        assertEquals(builder.subject(), token.principalName());
+    }
+
+    @Test
+    public void testConfigureFailsWhenNeitherExpectedSet() throws Exception {
+        PublicJsonWebKey jwk = createRsaJwk();
+        CloseableVerificationKeyResolver resolver = (jws, nestingContext) -> jwk.getKey();
+        BrokerJwtValidator validator = createBrokerJwtValidator(resolver);
+        // With neither expected value set and no opt-out, configuration must fail fast. The audience guard runs
+        // first, so its message is the one that surfaces.
+        assertThrowsWithMessage(ConfigException.class,
+                () -> validator.configure(getSaslConfigs(), OAUTHBEARER_MECHANISM, getJaasConfigEntries()),
+                SaslConfigs.SASL_OAUTHBEARER_EXPECTED_AUDIENCE);
+    }
+
     private void testEncryptionAlgorithm(PublicJsonWebKey jwk, String alg) throws Exception {
-        AccessTokenBuilder builder = new AccessTokenBuilder().jwk(jwk).alg(alg);
+        AccessTokenBuilder builder = new AccessTokenBuilder().jwk(jwk).alg(alg)
+                .addCustomClaim("iss", EXPECTED_ISSUER).audience(EXPECTED_AUDIENCE);
         JwtValidator validator = createJwtValidator(builder);
-        validator.configure(getSaslConfigs(), OAUTHBEARER_MECHANISM, getJaasConfigEntries());
+        validator.configure(getSaslConfigs(Map.of(
+                        SASL_OAUTHBEARER_EXPECTED_ISSUER, EXPECTED_ISSUER,
+                        SaslConfigs.SASL_OAUTHBEARER_EXPECTED_AUDIENCE, List.of(EXPECTED_AUDIENCE))),
+                OAUTHBEARER_MECHANISM, getJaasConfigEntries());
         String accessToken = builder.build();
         OAuthBearerToken token = validator.validate(accessToken);
 

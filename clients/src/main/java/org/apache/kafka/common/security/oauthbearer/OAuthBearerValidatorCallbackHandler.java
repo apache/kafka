@@ -17,6 +17,7 @@
 
 package org.apache.kafka.common.security.oauthbearer;
 
+import org.apache.kafka.common.annotation.InterfaceAudience;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.security.auth.AuthenticateCallbackHandler;
@@ -95,6 +96,7 @@ import static org.apache.kafka.common.security.oauthbearer.internals.secured.Con
  * </p>
  */
 
+@InterfaceAudience.Public
 public class OAuthBearerValidatorCallbackHandler implements AuthenticateCallbackHandler {
 
     private static final Logger log = LoggerFactory.getLogger(OAuthBearerValidatorCallbackHandler.class);
@@ -123,6 +125,16 @@ public class OAuthBearerValidatorCallbackHandler implements AuthenticateCallback
                 SaslConfigs.SASL_OAUTHBEARER_JWKS_ENDPOINT_URL,
                 SaslConfigs.SASL_OAUTHBEARER_JWKS_ENDPOINT_URL,
                 SaslConfigs.SASL_OAUTHBEARER_JWT_VALIDATOR_CLASS));
+        }
+
+        if (validator instanceof ClientJwtValidator) {
+            Utils.closeQuietly(validator, "JWT validator");
+            throw new ConfigException(String.format(
+                "The OAuth validator for the broker cannot use \"%s\" because it does not verify JWT signatures." +
+                " Set \"%s\" to a signature-verifying validator, such as \"%s\".",
+                ClientJwtValidator.class.getName(),
+                SaslConfigs.SASL_OAUTHBEARER_JWT_VALIDATOR_CLASS,
+                BrokerJwtValidator.class.getName()));
         }
 
         jwtValidator = validator;

@@ -101,6 +101,7 @@ import org.apache.kafka.metadata.SupportedConfigChecker;
 import org.apache.kafka.metadata.bootstrap.BootstrapMetadata;
 import org.apache.kafka.metadata.util.BatchFileWriter;
 import org.apache.kafka.raft.Batch;
+import org.apache.kafka.raft.KRaftConfigs;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
 import org.apache.kafka.server.common.EligibleLeaderReplicasVersion;
 import org.apache.kafka.server.common.Feature;
@@ -117,6 +118,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -854,7 +856,8 @@ public class QuorumControllerTest {
             alterPartitionRequest.topics().add(topicData);
 
             active.alterPartition(ANONYMOUS_CONTEXT, new AlterPartitionRequest
-                .Builder(alterPartitionRequest).build(ApiKeys.ALTER_PARTITION.oldestVersion()).data()).get();
+                .Builder(alterPartitionRequest, ApiKeys.ALTER_PARTITION.requestHeaderVersion(ApiKeys.ALTER_PARTITION.oldestVersion()))
+                .build(ApiKeys.ALTER_PARTITION.oldestVersion()).data()).get();
 
             AtomicLong lastHeartbeatMs = new AtomicLong(getMonotonicMs(active.time()));
             sendBrokerHeartbeatToUnfenceBrokers(active, allBrokers, brokerEpochs);
@@ -1405,6 +1408,36 @@ public class QuorumControllerTest {
     }
 
     @Test
+    public void testUnregisterControllerInVoterSet() throws Throwable {
+        try (
+            MockRaftClientTestEnv clientEnv = new MockRaftClientTestEnv.Builder(1).build();
+            QuorumControllerTestEnv controlEnv = new QuorumControllerTestEnv.Builder(clientEnv).
+                setControllerBuilderInitializer(builder ->
+                    builder.setQuorumFeatures(new QuorumFeatures(
+                        0,
+                        QuorumFeatures.defaultSupportedFeatureMap(true),
+                        () -> Set.of(0, 1)))).
+                build()
+        ) {
+            QuorumController active = controlEnv.activeController();
+
+            // Controller 0 and 1 are part of the voter set
+            assertEquals("Cannot unregister controller 0 because it is part of the voter set.",
+                assertThrows(ExecutionException.class,
+                    () -> active.unregisterController(ANONYMOUS_CONTEXT, 0).get()).getCause().getMessage());
+
+            assertEquals("Cannot unregister controller 1 because it is part of the voter set.",
+                    assertThrows(ExecutionException.class,
+                            () -> active.unregisterController(ANONYMOUS_CONTEXT, 1).get()).getCause().getMessage());
+
+            // Controller 2 is not part of the voter set, so the voter set check passes
+            assertEquals("Controller ID 2 is not currently registered.",
+                assertThrows(ExecutionException.class,
+                    () -> active.unregisterController(ANONYMOUS_CONTEXT, 2).get()).getCause().getMessage());
+        }
+    }
+
+    @Test
     public void testIsNodeIdRegisteredWithDynamicQuorum() throws Throwable {
         try (
             MockRaftClientTestEnv clientEnv = new MockRaftClientTestEnv.Builder(3).build();
@@ -1586,13 +1619,18 @@ public class QuorumControllerTest {
                 (short) 0);
     }
 
-    @Test
-    public void testAppendRecords() {
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2, 3, 4, 5, 10})
+    public void testAppendRecords(int maxRecordsPerBatch) {
         TestAppender appender = new TestAppender();
         assertEquals(5, QuorumController.appendRecords(log,
             ControllerResult.of(List.of(rec(0), rec(1), rec(2), rec(3), rec(4)), null),
-            2,
-            appender));
+            maxRecordsPerBatch,
+            batch -> {
+                assertFalse(batch.isEmpty(), "Raft appends must not be empty");
+                assertTrue(batch.size() <= maxRecordsPerBatch, "Batch exceeds the maximum record count");
+                return appender.apply(batch);
+            }));
     }
 
     @Test
@@ -1610,6 +1648,7 @@ public class QuorumControllerTest {
         SnapshotRegistry snapshotRegistry = new SnapshotRegistry(new LogContext());
         FeatureControlManager featureControlManager = new FeatureControlManager.Builder()
                 .setSnapshotRegistry(snapshotRegistry)
+                .setMaxRecordsPerBatch(KRaftConfigs.CONTROLLER_MAX_RECORDS_PER_BATCH_DEFAULT)
                 .build();
         featureControlManager.replay(new FeatureLevelRecord()
             .setName(MetadataVersion.FEATURE_NAME)

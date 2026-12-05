@@ -21,7 +21,6 @@ import org.apache.kafka.common.acl.AccessControlEntry;
 import org.apache.kafka.common.acl.AclBinding;
 import org.apache.kafka.common.acl.AclOperation;
 import org.apache.kafka.common.acl.AclPermissionType;
-import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.CreateAclsRequestData;
 import org.apache.kafka.common.message.CreateAclsRequestData.AclCreation;
 import org.apache.kafka.common.message.CreateAclsResponseData;
@@ -60,7 +59,13 @@ public class CreateAclsRequest extends AbstractRequest {
 
     CreateAclsRequest(CreateAclsRequestData data, short version) {
         super(ApiKeys.CREATE_ACLS, version);
-        validate(data);
+        final boolean unknown = data.creations().stream().anyMatch(creation ->
+            creation.resourcePatternType() == PatternType.UNKNOWN.code()
+                || creation.resourceType() == ResourceType.UNKNOWN.code()
+                || creation.permissionType() == AclPermissionType.UNKNOWN.code()
+                || creation.operation() == AclOperation.UNKNOWN.code());
+        if (unknown)
+            throw new IllegalArgumentException("CreatableAcls contain unknown elements: " + data.creations());
         this.data = data;
     }
 
@@ -84,23 +89,6 @@ public class CreateAclsRequest extends AbstractRequest {
 
     public static CreateAclsRequest parse(Readable readable, short version) {
         return new CreateAclsRequest(new CreateAclsRequestData(readable, version), version);
-    }
-
-    private void validate(CreateAclsRequestData data) {
-        if (version() == 0) {
-            final boolean unsupported = data.creations().stream().anyMatch(creation ->
-                creation.resourcePatternType() != PatternType.LITERAL.code());
-            if (unsupported)
-                throw new UnsupportedVersionException("Version 0 only supports literal resource pattern types");
-        }
-
-        final boolean unknown = data.creations().stream().anyMatch(creation ->
-            creation.resourcePatternType() == PatternType.UNKNOWN.code()
-                || creation.resourceType() == ResourceType.UNKNOWN.code()
-                || creation.permissionType() == AclPermissionType.UNKNOWN.code()
-                || creation.operation() == AclOperation.UNKNOWN.code());
-        if (unknown)
-            throw new IllegalArgumentException("CreatableAcls contain unknown elements: " + data.creations());
     }
 
     public static AclBinding aclBinding(AclCreation acl) {

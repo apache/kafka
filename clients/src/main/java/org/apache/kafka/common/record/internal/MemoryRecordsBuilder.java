@@ -26,8 +26,9 @@ import org.apache.kafka.common.message.SnapshotHeaderRecord;
 import org.apache.kafka.common.message.VotersRecord;
 import org.apache.kafka.common.protocol.MessageUtil;
 import org.apache.kafka.common.record.TimestampType;
-import org.apache.kafka.common.utils.ByteBufferOutputStream;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.ByteBufferOutputStream;
+import org.apache.kafka.common.utils.internals.SingleByteBufferOutputStream;
 
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -198,7 +199,7 @@ public class MemoryRecordsBuilder implements AutoCloseable {
                                 boolean isControlBatch,
                                 int partitionLeaderEpoch,
                                 int writeLimit) {
-        this(new ByteBufferOutputStream(buffer), magic, compression, timestampType, baseOffset, logAppendTime,
+        this(new SingleByteBufferOutputStream(buffer), magic, compression, timestampType, baseOffset, logAppendTime,
                 producerId, producerEpoch, baseSequence, isTransactional, isControlBatch, partitionLeaderEpoch,
                 writeLimit);
     }
@@ -209,6 +210,14 @@ public class MemoryRecordsBuilder implements AutoCloseable {
 
     public int initialCapacity() {
         return bufferStream.initialCapacity();
+    }
+
+    /**
+     * The underlying output stream, exposed so the incremental strategy can manage its
+     * chunk-backed stream.
+     */
+    public ByteBufferOutputStream bufferStream() {
+        return bufferStream;
     }
 
     public double compressionRatio() {
@@ -815,11 +824,43 @@ public class MemoryRecordsBuilder implements AutoCloseable {
      * @return The estimated number of bytes written
      */
     private int estimatedBytesWritten() {
+        return estimatedBytesWritten(uncompressedRecordsSizeInBytes);
+    }
+
+    /**
+     * Returns the projected number of bytes the builder would write for the given uncompressed
+     * record bytes: exact for uncompressed, a ratio-aware estimate for compressed.
+     */
+    private int estimatedBytesWritten(int uncompressedSize) {
         if (compression.type() == CompressionType.NONE) {
-            return batchHeaderSizeInBytes + uncompressedRecordsSizeInBytes;
+            return batchHeaderSizeInBytes + uncompressedSize;
         } else {
-            // estimate the written bytes to the underlying byte buffer based on uncompressed written bytes
-            return batchHeaderSizeInBytes + (int) (uncompressedRecordsSizeInBytes * estimatedCompressionRatio * COMPRESSION_RATE_ESTIMATION_FACTOR);
+            return batchHeaderSizeInBytes + (int) (uncompressedSize * estimatedCompressionRatio * COMPRESSION_RATE_ESTIMATION_FACTOR);
+        }
+    }
+
+    /**
+     * Projected value of {@link #estimatedBytesWritten} after appending one more records with the
+     * given fields, using the same per-record size as {@link #hasRoomFor(long, byte[], byte[], Header[])}:
+     * the size the record will have as the next record of this batch. The two therefore agree on whether
+     * a record fits, and a record that {@hasRoomFor} accepts never extends past the write limit.
+     * Used by the incremental strategy to size mid-batch chunk extensions.
+     */
+    public int estimatedBytesWrittenAfter(long timestamp, byte[] key, byte[] value, Header[] headers) {
+        final int recordSize = nextRecordSizeInBytes(timestamp, wrapNullable(key), wrapNullable(value), headers);
+        return estimatedBytesWritten(uncompressedRecordsSizeInBytes + recordSize);
+    }
+
+    /**
+     * The uncompressed size the given record would have if appended as the next record of this batch.
+     */
+    public int nextRecordSizeInBytes(long timestamp, ByteBuffer keyBuffer, ByteBuffer valueBuffer, Header[] headers) {
+        if (magic < RecordBatch.MAGIC_VALUE_V2) {
+            return Records.LOG_OVERHEAD + LegacyRecord.recordSize(magic, keyBuffer, valueBuffer);
+        } else {
+            final int nextOffsetDelta = lastOffset == null ? 0 : (int) (lastOffset - baseOffset + 1);
+            final long timestampDelta = baseTimestamp == null ? 0 : timestamp - baseTimestamp;
+            return DefaultRecord.sizeInBytes(nextOffsetDelta, timestampDelta, keyBuffer, valueBuffer, headers);
         }
     }
 
@@ -854,17 +895,8 @@ public class MemoryRecordsBuilder implements AutoCloseable {
         if (numRecords == 0)
             return true;
 
-        final int recordSize;
-        if (magic < RecordBatch.MAGIC_VALUE_V2) {
-            recordSize = Records.LOG_OVERHEAD + LegacyRecord.recordSize(magic, key, value);
-        } else {
-            int nextOffsetDelta = lastOffset == null ? 0 : (int) (lastOffset - baseOffset + 1);
-            long timestampDelta = baseTimestamp == null ? 0 : timestamp - baseTimestamp;
-            recordSize = DefaultRecord.sizeInBytes(nextOffsetDelta, timestampDelta, key, value, headers);
-        }
-
         // Be conservative and not take compression of the new record into consideration.
-        return this.writeLimit >= estimatedBytesWritten() + recordSize;
+        return this.writeLimit >= estimatedBytesWritten() + nextRecordSizeInBytes(timestamp, key, value, headers);
     }
 
     /**

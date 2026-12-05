@@ -36,7 +36,7 @@ import org.apache.kafka.common.security.auth.{KafkaPrincipal, SecurityProtocol}
 import org.apache.kafka.common.security.scram.internals.ScramMechanism
 import org.apache.kafka.common.utils._
 import org.apache.kafka.common.utils.internals.{AppInfoParser, LogContext}
-import org.apache.kafka.network.{CallbackRequest, Request, RequestConvertToJson, ShutdownRequest, SocketServerConfigs, WakeupRequest}
+import org.apache.kafka.network.{CallbackRequest, NoOpResponse, Request, RequestConvertToJson, Response, SendResponse, ShutdownRequest, SocketServerConfigs, WakeupRequest}
 import org.apache.kafka.security.CredentialProvider
 import org.apache.kafka.server.{ApiVersionManager, SimpleApiVersionManager}
 import org.apache.kafka.server.common.{FinalizedFeatures, MetadataVersion}
@@ -60,7 +60,7 @@ import java.security.cert.X509Certificate
 import java.util
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent._
-import java.util.{Properties, Random}
+import java.util.{Optional, Properties, Random}
 import javax.net.ssl._
 import scala.collection.mutable
 import scala.collection.mutable.ArrayBuffer
@@ -161,10 +161,10 @@ class SocketServerTest {
   }
 
   def processRequest(channel: RequestChannel, request: Request): Unit = {
-    val byteBuffer = request.body(classOf[AbstractRequest]).serializeWithHeader(request.header)
+    val byteBuffer = request.body.serializeWithHeader(request.header)
     val send = new NetworkSend(request.context.connectionId, ByteBufferSend.sizePrefixed(byteBuffer))
     val headerLog = RequestConvertToJson.requestHeaderNode(request.header)
-    channel.sendResponse(new RequestChannel.SendResponse(request, send, Some(headerLog)))
+    channel.sendResponse(new SendResponse(request, send, Optional.of(headerLog)))
   }
 
   def processRequestNoOpResponse(channel: RequestChannel, request: Request): Unit = {
@@ -313,6 +313,35 @@ class SocketServerTest {
       ClientInformation.UNKNOWN_NAME_OR_VERSION,
       ClientInformation.UNKNOWN_NAME_OR_VERSION
     )
+  }
+
+  @Test
+  def testClientInformationRetainedAfterUnsupportedApiVersionsRequest(): Unit = {
+    val plainSocket = connect()
+    val clientId = "clientId"
+
+    // Send a valid ApiVersionsRequest to register the client information
+    sendRequest(plainSocket, apiVersionRequestBytes(clientId, ApiKeys.API_VERSIONS.latestVersion))
+    var receivedReq = receiveRequest(server.dataPlaneRequestChannel)
+    server.dataPlaneRequestChannel.sendNoOpResponse(receivedReq)
+
+    // Send an ApiVersionsRequest with an unsupported version, which is treated as v0
+    val request = new ApiVersionsRequest.Builder().build()
+    val header = new RequestHeader(ApiKeys.API_VERSIONS, Short.MaxValue, clientId, -1)
+    sendRequest(plainSocket, Utils.toArray(
+      RequestUtils.serialize(header.data, header.headerVersion, request.data, request.version)))
+    receivedReq = receiveRequest(server.dataPlaneRequestChannel)
+    assertTrue(receivedReq.body(classOf[ApiVersionsRequest]).hasUnsupportedRequestVersion)
+    server.dataPlaneRequestChannel.sendNoOpResponse(receivedReq)
+
+    // The client information from the valid request is retained
+    sendRequest(plainSocket, producerRequestBytes())
+    receivedReq = receiveRequest(server.dataPlaneRequestChannel)
+    assertEquals("apache-kafka-java", receivedReq.context.clientInformation.softwareName)
+    server.dataPlaneRequestChannel.sendNoOpResponse(receivedReq)
+
+    plainSocket.setSoLinger(true, 0)
+    plainSocket.close()
   }
 
   @Test
@@ -641,7 +670,7 @@ class SocketServerTest {
     // Mimic a primitive request handler that fetches the request from RequestChannel and place a response with a
     // throttled channel.
     val request = receiveRequest(server.dataPlaneRequestChannel)
-    val byteBuffer = request.body(classOf[AbstractRequest]).serializeWithHeader(request.header)
+    val byteBuffer = request.body.serializeWithHeader(request.header)
     val send = new NetworkSend(request.context.connectionId, ByteBufferSend.sizePrefixed(byteBuffer))
 
     val channelThrottlingCallback = new ThrottleCallback {
@@ -652,9 +681,9 @@ class SocketServerTest {
     val headerLog = RequestConvertToJson.requestHeaderNode(request.header)
     val response =
       if (!noOpResponse)
-        new RequestChannel.SendResponse(request, send, Some(headerLog))
+        new SendResponse(request, send, Optional.of(headerLog))
       else
-        new RequestChannel.NoOpResponse(request)
+        new NoOpResponse(request)
     server.dataPlaneRequestChannel.sendResponse(response)
 
     // Quota manager would call notifyThrottlingDone() on throttling completion. Simulate it if throttlingInProgress is
@@ -1098,13 +1127,13 @@ class SocketServerTest {
       val channel = overrideServer.dataPlaneRequestChannel
       val request = receiveRequest(channel)
 
-      val requestMetrics = channel.metrics(request.header.apiKey.name)
+      val requestMetrics = channel.metrics.get(request.header.apiKey.name)
       def totalTimeHistCount(): Long = requestMetrics.totalTimeHist.count
       val expectedTotalTimeCount = totalTimeHistCount() + 1
       val send = new NetworkSend(request.context.connectionId, ByteBufferSend.sizePrefixed(ByteBuffer.allocate(responseBufferSize)))
       val headerLog = new ObjectNode(JsonNodeFactory.instance)
       headerLog.set("response", new TextNode("someResponse"))
-      channel.sendResponse(new RequestChannel.SendResponse(request, send, Some(headerLog)))
+      channel.sendResponse(new SendResponse(request, send, Optional.of(headerLog)))
 
       TestUtils.waitUntilTrue(() => totalTimeHistCount() == expectedTotalTimeCount,
         s"request metrics not updated, expected: $expectedTotalTimeCount, actual: ${totalTimeHistCount()}")
@@ -1170,7 +1199,7 @@ class SocketServerTest {
       TestUtils.waitUntilTrue(() => overrideServer.dataPlaneAcceptor(listener).get.processors(request.processor).channel(request.context.connectionId).isEmpty,
         s"Idle connection `${request.context.connectionId}` was not closed by selector")
 
-      val requestMetrics = channel.metrics(request.header.apiKey.name)
+      val requestMetrics = channel.metrics.get(request.header.apiKey.name)
       def totalTimeHistCount(): Long = requestMetrics.totalTimeHist.count
       val expectedTotalTimeCount = totalTimeHistCount() + 1
 
@@ -1189,9 +1218,9 @@ class SocketServerTest {
     server.stopProcessingRequests()
     val version = ApiKeys.PRODUCE.latestVersion
     val version2 = (version - 1).toShort
-    for (_ <- 0 to 1) server.dataPlaneRequestChannel.metrics(ApiKeys.PRODUCE.name).requestRate(version).mark()
-    server.dataPlaneRequestChannel.metrics(ApiKeys.PRODUCE.name).requestRate(version2).mark()
-    assertEquals(2, server.dataPlaneRequestChannel.metrics(ApiKeys.PRODUCE.name).requestRate(version).count())
+    for (_ <- 0 to 1) server.dataPlaneRequestChannel.metrics.get(ApiKeys.PRODUCE.name).requestRate(version).mark()
+    server.dataPlaneRequestChannel.metrics.get(ApiKeys.PRODUCE.name).requestRate(version2).mark()
+    assertEquals(2, server.dataPlaneRequestChannel.metrics.get(ApiKeys.PRODUCE.name).requestRate(version).count())
     server.dataPlaneRequestChannel.updateErrorMetrics(ApiKeys.PRODUCE, Map(Errors.NONE -> 1))
     val nonZeroMeters = Map(s"kafka.network:type=RequestMetrics,name=RequestsPerSec,request=Produce,version=$version" -> 2,
       s"kafka.network:type=RequestMetrics,name=RequestsPerSec,request=Produce,version=$version2" -> 1,
@@ -2083,7 +2112,7 @@ class SocketServerTest {
       this.conn = Some(conn)
     }
 
-    override protected[network] def sendResponse(response: RequestChannel.Response, responseSend: Send): Unit = {
+    override protected[network] def sendResponse(response: Response, responseSend: Send): Unit = {
       this.conn.foreach(_.close())
       super.sendResponse(response, responseSend)
     }

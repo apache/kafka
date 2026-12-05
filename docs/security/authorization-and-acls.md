@@ -1,6 +1,6 @@
 ---
 title: Authorization and ACLs
-description: Authorization and ACLs
+description: Kafka authorization model and ACL management.
 weight: 5
 tags: ['kafka', 'docs']
 aliases: 
@@ -765,6 +765,23 @@ Topic
 <td>
 
 Regular Kafka consumers need READ permission on each partition they are fetching.
+</td> </tr>  
+<tr>  
+<td>
+
+LIST_OFFSETS (2)
+</td>  
+<td>
+
+ClusterAction
+</td>  
+<td>
+
+Cluster
+</td>  
+<td>
+
+A follower must have ClusterAction on the Cluster resource in order to list offsets with a replica id.
 </td> </tr>  
 <tr>  
 <td>
@@ -2733,6 +2750,23 @@ Read
 <td>
 
 Topic
+</td>  
+<td>
+
+
+</td> </tr>  
+<tr>  
+<td>
+
+UNREGISTER_CONTROLLER (94)
+</td>  
+<td>
+
+Alter
+</td>  
+<td>
+
+Cluster
 </td>  
 <td>
 

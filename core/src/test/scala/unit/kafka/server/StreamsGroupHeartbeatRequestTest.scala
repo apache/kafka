@@ -22,25 +22,33 @@ import org.apache.kafka.common.config.ConfigResource
 import org.apache.kafka.common.message.{StreamsGroupHeartbeatRequestData, StreamsGroupHeartbeatResponseData}
 import org.apache.kafka.common.protocol.Errors
 import org.apache.kafka.common.test.ClusterInstance
-import org.apache.kafka.common.test.api.{ClusterConfigProperty, ClusterFeature, ClusterTest, ClusterTestDefaults, Type}
-import org.apache.kafka.coordinator.group.GroupCoordinatorConfig
-import org.apache.kafka.common.errors.UnsupportedVersionException
+import org.apache.kafka.common.test.api.{ClusterConfigProperty, ClusterFeature, ClusterTest, ClusterTestDefaults, ClusterTests, Type}
+import org.apache.kafka.coordinator.group.{GroupConfig, GroupCoordinatorConfig}
+import org.apache.kafka.coordinator.group.api.streams.assignor.{GroupAssignment, GroupSpec, MemberAssignment, TaskAssignor, TopologyDescriber}
+import org.apache.kafka.common.errors.{InvalidConfigurationException, UnsupportedVersionException}
 import org.apache.kafka.server.common.Feature
-import org.junit.jupiter.api.Assertions.{assertEquals, assertNotNull, assertNull, assertThrows, assertTrue}
+import org.junit.jupiter.api.Assertions.{assertEquals, assertNotNull, assertThrows, assertTrue}
 
+import java.util.concurrent.ExecutionException
 import scala.jdk.CollectionConverters._
 
 object StreamsGroupHeartbeatRequestTest {
+  // Regression coverage for KIP-1331: re-runs this entire suite with a topology description plugin
+  // configured, to prove its presence does not change ordinary (non-topology) heartbeat semantics.
   @ClusterTestDefaults(
     types = Array(Type.KRAFT),
     serverProperties = Array(
       new ClusterConfigProperty(key = GroupCoordinatorConfig.OFFSETS_TOPIC_PARTITIONS_CONFIG, value = "1"),
       new ClusterConfigProperty(key = GroupCoordinatorConfig.OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG, value = "1"),
       new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_INITIAL_REBALANCE_DELAY_MS_CONFIG, value = "0"),
-      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "0")
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "0"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "false"),
+      new ClusterConfigProperty(
+        key = GroupCoordinatorConfig.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_PLUGIN_CLASS_CONFIG,
+        value = "org.apache.kafka.server.streams.InMemoryTopologyDescriptionPlugin")
     )
   )
-  class WithAssignmentBatchingDisabledTest(cluster: ClusterInstance) extends StreamsGroupHeartbeatRequestTest(cluster) {
+  class WithTopologyDescriptionPluginEnabledTest(cluster: ClusterInstance) extends StreamsGroupHeartbeatRequestTest(cluster) {
   }
 }
 
@@ -49,10 +57,16 @@ object StreamsGroupHeartbeatRequestTest {
   serverProperties = Array(
     new ClusterConfigProperty(key = GroupCoordinatorConfig.OFFSETS_TOPIC_PARTITIONS_CONFIG, value = "1"),
     new ClusterConfigProperty(key = GroupCoordinatorConfig.OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG, value = "1"),
-    new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_INITIAL_REBALANCE_DELAY_MS_CONFIG, value = "0")
+    new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_INITIAL_REBALANCE_DELAY_MS_CONFIG, value = "0"),
+    new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "0"),
+    new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "false")
   )
 )
 class StreamsGroupHeartbeatRequestTest(cluster: ClusterInstance) extends GroupCoordinatorBaseRequestTest(cluster) {
+
+  protected def isStreamsAssignorOffloadEnabled: Boolean = {
+    cluster.brokers.values.stream.allMatch(b => b.config.groupCoordinatorConfig.streamsGroupAssignorOffloadEnable)
+  }
 
   @ClusterTest
   def testStreamsGroupHeartbeatWithInvalidAPIVersion(): Unit = {
@@ -137,7 +151,24 @@ class StreamsGroupHeartbeatRequestTest(cluster: ClusterInstance) extends GroupCo
     assertEquals(expectedResponse, streamsGroupHeartbeatResponse)
   }
 
-  @ClusterTest
+  @ClusterTests(Array(
+    new ClusterTest(serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "0"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "false")
+    )),
+    new ClusterTest(serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "1000"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "false")
+    )),
+    new ClusterTest(serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "0"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "true")
+    )),
+    new ClusterTest(serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "1000"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "true")
+    ))
+  ))
   def testStreamsGroupHeartbeatIsAccessibleWhenNewGroupCoordinatorIsEnabledTopicNotExistFirst(): Unit = {
     val admin = cluster.admin()
     val memberId = "test-member"
@@ -173,6 +204,23 @@ class StreamsGroupHeartbeatRequestTest(cluster: ClusterInstance) extends GroupCo
       // Verify the response
       assertNotNull(streamsGroupHeartbeatResponse, "StreamsGroupHeartbeatResponse should not be null")
       assertEquals(memberId, streamsGroupHeartbeatResponse.memberId())
+
+      // When assignor offload is enabled, the initial assignment is available in a later heartbeat.
+      if (isStreamsAssignorOffloadEnabled) {
+        assertEquals(1, streamsGroupHeartbeatResponse.memberEpoch())
+
+        TestUtils.waitUntilTrue(() => {
+          streamsGroupHeartbeatResponse = streamsGroupHeartbeat(
+            groupId = groupId,
+            memberId = memberId,
+            memberEpoch = streamsGroupHeartbeatResponse.memberEpoch(),
+          )
+          streamsGroupHeartbeatResponse.errorCode == Errors.NONE.code() &&
+            streamsGroupHeartbeatResponse.memberEpoch() > 1
+        }, "Did not receive initial assignment.")
+      }
+
+      // Verify the response
       assertEquals(2, streamsGroupHeartbeatResponse.memberEpoch())
       val expectedStatus = new StreamsGroupHeartbeatResponseData.Status()
         .setStatusCode(1)
@@ -223,7 +271,24 @@ class StreamsGroupHeartbeatRequestTest(cluster: ClusterInstance) extends GroupCo
     }
   }
 
-  @ClusterTest
+  @ClusterTests(Array(
+    new ClusterTest(serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "0"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "false")
+    )),
+    new ClusterTest(serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "1000"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "false")
+    )),
+    new ClusterTest(serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "0"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "true")
+    )),
+    new ClusterTest(serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "1000"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "true")
+    ))
+  ))
   def testStreamsGroupHeartbeatForMultipleMembers(): Unit = {
     val admin = cluster.admin()
     val memberId1 = "test-member-1"
@@ -275,9 +340,36 @@ class StreamsGroupHeartbeatRequestTest(cluster: ClusterInstance) extends GroupCo
         streamsGroupHeartbeatResponse1.errorCode == Errors.NONE.code()
       }, "First StreamsGroupHeartbeatRequest did not succeed within the timeout period.")
 
-      // Verify first member gets all tasks initially
+      // Verify the response
       assertNotNull(streamsGroupHeartbeatResponse1, "StreamsGroupHeartbeatResponse should not be null")
       assertEquals(memberId1, streamsGroupHeartbeatResponse1.memberId())
+
+      // When assignor offload is enabled, the initial assignment is available in a later heartbeat.
+      if (isStreamsAssignorOffloadEnabled) {
+        assertEquals(1, streamsGroupHeartbeatResponse1.memberEpoch())
+
+        TestUtils.waitUntilTrue(() => {
+          streamsGroupHeartbeatResponse1 = streamsGroupHeartbeat(
+            groupId = groupId,
+            memberId = memberId1,
+            memberEpoch = streamsGroupHeartbeatResponse1.memberEpoch(),
+            activeTasks = Option(streamsGroupHeartbeatResponse1)
+              .map(r => convertTaskIds(r.activeTasks()))
+              .getOrElse(List.empty),
+            standbyTasks = Option(streamsGroupHeartbeatResponse1)
+              .map(r => convertTaskIds(r.standbyTasks()))
+              .getOrElse(List.empty),
+            warmupTasks = Option(streamsGroupHeartbeatResponse1)
+              .map(r => convertTaskIds(r.warmupTasks()))
+              .getOrElse(List.empty),
+          )
+          streamsGroupHeartbeatResponse1.errorCode == Errors.NONE.code() &&
+            streamsGroupHeartbeatResponse1.activeTasks() != null &&
+            !streamsGroupHeartbeatResponse1.activeTasks().isEmpty
+        }, "Did not receive initial assignment.")
+      }
+
+      // Verify first member gets all tasks initially
       assertEquals(2, streamsGroupHeartbeatResponse1.memberEpoch())
       assertEquals(1, streamsGroupHeartbeatResponse1.activeTasks().size())
       assertEquals(3, streamsGroupHeartbeatResponse1.activeTasks().get(0).partitions().size())
@@ -615,7 +707,24 @@ class StreamsGroupHeartbeatRequestTest(cluster: ClusterInstance) extends GroupCo
     }
   }
 
-  @ClusterTest
+  @ClusterTests(Array(
+    new ClusterTest(serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "0"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "false")
+    )),
+    new ClusterTest(serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "1000"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "false")
+    )),
+    new ClusterTest(serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "0"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "true")
+    )),
+    new ClusterTest(serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "1000"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "true")
+    ))
+  ))
   def testDynamicGroupConfig(): Unit = {
     val admin = cluster.admin()
     val memberId1 = "test-member-1"
@@ -799,7 +908,7 @@ class StreamsGroupHeartbeatRequestTest(cluster: ClusterInstance) extends GroupCo
       val options3 = new org.apache.kafka.clients.admin.AlterConfigsOptions()
       admin.incrementalAlterConfigs(configChanges3, options3).all().get()
 
-      // Send heartbeats to trigger rebalance after config change
+      // Wait for standby tasks: heartbeats can echo the old assignment before the config change takes effect.
       TestUtils.waitUntilTrue(() => {
         streamsGroupHeartbeatResponse1 = streamsGroupHeartbeat(
           groupId = groupId,
@@ -811,8 +920,9 @@ class StreamsGroupHeartbeatRequestTest(cluster: ClusterInstance) extends GroupCo
           warmupTasks = List.empty
         )
         streamsGroupHeartbeatResponse1.errorCode == Errors.NONE.code() &&
-          streamsGroupHeartbeatResponse1.standbyTasks() != null
-      }, "First member heartbeat after config change did not succeed within the timeout period.")
+          streamsGroupHeartbeatResponse1.standbyTasks() != null &&
+          !streamsGroupHeartbeatResponse1.standbyTasks().isEmpty
+      }, "First member did not receive standby tasks after config change within the timeout period.")
 
       TestUtils.waitUntilTrue(() => {
         streamsGroupHeartbeatResponse2 = streamsGroupHeartbeat(
@@ -825,8 +935,9 @@ class StreamsGroupHeartbeatRequestTest(cluster: ClusterInstance) extends GroupCo
           warmupTasks = List.empty
         )
         streamsGroupHeartbeatResponse2.errorCode == Errors.NONE.code() &&
-          streamsGroupHeartbeatResponse2.standbyTasks() != null
-      }, "Second member heartbeat after config change did not succeed within the timeout period.")
+          streamsGroupHeartbeatResponse2.standbyTasks() != null &&
+          !streamsGroupHeartbeatResponse2.standbyTasks().isEmpty
+      }, "Second member did not receive standby tasks after config change within the timeout period.")
 
       // Verify that at least one member has active tasks
       val member1ActiveTasksNum = streamsGroupHeartbeatResponse1.activeTasks().size()
@@ -865,9 +976,225 @@ class StreamsGroupHeartbeatRequestTest(cluster: ClusterInstance) extends GroupCo
       }, "Member 2 did not pick up updated task.offset.interval.ms within the timeout period.")
 
       // Verify both members picked up change of `acceptable.recovery.lag`
-      assertEquals(5_000, streamsGroupHeartbeatResponse1.acceptableRecoveryLag(), "Member 1 should pickup acceptable.recovery.lag change")
-      assertEquals(5_000, streamsGroupHeartbeatResponse2.acceptableRecoveryLag(), "Member 2 should pickup acceptable.recovery.lag change")
+      TestUtils.waitUntilTrue(() => {
+        streamsGroupHeartbeatResponse1 = streamsGroupHeartbeat(
+          groupId = groupId,
+          memberId = memberId1,
+          memberEpoch = streamsGroupHeartbeatResponse1.memberEpoch()
+        )
+        streamsGroupHeartbeatResponse1.errorCode == Errors.NONE.code() &&
+          streamsGroupHeartbeatResponse1.acceptableRecoveryLag() == 5_000
+      }, "Member 1 did not pick up updated acceptable.recovery.lag within the timeout period.")
 
+      TestUtils.waitUntilTrue(() => {
+        streamsGroupHeartbeatResponse2 = streamsGroupHeartbeat(
+          groupId = groupId,
+          memberId = memberId2,
+          memberEpoch = streamsGroupHeartbeatResponse2.memberEpoch()
+        )
+        streamsGroupHeartbeatResponse2.errorCode == Errors.NONE.code() &&
+          streamsGroupHeartbeatResponse2.acceptableRecoveryLag() == 5_000
+      }, "Member 2 did not pick up updated acceptable.recovery.lag within the timeout period.")
+
+    } finally {
+      admin.close()
+    }
+  }
+
+  @ClusterTest
+  def testAlterRackAwareAssignmentTagsGroupConfig(): Unit = {
+    val admin = cluster.admin()
+    val groupId = "test-group"
+
+    try {
+      TestUtils.createOffsetsTopicWithAdmin(
+        admin = admin,
+        brokers = cluster.brokers.values().asScala.toSeq,
+        controllers = cluster.controllers().values().asScala.toSeq
+      )
+
+      val groupConfigResource = new ConfigResource(ConfigResource.Type.GROUP, groupId)
+
+      // Valid case: a list of distinct client tag keys is accepted.
+      val validAlterOp = new AlterConfigOp(
+        new ConfigEntry(GroupConfig.STREAMS_RACK_AWARE_ASSIGNMENT_TAGS_CONFIG, "zone,cluster"),
+        AlterConfigOp.OpType.SET
+      )
+      admin.incrementalAlterConfigs(
+        Map(groupConfigResource -> List(validAlterOp).asJavaCollection).asJava
+      ).all().get()
+
+      // Verify the config was persisted. Group config propagation is asynchronous, so wait for it.
+      TestUtils.waitUntilTrue(() => {
+        val describedConfigs = admin.describeConfigs(List(groupConfigResource).asJava).all().get()
+        val rackAwareTags = describedConfigs.get(groupConfigResource).get(GroupConfig.STREAMS_RACK_AWARE_ASSIGNMENT_TAGS_CONFIG)
+        rackAwareTags != null && rackAwareTags.value() == "zone,cluster"
+      }, s"${GroupConfig.STREAMS_RACK_AWARE_ASSIGNMENT_TAGS_CONFIG} was not updated to the expected value within the timeout period.")
+
+      // Invalid case: an empty tag key (here an empty element between commas) is rejected with INVALID_CONFIG.
+      val invalidAlterOp = new AlterConfigOp(
+        new ConfigEntry(GroupConfig.STREAMS_RACK_AWARE_ASSIGNMENT_TAGS_CONFIG, "zone,,cluster"),
+        AlterConfigOp.OpType.SET
+      )
+      val executionException = assertThrows(classOf[ExecutionException], () =>
+        admin.incrementalAlterConfigs(
+          Map(groupConfigResource -> List(invalidAlterOp).asJavaCollection).asJava
+        ).all().get()
+      )
+      assertTrue(executionException.getCause.isInstanceOf[InvalidConfigurationException],
+        s"Expected InvalidConfigurationException but got ${executionException.getCause}")
+
+      // The invalid alter is rejected at validation time, so the previously persisted valid value is unchanged.
+      val describedConfigsAfter = admin.describeConfigs(List(groupConfigResource).asJava).all().get()
+      assertEquals("zone,cluster",
+        describedConfigsAfter.get(groupConfigResource).get(GroupConfig.STREAMS_RACK_AWARE_ASSIGNMENT_TAGS_CONFIG).value())
+    } finally {
+      admin.close()
+    }
+  }
+
+  @ClusterTest
+  def testAlterStreamsAssignorNameGroupConfig(): Unit = {
+    val admin = cluster.admin()
+    val groupId = "test-group"
+
+    try {
+      TestUtils.createOffsetsTopicWithAdmin(
+        admin = admin,
+        brokers = cluster.brokers.values().asScala.toSeq,
+        controllers = cluster.controllers().values().asScala.toSeq
+      )
+
+      val groupConfigResource = new ConfigResource(ConfigResource.Type.GROUP, groupId)
+
+      // The config is unset by default, so it falls back to the broker's default assignor, which is
+      // the name of the first assignor of group.streams.assignors.
+      assertEquals("sticky", admin.describeConfigs(List(groupConfigResource).asJava).all().get()
+        .get(groupConfigResource).get(GroupConfig.STREAMS_ASSIGNOR_NAME_CONFIG).value())
+
+      // A name that is not registered on the broker is rejected with INVALID_CONFIG.
+      val invalidAlterOp = new AlterConfigOp(
+        new ConfigEntry(GroupConfig.STREAMS_ASSIGNOR_NAME_CONFIG, "does-not-exist"),
+        AlterConfigOp.OpType.SET
+      )
+      val executionException = assertThrows(classOf[ExecutionException], () =>
+        admin.incrementalAlterConfigs(
+          Map(groupConfigResource -> List(invalidAlterOp).asJavaCollection).asJava
+        ).all().get()
+      )
+      assertTrue(executionException.getCause.isInstanceOf[InvalidConfigurationException],
+        s"Expected InvalidConfigurationException but got ${executionException.getCause}")
+      assertTrue(executionException.getCause.getMessage.contains("'does-not-exist' is not a registered task assignor"),
+        s"Unexpected error message: ${executionException.getCause.getMessage}")
+    } finally {
+      admin.close()
+    }
+  }
+
+  @ClusterTest(
+    serverProperties = Array(
+      // The class name has to be spelled out because annotation values must be compile-time constants.
+      new ClusterConfigProperty(
+        key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNORS_CONFIG,
+        value = "sticky,kafka.server.CustomStreamsTaskAssignor"
+      )
+    )
+  )
+  def testAlterStreamsAssignorNameGroupConfigWithCustomAssignor(): Unit = {
+    val admin = cluster.admin()
+    val groupId = "test-group"
+
+    try {
+      TestUtils.createOffsetsTopicWithAdmin(
+        admin = admin,
+        brokers = cluster.brokers.values().asScala.toSeq,
+        controllers = cluster.controllers().values().asScala.toSeq
+      )
+
+      val groupConfigResource = new ConfigResource(ConfigResource.Type.GROUP, groupId)
+
+      // The config is unset, so it falls back to the broker's default assignor, which is the first
+      // entry of group.streams.assignors.
+      assertEquals("sticky", admin.describeConfigs(List(groupConfigResource).asJava).all().get()
+        .get(groupConfigResource).get(GroupConfig.STREAMS_ASSIGNOR_NAME_CONFIG).value())
+
+      // A custom assignor registered on the broker is selected by the name it reports, moving the group
+      // off the default. Group config propagation is asynchronous, so wait for it.
+      val validAlterOp = new AlterConfigOp(
+        new ConfigEntry(GroupConfig.STREAMS_ASSIGNOR_NAME_CONFIG, CustomStreamsTaskAssignor.NAME),
+        AlterConfigOp.OpType.SET
+      )
+      admin.incrementalAlterConfigs(
+        Map(groupConfigResource -> List(validAlterOp).asJavaCollection).asJava
+      ).all().get()
+
+      TestUtils.waitUntilTrue(() => {
+        val describedConfigs = admin.describeConfigs(List(groupConfigResource).asJava).all().get()
+        val assignorName = describedConfigs.get(groupConfigResource).get(GroupConfig.STREAMS_ASSIGNOR_NAME_CONFIG)
+        assignorName != null && assignorName.value() == CustomStreamsTaskAssignor.NAME
+      }, s"${GroupConfig.STREAMS_ASSIGNOR_NAME_CONFIG} was not updated to the expected value within the timeout period.")
+
+      // The custom assignor's class name is not a valid selector; only its name() is.
+      val classNameAlterOp = new AlterConfigOp(
+        new ConfigEntry(GroupConfig.STREAMS_ASSIGNOR_NAME_CONFIG, classOf[CustomStreamsTaskAssignor].getName),
+        AlterConfigOp.OpType.SET
+      )
+      val executionException = assertThrows(classOf[ExecutionException], () =>
+        admin.incrementalAlterConfigs(
+          Map(groupConfigResource -> List(classNameAlterOp).asJavaCollection).asJava
+        ).all().get()
+      )
+      assertTrue(executionException.getCause.isInstanceOf[InvalidConfigurationException],
+        s"Expected InvalidConfigurationException but got ${executionException.getCause}")
+
+      // The alter is rejected at validation time, so the group keeps the assignor it had selected.
+      assertEquals(CustomStreamsTaskAssignor.NAME, admin.describeConfigs(List(groupConfigResource).asJava).all().get()
+        .get(groupConfigResource).get(GroupConfig.STREAMS_ASSIGNOR_NAME_CONFIG).value())
+
+      // Deleting the config returns the group to the broker's default assignor.
+      val deleteAlterOp = new AlterConfigOp(
+        new ConfigEntry(GroupConfig.STREAMS_ASSIGNOR_NAME_CONFIG, ""),
+        AlterConfigOp.OpType.DELETE
+      )
+      admin.incrementalAlterConfigs(
+        Map(groupConfigResource -> List(deleteAlterOp).asJavaCollection).asJava
+      ).all().get()
+
+      TestUtils.waitUntilTrue(() => {
+        val describedConfigs = admin.describeConfigs(List(groupConfigResource).asJava).all().get()
+        describedConfigs.get(groupConfigResource).get(GroupConfig.STREAMS_ASSIGNOR_NAME_CONFIG).value() == "sticky"
+      }, s"${GroupConfig.STREAMS_ASSIGNOR_NAME_CONFIG} was not unset within the timeout period.")
+    } finally {
+      admin.close()
+    }
+  }
+
+  @ClusterTest(
+    serverProperties = Array(
+      // The class name has to be spelled out because annotation values must be compile-time constants.
+      new ClusterConfigProperty(
+        key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNORS_CONFIG,
+        value = "kafka.server.CustomStreamsTaskAssignor"
+      )
+    )
+  )
+  def testDescribeStreamsAssignorNameGroupConfigFallsBackToAssignorName(): Unit = {
+    val admin = cluster.admin()
+    val groupId = "test-group"
+
+    try {
+      TestUtils.createOffsetsTopicWithAdmin(
+        admin = admin,
+        brokers = cluster.brokers.values().asScala.toSeq,
+        controllers = cluster.controllers().values().asScala.toSeq
+      )
+
+      val groupConfigResource = new ConfigResource(ConfigResource.Type.GROUP, groupId)
+
+      // The default assignor is registered by class name, but the group config selects assignors by
+      // name, so the fallback is the assignor's name and not the configured class name.
+      assertEquals(CustomStreamsTaskAssignor.NAME, admin.describeConfigs(List(groupConfigResource).asJava).all().get()
+        .get(groupConfigResource).get(GroupConfig.STREAMS_ASSIGNOR_NAME_CONFIG).value())
     } finally {
       admin.close()
     }
@@ -986,7 +1313,24 @@ class StreamsGroupHeartbeatRequestTest(cluster: ClusterInstance) extends GroupCo
     }
   }
 
-  @ClusterTest
+  @ClusterTests(Array(
+    new ClusterTest(serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "0"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "false")
+    )),
+    new ClusterTest(serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "1000"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "false")
+    )),
+    new ClusterTest(serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "0"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "true")
+    )),
+    new ClusterTest(serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, value = "1000"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, value = "true")
+    ))
+  ))
   def testGroupCoordinatorChange(): Unit = {
     val admin = cluster.admin()
     val memberId = "test-member-1"
@@ -1038,8 +1382,28 @@ class StreamsGroupHeartbeatRequestTest(cluster: ClusterInstance) extends GroupCo
       // Verify the response for member
       assert(streamsGroupHeartbeatResponse != null, "StreamsGroupHeartbeatResponse should not be null")
       assertEquals(memberId, streamsGroupHeartbeatResponse.memberId())
+
+      // When assignor offload is enabled, the initial assignment is available in a later heartbeat.
+      if (isStreamsAssignorOffloadEnabled) {
+        assertEquals(1, streamsGroupHeartbeatResponse.memberEpoch())
+
+        TestUtils.waitUntilTrue(() => {
+          streamsGroupHeartbeatResponse = streamsGroupHeartbeat(
+            groupId = groupId,
+            memberId = memberId,
+            memberEpoch = streamsGroupHeartbeatResponse.memberEpoch(),
+          )
+          streamsGroupHeartbeatResponse.errorCode == Errors.NONE.code() &&
+            streamsGroupHeartbeatResponse.activeTasks() != null &&
+            !streamsGroupHeartbeatResponse.activeTasks().isEmpty
+        }, "Did not receive initial assignment.")
+      }
+
+      // Verify the response for member
       assertEquals(2, streamsGroupHeartbeatResponse.memberEpoch())
       assertNotNull(streamsGroupHeartbeatResponse.activeTasks())
+
+      val assignmentBeforeRestart = streamsGroupHeartbeatResponse.duplicate()
 
       // Restart the only running broker
       val broker = cluster.brokers().values().iterator().next()
@@ -1060,13 +1424,12 @@ class StreamsGroupHeartbeatRequestTest(cluster: ClusterInstance) extends GroupCo
         streamsGroupHeartbeatResponse.errorCode == Errors.NONE.code()
       }, "StreamsGroupHeartbeatRequest after broker restart did not succeed within the timeout period.")
 
-      // Verify the response. Epoch should not have changed and null assignments determine that no
-      // change in old assignment
+      // The epoch and assignment should be unchanged. Reporting all owned tasks echoes the assignment.
       assertEquals(memberId, streamsGroupHeartbeatResponse.memberId())
       assertEquals(2, streamsGroupHeartbeatResponse.memberEpoch())
-      assertNull(streamsGroupHeartbeatResponse.activeTasks())
-      assertNull(streamsGroupHeartbeatResponse.standbyTasks())
-      assertNull(streamsGroupHeartbeatResponse.warmupTasks())
+      assertEquals(assignmentBeforeRestart.activeTasks(), streamsGroupHeartbeatResponse.activeTasks())
+      assertEquals(assignmentBeforeRestart.standbyTasks(), streamsGroupHeartbeatResponse.standbyTasks())
+      assertEquals(assignmentBeforeRestart.warmupTasks(), streamsGroupHeartbeatResponse.warmupTasks())
 
     } finally {
       admin.close()
@@ -1205,4 +1568,18 @@ class StreamsGroupHeartbeatRequestTest(cluster: ClusterInstance) extends GroupCo
           ).asJava)
       ).asJava)
   }
+}
+
+object CustomStreamsTaskAssignor {
+  val NAME = "custom"
+}
+
+/**
+ * Registered on the broker only so that a group can select it by name; it never computes an assignment.
+ */
+class CustomStreamsTaskAssignor extends TaskAssignor {
+  override def name(): String = CustomStreamsTaskAssignor.NAME
+
+  override def assign(groupSpec: GroupSpec, topologyDescriber: TopologyDescriber): GroupAssignment =
+    new GroupAssignment(java.util.Map.of[String, MemberAssignment]())
 }

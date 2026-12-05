@@ -15,7 +15,6 @@
  * limitations under the License.
  */
 package org.apache.kafka.raft;
-
 import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.message.FetchRequestData;
 import org.apache.kafka.common.message.FetchResponseData;
@@ -24,13 +23,11 @@ import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.record.internal.ArbitraryMemoryRecords;
 import org.apache.kafka.common.record.internal.InvalidMemoryRecordsProvider;
 import org.apache.kafka.common.record.internal.MemoryRecords;
+import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.SimpleRecord;
 import org.apache.kafka.common.requests.FetchResponse;
 import org.apache.kafka.server.common.KRaftVersion;
-
-import net.jqwik.api.AfterFailureMode;
-import net.jqwik.api.ForAll;
-import net.jqwik.api.Property;
+import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -49,11 +46,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public final class KafkaRaftClientFetchTest {
-    @Property(tries = 100, afterFailure = AfterFailureMode.SAMPLE_ONLY)
-    void testRandomRecords(
-        @ForAll(supplier = ArbitraryMemoryRecords.class) MemoryRecords memoryRecords
-    ) throws Exception {
-        testFetchResponseWithInvalidRecord(memoryRecords, Integer.MAX_VALUE);
+
+    @Test
+    void testRandomRecords() {
+        ArbitraryMemoryRecords.forRandomRecords(100, memoryRecords ->
+            testFetchResponseWithInvalidRecord(memoryRecords, Integer.MAX_VALUE)
+        );
     }
 
     @ParameterizedTest
@@ -91,7 +89,7 @@ public final class KafkaRaftClientFetchTest {
             context.fetchResponse(epoch, electedLeader.id(), records, 0L, Errors.NONE)
         );
 
-        context.client.poll();
+        context.poll();
 
         assertEquals(oldLogEndOffset, context.log.endOffset().offset());
     }
@@ -165,9 +163,7 @@ public final class KafkaRaftClientFetchTest {
         int batchCount = 0;
         while (iterator.hasNext()) {
             var batch = iterator.next();
-            var recordsIterator = batch.iterator();
-            while (recordsIterator.hasNext()) {
-                var record = recordsIterator.next();
+            for (Record record : TestUtils.records(batch)) {
                 assertEquals(offsetCount, record.offset());
                 offsetCount++;
             }
@@ -352,8 +348,8 @@ public final class KafkaRaftClientFetchTest {
         // We expect to return the same number of total bytes in both requests.
         assertEquals(allRecords.sizeInBytes(), exactSizeBytesRecords.sizeInBytes());
 
-        var allIterator = allRecords.records().iterator();
-        var exactIterator = exactSizeBytesRecords.records().iterator();
+        var allIterator = TestUtils.records(allRecords).iterator();
+        var exactIterator = TestUtils.records(exactSizeBytesRecords).iterator();
         while (exactIterator.hasNext() && allIterator.hasNext()) {
             var r1 = exactIterator.next();
             var r2 = allIterator.next();
@@ -437,7 +433,7 @@ public final class KafkaRaftClientFetchTest {
             context.fetchResponse(epoch, electedLeader.id(), records, 0L, Errors.NONE)
         );
 
-        context.client.poll();
+        context.poll();
 
         // Check that only the first batch was appended because the second batch has a greater epoch
         assertEquals(oldLogEndOffset + numberOfRecords, context.log.endOffset().offset());
@@ -541,7 +537,7 @@ public final class KafkaRaftClientFetchTest {
 
         // Check that the fetch response was deferred
         for (var i = 0; i < 10; ++i) {
-            context.client.poll();
+            context.poll();
             assertEquals(List.of(), context.drainSentResponses(ApiKeys.FETCH));
         }
     }
@@ -587,7 +583,7 @@ public final class KafkaRaftClientFetchTest {
 
         // Check that the fetch response was deferred
         for (var i = 0; i < 10; ++i) {
-            context.client.poll();
+            context.poll();
             assertEquals(List.of(), context.drainSentResponses(ApiKeys.FETCH));
         }
     }
@@ -695,7 +691,7 @@ public final class KafkaRaftClientFetchTest {
 
         // Check that the fetch response was deferred
         for (var i = 0; i < 10; ++i) {
-            context.client.poll();
+            context.poll();
             assertEquals(List.of(), context.drainSentResponses(ApiKeys.FETCH));
         }
     }
@@ -746,7 +742,7 @@ public final class KafkaRaftClientFetchTest {
 
         // Check that the fetch response was deferred
         for (var i = 0; i < 10; ++i) {
-            context.client.poll();
+            context.poll();
             assertEquals(List.of(), context.drainSentResponses(ApiKeys.FETCH));
         }
 

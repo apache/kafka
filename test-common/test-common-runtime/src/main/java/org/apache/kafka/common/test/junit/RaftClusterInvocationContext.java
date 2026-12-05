@@ -46,6 +46,7 @@ import org.junit.jupiter.api.extension.Extension;
 import org.junit.jupiter.api.extension.TestTemplateInvocationContext;
 
 import java.io.IOException;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -60,10 +61,12 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * Wraps a {@link KafkaClusterTestKit} inside lifecycle methods for a test invocation. Each instance of this
- * class is provided with a configuration for the cluster.
+ * JUnit 5 invocation context for integration tests that run against an in-process Kafka cluster.
  *
- * This context also provides parameter resolvers for:
+ * <p>Wraps a {@link KafkaClusterTestKit} inside lifecycle methods for a test invocation.
+ * Each instance of this class is provided with a configuration for the cluster.
+ *
+ * <p>This context also provides parameter resolvers for:
  *
  * <ul>
  *     <li>ClusterConfig (the same instance passed to the constructor)</li>
@@ -84,7 +87,12 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
      */
     static void waitForCondition(final java.util.function.Supplier<Boolean> testCondition,
                                         final String conditionDetails) throws InterruptedException {
-        var maxWaitMs = 15_000L;
+        waitForCondition(testCondition, 15_000L, conditionDetails);
+    }
+
+    static void waitForCondition(final java.util.function.Supplier<Boolean> testCondition,
+                                 final long maxWaitMs,
+                                 final String conditionDetails) throws InterruptedException {
         long endTime = System.currentTimeMillis() + maxWaitMs;
 
         while (System.currentTimeMillis() < endTime) {
@@ -186,15 +194,24 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
         public Map<String, Object> setClientSslConfig(Map<String, Object> configs) {
             Map<String, Object> props = new HashMap<>(configs);
             if (config().brokerSecurityProtocol() == SecurityProtocol.SASL_SSL) {
+                String mechanism = clientSaslMechanism();
                 props.putIfAbsent(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, SecurityProtocol.SASL_SSL.name);
-                props.putIfAbsent(SaslConfigs.SASL_MECHANISM, "PLAIN");
-                props.putIfAbsent(
-                    SaslConfigs.SASL_JAAS_CONFIG,
-                    String.format(
-                        "org.apache.kafka.common.security.plain.PlainLoginModule required username=\"%s\" password=\"%s\";",
-                        JaasUtils.KAFKA_PLAIN_ADMIN, JaasUtils.KAFKA_PLAIN_ADMIN_PASSWORD
-                    )
-                );
+                props.putIfAbsent(SaslConfigs.SASL_MECHANISM, mechanism);
+                if (mechanism.equalsIgnoreCase("PLAIN")) {
+                    props.putIfAbsent(
+                        SaslConfigs.SASL_JAAS_CONFIG,
+                        String.format(
+                            "org.apache.kafka.common.security.plain.PlainLoginModule required username=\"%s\" password=\"%s\";",
+                            JaasUtils.KAFKA_PLAIN_ADMIN, JaasUtils.KAFKA_PLAIN_ADMIN_PASSWORD
+                        )
+                    );
+                }
+                if (clusterTestKit.sslManager() != null) {
+                    props.putAll(clusterTestKit.sslManager().createClientSslConfig());
+                    props.put(SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG, "");
+                }
+            } else if (config().brokerSecurityProtocol() == SecurityProtocol.SSL) {
+                props.putIfAbsent(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, SecurityProtocol.SSL.name);
                 if (clusterTestKit.sslManager() != null) {
                     props.putAll(clusterTestKit.sslManager().createClientSslConfig());
                     props.put(SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG, "");
@@ -266,6 +283,11 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
         }
 
         @Override
+        public void restartBroker(int brokerId, Map<String, Object> propOverrides) {
+            clusterTestKit.restartBroker(brokerId, propOverrides);
+        }
+
+        @Override
         public void restartBrokersWithSwappedClientListenerPorts(int brokerId1, int brokerId2) {
             try {
                 clusterTestKit.restartBrokersWithSwappedClientListenerPorts(brokerId1, brokerId2);
@@ -303,6 +325,17 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
         @Override
         public Map<Integer, ControllerServer> controllers() {
             return Collections.unmodifiableMap(clusterTestKit.controllers());
+        }
+
+        @Override
+        public void ensureConsistentMetadata() throws InterruptedException {
+            Collection<KafkaBroker> brokers = aliveBrokers().values();
+            for (ControllerServer controller : controllers().values()) {
+                long controllerOffset = controller.raftManager().raftLog().endOffset().offset() - 1;
+                waitForCondition(
+                    () -> brokers.stream().allMatch(broker -> ((BrokerServer) broker).sharedServer().loader().lastAppliedOffset() >= controllerOffset),
+                    60000L, "Timeout waiting for controller metadata propagating to brokers");
+            }
         }
 
         public void format() throws Exception {

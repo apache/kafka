@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.streams;
 
+import org.apache.kafka.common.annotation.InterfaceAudience;
 import org.apache.kafka.common.config.AbstractConfig;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.common.config.ConfigDef.Importance;
@@ -28,7 +29,6 @@ import org.apache.kafka.streams.kstream.Materialized;
 import org.apache.kafka.streams.kstream.internals.MaterializedInternal;
 import org.apache.kafka.streams.processor.TimestampExtractor;
 import org.apache.kafka.streams.processor.internals.NoOpProcessorWrapper;
-import org.apache.kafka.streams.processor.internals.namedtopology.KafkaStreamsNamedTopologyWrapper;
 import org.apache.kafka.streams.state.DslStoreSuppliers;
 
 import org.slf4j.Logger;
@@ -58,6 +58,7 @@ import static org.apache.kafka.streams.StreamsConfig.DSL_STORE_SUPPLIERS_CLASS_D
 import static org.apache.kafka.streams.StreamsConfig.DSL_STORE_SUPPLIERS_CLASS_DOC;
 import static org.apache.kafka.streams.StreamsConfig.ENSURE_EXPLICIT_INTERNAL_RESOURCE_NAMING_CONFIG;
 import static org.apache.kafka.streams.StreamsConfig.ENSURE_EXPLICIT_INTERNAL_RESOURCE_NAMING_DOC;
+import static org.apache.kafka.streams.StreamsConfig.INPUT_BUFFER_MAX_BYTES_CONFIG;
 import static org.apache.kafka.streams.StreamsConfig.IN_MEMORY;
 import static org.apache.kafka.streams.StreamsConfig.MAX_TASK_IDLE_MS_CONFIG;
 import static org.apache.kafka.streams.StreamsConfig.MAX_TASK_IDLE_MS_DOC;
@@ -69,13 +70,14 @@ import static org.apache.kafka.streams.StreamsConfig.STATESTORE_CACHE_MAX_BYTES_
 import static org.apache.kafka.streams.StreamsConfig.STATESTORE_CACHE_MAX_BYTES_DOC;
 import static org.apache.kafka.streams.StreamsConfig.TASK_TIMEOUT_MS_CONFIG;
 import static org.apache.kafka.streams.StreamsConfig.TASK_TIMEOUT_MS_DOC;
+import static org.apache.kafka.streams.internals.StreamsConfigUtils.getBufferedRecordsPerPartition;
 import static org.apache.kafka.streams.internals.StreamsConfigUtils.totalCacheSize;
 
 /**
  * Streams configs that apply at the topology level. The values in the {@link StreamsConfig} parameter of the
- * {@link org.apache.kafka.streams.KafkaStreams} constructor or the {@link KafkaStreamsNamedTopologyWrapper} constructor (deprecated)
- * will determine the defaults, which can then be overridden for specific topologies by passing them in when creating the
- * topology builders via the {@link StreamsBuilder#StreamsBuilder(TopologyConfig)} constructor for DSL applications,
+ * {@link org.apache.kafka.streams.KafkaStreams} constructor will determine the defaults, which can then be overridden
+ * for specific topologies by passing them in when creating the topology builders via the
+ * {@link StreamsBuilder#StreamsBuilder(TopologyConfig)} constructor for DSL applications,
  * or the {@link Topology#Topology(TopologyConfig)} for PAPI applications.
  * <p>
  * Note that some configs, such as the {@code processor.wrapper.class} config, can only take effect while the
@@ -86,6 +88,7 @@ import static org.apache.kafka.streams.internals.StreamsConfigUtils.totalCacheSi
  * to be applied and the config will be ignored.
  */
 @SuppressWarnings("deprecation")
+@InterfaceAudience.Public
 public final class TopologyConfig extends AbstractConfig {
 
     public static class InternalConfig {
@@ -212,12 +215,7 @@ public final class TopologyConfig extends AbstractConfig {
         this.topologyOverrides = topologyOverrides;
         this.processingExceptionHandlerSupplier = () -> globalAppConfigs.getConfiguredInstance(PROCESSING_EXCEPTION_HANDLER_CLASS_CONFIG, ProcessingExceptionHandler.class);
 
-        if (isTopologyOverride(BUFFERED_RECORDS_PER_PARTITION_CONFIG, topologyOverrides)) {
-            maxBufferedSize = getInt(BUFFERED_RECORDS_PER_PARTITION_CONFIG);
-            log.info("Topology {} is overriding {} to {}", topologyName, BUFFERED_RECORDS_PER_PARTITION_CONFIG, maxBufferedSize);
-        } else {
-            maxBufferedSize = globalAppConfigs.getInt(BUFFERED_RECORDS_PER_PARTITION_CONFIG);
-        }
+        maxBufferedSize = configureMaxBufferedSize();
 
         final boolean stateStoreCacheMaxBytesOverridden = isTopologyOverride(STATESTORE_CACHE_MAX_BYTES_CONFIG, topologyOverrides);
         final boolean cacheMaxBytesBufferingOverridden = isTopologyOverride(CACHE_MAX_BYTES_BUFFERING_CONFIG, topologyOverrides);
@@ -310,6 +308,27 @@ public final class TopologyConfig extends AbstractConfig {
         this.transactionalStateStoresEnabled = Boolean.parseBoolean(
             String.valueOf(globalAppConfigs.originals()
                 .getOrDefault(StreamsConfig.TRANSACTIONAL_STATE_STORES_CONFIG, "false")));
+    }
+
+    @SuppressWarnings("deprecation")
+    private int configureMaxBufferedSize() {
+        // Per-topology input.buffer.max.bytes is not supported: the bytes cap is enforced per thread
+        // from the global config, so a topology-level override cannot take effect. Reject it explicitly
+        // rather than let it silently disable the legacy per-partition guard. See KAFKA-13152.
+        if (isTopologyOverride(INPUT_BUFFER_MAX_BYTES_CONFIG, topologyOverrides)) {
+            log.warn("Topology {} overrides {} but per-topology byte caps are not supported; the override is ignored.",
+                topologyName, INPUT_BUFFER_MAX_BYTES_CONFIG);
+        }
+
+        if (isTopologyOverride(BUFFERED_RECORDS_PER_PARTITION_CONFIG, topologyOverrides)) {
+            log.warn("Topology {} overrides deprecated config {} which will be used to set max buffered size; we suggest setting {} instead as {} will be removed in the future.",
+                topologyName,
+                BUFFERED_RECORDS_PER_PARTITION_CONFIG,
+                INPUT_BUFFER_MAX_BYTES_CONFIG,
+                BUFFERED_RECORDS_PER_PARTITION_CONFIG);
+            return getInt(BUFFERED_RECORDS_PER_PARTITION_CONFIG);
+        }
+        return getBufferedRecordsPerPartition(globalAppConfigs);
     }
 
     @Deprecated

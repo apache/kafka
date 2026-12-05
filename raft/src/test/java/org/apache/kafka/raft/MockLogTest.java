@@ -15,7 +15,6 @@
  * limitations under the License.
  */
 package org.apache.kafka.raft;
-
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.compress.Compression;
@@ -35,10 +34,7 @@ import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.server.common.OffsetAndEpoch;
 import org.apache.kafka.snapshot.RawSnapshotReader;
 import org.apache.kafka.snapshot.RawSnapshotWriter;
-
-import net.jqwik.api.AfterFailureMode;
-import net.jqwik.api.ForAll;
-import net.jqwik.api.Property;
+import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -225,7 +221,7 @@ public class MockLogTest {
             assertTrue(batch.isControlBatch());
         }
         List<ByteBuffer> extractRecords = new ArrayList<>();
-        for (Record record : records.records()) {
+        for (Record record : TestUtils.records(records)) {
             LeaderChangeMessage deserializedData = ControlRecordUtils.deserializeLeaderChangeMessage(record);
             assertEquals(deserializedData, messageData);
             extractRecords.add(record.value());
@@ -261,7 +257,7 @@ public class MockLogTest {
             Integer.MAX_VALUE
         ).records;
         List<ByteBuffer> extractRecords = new ArrayList<>();
-        for (Record record : records.records()) {
+        for (Record record : TestUtils.records(records)) {
             extractRecords.add(record.value());
         }
 
@@ -292,7 +288,7 @@ public class MockLogTest {
         ).records;
 
         List<ByteBuffer> extractRecords = new ArrayList<>();
-        for (Record record : records.records()) {
+        for (Record record : TestUtils.records(records)) {
             extractRecords.add(record.value());
         }
         assertEquals(List.of(recordOne.value(), recordTwo.value()), extractRecords);
@@ -453,20 +449,20 @@ public class MockLogTest {
         assertEquals(previousEndOffset, log.endOffset().offset());
     }
 
-    @Property(tries = 100, afterFailure = AfterFailureMode.SAMPLE_ONLY)
-    void testRandomRecords(
-        @ForAll(supplier = ArbitraryMemoryRecords.class) MemoryRecords records
-    ) {
-        try (MockLog log = new MockLog(topicPartition, topicId, new LogContext())) {
-            long previousEndOffset = log.endOffset().offset();
+    @Test
+    void testRandomRecords() {
+        ArbitraryMemoryRecords.forRandomRecords(100, records -> {
+            try (MockLog log = new MockLog(topicPartition, topicId, new LogContext())) {
+                long previousEndOffset = log.endOffset().offset();
 
-            assertThrows(
-                CorruptRecordException.class,
-                () -> log.appendAsFollower(records, Integer.MAX_VALUE)
-            );
+                assertThrows(
+                    CorruptRecordException.class,
+                    () -> log.appendAsFollower(records, Integer.MAX_VALUE)
+                );
 
-            assertEquals(previousEndOffset, log.endOffset().offset());
-        }
+                assertEquals(previousEndOffset, log.endOffset().offset());
+            }
+        });
     }
 
     @Test
@@ -1083,7 +1079,7 @@ public class MockLogTest {
             )
         );
         int recordCount = 0;
-        var iterator = records.records().iterator();
+        var iterator = TestUtils.records(records).iterator();
         while (iterator.hasNext()) {
             recordCount++;
             iterator.next();
@@ -1103,7 +1099,7 @@ public class MockLogTest {
             Integer.MAX_VALUE
         ).records;
         int recordCount = 0;
-        var iterator = records.records().iterator();
+        var iterator = TestUtils.records(records).iterator();
         while (iterator.hasNext()) {
             recordCount++;
             iterator.next();
@@ -1123,7 +1119,7 @@ public class MockLogTest {
             1
         ).records;
         int recordCount = 0;
-        var iterator = records.records().iterator();
+        var iterator = TestUtils.records(records).iterator();
         while (iterator.hasNext()) {
             recordCount++;
             iterator.next();
@@ -1155,7 +1151,7 @@ public class MockLogTest {
         // Asserts that we have exactly B * R records. Further there must be B batches of SimpleRecords each with a value of
         // [0..R-1] converted to an utf-8 string with empty keys and headers.
         int count = 0;
-        for (Record record : info.records.records()) {
+        for (Record record : TestUtils.records(info.records)) {
             byte[] expectedValue = String.valueOf(count % recordsPerBatch).getBytes(StandardCharsets.UTF_8);
             assertEquals(ByteBuffer.wrap(expectedValue), record.value());
             count += 1;
@@ -1179,7 +1175,7 @@ public class MockLogTest {
                 isolation,
                 Integer.MAX_VALUE
             ).records;
-            for (Record record : records.records()) {
+            for (Record record : TestUtils.records(records)) {
                 foundRecord = true;
 
                 if (firstReadOffset < 0L) {
@@ -1244,7 +1240,7 @@ public class MockLogTest {
                 assertEquals(currentOffset, batch.baseOffset());
                 assertEquals(currentOffset + batch.countOrNull() - 1, batch.lastOffset());
 
-                for (Record record : batch) {
+                for (Record record : TestUtils.records(batch)) {
                     assertEquals(currentOffset, record.offset());
                     assertEquals(expectedRecords.get(currentOffset), new SimpleRecord(record));
                     currentOffset += 1;

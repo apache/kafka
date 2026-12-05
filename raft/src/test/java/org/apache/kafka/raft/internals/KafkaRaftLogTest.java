@@ -55,10 +55,6 @@ import org.apache.kafka.storage.internals.log.LogStartOffsetIncrementReason;
 import org.apache.kafka.storage.internals.log.UnifiedLog;
 import org.apache.kafka.test.TestUtils;
 
-import net.jqwik.api.AfterFailureMode;
-import net.jqwik.api.ForAll;
-import net.jqwik.api.Property;
-
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -80,6 +76,7 @@ import java.util.Optional;
 import java.util.Properties;
 
 import static org.apache.kafka.test.TestUtils.assertOptional;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -179,22 +176,24 @@ public class KafkaRaftLogTest {
         assertEquals(previousEndOffset, log.endOffset().offset());
     }
 
-    @Property(tries = 100, afterFailure = AfterFailureMode.SAMPLE_ONLY)
-    public void testRandomRecords(@ForAll(supplier = ArbitraryMemoryRecords.class) MemoryRecords records) throws IOException {
-        File tempDir = TestUtils.tempDirectory();
-        try {
-            KafkaRaftLog log = buildMetadataLog(tempDir, mockTime);
-            long previousEndOffset = log.endOffset().offset();
+    @Test
+    public void testRandomRecords() {
+        ArbitraryMemoryRecords.forRandomRecords(100, records -> {
+            File tempDir = TestUtils.tempDirectory();
+            try {
+                KafkaRaftLog log = buildMetadataLog(tempDir, mockTime);
+                long previousEndOffset = log.endOffset().offset();
 
-            assertThrows(
-                    CorruptRecordException.class,
-                    () -> log.appendAsFollower(records, Integer.MAX_VALUE)
-            );
+                assertThrows(
+                        CorruptRecordException.class,
+                        () -> log.appendAsFollower(records, Integer.MAX_VALUE)
+                );
 
-            assertEquals(previousEndOffset, log.endOffset().offset());
-        } finally {
-            Utils.delete(tempDir);
-        }
+                assertEquals(previousEndOffset, log.endOffset().offset());
+            } finally {
+                assertDoesNotThrow(() -> Utils.delete(tempDir));
+            }
+        });
     }
 
     @Test
@@ -1111,7 +1110,7 @@ public class KafkaRaftLogTest {
         // Asserts that we have exactly B * R records. Further there must be B batches of SimpleRecords each with a value of
         // [0..R-1] converted to an utf-8 string with empty keys and headers.
         int count = 0;
-        for (Record record : info.records.records()) {
+        for (Record record : TestUtils.records(info.records)) {
             byte[] expectedValue = String.valueOf(count % recordsPerBatch).getBytes(StandardCharsets.UTF_8);
             assertEquals(ByteBuffer.wrap(expectedValue), record.value());
             count += 1;
@@ -1179,7 +1178,7 @@ public class KafkaRaftLogTest {
             )
         );
         int recordCount = 0;
-        var iterator = records.records().iterator();
+        var iterator = TestUtils.records(records).iterator();
         while (iterator.hasNext()) {
             recordCount++;
             iterator.next();

@@ -25,6 +25,7 @@ import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.TestInputTopic;
 import org.apache.kafka.streams.TestOutputTopic;
 import org.apache.kafka.streams.TopologyTestDriver;
+import org.apache.kafka.streams.TopologyTestDriverBuilder;
 import org.apache.kafka.streams.kstream.GlobalKTable;
 import org.apache.kafka.streams.kstream.JoinWindows;
 import org.apache.kafka.streams.kstream.KStream;
@@ -137,10 +138,29 @@ public class RelaxedNullKeyRequirementJoinTest {
         assertEquals(Collections.emptyList(), out.readKeyValuesToList());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testRelaxedJoinReachedFromTwoRepartitionNodesKeepsNullKeyRecords(final boolean withHeaders) {
+        this.withHeaders = withHeaders;
+        // Both repartition nodes reach the join through the shared merge node, so the second one to be finalized
+        // sees an already visited child and must still be kept from dropping null-key records.
+        leftStream
+            .repartition()
+            .merge(leftStream.repartition())
+            .leftJoin(rightStream.toTable(), JOINER)
+            .to(OUT);
+        initTopology();
+        left.pipeInput(null, "leftValue", 1);
+        assertEquals(
+            Arrays.asList(new KeyValue<>(null, "leftValue|null"), new KeyValue<>(null, "leftValue|null")),
+            out.readKeyValuesToList()
+        );
+    }
+
     private void initTopology() {
         final Properties props = props();
         StreamsTestUtils.maybeSetDslStoreFormatHeaders(props, withHeaders);
-        testDriver = new TopologyTestDriver(builder.build(), props);
+        testDriver = new TopologyTestDriverBuilder(builder.build()).withConfig(props).build();
 
         left = testDriver.createInputTopic(
             LEFT,

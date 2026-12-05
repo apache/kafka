@@ -17,9 +17,7 @@
 package org.apache.kafka.streams.processor.internals;
 
 import org.apache.kafka.clients.consumer.internals.AutoOffsetResetStrategy;
-import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.TopicPartition;
-import org.apache.kafka.common.internals.KafkaFutureImpl;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.TopologyConfig.TaskConfig;
@@ -30,7 +28,6 @@ import org.apache.kafka.streams.internals.StreamsConfigUtils.ProcessingMode;
 import org.apache.kafka.streams.processor.StateStore;
 import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.internals.InternalTopologyBuilder.TopicsInfo;
-import org.apache.kafka.streams.processor.internals.namedtopology.NamedTopology;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,8 +37,6 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -50,16 +45,9 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentNavigableMap;
 import java.util.concurrent.ConcurrentSkipListMap;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.locks.Condition;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.function.Supplier;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
-
-import static java.util.Collections.emptySet;
 
 public class TopologyMetadata {
     private Logger log;
@@ -71,7 +59,6 @@ public class TopologyMetadata {
 
     private final StreamsConfig config;
     private final ProcessingMode processingMode;
-    private final TopologyVersion version;
     private final TaskExecutionMetadata taskExecutionMetadata;
     private final Set<String> pausedTopologies;
 
@@ -80,28 +67,9 @@ public class TopologyMetadata {
     private ProcessorTopology globalTopology;
     private final Map<String, StateStore> globalStateStores = new HashMap<>();
     private final Set<String> allInputTopics = new HashSet<>();
-    private final Map<String, Long> threadVersions = new ConcurrentHashMap<>();
-
-    public static class TopologyVersion {
-        public AtomicLong topologyVersion = new AtomicLong(0L); // the local topology version
-        public ReentrantLock topologyLock = new ReentrantLock();
-        public Condition topologyCV = topologyLock.newCondition();
-        public List<TopologyVersionListener> activeTopologyUpdateListeners = new LinkedList<>();
-    }
-
-    public static class TopologyVersionListener {
-        final long topologyVersion; // the (minimum) version to wait for these threads to cross
-        final KafkaFutureImpl<Void> future; // the future waiting on all threads to be updated
-
-        public TopologyVersionListener(final long topologyVersion, final KafkaFutureImpl<Void> future) {
-            this.topologyVersion = topologyVersion;
-            this.future = future;
-        }
-    }
 
     public TopologyMetadata(final InternalTopologyBuilder builder,
                             final StreamsConfig config) {
-        this.version = new TopologyVersion();
         this.processingMode = StreamsConfigUtils.processingMode(config);
         this.config = config;
         this.log = LoggerFactory.getLogger(getClass());
@@ -113,22 +81,7 @@ public class TopologyMetadata {
         } else {
             builders.put(UNNAMED_TOPOLOGY, builder);
         }
-        this.taskExecutionMetadata = new TaskExecutionMetadata(builders.keySet(), pausedTopologies, processingMode);
-    }
-
-    public TopologyMetadata(final ConcurrentNavigableMap<String, InternalTopologyBuilder> builders,
-                            final StreamsConfig config) {
-        this.version = new TopologyVersion();
-        this.processingMode = StreamsConfigUtils.processingMode(config);
-        this.config = config;
-        this.log = LoggerFactory.getLogger(getClass());
-        this.pausedTopologies = ConcurrentHashMap.newKeySet();
-
-        this.builders = builders;
-        if (builders.isEmpty()) {
-            log.info("Created an empty KafkaStreams app with no topology");
-        }
-        this.taskExecutionMetadata = new TaskExecutionMetadata(builders.keySet(), pausedTopologies, processingMode);
+        this.taskExecutionMetadata = new TaskExecutionMetadata(pausedTopologies, processingMode);
     }
 
     // Need to (re)set the log here to pick up the `processId` part of the clientId in the prefix
@@ -140,124 +93,16 @@ public class TopologyMetadata {
         return processingMode;
     }
 
-    public long topologyVersion() {
-        return version.topologyVersion.get();
-    }
-
-    private void lock() {
-        version.topologyLock.lock();
-    }
-
-    private void unlock() {
-        version.topologyLock.unlock();
+    public boolean streamsProtocolEnabled() {
+        return StreamsConfigUtils.streamsProtocolEnabled(config);
     }
 
     public Collection<String> sourceTopicsForTopology(final String name) {
         return builders.get(name).fullSourceTopicNames();
     }
 
-    public boolean needsUpdate(final String threadName) {
-        return threadVersions.get(threadName) < topologyVersion();
-    }
-
-    public void registerThread(final String threadName) {
-        threadVersions.put(threadName, 0L);
-    }
-
-    public void unregisterThread(final String threadName) {
-        threadVersions.remove(threadName);
-        maybeNotifyTopologyVersionListeners();
-    }
-
     public TaskExecutionMetadata taskExecutionMetadata() {
         return taskExecutionMetadata;
-    }
-
-    public void executeTopologyUpdatesAndBumpThreadVersion(final Consumer<Set<String>> handleTopologyAdditions,
-                                                           final Consumer<Set<String>> handleTopologyRemovals) {
-        try {
-            version.topologyLock.lock();
-            final long latestTopologyVersion = topologyVersion();
-            handleTopologyAdditions.accept(namedTopologiesView());
-            handleTopologyRemovals.accept(namedTopologiesView());
-            threadVersions.put(Thread.currentThread().getName(), latestTopologyVersion);
-        } finally {
-            version.topologyLock.unlock();
-        }
-    }
-
-    public void maybeNotifyTopologyVersionListeners() {
-        try {
-            lock();
-            final long minThreadVersion = minimumThreadVersion();
-            final Iterator<TopologyVersionListener> iterator = version.activeTopologyUpdateListeners.listIterator();
-            TopologyVersionListener topologyVersionListener;
-            while (iterator.hasNext()) {
-                topologyVersionListener = iterator.next();
-                final long topologyVersionWaitersVersion = topologyVersionListener.topologyVersion;
-                if (minThreadVersion >= topologyVersionWaitersVersion) {
-                    topologyVersionListener.future.complete(null);
-                    iterator.remove();
-                    log.info("All threads are now on topology version {}", topologyVersionListener.topologyVersion);
-                }
-            }
-        } finally {
-            unlock();
-        }
-    }
-
-    // Return the minimum version across all live threads, or Long.MAX_VALUE if there are no threads running
-    private long minimumThreadVersion() {
-        final Optional<Long> minVersion = threadVersions.values().stream().min(Long::compare);
-        return minVersion.orElse(Long.MAX_VALUE);
-    }
-
-    public void wakeupThreads() {
-        try {
-            lock();
-            version.topologyCV.signalAll();
-        } finally {
-            unlock();
-        }
-    }
-
-    public void maybeWaitForNonEmptyTopology(final Supplier<StreamThread.State> threadState) {
-        if (isEmpty() && threadState.get().isAlive()) {
-            try {
-                lock();
-                while (isEmpty() && threadState.get().isAlive()) {
-                    try {
-                        log.debug("Detected that the topology is currently empty, waiting for something to process");
-                        version.topologyCV.await();
-                    } catch (final InterruptedException e) {
-                        log.error("StreamThread was interrupted while waiting on empty topology", e);
-                    }
-                }
-            } finally {
-                unlock();
-            }
-        }
-    }
-
-    /**
-     * Adds the topology and registers a future that listens for all threads on the older version to see the update
-     */
-    public void registerAndBuildNewTopology(final KafkaFutureImpl<Void> future, final InternalTopologyBuilder newTopologyBuilder) {
-        try {
-            lock();
-            buildAndVerifyTopology(newTopologyBuilder);
-            log.info("New NamedTopology {} passed validation and will be added, old topology version is {}", newTopologyBuilder.topologyName(), version.topologyVersion.get());
-            version.topologyVersion.incrementAndGet();
-            version.activeTopologyUpdateListeners.add(new TopologyVersionListener(topologyVersion(), future));
-            builders.put(newTopologyBuilder.topologyName(), newTopologyBuilder);
-            wakeupThreads();
-            log.info("Added NamedTopology {} and updated topology version to {}", newTopologyBuilder.topologyName(), version.topologyVersion.get());
-        } catch (final Throwable throwable) {
-            log.error("Failed to add NamedTopology {}, please retry the operation.", newTopologyBuilder.topologyName());
-            future.completeExceptionally(throwable);
-        } finally {
-            unlock();
-        }
     }
 
     /**
@@ -283,29 +128,6 @@ public class TopologyMetadata {
      */
     public void resumeTopology(final String topologyName) {
         pausedTopologies.remove(topologyName);
-    }
-
-    /**
-     * Removes the topology and registers a future that listens for all threads on the older version to see the update
-     */
-    public KafkaFuture<Void> unregisterTopology(final KafkaFutureImpl<Void> removeTopologyFuture,
-                                                final String topologyName) {
-        try {
-            lock();
-            log.info("Beginning removal of NamedTopology {}, old topology version is {}", topologyName, version.topologyVersion.get());
-            version.topologyVersion.incrementAndGet();
-            version.activeTopologyUpdateListeners.add(new TopologyVersionListener(topologyVersion(), removeTopologyFuture));
-            final InternalTopologyBuilder removedBuilder = builders.remove(topologyName);
-            removedBuilder.fullSourceTopicNames().forEach(allInputTopics::remove);
-            removedBuilder.allSourcePatternStrings().forEach(allInputTopics::remove);
-            log.info("Finished removing NamedTopology {}, topology version was updated to {}", topologyName, version.topologyVersion.get());
-        } catch (final Throwable throwable) {
-            log.error("Failed to remove NamedTopology {}, please retry.", topologyName);
-            removeTopologyFuture.completeExceptionally(throwable);
-        } finally {
-            unlock();
-        }
-        return removeTopologyFuture;
     }
 
     public TaskConfig taskConfig(final TaskId taskId) {
@@ -385,14 +207,14 @@ public class TopologyMetadata {
     }
 
     /**
-     * @return true iff the app is using named topologies, or was started up with no topology at all
+     * @return true iff the app is using named topologies
      */
     public boolean hasNamedTopologies() {
         return !builders.containsKey(UNNAMED_TOPOLOGY);
     }
 
     public Set<String> namedTopologiesView() {
-        return hasNamedTopologies() ? Collections.unmodifiableSet(builders.keySet()) : emptySet();
+        return hasNamedTopologies() ? Collections.unmodifiableSet(builders.keySet()) : Set.of();
     }
 
     /**
@@ -445,12 +267,6 @@ public class TopologyMetadata {
         return null;
     }
 
-
-    public Collection<String> fullSourceTopicNamesForTopology(final String topologyName) {
-        Objects.requireNonNull(topologyName, "topology name must not be null");
-        return lookupBuilderForNamedTopology(topologyName).fullSourceTopicNames();
-    }
-
     public Collection<String> allFullSourceTopicNames() {
         final List<String> sourceTopics = new ArrayList<>();
         applyToEachBuilder(b -> sourceTopics.addAll(b.fullSourceTopicNames()));
@@ -479,15 +295,7 @@ public class TopologyMetadata {
         return evaluateConditionIsTrueForAnyBuilders(InternalTopologyBuilder::usesPatternSubscription);
     }
 
-    // Can be empty if app is started up with no Named Topologies, in order to add them on later
-    public boolean isEmpty() {
-        return builders.isEmpty();
-    }
-
     public String topologyDescriptionString() {
-        if (isEmpty()) {
-            return "";
-        }
         final StringBuilder sb = new StringBuilder();
 
         applyToEachBuilder(b -> sb.append(b.describe().toString()));
@@ -516,10 +324,6 @@ public class TopologyMetadata {
         return globalStateStores;
     }
 
-    public Map<String, List<String>> stateStoreNameToSourceTopicsForTopology(final String topologyName) {
-        return lookupBuilderForNamedTopology(topologyName).stateStoreNameToFullSourceTopicNames();
-    }
-
     public Set<String> stateStoreNamesForSubtopology(final String topologyName, final int subtopologyId) {
         return lookupBuilderForNamedTopology(topologyName).stateStoreNamesForSubtopology(subtopologyId);
     }
@@ -543,11 +347,10 @@ public class TopologyMetadata {
 
     /**
      * @param storeName       the name of the state store
-     * @param topologyName    the name of the topology to search for stores within
      * @return topics subscribed from source processors that are connected to these state stores
      */
-    public Collection<String> sourceTopicsForStore(final String storeName, final String topologyName) {
-        return lookupBuilderForNamedTopology(topologyName).sourceTopicsForStore(storeName);
+    public Collection<String> sourceTopicsForStore(final String storeName) {
+        return builders.get(UNNAMED_TOPOLOGY).sourceTopicsForStore(storeName);
     }
 
     public static String getTopologyNameOrElseUnnamed(final String topologyName) {
@@ -611,14 +414,6 @@ public class TopologyMetadata {
         } else {
             return builder;
         }
-    }
-
-    @SuppressWarnings("deprecation")
-    public Collection<NamedTopology> allNamedTopologies() {
-        return builders.values()
-            .stream()
-            .map(InternalTopologyBuilder::namedTopology)
-            .collect(Collectors.toSet());
     }
 
 

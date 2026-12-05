@@ -100,12 +100,7 @@ public class ProducerBatchTest {
         assertEquals(exception, callback.exception);
         assertNull(callback.metadata);
 
-        try {
-            batch.abort(new KafkaException());
-            fail("Expected exception from abort");
-        } catch (IllegalStateException e) {
-            // expected
-        }
+        assertThrows(IllegalStateException.class, () -> batch.abort(new KafkaException()), "Expected exception from abort");
 
         assertEquals(1, callback.invocations);
         assertTrue(future.isDone());
@@ -156,12 +151,10 @@ public class ProducerBatchTest {
             assertTrue(batches.size() >= 2, "This batch should be split to multiple small batches.");
 
             for (ProducerBatch splitProducerBatch : batches) {
-                for (RecordBatch splitBatch : splitProducerBatch.records().batches()) {
-                    for (Record record : splitBatch) {
-                        assertEquals(1, record.headers().length, "Header size should be 1.");
-                        assertEquals("header-key", record.headers()[0].key(), "Header key should be 'header-key'.");
-                        assertEquals("header-value", new String(record.headers()[0].value()), "Header value should be 'header-value'.");
-                    }
+                for (Record record : TestUtils.records(splitProducerBatch.records())) {
+                    assertEquals(1, record.headers().length, "Header size should be 1.");
+                    assertEquals("header-key", record.headers()[0].key(), "Header key should be 'header-key'.");
+                    assertEquals("header-value", new String(record.headers()[0].value()), "Header value should be 'header-value'.");
                 }
             }
         }

@@ -26,6 +26,7 @@ import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.Records;
 import org.apache.kafka.common.requests.TransactionResult;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.internals.BufferSupplier;
 import org.apache.kafka.server.storage.log.FetchIsolation;
 import org.apache.kafka.server.util.KafkaScheduler;
 import org.apache.kafka.storage.internals.log.FetchDataInfo;
@@ -44,7 +45,7 @@ import java.util.function.Function;
 
 /**
  * Coordinator loader which reads records from a partition and replays them
- * to a group coordinator.
+ * to a coordinator.
  *
  * @param <T> The record type.
  */
@@ -95,10 +96,12 @@ public class CoordinatorLoaderImpl<T> implements CoordinatorLoader<T> {
 
     /**
      * Loads the coordinator by reading all the records from the TopicPartition
-     * and applying them to the Replayable object.
+     * and applying them to the CoordinatorPlayback object.
      *
      * @param tp          The TopicPartition to read from.
      * @param coordinator The object to apply records to.
+     * @return A future completed with the summary of the load once all the records are applied, or
+     *         completed exceptionally if the load fails.
      */
     @Override
     public CompletableFuture<LoadSummary> load(TopicPartition tp, CoordinatorPlayback<T> coordinator) {
@@ -197,7 +200,7 @@ public class CoordinatorLoaderImpl<T> implements CoordinatorLoader<T> {
             int sizeInBytes = fileRecords.sizeInBytes();
             int bytesNeeded = Math.max(loadBufferSize, sizeInBytes);
 
-            // "minOneMessage = true in the above log.read() means that the buffer may need to
+            // minOneMessage = true in the above log.read() means that the buffer may need to
             // be grown to ensure progress can be made.
             if (buffer.capacity() < bytesNeeded) {
                 if (loadBufferSize < bytesNeeded) {
@@ -228,70 +231,76 @@ public class CoordinatorLoaderImpl<T> implements CoordinatorLoader<T> {
     ) {
         for (MutableRecordBatch batch : memoryRecords.batches()) {
             if (batch.isControlBatch()) {
-                for (Record record : batch) {
-                    loadStats.numRecords++;
+                try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+                    while (iterator.hasNext()) {
+                        Record record = iterator.next();
+                        loadStats.numRecords++;
 
-                    ControlRecordType controlRecord = ControlRecordType.parse(record.key());
-                    if (controlRecord == ControlRecordType.COMMIT) {
-                        if (LOG.isTraceEnabled()) {
-                            LOG.trace("Replaying end transaction marker from {} at offset {} to commit" +
-                                " transaction with producer id {} and producer epoch {}.",
-                                tp, record.offset(), batch.producerId(), batch.producerEpoch());
+                        ControlRecordType controlRecord = ControlRecordType.parse(record.key());
+                        if (controlRecord == ControlRecordType.COMMIT) {
+                            if (LOG.isTraceEnabled()) {
+                                LOG.trace("Replaying end transaction marker from {} at offset {} to commit" +
+                                    " transaction with producer id {} and producer epoch {}.",
+                                    tp, record.offset(), batch.producerId(), batch.producerEpoch());
+                            }
+                            coordinator.replayEndTransactionMarker(
+                                    batch.producerId(),
+                                    batch.producerEpoch(),
+                                    TransactionResult.COMMIT
+                            );
+                        } else if (controlRecord == ControlRecordType.ABORT) {
+                            if (LOG.isTraceEnabled()) {
+                                LOG.trace("Replaying end transaction marker from {} at offset {} to abort" +
+                                    " transaction with producer id {} and producer epoch {}.",
+                                    tp, record.offset(), batch.producerId(), batch.producerEpoch());
+                            }
+                            coordinator.replayEndTransactionMarker(
+                                    batch.producerId(),
+                                    batch.producerEpoch(),
+                                    TransactionResult.ABORT
+                            );
                         }
-                        coordinator.replayEndTransactionMarker(
-                                batch.producerId(),
-                                batch.producerEpoch(),
-                                TransactionResult.COMMIT
-                        );
-                    } else if (controlRecord == ControlRecordType.ABORT) {
-                        if (LOG.isTraceEnabled()) {
-                            LOG.trace("Replaying end transaction marker from {} at offset {} to abort" +
-                                " transaction with producer id {} and producer epoch {}.",
-                                tp, record.offset(), batch.producerId(), batch.producerEpoch());
-                        }
-                        coordinator.replayEndTransactionMarker(
-                                batch.producerId(),
-                                batch.producerEpoch(),
-                                TransactionResult.ABORT
-                        );
                     }
                 }
             } else {
-                for (Record record : batch) {
-                    loadStats.numRecords++;
+                try (var iterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+                    while (iterator.hasNext()) {
+                        Record record = iterator.next();
+                        loadStats.numRecords++;
 
-                    Optional<T> coordinatorRecordOpt = Optional.empty();
-                    try {
-                        coordinatorRecordOpt = Optional.ofNullable(deserializer.deserialize(record.key(), record.value()));
-                    } catch (Deserializer.UnknownRecordTypeException ex) {
-                        LOG.warn("Unknown record type {} while loading offsets and group metadata from {}." +
-                            " Ignoring it. It could be a left over from an aborted upgrade.", ex.unknownType(), tp);
-                    } catch (RuntimeException ex) {
-                        String msg = String.format("Deserializing record %s from %s failed.", record, tp);
-                        LOG.error(msg, ex);
-                        throw new RuntimeException(msg, ex);
-                    }
-
-                    coordinatorRecordOpt.ifPresent(coordinatorRecord -> {
+                        Optional<T> coordinatorRecordOpt = Optional.empty();
                         try {
-                            if (LOG.isTraceEnabled()) {
-                                LOG.trace("Replaying record {} from {} at offset {} with producer id {}" +
-                                    " and producer epoch {}.", coordinatorRecord, tp, record.offset(), batch.producerId(), batch.producerEpoch());
-                            }
-                            coordinator.replay(
-                                record.offset(),
-                                batch.producerId(),
-                                batch.producerEpoch(),
-                                coordinatorRecord
-                            );
+                            coordinatorRecordOpt = Optional.ofNullable(deserializer.deserialize(record.key(), record.value()));
+                        } catch (Deserializer.UnknownRecordTypeException ex) {
+                            LOG.warn("Unknown record type {} while loading records from {}." +
+                                " Ignoring it. It could be left over from an aborted upgrade.", ex.unknownType(), tp);
                         } catch (RuntimeException ex) {
-                            String msg = String.format("Replaying record %s from %s at offset %d with producer id %d and" +
-                                " producer epoch %d failed.", coordinatorRecord, tp, record.offset(),
-                                batch.producerId(), batch.producerEpoch());
+                            String msg = String.format("Deserializing record %s from %s failed.", record, tp);
                             LOG.error(msg, ex);
                             throw new RuntimeException(msg, ex);
                         }
-                    });
+
+                        coordinatorRecordOpt.ifPresent(coordinatorRecord -> {
+                            try {
+                                if (LOG.isTraceEnabled()) {
+                                    LOG.trace("Replaying record {} from {} at offset {} with producer id {}" +
+                                        " and producer epoch {}.", coordinatorRecord, tp, record.offset(), batch.producerId(), batch.producerEpoch());
+                                }
+                                coordinator.replay(
+                                    record.offset(),
+                                    batch.producerId(),
+                                    batch.producerEpoch(),
+                                    coordinatorRecord
+                                );
+                            } catch (RuntimeException ex) {
+                                String msg = String.format("Replaying record %s from %s at offset %d with producer id %d and" +
+                                    " producer epoch %d failed.", coordinatorRecord, tp, record.offset(),
+                                    batch.producerId(), batch.producerEpoch());
+                                LOG.error(msg, ex);
+                                throw new RuntimeException(msg, ex);
+                            }
+                        });
+                    }
                 }
             }
 
