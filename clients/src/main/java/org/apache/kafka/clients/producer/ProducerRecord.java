@@ -35,7 +35,7 @@ import java.util.Objects;
  * partitioner chooses the partition, whether or not the record has a key.
  * </li>
  * <li>
- * Otherwise the default BuiltInPartitioner is used. If a key is present and
+ * Otherwise the default in-built partitioner is used. If a key is present and
  * {@link ProducerConfig#PARTITIONER_IGNORE_KEYS_CONFIG partitioner.ignore.keys} is <code>false</code> (the default),
  * the partition is chosen using a hash of the key. If there is no key or keys are ignored, the producer uses a sticky partition, accumulating
  * at least {@link ProducerConfig#BATCH_SIZE_CONFIG batch.size} bytes for that partition
