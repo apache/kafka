@@ -49,6 +49,8 @@ public final class Sensor {
     private final Sensor[] parents;
     private final List<StatAndConfig> stats;
     private final Map<MetricName, KafkaMetric> metrics;
+    // Refreshed during registration so quota checks can iterate without locking or copying the map.
+    private volatile List<KafkaMetric> metricSnapshot = List.of();
     private final MetricConfig config;
     private final Time time;
     private volatile long lastRecordTime;
@@ -253,7 +255,7 @@ public final class Sensor {
     }
 
     public void checkQuotas(long timeMs) {
-        for (KafkaMetric metric : this.metrics.values()) {
+        for (KafkaMetric metric : this.metricSnapshot) {
             MetricConfig config = metric.config();
             if (config != null) {
                 Quota quota = config.quota();
@@ -296,15 +298,23 @@ public final class Sensor {
         final MetricConfig statConfig = config == null ? this.config : config;
         stats.add(new StatAndConfig(Objects.requireNonNull(stat), () -> statConfig));
         Object lock = metricLock();
-        for (NamedMeasurable m : stat.stats()) {
-            final KafkaMetric metric = new KafkaMetric(lock, m.name(), m.stat(), statConfig, time);
-            if (!metrics.containsKey(metric.metricName())) {
-                KafkaMetric existingMetric = registry.registerMetric(metric);
-                if (existingMetric != null) {
-                    throw new IllegalArgumentException("A metric named '" + metric.metricName() + "' already exists, can't register another one.");
+        boolean metricsChanged = false;
+        try {
+            for (NamedMeasurable m : stat.stats()) {
+                final KafkaMetric metric = new KafkaMetric(lock, m.name(), m.stat(), statConfig, time);
+                if (!metrics.containsKey(metric.metricName())) {
+                    KafkaMetric existingMetric = registry.registerMetric(metric);
+                    if (existingMetric != null) {
+                        throw new IllegalArgumentException("A metric named '" + metric.metricName() + "' already exists, can't register another one.");
+                    }
+                    metrics.put(metric.metricName(), metric);
+                    metricsChanged = true;
                 }
-                metrics.put(metric.metricName(), metric);
             }
+        } finally {
+            // Publish successful registrations even if a later metric fails to register.
+            if (metricsChanged)
+                metricSnapshot = List.copyOf(metrics.values());
         }
         return true;
     }
@@ -347,6 +357,7 @@ public final class Sensor {
             }
             metrics.put(metric.metricName(), metric);
             stats.add(new StatAndConfig(Objects.requireNonNull(stat), metric::config));
+            metricSnapshot = List.copyOf(metrics.values());
             return true;
         }
     }
