@@ -40,8 +40,6 @@ import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
 
-import static org.apache.kafka.clients.consumer.CloseOptions.GroupMembershipOperation.REMAIN_IN_GROUP;
-
 /**
  * This is the heartbeat request manager for consumer groups.
  *
@@ -215,33 +213,11 @@ public class ConsumerHeartbeatRequestManager extends AbstractHeartbeatRequestMan
     }
 
     @Override
-    protected boolean shouldSendLeaveHeartbeatNow() {
-        // If the consumer has dynamic membership,
-        // we should skip the leaving heartbeat when leaveGroupOperation is REMAIN_IN_GROUP
-        if (membershipManager.groupInstanceId().isEmpty() && REMAIN_IN_GROUP == membershipManager.leaveGroupOperation()) {
-            logger.debug("Dynamic member {} closed with REMAIN_IN_GROUP. No leave heartbeat will be sent, " +
+    protected void logOnSkipLeaveHeartbeat() {
+        logger.debug("Dynamic member {} closed with REMAIN_IN_GROUP. No leave heartbeat will be sent, " +
                 "the member will be removed by the coordinator after session timeout.",
-                membershipManager.memberId());
-            return false;
-        }
-        return membershipManager().state() == MemberState.LEAVING;
-    }
-
-    /**
-     * Returns true if the leave heartbeat should be skipped: only when the member is dynamic
-     * (no group instance ID) and the operation is REMAIN_IN_GROUP. Static members send a leave
-     * heartbeat with epoch -2 for DEFAULT or REMAIN_IN_GROUP so the broker can hold the assignment,
-     * or epoch -1 for LEAVE_GROUP to leave permanently.
-     */
-    @Override
-    protected boolean shouldSkipLeaveHeartbeat() {
-        if (membershipManager.groupInstanceId().isEmpty() && REMAIN_IN_GROUP == membershipManager.leaveGroupOperation()) {
-            logger.debug("Dynamic member {} closed with REMAIN_IN_GROUP. No leave heartbeat will be sent, " +
-                    "the member will be removed by the coordinator after session timeout.",
-                membershipManager.memberId());
-        }
-        return REMAIN_IN_GROUP == membershipManager.leaveGroupOperation()
-            && membershipManager.groupInstanceId().isEmpty();
+            membershipManager.memberId()
+        );
     }
 
     /**

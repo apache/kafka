@@ -184,14 +184,15 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
             return new NetworkClientDelegate.PollResult(heartbeatRequestState.heartbeatIntervalMs(), Collections.singletonList(leaveHeartbeat));
         }
 
-        if (membershipManager().state() == MemberState.LEAVING && shouldSkipLeaveHeartbeat()) {
+        boolean isMemberInLeaving = membershipManager().state() == MemberState.LEAVING;
+        if (isMemberInLeaving && membershipManager().shouldSkipLeaveHeartbeat()) {
+            logOnSkipLeaveHeartbeat();
             membershipManager().onHeartbeatRequestSkipped();
             return EMPTY;
         }
 
-        // Case 1: The member state is LEAVING - if the member is a share consumer, we should immediately send leave;
-        // if the member is an async consumer, this will also depend on leavingGroupOperation.
-        boolean heartbeatNow = shouldSendLeaveHeartbeatNow() ||
+        // Case 1: The member state is LEAVING.
+        boolean heartbeatNow = isMemberInLeaving ||
             // Case 2: The member state indicates it should send a heartbeat without waiting for the interval,
             // and there is no heartbeat request currently in-flight
             (membershipManager().shouldHeartbeatNow() && !heartbeatRequestState.requestInFlight());
@@ -210,16 +211,8 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
      */
     public abstract AbstractMembershipManager<R> membershipManager();
 
-    /**
-     * @return the member should send leave heartbeat immediately or not
-     */
-    protected abstract boolean shouldSendLeaveHeartbeatNow();
-
-    /**
-     * @return the member should skip leave heartbeat
-     */
-    protected boolean shouldSkipLeaveHeartbeat() {
-        return false;
+    protected void logOnSkipLeaveHeartbeat() {
+        // No-op
     }
 
     /**
@@ -241,9 +234,13 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
      */
     @Override
     public PollResult pollOnClose(long currentTimeMs) {
-        if (membershipManager().isLeavingGroup() && !shouldSkipLeaveHeartbeat()) {
-            NetworkClientDelegate.UnsentRequest request = makeHeartbeatRequest(currentTimeMs, true);
-            return new NetworkClientDelegate.PollResult(heartbeatRequestState.heartbeatIntervalMs(), Collections.singletonList(request));
+        if (membershipManager().isLeavingGroup()) {
+            if (!membershipManager().shouldSkipLeaveHeartbeat()) {
+                NetworkClientDelegate.UnsentRequest request = makeHeartbeatRequest(currentTimeMs, true);
+                return new NetworkClientDelegate.PollResult(heartbeatRequestState.heartbeatIntervalMs(), Collections.singletonList(request));
+            }
+            logOnSkipLeaveHeartbeat();
+            return EMPTY;
         }
         return EMPTY;
     }

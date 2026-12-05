@@ -16,7 +16,6 @@
  */
 package org.apache.kafka.clients.consumer.internals;
 
-import org.apache.kafka.clients.consumer.CloseOptions;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
 import org.apache.kafka.clients.consumer.internals.events.ApplyAssignmentEvent;
@@ -47,6 +46,7 @@ import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 
 import static org.apache.kafka.clients.consumer.CloseOptions.GroupMembershipOperation.LEAVE_GROUP;
+import static org.apache.kafka.clients.consumer.CloseOptions.GroupMembershipOperation.REMAIN_IN_GROUP;
 import static org.apache.kafka.clients.consumer.internals.ConsumerRebalanceListenerMethodName.ON_PARTITIONS_LOST;
 import static org.apache.kafka.clients.consumer.internals.ConsumerRebalanceListenerMethodName.ON_PARTITIONS_REVOKED;
 
@@ -364,23 +364,14 @@ public class ConsumerMembershipManager extends AbstractMembershipManager<Consume
     }
 
     /**
-     * Transition out of the {@link MemberState#LEAVING} state even if the heartbeat was not sent.
-     * This will ensure that the member is not blocked on {@link MemberState#LEAVING} (best
-     * effort to send the request, without any response handling or retry logic)
+     * Returns true if the leave heartbeat should be skipped: only when the member is dynamic
+     * (no group instance ID) and the operation is REMAIN_IN_GROUP. Static members send a leave
+     * heartbeat with epoch -2 for DEFAULT or REMAIN_IN_GROUP so the broker can hold the assignment,
+     * or epoch -1 for LEAVE_GROUP to leave permanently.
      */
     @Override
-    public void onHeartbeatRequestSkipped() {
-        if (state == MemberState.LEAVING) {
-            boolean intentionallySkipped =
-                leaveGroupOperation() == CloseOptions.GroupMembershipOperation.REMAIN_IN_GROUP && groupInstanceId().isEmpty();
-            if (!intentionallySkipped) {
-                log.warn("Heartbeat to leave group cannot be sent (most probably due to coordinator " +
-                        "not known/available). Member {} with epoch {} will transition to {}.",
-                    memberId, memberEpoch, MemberState.UNSUBSCRIBED);
-            }
-            transitionTo(MemberState.UNSUBSCRIBED);
-            maybeCompleteLeaveInProgress();
-        }
+    protected boolean shouldSkipLeaveHeartbeat() {
+        return leaveGroupOperation() == REMAIN_IN_GROUP && groupInstanceId().isEmpty();
     }
 
     /**

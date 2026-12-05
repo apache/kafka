@@ -517,6 +517,7 @@ public class ConsumerHeartbeatRequestManagerTest
         when(membershipManager.state()).thenReturn(MemberState.LEAVING);
         when(membershipManager.groupInstanceId()).thenReturn(groupInstanceId);
         when(membershipManager.leaveGroupOperation()).thenReturn(operation);
+        when(membershipManager.shouldSkipLeaveHeartbeat()).thenCallRealMethod();
 
         if (groupInstanceId.isEmpty() && REMAIN_IN_GROUP == operation) {
             assertNoHeartbeat(heartbeatRequestManager);
@@ -638,6 +639,7 @@ public class ConsumerHeartbeatRequestManagerTest
         when(membershipManager.isLeavingGroup()).thenReturn(true);
         when(membershipManager.groupInstanceId()).thenReturn(groupInstanceId);
         when(membershipManager.leaveGroupOperation()).thenReturn(operation);
+        when(membershipManager.shouldSkipLeaveHeartbeat()).thenCallRealMethod();
         String membership = groupInstanceId.isEmpty() ? "dynamic" : "static";
         NetworkClientDelegate.PollResult pollResult = heartbeatRequestManager.pollOnClose(time.milliseconds());
         if (groupInstanceId.isEmpty() && REMAIN_IN_GROUP == operation) {
