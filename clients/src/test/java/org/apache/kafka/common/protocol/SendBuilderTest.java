@@ -17,10 +17,12 @@
 package org.apache.kafka.common.protocol;
 
 import org.apache.kafka.common.compress.Compression;
+import org.apache.kafka.common.network.ByteBufferSend;
 import org.apache.kafka.common.network.Send;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.MemoryRecordsBuilder;
+import org.apache.kafka.common.record.internal.MultiBufferRecords;
 import org.apache.kafka.common.record.internal.SimpleRecord;
 import org.apache.kafka.common.record.internal.UnalignedMemoryRecords;
 import org.apache.kafka.common.requests.ByteBufferChannel;
@@ -28,9 +30,13 @@ import org.apache.kafka.common.utils.Utils;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 public class SendBuilderTest {
 
@@ -133,6 +139,100 @@ public class SendBuilderTest {
         assertEquals(15, readBuffer.getInt());
     }
 
+    @Test
+    public void testZeroCopyMultiBufferRecords() {
+        ByteBuffer buffer = ByteBuffer.allocate(128);
+        MemoryRecords records = createRecords(buffer, "foo");
+
+        ByteBuffer buffer1 = records.buffer().duplicate();
+        buffer1.limit(buffer1.limit() / 2);
+
+        ByteBuffer buffer2 = records.buffer().duplicate();
+        buffer2.position(buffer2.limit() / 2);
+
+        MultiBufferRecords multiBufferRecords = mock(MultiBufferRecords.class);
+        when(multiBufferRecords.sizeInBytes()).thenReturn(records.sizeInBytes());
+        when(multiBufferRecords.buffers()).thenReturn(new ByteBuffer[] {buffer1, buffer2.slice()});
+
+        SendBuilder builder = new SendBuilder(8);
+        builder.writeInt(5);
+        builder.writeRecords(multiBufferRecords);
+        builder.writeInt(15);
+        Send send = builder.build();
+
+        // Overwrite the original buffer in order to prove the data was not copied
+        buffer.rewind();
+        MemoryRecords overwrittenRecords = createRecords(buffer, "bar");
+
+        ByteBuffer readBuffer = ByteBufferChannel.toBuffer(send);
+        assertEquals(5, readBuffer.getInt());
+        assertEquals(overwrittenRecords, getRecords(readBuffer, records.sizeInBytes()));
+        assertEquals(15, readBuffer.getInt());
+    }
+
+    @Test
+    public void testMultiBufferRecordsSend() {
+        ByteBuffer buffer1 = ByteBuffer.allocate(12);
+        ByteBuffer buffer2 = ByteBuffer.allocate(34);
+        ByteBuffer[] buffers = new ByteBuffer[] {buffer1, buffer2};
+
+        MultiBufferRecords records = mock(MultiBufferRecords.class);
+        when(records.sizeInBytes()).thenReturn(buffer1.limit() + buffer2.limit());
+        when(records.buffers()).thenReturn(buffers);
+
+        SendBuilder builder = new SendBuilder(12);
+        builder.writeInt(0);
+        builder.writeRecords(records);
+        Send send = builder.build();
+        assertEquals(buffer1.limit() + buffer2.limit() + 4, send.size());
+        assertTrue(send instanceof ByteBufferSend);
+    }
+
+    @Test
+    public void testMultiBufferRecordsCanBeSentMoreThanOnce() throws IOException {
+        ByteBuffer buffer1 = ByteBuffer.wrap(Utils.utf8("foo"));
+        ByteBuffer buffer2 = ByteBuffer.wrap(Utils.utf8("barbaz"));
+
+        MultiBufferRecords records = mock(MultiBufferRecords.class);
+        when(records.sizeInBytes()).thenReturn(buffer1.limit() + buffer2.limit());
+        when(records.buffers()).thenReturn(new ByteBuffer[] {buffer1, buffer2});
+
+        ByteBuffer first = writeToConsumingChannel(buildMultiBufferRecordsSend(records));
+        ByteBuffer second = writeToConsumingChannel(buildMultiBufferRecordsSend(records));
+
+        assertEquals(4 + 9, first.remaining());
+        assertEquals(first, second);
+        assertEquals(9, second.getInt());
+        assertEquals("foobarbaz", getString(second, 9));
+    }
+
+    private Send buildMultiBufferRecordsSend(MultiBufferRecords records) {
+        SendBuilder builder = new SendBuilder(4);
+        builder.writeInt(records.sizeInBytes());
+        builder.writeRecords(records);
+        return builder.build();
+    }
+
+    private static ByteBuffer writeToConsumingChannel(Send send) throws IOException {
+        ConsumingByteBufferChannel channel = new ConsumingByteBufferChannel(send.size());
+        send.writeTo(channel);
+        channel.close();
+        return channel.buffer();
+    }
+
+    private static final class ConsumingByteBufferChannel extends ByteBufferChannel {
+        ConsumingByteBufferChannel(long size) {
+            super(size);
+        }
+
+        @Override
+        public long write(ByteBuffer[] srcs, int offset, int length) {
+            long written = super.write(srcs, offset, length);
+            for (int i = offset; i < offset + length; i++)
+                srcs[i].position(srcs[i].limit());
+            return written;
+        }
+    }
 
     private String getString(ByteBuffer buffer, int size) {
         byte[] readData = new byte[size];
