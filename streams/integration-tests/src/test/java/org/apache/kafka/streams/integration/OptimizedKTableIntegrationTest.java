@@ -255,9 +255,10 @@ public class OptimizedKTableIntegrationTest {
                 () -> standbyNextOffset.get() == 1_000L && standbyPolls.paused.contains(partition),
                 () -> "Standby did not apply the records before the limit or did not pause the partition, next offset: "
                     + standbyNextOffset.get() + ", highest polled offset: " + standbyPolls.highestPolledOffset.get());
-            // the poll that crosses offset 1,000 can return at most MAX_POLL_RECORDS records, and fetching must stop after it
+            // the standby can fetch at most MAX_POLL_RECORDS records at or beyond offset 1,000 before it pauses the partition
             final long highestPolledOffset = standbyPolls.highestPolledOffset.get();
-            assertTrue(highestPolledOffset < 1_000L + MAX_POLL_RECORDS, "Standby fetched up to offset " + highestPolledOffset);
+            assertTrue(highestPolledOffset < 1_000L + MAX_POLL_RECORDS,
+                "Standby must stop fetching within one poll beyond the committed offset 1,000, but fetched up to offset " + highestPolledOffset);
 
             active.resume();
             TestUtils.waitForCondition(
