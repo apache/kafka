@@ -35,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
@@ -98,6 +99,12 @@ public class CastTest {
     @Test
     public void testConfigMixWholeAndFieldTransformation() {
         assertThrows(ConfigException.class, () -> xformKey.configure(Map.of(Cast.SPEC_CONFIG, "foo:int8,int32")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {":", "::", " :int8", ":int8", "int8:", "foo:int8:"})
+    public void testConfigBlankPartInMapping(String spec) {
+        assertThrows(ConfigException.class, () -> xformKey.configure(Map.of(Cast.SPEC_CONFIG, spec)));
     }
 
     @Test
