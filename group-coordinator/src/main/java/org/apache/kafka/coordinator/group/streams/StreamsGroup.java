@@ -1357,9 +1357,16 @@ public class StreamsGroup implements Group {
                             log.debug("[GroupId {}] Cannot remove the process ID {} from task {}_{} because the task is " +
                                     "not owned by this process ID", groupId, processIdToRemove, subtopologyId, partitionId);
                         } else  if (partitionsOrNull.get(partitionId).contains(processIdToRemove)) {
+                            // The sets stored in these maps must not be mutated in place:
+                            // snapshot rollback restores map entries, not changes to the sets themselves.
+                            // To update a set, create a copy and replace the map entry.
                             Set<String> updated = new HashSet<>(partitionsOrNull.get(partitionId));
                             updated.remove(processIdToRemove);
-                            partitionsOrNull.put(partitionId, updated);
+                            if (updated.isEmpty()) {
+                                partitionsOrNull.remove(partitionId);
+                            } else {
+                                partitionsOrNull.put(partitionId, updated);
+                            }
                         } else {
                             log.debug("[GroupId {}] Cannot remove the process ID {} from task {}_{} because the task is " +
                                 "not owned by this process ID", groupId, processIdToRemove, subtopologyId, partitionId);
@@ -1430,17 +1437,12 @@ public class StreamsGroup implements Group {
                     partitionsOrNull = new TimelineHashMap<>(snapshotRegistry, assignedTaskPartitions.size());
                 }
                 for (Integer partitionId : assignedTaskPartitions) {
-                    Set<String> maybeUpdated;
-                    if (partitionsOrNull.containsKey(partitionId) && !partitionsOrNull.get(partitionId).contains(processId)) {
-                        maybeUpdated = new HashSet<>(partitionsOrNull.get(partitionId));
-                        maybeUpdated.add(processId);
-                    } else if (!partitionsOrNull.containsKey(partitionId)) {
-                        maybeUpdated = new HashSet<>();
-                        maybeUpdated.add(processId);
-                    } else {
-                        maybeUpdated = partitionsOrNull.get(partitionId);
+                    Set<String> processIds = partitionsOrNull.getOrDefault(partitionId, Set.of());
+                    if (!processIds.contains(processId)) {
+                        Set<String> updated = new HashSet<>(processIds);
+                        updated.add(processId);
+                        partitionsOrNull.put(partitionId, updated);
                     }
-                    partitionsOrNull.put(partitionId, maybeUpdated);
                 }
                 return partitionsOrNull;
             });
