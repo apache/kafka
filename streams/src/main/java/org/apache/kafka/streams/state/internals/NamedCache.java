@@ -81,6 +81,19 @@ class NamedCache {
         return name;
     }
 
+    String taskName() {
+        return taskName;
+    }
+
+    /**
+     * The task-level {@code cache-size-bytes-total} sensor, shared by every cache of this task.
+     * {@link ThreadCache} records the task's total into it, because a single cache only
+     * knows its own size.
+     */
+    Sensor totalCacheSizeSensor() {
+        return totalCacheSizeSensor;
+    }
+
     synchronized long hits() {
         return numReadHits;
     }
@@ -193,7 +206,6 @@ class NamedCache {
             dirtyKeysPeak = Math.max(dirtyKeysPeak, dirtyKeys.size());
         }
         currentSizeBytes += node.size();
-        totalCacheSizeSensor.record(currentSizeBytes);
     }
 
     synchronized long sizeInBytes() {
@@ -255,7 +267,6 @@ class NamedCache {
         if (eldest.entry.isDirty()) {
             flush(eldest);
         }
-        totalCacheSizeSensor.record(currentSizeBytes);
     }
 
     synchronized LRUCacheEntry putIfAbsent(final Bytes key, final LRUCacheEntry value) {
@@ -282,7 +293,6 @@ class NamedCache {
         remove(node);
         dirtyKeys.remove(key);
         currentSizeBytes -= node.size();
-        totalCacheSizeSensor.record(currentSizeBytes);
         return node.entry();
     }
 
