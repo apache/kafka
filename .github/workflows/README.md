@@ -67,15 +67,16 @@ Unlike trunk, the PR builds _will_ utilize the Gradle cache.
 ### PR Triage
 
 In order to get the attention of committers, we have a triage workflow for Pull Requests
-opened by non-committers. This workflow consists of two files:
+opened by non-committers.
 
-* [pr-update.yml](pr-update.yml) When a PR is created, add the `triage` label if 
-  the PR was opened by a non-committer.
+* [pr-update.yml](pr-update.yml) Adds the `triage` label when a non-committer opens or reopens a PR.
 * [pr-labels-cron.yml](pr-labels-cron.yml) Cron job to add `needs-attention` label to community 
   PRs that have not been reviewed after 7 days. Also includes a cron job to 
   remove the `triage` and `needs-attention` labels from PRs which have been reviewed. 
 
-_The pr-update.yml workflow includes pull_request_target!_
+pr-update.yml runs from the default branch, so it can label fork PRs while their runs are
+awaiting approval. The labeler runs when the CI workflow of a PR is requested, and the
+`triage` label is added when [pr-opened-signal.yml](pr-opened-signal.yml) is requested.
 
 For committers to avoid having this label added, their membership in the ASF GitHub
 organization must be public. Here are the steps to take:
