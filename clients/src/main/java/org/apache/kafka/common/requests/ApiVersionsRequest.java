@@ -92,15 +92,28 @@ public class ApiVersionsRequest extends AbstractRequest {
 
     private final Short unsupportedRequestVersion;
 
+    private final boolean enableUnstableLastVersion;
+
     private final ApiVersionsRequestData data;
 
     public ApiVersionsRequest(ApiVersionsRequestData data, short version) {
-        this(data, version, null);
+        this(data, version, null, true);
     }
 
-    public ApiVersionsRequest(ApiVersionsRequestData data, short version, Short unsupportedRequestVersion) {
+    /**
+     * @param data                      the request data
+     * @param version                   the version of the request, which is 0 if the version sent by the client
+     *                                  is not supported
+     * @param unsupportedRequestVersion the unsupported version sent by the client, or null if the version sent
+     *                                  by the client is supported
+     * @param enableUnstableLastVersion whether an unstable last version is included in the range of supported
+     *                                  versions returned in an UNSUPPORTED_VERSION error response
+     */
+    public ApiVersionsRequest(ApiVersionsRequestData data, short version, Short unsupportedRequestVersion,
+                              boolean enableUnstableLastVersion) {
         super(ApiKeys.API_VERSIONS, version);
         this.data = data;
+        this.enableUnstableLastVersion = enableUnstableLastVersion;
 
         // Unlike other request types, the broker handles ApiVersion requests with higher versions than
         // supported. It does so by treating the request as if it were v0 and returns a response using
@@ -161,7 +174,7 @@ public class ApiVersionsRequest extends AbstractRequest {
         // versions of the ApiVersionsRequest when an UNSUPPORTED_VERSION error is returned.
         if (Errors.forException(e) == Errors.UNSUPPORTED_VERSION) {
             ApiVersionCollection apiKeys = new ApiVersionCollection();
-            apiKeys.add(ApiVersionsResponse.toApiVersion(ApiKeys.API_VERSIONS));
+            ApiKeys.API_VERSIONS.toApiVersion(enableUnstableLastVersion).ifPresent(apiKeys::add);
             data.setApiKeys(apiKeys);
         }
 
