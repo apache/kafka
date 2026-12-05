@@ -5083,6 +5083,7 @@ org.apache.kafka.common.requests.RequestResponseTest:
 - testApiVersionResponseWithNotUnsupportedError
 - testApiVersionResponseWithUnsupportedError
 - testApiVersionsRequestBeforeV3Validation
+- testApiVersionsRequestWithClientFrameworkInformation
 - testApiVersionsSerialization
 - testBatchedFindCoordinatorRequestSerialization
 - testClientThrottleForCommonResponses
@@ -5095,6 +5096,7 @@ org.apache.kafka.common.requests.RequestResponseTest:
 - testFetchResponseShouldNotHaveNullRecords
 - testFetchResponseV4
 - testInitProducerIdRequestVersions
+- testInvalidApiVersionsClientFrameworkInformationRequest
 - testInvalidApiVersionsRequest
 - testInvalidSaslAuthenticateRequest
 - testInvalidSaslHandShakeRequest
