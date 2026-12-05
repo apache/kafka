@@ -1346,7 +1346,7 @@ public class StoreChangelogReaderTest {
     public void shouldResumeSourceChangelogStandbyOnceLimitPassesBufferedRecords() {
         final Map<TaskId, Task> mockTasks = setupSourceChangelogStandby();
         setupStore();
-        when(storeMetadata.endOffset()).thenReturn(1000L);
+        when(storeMetadata.lastChangelogOffset()).thenReturn(1000L);
         final Properties properties = new Properties();
         properties.put(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, 100L);
         final StreamsConfig config = new StreamsConfig(StreamsTestUtils.getStreamsConfig("test-reader", properties));
