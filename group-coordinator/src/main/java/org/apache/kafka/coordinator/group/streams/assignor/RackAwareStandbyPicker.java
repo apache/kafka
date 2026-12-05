@@ -32,11 +32,15 @@ import java.util.function.ToDoubleFunction;
 import java.util.stream.IntStream;
 
 /**
- * Picks the conditions for the next standby of one task: the tag keys in {@code rack.aware.assignment.tags} order, each
- * kept if a process with room meets it together with those kept so far. A process meets a tag key when it has a value
- * for it that no holder of the task has yet. A pick also returns the least-loaded process with room that meets the
- * conditions, and the picker can tell whether a process meets them. The caller reports every change to a load or room
- * with {@link #updated(Object)} or {@link #updatedAll()}.
+ * Picks the process that makes a task most rack-diverse as its next standby. An assignor calls
+ * {@link #pick(Collection, List, boolean)} with the holders of the task once per standby until it returns null, and
+ * places the standby on the picked process. It then reports the change to the load and room of that process with
+ * {@link #updated(Object)}, or with {@link #updatedAll()} when those of other processes changed too.
+ * <p>
+ * A pick first finds its conditions: the tag keys in {@code rack.aware.assignment.tags} order, each kept if a process
+ * with room meets it together with those kept so far. A process meets a tag key when it has a value for it that no
+ * holder of the task has yet. The candidates of the pick are the processes with room that meet the conditions: the
+ * pick is the first preferred process among them, else the least-loaded one.
  * <p>
  * The processes sit in a tree with one level per tag key, those with the same values sharing a leaf. Scanning every
  * leaf per standby is too slow once there are many, e.g. one per process for a host tag. Each node keeps its
@@ -65,8 +69,8 @@ final class RackAwareStandbyPicker<P> {
     private final Map<P, QueuedProcess<P>> queuedByProcess;
     private final Node<P> root;
 
-    // Per key index, one bit per value index, set once a holder of the task carries that value.
-    // Cleared by startTask.
+    // Per key index, one bit per value index, set if a holder of the task carries that value.
+    // Set anew by each pick.
     private final BitSet[] usedValues;
 
     /**
@@ -179,27 +183,18 @@ final class RackAwareStandbyPicker<P> {
         return keys;
     }
 
-    /**
-     * Starts the picks for a task, forgetting the values of the holders of the previous task; a missing value stays used.
-     *
-     * @param holders The holders of the task: its active owner and the standbys placed so far.
-     */
-    void startTask(final Collection<P> holders) {
+    /** Records the tag values of the holders as used, forgetting those of the previous pick; a missing value stays used. */
+    private void markUsed(final Collection<P> holders) {
         for (final BitSet used : usedValues) {
             used.clear();
         }
         for (final P holder : holders) {
-            markUsed(holder);
-        }
-    }
-
-    /** Records the tag values of a new holder of the task as used. */
-    void markUsed(final P holder) {
-        final int[] valueIndexes = queuedByProcess.get(holder).leaf.valueIndexes;
-        for (int keyIndex = 0; keyIndex < keys.size(); keyIndex++) {
-            // A missing value has no bit: isUsed counts it as used.
-            if (valueIndexes[keyIndex] != MISSING_VALUE_INDEX) {
-                usedValues[keyIndex].set(valueIndexes[keyIndex]);
+            final int[] valueIndexes = queuedByProcess.get(holder).leaf.valueIndexes;
+            for (int keyIndex = 0; keyIndex < keys.size(); keyIndex++) {
+                // A missing value has no bit: isUsed counts it as used.
+                if (valueIndexes[keyIndex] != MISSING_VALUE_INDEX) {
+                    usedValues[keyIndex].set(valueIndexes[keyIndex]);
+                }
             }
         }
     }
@@ -215,22 +210,27 @@ final class RackAwareStandbyPicker<P> {
     }
 
     /**
-     * The conditions for the next standby and the least-loaded candidate under them, or null once no process with
-     * room can make the task more diverse.
+     * The process for the next standby of a task: the first of {@code preferred} that is a candidate, else the
+     * least-loaded candidate. Null once no process with room can make the task more diverse, or with
+     * {@code preferredOnly} when no process of {@code preferred} is a candidate.
+     *
+     * @param holders       The holders of the task: its active owner and the standbys placed so far.
+     * @param preferred     The processes to pick before the least-loaded candidate, most preferred first.
+     * @param preferredOnly Whether to pick from {@code preferred} only.
      */
-    Pick<P> pick() {
+    P pick(final Collection<P> holders, final List<P> preferred, final boolean preferredOnly) {
+        // No process to pick from.
+        if (preferredOnly && preferred.isEmpty()) {
+            return null;
+        }
+        markUsed(holders);
         // No process has room for the standby.
         if (root.leastLoaded == null) {
             return null;
         }
         // Only if a tag key has an unused value is it possible to choose a process that makes the task more diverse
         // in this tag key.
-        final List<TagKey> tagKeysWithUnusedValue = new ArrayList<>();
-        for (final TagKey tagKey : keys) {
-            if (hasUnusedValue(tagKey)) {
-                tagKeysWithUnusedValue.add(tagKey);
-            }
-        }
+        final List<TagKey> tagKeysWithUnusedValue = tagKeysWithUnusedValue();
         if (tagKeysWithUnusedValue.isEmpty()) {
             return null;
         }
@@ -238,7 +238,7 @@ final class RackAwareStandbyPicker<P> {
         // Most picks find a process with room that meets the condition of every such tag key.
         final QueuedProcess<P> meetingAll = leastLoadedProcessMeeting(tagKeysWithUnusedValue);
         if (meetingAll != null) {
-            return new Pick<>(tagKeysWithUnusedValue, meetingAll.process);
+            return preferredOrLeastLoaded(tagKeysWithUnusedValue, meetingAll.process, preferred, preferredOnly);
         }
         // Otherwise the tag keys are added in priority order; a tag key is given up when no process with room
         // meets it together with the tag keys kept so far.
@@ -256,12 +256,41 @@ final class RackAwareStandbyPicker<P> {
                 }
             }
         }
-        return leastLoaded == null ? null : new Pick<>(conditions, leastLoaded.process);
+        return leastLoaded == null ? null : preferredOrLeastLoaded(conditions, leastLoaded.process, preferred, preferredOnly);
+    }
+
+    /**
+     * The first of {@code preferred} that is a candidate under the conditions, else the least-loaded candidate, or
+     * null with {@code preferredOnly}.
+     */
+    private P preferredOrLeastLoaded(
+        final List<TagKey> conditions,
+        final P leastLoaded,
+        final List<P> preferred,
+        final boolean preferredOnly
+    ) {
+        for (final P process : preferred) {
+            if (isCandidate(process, conditions)) {
+                return process;
+            }
+        }
+        return preferredOnly ? null : leastLoaded;
     }
 
     /** Whether a process is a candidate under the conditions of a pick: it meets them and has room. */
-    boolean isCandidate(final P process, final List<TagKey> conditions) {
+    private boolean isCandidate(final P process, final List<TagKey> conditions) {
         return meets(process, conditions) && processHasRoom.test(process);
+    }
+
+    /** The tag keys with a value that is not used yet, in priority order. */
+    private List<TagKey> tagKeysWithUnusedValue() {
+        final List<TagKey> tagKeysWithUnusedValue = new ArrayList<>();
+        for (final TagKey tagKey : keys) {
+            if (hasUnusedValue(tagKey)) {
+                tagKeysWithUnusedValue.add(tagKey);
+            }
+        }
+        return tagKeysWithUnusedValue;
     }
 
     /** Whether some value of the key is not used yet. */
@@ -371,9 +400,6 @@ final class RackAwareStandbyPicker<P> {
             node = parent;
         }
     }
-
-    /** The conditions of a pick and the least-loaded candidate under them. */
-    record Pick<P>(List<TagKey> conditions, P leastLoaded) { }
 
     /** A key of {@code rack.aware.assignment.tags}. */
     static final class TagKey {
