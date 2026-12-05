@@ -122,6 +122,9 @@ public final class KRaftControlRecordStateMachine {
             kraftVersionHistory.truncateNewEntries(endOffset);
         }
 
+        // Rewind the read cursor so that records appended in the truncated range are read again
+        nextOffset = Math.min(nextOffset, endOffset);
+
         kafkaRaftMetrics.updateNumVoters(voterSetHistory.lastValue().size());
         if (!staticVoterSet.isEmpty() && voterSetHistory.lastEntry().isEmpty()) {
             externalKRaftMetrics.setIgnoredStaticVoters(false);
