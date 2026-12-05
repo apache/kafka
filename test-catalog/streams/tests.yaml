@@ -407,9 +407,13 @@ org.apache.kafka.streams.StreamsConfigTest:
 - shouldThrowStreamsExceptionIfValueSerdeConfigFails
 - shouldUseCacheMaxBytesBufferingConfigWhenOnlyDeprecatedConfigIsSet
 - shouldUseCorrectDefaultsWhenNoneSpecified
+- shouldUseDefaultInputBufferMaxBytesWhenNoBufferConfigIsSet
+- shouldUseDefaultInputBufferMaxBytesWhenOnlyDeprecatedConfigIsSet
 - shouldUseDefaultInteractiveQueryIsolationLevelWhenNotSpecified
 - shouldUseDefaultStateStoreCacheMaxBytesConfigWhenNoConfigIsSet
 - shouldUseDefaultStoreFormatWhenNotSpecified
+- shouldUseInputBufferMaxBytesWhenBothBufferConfigsAreSet
+- shouldUseInputBufferMaxBytesWhenOnlyNewConfigIsSet
 - shouldUseNewConfigsWhenPresent
 - shouldUseNewDeserializationExceptionHandlerWhenBothConfigsAreSet
 - shouldUseNewProductionExceptionHandlerWhenBothConfigsAreSet
@@ -417,6 +421,7 @@ org.apache.kafka.streams.StreamsConfigTest:
 - shouldUseOldProductionExceptionHandlerWhenOnlyOldConfigIsSet
 - shouldUseStateStoreCacheMaxBytesWhenBothOldAndNewConfigsAreSet
 - shouldUseStateStoreCacheMaxBytesWhenNewConfigIsSet
+- shouldWarnOnceWhenBothBufferConfigsAreSet
 - testCaseInsensitiveSecurityProtocol
 - testGetConsumerConfigs
 - testGetGlobalConsumerConfigs
@@ -1448,6 +1453,17 @@ org.apache.kafka.streams.kstream.internals.NamedInternalTest:
 - shouldSuffixNameOrReturnProviderValue
 org.apache.kafka.streams.kstream.internals.SessionCacheFlushListenerWithHeaderTest:
 - shouldForwardKeyNewValueOldValueAndTimestamp
+org.apache.kafka.streams.kstream.internals.SessionHeadersStoreToSessionStoreAdapterTest:
+- backwardFetch
+- backwardFindSessions
+- fetch
+- fetchSession
+- findSessions
+- shouldDelegateFlush
+- shouldDelegateRemove
+- shouldForwardNullOnPut
+- shouldRejectHeadersStoreAsInner
+- shouldStripHeadersOnPut
 org.apache.kafka.streams.kstream.internals.SessionWindowTest:
 - cannotCompareSessionWindowWithDifferentWindowType
 - shouldNotOverlapIfOtherWindowIsBeforeThisWindow
@@ -1859,6 +1875,9 @@ org.apache.kafka.streams.processor.internals.CopartitionedTopicsEnforcerTest:
 - shouldThrowAnExceptionWhenNumberOfPartitionsOfNonRepartitionTopicAndRepartitionTopicWithEnforcedNumOfPartitionsDoNotMatch
 - shouldThrowTopologyBuilderExceptionIfNoPartitionsFoundForCoPartitionedTopic
 - shouldThrowTopologyBuilderExceptionIfPartitionCountsForCoPartitionedTopicsDontMatch
+org.apache.kafka.streams.processor.internals.DecoratorCompletenessTest:
+- class
+- shouldCoverEveryDeclaredDecorator
 org.apache.kafka.streams.processor.internals.DefaultStateUpdaterTest:
 - shouldAddFailedTasksToQueueWhenRestoreThrowsStreamsExceptionWithTask
 - shouldAddFailedTasksToQueueWhenRestoreThrowsStreamsExceptionWithoutTask
@@ -2202,6 +2221,8 @@ org.apache.kafka.streams.processor.internals.InternalTopologyBuilderTest:
 - shouldHandleWhenTopicPropertiesNumberOfPartitionsIsNull
 - shouldHaveCorrectInternalTopicConfigWhenInternalTopicPropertiesAreNotPresent
 - shouldHaveCorrectInternalTopicConfigWhenInternalTopicPropertiesArePresent
+- shouldHonorLegacyBufferedRecordsTopologyOverrideEvenWhenGlobalInputBufferMaxBytesIsSet
+- shouldIgnoreTopologyInputBufferMaxBytesOverrideAndHonorLegacyOverride
 - shouldNotAddNullInternalTopic
 - shouldNotAddNullInternalTopicProperties
 - shouldNotAddNullStateStoreSupplier
@@ -2294,6 +2315,7 @@ org.apache.kafka.streams.processor.internals.PartitionGroupTest:
 - shouldNeverWaitIfIdlingIsDisabled
 - shouldNotBuildTraceLogArgumentsInNextRecordWhenTraceIsDisabled
 - shouldNotFormatNotReadyLogMessageUntilRequested
+- shouldReportNonEmptyTopicPartitions
 - shouldSetPartitionTimestampAndStreamTime
 - shouldThrowIllegalStateExceptionUponAddRecordsIfPartitionUnknown
 - shouldThrowIllegalStateExceptionUponGetHeadRecordOffsetIfPartitionUnknown
@@ -2306,6 +2328,7 @@ org.apache.kafka.streams.processor.internals.PartitionGroupTest:
 - shouldUpdatePartitionQueuesExpand
 - shouldUpdatePartitionQueuesShrink
 - shouldUpdatePartitionQueuesShrinkAndExpand
+- shouldUpdateTotalBytesBufferedOnRecordsAdditionAndConsumption
 - shouldWaitForFetchesWhenMetadataIsIncomplete
 - shouldWaitForPollWhenLagIsNonzero
 - testTimeTracking
@@ -2611,15 +2634,19 @@ org.apache.kafka.streams.processor.internals.RecordDeserializerTest:
 - shouldReturnsEmptyList
 - shouldThrowStreamsExceptionWhenDeserializationFailsAndExceptionHandlerRepliesWithFail
 org.apache.kafka.streams.processor.internals.RecordQueueTest:
+- shouldDecrementTotalBytesWhenSkippingCorruptedRecord
+- shouldDecrementTotalBytesWhenSkippingInvalidTimestampRecord
 - shouldDropOnNegativeTimestamp
 - shouldNotThrowStreamsExceptionWhenKeyDeserializationFailsWithSkipHandler
 - shouldNotThrowStreamsExceptionWhenValueDeserializationFailsWithSkipHandler
 - shouldPassPartitionTimeToTimestampExtractor
+- shouldRetainCorruptedRecordBytesWhenAllRecordsAreCorrupted
 - shouldSetTimestampAndRespectMaxTimestampPolicy
 - shouldThrowOnNegativeTimestamp
 - shouldThrowStreamsExceptionWhenKeyDeserializationFails
 - shouldThrowStreamsExceptionWhenValueDeserializationFails
 - shouldTrackPartitionTimeAsMaxProcessedTimestamp
+- shouldTrackTotalBytesBufferedAcrossAddAndPoll
 - testConsumedSensor
 - testTimeTracking
 org.apache.kafka.streams.processor.internals.RepartitionOptimizingTest:
@@ -2927,8 +2954,10 @@ org.apache.kafka.streams.processor.internals.StreamTaskTest:
 - shouldNotCommitStaleNextOffsetForPartitionNotReReadAfterRevive
 - shouldNotGetOffsetsIfPrepareCommitDirty
 - shouldNotNeedCommitAfterRestorationWithoutUncommittedBytes
+- shouldNotPauseOrResumeAtStreamTaskLevelWhenBytesPathIsActive
 - shouldNotProcessRecordsAfterPrepareCommitWhenEosV2Enabled
 - shouldNotPunctuateSystemTimeWhenIntervalNotElapsed
+- shouldNotResumePartitionsExcludedByTheBytesGuard
 - shouldNotShareHeadersBetweenPunctuateIterations
 - shouldNotThrowExceptionOnAnchoredSchedule
 - shouldNotThrowExceptionOnScheduleIfCurrentNodeIsNotNull
@@ -3013,6 +3042,7 @@ org.apache.kafka.streams.processor.internals.StreamThreadTest:
 - shouldEnforceRebalanceOnShutdownRequestUnderClassicProtocol
 - shouldEnforceRebalanceWhenScheduledAndNotCurrentlyRebalancing
 - shouldEnforceRebalanceWhenTaskCorruptedExceptionIsThrownForAnActiveTask
+- shouldExcludePartitionsPausedByBytesGuardFromLegacyResume
 - shouldGetMainAndRestoreConsumerInstanceId
 - shouldGetMainAndRestoreConsumerInstanceIdWithInternalTimeout
 - shouldInjectProducerPerThreadUsingClientSupplierOnCreateIfEosV2Enabled
@@ -3043,10 +3073,15 @@ org.apache.kafka.streams.processor.internals.StreamThreadTest:
 - shouldNotProcessWhenUncommittedBytesPlusLargestStoreExceedLimit
 - shouldNotPurgeBeforeThePurgeInterval
 - shouldNotRecordFailedStreamThread
+- shouldNotResumePartitionsAfterBufferOverflowTrackingIsCleared
+- shouldNotResumePartitionsPrunedFromBufferOverflowTrackingOnRevoke
+- shouldNotResumePartitionsWithoutActiveInitializedTaskWhenBytesDropBelowThreshold
+- shouldNotResumeUnassignedPartitionsAfterRebalance
 - shouldNotReturnDataAfterTaskMigrated
 - shouldNotThrowWhenStandbyTasksAssignedAndNoStateStoresForTopology
 - shouldOnlyCompleteShutdownAfterRebalanceNotInProgress
 - shouldOnlyShutdownOnce
+- shouldPauseNonEmptyPartitionsWhenInputBufferBytesAboveThreshold
 - shouldPauseProcessingThreadsWhileUncommittedBytesExceedLimit
 - shouldPauseProcessingThreadsWhileUncommittedBytesExceedLimitAndStreamsGroupNotReady
 - shouldPopulateWireTopologyDescriptionWhenPushEnabled
@@ -3067,6 +3102,7 @@ org.apache.kafka.streams.processor.internals.StreamThreadTest:
 - shouldRespectNumIterationsInMainLoopWithoutProcessingThreads
 - shouldRespectPollTimeInPartitionsAssignedStateWithStateUpdater
 - shouldRestoreInterruptStatusWhenShutdownThrows
+- shouldResumeOnlyPartitionsWePausedWhenBytesDropBelowThreshold
 - shouldResumePollingForPartitionsWithAvailableSpaceBeforePolling
 - shouldResumeProcessingOnceUncommittedBytesAreCommitted
 - shouldReturnActiveTaskMetadataWhileRunningState
@@ -3460,6 +3496,7 @@ org.apache.kafka.streams.processor.internals.TaskManagerTest:
 - shouldReturnFalseFromCheckStateUpdaterIfActiveTasksAreNotRestoringAndNoPendingTaskToRecycleButPendingTasksToInit
 - shouldReturnFalseFromCheckStateUpdaterIfActiveTasksAreRestoring
 - shouldReturnFalseWhenThereAreStillNonRunningTasks
+- shouldReturnInputPartitionsOfActiveInitializedTasks
 - shouldReturnRunningTasksStateUpdaterTasksAndTasksToInitInAllTasks
 - shouldReturnTrueFromCheckStateUpdaterIfActiveTasksAreNotRestoringAndNoPendingInit
 - shouldReviveCorruptTasks
@@ -3957,6 +3994,7 @@ org.apache.kafka.streams.processor.internals.metrics.TaskMetricsTest:
 - shouldGetActiveProcessRatioSensor
 - shouldGetDroppedRecordsSensor
 - shouldGetEnforcedProcessingSensor
+- shouldGetInputBufferBytesTotalSensor
 - shouldGetProcessLatencySensor
 - shouldGetPunctuateSensor
 - shouldGetRecordLatenessSensor
@@ -4426,6 +4464,8 @@ org.apache.kafka.streams.state.internals.CachingInMemorySessionStoreTest:
 org.apache.kafka.streams.state.internals.CachingKeyValueStoreAdapterTest:
 - shouldReturnDummyTimestampFromAdapterOnCacheBypass
 - shouldReturnTimestampedBytesFromCacheHit
+org.apache.kafka.streams.state.internals.CachingKeyValueStoreWithHeadersTest:
+- shouldRoundTripHeaderFormatBytesThroughCacheUnchanged
 org.apache.kafka.streams.state.internals.CachingPersistentSessionStoreTest:
 - shouldBackwardFetchAllSessionsWithSameRecordKey
 - shouldBackwardFetchCorrectlyAcrossSegments
@@ -5338,6 +5378,38 @@ org.apache.kafka.streams.state.internals.KeyValueStoreWrapperTest:
 - shouldReturnPersistentForHeadersStore
 - shouldReturnPersistentForVersionedStore
 - shouldThrowOnNonHeadersOrVersionedStore
+org.apache.kafka.streams.state.internals.KeyValueTimestampedHeaderStoreToKeyValueTimestampStoreAdapterCompletenessTest:
+- everyStoreMethodMustBeClassified
+- onlyAllowListedMethodsMayFallBackToInterfaceDefaults
+org.apache.kafka.streams.state.internals.KeyValueTimestampedHeaderStoreToKeyValueTimestampStoreAdapterTest:
+- all
+- prefixScan
+- range
+- reverseAll
+- reverseRange
+- shouldConvertDelete
+- shouldConvertGet
+- shouldDelegateApproximateNumEntries
+- shouldDelegateApproximateNumUncommittedBytes
+- shouldDelegateClose
+- shouldDelegateCommit
+- shouldDelegateCommittedOffset
+- shouldDelegateFlush
+- shouldDelegateGetPosition
+- shouldDelegateInit
+- shouldDelegateIsOpen
+- shouldDelegateManagesOffsets
+- shouldDelegateName
+- shouldDelegatePersistent
+- shouldDelegateQuery
+- shouldForwardNullOnPut
+- shouldForwardNullValueAsDeleteOnPutAll
+- shouldReturnNullFromDeleteWhenMissing
+- shouldReturnNullFromGetWhenMissing
+- shouldReturnNullFromPutIfAbsentWhenAbsent
+- shouldStripHeadersOnPut
+- shouldStripHeadersOnPutAll
+- shouldStripHeadersOnPutIfAbsentAndConvertOldValue
 org.apache.kafka.streams.state.internals.LeftOrRightValueDeserializerTest:
 - shouldPassHeadersToUnderlyingDeserializer
 org.apache.kafka.streams.state.internals.LeftOrRightValueSerializerTest:
@@ -5822,6 +5894,19 @@ org.apache.kafka.streams.state.internals.MeteredWindowStoreTest:
 - shouldTrackOldestOpenIteratorTimestamp
 - shouldTrackOpenIteratorsMetric
 - testMetrics
+org.apache.kafka.streams.state.internals.MeteredWindowedKeyValueIteratorTest:
+- shouldCloseInnerRecordLatencyAndDeregisterOnClose
+- shouldDelegateHasNext
+- shouldDeserializeKeyAndValueOnNext
+- shouldDeserializeKeyOnPeekNextKey
+- shouldRecordLatencyAndDeregisterEvenIfInnerCloseThrows
+- shouldRegisterAsOpenIteratorOnCreation
+org.apache.kafka.streams.state.internals.MeteredWindowedKeyValueWithHeadersIteratorTest:
+- shouldDeserializeKeyWithHeadersFromDeserializedValue
+- shouldPeekNextKeyUsingHeadersFromDeserializedValue
+- shouldReportHasNextAfterPeekingTheLastEntry
+- shouldReturnPeekedEntryFromNextWithoutReadingInnerAgain
+- shouldThrowNoSuchElementExceptionWhenPeekingExhaustedIterator
 org.apache.kafka.streams.state.internals.Murmur3Test:
 - testMurmur3_128
 - testMurmur3_32
@@ -7415,6 +7500,8 @@ org.apache.kafka.streams.state.internals.StagedMergeIteratorTest:
 - shouldSupportPeekNextKey
 - shouldThrowInvalidStateStoreExceptionOnHasNextAfterClose
 - shouldThrowOnNextWhenExhausted
+org.apache.kafka.streams.state.internals.StoreAdapterCompletenessTest:
+- class
 org.apache.kafka.streams.state.internals.StoreQueryUtilsTest:
 - shouldDeserializeInTimestampedFormatForAdapterBackedStore
 - shouldPassIsolationLevelToReadOnlyForKeyQuery
@@ -7985,6 +8072,32 @@ org.apache.kafka.streams.state.internals.WindowStoreBuilderTest:
 - shouldThrowNullPointerIfTimeIsNull
 org.apache.kafka.streams.state.internals.WindowStoreFetchTest:
 - testStoreConfig
+org.apache.kafka.streams.state.internals.WindowedTimestampedHeadersStoreToWindowedTimestampedStoreAdapterCompletenessTest:
+- everyStoreMethodMustBeClassified
+- onlyAllowListedMethodsMayFallBackToInterfaceDefaults
+org.apache.kafka.streams.state.internals.WindowedTimestampedHeadersStoreToWindowedTimestampedStoreAdapterTest:
+- all
+- backwardAll
+- backwardFetch
+- backwardFetchAll
+- fetch
+- fetchAll
+- shouldConvertFetchByKeyAndTimestamp
+- shouldDelegateApproximateNumUncommittedBytes
+- shouldDelegateClose
+- shouldDelegateCommit
+- shouldDelegateCommittedOffset
+- shouldDelegateFlush
+- shouldDelegateGetPosition
+- shouldDelegateInit
+- shouldDelegateIsOpen
+- shouldDelegateManagesOffsets
+- shouldDelegateName
+- shouldDelegatePersistent
+- shouldDelegateQuery
+- shouldForwardNullOnPut
+- shouldReturnNullWhenFetchByKeyAndTimestampReturnsNull
+- shouldStripHeadersOnPut
 org.apache.kafka.streams.state.internals.WithRetentionPeriodTest:
 - shouldNotConsultOuterLayersThatReportRetention
 - shouldResolveRetentionThroughWrappedStores

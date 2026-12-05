@@ -5,8 +5,8 @@ org.apache.kafka.streams.integration.AdjustStreamThreadCountTest:
 - shouldNotReplaceFailedThreadWhoseShutdownWasInitiatedByRemoval
 - shouldRemoveStreamThread
 - shouldRemoveStreamThreadWithStaticMembership
-- shouldResizeCacheAfterThreadRemovalTimesOut
 - shouldResizeCacheAfterThreadReplacement
+- shouldResizeCacheAndInputBufferAfterThreadRemovalTimesOut
 - shouldnNotRemoveStreamThreadWithinTimeout
 - testConcurrentlyAccessThreads
 - testRebalanceHappensBeforeStreamThreadGetDown
