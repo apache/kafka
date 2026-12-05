@@ -1901,6 +1901,7 @@ public class AsyncKafkaConsumerTest {
                                             Optional<RuntimeException> revokedError,
                                             Optional<RuntimeException> assignedError,
                                             Optional<RuntimeException> lostError,
+                                            boolean shouldEmptyPartitions,
                                             int expectedRevokedCount,
                                             int expectedAssignedCount,
                                             int expectedLostCount,
@@ -1916,7 +1917,13 @@ public class AsyncKafkaConsumerTest {
         completeTopicSubscriptionChangeEventSuccessfully();
         consumer.setRebalanceListener(consumerRebalanceListener);
         consumer.subscribe(Collections.singletonList("topic"));
-        SortedSet<TopicPartition> partitions = Collections.emptySortedSet();
+        SortedSet<TopicPartition> partitions;
+        if (shouldEmptyPartitions) {
+            partitions = Collections.emptySortedSet();
+        } else {
+            partitions = new TreeSet<>(TOPIC_PARTITION_COMPARATOR);
+            partitions.add(new TopicPartition("topic", 0));
+        }
 
         for (ConsumerRebalanceListenerMethodName methodName : methodNames) {
             CompletableBackgroundEvent<Void> e;
@@ -1952,38 +1959,39 @@ public class AsyncKafkaConsumerTest {
 
         return Stream.of(
             // Tests if we don't have an event, the listener doesn't get called.
-            Arguments.of(Collections.emptyList(), empty, empty, empty, 0, 0, 0, empty),
+            Arguments.of(Collections.emptyList(), empty, empty, empty, true, 0, 0, 0, empty),
 
             // Tests if we get an event for a revocation, that we invoke our listener.
-            Arguments.of(Collections.singletonList(ON_PARTITIONS_REVOKED), empty, empty, empty, 1, 0, 0, empty),
+            Arguments.of(Collections.singletonList(ON_PARTITIONS_REVOKED), empty, empty, empty, true, 1, 0, 0, empty),
 
             // Tests if we get an event for an assignment, that we invoke our listener.
-            Arguments.of(Collections.singletonList(ON_PARTITIONS_ASSIGNED), empty, empty, empty, 0, 1, 0, empty),
+            Arguments.of(Collections.singletonList(ON_PARTITIONS_ASSIGNED), empty, empty, empty, true, 0, 1, 0, empty),
 
             // Tests if we get an event for an assignment, that we invoke our listener.
-            Arguments.of(Collections.singletonList(ON_PARTITIONS_LOST), empty, empty, empty, 0, 0, 1, empty),
+            Arguments.of(Collections.singletonList(ON_PARTITIONS_LOST), empty, empty, empty, false, 0, 0, 1, empty),
+            Arguments.of(Collections.singletonList(ON_PARTITIONS_LOST), empty, empty, empty, true, 0, 0, 0, empty),
 
             // Tests that we invoke our listener even if it encounters an exception.
-            Arguments.of(Collections.singletonList(ON_PARTITIONS_REVOKED), error, empty, empty, 1, 0, 0, wrappedException),
+            Arguments.of(Collections.singletonList(ON_PARTITIONS_REVOKED), error, empty, empty, true, 1, 0, 0, wrappedException),
 
             // Tests that we invoke our listener even if it encounters an exception.
-            Arguments.of(Collections.singletonList(ON_PARTITIONS_ASSIGNED), empty, error, empty, 0, 1, 0, wrappedException),
+            Arguments.of(Collections.singletonList(ON_PARTITIONS_ASSIGNED), empty, error, empty, true, 0, 1, 0, wrappedException),
 
             // Tests that we invoke our listener even if it encounters an exception.
-            Arguments.of(Collections.singletonList(ON_PARTITIONS_LOST), empty, empty, error, 0, 0, 1, wrappedException),
+            Arguments.of(Collections.singletonList(ON_PARTITIONS_LOST), empty, empty, error, false, 0, 0, 1, wrappedException),
 
             // Tests that we invoke our listener even if it encounters an exception. Special case to test that a kafka exception is not wrapped.
-            Arguments.of(Collections.singletonList(ON_PARTITIONS_REVOKED), kafkaException, empty, empty, 1, 0, 0, kafkaException),
-            Arguments.of(Collections.singletonList(ON_PARTITIONS_ASSIGNED), empty, kafkaException, empty, 0, 1, 0, kafkaException),
-            Arguments.of(Collections.singletonList(ON_PARTITIONS_LOST), empty, empty, kafkaException, 0, 0, 1, kafkaException),
+            Arguments.of(Collections.singletonList(ON_PARTITIONS_REVOKED), kafkaException, empty, empty, true, 1, 0, 0, kafkaException),
+            Arguments.of(Collections.singletonList(ON_PARTITIONS_ASSIGNED), empty, kafkaException, empty, true, 0, 1, 0, kafkaException),
+            Arguments.of(Collections.singletonList(ON_PARTITIONS_LOST), empty, empty, kafkaException, false, 0, 0, 1, kafkaException),
 
             // Tests if we get separate events for revocation and then assignment--AND our revocation throws an error--
             // we still invoke the listeners correctly and throw the error.
-            Arguments.of(Arrays.asList(ON_PARTITIONS_REVOKED, ON_PARTITIONS_ASSIGNED), error, empty, empty, 1, 1, 0, wrappedException),
+            Arguments.of(Arrays.asList(ON_PARTITIONS_REVOKED, ON_PARTITIONS_ASSIGNED), error, empty, empty, true, 1, 1, 0, wrappedException),
 
             // Tests if we get separate events for revocation and then assignment--AND both throws an error--
             // we still invoke the listeners correctly and throw the first error.
-            Arguments.of(Arrays.asList(ON_PARTITIONS_REVOKED, ON_PARTITIONS_ASSIGNED), kafkaException, error, empty, 1, 1, 0, kafkaException)
+            Arguments.of(Arrays.asList(ON_PARTITIONS_REVOKED, ON_PARTITIONS_ASSIGNED), kafkaException, error, empty, true, 1, 1, 0, kafkaException)
         );
     }
 
