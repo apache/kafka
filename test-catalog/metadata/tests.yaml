@@ -177,6 +177,7 @@ org.apache.kafka.controller.PartitionChangeBuilderTest:
 - testChangeInLeadershipDoesNotChangeRecoveryState
 - testChangeRecordIsNoOp
 - testElectLeader
+- testEligibleLeaderReplicas_EffectiveMinIsrUsesReplicasAfterReassignment
 - testEligibleLeaderReplicas_ElectLastKnownLeader
 - testEligibleLeaderReplicas_ElectLastKnownLeaderShouldFail
 - testEligibleLeaderReplicas_ElrCanBeElected
@@ -332,7 +333,7 @@ org.apache.kafka.controller.ReplicationControlManagerTest:
 - testEligibleLeaderReplicas_BrokerFence
 - testEligibleLeaderReplicas_CleanElection
 - testEligibleLeaderReplicas_DeleteTopic
-- testEligibleLeaderReplicas_EffectiveMinIsr
+- testEligibleLeaderReplicas_EffectiveMinIsrUsesTargetPartitionReplicas
 - testEligibleLeaderReplicas_ShrinkAndExpandIsr
 - testEligibleLeaderReplicas_ShrinkToEmptyIsr
 - testEligibleLeaderReplicas_UncleanShutdown

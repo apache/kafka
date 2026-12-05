@@ -258,6 +258,7 @@ org.apache.kafka.server.DefaultAutoTopicCreationManagerTest:
 org.apache.kafka.server.EligibleLeaderReplicasIntegrationTest:
 - testElrMemberCanBeElected
 - testElrMemberShouldBeKickOutWhenUncleanShutdown
+- testElrUsesReplicationFactorOfTargetPartition
 - testHighWatermarkShouldNotAdvanceIfUnderMinIsr
 - testLastKnownLeaderShouldBeElectedIfEmptyElr
 org.apache.kafka.server.EnvelopeUtilsTest:
