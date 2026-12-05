@@ -543,8 +543,13 @@ public final class MessageDataGenerator implements MessageClassGenerator {
                                 }
                                 buffer.printf("break;%n");
                             }).
-                            ifNotMember(__ -> buffer.printf("throw new RuntimeException(\"Tag %d is not " +
-                                "valid for version \" + _version);%n", field.tag().get())).
+                            ifNotMember(__ -> {
+                                // A tagged field which is not valid for this version is treated in the same way as
+                                // a tagged field which is entirely unknown. This ensures that the behavior matches
+                                // that of releases which did not know about the tag at all. (KAFKA-21683)
+                                buffer.printf("this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);%n");
+                                buffer.printf("break;%n");
+                            }).
                             generate(buffer);
                         buffer.decrementIndent();
                         buffer.printf("}%n");
@@ -827,13 +832,20 @@ public final class MessageDataGenerator implements MessageClassGenerator {
                 buffer.printf("_writable.writeUnsignedVarint(_numTaggedFields);%n");
                 int prevTag = -1;
                 for (FieldSpec field : taggedFields.values()) {
-                    if (prevTag + 1 != field.tag().get()) {
-                        buffer.printf("_rawWriter.writeRawTags(_writable, %d);%n", field.tag().get());
-                    }
+                    // A tagged field which is not valid for the version being read is treated as an
+                    // unknown tagged field, so the raw tags can include this tag if the message was
+                    // read using an earlier version. Writing the raw tags up to this tag, in the
+                    // version for which this tag is valid, ensures that an exception is thrown instead
+                    // of writing the same tag twice. (KAFKA-21683)
+                    Versions validTaggedVersions = field.taggedVersions().intersect(field.versions());
+                    boolean writeRawTags = prevTag + 1 != field.tag().get() || !validTaggedVersions.contains(flexibleVersions);
                     VersionConditional.
-                        forVersions(field.taggedVersions().intersect(field.versions()), flexibleVersions).
+                        forVersions(validTaggedVersions, flexibleVersions).
                         allowMembershipCheckAlwaysFalse(false).
                         ifMember(presentAndTaggedVersions -> {
+                            if (writeRawTags) {
+                                buffer.printf("_rawWriter.writeRawTags(_writable, %d);%n", field.tag().get());
+                            }
                             IsNullConditional cond = IsNullConditional.forName(field.camelCaseName()).
                                 nullableVersions(field.nullableVersions()).
                                 possibleVersions(presentAndTaggedVersions).
