@@ -111,7 +111,9 @@ public abstract class HeaderFrom<R extends ConnectRecord<R>> implements Transfor
         Object operatingValue = operatingValue(record);
         Schema operatingSchema = operatingSchema(record);
 
-        if (operatingSchema == null) {
+        if (operatingValue == null) {
+            return record;
+        } else if (operatingSchema == null) {
             return applySchemaless(record, operatingValue);
         } else {
             return applyWithSchema(record, operatingValue, operatingSchema);

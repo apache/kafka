@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class MaskFieldTest {
@@ -130,6 +131,22 @@ public class MaskFieldTest {
         for (String maskField : maskFields) {
             assertEquals(replacement, updatedValue.get(maskField), "Invalid replacement for " + maskField + " value");
         }
+    }
+
+    @Test
+    public void testTombstoneSchemaless() {
+        final SinkRecord record = record(null, null);
+        final SinkRecord transformed = transform(List.of("magic"), null).apply(record);
+        assertNull(transformed.value());
+        assertNull(transformed.valueSchema());
+    }
+
+    @Test
+    public void testTombstoneWithSchema() {
+        final SinkRecord record = record(SCHEMA, null);
+        final SinkRecord transformed = transform(List.of("magic"), "0").apply(record);
+        assertNull(transformed.value());
+        assertEquals(SCHEMA, transformed.valueSchema());
     }
 
     @Test
