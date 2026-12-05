@@ -357,6 +357,7 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
                 }
 
                 long batchRestoreCount = 0;
+                long batchEndOffset = -1L;
                 for (final ConsumerRecord<byte[], byte[]> record : records.records(topicPartition)) {
                     final ProcessorRecordContext recordContext =
                         new ProcessorRecordContext(
@@ -397,6 +398,7 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
                             ((Processor) source).process(deserializedRecord);
                             restoreCount++;
                             batchRestoreCount++;
+                            batchEndOffset = record.offset();
                         } catch (final Exception processingException) {
                             // while Java distinguishes checked vs unchecked exceptions, other languages
                             // like Scala or Kotlin do not, and thus we need to catch `Exception`
@@ -456,7 +458,11 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
 
                 offset = getGlobalConsumerOffset(topicPartition);
 
-                stateRestoreListener.onBatchRestored(topicPartition, storeMetadata.stateStore.name(), offset, batchRestoreCount);
+                // like StoreChangelogReader, report the offset of the batch's last restored record (not the
+                // consumer position, which is one past it or further) and skip batches with nothing restored
+                if (batchRestoreCount > 0) {
+                    stateRestoreListener.onBatchRestored(topicPartition, storeMetadata.stateStore.name(), batchEndOffset, batchRestoreCount);
+                }
             }
             stateRestoreListener.onRestoreEnd(topicPartition, storeMetadata.stateStore.name(), restoreCount);
             currentOffsets.put(topicPartition, offset);
@@ -511,7 +517,12 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
                 offset = getGlobalConsumerOffset(topicPartition);
 
                 stateRestoreAdapter.restoreBatch(restoreRecords);
-                stateRestoreListener.onBatchRestored(topicPartition, storeMetadata.stateStore.name(), offset, restoreRecords.size());
+                // like StoreChangelogReader, report the offset of the batch's last restored record (not the
+                // consumer position, which is one past it or further) and skip batches with nothing restored
+                if (!restoreRecords.isEmpty()) {
+                    final long batchEndOffset = restoreRecords.get(restoreRecords.size() - 1).offset();
+                    stateRestoreListener.onBatchRestored(topicPartition, storeMetadata.stateStore.name(), batchEndOffset, restoreRecords.size());
+                }
                 restoreCount += restoreRecords.size();
             }
             stateRestoreListener.onRestoreEnd(topicPartition, storeMetadata.stateStore.name(), restoreCount);
