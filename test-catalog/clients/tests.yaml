@@ -5055,6 +5055,7 @@ org.apache.kafka.common.requests.RequestContextTest:
 - testKeyedCollectionAboveInitialCapacityStillParses
 - testParseRequestWithUnsupportedApiVersion
 - testProduceRequestV3WithHugeDeclaredTopicCountIsRejected
+- testSerdeLatestApiVersionRequest
 - testSerdeUnsupportedApiVersionRequest
 - testSerdeUnsupportedApiVersionRequestWithUnknownHeaderFields
 org.apache.kafka.common.requests.RequestHeaderTest:

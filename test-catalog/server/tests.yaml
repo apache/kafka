@@ -97,7 +97,9 @@ org.apache.kafka.server.ApiVersionsRequestTest:
 - testApiVersionsRequestValidationV0
 - testApiVersionsRequestValidationV0ThroughControllerListener
 - testApiVersionsRequestValidationV3
+- testApiVersionsRequestWithLatestVersionAndUnstableVersionsDisabled
 - testApiVersionsRequestWithUnsupportedVersion
+- testApiVersionsRequestWithUnsupportedVersionAndUnstableVersionsDisabled
 - testApiVersionsRequestWithUnsupportedVersionOverSasl
 - testSaslAuthenticateRequestWithAdvertisedVersion
 org.apache.kafka.server.AssignmentTest:
