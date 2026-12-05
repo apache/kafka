@@ -355,6 +355,16 @@ us-east->us-west.enabled = true
 
 _Note on preventing replication "loops" (where topics will be originally replicated from A to B, then the replicated topics will be replicated yet again from B to A, and so forth)_ : As long as you define the above flows in the same MirrorMaker configuration file, you do not need to explicitly add `topics.exclude` settings to prevent replication loops between the two clusters. 
 
+This protection relies on remote topics being renamed by [DefaultReplicationPolicy](https://github.com/apache/kafka/blob/trunk/connect/mirror-client/src/main/java/org/apache/kafka/connect/mirror/DefaultReplicationPolicy.java), so that MirrorMaker can recognize `us-west.foo-topic` in `us-east` as already having come from `us-west` and avoid mirroring it back. If you instead configure `replication.policy.class = org.apache.kafka.connect.mirror.IdentityReplicationPolicy` for an active/active flow (for example, to migrate from legacy MirrorMaker, or because downstream consumers require unprefixed topic names), remote topics keep their original names, so this name-based loop detection cannot apply: a topic in `us-west` and its mirrored copy in `us-east` are indistinguishable by name, and bidirectional flows configured this way will replicate records back and forth indefinitely. In that case, enable `replication.cycle.prevention.enabled = true` on both flows; MirrorMaker will then tag each replicated record with a header recording every cluster it has already passed through, and drop it instead of re-replicating it into a cluster already in that list. This setting is disabled by default, since it adds a header to every replicated record and is unnecessary for topologies, such as the default one above, where remote topics are already renamed. 
+
+```properties
+# Required to prevent infinite replication loops when using IdentityReplicationPolicy for active/active replication
+us-west->us-east.replication.policy.class = org.apache.kafka.connect.mirror.IdentityReplicationPolicy
+us-east->us-west.replication.policy.class = org.apache.kafka.connect.mirror.IdentityReplicationPolicy
+us-west->us-east.replication.cycle.prevention.enabled = true
+us-east->us-west.replication.cycle.prevention.enabled = true
+```
+
 ### Example: Multi-Cluster Geo-Replication
 
 Let's put all the information from the previous sections together in a larger example. Imagine there are three data centers (west, east, north), with two Kafka clusters in each data center (e.g., `west-1`, `west-2`). The example in this section shows how to configure MirrorMaker (1) for Active/Active replication within each data center, as well as (2) for Cross Data Center Replication (XDCR). 
