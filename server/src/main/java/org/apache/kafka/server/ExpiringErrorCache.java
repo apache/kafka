@@ -55,44 +55,37 @@ class ExpiringErrorCache {
     }
 
     void put(Collection<CreateTopicsResponseData.CreatableTopicResult> creatableTopicResults, long ttlMs) {
-        lock.lock();
-        try {
-            var currentTimeMs = time.milliseconds();
-            var expirationTimeMs = currentTimeMs + ttlMs;
-            creatableTopicResults.stream()
-                .filter(result -> result.errorCode() != Errors.NONE.code())
-                .forEach(result -> {
-                    var errorMessage = Optional.ofNullable(result.errorMessage())
-                        .filter(s -> !s.isEmpty())
-                        .orElse(Errors.forCode(result.errorCode()).message());
-                    var entry = new Entry(result.name(), errorMessage, expirationTimeMs);
-                    byTopic.put(result.name(), entry);
-                    expiryQueue.add(entry);
-                    // Keep oversized batches from growing the cache far beyond its configured capacity.
-                    if (byTopic.size() > maxSize) {
-                        evictExpiredOrOverCapacity(currentTimeMs);
-                    }
-                });
-            evictExpiredOrOverCapacity(currentTimeMs);
-        } finally {
-            lock.unlock();
+        var errorMessageByTopic = new HashMap<String, String>();
+        for (var result : creatableTopicResults) {
+            if (result.errorCode() != Errors.NONE.code()) {
+                var errorMessage = Optional.ofNullable(result.errorMessage())
+                    .filter(s -> !s.isEmpty())
+                    .orElse(Errors.forCode(result.errorCode()).message());
+                errorMessageByTopic.put(result.name(), errorMessage);
+            }
         }
+        putErrors(errorMessageByTopic, ttlMs);
     }
 
     void put(Set<String> topicNames, String errorMessage, long ttlMs) {
+        var errorMessageByTopic = new HashMap<String, String>();
+        topicNames.forEach(topicName -> errorMessageByTopic.put(topicName, errorMessage));
+        putErrors(errorMessageByTopic, ttlMs);
+    }
+
+    private void putErrors(Map<String, String> errorMessageByTopic, long ttlMs) {
         lock.lock();
         try {
             var currentTimeMs = time.milliseconds();
             var expirationTimeMs = currentTimeMs + ttlMs;
-            topicNames.forEach(topicName -> {
+            errorMessageByTopic.forEach((topicName, errorMessage) -> {
                 var entry = new Entry(topicName, errorMessage, expirationTimeMs);
                 byTopic.put(topicName, entry);
                 expiryQueue.add(entry);
-                // Keep oversized batches from growing the cache far beyond its configured capacity.
-                if (byTopic.size() > maxSize) {
-                    evictExpiredOrOverCapacity(currentTimeMs);
-                }
+                // Evict per entry so oversized batches cannot grow the cache far beyond its configured capacity.
+                evictExpiredOrOverCapacity(currentTimeMs);
             });
+            // Clean up expired entries even when the batch has no errors to add.
             evictExpiredOrOverCapacity(currentTimeMs);
         } finally {
             lock.unlock();
