@@ -492,6 +492,47 @@ public class AssignmentRefinerTest {
         assertEquals(Map.of(), index.onDiskByProcess());
     }
 
+    @Test
+    public void shouldIndexOnlyMisplacedTasks() {
+        // Only task 0 is misplaced. memberA is restoring task 1 and reports state on disk for task 3.
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0, 1))),
+            "memberB", member("memberB", "processB", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0, 1)))
+        );
+        final Map<String, MemberTaskOffsets> taskOffsets = Map.of(
+            "memberA", offsets(Map.of(1, 500L, 3, 1000L), Map.of(1, 10_000L, 3, 1000L)),
+            "memberB", offsets(Map.of(0, 9_990L, 1, 9_000L), Map.of(0, 10_000L, 1, 10_000L))
+        );
+
+        final AssignmentRefinerImpl.CurrentAssignmentIndex index = AssignmentRefinerImpl.indexCurrentAssignment(
+            members,
+            taskOffsets,
+            AssignmentRefinerImpl.statefulSubtopologies(subtopologies()),
+            ACCEPTABLE_RECOVERY_LAG,
+            Set.of(STATEFUL_0)
+        );
+
+        assertEquals(
+            Map.of(STATEFUL_0, new AssignmentRefinerImpl.ActiveHolder("memberA", false, false)),
+            index.activeHolder()
+        );
+        assertEquals(
+            Map.of(STATEFUL_0, List.of(
+                new AssignmentRefinerImpl.TaskCopy("memberB", "processB", TaskRole.STANDBY, true, true))),
+            index.taskCopies()
+        );
+        assertEquals(Map.of(), index.onDiskByProcess());
+        // The process load and the members restoring an active task are computed from all tasks.
+        assertEquals(
+            Map.of(
+                "processA", new AssignmentRefinerImpl.ProcessLoad(2, 1),
+                "processB", new AssignmentRefinerImpl.ProcessLoad(2, 1)
+            ),
+            index.processLoad()
+        );
+        assertEquals(Set.of("memberA"), index.membersRestoringAnActive());
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
     // analyzeTasks
     // ---------------------------------------------------------------------------------------------------------------
@@ -3273,8 +3314,47 @@ public class AssignmentRefinerTest {
             members,
             taskOffsets,
             AssignmentRefinerImpl.statefulSubtopologies(subtopologies()),
-            ACCEPTABLE_RECOVERY_LAG
+            ACCEPTABLE_RECOVERY_LAG,
+            allTasks(members, taskOffsets)
         );
+    }
+
+    private static AssignmentRefinerImpl.CurrentAssignmentIndex index(
+        final Map<String, StreamsGroupMember> members,
+        final Map<String, TasksTuple> targetAssignment,
+        final Map<String, MemberTaskOffsets> taskOffsets
+    ) {
+        final Set<String> statefulSubtopologies = AssignmentRefinerImpl.statefulSubtopologies(subtopologies());
+        return AssignmentRefinerImpl.indexCurrentAssignment(
+            members,
+            taskOffsets,
+            statefulSubtopologies,
+            ACCEPTABLE_RECOVERY_LAG,
+            AssignmentRefinerImpl.misplacedTasks(members, targetAssignment, statefulSubtopologies).keySet()
+        );
+    }
+
+    /**
+     * Every task that a member holds or reports an offset for.
+     */
+    private static Set<TaskId> allTasks(
+        final Map<String, StreamsGroupMember> members,
+        final Map<String, MemberTaskOffsets> taskOffsets
+    ) {
+        final Set<TaskId> tasks = new HashSet<>();
+        for (final StreamsGroupMember member : members.values()) {
+            member.assignedTasks().activeTasksWithEpochs().forEach((subtopologyId, partitions) ->
+                partitions.keySet().forEach(partition -> tasks.add(new TaskId(subtopologyId, partition))));
+            member.assignedTasks().standbyTasks().forEach((subtopologyId, partitions) ->
+                partitions.forEach(partition -> tasks.add(new TaskId(subtopologyId, partition))));
+            member.assignedTasks().warmupTasks().forEach((subtopologyId, partitions) ->
+                partitions.forEach(partition -> tasks.add(new TaskId(subtopologyId, partition))));
+        }
+        for (final MemberTaskOffsets offsets : taskOffsets.values()) {
+            offsets.taskOffsets().forEach((subtopologyId, partitions) ->
+                partitions.keySet().forEach(partition -> tasks.add(new TaskId(subtopologyId, partition))));
+        }
+        return tasks;
     }
 
     private static AssignmentRefinerImpl.TaskDecisions analyze(
@@ -3302,7 +3382,7 @@ public class AssignmentRefinerTest {
         final boolean keepActiveTasks
     ) {
         return AssignmentRefinerImpl.analyzeTasks(
-            index(members, taskOffsets),
+            index(members, targetAssignment, taskOffsets),
             AssignmentRefinerImpl.misplacedTasks(
                 members, targetAssignment, AssignmentRefinerImpl.statefulSubtopologies(subtopologies())),
             new AssignmentRefinerImpl.TargetStandbyHolders(
@@ -3349,7 +3429,7 @@ public class AssignmentRefinerTest {
     ) {
         return AssignmentRefinerImpl.planWarmups(
             analyze(members, targetAssignment, taskOffsets, heartbeatVersions),
-            index(members, taskOffsets),
+            index(members, targetAssignment, taskOffsets),
             members,
             heartbeatVersions,
             heartbeatVersions.keySet().containsAll(members.keySet()),
@@ -3383,7 +3463,8 @@ public class AssignmentRefinerTest {
         final AssignmentRefinerImpl.TaskDecisions decisions,
         final int numWarmupReplicas
     ) {
-        final AssignmentRefinerImpl.CurrentAssignmentIndex currentAssignment = index(members, taskOffsets);
+        final AssignmentRefinerImpl.CurrentAssignmentIndex currentAssignment =
+            index(members, targetAssignment, taskOffsets);
         return AssignmentRefinerImpl.filterStandbys(
             targetAssignment,
             new AssignmentRefinerImpl.TargetStandbyHolders(
