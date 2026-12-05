@@ -25,10 +25,14 @@ import org.apache.kafka.common.errors.SecurityDisabledException;
 import org.apache.kafka.common.errors.UnsupportedEndpointTypeException;
 import org.apache.kafka.common.errors.UnsupportedForMessageFormatException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.internals.UnsupportedProtocolFieldException;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.resource.ResourceType;
 
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class RequestUtilsTest {
@@ -44,5 +48,15 @@ public class RequestUtilsTest {
 
         // retriable exceptions
         assertFalse(RequestUtils.isFatalException(new DisconnectException("")));
+    }
+
+    @Test
+    public void testValidateAclsResourceType() {
+        // CLUSTER_MIRROR needs version 4
+        assertThrows(UnsupportedProtocolFieldException.class,
+            () -> RequestUtils.validateAclsResourceType(ResourceType.CLUSTER_MIRROR.code(), ApiKeys.CREATE_ACLS, (short) 3));
+        RequestUtils.validateAclsResourceType(ResourceType.CLUSTER_MIRROR.code(), ApiKeys.CREATE_ACLS, (short) 4);
+        // other resource types are not checked
+        RequestUtils.validateAclsResourceType(ResourceType.TOPIC.code(), ApiKeys.CREATE_ACLS, (short) 1);
     }
 }
