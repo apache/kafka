@@ -73,7 +73,7 @@ Description
 </td>  
 <td>
 
-`3.9.1`
+`3.9.3`
 </td>  
 <td>
 
@@ -90,7 +90,7 @@ Description
 </td>  
 <td>
 
-`3.9.1`
+`3.9.3`
 </td>  
 <td>
 
@@ -107,7 +107,7 @@ Description
 </td>  
 <td>
 
-`3.9.1`
+`3.9.3`
 </td>  
 <td>
 
@@ -124,17 +124,17 @@ Example `pom.xml` snippet when using Maven:
     <dependency>
         <groupId>org.apache.kafka</groupId>
         <artifactId>kafka-streams</artifactId>
-        <version>3.9.1</version>
+        <version>3.9.3</version>
     </dependency>
     <dependency>
         <groupId>org.apache.kafka</groupId>
         <artifactId>kafka-clients</artifactId>
-        <version>3.9.1</version>
+        <version>3.9.3</version>
     </dependency>
         <dependency>
         <groupId>org.apache.kafka</groupId>
         <artifactId>kafka-streams-scala_2.13</artifactId>
-        <version>3.9.1</version>
+        <version>3.9.3</version>
     </dependency>
 
 # Using Kafka Streams within your application code
