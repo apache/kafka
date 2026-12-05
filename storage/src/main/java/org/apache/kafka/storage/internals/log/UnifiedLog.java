@@ -163,6 +163,11 @@ public class UnifiedLog implements AutoCloseable {
     private volatile Optional<Uuid> topicId;
     private volatile LogOffsetsListener logOffsetsListener;
 
+    /* If this log was recovered from an unclean shutdown, the offset from which the recovered tail has not
+     * yet been reconciled with any leader (see LogLoader#recoverLog). Consulted, and cleared, by
+     * appendAsFollower() on the first follower append attempt after load. Empty otherwise. */
+    private volatile OptionalLong unverifiedRecoveryStartOffset = OptionalLong.empty();
+
     /**
      * A log which presents a unified view of local and tiered log segments.
      *
@@ -369,7 +374,7 @@ public class UnifiedLog implements AutoCloseable {
                 time,
                 topicPartition,
                 logDirFailureChannel);
-        return new UnifiedLog(offsets.logStartOffset(),
+        UnifiedLog log = new UnifiedLog(offsets.logStartOffset(),
                 localLog,
                 brokerTopicStats,
                 producerIdExpirationCheckIntervalMs,
@@ -378,6 +383,8 @@ public class UnifiedLog implements AutoCloseable {
                 topicId,
                 remoteStorageSystemEnable,
                 logOffsetsListener);
+        log.unverifiedRecoveryStartOffset = offsets.unverifiedRecoveryStartOffset();
+        return log;
     }
 
     public long localLogStartOffset() {
@@ -422,6 +429,24 @@ public class UnifiedLog implements AutoCloseable {
 
     public long recoveryPoint() {
         return localLog.recoveryPoint();
+    }
+
+    /**
+     * If this log was recovered from an unclean shutdown, returns the offset from which the recovered
+     * tail has not yet been reconciled with any leader. Empty if the log had a clean shutdown, if recovery
+     * found no unflushed tail, or if a follower append has already consumed this marker (see
+     * {@link #appendAsFollower(MemoryRecords, int)}).
+     */
+    public OptionalLong unverifiedRecoveryStartOffset() {
+        return unverifiedRecoveryStartOffset;
+    }
+
+    /**
+     * Permanently clears the unverified-recovery-tail marker for this log instance. Safe to call
+     * regardless of whether a marker is currently present.
+     */
+    public void clearUnverifiedRecoveryTail() {
+        unverifiedRecoveryStartOffset = OptionalLong.empty();
     }
 
     public TopicPartition topicPartition() {
@@ -589,9 +614,52 @@ public class UnifiedLog implements AutoCloseable {
      * @return the new high watermark if the high watermark changed, None otherwise.
      */
     public Optional<Long> maybeUpdateHighWatermark(long hw) throws IOException {
+        // No leader log start offset is known here, so fall back to this replica's own log start offset,
+        // which can never exceed the unverified recovery tail; this preserves the capping behavior below
+        // for any caller other than the replication path, which uses the two-argument overload instead.
+        return maybeUpdateHighWatermark(hw, logStartOffset());
+    }
+
+    /**
+     * Update high watermark with a new value. The new high watermark will be lower-bounded by the log start offset
+     * and upper-bounded by the log end offset.
+     *
+     * <p>This method is intended to be used by the follower to update its high watermark after
+     * replication from the leader.
+     *
+     * @param leaderLogStartOffset the leader's current log start offset, as reported on the same fetch
+     *                             response that carried {@code hw}
+     * @return the new high watermark if the high watermark changed, None otherwise.
+     */
+    public Optional<Long> maybeUpdateHighWatermark(long hw, long leaderLogStartOffset) throws IOException {
         synchronized (lock) {
+            // If the leader's retention has advanced past the start of an unverified recovery tail, that
+            // data is gone from the leader for good: there is no longer anything to verify it against, so
+            // stop treating it specially. Otherwise the cap below would hold the high watermark behind
+            // the leader's log start offset, which maybeIncrementLogStartOffset() rejects (log start can
+            // never exceed the high watermark), turning a routine, non-conflicting fetch into a fatal
+            // error for this partition.
+            if (unverifiedRecoveryStartOffset.isPresent() && leaderLogStartOffset > unverifiedRecoveryStartOffset.getAsLong()) {
+                clearUnverifiedRecoveryTail();
+            }
+
             LogOffsetMetadata oldHighWatermark = highWatermarkMetadata;
-            long newHighWatermark = updateHighWatermark(new LogOffsetMetadata(hw));
+            // updateHighWatermark() below upper-bounds hw by the log end offset, so a leader-reported
+            // value can advance this replica's high watermark all the way to its own log end offset
+            // even on a fetch response that carried zero records (e.g. the leader simply has nothing
+            // new, but reports a high watermark from elsewhere in the cluster). While a recovery tail
+            // remains unverified, that would let this call mark the unverified region as committed
+            // without any actual data ever having been exchanged with the leader for it, defeating the
+            // high-watermark check in Partition#appendRecordsToFollowerOrFutureReplica's repair guard.
+            // Cap the accepted value at the start of that tail until it is resolved by a real append.
+            // The recovery-point checkpoint this marker is derived from tracks local flush position and
+            // can lag an already-higher, legitimately-established high watermark (e.g. loaded from the
+            // on-disk checkpoint at startup), so the cap must only ever hold back an advance past the
+            // tail - it must never lower a high watermark that was already at or beyond it.
+            long cappedHw = unverifiedRecoveryStartOffset.isPresent()
+                    ? Math.max(oldHighWatermark.messageOffset, Math.min(hw, unverifiedRecoveryStartOffset.getAsLong()))
+                    : hw;
+            long newHighWatermark = updateHighWatermark(new LogOffsetMetadata(cappedHw));
             return (newHighWatermark == oldHighWatermark.messageOffset)
                     ? Optional.empty()
                     : Optional.of(newHighWatermark);
@@ -1090,7 +1158,7 @@ public class UnifiedLog implements AutoCloseable {
      * @return Information about the appended messages including the first and last offset.
      */
     public LogAppendInfo appendAsFollower(MemoryRecords records, int leaderEpoch) {
-        return append(records,
+        LogAppendInfo appendInfo = append(records,
                       AppendOrigin.REPLICATION,
                       false,
                       leaderEpoch,
@@ -1099,6 +1167,18 @@ public class UnifiedLog implements AutoCloseable {
                       true,
                       RecordBatch.CURRENT_MAGIC_VALUE,
                       TransactionVersion.TV_UNKNOWN);
+        // An empty fetch response (no new records from the leader) reaches analyzeAndValidateRecords()
+        // and returns here with validBytes() <= 0 without ever exercising the offset check in append();
+        // it proves nothing about the unverified recovery tail and must not consume this one-shot
+        // marker. Only a follower append that actually wrote records means the leader has vouched for
+        // data at and beyond this append's offsets, closing the narrow post-recovery reconciliation
+        // window this marker guards. If append() above threw (e.g. UnexpectedAppendOffsetException),
+        // the marker is left intact so the caller (Partition#appendRecordsToFollowerOrFutureReplica)
+        // can still consult it.
+        if (appendInfo.validBytes() > 0) {
+            clearUnverifiedRecoveryTail();
+        }
+        return appendInfo;
     }
 
     /**

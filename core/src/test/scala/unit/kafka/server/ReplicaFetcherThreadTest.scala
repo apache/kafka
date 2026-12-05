@@ -16,33 +16,38 @@
   */
 package kafka.server
 
-import kafka.cluster.Partition
+import kafka.cluster.{DelayedOperations, Partition}
 import org.apache.kafka.server.quota.QuotaFactory.UNBOUNDED_QUOTA
 import kafka.server.epoch.util.MockBlockingSender
 import kafka.utils.TestUtils
 import org.apache.kafka.clients.FetchSessionHandler
 import org.apache.kafka.common.compress.Compression
 import org.apache.kafka.common.config.TopicConfig
-import org.apache.kafka.common.{TopicIdPartition, TopicPartition, Uuid}
+import org.apache.kafka.common.{DirectoryId, TopicIdPartition, TopicPartition, Uuid}
 import org.apache.kafka.common.message.FetchResponseData
 import org.apache.kafka.common.message.OffsetForLeaderEpochRequestData.OffsetForLeaderPartition
 import org.apache.kafka.common.message.OffsetForLeaderEpochResponseData.EpochEndOffset
 import org.apache.kafka.common.protocol.{ApiKeys, Errors}
+import org.apache.kafka.common.record.TimestampType
 import org.apache.kafka.common.record.internal.{CompressionType, MemoryRecords, RecordBatch, SimpleRecord}
 import org.apache.kafka.common.requests.OffsetsForLeaderEpochResponse.{UNDEFINED_EPOCH, UNDEFINED_EPOCH_OFFSET}
 import org.apache.kafka.common.requests.{FetchRequest, FetchResponse}
 import org.apache.kafka.common.utils.Time
 import org.apache.kafka.common.utils.internals.LogContext
-import org.apache.kafka.metadata.KRaftMetadataCache
+import org.apache.kafka.coordinator.transaction.TransactionLogConfig
+import org.apache.kafka.metadata.{KRaftMetadataCache, LeaderRecoveryState, MetadataCache, PartitionRegistration}
 import org.apache.kafka.server.common.{KRaftVersion, MetadataVersion, OffsetAndEpoch}
 import org.apache.kafka.server.network.BrokerEndPoint
+import org.apache.kafka.server.partition.AlterPartitionListener
 import org.apache.kafka.server.ReplicaState
 import org.apache.kafka.server.PartitionFetchState
 import org.apache.kafka.server.config.ReplicationConfigs
-import org.apache.kafka.server.util.ServerTestUtils
+import org.apache.kafka.server.storage.log.UnexpectedAppendOffsetException
+import org.apache.kafka.server.util.{MockAlterPartitionManager, MockTime, ServerTestUtils}
 
 import org.apache.kafka.server.quota.{ReplicaQuota, ReplicationQuotaManager}
-import org.apache.kafka.storage.internals.log.{LogAppendInfo, LogConfig, LogManager, RecordValidationStats, UnifiedLog}
+import org.apache.kafka.storage.internals.checkpoint.OffsetCheckpoints
+import org.apache.kafka.storage.internals.log.{AppendOrigin, LogAppendInfo, LogConfig, LogDirFailureChannel, LogManager, ProducerStateManagerConfig, RecordValidationStats, UnifiedLog}
 
 import org.apache.kafka.storage.log.metrics.BrokerTopicStats
 import org.junit.jupiter.api.Assertions._
@@ -50,10 +55,13 @@ import org.junit.jupiter.api.{AfterEach, Test}
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.{CsvSource, ValueSource}
 import org.mockito.ArgumentCaptor
+import org.mockito.ArgumentMatchers
 import org.mockito.ArgumentMatchers.{any, anyBoolean, anyLong}
 import org.mockito.Mockito.{mock, times, verify, when}
 
+import java.io.File
 import java.lang.{Long => JLong}
+import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.util
 import java.util.{Collections, Optional, Properties}
@@ -450,7 +458,7 @@ class ReplicaFetcherThreadTest {
 
     assertEquals(1, mockNetwork.fetchCount)
     verify(partition, times(1)).truncateTo(140, false)
-    verify(log, times(0)).maybeUpdateHighWatermark(anyLong())
+    verify(log, times(0)).maybeUpdateHighWatermark(anyLong(), anyLong())
   }
 
   @Test
@@ -467,7 +475,7 @@ class ReplicaFetcherThreadTest {
     when(log.latestEpoch).thenReturn(Optional.of(lastFetchedEpoch))
     when(log.endOffsetForEpoch(0)).thenReturn(Optional.of(new OffsetAndEpoch(0, 0)))
     when(log.logEndOffset).thenReturn(0)
-    when(log.maybeUpdateHighWatermark(0)).thenReturn(Optional.empty)
+    when(log.maybeUpdateHighWatermark(0, 0)).thenReturn(Optional.empty)
 
     when(replicaManager.metadataCache).thenReturn(metadataCache)
     when(replicaManager.logManager).thenReturn(logManager)
@@ -688,7 +696,7 @@ class ReplicaFetcherThreadTest {
       Optional.empty
     }
     val log: UnifiedLog = mock(classOf[UnifiedLog])
-    when(log.maybeUpdateHighWatermark(highWatermarkReceivedFromLeader))
+    when(log.maybeUpdateHighWatermark(highWatermarkReceivedFromLeader, -1L))
       .thenReturn(maybeNewHighWatermark)
 
     val appendInfo: Option[LogAppendInfo] = Some(mock(classOf[LogAppendInfo]))
@@ -771,7 +779,7 @@ class ReplicaFetcherThreadTest {
     val log: UnifiedLog = mock(classOf[UnifiedLog])
     val records = MemoryRecords.withRecords(Compression.NONE,
       new SimpleRecord(1000, "foo".getBytes(StandardCharsets.UTF_8)))
-    when(log.maybeUpdateHighWatermark(0)).thenReturn(Optional.empty)
+    when(log.maybeUpdateHighWatermark(0, 0)).thenReturn(Optional.empty)
 
     val partition: Partition = mock(classOf[Partition])
     when(partition.localLogOrException).thenReturn(log)
@@ -881,5 +889,187 @@ class ReplicaFetcherThreadTest {
     val thread = new ReplicaFetcherThread("test-fetcher", leader, config, failedPartitions, replicaManager, UNBOUNDED_QUOTA, logContext.logPrefix)
 
     assertEquals(expected, thread.shouldFetchFromLastTieredOffset(tp, leaderEndOffset, replicaEndOffset))
+  }
+
+  @Test
+  def testEmptyFetchDoesNotAdvanceHighWatermarkIntoUnverifiedRecoveryTail(): Unit = {
+    val fixture = buildRecoveryTestFixture(highWatermarkAfterRecovery = 62L)
+    import fixture._
+
+    // The follower fetches from its own log end offset (63). The leader currently has nothing new to
+    // send, but reports its own (higher) high watermark anyway, as a real leader would on any fetch.
+    thread.processPartitionData(tp, 63L, epoch, emptyResponse(fixture, leaderHighWatermark = 70L))
+
+    // The empty fetch must not have moved the high watermark into the unverified tail, nor consumed
+    // the marker: both are needed for the next, genuinely conflicting batch to be repaired correctly.
+    assertEquals(62L, recoveredLog.highWatermark(), "Empty fetch must not advance the high watermark into the unverified tail")
+    assertTrue(recoveredLog.unverifiedRecoveryStartOffset.isPresent, "Empty fetch must not consume the recovery marker")
+
+    // The leader's batch covering offsets 62-65 arrives next (Kafka returns whole batches, so a batch
+    // based at 62 can still be the one covering the follower's requested offset of 63). This replaces
+    // the conflicting local record instead of failing the partition.
+    thread.processPartitionData(tp, 63L, epoch, overlappingResponse(fixture, leaderHighWatermark = 70L))
+
+    assertEquals(66L, recoveredLog.logEndOffset(), "The conflicting record should have been replaced and replication should continue")
+    assertFalse(recoveredLog.unverifiedRecoveryStartOffset.isPresent, "Marker should be cleared once the follower append is reconciled")
+    assertEquals(66L, recoveredLog.highWatermark(), "High watermark should catch up normally once the marker is resolved")
+  }
+
+  @Test
+  def testEmptyFetchDoesNotLowerExistingHighWatermarkBelowCommittedBoundary(): Unit = {
+    // The follower's existing high watermark (63, i.e. equal to its log end offset) already covers the
+    // "unverified" offset 62: the recovery-point checkpoint the marker derives from tracks disk flushes
+    // and can lag behind an already-higher high watermark legitimately established before the crash
+    // (e.g. loaded from the on-disk checkpoint at startup). The follower already treats offset 62 as
+    // committed, and must not have that undone by the recovery cap.
+    val fixture = buildRecoveryTestFixture(highWatermarkAfterRecovery = 63L)
+    import fixture._
+
+    thread.processPartitionData(tp, 63L, epoch, emptyResponse(fixture, leaderHighWatermark = 70L))
+    assertEquals(63L, recoveredLog.highWatermark(), "Empty fetch must not lower an already-higher, already-committed high watermark")
+
+    // The overlapping batch conflicts at offset 62, which is at (not past) the existing high watermark,
+    // so this must still be refused rather than repaired: offset 62 is committed, so it must be left
+    // untouched rather than discarded in favor of the leader's batch.
+    assertThrows(classOf[UnexpectedAppendOffsetException],
+      () => thread.processPartitionData(tp, 63L, epoch, overlappingResponse(fixture, leaderHighWatermark = 70L)))
+
+    assertEquals(63L, recoveredLog.logEndOffset(), "The committed record at offset 62 must be left intact")
+    assertEquals(63L, recoveredLog.highWatermark())
+  }
+
+  @Test
+  def testEmptyFetchAppliesLeaderLogStartAdvanceWithoutFailingThePartition(): Unit = {
+    // The leader's retention has moved past the unverified offset (62): the follower can never verify
+    // that record against the leader again, so an empty fetch reporting both a leader log start offset
+    // and a leader high watermark of 63 must be applied without failing the partition, even though the
+    // recovery marker (which starts at the now-unreachable offset 62) is still set going into this call.
+    val fixture = buildRecoveryTestFixture(highWatermarkAfterRecovery = 62L)
+    import fixture._
+
+    thread.processPartitionData(tp, 63L, epoch,
+      emptyResponse(fixture, leaderHighWatermark = 63L, leaderLogStartOffset = 63L))
+
+    assertEquals(63L, recoveredLog.logStartOffset(), "The follower must apply the leader's new log start offset")
+    assertEquals(63L, recoveredLog.highWatermark())
+    assertFalse(recoveredLog.unverifiedRecoveryStartOffset.isPresent,
+      "The marker must be cleared once the leader's log start passes it, since the data can never be verified now")
+  }
+
+  private case class RecoveryTestFixture(tp: TopicPartition, epoch: Int, mockTime: MockTime, recoveredLog: UnifiedLog, thread: ReplicaFetcherThread)
+
+  // Builds, independently of the partition's own (empty, logManager-tracked) log, a log that stands in
+  // for what this broker would have on disk after an unclean shutdown: a single stale record at offset
+  // 62 written before the crash, which recovery only validated structurally (CRC), never confirmed
+  // against any leader. Wires it into a real Partition/LogManager/ReplicaFetcherThread so the full
+  // production call path (append, then high-watermark update, then log-start update) is exercised.
+  private def buildRecoveryTestFixture(highWatermarkAfterRecovery: Long): RecoveryTestFixture = {
+    val epoch = 7
+    val tp = new TopicPartition("recovery-test-topic", 0)
+    val mockTime = new MockTime()
+    val logConfig = new LogConfig(new Properties())
+
+    val tmpDir = TestUtils.tempDir()
+    val logDir = TestUtils.randomPartitionLogDir(tmpDir)
+    val logManager = TestUtils.createLogManager(Seq(logDir), logConfig, time = mockTime)
+    logManager.startup(util.Set.of)
+
+    val offsetCheckpoints: OffsetCheckpoints = mock(classOf[OffsetCheckpoints])
+    when(offsetCheckpoints.fetch(ArgumentMatchers.anyString, ArgumentMatchers.eq(tp)))
+      .thenReturn(Optional.empty[JLong])
+
+    val partition = new Partition(tp,
+      replicaLagTimeMaxMs = ReplicationConfigs.REPLICA_LAG_TIME_MAX_MS_DEFAULT,
+      localBrokerId = 1,
+      localBrokerEpochSupplier = () => 1L,
+      time = mockTime,
+      alterPartitionListener = mock(classOf[AlterPartitionListener]),
+      delayedOperations = mock(classOf[DelayedOperations]),
+      metadataCache = mock(classOf[MetadataCache]),
+      logManager = logManager,
+      alterIsrManager = new MockAlterPartitionManager())
+    partition.createLogIfNotExists(isNew = false, isFutureReplica = false, offsetCheckpoints, None)
+
+    val replicas = Array(0, 1, 2)
+    val partitionRegistration = new PartitionRegistration.Builder()
+      .setLeader(0)
+      .setLeaderRecoveryState(LeaderRecoveryState.RECOVERED)
+      .setLeaderEpoch(epoch)
+      .setIsr(replicas)
+      .setPartitionEpoch(1)
+      .setReplicas(replicas)
+      .setDirectories(DirectoryId.unassignedArray(replicas.length))
+      .build()
+    partition.makeFollower(partitionRegistration, isNew = false, offsetCheckpoints, None)
+
+    val restartDir = new File(tmpDir, tp.toString)
+    val producerStateManagerConfig = new ProducerStateManagerConfig(TransactionLogConfig.PRODUCER_ID_EXPIRATION_MS_DEFAULT, false)
+    val preCrashLog = UnifiedLog.create(
+      restartDir, logConfig, 62L, 62L, mockTime.scheduler, new BrokerTopicStats, mockTime,
+      5 * 60 * 1000, producerStateManagerConfig, TransactionLogConfig.PRODUCER_ID_EXPIRATION_CHECK_INTERVAL_MS_DEFAULT,
+      new LogDirFailureChannel(1), true, Optional.empty[Uuid]())
+    preCrashLog.appendAsLeader(
+      MemoryRecords.withRecords(Compression.NONE, new SimpleRecord("stale-62".getBytes(StandardCharsets.UTF_8))),
+      epoch, AppendOrigin.CLIENT)
+    preCrashLog.close()
+
+    val recoveredLog = UnifiedLog.create(
+      restartDir, logConfig, 62L, 62L, mockTime.scheduler, new BrokerTopicStats, mockTime,
+      5 * 60 * 1000, producerStateManagerConfig, TransactionLogConfig.PRODUCER_ID_EXPIRATION_CHECK_INTERVAL_MS_DEFAULT,
+      new LogDirFailureChannel(1), false, Optional.empty[Uuid]())
+    assertEquals(63L, recoveredLog.logEndOffset())
+    assertTrue(recoveredLog.unverifiedRecoveryStartOffset.isPresent)
+    assertEquals(62L, recoveredLog.unverifiedRecoveryStartOffset.getAsLong)
+    recoveredLog.updateHighWatermark(highWatermarkAfterRecovery)
+
+    val currentLogsField = classOf[LogManager].getDeclaredField("currentLogs")
+    currentLogsField.setAccessible(true)
+    val currentLogs = currentLogsField.get(logManager)
+      .asInstanceOf[util.concurrent.ConcurrentHashMap[TopicPartition, UnifiedLog]]
+    partition.localLogOrException.close()
+    currentLogs.put(tp, recoveredLog)
+    partition.log = Some(recoveredLog)
+
+    val mockBlockingSend: BlockingSend = mock(classOf[BlockingSend])
+    when(mockBlockingSend.brokerEndPoint()).thenReturn(brokerEndPoint)
+    val replicaManager: ReplicaManager = mock(classOf[ReplicaManager])
+    when(replicaManager.getPartitionOrException(tp)).thenReturn(partition)
+    when(replicaManager.brokerTopicStats).thenReturn(new BrokerTopicStats)
+    val replicaQuota: ReplicaQuota = mock(classOf[ReplicaQuota])
+    val props = TestUtils.createBrokerConfig(1)
+    val config = KafkaConfig.fromProps(props)
+
+    val thread = createReplicaFetcherThread(
+      name = "replica-fetcher",
+      fetcherId = 0,
+      brokerConfig = config,
+      failedPartitions = failedPartitions,
+      replicaMgr = replicaManager,
+      quota = replicaQuota,
+      leaderEndpointBlockingSend = mockBlockingSend)
+
+    RecoveryTestFixture(tp, epoch, mockTime, recoveredLog, thread)
+  }
+
+  private def emptyResponse(fixture: RecoveryTestFixture, leaderHighWatermark: Long, leaderLogStartOffset: Long = 62L): FetchResponseData.PartitionData =
+    new FetchResponseData.PartitionData()
+      .setPartitionIndex(fixture.tp.partition)
+      .setRecords(MemoryRecords.EMPTY)
+      .setHighWatermark(leaderHighWatermark)
+      .setLogStartOffset(leaderLogStartOffset)
+
+  // The leader's batch covering offsets 62-65 (Kafka returns whole batches, so a batch based at 62 can
+  // still be the one covering the follower's requested offset of 63).
+  private def overlappingResponse(fixture: RecoveryTestFixture, leaderHighWatermark: Long, leaderLogStartOffset: Long = 62L): FetchResponseData.PartitionData = {
+    val buf = ByteBuffer.allocate(1024)
+    val builder = MemoryRecords.builder(buf, RecordBatch.CURRENT_MAGIC_VALUE, Compression.NONE,
+      TimestampType.CREATE_TIME, 62L, fixture.mockTime.milliseconds(), fixture.epoch)
+    Seq("leader-62", "leader-63", "leader-64", "leader-65").foreach(v =>
+      builder.append(new SimpleRecord(v.getBytes(StandardCharsets.UTF_8))))
+    new FetchResponseData.PartitionData()
+      .setPartitionIndex(fixture.tp.partition)
+      .setRecords(builder.build())
+      .setHighWatermark(leaderHighWatermark)
+      .setLogStartOffset(leaderLogStartOffset)
   }
 }
