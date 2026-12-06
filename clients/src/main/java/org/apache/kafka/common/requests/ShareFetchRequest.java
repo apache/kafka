@@ -46,17 +46,12 @@ public class ShareFetchRequest extends AbstractRequest {
         public static Builder forConsumer(String groupId, ShareRequestMetadata metadata,
                                           int maxWait, int minBytes, int maxBytes, int maxRecords,
                                           int batchSize, byte shareAcquireMode, boolean isRenewAck,
-                                          List<TopicIdPartition> send, List<TopicIdPartition> forget,
-                                          Map<TopicIdPartition, List<ShareFetchRequestData.AcknowledgementBatch>> acknowledgementsMap) {
+                                          List<ShareFetchRequestData.FetchTopic> topics, List<TopicIdPartition> forget) {
             ShareFetchRequestData data = new ShareFetchRequestData();
             data.setGroupId(groupId);
-            boolean isClosingShareSession = false;
             if (metadata != null) {
                 data.setMemberId(metadata.memberId().toString());
                 data.setShareSessionEpoch(metadata.epoch());
-                if (metadata.isFinalEpoch()) {
-                    isClosingShareSession = true;
-                }
             }
             data.setMaxWaitMs(maxWait);
             data.setMinBytes(minBytes);
@@ -65,51 +60,7 @@ public class ShareFetchRequest extends AbstractRequest {
             data.setBatchSize(batchSize);
             data.setShareAcquireMode(shareAcquireMode);
             data.setIsRenewAck(isRenewAck);
-
-            // Build a map of topics to fetch keyed by topic ID, and within each a map of partitions keyed by index
-            ShareFetchRequestData.FetchTopicCollection fetchTopics = new ShareFetchRequestData.FetchTopicCollection();
-
-            // First, start by adding the list of topic-partitions we are fetching
-            if (!isClosingShareSession) {
-                for (TopicIdPartition tip : send) {
-                    ShareFetchRequestData.FetchTopic fetchTopic = fetchTopics.find(tip.topicId());
-                    if (fetchTopic == null) {
-                        fetchTopic = new ShareFetchRequestData.FetchTopic()
-                                .setTopicId(tip.topicId())
-                                .setPartitions(new ShareFetchRequestData.FetchPartitionCollection());
-                        fetchTopics.add(fetchTopic);
-                    }
-                    ShareFetchRequestData.FetchPartition fetchPartition = fetchTopic.partitions().find(tip.partition());
-                    if (fetchPartition == null) {
-                        fetchPartition = new ShareFetchRequestData.FetchPartition()
-                            .setPartitionIndex(tip.partition());
-                        fetchTopic.partitions().add(fetchPartition);
-                    }
-                }
-            }
-
-            // Next, add acknowledgements that we are piggybacking onto the fetch. Generally, the list of
-            // topic-partitions will be a subset, but if the assignment changes, there might be new entries to add
-            for (Map.Entry<TopicIdPartition, List<ShareFetchRequestData.AcknowledgementBatch>> acknowledgeEntry : acknowledgementsMap.entrySet()) {
-                TopicIdPartition tip = acknowledgeEntry.getKey();
-                ShareFetchRequestData.FetchTopic fetchTopic = fetchTopics.find(tip.topicId());
-                if (fetchTopic == null) {
-                    fetchTopic = new ShareFetchRequestData.FetchTopic()
-                            .setTopicId(tip.topicId())
-                            .setPartitions(new ShareFetchRequestData.FetchPartitionCollection());
-                    fetchTopics.add(fetchTopic);
-                }
-                ShareFetchRequestData.FetchPartition fetchPartition = fetchTopic.partitions().find(tip.partition());
-                if (fetchPartition == null) {
-                    fetchPartition = new ShareFetchRequestData.FetchPartition()
-                            .setPartitionIndex(tip.partition());
-                    fetchTopic.partitions().add(fetchPartition);
-                }
-                fetchPartition.setAcknowledgementBatches(acknowledgeEntry.getValue());
-            }
-
-            // Build up the data to fetch
-            data.setTopics(fetchTopics);
+            data.setTopics(topics);
 
             Builder builder = new Builder(data);
             // And finally, forget the topic-partitions that are no longer in the session
