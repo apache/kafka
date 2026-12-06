@@ -408,7 +408,7 @@ Medium
 </td>  
 <td>
 
-Maximum total bytes of consumer-fetched records buffered across all stream threads on a single Kafka Streams instance. The total is split evenly across threads (`input.buffer.max.bytes / num.stream.threads`); when a thread's tasks collectively exceed their slice, the main consumer pauses every non-empty input partition on that thread until buffered bytes drop back below the cap. Replaces the deprecated `buffered.records.per.partition`.
+Maximum total bytes of consumer-fetched records buffered across all stream threads on a single Kafka Streams instance. The total is split evenly across threads (`input.buffer.max.bytes / num.stream.threads`); when a thread's tasks collectively exceed their share, the main consumer pauses every non-empty input partition on that thread until buffered bytes drop back to or below the share. This is a soft limit: it is checked after each poll, so a thread can exceed its share by up to one poll's worth of records, and partitions whose buffer is empty are not paused. Buffered size counts the serialized key and value bytes plus record metadata (topic, partition, offset, timestamp, headers), not JVM heap usage. Per-topology overrides are ignored. Replaces the deprecated `buffered.records.per.partition`.
 </td>  
 <td>
 
