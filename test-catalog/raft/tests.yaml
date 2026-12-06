@@ -100,6 +100,8 @@ org.apache.kafka.raft.FollowerStateTest:
 - testPreVoteIfHasNotFetchedFromLeaderYet
 org.apache.kafka.raft.KafkaNetworkChannelTest:
 - testFetchRequestDowngrade
+- testInboundResponseRequiresSource
+- testOutboundRequestRequiresDestination
 - testSendAndDisconnect
 - testSendAndFailAuthentication
 - testSendAndReceiveOutboundRequest
