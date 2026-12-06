@@ -38,7 +38,7 @@ RUN if [ "$KAFKA_MODE" = "native" ]; then \
       tar -xzf graalvm.tar.gz -C graalvm --strip-components=1 ; \
       mkdir kafka ; \
       tar xfz native/kafka.tgz -C kafka --strip-components 1 ; \
-      rm graalvm.tar.gz kafka.tgz ; \
+      rm graalvm.tar.gz native/kafka.tgz ; \
       /build/native/native_command.sh $NATIVE_IMAGE_PATH $NATIVE_CONFIGS_DIR $KAFKA_LIBS_DIR $TARGET_PATH ; \
     fi
 
