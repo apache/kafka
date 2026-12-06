@@ -501,6 +501,14 @@ public class Sender implements Runnable {
             if (nextRequestHandler.isRetry())
                 time.sleep(nextRequestHandler.retryBackoffMs());
 
+            // The producer may have been force closed while waiting for the node or backing off. Do not send the request:
+            // e.g. a late InitProducerId would abort the transaction of a newer producer with the same transactional.id.
+            if (forceClose) {
+                log.debug("Not sending transactional request {} because the producer is force closed", requestBuilder.apiKey());
+                transactionManager.retry(nextRequestHandler);
+                return true;
+            }
+
             long currentTimeMs = time.milliseconds();
             ClientRequest clientRequest = client.newClientRequest(targetNode.idString(), requestBuilder, currentTimeMs,
                 true, requestTimeoutMs, nextRequestHandler);
@@ -562,7 +570,7 @@ public class Sender implements Runnable {
     }
 
     private boolean awaitNodeReady(Node node, FindCoordinatorRequest.CoordinatorType coordinatorType) throws IOException {
-        if (NetworkClientUtils.awaitReady(client, node, time, requestTimeoutMs)) {
+        if (NetworkClientUtils.awaitReady(client, node, time, requestTimeoutMs, () -> forceClose)) {
             if (coordinatorType == FindCoordinatorRequest.CoordinatorType.TRANSACTION) {
                 // Indicate to the transaction manager that the coordinator is ready, allowing it to check ApiVersions
                 // This allows us to bump transactional epochs even if the coordinator is temporarily unavailable at
@@ -815,7 +823,7 @@ public class Sender implements Runnable {
                     // will be present in the response. To avoid confusion for the remaining records, we
                     // return a generic exception.
                     return new KafkaException("Failed to append record because it was part of a batch " +
-                        "which had one more more invalid records");
+                        "which had one or more invalid records");
                 }
             };
 

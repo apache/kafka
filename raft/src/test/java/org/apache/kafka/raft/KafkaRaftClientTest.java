@@ -64,6 +64,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
 
 import static org.apache.kafka.raft.RaftClientTestContext.Builder.DEFAULT_ELECTION_TIMEOUT_MS;
+import static org.apache.kafka.raft.RaftClientTestContext.RaftProtocol.KIP_1186_PROTOCOL;
 import static org.apache.kafka.raft.RaftClientTestContext.RaftProtocol.KIP_853_PROTOCOL;
 import static org.apache.kafka.test.TestUtils.assertFutureThrows;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -986,7 +987,7 @@ class KafkaRaftClientTest {
         RecordBatch batch = records.batches().iterator().next();
         assertTrue(batch.isControlBatch());
 
-        Record expectedRecord = batch.iterator().next();
+        Record expectedRecord = TestUtils.records(batch).get(0);
         assertEquals(electionTimestamp, expectedRecord.timestamp());
         RaftClientTestContext.verifyLeaderChangeMessage(localId, List.of(localId, otherNodeId),
                 List.of(otherNodeId, localId), expectedRecord.key(), expectedRecord.value());
@@ -1039,7 +1040,7 @@ class KafkaRaftClientTest {
         RecordBatch batch = records.batches().iterator().next();
         assertTrue(batch.isControlBatch());
 
-        Record expectedRecord = batch.iterator().next();
+        Record expectedRecord = TestUtils.records(batch).get(0);
         assertEquals(electionTimestamp, expectedRecord.timestamp());
         RaftClientTestContext.verifyLeaderChangeMessage(localId, List.of(localId, firstNodeId, secondNodeId),
                 List.of(voterId, localId), expectedRecord.key(), expectedRecord.value());
@@ -2219,6 +2220,37 @@ class KafkaRaftClientTest {
         context.assertElectedLeader(epoch, leaderId);
     }
 
+    @Test
+    public void testUnattachedObserverDoesNotBusyPollAfterElectionTimeout() throws Exception {
+        ReplicaKey local = replicaKey(randomReplicaId(), true);
+        VoterSet voters = VoterSetTest.voterSet(
+            Stream.of(replicaKey(local.id() + 1, true), replicaKey(local.id() + 2, true))
+        );
+        List<InetSocketAddress> bootstrapServers = voters.voterIds()
+            .stream()
+            .map(RaftClientTestContext::mockAddress)
+            .toList();
+
+        RaftClientTestContext context = new RaftClientTestContext.Builder(local.id(), local.directoryId().get())
+            .withRaftProtocol(KIP_1186_PROTOCOL)
+            .withStartingVoters(voters, KRaftVersion.KRAFT_VERSION_1)
+            .withBootstrapServers(Optional.of(bootstrapServers))
+            .build();
+
+        context.pollUntilRequest();
+        context.assertSentFetchRequest();
+
+        // No voter responds, so the initial election timeout expires. Observers never act on it
+        // and keep retrying the bootstrap servers.
+        context.time.sleep(2L * context.electionTimeoutMs());
+        context.pollUntilRequest();
+        context.assertSentFetchRequest();
+
+        // With a fetch in flight, the next poll waits for it instead of returning immediately.
+        context.poll();
+        assertEquals(OptionalLong.of(context.requestTimeoutMs()), context.messageQueue.lastPollTimeoutMs());
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = { true, false })
     public void testObserverFollowerSendFetchToBestNode(boolean withKip853Rpc) throws Exception {
@@ -3180,6 +3212,44 @@ class KafkaRaftClientTest {
         context.assertElectedLeader(epoch, leaderId);
     }
 
+    @Test
+    public void testObserverDoesNotBusyPollAfterFetchTimeout() throws Exception {
+        ReplicaKey local = replicaKey(randomReplicaId(), true);
+        int leaderId = local.id() + 1;
+        int epoch = 5;
+        VoterSet voters = VoterSetTest.voterSet(
+            Stream.of(replicaKey(leaderId, true), replicaKey(local.id() + 2, true))
+        );
+        List<InetSocketAddress> bootstrapServers = voters.voterIds()
+            .stream()
+            .map(RaftClientTestContext::mockAddress)
+            .toList();
+
+        RaftClientTestContext context = new RaftClientTestContext.Builder(local.id(), local.directoryId().get())
+            .withRaftProtocol(KIP_1186_PROTOCOL)
+            .withStartingVoters(voters, KRaftVersion.KRAFT_VERSION_1)
+            .withBootstrapServers(Optional.of(bootstrapServers))
+            .build();
+
+        context.discoverLeaderAsObserver(leaderId, epoch, context.client.highWatermark());
+
+        context.pollUntilRequest();
+        RaftRequest.Outbound fetchRequest = context.assertSentFetchRequest();
+        assertEquals(leaderId, fetchRequest.destination().id());
+
+        // No voter responds, so the fetch timeout expires. Observers stay followers of the
+        // last known leader and keep retrying the bootstrap servers.
+        context.time.sleep(context.fetchTimeoutMs);
+        context.pollUntilRequest();
+        context.assertSentFetchRequest();
+        context.assertElectedLeader(epoch, leaderId);
+
+        // With a fetch in flight, the next poll waits for it instead of returning immediately.
+        context.poll();
+        assertEquals(OptionalLong.of(context.requestTimeoutMs()), context.messageQueue.lastPollTimeoutMs());
+        context.assertElectedLeader(epoch, leaderId);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = { true, false })
     public void testLeaderGracefulShutdown(boolean withKip853Rpc) throws Exception {
@@ -4052,7 +4122,7 @@ class KafkaRaftClientTest {
 
         MutableRecordBatch leaderChangeBatch = batches.get(0);
         assertTrue(leaderChangeBatch.isControlBatch());
-        List<Record> readRecords = Utils.toList(leaderChangeBatch.iterator());
+        List<Record> readRecords = TestUtils.records(leaderChangeBatch);
         assertEquals(1, readRecords.size());
 
         Record expectedRecord = readRecords.get(0);
@@ -4062,7 +4132,7 @@ class KafkaRaftClientTest {
 
         MutableRecordBatch batch = batches.get(1);
         assertEquals(1, batch.partitionLeaderEpoch());
-        readRecords = Utils.toList(batch.iterator());
+        readRecords = TestUtils.records(batch);
         assertEquals(3, readRecords.size());
 
         for (int i = 0; i < appendRecords.length; i++) {

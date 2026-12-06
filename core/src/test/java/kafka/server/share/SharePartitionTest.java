@@ -15,7 +15,6 @@
  * limitations under the License.
  */
 package kafka.server.share;
-
 import kafka.server.ReplicaManager;
 import kafka.server.share.SharePartition.GapWindow;
 import kafka.server.share.SharePartition.SharePartitionState;
@@ -51,6 +50,8 @@ import org.apache.kafka.common.record.internal.SimpleRecord;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.internals.BufferSupplier;
+import org.apache.kafka.common.utils.internals.CloseableIterator;
 import org.apache.kafka.coordinator.group.GroupConfig;
 import org.apache.kafka.coordinator.group.GroupConfigManager;
 import org.apache.kafka.coordinator.group.ShareGroupAutoOffsetResetStrategy;
@@ -98,9 +99,9 @@ import org.mockito.Mockito;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
@@ -119,6 +120,7 @@ import static org.apache.kafka.server.util.ServerTestUtils.clearYammerMetrics;
 import static org.apache.kafka.server.util.ServerTestUtils.yammerMetricValue;
 import static org.apache.kafka.test.TestUtils.assertFutureThrows;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -8903,9 +8905,9 @@ public class SharePartitionTest {
         try (MemoryRecordsBuilder builder = MemoryRecords.builder(buffer, Compression.NONE,
             TimestampType.CREATE_TIME, 5, 2)) {
             // Append records from offset 10.
-            memoryRecords(10, 2).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(10, 2)).forEach(builder::append);
             // Append records from offset 15.
-            memoryRecords(15, 2).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(15, 2)).forEach(builder::append);
         }
         buffer.flip();
         MemoryRecords records = MemoryRecords.readableRecords(buffer);
@@ -8981,15 +8983,15 @@ public class SharePartitionTest {
         try (MemoryRecordsBuilder builder = MemoryRecords.builder(buffer, Compression.NONE,
             TimestampType.CREATE_TIME, 0, 2)) {
             // Append only 2 records for 0 offset batch starting from offset 1.
-            memoryRecords(1, 2).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(1, 2)).forEach(builder::append);
         }
         // Do not include batch from offset 5. And compact batch starting at offset 20.
         try (MemoryRecordsBuilder builder = MemoryRecords.builder(buffer, Compression.NONE,
             TimestampType.CREATE_TIME, 20, 2)) {
             // Append 2 records for 20 offset batch starting from offset 20.
-            memoryRecords(20, 2).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(20, 2)).forEach(builder::append);
             // And append 2 records matching the end offset of the batch.
-            memoryRecords(33, 2).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(33, 2)).forEach(builder::append);
         }
         // Send the full batch at offset 40.
         memoryRecordsBuilder(buffer, 40, 5).close();
@@ -8997,11 +8999,11 @@ public class SharePartitionTest {
         try (MemoryRecordsBuilder builder = MemoryRecords.builder(buffer, Compression.NONE,
             TimestampType.CREATE_TIME, 50, 2)) {
             // Append 5 records for 50 offset batch starting from offset 51.
-            memoryRecords(51, 5).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(51, 5)).forEach(builder::append);
             // Append 2 records for in middle of the batch.
-            memoryRecords(58, 2).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(58, 2)).forEach(builder::append);
             // And append 1 record prior to the end offset.
-            memoryRecords(63, 1).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(63, 1)).forEach(builder::append);
         }
         buffer.flip();
         records = MemoryRecords.readableRecords(buffer);
@@ -9068,7 +9070,7 @@ public class SharePartitionTest {
         try (MemoryRecordsBuilder builder = MemoryRecords.builder(buffer, Compression.NONE,
             TimestampType.CREATE_TIME, 5, 2)) {
             // Append only 4 records for 5th offset batch starting from offset 6.
-            memoryRecords(6, 4).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(6, 4)).forEach(builder::append);
         }
         buffer.flip();
         MemoryRecords records = MemoryRecords.readableRecords(buffer);
@@ -9182,7 +9184,7 @@ public class SharePartitionTest {
         try (MemoryRecordsBuilder builder = MemoryRecords.builder(buffer, Compression.NONE,
             TimestampType.CREATE_TIME, 5, 2)) {
             // Append only 4 records for 5th offset batch starting from offset 6.
-            memoryRecords(6, 4).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(6, 4)).forEach(builder::append);
         }
         buffer.flip();
         records = MemoryRecords.readableRecords(buffer);
@@ -9451,15 +9453,15 @@ public class SharePartitionTest {
 
         // Record batch is a control batch but doesn't contain any records.
         recordBatch = mock(RecordBatch.class);
-        Iterator batchIterator = mock(Iterator.class);
+        CloseableIterator batchIterator = mock(CloseableIterator.class);
         when(batchIterator.hasNext()).thenReturn(false);
-        when(recordBatch.iterator()).thenReturn(batchIterator);
+        when(recordBatch.streamingIterator(BufferSupplier.NO_CACHING)).thenReturn(batchIterator);
         when(recordBatch.isControlBatch()).thenReturn(true);
         assertFalse(sharePartition.containsAbortMarker(recordBatch));
 
         // Record batch is a control batch which contains a record of type ControlRecordType.ABORT.
         recordBatch = mock(RecordBatch.class);
-        batchIterator = mock(Iterator.class);
+        batchIterator = mock(CloseableIterator.class);
         when(batchIterator.hasNext()).thenReturn(true);
         DefaultRecord record = mock(DefaultRecord.class);
         ByteBuffer buffer = ByteBuffer.allocate(4096);
@@ -9470,13 +9472,14 @@ public class SharePartitionTest {
         buffer.flip();
         when(record.key()).thenReturn(buffer);
         when(batchIterator.next()).thenReturn(record);
-        when(recordBatch.iterator()).thenReturn(batchIterator);
+        when(recordBatch.streamingIterator(BufferSupplier.NO_CACHING)).thenReturn(batchIterator);
         when(recordBatch.isControlBatch()).thenReturn(true);
         assertTrue(sharePartition.containsAbortMarker(recordBatch));
+        Mockito.verify(batchIterator).close();
 
         // Record batch is a control batch which contains a record of type ControlRecordType.COMMIT.
         recordBatch = mock(RecordBatch.class);
-        batchIterator = mock(Iterator.class);
+        batchIterator = mock(CloseableIterator.class);
         when(batchIterator.hasNext()).thenReturn(true);
         record = mock(DefaultRecord.class);
         buffer = ByteBuffer.allocate(4096);
@@ -9487,7 +9490,7 @@ public class SharePartitionTest {
         buffer.flip();
         when(record.key()).thenReturn(buffer);
         when(batchIterator.next()).thenReturn(record);
-        when(recordBatch.iterator()).thenReturn(batchIterator);
+        when(recordBatch.streamingIterator(BufferSupplier.NO_CACHING)).thenReturn(batchIterator);
         when(recordBatch.isControlBatch()).thenReturn(true);
         assertFalse(sharePartition.containsAbortMarker(recordBatch));
     }
@@ -10905,9 +10908,9 @@ public class SharePartitionTest {
         try (MemoryRecordsBuilder builder = MemoryRecords.builder(buffer, Compression.NONE,
             TimestampType.CREATE_TIME, 5, 2)) {
             // Append records from offset 10.
-            memoryRecords(10, 4).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(10, 4)).forEach(builder::append);
             // Append records from offset 19.
-            memoryRecords(16, 5).records().forEach(builder::append);
+            TestUtils.records(memoryRecords(16, 5)).forEach(builder::append);
         }
 
         buffer.flip();
@@ -13707,6 +13710,47 @@ public class SharePartitionTest {
 
         // Verify readState was not called by processDlqPhase2.
         Mockito.verify(persister, Mockito.never()).readState(Mockito.any());
+    }
+
+    @Test
+    public void testCloseDeregistersMetrics() {
+        // Building the share partition registers the gauge metrics whose suppliers capture the
+        // SharePartition instance. If they are not deregistered on teardown, the metrics registry
+        // can pin the fenced SharePartition (and its cachedState) in memory indefinitely.
+        SharePartition sharePartition = SharePartitionBuilder.builder()
+            .withSharePartitionMetrics(sharePartitionMetrics)
+            .build();
+
+        // The gauges are registered on construction; with no in-flight records their value is 0.
+        assertEquals(0, yammerMetricValue(SharePartitionMetrics.IN_FLIGHT_MESSAGE_COUNT).intValue());
+        assertEquals(0, yammerMetricValue(SharePartitionMetrics.IN_FLIGHT_BATCH_COUNT).intValue());
+
+        sharePartition.markFenced();
+        assertEquals(SharePartitionState.FENCED, sharePartition.partitionState());
+
+        sharePartition.close();
+        // close must deregister the metrics so the registry no longer references the partition.
+        assertThrows(NoSuchElementException.class, () -> yammerMetricValue(SharePartitionMetrics.IN_FLIGHT_MESSAGE_COUNT));
+        assertThrows(NoSuchElementException.class, () -> yammerMetricValue(SharePartitionMetrics.IN_FLIGHT_BATCH_COUNT));
+
+        // close must be idempotent - a second call should not throw even though the metrics are gone.
+        assertDoesNotThrow(sharePartition::close);
+    }
+
+    @Test
+    public void testCloseWhileActiveStillDeregistersMetrics() {
+        // Even if close is invoked without fencing first (partition still ACTIVE), the metrics must
+        // still be deregistered so the registry does not retain the partition.
+        SharePartition sharePartition = SharePartitionBuilder.builder()
+            .withState(SharePartitionState.ACTIVE)
+            .withSharePartitionMetrics(sharePartitionMetrics)
+            .build();
+        assertEquals(SharePartitionState.ACTIVE, sharePartition.partitionState());
+        assertEquals(0, yammerMetricValue(SharePartitionMetrics.IN_FLIGHT_MESSAGE_COUNT).intValue());
+
+        sharePartition.close();
+        assertThrows(NoSuchElementException.class, () -> yammerMetricValue(SharePartitionMetrics.IN_FLIGHT_MESSAGE_COUNT));
+        assertThrows(NoSuchElementException.class, () -> yammerMetricValue(SharePartitionMetrics.IN_FLIGHT_BATCH_COUNT));
     }
 
     private static ShareGroupDLQManager mockDlqManager() {

@@ -25,7 +25,7 @@ import java.util.Optional
 import java.util.concurrent._
 import java.util.concurrent.atomic._
 import org.apache.kafka.network.{CloseConnectionResponse, EndThrottlingResponse, NoOpResponse, Response, SendResponse, StartThrottlingResponse}
-import kafka.server.{BrokerReconfigurable, KafkaConfig}
+import kafka.server.KafkaConfig
 import org.apache.kafka.common.message.ApiMessageType.ListenerType
 import kafka.utils._
 import org.apache.kafka.common.config.ConfigException
@@ -43,7 +43,7 @@ import org.apache.kafka.common.{Endpoint, KafkaException, MetricName, Reconfigur
 import org.apache.kafka.network.{ConnectionQuotaEntity, ConnectionThrottledException, Processor => JProcessor, Request, SocketServer => JSocketServer, SocketServerConfigs, TooManyConnectionsException}
 import org.apache.kafka.security.CredentialProvider
 import org.apache.kafka.server.{ApiVersionManager, ServerSocketFactory}
-import org.apache.kafka.server.config.QuotaConfig
+import org.apache.kafka.server.config.{AbstractKafkaConfig, BrokerReconfigurable, QuotaConfig}
 import org.apache.kafka.common.metrics.internals.MetricsUtils
 import org.apache.kafka.common.utils.internals.KafkaThread
 import org.apache.kafka.server.metrics.KafkaMetricsGroup
@@ -312,11 +312,11 @@ class SocketServer(
 
   override def reconfigurableConfigs: util.Set[String] = JSocketServer.RECONFIGURABLE_CONFIGS
 
-  override def validateReconfiguration(newConfig: KafkaConfig): Unit = {
+  override def validateReconfiguration(newConfig: AbstractKafkaConfig): Unit = {
 
   }
 
-  override def reconfigure(oldConfig: KafkaConfig, newConfig: KafkaConfig): Unit = {
+  override def reconfigure(oldConfig: AbstractKafkaConfig, newConfig: AbstractKafkaConfig): Unit = {
     val maxConnectionsPerIp = newConfig.maxConnectionsPerIp
     if (maxConnectionsPerIp != oldConfig.maxConnectionsPerIp) {
       info(s"Updating maxConnectionsPerIp: $maxConnectionsPerIp")
@@ -828,8 +828,8 @@ private[kafka] class Processor(
   private val expiredConnectionsKilledCountMetricName = metrics.metricName("expired-connections-killed-count", JSocketServer.METRICS_GROUP, metricTags)
   metrics.addMetric(expiredConnectionsKilledCountMetricName, expiredConnectionsKilledCount)
 
-  private[network] val selector = createSelector(
-    ChannelBuilders.serverChannelBuilder(
+  private[network] val (selector, reconfigurableChannelBuilder) = {
+    val channelBuilder = ChannelBuilders.serverChannelBuilder(
       listenerName,
       listenerName == config.interBrokerListenerName,
       securityProtocol,
@@ -838,16 +838,20 @@ private[kafka] class Processor(
       credentialProvider.tokenCache,
       time,
       logContext,
-      version => apiVersionManager.apiVersionResponse(0, version < 4)
+      version => apiVersionManager.apiVersionResponse(0, version < 4),
+      apiVersionManager.enableUnstableLastVersion
     )
-  )
+    val reconfigurableChannelBuilder = channelBuilder match {
+      case reconfigurable: Reconfigurable =>
+        config.addReconfigurable(reconfigurable)
+        Some(reconfigurable)
+      case _ => None
+    }
+    (createSelector(channelBuilder), reconfigurableChannelBuilder)
+  }
 
   // Visible to override for testing
   protected[network] def createSelector(channelBuilder: ChannelBuilder): KSelector = {
-    channelBuilder match {
-      case reconfigurable: Reconfigurable => config.addReconfigurable(reconfigurable)
-      case _ =>
-    }
     new KSelector(
       maxRequestSize,
       connectionsMaxIdleMs,
@@ -1002,7 +1006,7 @@ private[kafka] class Processor(
                 val connectionId = receive.source
                 val context = new RequestContext(header, connectionId, channel.socketAddress, Optional.of(channel.socketPort()),
                   channel.principal, listenerName, securityProtocol, channel.channelMetadataRegistry.clientInformation,
-                  isPrivilegedListener, channel.principalSerde)
+                  isPrivilegedListener, channel.principalSerde, apiVersionManager.enableUnstableLastVersion)
 
                 req = new Request(id, context, nowNanos, memoryPool, receive.payload, requestChannel.metrics)
 
@@ -1010,7 +1014,8 @@ private[kafka] class Processor(
                 // and version. It is done here to avoid wiring things up to the api layer.
                 if (header.apiKey == ApiKeys.API_VERSIONS) {
                   val apiVersionsRequest = req.body(classOf[ApiVersionsRequest])
-                  if (apiVersionsRequest.isValid) {
+                  // A request with an unsupported version is treated as v0, which carries no client information.
+                  if (apiVersionsRequest.isValid && !apiVersionsRequest.hasUnsupportedRequestVersion) {
                     channel.channelMetadataRegistry.registerClientInformation(new ClientInformation(
                       apiVersionsRequest.data.clientSoftwareName,
                       apiVersionsRequest.data.clientSoftwareVersion))
@@ -1163,6 +1168,7 @@ private[kafka] class Processor(
    * Close the selector and all open connections
    */
   private def closeAll(): Unit = {
+    reconfigurableChannelBuilder.foreach(config.removeReconfigurable)
     while (!newConnections.isEmpty) {
       newConnections.poll().close()
     }
@@ -1251,6 +1257,8 @@ private[kafka] class Processor(
 
 class ConnectionQuotas(config: KafkaConfig, time: Time, metrics: Metrics) extends Logging with AutoCloseable {
 
+  private val quotaConfig = new QuotaConfig(config)
+
   @volatile private var defaultMaxConnectionsPerIp: Int = config.maxConnectionsPerIp
   @volatile private var maxConnectionsPerIpOverrides = config.maxConnectionsPerIpOverrides.asScala.map { case (host, count) => (InetAddress.getByName(host), count.intValue()) }.toMap
   @volatile private var brokerMaxConnections = config.maxConnections
@@ -1266,7 +1274,7 @@ class ConnectionQuotas(config: KafkaConfig, time: Time, metrics: Metrics) extend
   private val connectionRatePerIp = new ConcurrentHashMap[InetAddress, Int]()
   // sensor that tracks broker-wide connection creation rate and limit (quota)
   private val brokerConnectionRateSensor = getOrCreateConnectionRateQuotaSensor(config.maxConnectionCreationRate, ConnectionQuotaEntity.brokerQuotaEntity())
-  private val maxThrottleTimeMs = TimeUnit.SECONDS.toMillis(config.quotaConfig.quotaWindowSizeSeconds.toLong)
+  private val maxThrottleTimeMs = TimeUnit.SECONDS.toMillis(quotaConfig.quotaWindowSizeSeconds.toLong)
 
   def inc(listenerName: ListenerName, address: InetAddress, acceptorBlockedPercentMeter: com.yammer.metrics.core.Meter): Unit = {
     counts.synchronized {
@@ -1602,8 +1610,8 @@ class ConnectionQuotas(config: KafkaConfig, time: Time, metrics: Metrics) extend
 
   private def rateQuotaMetricConfig(quotaLimit: Int): MetricConfig = {
     new MetricConfig()
-      .timeWindow(config.quotaConfig.quotaWindowSizeSeconds.toLong, TimeUnit.SECONDS)
-      .samples(config.quotaConfig.numQuotaSamples)
+      .timeWindow(quotaConfig.quotaWindowSizeSeconds.toLong, TimeUnit.SECONDS)
+      .samples(quotaConfig.numQuotaSamples)
       .quota(new Quota(quotaLimit, true))
   }
 
