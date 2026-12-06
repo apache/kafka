@@ -302,6 +302,16 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         }
     }
 
+    public void updateFetchPrincipalMetricsTtlMs(long ttlMs) {
+        LOGGER.info("Updating remote fetch principal metrics ttl to {} ms", ttlMs);
+        remoteFetchPrincipalMetrics.updateTtlMs(ttlMs);
+    }
+
+    public void updateFetchPrincipalMetricsMaxKeys(int maxKeys) {
+        LOGGER.info("Updating remote fetch principal metrics max keys to {}", maxKeys);
+        remoteFetchPrincipalMetrics.updateMaxKeys(maxKeys);
+    }
+
     public void recordRemoteFetchRequest(RemoteStorageFetchInfo fetchInfo) {
         if (remoteFetchPrincipalMetricsEnabled) {
             remoteFetchPrincipalMetrics.recordRequest(fetchInfo.topicIdPartition().topic(), fetchInfo.requester(), time.milliseconds());

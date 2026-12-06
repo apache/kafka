@@ -175,6 +175,39 @@ public class RemoteFetchPrincipalMetricsTest {
     }
 
     @Test
+    public void testLoweringMaxKeysStopsAdmissionButNeverEvictsExistingKeys() {
+        RemoteFetchPrincipalMetrics m = create(false, false, TTL_MS, 3);
+        m.recordBytes("t1", client("a", "c"), 1, 1000);
+        m.recordBytes("t1", client("b", "c"), 1, 1000);
+
+        m.updateMaxKeys(1);
+        m.recordBytes("t1", client("c", "c"), 1, 1000);
+        m.recordBytes("t1", client("a", "c"), 1, 1000);
+
+        assertEquals(2, m.trackedKeys());
+        assertNull(total(RemoteFetchPrincipalMetrics.BYTE_TOTAL, Map.of("user", "c")));
+        assertEquals(2.0, total(RemoteFetchPrincipalMetrics.BYTE_TOTAL, Map.of("user", "a")));
+
+        m.updateMaxKeys(3);
+        m.recordBytes("t1", client("c", "c"), 1, 1000);
+        assertEquals(1.0, total(RemoteFetchPrincipalMetrics.BYTE_TOTAL, Map.of("user", "c")));
+    }
+
+    @Test
+    public void testNewTtlAppliesToExistingKeysAtNextSweep() {
+        RemoteFetchPrincipalMetrics m = create(false, false, TTL_MS, 10);
+        m.recordBytes("t1", client("a", "c"), 1, 0);
+
+        m.expireIdleKeys(1000);
+        assertEquals(1, m.trackedKeys());
+
+        m.updateTtlMs(1000);
+        m.expireIdleKeys(1000);
+        assertEquals(0, m.trackedKeys());
+        assertEquals(0, metricCount());
+    }
+
+    @Test
     public void testCapacityIsFreedWhenIdleKeysExpire() {
         RemoteFetchPrincipalMetrics m = create(false, false, 1000, 1);
         m.recordBytes("t1", client("a", "c"), 1, 0);

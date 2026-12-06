@@ -225,13 +225,15 @@ public final class RemoteLogManagerConfig {
 
     public static final String REMOTE_FETCH_PRINCIPAL_METRICS_TTL_MS_PROP = "remote.fetch.principal.metrics.ttl.ms";
     public static final String REMOTE_FETCH_PRINCIPAL_METRICS_TTL_MS_DOC = "The time after which the remote fetch principal metrics of a principal (and topic / client id, " +
-            "if enabled) with no remote reads are removed. If the key reads again, its metrics restart from zero.";
+            "if enabled) with no remote reads are removed. If the key reads again, its metrics restart from zero. " +
+            "A new value applies to all keys at the next sweep.";
     public static final long DEFAULT_REMOTE_FETCH_PRINCIPAL_METRICS_TTL_MS = 3_600_000L;
 
     public static final String REMOTE_FETCH_PRINCIPAL_METRICS_MAX_KEYS_PROP = "remote.fetch.principal.metrics.max.keys";
     public static final String REMOTE_FETCH_PRINCIPAL_METRICS_MAX_KEYS_DOC = "The maximum number of keys (principals, or principal/topic/client-id combinations if those tags are enabled) " +
             "for which remote fetch principal metrics are tracked on a broker. When the limit is reached, reads from new keys are not recorded " +
-            "until idle keys expire, and a warning is logged. Existing keys continue to be recorded. Must be at least 1.";
+            "until idle keys expire, and a warning is logged. Existing keys continue to be recorded. Must be at least 1. " +
+            "A lower value stops new keys from being admitted. Existing keys are never evicted.";
     public static final int DEFAULT_REMOTE_FETCH_PRINCIPAL_METRICS_MAX_KEYS = 1000;
 
     public static final String REMOTE_LOG_MANAGER_FETCH_MAX_BYTES_PER_SECOND_PROP = "remote.log.manager.fetch.max.bytes.per.second";

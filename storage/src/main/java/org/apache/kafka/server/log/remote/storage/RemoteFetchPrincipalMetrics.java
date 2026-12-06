@@ -64,8 +64,9 @@ public class RemoteFetchPrincipalMetrics implements AutoCloseable {
     private final Metrics metrics;
     private final boolean topicEnabled;
     private final boolean clientIdEnabled;
-    private final long ttlMs;
-    private final int maxKeys;
+    // both can be updated dynamically
+    private volatile long ttlMs;
+    private volatile int maxKeys;
     private final Time time;
     private final long sweepIntervalMs;
     private final ScheduledExecutorService reaper;
@@ -106,6 +107,16 @@ public class RemoteFetchPrincipalMetrics implements AutoCloseable {
             reaper.shutdownNow();
         }
         clear();
+    }
+
+    /** A new value applies to all keys at the next sweep. */
+    public void updateTtlMs(long ttlMs) {
+        this.ttlMs = ttlMs;
+    }
+
+    /** A lower value stops new keys from being admitted. Existing keys are never evicted. */
+    public void updateMaxKeys(int maxKeys) {
+        this.maxKeys = maxKeys;
     }
 
     public void recordRequest(String topic, Optional<RemoteFetchRequester> requester, long nowMs) {
