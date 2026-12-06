@@ -531,7 +531,8 @@ public class SaslServerAuthenticator implements Authenticator {
             LOG.debug("Handling Kafka request {} during {}", apiKey, reauthInfo.authenticationOrReauthenticationText());
 
             RequestContext requestContext = new RequestContext(header, connectionId, clientAddress(), Optional.of(clientPort()),
-                    KafkaPrincipal.ANONYMOUS, listenerName, securityProtocol, ClientInformation.EMPTY, false);
+                    KafkaPrincipal.ANONYMOUS, listenerName, securityProtocol, ClientInformation.EMPTY, false,
+                    Optional.empty(), enableUnstableLastVersion);
             RequestAndSize requestAndSize = requestContext.parseRequest(requestBuffer);
 
             // A valid Kafka request was received, we can now update the sasl state
