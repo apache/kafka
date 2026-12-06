@@ -226,8 +226,10 @@ public final class RemoteLogManagerConfig {
     public static final String REMOTE_FETCH_PRINCIPAL_METRICS_TTL_MS_PROP = "remote.fetch.principal.metrics.ttl.ms";
     public static final String REMOTE_FETCH_PRINCIPAL_METRICS_TTL_MS_DOC = "The time after which the remote fetch principal metrics of a principal (and topic / client id, " +
             "if enabled) with no remote reads are removed. If the key reads again, its metrics restart from zero. " +
-            "A new value applies to all keys at the next sweep.";
+            "Idle keys are removed by a sweep that runs every 30 seconds while the feature is enabled, so a key may live up to " +
+            "30 seconds longer than this value. A new value applies to all keys at the next sweep.";
     public static final long DEFAULT_REMOTE_FETCH_PRINCIPAL_METRICS_TTL_MS = 3_600_000L;
+    public static final long MIN_REMOTE_FETCH_PRINCIPAL_METRICS_TTL_MS = 30_000L;
 
     public static final String REMOTE_FETCH_PRINCIPAL_METRICS_MAX_KEYS_PROP = "remote.fetch.principal.metrics.max.keys";
     public static final String REMOTE_FETCH_PRINCIPAL_METRICS_MAX_KEYS_DOC = "The maximum number of keys (principals, or principal/topic/client-id combinations if those tags are enabled) " +
@@ -447,7 +449,7 @@ public final class RemoteLogManagerConfig {
                 .define(REMOTE_FETCH_PRINCIPAL_METRICS_TTL_MS_PROP,
                         LONG,
                         DEFAULT_REMOTE_FETCH_PRINCIPAL_METRICS_TTL_MS,
-                        atLeast(1),
+                        atLeast(MIN_REMOTE_FETCH_PRINCIPAL_METRICS_TTL_MS),
                         LOW,
                         REMOTE_FETCH_PRINCIPAL_METRICS_TTL_MS_DOC)
                 .define(REMOTE_FETCH_PRINCIPAL_METRICS_MAX_KEYS_PROP,

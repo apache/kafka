@@ -59,7 +59,7 @@ public class RemoteFetchPrincipalMetrics implements AutoCloseable {
     public static final String REQUEST_RATE = "remote-fetch-request-rate";
     public static final String REQUEST_TOTAL = "remote-fetch-request-total";
 
-    private static final long MAX_SWEEP_INTERVAL_MS = 30_000L;
+    private static final long SWEEP_INTERVAL_MS = RemoteLogManagerConfig.MIN_REMOTE_FETCH_PRINCIPAL_METRICS_TTL_MS;
 
     private final Metrics metrics;
     private final boolean topicEnabled;
@@ -68,47 +68,48 @@ public class RemoteFetchPrincipalMetrics implements AutoCloseable {
     private volatile long ttlMs;
     private volatile int maxKeys;
     // written under the lock on keys, so that disabling cannot race with the insertion of a key
-    private volatile boolean enabled = true;
+    private volatile boolean enabled;
     private final Time time;
     private final long sweepIntervalMs;
-    private final ScheduledExecutorService reaper;
+    private final boolean reaperAllowed;
+    // started only while the feature is enabled; guarded by keys
+    private ScheduledExecutorService reaper;
     // guarded by itself
     private final Map<Map<String, String>, KeySensors> keys = new HashMap<>();
     private long lastWarnMs = Long.MIN_VALUE;
 
     /**
-     * Creates the metrics and starts a background task that removes idle keys, so that removal does not
-     * depend on new remote reads arriving.
+     * Creates the metrics. While enabled, a background task removes idle keys, so that removal does not
+     * depend on new remote reads arriving. While disabled there is no background thread.
      */
-    public RemoteFetchPrincipalMetrics(Metrics metrics, boolean topicEnabled, boolean clientIdEnabled,
+    public RemoteFetchPrincipalMetrics(Metrics metrics, boolean enabled, boolean topicEnabled, boolean clientIdEnabled,
                                        long ttlMs, int maxKeys, Time time) {
-        this(metrics, topicEnabled, clientIdEnabled, ttlMs, maxKeys, time, true);
+        this(metrics, enabled, topicEnabled, clientIdEnabled, ttlMs, maxKeys, time, SWEEP_INTERVAL_MS, true);
+    }
+
+    // visible for testing: enabled, without a background task
+    RemoteFetchPrincipalMetrics(Metrics metrics, boolean topicEnabled, boolean clientIdEnabled,
+                                long ttlMs, int maxKeys, Time time, boolean startReaper) {
+        this(metrics, true, topicEnabled, clientIdEnabled, ttlMs, maxKeys, time, SWEEP_INTERVAL_MS, startReaper);
     }
 
     // visible for testing
-    RemoteFetchPrincipalMetrics(Metrics metrics, boolean topicEnabled, boolean clientIdEnabled,
-                                long ttlMs, int maxKeys, Time time, boolean startReaper) {
+    RemoteFetchPrincipalMetrics(Metrics metrics, boolean enabled, boolean topicEnabled, boolean clientIdEnabled,
+                                long ttlMs, int maxKeys, Time time, long sweepIntervalMs, boolean startReaper) {
         this.metrics = metrics;
         this.topicEnabled = topicEnabled;
         this.clientIdEnabled = clientIdEnabled;
         this.ttlMs = ttlMs;
         this.maxKeys = maxKeys;
         this.time = time;
-        this.sweepIntervalMs = Math.min(ttlMs, MAX_SWEEP_INTERVAL_MS);
-        if (startReaper) {
-            reaper = Executors.newSingleThreadScheduledExecutor(r -> KafkaThread.daemon("remote-fetch-principal-metrics-reaper", r));
-            reaper.scheduleWithFixedDelay(() -> expireIdleKeys(time.milliseconds()), sweepIntervalMs, sweepIntervalMs, TimeUnit.MILLISECONDS);
-        } else {
-            reaper = null;
-        }
+        this.sweepIntervalMs = sweepIntervalMs;
+        this.reaperAllowed = startReaper;
+        setEnabled(enabled);
     }
 
     @Override
     public void close() {
-        if (reaper != null) {
-            reaper.shutdownNow();
-        }
-        clear();
+        setEnabled(false);
     }
 
     /** A new value applies to all keys at the next sweep. */
@@ -149,16 +150,43 @@ public class RemoteFetchPrincipalMetrics implements AutoCloseable {
 
     /**
      * Enables or disables recording. Disabling removes all metrics. The flag is changed under the same lock
-     * that guards key insertion, so no key can be added after the metrics were removed. It does not wait for
+     * that guards key insertion, so no key can be added after the metrics were removed. The background sweep
+     * runs only while enabled. It does not wait for
      * reads in flight. Such a read may still record its bytes into a key it already holds, but into a sensor
      * that is no longer registered.
      */
     public void setEnabled(boolean enabled) {
         synchronized (keys) {
             this.enabled = enabled;
-            if (!enabled) {
+            if (enabled) {
+                startReaper();
+            } else {
+                stopReaper();
                 clear();
             }
+        }
+    }
+
+    // caller holds the lock on keys
+    private void startReaper() {
+        if (reaperAllowed && reaper == null) {
+            reaper = Executors.newSingleThreadScheduledExecutor(r -> KafkaThread.daemon("remote-fetch-principal-metrics-reaper", r));
+            reaper.scheduleWithFixedDelay(() -> expireIdleKeys(time.milliseconds()), sweepIntervalMs, sweepIntervalMs, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    // caller holds the lock on keys
+    private void stopReaper() {
+        if (reaper != null) {
+            reaper.shutdownNow();
+            reaper = null;
+        }
+    }
+
+    // visible for testing
+    boolean reaperRunning() {
+        synchronized (keys) {
+            return reaper != null;
         }
     }
 

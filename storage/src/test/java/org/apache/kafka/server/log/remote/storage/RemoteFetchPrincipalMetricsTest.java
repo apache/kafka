@@ -33,8 +33,10 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class RemoteFetchPrincipalMetricsTest {
     private static final long TTL_MS = 3_600_000L;
@@ -274,8 +276,19 @@ public class RemoteFetchPrincipalMetricsTest {
     }
 
     @Test
+    public void testNoBackgroundSweepWhileDisabled() {
+        try (RemoteFetchPrincipalMetrics m = new RemoteFetchPrincipalMetrics(metrics, false, false, false, TTL_MS, 10, Time.SYSTEM, 10, true)) {
+            assertFalse(m.reaperRunning());
+            m.setEnabled(true);
+            assertTrue(m.reaperRunning());
+            m.setEnabled(false);
+            assertFalse(m.reaperRunning());
+        }
+    }
+
+    @Test
     public void testIdleKeysAreRemovedWithoutFurtherReads() throws Exception {
-        try (RemoteFetchPrincipalMetrics m = new RemoteFetchPrincipalMetrics(metrics, false, false, 100, 10, Time.SYSTEM)) {
+        try (RemoteFetchPrincipalMetrics m = new RemoteFetchPrincipalMetrics(metrics, true, false, false, 100, 10, Time.SYSTEM, 10, true)) {
             m.recordBytes("t1", client("a", "c"), 1, Time.SYSTEM.milliseconds());
             assertEquals(1, m.trackedKeys());
             TestUtils.waitForCondition(() -> m.trackedKeys() == 0 && metricCount() == 0,

@@ -250,10 +250,9 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         copyQuotaMetrics = new RLMQuotaMetrics(metrics, "remote-copy-throttle-time", RemoteLogManager.class.getSimpleName(),
             "The %s time in millis remote copies was throttled by a broker", INACTIVE_SENSOR_EXPIRATION_TIME_SECONDS);
 
-        remoteFetchPrincipalMetrics = new RemoteFetchPrincipalMetrics(metrics,
+        remoteFetchPrincipalMetrics = new RemoteFetchPrincipalMetrics(metrics, rlmConfig.remoteFetchPrincipalMetricsEnabled(),
             rlmConfig.remoteFetchPrincipalMetricsTopicEnabled(), rlmConfig.remoteFetchPrincipalMetricsClientIdEnabled(),
             rlmConfig.remoteFetchPrincipalMetricsTtlMs(), rlmConfig.remoteFetchPrincipalMetricsMaxKeys(), time);
-        remoteFetchPrincipalMetrics.setEnabled(rlmConfig.remoteFetchPrincipalMetricsEnabled());
 
         indexCache = new RemoteIndexCache(
             rlmConfig.remoteLogIndexFileCacheTotalSizeBytes(),
