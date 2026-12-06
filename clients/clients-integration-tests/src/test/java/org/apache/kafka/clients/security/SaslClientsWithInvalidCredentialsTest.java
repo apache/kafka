@@ -280,7 +280,7 @@ public class SaslClientsWithInvalidCredentialsTest {
 
     private void verifyAuthenticationException(Executable action) {
         long startMs = Time.SYSTEM.hiResClockMs();
-        assertThrows(Exception.class, action);
+        assertThrows(SaslAuthenticationException.class, action);
         long elapsedMs = Time.SYSTEM.hiResClockMs() - startMs;
         assertTrue(elapsedMs <= AUTHENTICATION_FAILURE_TIMEOUT_MS, "Authentication failure took too long, elapsed=" + elapsedMs);
     }
