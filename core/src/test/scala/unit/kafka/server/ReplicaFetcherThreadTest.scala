@@ -956,14 +956,51 @@ class ReplicaFetcherThreadTest {
       "The marker must be cleared once the leader's log start passes it, since the data can never be verified now")
   }
 
+  @Test
+  def testEmptyFetchKeepsPartiallyExpiredTailEligibleForRepair(): Unit = {
+    // Two stale records recovered (offsets 62 and 63), giving a log end of 64 and a recovery marker
+    // starting at 62. An empty fetch reports a leader log start of 63 (only offset 62 has fallen out of
+    // the leader's retention) alongside a leader high watermark of 64.
+    val fixture = buildRecoveryTestFixture(highWatermarkAfterRecovery = 62L, staleRecordCount = 2)
+    import fixture._
+
+    thread.processPartitionData(tp, 64L, epoch,
+      emptyResponse(fixture, leaderHighWatermark = 64L, leaderLogStartOffset = 63L))
+
+    // The log-start advance itself must still be applied. The leader's own retention can only ever
+    // expire already-committed data, so the leader advancing its log start past offset 62 is itself
+    // proof that offset 62 was already committed - it is therefore safe for the high watermark to
+    // advance to 63. But it must advance no further than that: offset 63 is still retained on the
+    // leader and must stay outside the committed range (i.e. at or after the high watermark) until it
+    // is actually reconciled, rather than jumping all the way to the leader's reported high watermark
+    // of 64.
+    assertEquals(63L, recoveredLog.logStartOffset(), "The follower must apply the leader's new log start offset")
+    assertEquals(63L, recoveredLog.highWatermark(),
+      "High watermark may advance past the now-expired offset 62, but not into the still-retained, still-unverified offset 63")
+    assertTrue(recoveredLog.unverifiedRecoveryStartOffset.isPresent,
+      "Marker must not be fully cleared while part of the tail is still retained on the leader")
+    assertEquals(63L, recoveredLog.unverifiedRecoveryStartOffset.getAsLong,
+      "Marker must advance to the leader's new log start so only the expired prefix is released")
+
+    // The leader's batch covering offsets 63-66 arrives next (Kafka returns whole batches, so a batch
+    // based at 63 can still be the one covering the follower's requested offset of 64). This repairs
+    // the remaining tail instead of being refused as an unrecoverable conflict.
+    thread.processPartitionData(tp, 64L, epoch,
+      overlappingResponse(fixture, leaderHighWatermark = 70L, leaderLogStartOffset = 63L, batchBaseOffset = 63L))
+
+    assertEquals(67L, recoveredLog.logEndOffset(), "The conflicting record should have been replaced and replication should continue")
+    assertFalse(recoveredLog.unverifiedRecoveryStartOffset.isPresent, "Marker should be cleared once the follower append is reconciled")
+    assertEquals(67L, recoveredLog.highWatermark(), "High watermark should catch up normally once the marker is resolved")
+  }
+
   private case class RecoveryTestFixture(tp: TopicPartition, epoch: Int, mockTime: MockTime, recoveredLog: UnifiedLog, thread: ReplicaFetcherThread)
 
   // Builds, independently of the partition's own (empty, logManager-tracked) log, a log that stands in
-  // for what this broker would have on disk after an unclean shutdown: a single stale record at offset
-  // 62 written before the crash, which recovery only validated structurally (CRC), never confirmed
-  // against any leader. Wires it into a real Partition/LogManager/ReplicaFetcherThread so the full
-  // production call path (append, then high-watermark update, then log-start update) is exercised.
-  private def buildRecoveryTestFixture(highWatermarkAfterRecovery: Long): RecoveryTestFixture = {
+  // for what this broker would have on disk after an unclean shutdown: one or more stale records starting
+  // at offset 62 written before the crash, which recovery only validated structurally (CRC), never
+  // confirmed against any leader. Wires it into a real Partition/LogManager/ReplicaFetcherThread so the
+  // full production call path (append, then high-watermark update, then log-start update) is exercised.
+  private def buildRecoveryTestFixture(highWatermarkAfterRecovery: Long, staleRecordCount: Int = 1): RecoveryTestFixture = {
     val epoch = 7
     val tp = new TopicPartition("recovery-test-topic", 0)
     val mockTime = new MockTime()
@@ -1008,16 +1045,19 @@ class ReplicaFetcherThreadTest {
       restartDir, logConfig, 62L, 62L, mockTime.scheduler, new BrokerTopicStats, mockTime,
       5 * 60 * 1000, producerStateManagerConfig, TransactionLogConfig.PRODUCER_ID_EXPIRATION_CHECK_INTERVAL_MS_DEFAULT,
       new LogDirFailureChannel(1), true, Optional.empty[Uuid]())
-    preCrashLog.appendAsLeader(
-      MemoryRecords.withRecords(Compression.NONE, new SimpleRecord("stale-62".getBytes(StandardCharsets.UTF_8))),
-      epoch, AppendOrigin.CLIENT)
+    (0 until staleRecordCount).foreach { i =>
+      preCrashLog.appendAsLeader(
+        MemoryRecords.withRecords(Compression.NONE, new SimpleRecord(s"stale-${62 + i}".getBytes(StandardCharsets.UTF_8))),
+        epoch, AppendOrigin.CLIENT)
+    }
     preCrashLog.close()
 
+    val expectedLogEndOffset = 62L + staleRecordCount
     val recoveredLog = UnifiedLog.create(
       restartDir, logConfig, 62L, 62L, mockTime.scheduler, new BrokerTopicStats, mockTime,
       5 * 60 * 1000, producerStateManagerConfig, TransactionLogConfig.PRODUCER_ID_EXPIRATION_CHECK_INTERVAL_MS_DEFAULT,
       new LogDirFailureChannel(1), false, Optional.empty[Uuid]())
-    assertEquals(63L, recoveredLog.logEndOffset())
+    assertEquals(expectedLogEndOffset, recoveredLog.logEndOffset())
     assertTrue(recoveredLog.unverifiedRecoveryStartOffset.isPresent)
     assertEquals(62L, recoveredLog.unverifiedRecoveryStartOffset.getAsLong)
     recoveredLog.updateHighWatermark(highWatermarkAfterRecovery)
@@ -1058,14 +1098,14 @@ class ReplicaFetcherThreadTest {
       .setHighWatermark(leaderHighWatermark)
       .setLogStartOffset(leaderLogStartOffset)
 
-  // The leader's batch covering offsets 62-65 (Kafka returns whole batches, so a batch based at 62 can
-  // still be the one covering the follower's requested offset of 63).
-  private def overlappingResponse(fixture: RecoveryTestFixture, leaderHighWatermark: Long, leaderLogStartOffset: Long = 62L): FetchResponseData.PartitionData = {
+  // The leader's batch covering four offsets starting at batchBaseOffset (Kafka returns whole batches, so
+  // a batch based earlier than the follower's requested offset can still be the one covering it).
+  private def overlappingResponse(fixture: RecoveryTestFixture, leaderHighWatermark: Long, leaderLogStartOffset: Long = 62L,
+                                   batchBaseOffset: Long = 62L): FetchResponseData.PartitionData = {
     val buf = ByteBuffer.allocate(1024)
     val builder = MemoryRecords.builder(buf, RecordBatch.CURRENT_MAGIC_VALUE, Compression.NONE,
-      TimestampType.CREATE_TIME, 62L, fixture.mockTime.milliseconds(), fixture.epoch)
-    Seq("leader-62", "leader-63", "leader-64", "leader-65").foreach(v =>
-      builder.append(new SimpleRecord(v.getBytes(StandardCharsets.UTF_8))))
+      TimestampType.CREATE_TIME, batchBaseOffset, fixture.mockTime.milliseconds(), fixture.epoch)
+    (0 until 4).foreach(i => builder.append(new SimpleRecord(s"leader-${batchBaseOffset + i}".getBytes(StandardCharsets.UTF_8))))
     new FetchResponseData.PartitionData()
       .setPartitionIndex(fixture.tp.partition)
       .setRecords(builder.build())

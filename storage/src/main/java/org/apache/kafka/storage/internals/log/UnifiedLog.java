@@ -634,14 +634,24 @@ public class UnifiedLog implements AutoCloseable {
      */
     public Optional<Long> maybeUpdateHighWatermark(long hw, long leaderLogStartOffset) throws IOException {
         synchronized (lock) {
-            // If the leader's retention has advanced past the start of an unverified recovery tail, that
-            // data is gone from the leader for good: there is no longer anything to verify it against, so
-            // stop treating it specially. Otherwise the cap below would hold the high watermark behind
-            // the leader's log start offset, which maybeIncrementLogStartOffset() rejects (log start can
-            // never exceed the high watermark), turning a routine, non-conflicting fetch into a fatal
-            // error for this partition.
+            // If the leader's retention has advanced past the start of an unverified recovery tail, the
+            // expired prefix of that tail is gone from the leader for good: there is no longer anything to
+            // verify it against, so the cap below must stop holding the high watermark behind it. Otherwise
+            // the cap would hold the high watermark behind the leader's log start offset, which
+            // maybeIncrementLogStartOffset() rejects (log start can never exceed the high watermark),
+            // turning a routine, non-conflicting fetch into a fatal error for this partition.
+            //
+            // Only the expired prefix can be let go, though: offsets at and after the leader's new log
+            // start may still be retained on the leader and remain eligible for repair, so advance the
+            // marker to the leader's new log start instead of clearing it outright. Only once the
+            // leader's log start reaches our own log end offset is nothing of the tail left to protect,
+            // so only then is it safe to clear the marker entirely.
             if (unverifiedRecoveryStartOffset.isPresent() && leaderLogStartOffset > unverifiedRecoveryStartOffset.getAsLong()) {
-                clearUnverifiedRecoveryTail();
+                if (leaderLogStartOffset >= logEndOffset()) {
+                    clearUnverifiedRecoveryTail();
+                } else {
+                    unverifiedRecoveryStartOffset = OptionalLong.of(leaderLogStartOffset);
+                }
             }
 
             LogOffsetMetadata oldHighWatermark = highWatermarkMetadata;
