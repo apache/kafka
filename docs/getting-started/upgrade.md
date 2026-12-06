@@ -26,7 +26,7 @@ type: docs
 -->
 
 
-## Upgrading to 3.9.1 from any version 0.8.x through 3.8.x
+## Upgrading to 3.9.3 from any version 0.8.x through 3.8.x
 
 ### Upgrading ZooKeeper-based clusters
 
