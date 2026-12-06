@@ -1573,10 +1573,10 @@ public class RequestResponseTest {
         ShareFetchRequestData data = new ShareFetchRequestData()
                 .setGroupId("group")
                 .setMemberId(Uuid.randomUuid().toString())
-                .setTopics(new ShareFetchRequestData.FetchTopicCollection(List.of(new ShareFetchRequestData.FetchTopic()
+                .setTopics(List.of(new ShareFetchRequestData.FetchTopic()
                         .setTopicId(Uuid.randomUuid())
-                        .setPartitions(new ShareFetchRequestData.FetchPartitionCollection(List.of(new ShareFetchRequestData.FetchPartition()
-                                .setPartitionIndex(0)))))));
+                        .setPartitions(List.of(new ShareFetchRequestData.FetchPartition()
+                                .setPartitionIndex(0)))));
         return new ShareFetchRequest.Builder(data).build(version);
     }
 

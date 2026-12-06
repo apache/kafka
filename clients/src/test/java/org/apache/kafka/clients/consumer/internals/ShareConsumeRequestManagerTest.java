@@ -1820,7 +1820,7 @@ public class ShareConsumeRequestManagerTest {
         ShareFetchRequest.Builder builder = (ShareFetchRequest.Builder) pollResult.unsentRequests.get(0).requestBuilder();
         assertEquals(1, builder.data().topics().size());
         // We should not add the acknowledgements as part of the request.
-        assertEquals(0, builder.data().topics().find(tip0.topicId()).partitions().find(0).acknowledgementBatches().size());
+        assertEquals(0, findPartition(findTopic(builder.data(), tip0.topicId()), 0).acknowledgementBatches().size());
 
         assertEquals(3, completedAcknowledgements.get(0).get(tip0).size());
         assertEquals(Errors.NETWORK_EXCEPTION.exception(), completedAcknowledgements.get(0).get(tip0).getAcknowledgeException());
@@ -1894,7 +1894,7 @@ public class ShareConsumeRequestManagerTest {
         NetworkClientDelegate.PollResult pollResult = shareConsumeRequestManager.sendFetchesReturnPollResult();
         assertEquals(1, pollResult.unsentRequests.size());
         ShareFetchRequest.Builder builder = (ShareFetchRequest.Builder) pollResult.unsentRequests.get(0).requestBuilder();
-        assertEquals(0, builder.data().topics().find(topicId).partitions().find(0).acknowledgementBatches().size());
+        assertEquals(0, findPartition(findTopic(builder.data(), topicId), 0).acknowledgementBatches().size());
     }
 
     @Test
@@ -2422,8 +2422,8 @@ public class ShareConsumeRequestManagerTest {
         // tp1 is already in the share session on node 1, so the incremental request only adds tp0.
         ShareFetchRequestData node1Request = requestsByNode.get(nodeId1.id());
         assertEquals(1, node1Request.topics().size());
-        assertEquals(1, node1Request.topics().find(tip0.topicId()).partitions().size());
-        assertNotNull(node1Request.topics().find(tip0.topicId()).partitions().find(tip0.partition()));
+        assertEquals(1, findTopic(node1Request, tip0.topicId()).partitions().size());
+        assertNotNull(findPartition(findTopic(node1Request, tip0.topicId()), tip0.partition()));
 
         assertEquals(1, completedAcknowledgements.size());
         assertEquals(acknowledgements, completedAcknowledgements.get(0).get(tip0));
@@ -3026,7 +3026,7 @@ public class ShareConsumeRequestManagerTest {
         assertEquals(Set.of(nodeId0.id(), nodeId1.id()), requestsByNode.keySet());
         ShareFetchRequestData node0Request = requestsByNode.get(nodeId0.id());
         assertEquals(ShareRequestMetadata.INITIAL_EPOCH, node0Request.shareSessionEpoch());
-        assertNotNull(node0Request.topics().find(tip0.topicId()).partitions().find(tip0.partition()));
+        assertNotNull(findPartition(findTopic(node0Request, tip0.topicId()), tip0.partition()));
         networkClientDelegate.addAll(pollResult.unsentRequests);
 
         partitionData.clear();
@@ -3116,8 +3116,8 @@ public class ShareConsumeRequestManagerTest {
         assertEquals(nodeId0, pollResult.unsentRequests.get(0).node().get());
         ShareFetchRequestData requestData = ((ShareFetchRequest.Builder) pollResult.unsentRequests.get(0).requestBuilder()).data();
         assertEquals(ShareRequestMetadata.INITIAL_EPOCH, requestData.shareSessionEpoch());
-        assertNotNull(requestData.topics().find(tip0.topicId()));
-        assertNotNull(requestData.topics().find(tip0.topicId()).partitions().find(tip0.partition()));
+        assertNotNull(findTopic(requestData, tip0.topicId()));
+        assertNotNull(findPartition(findTopic(requestData, tip0.topicId()), tip0.partition()));
         assertEquals(nodeId0.id(), shareConsumeRequestManager.shareSessionNodeId(tip0));
     }
 
@@ -3171,8 +3171,8 @@ public class ShareConsumeRequestManagerTest {
         ShareFetchRequestData node1Request = requestsByNode.get(nodeId1.id());
         assertNotNull(node1Request);
         assertEquals(ShareRequestMetadata.INITIAL_EPOCH, node1Request.shareSessionEpoch());
-        assertNotNull(node1Request.topics().find(tip0.topicId()));
-        assertNotNull(node1Request.topics().find(tip0.topicId()).partitions().find(tip0.partition()));
+        assertNotNull(findTopic(node1Request, tip0.topicId()));
+        assertNotNull(findPartition(findTopic(node1Request, tip0.topicId()), tip0.partition()));
     }
 
     /**
@@ -3355,8 +3355,8 @@ public class ShareConsumeRequestManagerTest {
 
         ShareFetchRequestData node1Request = requestsByNode.get(nodeId1.id());
         assertEquals(1, node1Request.topics().size());
-        assertNotNull(node1Request.topics().find(tip0.topicId()));
-        assertNotNull(node1Request.topics().find(tip0.topicId()).partitions().find(tip0.partition()));
+        assertNotNull(findTopic(node1Request, tip0.topicId()));
+        assertNotNull(findPartition(findTopic(node1Request, tip0.topicId()), tip0.partition()));
 
         ShareFetchRequestData node0Request = requestsByNode.get(nodeId0.id());
         assertTrue(node0Request.topics().isEmpty());
@@ -3543,7 +3543,7 @@ public class ShareConsumeRequestManagerTest {
         pollResult.unsentRequests.forEach(unsentRequest ->
             requestsByNode.put(unsentRequest.node().get().id(), ((ShareFetchRequest.Builder) unsentRequest.requestBuilder()).data()));
         assertEquals(Set.of(nodeId0.id(), nodeId1.id()), requestsByNode.keySet());
-        assertNotNull(requestsByNode.get(nodeId1.id()).topics().find(tip0.topicId()).partitions().find(tip0.partition()));
+        assertNotNull(findPartition(findTopic(requestsByNode.get(nodeId1.id()), tip0.topicId()), tip0.partition()));
         assertTrue(requestsByNode.get(nodeId0.id()).topics().isEmpty());
         assertEquals(List.of(tip0.partition()), requestsByNode.get(nodeId0.id()).forgottenTopicsData().get(0).partitions());
     }
@@ -3859,10 +3859,10 @@ public class ShareConsumeRequestManagerTest {
 
         ShareFetchRequestData node1Request = requestsByNode.get(nodeId1.id());
         assertEquals(1, node1Request.topics().size());
-        ShareFetchRequestData.FetchTopic node1Topic = node1Request.topics().find(tip0.topicId());
+        ShareFetchRequestData.FetchTopic node1Topic = findTopic(node1Request, tip0.topicId());
         assertNotNull(node1Topic);
         assertEquals(1, node1Topic.partitions().size());
-        assertNotNull(node1Topic.partitions().find(tip0.partition()));
+        assertNotNull(findPartition(node1Topic, tip0.partition()));
 
         ShareFetchRequestData node0Request = requestsByNode.get(nodeId0.id());
         assertTrue(node0Request.topics().isEmpty());
@@ -4526,5 +4526,13 @@ public class ShareConsumeRequestManagerTest {
         LinkedHashMap<TopicIdPartition, ShareFetchResponseData.PartitionData> map = new LinkedHashMap<>();
         map.put(tip, partitionDataForShareFetch(tip, records, acquiredRecords, error, ackError));
         return map;
+    }
+
+    private static ShareFetchRequestData.FetchTopic findTopic(ShareFetchRequestData data, Uuid topicId) {
+        return data.topics().stream().filter(t -> t.topicId().equals(topicId)).findFirst().orElse(null);
+    }
+
+    private static ShareFetchRequestData.FetchPartition findPartition(ShareFetchRequestData.FetchTopic topic, int partitionIndex) {
+        return topic.partitions().stream().filter(p -> p.partitionIndex() == partitionIndex).findFirst().orElse(null);
     }
 }

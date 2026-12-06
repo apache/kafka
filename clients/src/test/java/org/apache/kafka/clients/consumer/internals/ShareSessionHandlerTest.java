@@ -623,6 +623,42 @@ public class ShareSessionHandlerTest {
 
     @ParameterizedTest
     @MethodSource("shareFetchConfigProvider")
+    public void testFetchAndAcknowledgementsGroupedByTopic(ShareFetchConfig shareFetchConfig) {
+        String groupId = "G1";
+        Uuid memberId = Uuid.randomUuid();
+        ShareSessionHandler handler = new ShareSessionHandler(LOG_CONTEXT, 1, memberId);
+
+        Map<Uuid, String> topicNames = new HashMap<>();
+        Uuid fooId = addTopicId(topicNames, "foo");
+        Uuid barId = addTopicId(topicNames, "bar");
+        TopicIdPartition foo0 = new TopicIdPartition(fooId, 0, "foo");
+        TopicIdPartition foo1 = new TopicIdPartition(fooId, 1, "foo");
+        TopicIdPartition bar0 = new TopicIdPartition(barId, 0, "bar");
+
+        // foo0 is both fetched and acknowledged.
+        Acknowledgements acknowledgements = Acknowledgements.empty();
+        acknowledgements.add(0L, AcknowledgeType.ACCEPT);
+        handler.addPartitionToFetch(foo0, acknowledgements);
+        handler.addPartitionToFetch(foo1, null);
+        handler.addPartitionToFetch(bar0, null);
+        ShareFetchRequestData requestData = handler.newShareFetchBuilder(groupId, shareFetchConfig, false).build().data();
+
+        // Each topic and each partition appears once, and the acknowledgements go with the fetched foo0.
+        var expected = List.of(
+            new ShareFetchRequestData.FetchTopic().setTopicId(fooId).setPartitions(List.of(
+                new ShareFetchRequestData.FetchPartition().setPartitionIndex(0).setAcknowledgementBatches(List.of(
+                    new ShareFetchRequestData.AcknowledgementBatch()
+                        .setFirstOffset(0L)
+                        .setLastOffset(0L)
+                        .setAcknowledgeTypes(List.of(AcknowledgeType.ACCEPT.id)))),
+                new ShareFetchRequestData.FetchPartition().setPartitionIndex(1))),
+            new ShareFetchRequestData.FetchTopic().setTopicId(barId).setPartitions(List.of(
+                new ShareFetchRequestData.FetchPartition().setPartitionIndex(0))));
+        assertEquals(expected, requestData.topics());
+    }
+
+    @ParameterizedTest
+    @MethodSource("shareFetchConfigProvider")
     public void testCloseEmptySessionBuildsFinalEpochShareFetch(ShareFetchConfig shareFetchConfig) {
         String groupId = "G1";
         Uuid memberId = Uuid.randomUuid();
@@ -657,6 +693,49 @@ public class ShareSessionHandlerTest {
         assertEquals(FINAL_EPOCH, requestData.shareSessionEpoch());
         assertTrue(requestData.topics().isEmpty());
         assertTrue(requestData.forgottenTopicsData().isEmpty());
+    }
+
+    @ParameterizedTest
+    @MethodSource("shareFetchConfigProvider")
+    public void testCloseSessionSendsOnlyAcknowledgements(ShareFetchConfig shareFetchConfig) {
+        String groupId = "G1";
+        Uuid memberId = Uuid.randomUuid();
+        ShareSessionHandler handler = new ShareSessionHandler(LOG_CONTEXT, 1, memberId);
+
+        Map<Uuid, String> topicNames = new HashMap<>();
+        Uuid fooId = addTopicId(topicNames, "foo");
+        Uuid barId = addTopicId(topicNames, "bar");
+        TopicIdPartition foo0 = new TopicIdPartition(fooId, 0, "foo");
+        TopicIdPartition bar0 = new TopicIdPartition(barId, 0, "bar");
+
+        // Establish the session with foo0.
+        handler.addPartitionToFetch(foo0, null);
+        handler.newShareFetchBuilder(groupId, shareFetchConfig, false);
+        ShareFetchResponse resp = ShareFetchResponse.of(Errors.NONE,
+            0,
+            buildResponseData(new RespEntry("foo", 0, fooId)),
+            List.of(),
+            0);
+        handler.handleResponse(resp, ApiKeys.SHARE_FETCH.latestVersion());
+
+        // Close the session with acknowledgements for foo0 and a newly added bar0.
+        handler.notifyClose();
+        Acknowledgements acknowledgements = Acknowledgements.empty();
+        acknowledgements.add(0L, AcknowledgeType.ACCEPT);
+        handler.addPartitionToFetch(foo0, acknowledgements);
+        handler.addPartitionToFetch(bar0, null);
+        ShareFetchRequestData requestData = handler.newShareFetchBuilder(groupId, shareFetchConfig, true).build().data();
+
+        // The closing request does not fetch, so only foo0 with its acknowledgements is included.
+        assertEquals(FINAL_EPOCH, requestData.shareSessionEpoch());
+        var expected = List.of(
+            new ShareFetchRequestData.FetchTopic().setTopicId(fooId).setPartitions(List.of(
+                new ShareFetchRequestData.FetchPartition().setPartitionIndex(0).setAcknowledgementBatches(List.of(
+                    new ShareFetchRequestData.AcknowledgementBatch()
+                        .setFirstOffset(0L)
+                        .setLastOffset(0L)
+                        .setAcknowledgeTypes(List.of(AcknowledgeType.ACCEPT.id)))))));
+        assertEquals(expected, requestData.topics());
     }
 
     private Uuid addTopicId(Map<Uuid, String> topicNames, String name) {

@@ -2573,13 +2573,13 @@ class KafkaApisTest extends Logging {
       .setGroupId(groupId)
       .setMemberId(memberId)
       .setShareSessionEpoch(0)
-      .setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic()
+      .setTopics(util.List.of(new ShareFetchRequestData.FetchTopic()
         .setTopicId(topicId)
-        .setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        .setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
             .setPartitionIndex(partitionIndex)
-        ).iterator))
-      ).iterator))
+        ))
+      ))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     
@@ -2783,9 +2783,9 @@ class KafkaApisTest extends Logging {
       .setMaxWaitMs(100)
       .setMinBytes(1)
       .setMaxBytes(1000000)
-      .setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic()
+      .setTopics(util.List.of(new ShareFetchRequestData.FetchTopic()
         .setTopicId(topicId)
-        .setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        .setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
             .setPartitionIndex(partitionIndex)
             .setAcknowledgementBatches(util.List.of(
@@ -2794,8 +2794,8 @@ class KafkaApisTest extends Logging {
                 .setLastOffset(9)
                 .setAcknowledgeTypes(util.List.of(1.toByte))
             ))
-        ).iterator))
-      ).iterator))
+        ))
+      ))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     
@@ -4866,11 +4866,11 @@ class KafkaApisTest extends Logging {
       setGroupId("group").
       setMemberId(memberId).
       setShareSessionEpoch(shareSessionEpoch).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
-            .setPartitionIndex(partitionIndex)).iterator))).iterator))
+            .setPartitionIndex(partitionIndex)))))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     val request = buildRequest(shareFetchRequest)
@@ -4945,9 +4945,9 @@ class KafkaApisTest extends Logging {
       .setMaxWaitMs(100)
       .setMinBytes(1)
       .setMaxBytes(1000000)
-      .setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic()
+      .setTopics(util.List.of(new ShareFetchRequestData.FetchTopic()
         .setTopicId(topicId)
-        .setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        .setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
             .setPartitionIndex(partitionIndex)
             .setAcknowledgementBatches(util.List.of(
@@ -4956,8 +4956,8 @@ class KafkaApisTest extends Logging {
                 .setLastOffset(4)
                 .setAcknowledgeTypes(util.List.of(1.toByte))
             ))
-        ).iterator))
-      ).iterator))
+        ))
+      ))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     val request = buildRequest(shareFetchRequest)
@@ -5013,9 +5013,9 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(0).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
             .setPartitionIndex(partitionIndex)
             .setAcknowledgementBatches(util.List.of(
@@ -5024,8 +5024,8 @@ class KafkaApisTest extends Logging {
               .setLastOffset(9)
               .setAcknowledgeTypes(util.List.of(1.toByte))
           ))
-        ).iterator))
-      ).iterator))
+        ))
+      ))
 
     var shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     var request = buildRequest(shareFetchRequest)
@@ -5048,13 +5048,13 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(1).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
             .setPartitionIndex(0)
-        ).iterator))
-      ).iterator))
+        ))
+      ))
 
     shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     request = buildRequest(shareFetchRequest)
@@ -5125,11 +5125,11 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(0).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
-            .setPartitionIndex(0)).iterator))).iterator))
+            .setPartitionIndex(0)))))
 
     var shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     var request = buildRequest(shareFetchRequest)
@@ -5153,9 +5153,9 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(-1).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
             .setPartitionIndex(0)
             .setAcknowledgementBatches(util.List.of(
@@ -5164,8 +5164,8 @@ class KafkaApisTest extends Logging {
                 .setLastOffset(9)
                 .setAcknowledgeTypes(util.List.of(1.toByte))
             ))
-        ).iterator))
-      ).iterator))
+        ))
+      ))
 
     shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     request = buildRequest(shareFetchRequest)
@@ -5202,11 +5202,11 @@ class KafkaApisTest extends Logging {
       setGroupId("group").
       setMemberId(memberId).
       setShareSessionEpoch(0).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
-            .setPartitionIndex(0)).iterator))).iterator))
+            .setPartitionIndex(0)))))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     val request = buildRequest(shareFetchRequest)
@@ -5261,9 +5261,9 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(1).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
             .setPartitionIndex(0)
             .setAcknowledgementBatches(util.List.of(
@@ -5272,8 +5272,8 @@ class KafkaApisTest extends Logging {
                 .setLastOffset(9)
                 .setAcknowledgeTypes(util.List.of(1.toByte))
             ))
-        ).iterator))
-      ).iterator))
+        ))
+      ))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     val request = buildRequest(shareFetchRequest)
@@ -5321,9 +5321,9 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(1).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
             .setPartitionIndex(0)
             .setAcknowledgementBatches(util.List.of(
@@ -5332,8 +5332,8 @@ class KafkaApisTest extends Logging {
                 .setLastOffset(9)
                 .setAcknowledgeTypes(util.List.of(1.toByte))
             ))
-        ).iterator))
-      ).iterator))
+        ))
+      ))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     val request = buildRequest(shareFetchRequest)
@@ -5375,11 +5375,11 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(0).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
-            .setPartitionIndex(partitionIndex)).iterator))).iterator))
+            .setPartitionIndex(partitionIndex)))))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     val request = buildRequest(shareFetchRequest)
@@ -5432,11 +5432,11 @@ class KafkaApisTest extends Logging {
       setGroupId("group").
       setMemberId(memberId).
       setShareSessionEpoch(0).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
-            .setPartitionIndex(0)).iterator))).iterator))
+            .setPartitionIndex(0)))))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     val request = buildRequest(shareFetchRequest)
@@ -5497,11 +5497,11 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(0).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
-            .setPartitionIndex(0)).iterator))).iterator))
+            .setPartitionIndex(0)))))
 
     var shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     var request = buildRequest(shareFetchRequest)
@@ -5529,11 +5529,11 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId2.toString).
       setShareSessionEpoch(1).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
-            .setPartitionIndex(0)).iterator))).iterator))
+            .setPartitionIndex(0)))))
 
     shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     request = buildRequest(shareFetchRequest)
@@ -5584,11 +5584,11 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(0).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
-            .setPartitionIndex(0)).iterator))).iterator))
+            .setPartitionIndex(0)))))
 
     var shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     var request = buildRequest(shareFetchRequest)
@@ -5613,11 +5613,11 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(2). // Invalid share session epoch, should have 1 for the second request.
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
-            .setPartitionIndex(0)).iterator))).iterator))
+            .setPartitionIndex(0)))))
 
     shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     request = buildRequest(shareFetchRequest)
@@ -5644,11 +5644,11 @@ class KafkaApisTest extends Logging {
       setGroupId("group").
       setMemberId(Uuid.randomUuid.toString).
       setShareSessionEpoch(0).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
-            .setPartitionIndex(0)).iterator))).iterator))
+            .setPartitionIndex(0)))))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     val request = buildRequest(shareFetchRequest)
@@ -5746,11 +5746,11 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(0).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
-            .setPartitionIndex(partitionIndex)).iterator))).iterator))
+            .setPartitionIndex(partitionIndex)))))
 
     var shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     var request = buildRequest(shareFetchRequest)
@@ -5791,16 +5791,16 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(1).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition().
             setPartitionIndex(partitionIndex).
             setAcknowledgementBatches(util.List.of(
               new ShareFetchRequestData.AcknowledgementBatch().
                 setFirstOffset(0).
                 setLastOffset(9).
-                setAcknowledgeTypes(util.List.of[java.lang.Byte](1.toByte))))).iterator))).iterator))
+                setAcknowledgeTypes(util.List.of[java.lang.Byte](1.toByte))))))))
 
     shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     request = buildRequest(shareFetchRequest)
@@ -5829,16 +5829,16 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(2).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition().
             setPartitionIndex(partitionIndex).
             setAcknowledgementBatches(util.List.of(
               new ShareFetchRequestData.AcknowledgementBatch().
                 setFirstOffset(10).
                 setLastOffset(19).
-                setAcknowledgeTypes(util.List.of[java.lang.Byte](1.toByte))))).iterator))).iterator))
+                setAcknowledgeTypes(util.List.of[java.lang.Byte](1.toByte))))))))
 
     shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     request = buildRequest(shareFetchRequest)
@@ -6053,24 +6053,24 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(0).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(
+      setTopics(util.List.of(
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId1).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0),
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(1)
-          ).iterator)),
+          )),
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId2).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0),
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(1)
-          ).iterator))
-      ).iterator))
+          ))
+      ))
 
     var shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     var request = buildRequest(shareFetchRequest)
@@ -6161,14 +6161,14 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(1).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(
+      setTopics(util.List.of(
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId3).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0)
-          ).iterator)),
-      ).iterator))
+          )),
+      ))
 
     shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     request = buildRequest(shareFetchRequest)
@@ -6196,14 +6196,14 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(2).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(
+      setTopics(util.List.of(
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId4).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0)
-          ).iterator)),
-      ).iterator))
+          )),
+      ))
       .setForgottenTopicsData(util.List.of(
         new ForgottenTopic()
           .setTopicId(topicId1)
@@ -6255,10 +6255,10 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(-1).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(
+      setTopics(util.List.of(
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId1).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0)
               .setAcknowledgementBatches(util.List.of(
@@ -6275,10 +6275,10 @@ class KafkaApisTest extends Logging {
                   .setLastOffset(19)
                   .setAcknowledgeTypes(util.List.of(1.toByte)),
               ))
-          ).iterator)),
+          )),
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId2).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0)
               .setAcknowledgementBatches(util.List.of(
@@ -6295,10 +6295,10 @@ class KafkaApisTest extends Logging {
                   .setLastOffset(26)
                   .setAcknowledgeTypes(util.List.of(1.toByte)),
               ))
-          ).iterator)),
+          )),
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId3).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0)
               .setAcknowledgementBatches(util.List.of(
@@ -6307,10 +6307,10 @@ class KafkaApisTest extends Logging {
                   .setLastOffset(93)
                   .setAcknowledgeTypes(util.List.of(1.toByte)),
               )),
-          ).iterator)),
+          )),
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId4).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0)
               .setAcknowledgementBatches(util.List.of(
@@ -6319,8 +6319,8 @@ class KafkaApisTest extends Logging {
                   .setLastOffset(24)
                   .setAcknowledgeTypes(util.List.of(1.toByte)),
               )),
-          ).iterator)),
-      ).iterator))
+          )),
+      ))
 
     shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     request = buildRequest(shareFetchRequest)
@@ -6408,22 +6408,22 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId.toString).
       setShareSessionEpoch(shareSessionEpoch).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(
+      setTopics(util.List.of(
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId1).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0)
-          ).iterator)),
+          )),
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId2).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0),
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(1)
-          ).iterator)),
-      ).iterator))
+          )),
+      ))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     val request = buildRequest(shareFetchRequest)
@@ -6540,22 +6540,22 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId.toString).
       setShareSessionEpoch(shareSessionEpoch).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(
+      setTopics(util.List.of(
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId1).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0),
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(1)
-          ).iterator)),
+          )),
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId2).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0),
-          ).iterator)),
-      ).iterator))
+          )),
+      ))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     val request = buildRequest(shareFetchRequest)
@@ -6664,22 +6664,22 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId.toString).
       setShareSessionEpoch(shareSessionEpoch).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(
+      setTopics(util.List.of(
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId1).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0)
-          ).iterator)),
+          )),
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId2).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0),
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(1)
-          ).iterator)),
-      ).iterator))
+          )),
+      ))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     val request = buildRequest(shareFetchRequest)
@@ -6805,28 +6805,28 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId.toString).
       setShareSessionEpoch(shareSessionEpoch).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(
+      setTopics(util.List.of(
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId1).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0)
-          ).iterator)),
+          )),
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId2).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0),
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(1)
-          ).iterator)),
+          )),
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId3).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0)
-          ).iterator)),
-      ).iterator))
+          )),
+      ))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     val request = buildRequest(shareFetchRequest)
@@ -6985,11 +6985,11 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(0).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
-            .setPartitionIndex(0)).iterator))).iterator))
+            .setPartitionIndex(0)))))
 
     var shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     var request = buildRequest(shareFetchRequest)
@@ -7022,9 +7022,9 @@ class KafkaApisTest extends Logging {
       setGroupId("group").
       setMemberId(memberId).
       setShareSessionEpoch(1).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
             .setPartitionIndex(0)
             .setAcknowledgementBatches(util.List.of(
@@ -7033,8 +7033,8 @@ class KafkaApisTest extends Logging {
                 .setLastOffset(9)
                 .setAcknowledgeTypes(util.List.of(1.toByte))
             ))
-        ).iterator))
-      ).iterator))
+        ))
+      ))
 
     shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     request = buildRequest(shareFetchRequest)
@@ -7103,11 +7103,11 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(0).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
-            .setPartitionIndex(0)).iterator))).iterator))
+            .setPartitionIndex(0)))))
 
     var shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     var request = buildRequest(shareFetchRequest)
@@ -7146,9 +7146,9 @@ class KafkaApisTest extends Logging {
       setMinBytes(0).
       setMaxWaitMs(0).
       setMaxRecords(0).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
             .setAcknowledgementBatches(util.List.of(new AcknowledgementBatch()
               .setFirstOffset(0)
@@ -7158,7 +7158,7 @@ class KafkaApisTest extends Logging {
                 .setFirstOffset(9)
                 .setLastOffset(9)
                 .setAcknowledgeTypes(util.List.of(AcknowledgeType.RENEW.id))))
-            .setPartitionIndex(0)).iterator))).iterator))
+            .setPartitionIndex(0)))))
 
     shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     request = buildRequest(shareFetchRequest)
@@ -7276,9 +7276,9 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId.toString).
       setShareSessionEpoch(1).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
             .setPartitionIndex(0)
             .setAcknowledgementBatches(util.List.of(
@@ -7287,8 +7287,8 @@ class KafkaApisTest extends Logging {
                 .setLastOffset(9)
                 .setAcknowledgeTypes(util.List.of(1.toByte))
             ))
-        ).iterator))
-      ).iterator))
+        ))
+      ))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     val request = buildRequest(shareFetchRequest)
@@ -7318,9 +7318,9 @@ class KafkaApisTest extends Logging {
       setGroupId("group").
       setMemberId(memberId.toString).
       setShareSessionEpoch(1).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
             .setPartitionIndex(partitionIndex)
             .setAcknowledgementBatches(util.List.of(
@@ -7329,8 +7329,8 @@ class KafkaApisTest extends Logging {
                 .setLastOffset(9)
                 .setAcknowledgeTypes(util.List.of(1.toByte))
             ))
-        ).iterator))
-      ).iterator))
+        ))
+      ))
 
     val authorizer: Authorizer = mock(classOf[Authorizer])
     when(authorizer.authorize(any(), any())).thenReturn(util.List.of[AuthorizationResult](
@@ -7361,12 +7361,12 @@ class KafkaApisTest extends Logging {
       .setMemberId(Uuid.randomUuid().toString)
       .setShareSessionEpoch(0)
       .setMaxRecords(-1)
-      .setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic()
+      .setTopics(util.List.of(new ShareFetchRequestData.FetchTopic()
         .setTopicId(topicId)
-        .setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        .setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition().setPartitionIndex(0)
-        ).iterator))
-      ).iterator))
+        ))
+      ))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     val request = buildRequest(shareFetchRequest)
@@ -7396,12 +7396,12 @@ class KafkaApisTest extends Logging {
       .setMemberId(Uuid.randomUuid().toString)
       .setShareSessionEpoch(0)
       .setMaxRecords(0)
-      .setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic()
+      .setTopics(util.List.of(new ShareFetchRequestData.FetchTopic()
         .setTopicId(topicId)
-        .setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        .setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition().setPartitionIndex(0)
-        ).iterator))
-      ).iterator))
+        ))
+      ))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     val request = buildRequest(shareFetchRequest)
@@ -7465,16 +7465,16 @@ class KafkaApisTest extends Logging {
       .setGroupId("group")
       .setMemberId(Uuid.randomUuid().toString)
       .setShareSessionEpoch(1)
-      .setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(
+      .setTopics(util.List.of(
         new ShareFetchRequestData.FetchTopic()
           .setTopicId(topicId)
-          .setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          .setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0)
-          ).iterator)),
+          )),
         new ShareFetchRequestData.FetchTopic()
           .setTopicId(unknownTopicId)
-          .setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          .setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0)
               .setAcknowledgementBatches(util.List.of(
@@ -7483,8 +7483,8 @@ class KafkaApisTest extends Logging {
                   .setLastOffset(9)
                   .setAcknowledgeTypes(util.List.of(1.toByte))
               ))
-          ).iterator))
-      ).iterator))
+          ))
+      ))
 
     // With an authorizer, AuthHelper builds a ResourcePattern per topic name.
     val authorizedTopicNames = mutable.Set[String]()
@@ -7560,14 +7560,14 @@ class KafkaApisTest extends Logging {
       .setGroupId(groupId)
       .setMemberId(memberId)
       .setShareSessionEpoch(1)
-      .setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(
+      .setTopics(util.List.of(
         new ShareFetchRequestData.FetchTopic()
           .setTopicId(unknownTopicId)
-          .setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          .setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0)
-          ).iterator))
-      ).iterator))
+          ))
+      ))
 
     // With an authorizer, AuthHelper builds a ResourcePattern per topic name.
     val authorizedTopicNames = mutable.Set[String]()
@@ -7640,9 +7640,9 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(ShareRequestMetadata.FINAL_EPOCH).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
             .setPartitionIndex(0)
             .setAcknowledgementBatches(util.List.of(
@@ -7651,7 +7651,7 @@ class KafkaApisTest extends Logging {
                 .setLastOffset(9)
                 .setAcknowledgeTypes(util.List.of(1.toByte))
             ))
-        ).iterator))).iterator))
+        ))))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     val request = buildRequest(shareFetchRequest)
@@ -8311,10 +8311,10 @@ class KafkaApisTest extends Logging {
       setGroupId("group").
       setMemberId(Uuid.randomUuid().toString).
       setShareSessionEpoch(0).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(
+      setTopics(util.List.of(
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId1).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0)
               .setAcknowledgementBatches(util.List.of(
@@ -8335,10 +8335,10 @@ class KafkaApisTest extends Logging {
                   .setLastOffset(9)
                   .setAcknowledgeTypes(util.List.of(2.toByte))
               ))
-          ).iterator)),
+          )),
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId2).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0)
               .setAcknowledgementBatches(util.List.of(
@@ -8349,8 +8349,8 @@ class KafkaApisTest extends Logging {
               )),
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(1)
-          ).iterator))
-      ).iterator))
+          ))
+      ))
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     val topicNames = util.Map.of(topicId1, "foo1", topicId2, "foo2")
     val erroneous = mutable.Map[TopicIdPartition, ShareAcknowledgeResponseData.PartitionData]()
@@ -8378,10 +8378,10 @@ class KafkaApisTest extends Logging {
       setGroupId("group").
       setMemberId(Uuid.randomUuid().toString).
       setShareSessionEpoch(0).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(
+      setTopics(util.List.of(
         new ShareFetchRequestData.FetchTopic().
           setTopicId(topicId1).
-          setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0)
               .setAcknowledgementBatches(util.List.of(
@@ -8398,10 +8398,10 @@ class KafkaApisTest extends Logging {
                   .setLastOffset(9)
                   .setAcknowledgeTypes(util.List.of()) // wrong acknowledgement type here (can only be 0, 1, 2 or 3)
               ))
-          ).iterator)),
+          )),
         new ShareFetchRequestData.FetchTopic()
           .setTopicId(topicId2)
-          .setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          .setPartitions(util.List.of(
             new ShareFetchRequestData.FetchPartition()
               .setPartitionIndex(0)
               .setAcknowledgementBatches(util.List.of(
@@ -8410,8 +8410,8 @@ class KafkaApisTest extends Logging {
                   .setLastOffset(65)
                   .setAcknowledgeTypes(util.List.of(3.toByte))
               ))
-          ).iterator))
-      ).iterator))
+          ))
+      ))
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     val topicIdNames = util.Map.of(topicId1, "foo1") // topicId2 is not present in topicIdNames
     val erroneous = mutable.Map[TopicIdPartition, ShareAcknowledgeResponseData.PartitionData]()
@@ -15011,17 +15011,17 @@ class KafkaApisTest extends Logging {
       .setMaxBytes(20)
       .setMaxRecords(30)
       .setMaxWaitMs(40)
-      .setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic()
+      .setTopics(util.List.of(new ShareFetchRequestData.FetchTopic()
         .setTopicId(topicId)
-        .setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        .setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
             .setAcknowledgementBatches(util.List.of(new AcknowledgementBatch()
               .setFirstOffset(0)
               .setLastOffset(0)
               .setAcknowledgeTypes(util.List.of(AcknowledgeType.RENEW.id))))
             .setPartitionIndex(partitionIndex)
-        ).iterator))
-      ).iterator))
+        ))
+      ))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
 
@@ -15103,11 +15103,11 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(0).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
-            .setPartitionIndex(0)).iterator))).iterator))
+            .setPartitionIndex(0)))))
 
     var shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     var request = buildRequest(shareFetchRequest)
@@ -15140,9 +15140,9 @@ class KafkaApisTest extends Logging {
       setGroupId("group").
       setMemberId(memberId).
       setShareSessionEpoch(1).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
             .setPartitionIndex(0)
             .setAcknowledgementBatches(util.List.of(
@@ -15151,8 +15151,8 @@ class KafkaApisTest extends Logging {
                 .setLastOffset(9)
                 .setAcknowledgeTypes(util.List.of(1.toByte))
             ))
-        ).iterator))
-      ).iterator))
+        ))
+      ))
 
     shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     request = buildRequest(shareFetchRequest)
@@ -15284,13 +15284,13 @@ class KafkaApisTest extends Logging {
       setGroupId(groupId).
       setMemberId(memberId).
       setShareSessionEpoch(0).
-      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+      setTopics(util.List.of(new ShareFetchRequestData.FetchTopic().
         setTopicId(topicId).
-        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+        setPartitions(util.List.of(
           new ShareFetchRequestData.FetchPartition()
             .setPartitionIndex(0)
-        ).iterator))
-      ).iterator))
+        ))
+      ))
 
     val shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
     val request = buildRequest(shareFetchRequest)
