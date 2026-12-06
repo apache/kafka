@@ -32,7 +32,7 @@ import org.apache.kafka.storage.internals.epoch.LeaderEpochFileCache
 import org.apache.kafka.storage.internals.log.{AbortedTxn, CleanerConfig, EpochEntry, LocalLog, LogConfig, LogDirFailureChannel, LogFileUtils, LogLoader, LogOffsetMetadata, LogOffsetsListener, LogSegment, LogSegments, LogStartOffsetIncrementReason, OffsetIndex, ProducerStateManager, ProducerStateManagerConfig, SnapshotFile, UnifiedLog}
 import org.apache.kafka.storage.internals.checkpoint.CleanShutdownFileHandler
 import org.apache.kafka.storage.log.metrics.BrokerTopicStats
-import org.junit.jupiter.api.Assertions.{assertDoesNotThrow, assertEquals, assertFalse, assertNotEquals, assertThrows, assertTrue}
+import org.junit.jupiter.api.Assertions.{assertArrayEquals, assertDoesNotThrow, assertEquals, assertFalse, assertNotEquals, assertThrows, assertTrue}
 import org.junit.jupiter.api.function.Executable
 import org.junit.jupiter.api.{AfterEach, BeforeEach, Test}
 import org.junit.jupiter.params.ParameterizedTest
@@ -239,6 +239,42 @@ class LogLoaderTest {
       logManager.loadLogs(defaultConfig, logManager.fetchTopicConfigOverrides(defaultConfig, Set.empty), _ => false)
       assertFalse(cleanShutdownInterceptedValue, "Unexpected value for clean shutdown flag")
       logManager.shutdown()
+    }
+  }
+
+  @Test
+  def testRecoverySnapshotFailurePreservesRecords(): Unit = {
+    val config = new LogConfig(new Properties())
+    val log = createLog(logDir, config)
+    log.appendAsLeader(TestUtils.singletonRecords(value = "first".getBytes, timestamp = mockTime.milliseconds), 0)
+    log.roll()
+    log.appendAsLeader(TestUtils.singletonRecords(value = "second".getBytes, timestamp = mockTime.milliseconds), 0)
+    val logFiles = log.logSegments.asScala.map(_.log.file.toPath).toSeq
+    log.close()
+    log.producerStateManager.deleteSnapshotsBefore(Long.MaxValue)
+    val originalBytes = logFiles.map(Files.readAllBytes)
+
+    // A directory at the snapshot path makes the write fail without damaging either log segment.
+    val snapshotPath = LogFileUtils.producerSnapshotFile(logDir, 1L).toPath
+    Files.createDirectory(snapshotPath)
+    val topicPartition = UnifiedLog.parseTopicPartitionName(logDir)
+    val failureChannel = new LogDirFailureChannel(1)
+    val epochCache = UnifiedLog.createLeaderEpochCache(
+      logDir, topicPartition, failureChannel, Optional.empty, mockTime.scheduler)
+    val stateManager = new ProducerStateManager(
+      topicPartition, logDir, 60000, producerStateManagerConfig, mockTime)
+    val segments = new LogSegments(topicPartition)
+    try {
+      val loader = new LogLoader(logDir, topicPartition, config, mockTime.scheduler, mockTime,
+        failureChannel, false, segments, 0L, 0L, epochCache, stateManager,
+        new ConcurrentHashMap[String, Integer], false)
+      assertThrows(classOf[IOException], (() => loader.load()): Executable, "Recovery must propagate storage errors")
+      logFiles.zip(originalBytes).foreach { case (file, bytes) =>
+        assertTrue(Files.exists(file), "Recovery must preserve later log segments")
+        assertArrayEquals(bytes, Files.readAllBytes(file), "Recovery must preserve valid record bytes")
+      }
+    } finally {
+      segments.close()
     }
   }
 
