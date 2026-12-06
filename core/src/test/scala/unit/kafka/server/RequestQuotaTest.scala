@@ -716,15 +716,14 @@ class RequestQuotaTest extends BaseRequestTest {
               .setMaxWaitMs(0)
               .setMinBytes(1)
               .setMaxBytes(1000000)
-              .setTopics(new ShareFetchRequestData.FetchTopicCollection(
+              .setTopics(
                 util.List.of(new ShareFetchRequestData.FetchTopic()
                   .setTopicId(getTopicIds().getOrElse(tp.topic, Uuid.ZERO_UUID))
                   .setPartitions(
-                    new ShareFetchRequestData.FetchPartitionCollection(
-                      util.List.of(new ShareFetchRequestData.FetchPartition()
-                        .setPartitionIndex(tp.partition)
-                      ).iterator))
-                  ).iterator)))
+                    util.List.of(new ShareFetchRequestData.FetchPartition()
+                      .setPartitionIndex(tp.partition)
+                    ))
+                )))
 
         case ApiKeys.SHARE_ACKNOWLEDGE =>
           new ShareAcknowledgeRequest.Builder(
