@@ -17,15 +17,11 @@
 
 package org.apache.kafka.server;
 
-import org.apache.kafka.common.message.CreateTopicsResponseData;
-import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.utils.Time;
 
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Optional;
 import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -54,26 +50,7 @@ class ExpiringErrorCache {
         this.time = time;
     }
 
-    void put(Collection<CreateTopicsResponseData.CreatableTopicResult> creatableTopicResults, long ttlMs) {
-        var errorMessageByTopic = new HashMap<String, String>();
-        for (var result : creatableTopicResults) {
-            if (result.errorCode() != Errors.NONE.code()) {
-                var errorMessage = Optional.ofNullable(result.errorMessage())
-                    .filter(s -> !s.isEmpty())
-                    .orElse(Errors.forCode(result.errorCode()).message());
-                errorMessageByTopic.put(result.name(), errorMessage);
-            }
-        }
-        putErrors(errorMessageByTopic, ttlMs);
-    }
-
-    void put(Set<String> topicNames, String errorMessage, long ttlMs) {
-        var errorMessageByTopic = new HashMap<String, String>();
-        topicNames.forEach(topicName -> errorMessageByTopic.put(topicName, errorMessage));
-        putErrors(errorMessageByTopic, ttlMs);
-    }
-
-    private void putErrors(Map<String, String> errorMessageByTopic, long ttlMs) {
+    void put(Map<String, String> errorMessageByTopic, long ttlMs) {
         lock.lock();
         try {
             var currentTimeMs = time.milliseconds();
