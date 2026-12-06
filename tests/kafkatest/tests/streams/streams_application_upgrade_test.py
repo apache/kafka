@@ -50,13 +50,6 @@ class StreamsUpgradeTest(Test):
     of version 4.0
     """
 
-    def __init__(self, test_context):
-        super(StreamsUpgradeTest, self).__init__(test_context)
-        self.topics = {
-            'echo' : { 'partitions': 5 },
-            'data' : { 'partitions': 5 },
-        }
-
     processed_msg = "processed [0-9]* records"
     base_version_number = str(DEV_VERSION).split("-")[0]
 
