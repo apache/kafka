@@ -36,7 +36,6 @@ import org.apache.kafka.connect.data.Time;
 import org.apache.kafka.connect.data.Timestamp;
 import org.apache.kafka.connect.data.Values;
 import org.apache.kafka.connect.errors.DataException;
-import org.apache.kafka.connect.transforms.util.MappingUtil;
 import org.apache.kafka.connect.transforms.util.SchemaUtil;
 import org.apache.kafka.connect.transforms.util.SimpleConfig;
 
@@ -386,16 +385,13 @@ public abstract class Cast<R extends ConnectRecord<R>> implements Transformation
         final Map<String, Schema.Type> m = new HashMap<>();
         boolean isWholeValueCast = false;
         for (String mapping : mappings) {
-            final String[] parts = MappingUtil.split(mapping, SPEC_CONFIG);
-            if (parts.length > 2) {
-                throw new ConfigException(ReplaceField.ConfigName.RENAMES, mappings, "Invalid rename mapping: " + mapping);
-            }
+            final String[] parts = Utils.splitMapping(mapping, SPEC_CONFIG, 1, 2);
             if (parts.length == 1) {
                 Schema.Type targetType;
                 try {
                     targetType = Schema.Type.valueOf(parts[0].trim().toUpperCase(Locale.ROOT));
                 } catch (IllegalArgumentException e) {
-                    throw new ConfigException("Invalid type found in casting spec: " + parts[0].trim(), e);
+                    throw new ConfigException(SPEC_CONFIG, mapping, "Invalid type found in casting spec: " + parts[0].trim());
                 }
                 m.put(WHOLE_VALUE_CAST, validCastType(targetType, FieldType.OUTPUT));
                 isWholeValueCast = true;
@@ -404,7 +400,7 @@ public abstract class Cast<R extends ConnectRecord<R>> implements Transformation
                 try {
                     type = Schema.Type.valueOf(parts[1].trim().toUpperCase(Locale.ROOT));
                 } catch (IllegalArgumentException e) {
-                    throw new ConfigException("Invalid type found in casting spec: " + parts[1].trim(), e);
+                    throw new ConfigException(SPEC_CONFIG, mapping, "Invalid type found in casting spec: " + parts[1].trim());
                 }
                 m.put(parts[0].trim(), validCastType(type, FieldType.OUTPUT));
             }
