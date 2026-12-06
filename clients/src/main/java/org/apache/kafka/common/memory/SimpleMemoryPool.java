@@ -17,7 +17,6 @@
 package org.apache.kafka.common.memory;
 
 import org.apache.kafka.common.metrics.Sensor;
-import org.apache.kafka.common.utils.Utils;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -118,12 +117,6 @@ public class SimpleMemoryPool implements MemoryPool {
     //allows subclasses to do their own bookkeeping (and validation) _before_ memory is marked as reclaimed.
     protected void bufferToBeReleased(ByteBuffer justReleased) {
         log.trace("released buffer of size {}", justReleased.capacity());
-    }
-
-    @Override
-    public String toString() {
-        long allocated = sizeBytes - availableMemory.get();
-        return "SimpleMemoryPool{" + Utils.formatBytes(allocated) + "/" + Utils.formatBytes(sizeBytes) + " used}";
     }
 
     protected void maybeRecordEndOfDrySpell() {

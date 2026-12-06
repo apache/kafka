@@ -54,8 +54,6 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
-import java.text.DecimalFormat;
-import java.text.DecimalFormatSymbols;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.time.Instant;
@@ -74,7 +72,6 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
@@ -107,12 +104,6 @@ public final class Utils {
     private static final Pattern HOST_PORT_PATTERN = Pattern.compile("^(?:[0-9a-zA-Z\\-%._]*://)?\\[?([0-9a-zA-Z\\-%._:]*)]?:([0-9]+)");
 
     private static final Pattern VALID_HOST_CHARACTERS = Pattern.compile("([0-9a-zA-Z\\-%._:]*)");
-
-    // Prints up to 2 decimal digits. Used for human-readable printing
-    private static final ThreadLocal<DecimalFormat> TWO_DIGIT_FORMAT = ThreadLocal.withInitial(
-        () -> new DecimalFormat("0.##", DecimalFormatSymbols.getInstance(Locale.ENGLISH)));
-
-    private static final String[] BYTE_SCALE_SUFFIXES = new String[] {"B", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"};
 
     public static final String NL = System.lineSeparator();
 
@@ -581,34 +572,6 @@ public final class Utils {
         return host.contains(":")
                 ? "[" + host + "]:" + port // IPv6
                 : host + ":" + port;
-    }
-
-    /**
-     * Formats a byte value into a human-readable string with an appropriate unit
-     * (e.g., "3.2 KB", "1.5 MB", "2.1 GB"). The format includes two decimal places.
-     *
-     * @param bytes the size in bytes
-     * @return a string representing the size with the appropriate unit (e.g., "3.2 KB", "1.5 MB").
-     *         If the value is negative or too large, the input is returned as a string (e.g., "-500", "999999999999999").
-     */
-    public static String formatBytes(long bytes) {
-        if (bytes < 0) {
-            return String.valueOf(bytes);
-        }
-        if (bytes == 0) {
-            return "0 " + BYTE_SCALE_SUFFIXES[0];
-        }
-        double asDouble = (double) bytes;
-        int ordinal = (int) Math.floor(Math.log(asDouble) / Math.log(1024.0));
-        double scale = Math.pow(1024.0, ordinal);
-        double scaled = asDouble / scale;
-        String formatted = TWO_DIGIT_FORMAT.get().format(scaled);
-        try {
-            return formatted + " " + BYTE_SCALE_SUFFIXES[ordinal];
-        } catch (IndexOutOfBoundsException e) {
-            //huge number?
-            return String.valueOf(asDouble);
-        }
     }
 
     /**
