@@ -2923,6 +2923,35 @@ class StreamsGroupHeartbeatRequestManagerTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"UNSUBSCRIBED, false", "UNSUBSCRIBED, true", "FATAL, false", "FATAL, true"})
+    public void testMaximumTimeToWaitWhenNoHeartbeatCanBeSent(final MemberState state,
+                                                              final boolean isPollTimerExpired) {
+        final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
+        when(membershipManager.state()).thenReturn(state);
+        time.sleep(isPollTimerExpired ? DEFAULT_MAX_POLL_INTERVAL_MS + 1 : 0);
+
+        assertEquals(Long.MAX_VALUE, heartbeatRequestManager.maximumTimeToWait(time.milliseconds()));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MemberState.class, names = {"FENCED", "STALE"})
+    public void testMaximumTimeToWaitWhenHeartbeatIsSkippedDoesNotSpin(final MemberState state) {
+        final long retryBackoffMs = 100L;
+        try (
+            final MockedConstruction<HeartbeatRequestState> heartbeatRequestStateMockedConstruction = mockConstruction(
+                HeartbeatRequestState.class,
+                (mock, context) -> when(mock.retryBackoffMs()).thenReturn(retryBackoffMs))
+        ) {
+            final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
+            when(membershipManager.state()).thenReturn(state);
+            when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
+            when(membershipManager.shouldSkipHeartbeat()).thenReturn(true);
+
+            assertEquals(retryBackoffMs, heartbeatRequestManager.maximumTimeToWait(time.milliseconds()));
+        }
+    }
+
     @Test
     public void testResetPollTimer() {
         try (final MockedConstruction<Timer> pollTimerMockedConstruction = mockConstruction(Timer.class)) {
