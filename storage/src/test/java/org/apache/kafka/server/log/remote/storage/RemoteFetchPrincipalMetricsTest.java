@@ -22,6 +22,7 @@ import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.internals.Sanitizer;
 import org.apache.kafka.server.storage.log.RemoteFetchRequester;
 import org.apache.kafka.test.TestUtils;
 
@@ -115,13 +116,30 @@ public class RemoteFetchPrincipalMetricsTest {
     public void testFetchesWithoutUsableIdentityAreNotRecorded() {
         RemoteFetchPrincipalMetrics m = create(true, true, TTL_MS, 1000);
         m.recordBytes("t1", Optional.empty(), 10, 1000);
-        m.recordBytes("t1", client("alice", ""), 10, 1000);
-        m.recordBytes("t1", client("alice", " "), 10, 1000);
-        m.recordBytes("t1", client("alice", null), 10, 1000);
         m.recordBytes("t1", client(" ", "c1"), 10, 1000);
         m.recordBytes(null, client("alice", "c1"), 10, 1000);
         assertEquals(0, m.trackedKeys());
         assertEquals(0, metricCount());
+    }
+
+    @Test
+    public void testBlankClientIdIsKeptAsEmptyTagAndAttributedToTheUser() {
+        RemoteFetchPrincipalMetrics m = create(false, true, TTL_MS, 1000);
+        m.recordBytes("t1", client("alice", ""), 10, 1000);
+        m.recordBytes("t1", client("alice", " "), 20, 1000);
+        m.recordBytes("t1", client("alice", null), 30, 1000);
+
+        assertEquals(60.0, total(RemoteFetchPrincipalMetrics.BYTE_TOTAL, Map.of("user", "alice", "client-id", "")));
+        assertEquals(1, m.trackedKeys());
+    }
+
+    @Test
+    public void testOnlyTheUserIsSanitized() {
+        RemoteFetchPrincipalMetrics m = create(true, true, TTL_MS, 1000);
+        m.recordBytes("topic.a-1_b", client("CN=alice,O=x", "my client,id"), 10, 1000);
+
+        Map<String, String> tags = Map.of("user", Sanitizer.sanitize("CN=alice,O=x"), "topic", "topic.a-1_b", "client-id", "my client,id");
+        assertEquals(10.0, total(RemoteFetchPrincipalMetrics.BYTE_TOTAL, tags));
     }
 
     @Test

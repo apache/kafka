@@ -213,8 +213,11 @@ public class RemoteFetchPrincipalMetrics implements AutoCloseable {
     }
 
     /**
-     * Builds the tag set identifying the requester, or returns null if any enabled tag has no usable value,
-     * in which case the fetch is not attributed (instead of collapsing unrelated fetches onto one key).
+     * Builds the tag set identifying the requester, or returns null if the user, or the topic when enabled, has
+     * no usable value, in which case the fetch is not attributed (instead of collapsing unrelated fetches onto
+     * one key). Only the user is sanitized, like the quota metrics. The topic and client id are used as they are,
+     * since JmxReporter quotes tag values in the MBean name when needed. A blank client id is kept as an empty
+     * tag, which JmxReporter leaves out of the MBean name, so that the read is still attributed to its user.
      */
     private Map<String, String> key(String topic, Optional<RemoteFetchRequester> requester) {
         if (requester.isEmpty()) {
@@ -222,24 +225,25 @@ public class RemoteFetchPrincipalMetrics implements AutoCloseable {
         }
         RemoteFetchRequester who = requester.get();
         Map<String, String> key = new LinkedHashMap<>();
-        if (!put(key, USER_TAG, who.principal() == null ? null : who.principal().getName())) {
+        String user = who.principal() == null ? null : who.principal().getName();
+        if (isBlank(user)) {
             return null;
         }
-        if (topicEnabled && !put(key, TOPIC_TAG, topic)) {
-            return null;
+        key.put(USER_TAG, Sanitizer.sanitize(user));
+        if (topicEnabled) {
+            if (isBlank(topic)) {
+                return null;
+            }
+            key.put(TOPIC_TAG, topic);
         }
-        if (clientIdEnabled && !put(key, CLIENT_ID_TAG, who.clientId())) {
-            return null;
+        if (clientIdEnabled) {
+            key.put(CLIENT_ID_TAG, isBlank(who.clientId()) ? "" : who.clientId());
         }
         return key;
     }
 
-    private static boolean put(Map<String, String> key, String tag, String value) {
-        if (value == null || value.isBlank()) {
-            return false;
-        }
-        key.put(tag, Sanitizer.sanitize(value));
-        return true;
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     private KeySensors sensors(String topic, Optional<RemoteFetchRequester> requester, long nowMs) {
