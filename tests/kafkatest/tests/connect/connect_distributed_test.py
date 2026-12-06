@@ -58,6 +58,10 @@ class ConnectDistributedTest(Test):
     SCHEDULED_REBALANCE_MAX_DELAY_MS = "60000"
     CONNECT_PROTOCOL="sessioned"
 
+    # ConsoleConsumer's --timeout-ms also covers finding the coordinator and joining the group, so a short timeout
+    # can stop the consumer before it reads anything on a busy host.
+    CONSUMER_TIMEOUT_MS = 15000
+
     # Since tasks can be assigned to any node and we're testing with files, we need to make sure the content is the same
     # across all nodes.
     FIRST_INPUT_LIST = ["foo", "bar", "baz"]
@@ -816,7 +820,7 @@ class ConnectDistributedTest(Test):
             self.mark_for_collect(self.cc)
             # Also collect the data in the topic to aid in debugging
             consumer_properties = consumer_group.maybe_set_group_protocol(group_protocol)
-            consumer_validator = ConsoleConsumer(self.test_context, 1, self.kafka, self.source.topic, consumer_timeout_ms=1000, print_key=True, consumer_properties=consumer_properties)
+            consumer_validator = ConsoleConsumer(self.test_context, 1, self.kafka, self.source.topic, consumer_timeout_ms=self.CONSUMER_TIMEOUT_MS, print_key=True, consumer_properties=consumer_properties)
             consumer_validator.run()
             self.mark_for_collect(consumer_validator, "consumer_stdout")
 
@@ -890,7 +894,7 @@ class ConnectDistributedTest(Test):
         self.source.stop()
         self.cc.stop()
 
-        consumer = ConsoleConsumer(self.test_context, 1, self.kafka, self.source.topic, message_validator=json.loads, consumer_timeout_ms=1000, isolation_level="read_committed")
+        consumer = ConsoleConsumer(self.test_context, 1, self.kafka, self.source.topic, message_validator=json.loads, consumer_timeout_ms=self.CONSUMER_TIMEOUT_MS, isolation_level="read_committed")
         consumer.run()
         src_messages = consumer.messages_consumed[1]
 
@@ -924,7 +928,7 @@ class ConnectDistributedTest(Test):
         if not success:
             self.mark_for_collect(self.cc)
             # Also collect the data in the topic to aid in debugging
-            consumer_validator = ConsoleConsumer(self.test_context, 1, self.kafka, self.source.topic, consumer_timeout_ms=1000, print_key=True)
+            consumer_validator = ConsoleConsumer(self.test_context, 1, self.kafka, self.source.topic, consumer_timeout_ms=self.CONSUMER_TIMEOUT_MS, print_key=True)
             consumer_validator.run()
             self.mark_for_collect(consumer_validator, "consumer_stdout")
 
@@ -973,7 +977,7 @@ class ConnectDistributedTest(Test):
             node.account.ssh("echo -e -n " + repr(self.FIRST_INPUTS) + " >> " + self.INPUT_FILE)
 
         consumer_properties = consumer_group.maybe_set_group_protocol(group_protocol)
-        consumer = ConsoleConsumer(self.test_context, 1, self.kafka, self.TOPIC, consumer_timeout_ms=15000, print_timestamp=True, consumer_properties=consumer_properties)
+        consumer = ConsoleConsumer(self.test_context, 1, self.kafka, self.TOPIC, consumer_timeout_ms=self.CONSUMER_TIMEOUT_MS, print_timestamp=True, consumer_properties=consumer_properties)
         consumer.run()
 
         assert len(consumer.messages_consumed[1]) == len(self.FIRST_INPUT_LIST)
