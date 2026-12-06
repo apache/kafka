@@ -18,8 +18,8 @@ package org.apache.kafka.clients.security;
 
 import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.admin.Admin;
-import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.ScramCredentialInfo;
+import org.apache.kafka.clients.admin.ScramMechanism;
 import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.clients.admin.UserScramCredentialUpsertion;
 import org.apache.kafka.clients.consumer.Consumer;
@@ -40,6 +40,7 @@ import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.ClusterTestDefaults;
 import org.apache.kafka.common.test.api.Type;
+import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
 import org.apache.kafka.coordinator.transaction.TransactionLogConfig;
 import org.apache.kafka.metadata.authorizer.StandardAuthorizer;
@@ -48,6 +49,7 @@ import org.apache.kafka.test.TestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.function.Executable;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -84,6 +86,8 @@ public class SaslClientsWithInvalidCredentialsTest {
     private static final String TOPIC = "topic";
     private static final int NUM_PARTITIONS = 1;
     private static final TopicPartition TP = new TopicPartition(TOPIC, 0);
+    private static final Duration POLL_TIMEOUT = Duration.ofSeconds(1);
+    private static final long AUTHENTICATION_FAILURE_TIMEOUT_MS = 5_000;
 
     private final ClusterInstance cluster;
 
@@ -92,26 +96,22 @@ public class SaslClientsWithInvalidCredentialsTest {
     }
 
     @BeforeEach
-    public void setUp() throws Exception {
-        try (var admin = cluster.admin()) {
-            admin.createTopics(List.of(new NewTopic(TOPIC, NUM_PARTITIONS, (short) 1))).all().get();
-        }
-        cluster.waitTopicCreation(TOPIC, NUM_PARTITIONS);
+    public void setUp() throws InterruptedException {
+        cluster.createTopic(TOPIC, NUM_PARTITIONS, (short) 1);
     }
 
     @ClusterTest(brokerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT)
     public void testIdempotentProducerWithAuthenticationFailure() throws InterruptedException {
-        try (Producer<byte[], byte[]> producer = cluster.producer(clientConfig(CLIENT_USER, Map.of(
-            ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true"
-        )))) {
+        var configs = clientConfig(CLIENT_USER, Map.of(
+            ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true
+        ));
+        try (Producer<byte[], byte[]> producer = cluster.producer(configs)) {
             verifyAuthenticationException(() -> sendOneRecord(producer, 10000));
             verifyAuthenticationException(() -> producer.partitionsFor(TOPIC));
             createScramCredential(CLIENT_USER);
         }
 
-        try (Producer<byte[], byte[]> producer = cluster.producer(clientConfig(CLIENT_USER, Map.of(
-            ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true"
-        )))) {
+        try (Producer<byte[], byte[]> producer = cluster.producer(configs)) {
             TestUtils.retryOnExceptionWithTimeout(() -> sendOneRecord(producer, 15000));
         }
     }
@@ -119,7 +119,7 @@ public class SaslClientsWithInvalidCredentialsTest {
     @ClusterTest(brokerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT)
     public void testNonIdempotentProducerWithAuthenticationFailure() throws InterruptedException {
         try (Producer<byte[], byte[]> producer = cluster.producer(clientConfig(CLIENT_USER, Map.of(
-            ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "false"
+            ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, false
         )))) {
             verifyAuthenticationException(() -> sendOneRecord(producer, 10000));
             verifyAuthenticationException(() -> producer.partitionsFor(TOPIC));
@@ -132,7 +132,7 @@ public class SaslClientsWithInvalidCredentialsTest {
     public void testTransactionalProducerWithAuthenticationFailure() {
         try (Producer<byte[], byte[]> producer = cluster.producer(clientConfig(CLIENT_USER, Map.of(
             ProducerConfig.TRANSACTIONAL_ID_CONFIG, "txclient-1",
-            ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true"
+            ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true
         )))) {
             verifyAuthenticationException(producer::initTransactions);
 
@@ -144,12 +144,11 @@ public class SaslClientsWithInvalidCredentialsTest {
     @ClusterTest(brokerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT)
     public void testConsumerWithAuthenticationFailure() throws InterruptedException {
         for (GroupProtocol groupProtocol : cluster.supportedGroupProtocols()) {
-            String user = CLIENT_USER + "-" + groupProtocol.name().toLowerCase(Locale.ROOT);
-            try (Consumer<byte[], byte[]> consumer = createConsumer(user, Map.of(
-                ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name().toLowerCase(Locale.ROOT)
-            ))) {
+            String protocol = groupProtocol.name().toLowerCase(Locale.ROOT);
+            String user = CLIENT_USER + "-" + protocol;
+            try (Consumer<byte[], byte[]> consumer = createConsumer(user, protocol, true)) {
                 consumer.subscribe(List.of(TOPIC));
-                verifyAuthenticationException(() -> consumer.poll(Duration.ofMillis(1000)));
+                verifyConsumerAuthenticationFailure(consumer);
                 verifyConsumerRecovery(consumer, user);
             }
         }
@@ -158,12 +157,11 @@ public class SaslClientsWithInvalidCredentialsTest {
     @ClusterTest(brokerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT)
     public void testManualAssignmentConsumerWithAuthenticationFailure() throws InterruptedException {
         for (GroupProtocol groupProtocol : cluster.supportedGroupProtocols()) {
-            String user = CLIENT_USER + "-" + groupProtocol.name().toLowerCase(Locale.ROOT);
-            try (Consumer<byte[], byte[]> consumer = createConsumer(user, Map.of(
-                ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name().toLowerCase(Locale.ROOT)
-            ))) {
+            String protocol = groupProtocol.name().toLowerCase(Locale.ROOT);
+            String user = CLIENT_USER + "-" + protocol;
+            try (Consumer<byte[], byte[]> consumer = createConsumer(user, protocol, true)) {
                 consumer.assign(List.of(TP));
-                verifyAuthenticationException(() -> consumer.partitionsFor(TOPIC));
+                verifyConsumerAuthenticationFailure(consumer);
                 verifyConsumerRecovery(consumer, user);
             }
         }
@@ -172,32 +170,40 @@ public class SaslClientsWithInvalidCredentialsTest {
     @ClusterTest(brokerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT)
     public void testManualAssignmentConsumerWithAutoCommitDisabledWithAuthenticationFailure() throws InterruptedException {
         for (GroupProtocol groupProtocol : cluster.supportedGroupProtocols()) {
-            String user = CLIENT_USER + "-" + groupProtocol.name().toLowerCase(Locale.ROOT);
-            try (Consumer<byte[], byte[]> consumer = createConsumer(user, Map.of(
-                ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false",
-                ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name().toLowerCase(Locale.ROOT)
-            ))) {
+            String protocol = groupProtocol.name().toLowerCase(Locale.ROOT);
+            String user = CLIENT_USER + "-" + protocol;
+            try (Consumer<byte[], byte[]> consumer = createConsumer(user, protocol, false)) {
                 consumer.assign(List.of(TP));
                 consumer.seek(TP, 0);
-                verifyAuthenticationException(() -> consumer.partitionsFor(TOPIC));
+                verifyConsumerAuthenticationFailure(consumer);
                 verifyConsumerRecovery(consumer, user);
             }
         }
     }
 
+    private void verifyConsumerAuthenticationFailure(Consumer<byte[], byte[]> consumer) {
+        assertThrows(SaslAuthenticationException.class, () -> {
+            var timer = Time.SYSTEM.timer(AUTHENTICATION_FAILURE_TIMEOUT_MS);
+            while (timer.notExpired()) {
+                consumer.poll(Duration.ofMillis(Math.min(POLL_TIMEOUT.toMillis(), timer.remainingMs())));
+                timer.update();
+            }
+        }, "Consumer.poll() did not throw a SASL authentication exception within the timeout");
+        verifyAuthenticationException(() -> consumer.partitionsFor(TOPIC));
+    }
+
     private void verifyConsumerRecovery(Consumer<byte[], byte[]> consumer, String user) throws InterruptedException {
         createScramCredential(user);
-        try (var producer = cluster.<byte[], byte[]>producer(clientConfig(user, Map.of()))) {
+        try (Producer<byte[], byte[]> producer = cluster.producer(clientConfig(user, Map.of()))) {
             TestUtils.retryOnExceptionWithTimeout(() -> sendOneRecord(producer, 15000));
         }
-        Set<TopicPartition> assignment = consumer.assignment();
-        if (assignment.contains(TP)) {
+        if (consumer.assignment().contains(TP)) {
             consumer.seek(TP, 0);
         }
         TestUtils.waitForCondition(
             () -> {
                 try {
-                    return consumer.poll(Duration.ofMillis(1000)).count() >= 1;
+                    return !consumer.poll(POLL_TIMEOUT).isEmpty();
                 } catch (SaslAuthenticationException e) {
                     return false;
                 }
@@ -208,7 +214,7 @@ public class SaslClientsWithInvalidCredentialsTest {
 
     @ClusterTest(brokerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT)
     public void testKafkaAdminClientWithAuthenticationFailure() throws InterruptedException {
-        try (var admin = cluster.admin(clientConfig(SaslClientsWithInvalidCredentialsTest.CLIENT_USER, Map.of()))) {
+        try (var admin = cluster.admin(clientConfig(CLIENT_USER, Map.of()))) {
             verifyAuthenticationException(() -> assertTopicDescription(admin));
 
             createScramCredential(CLIENT_USER);
@@ -219,9 +225,8 @@ public class SaslClientsWithInvalidCredentialsTest {
     private void assertTopicDescription(Admin admin) throws InterruptedException {
         try {
             Map<String, TopicDescription> response = admin.describeTopics(List.of(TOPIC)).allTopicNames().get();
-            assertEquals(1, response.size());
-            response.forEach((topic, description) ->
-                assertEquals(NUM_PARTITIONS, description.partitions().size()));
+            assertEquals(Set.of(TOPIC), response.keySet());
+            assertEquals(NUM_PARTITIONS, response.get(TOPIC).partitions().size());
         } catch (ExecutionException e) {
             throw (RuntimeException) e.getCause();
         }
@@ -232,25 +237,29 @@ public class SaslClientsWithInvalidCredentialsTest {
             assertDoesNotThrow(() -> admin.alterUserScramCredentials(List.of(
                 new UserScramCredentialUpsertion(
                     userName,
-                    new ScramCredentialInfo(org.apache.kafka.clients.admin.ScramMechanism.SCRAM_SHA_256, 4096),
-                        SaslClientsWithInvalidCredentialsTest.CLIENT_PASSWORD
+                    new ScramCredentialInfo(ScramMechanism.SCRAM_SHA_256, 4096),
+                    CLIENT_PASSWORD
                 )
             )).all().get());
         }
     }
 
-    private Consumer<byte[], byte[]> createConsumer(String user, Map<String, Object> configOverrides) {
-        Map<String, Object> configs = clientConfig(user, configOverrides);
-        configs.putIfAbsent(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
-        return cluster.consumer(configs);
+    private Consumer<byte[], byte[]> createConsumer(String user, String protocol, boolean enableAutoCommit) {
+        return cluster.consumer(clientConfig(user, Map.of(
+            ConsumerConfig.GROUP_PROTOCOL_CONFIG, protocol,
+            ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, enableAutoCommit,
+            ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest"
+        )));
     }
 
-    private Map<String, Object> clientConfig(String user, Map<String, Object> overrides) {
-        Map<String, Object> configs = new HashMap<>(overrides);
-        configs.put(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, SecurityProtocol.SASL_PLAINTEXT.name);
-        configs.put(SaslConfigs.SASL_MECHANISM, SASL_MECHANISM);
-        configs.put(SaslConfigs.SASL_JAAS_CONFIG, ScramLoginModule.class.getName()
-                + " required username=\"" + user + "\" password=\"" + SaslClientsWithInvalidCredentialsTest.CLIENT_PASSWORD + "\";");
+    private Map<String, Object> clientConfig(String user, Map<String, Object> additionalConfigs) {
+        Map<String, Object> configs = new HashMap<>(Map.of(
+            CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, SecurityProtocol.SASL_PLAINTEXT.name,
+            SaslConfigs.SASL_MECHANISM, SASL_MECHANISM,
+            SaslConfigs.SASL_JAAS_CONFIG, ScramLoginModule.class.getName()
+                + " required username=\"" + user + "\" password=\"" + CLIENT_PASSWORD + "\";"
+        ));
+        additionalConfigs.forEach(configs::putIfAbsent);
         return configs;
     }
 
@@ -259,8 +268,8 @@ public class SaslClientsWithInvalidCredentialsTest {
             TP.topic(),
             TP.partition(),
             0L,
-            "key".getBytes(),
-            "value".getBytes()
+            "key".getBytes(StandardCharsets.UTF_8),
+            "value".getBytes(StandardCharsets.UTF_8)
         );
         try {
             producer.send(record).get(maxWaitMs, TimeUnit.MILLISECONDS);
@@ -270,10 +279,10 @@ public class SaslClientsWithInvalidCredentialsTest {
     }
 
     private void verifyAuthenticationException(Executable action) {
-        long startMs = System.currentTimeMillis();
+        long startMs = Time.SYSTEM.hiResClockMs();
         assertThrows(Exception.class, action);
-        long elapsedMs = System.currentTimeMillis() - startMs;
-        assertTrue(elapsedMs <= 5000, "Authentication failure took too long, elapsed=" + elapsedMs);
+        long elapsedMs = Time.SYSTEM.hiResClockMs() - startMs;
+        assertTrue(elapsedMs <= AUTHENTICATION_FAILURE_TIMEOUT_MS, "Authentication failure took too long, elapsed=" + elapsedMs);
     }
 
 }
