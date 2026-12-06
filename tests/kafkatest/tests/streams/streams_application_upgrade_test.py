@@ -131,8 +131,8 @@ class StreamsUpgradeTest(Test):
             'dif' : { 'partitions': 5, 'replication-factor': 1 },
             'cnt' : { 'partitions': 5, 'replication-factor': 1 },
             'avg' : { 'partitions': 5, 'replication-factor': 1 },
-            'wcnt' : { 'partitions': 5, 'replication-factor': 1 },
-            'tagg' : { 'partitions': 5, 'replication-factor': 1 }
+            'tagg' : { 'partitions': 5, 'replication-factor': 1 },
+            'fk' : { 'partitions': 5, 'replication-factor': 1 }
         }, controller_num_nodes_override=1)
         self.kafka.start()
 
