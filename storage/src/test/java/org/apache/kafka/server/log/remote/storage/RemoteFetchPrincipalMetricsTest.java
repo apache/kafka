@@ -17,7 +17,10 @@
 package org.apache.kafka.server.log.remote.storage;
 
 import org.apache.kafka.common.MetricName;
+import org.apache.kafka.common.metrics.JmxReporter;
 import org.apache.kafka.common.metrics.KafkaMetric;
+import org.apache.kafka.common.metrics.KafkaMetricsContext;
+import org.apache.kafka.common.metrics.MetricConfig;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.common.utils.MockTime;
@@ -30,8 +33,18 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.lang.management.ManagementFactory;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import javax.management.MBeanServer;
+import javax.management.ObjectName;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -220,6 +233,62 @@ public class RemoteFetchPrincipalMetricsTest {
         recorder.recordBytes(100);
         assertEquals(0, m.trackedKeys());
         assertNull(total(RemoteFetchPrincipalMetrics.BYTE_TOTAL, Map.of("user", "alice")));
+    }
+
+    @Test
+    public void testMBeanNameIsValidForTopicsAndClientIdsWithSpecialCharacters() throws Exception {
+        String domain = "kafka.test." + System.nanoTime();
+        MBeanServer server = ManagementFactory.getPlatformMBeanServer();
+        try (Metrics jmxMetrics = new Metrics(new MetricConfig(), List.of(new JmxReporter()), Time.SYSTEM, new KafkaMetricsContext(domain))) {
+            RemoteFetchPrincipalMetrics m = new RemoteFetchPrincipalMetrics(jmxMetrics, true, true, TTL_MS, 1000, new MockTime(), false);
+            m.recordBytes("topic,=*?\"x", client("CN=alice,O=x", "client:,=\"*?id"), 10, 1000);
+            m.recordBytes("topic,=*?\"x", client("CN=alice,O=x", ""), 5, 1000);
+
+            Set<ObjectName> names = server.queryNames(new ObjectName(domain + ":type=" + RemoteFetchPrincipalMetrics.GROUP + ",*"), null);
+            assertEquals(2, names.size());
+            double bytes = 0;
+            for (ObjectName name : names) {
+                bytes += (Double) server.getAttribute(name, RemoteFetchPrincipalMetrics.BYTE_TOTAL);
+            }
+            assertEquals(15.0, bytes);
+        }
+    }
+
+    @Test
+    public void testDisablingWhileReadsAreBeingRecordedLeavesNoKeyBehind() throws Exception {
+        RemoteFetchPrincipalMetrics m = create(false, false, TTL_MS, 100_000);
+        int readers = 4;
+        ExecutorService executor = Executors.newFixedThreadPool(readers + 1);
+        try {
+            CountDownLatch start = new CountDownLatch(1);
+            CountDownLatch running = new CountDownLatch(readers);
+            for (int i = 0; i < readers; i++) {
+                int id = i;
+                executor.submit(() -> {
+                    start.await();
+                    running.countDown();
+                    for (int n = 0; n < 20_000; n++) {
+                        m.recordRequest("t1", client("user" + id + "-" + (n % 50), "c"), 1000).recordBytes(1);
+                    }
+                    return null;
+                });
+            }
+            executor.submit(() -> {
+                start.await();
+                running.await();
+                m.setEnabled(false);
+                return null;
+            });
+            start.countDown();
+            executor.shutdown();
+            assertTrue(executor.awaitTermination(30, TimeUnit.SECONDS));
+
+            // whatever the interleaving, nothing may survive the disable
+            assertEquals(0, m.trackedKeys());
+            assertEquals(0, metricCount());
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     @Test

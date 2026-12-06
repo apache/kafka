@@ -4746,6 +4746,48 @@ class KafkaApisTest extends Logging {
   }
 
   /**
+   * Verifies that share fetches carry the requester used to attribute remote fetch metrics.
+   */
+  @Test
+  def testShareFetchRequestSetsRequester(): Unit = {
+    val topicName = "foo"
+    val topicId = Uuid.randomUuid()
+    val partitionIndex = 0
+    metadataCache = initializeMetadataCacheWithShareGroupsEnabled()
+    addTopicToMetadataCache(topicName, 1, topicId = topicId)
+    val shareSessionEpoch = 0
+
+    val paramsCaptor: ArgumentCaptor[FetchParams] = ArgumentCaptor.forClass(classOf[FetchParams])
+    when(sharePartitionManager.fetchMessages(any(), any(), paramsCaptor.capture(), any(), anyInt(), anyInt(), any())).thenReturn(
+      CompletableFuture.completedFuture(util.Map.of[TopicIdPartition, ShareFetchResponseData.PartitionData](
+        new TopicIdPartition(topicId, new TopicPartition(topicName, partitionIndex)),
+        new ShareFetchResponseData.PartitionData().setErrorCode(Errors.NONE.code).setAcknowledgeErrorCode(Errors.NONE.code)
+      ))
+    )
+    when(sharePartitionManager.newContext(any(), any(), any(), any(), any(), any(), any())).thenReturn(
+      new ShareSessionContext(shareSessionEpoch, util.List.of(new TopicIdPartition(topicId, partitionIndex, topicName)))
+    )
+    when(clientQuotaManager.maybeRecordAndGetThrottleTimeMs(
+      any[Session](), anyString, anyDouble, anyLong)).thenReturn(0)
+
+    val shareFetchRequestData = new ShareFetchRequestData().
+      setGroupId("group").
+      setMemberId(Uuid.randomUuid().toString).
+      setShareSessionEpoch(shareSessionEpoch).
+      setTopics(new ShareFetchRequestData.FetchTopicCollection(util.List.of(new ShareFetchRequestData.FetchTopic().
+        setTopicId(topicId).
+        setPartitions(new ShareFetchRequestData.FetchPartitionCollection(util.List.of(
+          new ShareFetchRequestData.FetchPartition()
+            .setPartitionIndex(partitionIndex)).iterator))).iterator))
+
+    val request = buildRequest(new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion))
+    kafkaApis = createKafkaApis()
+    kafkaApis.handleShareFetchRequest(request)
+
+    assertEquals(Optional.of(new RemoteFetchRequester(request.context.principal, request.header.clientId)), paramsCaptor.getValue.requester)
+  }
+
+  /**
    * Verifies that partitions with unknown topic ID errors are added to the erroneous set and there is not an attempt to fetch them.
    */
   @ParameterizedTest

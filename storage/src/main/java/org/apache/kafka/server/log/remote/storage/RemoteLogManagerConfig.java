@@ -215,7 +215,9 @@ public final class RemoteLogManagerConfig {
 
     public static final String REMOTE_FETCH_PRINCIPAL_METRICS_TOPIC_ENABLE_PROP = "remote.fetch.principal.metrics.topic.enable";
     public static final String REMOTE_FETCH_PRINCIPAL_METRICS_TOPIC_ENABLE_DOC = "Whether the remote fetch principal metrics are also tagged with the topic name, " +
-            "to show which topic each principal reads from remote storage. This multiplies the number of metrics by the number of topics read.";
+            "to show which topic each principal reads from remote storage. No other metric correlates a principal with a topic, so " +
+            "enable this only if exposing it to everyone who can read the broker's metrics is acceptable. " +
+            "This multiplies the number of metrics by the number of topics read. Changing it requires a broker restart.";
     public static final boolean DEFAULT_REMOTE_FETCH_PRINCIPAL_METRICS_TOPIC_ENABLE = false;
 
     public static final String REMOTE_FETCH_PRINCIPAL_METRICS_CLIENT_ID_ENABLE_PROP = "remote.fetch.principal.metrics.client.id.enable";
