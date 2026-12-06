@@ -4475,12 +4475,13 @@ check.dependsOn verifyVersionConsistencyTask
 
 def verifyLatestStableMetadataVersionTask = tasks.register('verifyLatestStableMetadataVersion') {
   group = "Verification"
-  description = "Verifies that LATEST_STABLE_METADATA_VERSION in version.py matches LATEST_PRODUCTION in MetadataVersion.java"
+  description = "Verifies that version.py and the ClusterTest default match the production and testing metadata versions"
 
   doLast {
     // Extract enum constant name that LATEST_PRODUCTION points to, e.g. LATEST_PRODUCTION = IBP_4_3_IV0 -> IBP_4_3_IV0
     def mvContent = file("${project.rootDir}/server-common/src/main/java/org/apache/kafka/server/common/MetadataVersion.java").text
     def pyContent = file("${project.rootDir}/tests/kafkatest/version.py").text
+    def clusterTestContent = file("${project.rootDir}/test-common/test-common-internal-api/src/main/java/org/apache/kafka/common/test/api/ClusterTest.java").text
 
     def latestProductionEnumName = mvContent =~ /LATEST_PRODUCTION\s*=\s*(IBP_\w+)/
     if (!latestProductionEnumName) throw new GradleException("Could not find LATEST_PRODUCTION in MetadataVersion.java")
@@ -4503,6 +4504,24 @@ def verifyLatestStableMetadataVersionTask = tasks.register('verifyLatestStableMe
       )
     }
     println "MetadataVersion.java LATEST_PRODUCTION=${latestProductionEnumConstant} (${javaVersion}) matches version.py LATEST_STABLE_METADATA_VERSION=${pyVersion}"
+
+    // latestTesting() returns the last MetadataVersion enum constant.
+    def enumConstants = (mvContent =~ /(?m)^\h*(IBP_\w+)\h*\(/).collect { it[1] }
+    if (enumConstants.isEmpty()) throw new GradleException("Could not find enum definitions in MetadataVersion.java")
+    def latestTestingEnumConstant = enumConstants.last()
+
+    def clusterTestMatch = clusterTestContent =~ /MetadataVersion\s+metadataVersion\(\)\s+default\s+MetadataVersion\.(IBP_\w+)/
+    if (!clusterTestMatch) throw new GradleException("Could not find the default metadataVersion in ClusterTest.java")
+    def clusterTestEnumConstant = clusterTestMatch[0][1]
+
+    if (latestTestingEnumConstant != clusterTestEnumConstant) {
+      throw new GradleException(
+        "ClusterTest default metadataVersion mismatch: MetadataVersion.java latestTesting()=${latestTestingEnumConstant}, " +
+        "ClusterTest.java default metadataVersion=${clusterTestEnumConstant}. " +
+        "Update the default metadataVersion in ClusterTest.java to match MetadataVersion.latestTesting()."
+      )
+    }
+    println "ClusterTest.java default metadataVersion=${clusterTestEnumConstant} matches MetadataVersion.latestTesting()"
   }
 }
 
