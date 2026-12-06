@@ -15,10 +15,9 @@
 
 name: Pull Request
 on:
-  # The labeler runs when the CI workflow of a PR is requested. The triage label is added when
-  # "Pull Request Opened" is requested, because a CI run does not tell whether the PR was opened.
+  # Both the labeler and the triage label run when the CI workflow of a PR is requested.
   workflow_run:
-    workflows: [CI, Pull Request Opened]
+    workflows: [CI]
     types: [requested]
 
 permissions: {}
@@ -71,7 +70,6 @@ jobs:
     name: Labeler
     needs: find-pr
     if: |
-      github.event.workflow_run.name == 'CI' &&
       needs.find-pr.outputs.number != '' &&
       needs.find-pr.outputs.current-head == 'true'
     permissions:
@@ -98,20 +96,24 @@ jobs:
   add-triage-label:
     needs: find-pr
     if: |
-      github.event.workflow_run.name == 'Pull Request Opened' &&
-      needs.find-pr.outputs.number != ''
+      needs.find-pr.outputs.number != '' &&
+      needs.find-pr.outputs.author-association != '' &&
+      needs.find-pr.outputs.author-association != 'MEMBER' &&
+      needs.find-pr.outputs.author-association != 'OWNER'
     name: Add triage label
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
     steps:
-      # If the PR is from a non-committer, add triage label
-      - if: |
-          needs.find-pr.outputs.author-association != '' &&
-          needs.find-pr.outputs.author-association != 'MEMBER' &&
-          needs.find-pr.outputs.author-association != 'OWNER'
-        env:
+      # If the PR is from a non-committer, add triage label only once. Skip it if it was
+      # ever added before, so it is not added back after pr-labels-cron.yml removes it.
+      - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           NUMBER: ${{ needs.find-pr.outputs.number }}
-        run: gh pr edit "$NUMBER" --add-label triage
+        run: |
+          labeled=$(gh api --paginate "repos/$GH_REPO/issues/$NUMBER/events" \
+            --jq '.[] | select(.event == "labeled" and .label.name == "triage") | .id')
+          if [[ -z "$labeled" ]]; then
+            gh pr edit "$NUMBER" --add-label triage
+          fi
