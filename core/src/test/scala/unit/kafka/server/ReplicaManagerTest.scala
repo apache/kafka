@@ -6245,6 +6245,89 @@ class ReplicaManagerTest {
       .map(_.value)
   }
 
+  @Test
+  def testInitialFetchOffsetTruncatesUnverifiedRecoveryTail(): Unit = {
+    // Simulates a follower whose local recovery (after an unclean shutdown) left a tail that was only
+    // structurally validated (e.g. record CRCs), never confirmed against any leader. Kafka's epoch-based
+    // truncation protocol can only catch divergence at epoch boundaries, not corruption within the same
+    // epoch - exactly what this tail might be. The only way to reconcile it without depending on a new
+    // producer write is to let the leader resend it, which requires truncating the follower's log end
+    // offset back down to the marker first so the regular fetch-and-append path can repopulate - and
+    // thereby verify - it.
+    val timer = new MockTimer(time)
+    val replicaManager = setupReplicaManagerWithMockedPurgatories(timer)
+    try {
+      val epoch = 7
+      val tp = new TopicPartition(topic, 0)
+      val logConfig = new LogConfig(new Properties())
+      val logDir = new File(TestUtils.tempDir(), s"${tp.topic}-${tp.partition}")
+      val producerStateManagerConfig = new ProducerStateManagerConfig(TransactionLogConfig.PRODUCER_ID_EXPIRATION_MS_DEFAULT, false)
+
+      val preCrashLog = UnifiedLog.create(
+        logDir, logConfig, 62L, 62L, time.scheduler, new BrokerTopicStats, time,
+        5 * 60 * 1000, producerStateManagerConfig, TransactionLogConfig.PRODUCER_ID_EXPIRATION_CHECK_INTERVAL_MS_DEFAULT,
+        new LogDirFailureChannel(1), true, Optional.empty[Uuid]())
+      preCrashLog.appendAsLeader(
+        MemoryRecords.withRecords(Compression.NONE, new SimpleRecord("stale-62".getBytes())),
+        epoch, AppendOrigin.CLIENT)
+      preCrashLog.close()
+
+      val recoveredLog = UnifiedLog.create(
+        logDir, logConfig, 62L, 62L, time.scheduler, new BrokerTopicStats, time,
+        5 * 60 * 1000, producerStateManagerConfig, TransactionLogConfig.PRODUCER_ID_EXPIRATION_CHECK_INTERVAL_MS_DEFAULT,
+        new LogDirFailureChannel(1), false, Optional.empty[Uuid]())
+      try {
+        assertEquals(63L, recoveredLog.logEndOffset())
+        assertTrue(recoveredLog.unverifiedRecoveryStartOffset.isPresent)
+        assertEquals(62L, recoveredLog.unverifiedRecoveryStartOffset.getAsLong)
+
+        val fetchOffset = replicaManager.initialFetchOffset(recoveredLog)
+
+        assertEquals(62L, fetchOffset,
+          "The initial fetch offset must be the start of the unverified tail, not the log end offset, " +
+            "so the leader resends it for verification")
+        assertEquals(62L, recoveredLog.logEndOffset(),
+          "The log must be truncated back to the unverified tail so the fetch offset invariant " +
+            "(fetchOffset == log end offset) holds once fetching resumes")
+      } finally {
+        recoveredLog.close()
+      }
+    } finally {
+      replicaManager.shutdown(checkpointHW = false)
+    }
+  }
+
+  @Test
+  def testInitialFetchOffsetLeavesCleanLogUntouched(): Unit = {
+    val timer = new MockTimer(time)
+    val replicaManager = setupReplicaManagerWithMockedPurgatories(timer)
+    try {
+      val tp = new TopicPartition(topic, 0)
+      val logConfig = new LogConfig(new Properties())
+      val logDir = new File(TestUtils.tempDir(), s"${tp.topic}-${tp.partition}")
+      val producerStateManagerConfig = new ProducerStateManagerConfig(TransactionLogConfig.PRODUCER_ID_EXPIRATION_MS_DEFAULT, false)
+
+      val log = UnifiedLog.create(
+        logDir, logConfig, 0L, 0L, time.scheduler, new BrokerTopicStats, time,
+        5 * 60 * 1000, producerStateManagerConfig, TransactionLogConfig.PRODUCER_ID_EXPIRATION_CHECK_INTERVAL_MS_DEFAULT,
+        new LogDirFailureChannel(1), true, Optional.empty[Uuid]())
+      try {
+        log.appendAsLeader(
+          MemoryRecords.withRecords(Compression.NONE, new SimpleRecord("hello".getBytes())),
+          7, AppendOrigin.CLIENT)
+        assertFalse(log.unverifiedRecoveryStartOffset.isPresent)
+
+        assertEquals(1L, replicaManager.initialFetchOffset(log),
+          "With no unverified recovery tail, the initial fetch offset must remain the log end offset")
+        assertEquals(1L, log.logEndOffset(), "A log with no unverified tail must not be truncated")
+      } finally {
+        log.close()
+      }
+    } finally {
+      replicaManager.shutdown(checkpointHW = false)
+    }
+  }
+
   private def clearYammerMetricsExcept(names: Set[String]): Unit = {
     for (metricName <- KafkaYammerMetrics.defaultRegistry.allMetrics.keySet.asScala) {
       if (!names.contains(metricName.getMBeanName)) {

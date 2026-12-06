@@ -2066,10 +2066,22 @@ class ReplicaManager(val config: KafkaConfig,
    * diverging epoch is returned in the response, avoiding the need for a separate
    * OffsetForLeaderEpoch request.
    */
-  protected def initialFetchOffset(log: UnifiedLog): Long = {
-    if (log.latestEpoch.isPresent)
+  private[server] def initialFetchOffset(log: UnifiedLog): Long = {
+    if (log.latestEpoch.isPresent) {
+      // If local recovery (after an unclean shutdown) left a tail that was only structurally validated
+      // (e.g. record CRCs) and never confirmed against any leader, that tail can only be reconciled by
+      // an actual append from the leader (see UnifiedLog#appendAsFollower): Kafka's epoch-based
+      // truncation protocol only detects divergence at epoch boundaries, not corruption within the same
+      // epoch, which is exactly the case this marker guards against. A caught-up follower that never
+      // receives another append (e.g. no further producer writes) would otherwise keep capping its high
+      // watermark short of this tail forever, even if the tail is byte-for-byte identical to the
+      // leader's data. Truncating back to the start of that tail here, before fetching resumes, forces
+      // the normal follower-append path to repopulate - and thereby verify - it against the leader.
+      if (log.unverifiedRecoveryStartOffset.isPresent) {
+        log.truncateTo(log.unverifiedRecoveryStartOffset.getAsLong)
+      }
       log.logEndOffset
-    else
+    } else
       log.highWatermark
   }
 
