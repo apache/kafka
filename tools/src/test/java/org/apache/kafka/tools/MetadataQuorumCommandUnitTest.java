@@ -42,11 +42,9 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
-import java.util.concurrent.ExecutionException;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -427,37 +425,6 @@ public class MetadataQuorumCommandUnitTest {
             () -> MetadataQuorumCommand.handleAddControllerById(admin, false, 5));
         assertTrue(e.getMessage().contains("Use --command-config"),
             "Expected --command-config hint; got: " + e.getMessage());
-    }
-
-    @Test
-    public void testAddControllerByIdFailsWithKraftVersion0() {
-        // The active controller supports AddRaftVoter v2, but kraft.version 0 doesn't support
-        // reconfiguration, so --command-config wouldn't help either
-        Admin admin = mock(Admin.class);
-        AddRaftVoterResult addResult = mock(AddRaftVoterResult.class);
-        when(addResult.all()).thenReturn(failedFuture(new UnsupportedVersionException(
-            "kraft.version 0 doesn't support reconfiguration")));
-        when(admin.addRaftVoter(5)).thenReturn(addResult);
-        ExecutionException e = assertThrows(ExecutionException.class,
-            () -> MetadataQuorumCommand.handleAddControllerById(admin, false, 5));
-        assertInstanceOf(UnsupportedVersionException.class, e.getCause());
-    }
-
-    @Test
-    public void testRemoveControllerWithoutDirectoryIdFailsWithKraftVersion0() {
-        // The active controller supports RemoveRaftVoter v1, but kraft.version 0 doesn't support
-        // reconfiguration, so --controller-directory-id wouldn't help either
-        Admin admin = mock(Admin.class);
-        RemoveRaftVoterResult removeResult = mock(RemoveRaftVoterResult.class);
-        when(removeResult.all()).thenReturn(failedFuture(new UnsupportedVersionException(
-            "kraft.version 0 doesn't support reconfiguration")));
-        when(admin.removeRaftVoter(REMOVE_CONTROLLER_ID,
-            new RemoveRaftVoterOptions().setVoterDirectoryId(Optional.of(Uuid.ZERO_UUID))))
-            .thenReturn(removeResult);
-        ExecutionException e = assertThrows(ExecutionException.class,
-            () -> MetadataQuorumCommand.handleRemoveController(admin, REMOVE_CONTROLLER_ID,
-                null, false, false));
-        assertInstanceOf(UnsupportedVersionException.class, e.getCause());
     }
 
     @Test

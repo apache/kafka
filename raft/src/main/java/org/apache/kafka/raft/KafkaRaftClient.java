@@ -595,7 +595,6 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         this.addVoterHandler = new AddVoterHandler(
             partitionState,
             requestSender,
-            nodeEndpointProvider,
             time,
             logContext
         );
@@ -2285,8 +2284,9 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         }
 
         // Values included in the request are validated here, as before KIP-1141. Missing
-        // values are derived by the AddVoterHandler after its own checks, so that errors such
-        // as an unsupported kraft.version take precedence.
+        // endpoints are derived here from the controller registration. A missing directory id
+        // is derived by the AddVoterHandler after its own checks, so that errors such as an
+        // unsupported kraft.version take precedence.
         short apiVersion = requestMetadata.apiVersion();
         final Optional<Uuid> newVoterDirectoryId;
         if (apiVersion < 2 || !data.voterDirectoryId().equals(Uuid.ZERO_UUID)) {
@@ -2305,25 +2305,53 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             newVoterDirectoryId = Optional.empty();
         }
 
-        final Optional<Endpoints> newVoterEndpoints;
+        final Endpoints newVoterEndpoints;
         if (apiVersion < 2 || !data.listeners().isEmpty()) {
-            Endpoints endpoints = Endpoints.fromAddVoterRequest(data.listeners());
-            if (endpoints.address(channel.listenerName()).isEmpty()) {
+            newVoterEndpoints = Endpoints.fromAddVoterRequest(data.listeners());
+            if (newVoterEndpoints.address(channel.listenerName()).isEmpty()) {
                 return completedFuture(
                     RaftUtil.addVoterResponse(
                         Errors.INVALID_REQUEST,
                         String.format(
                             "Add voter request didn't include the endpoint (%s) for the " +
                                 "default listener %s",
-                            endpoints,
+                            newVoterEndpoints,
                             channel.listenerName()
                         )
                     )
                 );
             }
-            newVoterEndpoints = Optional.of(endpoints);
         } else {
-            newVoterEndpoints = Optional.empty();
+            newVoterEndpoints = nodeEndpointProvider.endpointsOf(data.voterId());
+            if (newVoterEndpoints.isEmpty()) {
+                // The controller has not registered yet, or the metadata image is lagging
+                return completedFuture(
+                    RaftUtil.addVoterResponse(
+                        Errors.INVALID_REQUEST,
+                        String.format(
+                            "Could not find any registered endpoints for voter %d. Ensure " +
+                                "the controller is running and has registered, then retry.",
+                            data.voterId()
+                        )
+                    )
+                );
+            }
+            if (newVoterEndpoints.address(channel.listenerName()).isEmpty()) {
+                // The controller registered, but not with the listener used by the quorum
+                return completedFuture(
+                    RaftUtil.addVoterResponse(
+                        Errors.INVALID_REQUEST,
+                        String.format(
+                            "Voter %d is registered with %s, but has no endpoint for the " +
+                                "default listener %s. Check the listener configuration of " +
+                                "the controller.",
+                            data.voterId(),
+                            newVoterEndpoints,
+                            channel.listenerName()
+                        )
+                    )
+                );
+            }
         }
 
         return addVoterHandler.handleAddVoterRequest(

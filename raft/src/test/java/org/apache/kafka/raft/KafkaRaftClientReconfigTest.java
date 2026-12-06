@@ -563,9 +563,6 @@ public class KafkaRaftClientReconfigTest {
             .withRaftProtocol(RaftProtocol.KIP_1141_PROTOCOL)
             .withBootstrapSnapshot(Optional.of(voters))
             .withNodeEndpointProvider(nodeId -> newListeners)
-            // Keep the check quorum timeout longer than the observer session timeout so the
-            // leader doesn't resign while time advances past the old observer's session
-            .withFetchTimeoutMs((int) LeaderState.OBSERVER_SESSION_TIMEOUT_MS)
             .withUnknownLeader(3)
             .build();
 
@@ -609,8 +606,15 @@ public class KafkaRaftClientReconfigTest {
         ), errorMsg);
 
         // Advance time until the old incarnation's observer session expires. The new
-        // incarnation fetched elapsedMs later than the old one, so its session is still active
-        context.time.sleep(LeaderState.OBSERVER_SESSION_TIMEOUT_MS - elapsedMs);
+        // incarnation fetched elapsedMs later than the old one, so its session is still active.
+        // The follower keeps fetching so that the leader doesn't resign due to check quorum
+        long remainingMs = LeaderState.OBSERVER_SESSION_TIMEOUT_MS - elapsedMs;
+        while (remainingMs > 0) {
+            long sleepMs = Math.min(remainingMs, context.fetchTimeoutMs);
+            context.time.sleep(sleepMs);
+            deliverCaughtUpFetch(context, epoch, local, follower);
+            remainingMs -= sleepMs;
+        }
 
         // Deriving the directory ID now resolves to the new incarnation
         context.deliverRequest(
@@ -648,6 +652,14 @@ public class KafkaRaftClientReconfigTest {
         )
             .withRaftProtocol(RaftProtocol.KIP_1141_PROTOCOL)
             .withBootstrapSnapshot(Optional.of(voters))
+            .withNodeEndpointProvider(
+                nodeId -> Endpoints.fromInetSocketAddresses(
+                    Map.of(
+                        MockNetworkChannel.LISTENER_NAME,
+                        InetSocketAddress.createUnresolved("localhost", 9990 + nodeId)
+                    )
+                )
+            )
             .withUnknownLeader(3)
             .build();
 
@@ -1066,6 +1078,14 @@ public class KafkaRaftClientReconfigTest {
         )
             .withRaftProtocol(RaftProtocol.KIP_1141_PROTOCOL)
             .withStaticVoters(voters)
+            .withNodeEndpointProvider(
+                nodeId -> Endpoints.fromInetSocketAddresses(
+                    Map.of(
+                        MockNetworkChannel.LISTENER_NAME,
+                        InetSocketAddress.createUnresolved("localhost", 9990 + nodeId)
+                    )
+                )
+            )
             .withUnknownLeader(3)
             .build();
 
@@ -1075,8 +1095,8 @@ public class KafkaRaftClientReconfigTest {
         // Establish a HWM and fence previous leaders
         deliverCaughtUpFetch(context, epoch, local, follower);
 
-        // The cluster doesn't support reconfiguration, so the request is rejected before
-        // attempting to derive the directory ID and the endpoints of the new voter
+        // The endpoints are derived from the registration, but the cluster doesn't support
+        // reconfiguration, so the request is rejected before deriving the directory ID
         context.deliverRequest(
             context.addVoterRequest(
                 Integer.MAX_VALUE,

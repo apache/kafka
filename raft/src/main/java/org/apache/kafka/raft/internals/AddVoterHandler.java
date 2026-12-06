@@ -30,7 +30,6 @@ import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.raft.Endpoints;
 import org.apache.kafka.raft.LeaderState;
 import org.apache.kafka.raft.LogOffsetMetadata;
-import org.apache.kafka.raft.NodeEndpointProvider;
 import org.apache.kafka.raft.RaftUtil;
 import org.apache.kafka.raft.ReplicaKey;
 import org.apache.kafka.raft.VoterSet;
@@ -57,8 +56,7 @@ import java.util.stream.Collectors;
  * 4. Check that the new voter's id is not part of the existing voter set, otherwise return the
  *    DUPLICATE_VOTER error.
  * 4a. If the request didn't include the voter's directory id, derive it from the observer with the
- *    same node id; if the request didn't include the voter's endpoints, derive them from the
- *    controller registration. Return the INVALID_REQUEST error if they can't be derived.
+ *    same node id, otherwise return the INVALID_REQUEST error.
  * 5. Send an API_VERSIONS RPC to the first (default) listener to discover the supported
  *    kraft.version of the new voter, and record the operation as pending, returning the
  *    REQUEST_TIMED_OUT error if the request cannot be sent.
@@ -90,7 +88,6 @@ import java.util.stream.Collectors;
 public final class AddVoterHandler {
     private final KRaftControlRecordStateMachine partitionState;
     private final RequestSender requestSender;
-    private final NodeEndpointProvider nodeEndpointProvider;
     private final Time time;
     private final Logger logger;
 
@@ -100,21 +97,17 @@ public final class AddVoterHandler {
      * @param partitionState the KRaft partition state, used to read the currently finalized
      *        kraft.version and the log's voter set
      * @param requestSender used to send the API_VERSIONS request to the voter being added
-     * @param nodeEndpointProvider used to derive the endpoints of the voter being added when the
-     *        request doesn't include them
      * @param time the time implementation, used to create the timer that bounds a pending operation
      * @param logContext used to create this class's logger
      */
     public AddVoterHandler(
         KRaftControlRecordStateMachine partitionState,
         RequestSender requestSender,
-        NodeEndpointProvider nodeEndpointProvider,
         Time time,
         LogContext logContext
     ) {
         this.partitionState = partitionState;
         this.requestSender = requestSender;
-        this.nodeEndpointProvider = nodeEndpointProvider;
         this.time = time;
         this.logger = logContext.logger(AddVoterHandler.class);
     }
@@ -129,8 +122,7 @@ public final class AddVoterHandler {
      * @param voterId the id of the voter to add
      * @param voterDirectoryId the directory id of the voter to add, or empty to derive it from
      *        the observer with the same node id
-     * @param voterEndpoints the endpoints of the voter to add, or empty to derive them from the
-     *        controller registration
+     * @param voterEndpoints the endpoints of the voter to add
      * @param ackWhenCommitted if true, the response is withheld until the voter change commits;
      *        if false, the response is sent as soon as the change is appended to the log
      * @param currentTimeMs the current time in milliseconds
@@ -142,7 +134,7 @@ public final class AddVoterHandler {
         LeaderState<?> leaderState,
         int voterId,
         Optional<Uuid> voterDirectoryId,
-        Optional<Endpoints> voterEndpoints,
+        Endpoints voterEndpoints,
         boolean ackWhenCommitted,
         long currentTimeMs
     ) {
@@ -220,12 +212,10 @@ public final class AddVoterHandler {
             );
         }
 
-        // Derive the directory id and the endpoints if the request didn't include them
+        // Derive the directory id if the request didn't include it
         final ReplicaKey voterKey;
-        final Endpoints endpoints;
         try {
             voterKey = resolveVoterKey(leaderState, voterId, voterDirectoryId, currentTimeMs);
-            endpoints = resolveVoterEndpoints(voterId, voterEndpoints);
         } catch (InvalidRequestException e) {
             return CompletableFuture.completedFuture(
                 RaftUtil.addVoterResponse(Errors.INVALID_REQUEST, e.getMessage())
@@ -234,14 +224,14 @@ public final class AddVoterHandler {
 
         // Send API_VERSIONS request to new voter to discover their supported kraft.version range
         OptionalLong timeout = requestSender.send(
-            endpoints
+            voterEndpoints
                 .address(requestSender.listenerName())
                 .map(address -> new Node(voterKey.id(), address.getHostName(), address.getPort()))
                 .orElseThrow(
                     () -> new IllegalArgumentException(
                         String.format(
                             "Provided listeners %s do not contain a listener for %s",
-                            endpoints,
+                            voterEndpoints,
                             requestSender.listenerName()
                         )
                     )
@@ -260,7 +250,7 @@ public final class AddVoterHandler {
 
         AddVoterHandlerState state = new AddVoterHandlerState(
             voterKey,
-            endpoints,
+            voterEndpoints,
             ackWhenCommitted,
             time.timer(timeout.getAsLong())
         );
@@ -323,37 +313,6 @@ public final class AddVoterHandler {
             voterId,
             observerSessions
         );
-    }
-
-    private Endpoints resolveVoterEndpoints(int voterId, Optional<Endpoints> voterEndpoints) {
-        if (voterEndpoints.isPresent()) {
-            return voterEndpoints.get();
-        }
-
-        Endpoints endpoints = nodeEndpointProvider.endpointsOf(voterId);
-        if (endpoints.isEmpty()) {
-            // The controller has not registered yet, or the metadata image is lagging
-            throw new InvalidRequestException(
-                String.format(
-                    "Could not find any registered endpoints for voter %d. Ensure the " +
-                        "controller is running and has registered, then retry.",
-                    voterId
-                )
-            );
-        }
-        if (endpoints.address(requestSender.listenerName()).isEmpty()) {
-            // The controller registered, but not with the listener used by the quorum
-            throw new InvalidRequestException(
-                String.format(
-                    "Voter %d is registered with %s, but has no endpoint for the default " +
-                        "listener %s. Check the listener configuration of the controller.",
-                    voterId,
-                    endpoints,
-                    requestSender.listenerName()
-                )
-            );
-        }
-        return endpoints;
     }
 
     /**

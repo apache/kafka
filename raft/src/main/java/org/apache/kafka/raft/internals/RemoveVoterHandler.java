@@ -183,28 +183,14 @@ public final class RemoveVoterHandler {
             voterKey = ReplicaKey.of(voterId, voterDirectoryId.get());
         } else {
             Optional<ReplicaKey> currentVoterKey = voters.voterKey(voterId);
-            if (currentVoterKey.isEmpty()) {
+            // A voter without a directory id is not expected, only kraft.version 0 voters can
+            // lack one and the kraft.version check above already passed
+            if (currentVoterKey.isEmpty() || currentVoterKey.get().directoryId().isEmpty()) {
                 return CompletableFuture.completedFuture(
                     RaftUtil.removeVoterResponse(
                         Errors.VOTER_NOT_FOUND,
                         String.format(
                             "Cannot remove voter with node ID %d from the set of voters %s",
-                            voterId,
-                            voters.voterKeys()
-                        )
-                    )
-                );
-            }
-            // This is not expected, upgrading kraft.version to 1 requires every voter to have a
-            // directory id, and the kraft.version check above already passed
-            if (currentVoterKey.get().directoryId().isEmpty()) {
-                return CompletableFuture.completedFuture(
-                    RaftUtil.removeVoterResponse(
-                        Errors.INVALID_REQUEST,
-                        String.format(
-                            "Could not derive the directory ID of voter with node ID %d " +
-                                "because the voter set %s has no directory ID for it. " +
-                                "Specify the directory ID explicitly.",
                             voterId,
                             voters.voterKeys()
                         )
