@@ -61,13 +61,13 @@ public class RemoteLogReader implements Callable<Void> {
     public Void call() {
         RemoteLogReadResult result;
         // Counted when the read starts, so that tasks rejected by the reader pool are not counted.
-        rlm.recordRemoteFetchRequest(fetchInfo);
+        RemoteFetchPrincipalMetrics.Recorder principalRecorder = rlm.recordRemoteFetchRequest(fetchInfo);
         try {
             LOGGER.debug("Reading records from remote storage for topic partition {}", fetchInfo.topicIdPartition());
             FetchDataInfo fetchDataInfo = remoteReadTimer.time(() -> rlm.read(fetchInfo));
             brokerTopicStats.topicStats(fetchInfo.topicIdPartition().topic()).remoteFetchBytesRate().mark(fetchDataInfo.records.sizeInBytes());
             brokerTopicStats.allTopicsStats().remoteFetchBytesRate().mark(fetchDataInfo.records.sizeInBytes());
-            rlm.recordRemoteFetchBytes(fetchInfo, fetchDataInfo.records.sizeInBytes());
+            principalRecorder.recordBytes(fetchDataInfo.records.sizeInBytes());
             result = new RemoteLogReadResult(Optional.of(fetchDataInfo), Optional.empty());
         } catch (OffsetOutOfRangeException e) {
             result = new RemoteLogReadResult(Optional.empty(), Optional.of(e));

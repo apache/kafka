@@ -67,6 +67,8 @@ public class RemoteFetchPrincipalMetrics implements AutoCloseable {
     // both can be updated dynamically
     private volatile long ttlMs;
     private volatile int maxKeys;
+    // written under the lock on keys, so that disabling cannot race with the insertion of a key
+    private volatile boolean enabled = true;
     private final Time time;
     private final long sweepIntervalMs;
     private final ScheduledExecutorService reaper;
@@ -119,26 +121,60 @@ public class RemoteFetchPrincipalMetrics implements AutoCloseable {
         this.maxKeys = maxKeys;
     }
 
-    public void recordRequest(String topic, Optional<RemoteFetchRequester> requester, long nowMs) {
-        KeySensors sensors = sensors(topic, requester, nowMs);
-        if (sensors != null) {
-            sensors.requests.record(1.0, nowMs);
+    /**
+     * Records one remote read for the requester and returns the recorder for the bytes of that same read, so
+     * that the request and its bytes always land on the same key. Returns {@link Recorder#NOOP} when the
+     * read is not attributed: the feature is disabled, the requester has no usable key, or the key limit is
+     * reached.
+     */
+    public Recorder recordRequest(String topic, Optional<RemoteFetchRequester> requester, long nowMs) {
+        if (!enabled) {
+            return Recorder.NOOP;
         }
+        KeySensors sensors = sensors(topic, requester, nowMs);
+        if (sensors == null) {
+            return Recorder.NOOP;
+        }
+        sensors.requests.record(1.0, nowMs);
+        return sensors;
     }
 
-    public void recordBytes(String topic, Optional<RemoteFetchRequester> requester, long bytes, long nowMs) {
-        KeySensors sensors = sensors(topic, requester, nowMs);
+    // visible for testing
+    void recordBytes(String topic, Optional<RemoteFetchRequester> requester, long bytes, long nowMs) {
+        KeySensors sensors = enabled ? sensors(topic, requester, nowMs) : null;
         if (sensors != null) {
             sensors.bytes.record(bytes, nowMs);
         }
     }
 
-    /** Removes all metrics, e.g. when the feature is disabled. */
+    /**
+     * Enables or disables recording. Disabling removes all metrics. The flag is changed under the same lock
+     * that guards key insertion, so no key can be added after the metrics were removed. It does not wait for
+     * reads in flight. Such a read may still record its bytes into a key it already holds, but into a sensor
+     * that is no longer registered.
+     */
+    public void setEnabled(boolean enabled) {
+        synchronized (keys) {
+            this.enabled = enabled;
+            if (!enabled) {
+                clear();
+            }
+        }
+    }
+
+    /** Removes all metrics. */
     public void clear() {
         synchronized (keys) {
             keys.values().forEach(KeySensors::remove);
             keys.clear();
         }
+    }
+
+    /** Records the bytes of one remote read into the key chosen by {@link #recordRequest}. */
+    public interface Recorder {
+        Recorder NOOP = bytes -> { };
+
+        void recordBytes(long bytes);
     }
 
     // visible for testing
@@ -184,6 +220,9 @@ public class RemoteFetchPrincipalMetrics implements AutoCloseable {
             return null;
         }
         synchronized (keys) {
+            if (!enabled) {
+                return null;
+            }
             KeySensors sensors = keys.get(key);
             if (sensors == null) {
                 // an idle key may not have been swept yet, so make room by removing the expired ones first
@@ -225,10 +264,11 @@ public class RemoteFetchPrincipalMetrics implements AutoCloseable {
         }
     }
 
-    private class KeySensors {
+    private class KeySensors implements Recorder {
         private final Sensor bytes;
         private final Sensor requests;
-        private long lastUsedMs;
+        // written by readers outside the lock, read by the sweep
+        private volatile long lastUsedMs;
 
         KeySensors(Map<String, String> tagValues) {
             String suffix = tagValues.toString();
@@ -243,6 +283,13 @@ public class RemoteFetchPrincipalMetrics implements AutoCloseable {
             sensor.add(rate, new Rate());
             sensor.add(total, new CumulativeSum());
             return sensor;
+        }
+
+        @Override
+        public void recordBytes(long byteCount) {
+            long nowMs = time.milliseconds();
+            lastUsedMs = nowMs;
+            bytes.record(byteCount, nowMs);
         }
 
         void remove() {

@@ -34,6 +34,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 public class RemoteFetchPrincipalMetricsTest {
     private static final long TTL_MS = 3_600_000L;
@@ -146,6 +147,59 @@ public class RemoteFetchPrincipalMetricsTest {
             m.recordBytes("t1", client("a", "c"), 1, now);
         }
         assertEquals(11.0, total(RemoteFetchPrincipalMetrics.BYTE_TOTAL, Map.of("user", "a")));
+    }
+
+    @Test
+    public void testDisableRemovesMetricsAndBlocksReinsertionByAReaderThatAlreadyStarted() {
+        RemoteFetchPrincipalMetrics m = create(false, false, TTL_MS, 1000);
+        RemoteFetchPrincipalMetrics.Recorder inFlight = m.recordRequest("t1", client("alice", "c1"), 1000);
+        assertEquals(1, m.trackedKeys());
+
+        m.setEnabled(false);
+        assertEquals(0, metricCount());
+        assertEquals(0, m.trackedKeys());
+
+        // a read that started before the disable finishes: its bytes must not bring a key back
+        inFlight.recordBytes(100);
+        assertEquals(0, metricCount());
+        assertEquals(0, m.trackedKeys());
+
+        // and no new key is admitted while disabled
+        assertSame(RemoteFetchPrincipalMetrics.Recorder.NOOP, m.recordRequest("t1", client("bob", "c1"), 1000));
+        assertEquals(0, metricCount());
+
+        m.setEnabled(true);
+        m.recordRequest("t1", client("bob", "c1"), 1000);
+        assertEquals(1, m.trackedKeys());
+    }
+
+    @Test
+    public void testReadRefusedAtCapacityNeverRecordsBytes() {
+        RemoteFetchPrincipalMetrics m = create(false, false, TTL_MS, 1);
+        m.recordRequest("t1", client("alice", "c1"), 1000);
+        RemoteFetchPrincipalMetrics.Recorder refused = m.recordRequest("t1", client("bob", "c1"), 1000);
+        assertSame(RemoteFetchPrincipalMetrics.Recorder.NOOP, refused);
+
+        // capacity frees up while the refused read is still running
+        m.expireIdleKeys(1000 + TTL_MS);
+        assertEquals(0, m.trackedKeys());
+        refused.recordBytes(100);
+
+        assertEquals(0, m.trackedKeys());
+        assertNull(total(RemoteFetchPrincipalMetrics.BYTE_TOTAL, Map.of("user", "bob")));
+    }
+
+    @Test
+    public void testBytesGoToTheKeyOfTheRequestEvenAfterItExpiredMidRead() {
+        RemoteFetchPrincipalMetrics m = create(false, false, TTL_MS, 1000);
+        RemoteFetchPrincipalMetrics.Recorder recorder = m.recordRequest("t1", client("alice", "c1"), 1000);
+        m.expireIdleKeys(1000 + TTL_MS);
+        assertEquals(0, m.trackedKeys());
+
+        // does not recreate the key, so it does not show bytes without the request that caused them
+        recorder.recordBytes(100);
+        assertEquals(0, m.trackedKeys());
+        assertNull(total(RemoteFetchPrincipalMetrics.BYTE_TOTAL, Map.of("user", "alice")));
     }
 
     @Test

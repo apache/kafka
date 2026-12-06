@@ -164,7 +164,6 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
     private final BiConsumer<TopicPartition, Long> updateRemoteLogStartOffset;
     private final BrokerTopicStats brokerTopicStats;
     private final RemoteFetchPrincipalMetrics remoteFetchPrincipalMetrics;
-    private volatile boolean remoteFetchPrincipalMetricsEnabled;
     private final Metrics metrics;
 
     private final Plugin<RemoteStorageManager> remoteStorageManagerPlugin;
@@ -254,7 +253,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         remoteFetchPrincipalMetrics = new RemoteFetchPrincipalMetrics(metrics,
             rlmConfig.remoteFetchPrincipalMetricsTopicEnabled(), rlmConfig.remoteFetchPrincipalMetricsClientIdEnabled(),
             rlmConfig.remoteFetchPrincipalMetricsTtlMs(), rlmConfig.remoteFetchPrincipalMetricsMaxKeys(), time);
-        remoteFetchPrincipalMetricsEnabled = rlmConfig.remoteFetchPrincipalMetricsEnabled();
+        remoteFetchPrincipalMetrics.setEnabled(rlmConfig.remoteFetchPrincipalMetricsEnabled());
 
         indexCache = new RemoteIndexCache(
             rlmConfig.remoteLogIndexFileCacheTotalSizeBytes(),
@@ -296,10 +295,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
 
     public void updateFetchPrincipalMetricsEnabled(boolean enabled) {
         LOGGER.info("Updating remote fetch principal metrics enabled to {}", enabled);
-        remoteFetchPrincipalMetricsEnabled = enabled;
-        if (!enabled) {
-            remoteFetchPrincipalMetrics.clear();
-        }
+        remoteFetchPrincipalMetrics.setEnabled(enabled);
     }
 
     public void updateFetchPrincipalMetricsTtlMs(long ttlMs) {
@@ -312,16 +308,11 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         remoteFetchPrincipalMetrics.updateMaxKeys(maxKeys);
     }
 
-    public void recordRemoteFetchRequest(RemoteStorageFetchInfo fetchInfo) {
-        if (remoteFetchPrincipalMetricsEnabled) {
-            remoteFetchPrincipalMetrics.recordRequest(fetchInfo.topicIdPartition().topic(), fetchInfo.requester(), time.milliseconds());
-        }
-    }
-
-    public void recordRemoteFetchBytes(RemoteStorageFetchInfo fetchInfo, long bytes) {
-        if (remoteFetchPrincipalMetricsEnabled) {
-            remoteFetchPrincipalMetrics.recordBytes(fetchInfo.topicIdPartition().topic(), fetchInfo.requester(), bytes, time.milliseconds());
-        }
+    /**
+     * Records one remote fetch for the requester and returns the recorder to report the bytes of the same read to.
+     */
+    public RemoteFetchPrincipalMetrics.Recorder recordRemoteFetchRequest(RemoteStorageFetchInfo fetchInfo) {
+        return remoteFetchPrincipalMetrics.recordRequest(fetchInfo.topicIdPartition().topic(), fetchInfo.requester(), time.milliseconds());
     }
 
     public void updateFetchQuota(long quota) {

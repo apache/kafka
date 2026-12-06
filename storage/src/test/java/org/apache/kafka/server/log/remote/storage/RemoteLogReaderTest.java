@@ -58,12 +58,14 @@ public class RemoteLogReaderTest {
     LogOffsetMetadata logOffsetMetadata = new LogOffsetMetadata(100);
     Records records = mock(Records.class);
     Timer timer = mock(Timer.class);
+    RemoteFetchPrincipalMetrics.Recorder principalRecorder = mock(RemoteFetchPrincipalMetrics.Recorder.class);
 
     @BeforeEach
     public void setUp() throws Exception {
         ServerTestUtils.clearYammerMetrics();
         brokerTopicStats = new BrokerTopicStats(true);
         when(timer.time(any(Callable.class))).thenAnswer(ans -> ans.getArgument(0, Callable.class).call());
+        when(mockRLM.recordRemoteFetchRequest(any())).thenReturn(principalRecorder);
     }
 
     @Test
@@ -102,7 +104,7 @@ public class RemoteLogReaderTest {
 
         // Verify the principal metrics hooks
         verify(mockRLM).recordRemoteFetchRequest(remoteStorageFetchInfo);
-        verify(mockRLM).recordRemoteFetchBytes(remoteStorageFetchInfo, 100);
+        verify(principalRecorder).recordBytes(100);
     }
 
     @Test
@@ -138,7 +140,7 @@ public class RemoteLogReaderTest {
 
         // A failed read counts as a request and an error, but never as bytes
         verify(mockRLM).recordRemoteFetchRequest(remoteStorageFetchInfo);
-        verify(mockRLM, never()).recordRemoteFetchBytes(any(), anyLong());
+        verify(principalRecorder, never()).recordBytes(anyLong());
     }
 
     @Test
@@ -149,7 +151,7 @@ public class RemoteLogReaderTest {
         new RemoteLogReader(remoteStorageFetchInfo, mockRLM, mock(Consumer.class), brokerTopicStats, mockQuotaManager, timer).call();
 
         verify(mockRLM).recordRemoteFetchRequest(remoteStorageFetchInfo);
-        verify(mockRLM, never()).recordRemoteFetchBytes(any(), anyLong());
+        verify(principalRecorder, never()).recordBytes(anyLong());
     }
 
     @Test

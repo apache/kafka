@@ -4044,13 +4044,11 @@ public class RemoteLogManagerTest {
         Supplier<Long> principalMetrics = () -> metrics.metrics().keySet().stream()
             .filter(name -> RemoteFetchPrincipalMetrics.GROUP.equals(name.group())).count();
 
-        remoteLogManager.recordRemoteFetchRequest(fetchInfo);
-        remoteLogManager.recordRemoteFetchBytes(fetchInfo, 100);
+        remoteLogManager.recordRemoteFetchRequest(fetchInfo).recordBytes(100);
         assertEquals(0L, principalMetrics.get());
 
         remoteLogManager.updateFetchPrincipalMetricsEnabled(true);
-        remoteLogManager.recordRemoteFetchRequest(fetchInfo);
-        remoteLogManager.recordRemoteFetchBytes(fetchInfo, 100);
+        remoteLogManager.recordRemoteFetchRequest(fetchInfo).recordBytes(100);
         Map<String, String> tags = Map.of("user", "alice");
         assertEquals(100.0, metrics.metric(metrics.metricName(RemoteFetchPrincipalMetrics.BYTE_TOTAL, RemoteFetchPrincipalMetrics.GROUP, "", tags)).metricValue());
         assertEquals(1.0, metrics.metric(metrics.metricName(RemoteFetchPrincipalMetrics.REQUEST_TOTAL, RemoteFetchPrincipalMetrics.GROUP, "", tags)).metricValue());
