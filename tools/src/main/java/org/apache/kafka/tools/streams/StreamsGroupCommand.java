@@ -74,6 +74,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -618,8 +619,7 @@ public class StreamsGroupCommand {
             boolean deleteAllInternalTopics = opts.options.has(opts.deleteAllInternalTopicsOpt);
             Set<String> explicitTopics = new LinkedHashSet<>(opts.options.valuesOf(opts.deleteInternalTopicOpt));
             boolean deleteInternalTopics = deleteAllInternalTopics || !explicitTopics.isEmpty();
-            Map<String, List<String>> groupsByTopic = new HashMap<>();
-            Set<String> automaticTopics = new LinkedHashSet<>();
+            Map<String, List<String>> groupsByTopic = new LinkedHashMap<>();
             Set<String> selectedInputTopics = new HashSet<>();
             Map<String, Throwable> descriptionErrors = new HashMap<>();
             if (!groupIds.isEmpty()) {
@@ -636,9 +636,6 @@ public class StreamsGroupCommand {
                             selectedInputTopics.addAll(inputTopics(description));
                             topologyInternalTopics(description)
                                 .forEach(topic -> groupsByTopic.computeIfAbsent(topic, key -> new ArrayList<>()).add(groupId));
-                            if (deleteAllInternalTopics) {
-                                automaticTopics.addAll(internalTopics(description, System.err));
-                            }
                         }
                         String state = description.groupState().toString();
                         switch (state) {
@@ -665,7 +662,7 @@ public class StreamsGroupCommand {
                 }
             }
             if (deleteInternalTopics && !dryRun) {
-                Set<String> requestedTopics = deleteAllInternalTopics ? automaticTopics : explicitTopics;
+                Set<String> requestedTopics = deleteAllInternalTopics ? groupsByTopic.keySet() : explicitTopics;
                 deletionFailed = !deleteResetInternalTopics(requestedTopics, groupsByTopic, selectedInputTopics, result, descriptionErrors);
             }
             return new ResetResult(result, deletionFailed);

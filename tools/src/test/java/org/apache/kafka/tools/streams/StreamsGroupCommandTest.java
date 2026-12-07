@@ -886,6 +886,8 @@ public class StreamsGroupCommandTest {
                 List.of(secondInternal), List.of(), "is an input of a selected Streams group", false, false, List.of(secondInternal)),
             Arguments.of("automatic deletion with two successful groups", GroupState.EMPTY, List.of(),
                 List.of(), List.of(secondInternal), "", false, false, List.of()),
+            Arguments.of("automatic deletion reports an invalid internal topic name", GroupState.EMPTY, List.of("foreign-store-changelog"),
+                List.of(), List.of(secondInternal), "does not follow the internal naming convention", true, false, List.of()),
             Arguments.of("automatic deletion with an alternative prefix", GroupState.EMPTY, List.of(secondInternal),
                 List.of(), List.of(), "multiple selected groups", false, false, List.of()),
             Arguments.of("automatic deletion of another group's input", GroupState.EMPTY, List.of(),
