@@ -87,7 +87,7 @@ class TestRaftServer(
     socketServer = new SocketServer(config, metrics, time, credentialProvider, apiVersionManager)
 
     val endpoints = Endpoints.fromInetSocketAddresses(
-      config.effectiveAdvertisedControllerListeners
+      config.effectiveAdvertisedControllerListeners.asScala
         .map { endpoint =>
           (ListenerName.normalised(endpoint.listener), InetSocketAddress.createUnresolved(endpoint.host, endpoint.port))
         }

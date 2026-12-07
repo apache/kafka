@@ -352,7 +352,7 @@ class SslAdminIntegrationTest extends SaslSslAdminIntegrationTest {
   private def useBootstrapControllers(): Unit = {
     val controllerListenerName = ListenerName.forSecurityProtocol(extraControllerSecurityProtocol)
     val config = controllerServers.map { s =>
-      val listener = s.config.effectiveAdvertisedControllerListeners
+      val listener = s.config.effectiveAdvertisedControllerListeners.asScala
         .find(_.listener == controllerListenerName.value)
         .getOrElse(throw new IllegalArgumentException(s"Could not find listener with name $controllerListenerName"))
       Utils.formatAddress(listener.host, s.socketServer.boundPort(controllerListenerName))

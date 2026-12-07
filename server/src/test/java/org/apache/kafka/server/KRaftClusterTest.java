@@ -954,7 +954,7 @@ public class KRaftClusterTest {
                 .findFirst()
                 .get();
             var port = controller.socketServer().boundPort(
-                ListenerName.normalised(controller.config().controllerListeners().head().listener()));
+                ListenerName.normalised(controller.config().controllerListeners().get(0).listener()));
 
             // shutdown active controller
             controller.shutdown();
