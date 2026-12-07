@@ -465,7 +465,7 @@ public class LogLoader {
                 LogSegment.RecoveryResult recoveryResult;
                 try {
                     recoveryResult = recoverSegment(segment);
-                } catch (InvalidOffsetException | IOException ioe) {
+                } catch (InvalidOffsetException ioe) {
                     long startOffset = segment.baseOffset();
                     logger.warn("Found invalid offset during recovery. Deleting the corrupt segment and creating an empty one with starting offset {}", startOffset);
                     recoveryResult = new LogSegment.RecoveryResult(segment.truncateTo(startOffset), OptionalLong.empty());

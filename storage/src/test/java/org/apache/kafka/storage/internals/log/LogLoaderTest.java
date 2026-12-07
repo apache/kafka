@@ -526,7 +526,7 @@ public class LogLoaderTest {
         for (File file : logFiles) {
             try (FileRecords records = FileRecords.open(file, false)) {
                 for (RecordBatch batch : records.batches()) {
-                    for (Record record : batch) {
+                    for (Record record : TestUtils.records(batch)) {
                         if (record.hasKey() && record.hasValue())
                             keys.add(Long.parseLong(Utils.utf8(record.key())));
                     }
