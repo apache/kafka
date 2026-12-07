@@ -33,7 +33,6 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 
-import static org.apache.kafka.common.utils.Utils.filterMap;
 import static org.apache.kafka.common.utils.Utils.union;
 
 /**
@@ -51,11 +50,6 @@ class Tasks implements TasksRegistry {
     private final Map<TaskId, StreamTask> activeTasksPerId = new TreeMap<>();
     private final Map<TaskId, StandbyTask> standbyTasksPerId = new TreeMap<>();
 
-    // Tasks may have been assigned for a NamedTopology that is not yet known by this host. When that occurs we stash
-    // these unknown tasks until either the corresponding NamedTopology is added and we can create them at last, or
-    // we receive a new assignment and they are revoked from the thread.
-    private final Map<TaskId, Set<TopicPartition>> pendingActiveTasksToCreate = new HashMap<>();
-    private final Map<TaskId, Set<TopicPartition>> pendingStandbyTasksToCreate = new HashMap<>();
     private final Set<Task> pendingTasksToInit = new HashSet<>();
     private final Set<Task> pendingTasksToClose = new HashSet<>();
     private final Set<TaskId> failedTaskIds = new HashSet<>();
@@ -64,42 +58,6 @@ class Tasks implements TasksRegistry {
 
     Tasks(final LogContext logContext) {
         this.log = logContext.logger(getClass());
-    }
-
-    @Override
-    public void clearPendingTasksToCreate() {
-        pendingActiveTasksToCreate.clear();
-        pendingStandbyTasksToCreate.clear();
-    }
-
-    @Override
-    public Map<TaskId, Set<TopicPartition>> drainPendingActiveTasksForTopologies(final Set<String> currentTopologies) {
-        final Map<TaskId, Set<TopicPartition>> pendingActiveTasksForTopologies =
-            filterMap(pendingActiveTasksToCreate, t -> currentTopologies.contains(t.getKey().topologyName()));
-
-        pendingActiveTasksToCreate.keySet().removeAll(pendingActiveTasksForTopologies.keySet());
-
-        return pendingActiveTasksForTopologies;
-    }
-
-    @Override
-    public Map<TaskId, Set<TopicPartition>> drainPendingStandbyTasksForTopologies(final Set<String> currentTopologies) {
-        final Map<TaskId, Set<TopicPartition>> pendingActiveTasksForTopologies =
-            filterMap(pendingStandbyTasksToCreate, t -> currentTopologies.contains(t.getKey().topologyName()));
-
-        pendingStandbyTasksToCreate.keySet().removeAll(pendingActiveTasksForTopologies.keySet());
-
-        return pendingActiveTasksForTopologies;
-    }
-
-    @Override
-    public void addPendingActiveTasksToCreate(final Map<TaskId, Set<TopicPartition>> pendingTasks) {
-        pendingActiveTasksToCreate.putAll(pendingTasks);
-    }
-
-    @Override
-    public void addPendingStandbyTasksToCreate(final Map<TaskId, Set<TopicPartition>> pendingTasks) {
-        pendingStandbyTasksToCreate.putAll(pendingTasks);
     }
 
     @Override
@@ -207,7 +165,6 @@ class Tasks implements TasksRegistry {
         }
 
         activeTasksPerId.put(taskId, task);
-        pendingActiveTasksToCreate.remove(taskId);
         for (final TopicPartition topicPartition : task.inputPartitions()) {
             activeTasksPerPartition.put(topicPartition, task);
         }
@@ -298,8 +255,6 @@ class Tasks implements TasksRegistry {
     public synchronized void clear() {
         pendingTasksToInit.clear();
         pendingTasksToClose.clear();
-        pendingActiveTasksToCreate.clear();
-        pendingStandbyTasksToCreate.clear();
         activeTasksPerId.clear();
         standbyTasksPerId.clear();
         activeTasksPerPartition.clear();
@@ -393,11 +348,4 @@ class Tasks implements TasksRegistry {
         return getTask(taskId) != null;
     }
 
-    Map<TaskId, Set<TopicPartition>> pendingActiveTasksToCreate() {
-        return pendingActiveTasksToCreate;
-    }
-
-    Map<TaskId, Set<TopicPartition>> pendingStandbyTasksToCreate() {
-        return pendingStandbyTasksToCreate;
-    }
 }

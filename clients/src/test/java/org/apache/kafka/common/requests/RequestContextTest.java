@@ -33,14 +33,18 @@ import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -91,8 +95,43 @@ public class RequestContextTest {
         verifyUnsupportedApiVersionsRequestSerde(context, requestBuffer, correlationId);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testSerdeLatestApiVersionRequest(boolean enableUnstableLastVersion) throws Exception {
+        int correlationId = 23423;
+        short latestVersion = ApiKeys.API_VERSIONS.latestVersion();
+        short latestEnabledVersion = ApiKeys.API_VERSIONS.latestVersion(enableUnstableLastVersion);
+
+        RequestHeader header = new RequestHeader(ApiKeys.API_VERSIONS, latestVersion, "", correlationId);
+        RequestContext context = new RequestContext(header, "0", InetAddress.getLocalHost(), Optional.empty(),
+                KafkaPrincipal.ANONYMOUS, new ListenerName("ssl"), SecurityProtocol.SASL_SSL, ClientInformation.EMPTY,
+                false, Optional.empty(), enableUnstableLastVersion);
+        assertEquals(latestVersion, context.requestVersion());
+
+        ApiVersionsRequest sent = new ApiVersionsRequest.Builder().build(latestVersion);
+        ByteBuffer requestBuffer = sent.serialize().buffer();
+
+        if (latestVersion == latestEnabledVersion) {
+            // The latest version is enabled, so the request is parsed as it was sent.
+            assertEquals(latestVersion, context.effectiveApiVersion());
+            ApiVersionsRequest request = (ApiVersionsRequest) context.parseRequest(requestBuffer).request;
+            assertFalse(request.hasUnsupportedRequestVersion());
+            assertEquals(latestVersion, request.version());
+        } else {
+            // The latest version is unstable and unstable versions are not enabled, so the request is
+            // treated as unsupported and the response only advertises the stable versions.
+            assertEquals(0, context.effectiveApiVersion());
+            verifyUnsupportedApiVersionsRequestSerde(context, requestBuffer, correlationId, latestEnabledVersion);
+        }
+    }
+
     private void verifyUnsupportedApiVersionsRequestSerde(RequestContext context, ByteBuffer requestBuffer,
                                                           int correlationId) throws Exception {
+        verifyUnsupportedApiVersionsRequestSerde(context, requestBuffer, correlationId, ApiKeys.API_VERSIONS.latestVersion());
+    }
+
+    private void verifyUnsupportedApiVersionsRequestSerde(RequestContext context, ByteBuffer requestBuffer,
+                                                          int correlationId, short expectedMaxVersion) throws Exception {
         RequestAndSize requestAndSize = context.parseRequest(requestBuffer);
         assertInstanceOf(ApiVersionsRequest.class, requestAndSize.request);
         ApiVersionsRequest request = (ApiVersionsRequest) requestAndSize.request;
@@ -107,20 +146,20 @@ public class RequestContextTest {
         responseBuffer.flip();
         responseBuffer.getInt(); // strip off the size
 
-        verifyUnsupportedApiVersionsResponse(responseBuffer, correlationId);
+        verifyUnsupportedApiVersionsResponse(responseBuffer, correlationId, expectedMaxVersion);
         verifyUnsupportedApiVersionsResponse(
             context.buildResponseEnvelopePayload(request.getErrorResponse(0, Errors.UNSUPPORTED_VERSION.exception())),
-            correlationId);
+            correlationId, expectedMaxVersion);
     }
 
-    private void verifyUnsupportedApiVersionsResponse(ByteBuffer responseBuffer, int correlationId) {
+    private void verifyUnsupportedApiVersionsResponse(ByteBuffer responseBuffer, int correlationId, short expectedMaxVersion) {
         ResponseHeader responseHeader = ResponseHeader.parse(responseBuffer, (short) 0);
         assertEquals(correlationId, responseHeader.correlationId());
 
         ApiVersionsResponse response = (ApiVersionsResponse) AbstractResponse.parseResponse(ApiKeys.API_VERSIONS,
             new ByteBufferAccessor(responseBuffer), (short) 0);
         assertEquals(Errors.UNSUPPORTED_VERSION.code(), response.data().errorCode());
-        assertEquals(ApiKeys.API_VERSIONS.latestVersion(),
+        assertEquals(expectedMaxVersion,
             response.data().apiKeys().find(ApiKeys.API_VERSIONS.id).maxVersion());
         assertEquals(0, responseBuffer.remaining());
     }

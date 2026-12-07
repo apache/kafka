@@ -476,6 +476,8 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
      *     to Long.MAX_VALUE, as there's no need to send a heartbeat.</li>
      *     <li>If the member cannot send a heartbeat due to either exponential backoff, it will
      *     return the remaining time left on the backoff timer.</li>
+     *     <li>If a heartbeat request is in flight and the heartbeat timer has expired, it will
+     *     return the retry backoff.</li>
      *     <li>If the member's heartbeat timer has not expired, It will return the remaining time
      *     left on the heartbeat timer.</li>
      *     <li>If the member can send a heartbeat, the timer is set to the current heartbeat interval.</li>
@@ -668,19 +670,50 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
         final long requestGeneration = heartbeatGeneration;
         NetworkClientDelegate.UnsentRequest request = makeHeartbeatRequest(currentTimeMs);
         return request.whenComplete((response, exception) -> {
-            if (response != null) {
-                metricsManager.recordRequestLatency(response.requestLatencyMs());
-            }
-            if (requestGeneration != heartbeatGeneration) {
-                return;
-            }
-            long completionTimeMs = request.handler().completionTimeMs();
-            if (response != null) {
-                onResponse((StreamsGroupHeartbeatResponse) response.responseBody(), completionTimeMs);
-            } else {
-                onFailure(exception, completionTimeMs);
+            // Preserve latency metrics even when the heartbeat belongs to an old generation.
+            final long completionTimeMs = request.handler().completionTimeMs();
+            try {
+                if (response != null) {
+                    metricsManager.recordRequestLatency(response.requestLatencyMs());
+                }
+                if (requestGeneration != heartbeatGeneration) {
+                    return;
+                }
+                if (response != null) {
+                    onResponse((StreamsGroupHeartbeatResponse) response.responseBody(), completionTimeMs);
+                } else {
+                    onFailure(exception, completionTimeMs);
+                }
+            } catch (Throwable t) {
+                if (requestGeneration == heartbeatGeneration) {
+                    onUnexpectedResponseHandlingError(t, completionTimeMs);
+                }
             }
         });
+    }
+
+    /**
+     * Handle an unexpected error thrown while handling a heartbeat response or a heartbeat request
+     * failure. This would be the case of a bug on the client or an unexpected/buggy response from the broker.
+     * The member transitions to {@link MemberState#FATAL} and the error is propagated to the application
+     * (just like any other fatal heartbeat error).
+     */
+    private void onUnexpectedResponseHandlingError(final Throwable error, final long currentTimeMs) {
+        final String errorMessage = "Unexpected error while handling StreamsGroupHeartbeatRequest";
+        logger.error(errorMessage, error);
+        try {
+            // Record the attempt as failed only if handling did not get to record it, so that the
+            // request is not left in flight.
+            if (heartbeatRequestState.requestInFlight()) {
+                heartbeatRequestState.onFailedAttempt(currentTimeMs);
+            }
+            heartbeatState.reset();
+            handleFatalFailure(new KafkaException(errorMessage, error));
+            membershipManager.onFatalHeartbeatFailure();
+        } catch (final Throwable t) {
+            logger.error("Unexpected error while failing the member after an unexpected error handling "
+                + "StreamsGroupHeartbeatRequest", t);
+        }
     }
 
     private NetworkClientDelegate.UnsentRequest makeHeartbeatRequest(final long currentTimeMs) {
