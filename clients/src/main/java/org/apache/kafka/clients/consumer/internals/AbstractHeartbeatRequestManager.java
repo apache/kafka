@@ -24,6 +24,7 @@ import org.apache.kafka.clients.consumer.internals.events.AsyncPollEvent;
 import org.apache.kafka.clients.consumer.internals.events.BackgroundEventHandler;
 import org.apache.kafka.clients.consumer.internals.events.ErrorEvent;
 import org.apache.kafka.clients.consumer.internals.metrics.HeartbeatMetricsManager;
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.errors.GroupAuthorizationException;
 import org.apache.kafka.common.errors.RetriableException;
 import org.apache.kafka.common.protocol.Errors;
@@ -114,7 +115,8 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
         this.maxPollIntervalMs = config.getInt(CommonClientConfigs.MAX_POLL_INTERVAL_MS_CONFIG);
         long retryBackoffMs = config.getLong(ConsumerConfig.RETRY_BACKOFF_MS_CONFIG);
         long retryBackoffMaxMs = config.getLong(ConsumerConfig.RETRY_BACKOFF_MAX_MS_CONFIG);
-        this.heartbeatRequestState = new HeartbeatRequestState(logContext, time, 0, retryBackoffMs,
+        int requestTimeoutMs = config.getInt(ConsumerConfig.REQUEST_TIMEOUT_MS_CONFIG);
+        this.heartbeatRequestState = new HeartbeatRequestState(logContext, time, requestTimeoutMs, retryBackoffMs,
                 retryBackoffMaxMs, RETRY_BACKOFF_JITTER);
         this.pollTimer = time.timer(maxPollIntervalMs);
         this.metricsManager = metricsManager;
@@ -152,6 +154,8 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
      *     to Long.MAX_VALUE, as there's no need to send a heartbeat.</li>
      *     <li>If the member cannot send a heartbeat due to either exponential backoff, it will
      *     return the remaining time left on the backoff timer.</li>
+     *     <li>If a heartbeat request is in flight and the heartbeat timer has expired, it will
+     *     return the retry backoff.</li>
      *     <li>If the member's heartbeat timer has not expired, It will return the remaining time
      *     left on the heartbeat timer.</li>
      *     <li>If the member can send a heartbeat, the timer is set to the current heartbeat interval.</li>
@@ -203,7 +207,7 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
      * Returns the {@link AbstractMembershipManager} that this request manager is using to track the state of the group.
      * This is provided so that the {@link ApplicationEventProcessor} can access the state for querying or updating.
      */
-    public abstract AbstractMembershipManager<R> membershipManager();
+    public abstract AbstractMembershipManager<R, ?> membershipManager();
 
     /**
      * @return the member should send leave heartbeat immediately or not
@@ -270,8 +274,7 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
         //   re-authentication failure).
         // - The member is FENCED (or STALE with the poll timer already reset) and waiting for the
         //   application thread to run assignment-release callbacks before rejoining.
-        // Return retryBackoffMs rather than the heartbeat interval, since the interval remains 0 until
-        // the first heartbeat response is received, which would also lead to busy-spinning.
+        // Wait a retry backoff to keep the application thread responsive without busy-spinning.
         if (coordinatorRequestManager.coordinator().isEmpty() || membershipManager().shouldSkipHeartbeat()) {
             return heartbeatRequestState.retryBackoffMs();
         }
@@ -318,14 +321,44 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
             return logResponse(request);
         else
             return request.whenComplete((response, exception) -> {
+                // Handle unexpected errors when processing a HB response, so that
+                // the member moves to a fatal state and the error reaches the application.
                 long completionTimeMs = request.handler().completionTimeMs();
-                if (response != null) {
-                    metricsManager.recordRequestLatency(response.requestLatencyMs());
-                    onResponse((R) response.responseBody(), completionTimeMs);
-                } else {
-                    onFailure(exception, completionTimeMs);
+                try {
+                    if (response != null) {
+                        metricsManager.recordRequestLatency(response.requestLatencyMs());
+                        onResponse((R) response.responseBody(), completionTimeMs);
+                    } else {
+                        onFailure(exception, completionTimeMs);
+                    }
+                } catch (Throwable t) {
+                    onUnexpectedResponseHandlingError(t, completionTimeMs);
                 }
             });
+    }
+
+    /**
+     * Handle an unexpected error thrown while handling a heartbeat response or a heartbeat request
+     * failure. This would be the case of a bug on the client or an unexpected/buggy response from the broker.
+     * The member transitions to {@link MemberState#FATAL} and the error is propagated to the application
+     * (just like any other fatal heartbeat error).
+     */
+    private void onUnexpectedResponseHandlingError(final Throwable error, final long currentTimeMs) {
+        String errorMessage = "Unexpected error while handling " + heartbeatRequestName();
+        logger.error(errorMessage, error);
+        try {
+            // Record the attempt as failed only if handling did not get to record it, so that the
+            // request is not left in flight.
+            if (heartbeatRequestState.requestInFlight()) {
+                heartbeatRequestState.onFailedAttempt(currentTimeMs);
+            }
+            resetHeartbeatState();
+            handleFatalFailure(new KafkaException(errorMessage, error));
+            membershipManager().onHeartbeatFailure(false);
+        } catch (Throwable t) {
+            logger.error("Unexpected error while failing the member after an unexpected error handling {}",
+                heartbeatRequestName(), t);
+        }
     }
 
     @SuppressWarnings("unchecked")

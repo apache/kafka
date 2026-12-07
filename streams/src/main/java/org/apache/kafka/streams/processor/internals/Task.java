@@ -203,6 +203,14 @@ public interface Task {
         return false;
     }
 
+    default long totalBytesBuffered() {
+        return 0L;
+    }
+
+    default Set<TopicPartition> getNonEmptyTopicPartitions() {
+        return Set.of();
+    }
+
     /**
      * @throws StreamsException fatal error, should close the thread
      */
@@ -255,10 +263,17 @@ public interface Task {
         return 0;
     }
 
+    default long maxStoreUncommittedBytes() {
+        return 0;
+    }
+
     default boolean commitRequested() {
         return false;
     }
 
+    default Set<TopicPartition> partitionsForOffsetReset() {
+        return Set.of();
+    }
 
     // IQ related methods
 

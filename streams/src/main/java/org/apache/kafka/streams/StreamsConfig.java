@@ -149,7 +149,7 @@ import static org.apache.kafka.common.config.ConfigDef.parseType;
  *   <li>{@link ConsumerConfig#ALLOW_AUTO_CREATE_TOPICS_CONFIG "allow.auto.create.topics"} (false) - Consumers will never trigger automatic topic creation</li>
  *   <li>{@link ConsumerConfig#GROUP_PROTOCOL_CONFIG "group.protocol"} as a consumer config, e.g. {@code consumer.group.protocol} (classic) -
  *       Streams ignores it; to select the rebalance protocol, set the Streams config {@link #GROUP_PROTOCOL_CONFIG "group.protocol"} instead</li>
- *   <li>{@link CommonClientConfigs#BOOTSTRAP_RESOLVE_TIMEOUT_MS_CONFIG "bootstrap.resolve.timeout.ms"} (0) - All clients created by Streams
+ *   <li>{@link ConsumerConfig#BOOTSTRAP_RESOLVE_TIMEOUT_MS_CONFIG "bootstrap.resolve.timeout.ms"} (0) - All clients created by Streams
  *       will always resolve bootstrap servers synchronously</li>
  * </ul>
  *
@@ -415,6 +415,12 @@ public class StreamsConfig extends AbstractConfig {
     public static final String UPGRADE_FROM_43 = UpgradeFromValues.UPGRADE_FROM_43.toString();
 
     /**
+     * Config value for parameter {@link #UPGRADE_FROM_CONFIG "upgrade.from"} for upgrading an application from version {@code 4.4.x}.
+     */
+    @SuppressWarnings("WeakerAccess")
+    public static final String UPGRADE_FROM_44 = UpgradeFromValues.UPGRADE_FROM_44.toString();
+
+    /**
      * Config value for parameter {@link #PROCESSING_GUARANTEE_CONFIG "processing.guarantee"} for at-least-once processing guarantees.
      */
     @SuppressWarnings("WeakerAccess")
@@ -463,8 +469,10 @@ public class StreamsConfig extends AbstractConfig {
     @SuppressWarnings("WeakerAccess")
     public static final String BOOTSTRAP_SERVERS_CONFIG = CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG;
 
-    /** {@code buffered.records.per.partition} */
+    /** {@code buffered.records.per.partition}
+     * @deprecated Since 4.5. Use {@link #INPUT_BUFFER_MAX_BYTES_CONFIG "input.buffer.max.bytes"} instead. */
     @SuppressWarnings("WeakerAccess")
+    @Deprecated
     public static final String BUFFERED_RECORDS_PER_PARTITION_CONFIG = "buffered.records.per.partition";
     @Deprecated
     public static final String BUFFERED_RECORDS_PER_PARTITION_DOC = "Maximum number of records to buffer per partition.";
@@ -565,7 +573,7 @@ public class StreamsConfig extends AbstractConfig {
     static final String DSL_STORE_SUPPLIERS_CLASS_DOC = "Defines which store implementations to plug in to DSL operators. Must implement the <code>org.apache.kafka.streams.state.DslStoreSuppliers</code> interface.";
     static final Class<?> DSL_STORE_SUPPLIERS_CLASS_DEFAULT = BuiltInDslStoreSuppliers.RocksDBDslStoreSuppliers.class;
 
-    /** {@code dsl.store.suppliers.class } */
+    /** {@code dsl.store.format } */
     public static final String DSL_STORE_FORMAT_CONFIG = "dsl.store.format";
     public static final String DSL_STORE_FORMAT_DEFAULT = "DEFAULT";
     public static final String DSL_STORE_FORMAT_HEADERS = "HEADERS";
@@ -582,6 +590,22 @@ public class StreamsConfig extends AbstractConfig {
     @SuppressWarnings("WeakerAccess")
     public static final String DEFAULT_VALUE_SERDE_CLASS_CONFIG = "default.value.serde";
     private static final String DEFAULT_VALUE_SERDE_CLASS_DOC = "Default serializer / deserializer class for value that implements the <code>org.apache.kafka.common.serialization.Serde</code> interface. ";
+
+    /** {@code default.list.key.serde.inner} */
+    @SuppressWarnings("WeakerAccess")
+    public static final String DEFAULT_LIST_KEY_SERDE_INNER_CLASS_CONFIG = CommonClientConfigs.DEFAULT_LIST_KEY_SERDE_INNER_CLASS;
+
+    /** {@code default.list.value.serde.inner} */
+    @SuppressWarnings("WeakerAccess")
+    public static final String DEFAULT_LIST_VALUE_SERDE_INNER_CLASS_CONFIG = CommonClientConfigs.DEFAULT_LIST_VALUE_SERDE_INNER_CLASS;
+
+    /** {@code default.list.key.serde.type} */
+    @SuppressWarnings("WeakerAccess")
+    public static final String DEFAULT_LIST_KEY_SERDE_TYPE_CLASS_CONFIG = CommonClientConfigs.DEFAULT_LIST_KEY_SERDE_TYPE_CLASS;
+
+    /** {@code default.list.value.serde.type} */
+    @SuppressWarnings("WeakerAccess")
+    public static final String DEFAULT_LIST_VALUE_SERDE_TYPE_CLASS_CONFIG = CommonClientConfigs.DEFAULT_LIST_VALUE_SERDE_TYPE_CLASS;
 
     /** {@code default.timestamp.extractor} */
     @SuppressWarnings("WeakerAccess")
@@ -626,6 +650,11 @@ public class StreamsConfig extends AbstractConfig {
             "If a custom deserialization/production or processing exception handler is set, this parameter is ignored for this handler.\n" +
             "Note: This configuration applies only to regular stream processing tasks. It does not apply to global state store updates (global threads).";
 
+    /** {@code input.buffer.max.bytes} */
+    @SuppressWarnings("WeakerAccess")
+    public static final String INPUT_BUFFER_MAX_BYTES_CONFIG = "input.buffer.max.bytes";
+    private static final String INPUT_BUFFER_MAX_BYTES_DOC = "Maximum bytes of records to buffer across all threads";
+
     /** {@code log.summary.interval.ms} */
     public static final String LOG_SUMMARY_INTERVAL_MS_CONFIG = "log.summary.interval.ms";
     private static final String LOG_SUMMARY_INTERVAL_MS_DOC = "The output interval in milliseconds for logging summary information.\n" +
@@ -650,7 +679,7 @@ public class StreamsConfig extends AbstractConfig {
 
     /** {@code max.warmup.replicas} */
     public static final String MAX_WARMUP_REPLICAS_CONFIG = "max.warmup.replicas";
-    private static final String MAX_WARMUP_REPLICAS_DOC = "The maximum number of warmup replicas (extra standbys beyond the configured num.standbys) that can be assigned at once for the purpose of keeping " +
+    private static final String MAX_WARMUP_REPLICAS_DOC = "The maximum number of warmup replicas (extra standbys beyond the configured num.standby.replicas) that can be assigned at once for the purpose of keeping " +
                                                               " the task available on one instance while it is warming up on another instance it has been reassigned to. Used to throttle how much extra broker " +
                                                               " traffic and cluster state can be used for high availability. Must be at least 1." +
                                                               "Note that one warmup replica corresponds to one Stream Task. Furthermore, note that each warmup replica can only be promoted to an active task " +
@@ -785,6 +814,18 @@ public class StreamsConfig extends AbstractConfig {
     @SuppressWarnings("WeakerAccess")
     public static final String RETRY_BACKOFF_MS_CONFIG = CommonClientConfigs.RETRY_BACKOFF_MS_CONFIG;
 
+    /** {@code metadata.recovery.strategy} */
+    @SuppressWarnings("WeakerAccess")
+    public static final String METADATA_RECOVERY_STRATEGY_CONFIG = CommonClientConfigs.METADATA_RECOVERY_STRATEGY_CONFIG;
+
+    /** {@code metadata.recovery.rebootstrap.trigger.ms} */
+    @SuppressWarnings("WeakerAccess")
+    public static final String METADATA_RECOVERY_REBOOTSTRAP_TRIGGER_MS_CONFIG = CommonClientConfigs.METADATA_RECOVERY_REBOOTSTRAP_TRIGGER_MS_CONFIG;
+
+    /** {@code metadata.cluster.check.enable} */
+    @SuppressWarnings("WeakerAccess")
+    public static final String METADATA_CLUSTER_CHECK_ENABLE_CONFIG = CommonClientConfigs.METADATA_CLUSTER_CHECK_ENABLE_CONFIG;
+
     /** {@code rocksdb.config.setter} */
     @SuppressWarnings("WeakerAccess")
     public static final String ROCKSDB_CONFIG_SETTER_CLASS_CONFIG = "rocksdb.config.setter";
@@ -824,7 +865,9 @@ public class StreamsConfig extends AbstractConfig {
     private static final String STATESTORE_UNCOMMITTED_MAX_BYTES_DOC =
         "The maximum number of uncommitted bytes across all transactional state stores on this " +
         "application instance before an early commit is triggered, regardless of commit.interval.ms. " +
-        "The limit is divided equally across the configured number of stream threads, and the global state thread," +
+        "The check adds the uncommitted bytes of the largest single state store to the total, " +
+        "because the commit of a store can need that much extra memory. " +
+        "The limit is divided equally across the configured number of stream threads, and the global state thread, " +
         "if the topology has any global stores. Set to -1 to disable. Default is 67108864 (64 MB).";
     private static final long STATESTORE_UNCOMMITTED_MAX_BYTES_DEFAULT = 67_108_864L;
 
@@ -980,6 +1023,12 @@ public class StreamsConfig extends AbstractConfig {
                     atLeast(-1),
                     Importance.LOW,
                     STATESTORE_UNCOMMITTED_MAX_BYTES_DOC)
+            .define(INPUT_BUFFER_MAX_BYTES_CONFIG,
+                    Type.LONG,
+                    512 * 1024 * 1024L,
+                    atLeast(0),
+                    Importance.MEDIUM,
+                    INPUT_BUFFER_MAX_BYTES_DOC)
             .define(CLIENT_ID_CONFIG,
                     Type.STRING,
                     "",
@@ -996,22 +1045,22 @@ public class StreamsConfig extends AbstractConfig {
                     null,
                     Importance.MEDIUM,
                     DEFAULT_KEY_SERDE_CLASS_DOC)
-            .define(CommonClientConfigs.DEFAULT_LIST_KEY_SERDE_INNER_CLASS,
+            .define(DEFAULT_LIST_KEY_SERDE_INNER_CLASS_CONFIG,
                     Type.CLASS,
                     null,
                     Importance.MEDIUM,
                     CommonClientConfigs.DEFAULT_LIST_KEY_SERDE_INNER_CLASS_DOC)
-            .define(CommonClientConfigs.DEFAULT_LIST_VALUE_SERDE_INNER_CLASS,
+            .define(DEFAULT_LIST_VALUE_SERDE_INNER_CLASS_CONFIG,
                     Type.CLASS,
                     null,
                     Importance.MEDIUM,
                     CommonClientConfigs.DEFAULT_LIST_VALUE_SERDE_INNER_CLASS_DOC)
-            .define(CommonClientConfigs.DEFAULT_LIST_KEY_SERDE_TYPE_CLASS,
+            .define(DEFAULT_LIST_KEY_SERDE_TYPE_CLASS_CONFIG,
                     Type.CLASS,
                     null,
                     Importance.MEDIUM,
                     CommonClientConfigs.DEFAULT_LIST_KEY_SERDE_TYPE_CLASS_DOC)
-            .define(CommonClientConfigs.DEFAULT_LIST_VALUE_SERDE_TYPE_CLASS,
+            .define(DEFAULT_LIST_VALUE_SERDE_TYPE_CLASS_CONFIG,
                     Type.CLASS,
                     null,
                     Importance.MEDIUM,
@@ -1302,20 +1351,20 @@ public class StreamsConfig extends AbstractConfig {
                     atLeast(0),
                     Importance.LOW,
                     CommonClientConfigs.REQUEST_TIMEOUT_MS_DOC)
-            .define(CommonClientConfigs.METADATA_RECOVERY_STRATEGY_CONFIG,
+            .define(METADATA_RECOVERY_STRATEGY_CONFIG,
                     Type.STRING,
                     CommonClientConfigs.DEFAULT_METADATA_RECOVERY_STRATEGY,
                     ConfigDef.CaseInsensitiveValidString
                     .in(Utils.enumOptions(MetadataRecoveryStrategy.class)),
                     Importance.LOW,
                     CommonClientConfigs.METADATA_RECOVERY_STRATEGY_DOC)
-            .define(CommonClientConfigs.METADATA_RECOVERY_REBOOTSTRAP_TRIGGER_MS_CONFIG,
+            .define(METADATA_RECOVERY_REBOOTSTRAP_TRIGGER_MS_CONFIG,
                     Type.LONG,
                     CommonClientConfigs.DEFAULT_METADATA_RECOVERY_REBOOTSTRAP_TRIGGER_MS,
                     atLeast(0),
                     Importance.LOW,
                     CommonClientConfigs.METADATA_RECOVERY_REBOOTSTRAP_TRIGGER_MS_DOC)
-            .define(CommonClientConfigs.METADATA_CLUSTER_CHECK_ENABLE_CONFIG,
+            .define(METADATA_CLUSTER_CHECK_ENABLE_CONFIG,
                     Type.BOOLEAN,
                     true,
                     Importance.LOW,
