@@ -31,7 +31,7 @@ import java.util.OptionalLong;
  * many records otherwise. Newer versions (magic versions 2 and above) will generally contain many records
  * regardless of compression.
  */
-public interface RecordBatch extends Iterable<Record> {
+public interface RecordBatch {
 
     /**
      * The "magic" values
@@ -63,6 +63,15 @@ public interface RecordBatch extends Iterable<Record> {
      * first created by the producer.
      */
     int NO_PARTITION_LEADER_EPOCH = -1;
+
+    /**
+     * The number of batches per producer id and partition whose metadata the broker retains for duplicate
+     * detection. Once this many batches have been appended after a batch, a retry of that batch is no longer
+     * recognised as a duplicate and fails with {@code OUT_OF_ORDER_SEQUENCE_NUMBER}. The idempotent producer
+     * therefore caps {@code max.in.flight.requests.per.connection} at this value, and does not assign sequences
+     * to new batches while that could push its oldest in-flight batch out of this window.
+     */
+    int NUM_BATCHES_RETAINED_PER_PRODUCER = 5;
 
     /**
      * Check whether the checksum of this batch is correct.
@@ -229,7 +238,7 @@ public interface RecordBatch extends Iterable<Record> {
     /**
      * Return a streaming iterator which basically delays decompression of the record stream until the records
      * are actually asked for using {@link Iterator#next()}. If the message format does not support streaming
-     * iteration, then the normal iterator is returned. Either way, callers should ensure that the iterator is closed.
+     * iteration, then the records are decoded eagerly. Callers must close the iterator.
      *
      * @param decompressionBufferSupplier The supplier of ByteBuffer(s) used for decompression if supported.
      *                                    For small record batches, allocating a potentially large buffer (64 KB for LZ4)

@@ -37,16 +37,20 @@ import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtensionContext;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.ArgumentsProvider;
 import org.junit.jupiter.params.provider.ArgumentsSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.InvocationTargetException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -59,6 +63,8 @@ import java.nio.channels.SelectionKey;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
+import java.security.Provider;
+import java.security.Security;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -90,6 +96,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -202,7 +209,7 @@ public class SslTransportLayerTest {
         args.sslClientConfigs.put(SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG, "HTTPS");
         createSelector(args.sslClientConfigs);
         InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
 
         NetworkTestUtils.checkClientConnection(selector, node, 100, 10);
         server.verifyAuthenticationMetrics(1, 0);
@@ -224,7 +231,7 @@ public class SslTransportLayerTest {
         args.sslClientConfigs.put(SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG, "HTTPS");
         createSelector(args.sslClientConfigs);
         InetSocketAddress addr = new InetSocketAddress("127.0.0.1", server.port());
-        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
 
         NetworkTestUtils.checkClientConnection(selector, node, 100, 10);
     }
@@ -258,7 +265,7 @@ public class SslTransportLayerTest {
         args.sslClientConfigs.put(SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG, "HTTPS");
         createSelector(args.sslClientConfigs);
         InetSocketAddress addr = new InetSocketAddress("127.0.0.1", server.port());
-        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
 
         NetworkTestUtils.waitForChannelClose(selector, node, ChannelState.State.AUTHENTICATION_FAILED);
     }
@@ -305,7 +312,7 @@ public class SslTransportLayerTest {
 
         createSelector(args.sslClientConfigs);
         InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
 
         NetworkTestUtils.checkClientConnection(selector, node, 100, 10);
     }
@@ -345,21 +352,21 @@ public class SslTransportLayerTest {
         String node = "1";
         args.sslClientConfigs.put(SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG, "");
         createSelector(args.sslClientConfigs);
-        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.checkClientConnection(selector, node, 100, 10);
 
         // Disable endpoint validation using null value, connection should succeed
         String node2 = "2";
         args.sslClientConfigs.put(SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG, null);
         createSelector(args.sslClientConfigs);
-        selector.connect(node2, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node2, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.checkClientConnection(selector, node2, 100, 10);
 
         // Connection should fail with endpoint validation enabled
         String node3 = "3";
         args.sslClientConfigs.put(SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG, "HTTPS");
         createSelector(args.sslClientConfigs);
-        selector.connect(node3, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node3, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.waitForChannelClose(selector, node3, ChannelState.State.AUTHENTICATION_FAILED);
         selector.close();
     }
@@ -392,14 +399,14 @@ public class SslTransportLayerTest {
 
         // Connect with client auth should work fine
         createSelector(args.sslClientConfigs);
-        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.checkClientConnection(selector, node, 100, 10);
         selector.close();
 
         // Remove client auth, so connection should fail
         CertStores.KEYSTORE_PROPS.forEach(args.sslClientConfigs::remove);
         createSelector(args.sslClientConfigs);
-        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.waitForChannelClose(selector, node, ChannelState.State.AUTHENTICATION_FAILED);
         selector.close();
         server.close();
@@ -410,7 +417,7 @@ public class SslTransportLayerTest {
 
         // Connect without client auth should work fine now
         createSelector(args.sslClientConfigs);
-        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.checkClientConnection(selector, node, 100, 10);
     }
 
@@ -638,7 +645,7 @@ public class SslTransportLayerTest {
         createSelector(args.sslClientConfigs);
 
         InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-        selector.connect("0", addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect("0", addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
 
         NetworkTestUtils.checkClientConnection(selector, "0", 10, 100);
         server.verifyAuthenticationMetrics(1, 0);
@@ -650,7 +657,7 @@ public class SslTransportLayerTest {
         args.sslClientConfigs.put(SslConfigs.SSL_ENABLED_PROTOCOLS_CONFIG, Collections.singletonList(tlsVersion));
         createSelector(args.sslClientConfigs);
         InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
 
         NetworkTestUtils.waitForChannelClose(selector, node, ChannelState.State.AUTHENTICATION_FAILED);
 
@@ -683,7 +690,7 @@ public class SslTransportLayerTest {
         server = createEchoServer(args, SecurityProtocol.SSL);
         createSelector(args.sslClientConfigs, 16384, 16384, 16384);
         InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-        selector.connect(node, addr, 102400, 102400);
+        selector.connect(node, addr, 102400, 102400, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.waitForChannelReady(selector, node);
         int messageSize = 1024 * 1024;
         String message = TestUtils.randomString(messageSize);
@@ -708,7 +715,7 @@ public class SslTransportLayerTest {
         server = createEchoServer(args, SecurityProtocol.SSL);
         createSelector(args.sslClientConfigs, 16384, 16384, 16384);
         InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-        selector.connect(node, addr, 102400, 102400);
+        selector.connect(node, addr, 102400, 102400, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.checkClientConnection(selector, node, 81920, 1);
 
         // Send a message of 80K. This is 5X as large as the socket buffer. It should take at least three selector.poll()
@@ -748,7 +755,7 @@ public class SslTransportLayerTest {
         server = createEchoServer(args, SecurityProtocol.SSL);
         createSelector(args.sslClientConfigs, 10, null, null);
         InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
 
         NetworkTestUtils.checkClientConnection(selector, node, 64000, 10);
     }
@@ -763,7 +770,7 @@ public class SslTransportLayerTest {
         server = createEchoServer(args, SecurityProtocol.SSL);
         createSelector(args.sslClientConfigs, null, 10, null);
         InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
 
         NetworkTestUtils.checkClientConnection(selector, node, 64000, 10);
     }
@@ -778,7 +785,7 @@ public class SslTransportLayerTest {
         server = createEchoServer(args, SecurityProtocol.SSL);
         createSelector(args.sslClientConfigs, null, null, 10);
         InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
 
         NetworkTestUtils.checkClientConnection(selector, node, 64000, 10);
     }
@@ -797,7 +804,7 @@ public class SslTransportLayerTest {
             String node = "0";
             server = createEchoServer(args, SecurityProtocol.SSL);
             InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-            selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+            selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
 
             String message = TestUtils.randomString(1024 * 1024);
             NetworkTestUtils.waitForChannelReady(selector, node);
@@ -911,7 +918,7 @@ public class SslTransportLayerTest {
             this.selector = new Selector(10000, new Metrics(), TIME, "MetricGroup", channelBuilder, new LogContext());
 
             InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-            selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+            selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
             for (int j = 0; j < 30; j++) {
                 selector.poll(1000L);
                 KafkaChannel channel = selector.channel(node);
@@ -958,7 +965,7 @@ public class SslTransportLayerTest {
             server.start();
             createSelector(args.sslClientConfigs);
             InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-            selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+            selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
 
             NetworkTestUtils.waitForChannelClose(selector, node, ChannelState.State.AUTHENTICATION_FAILED);
             server.close();
@@ -997,7 +1004,7 @@ public class SslTransportLayerTest {
         clientChannelBuilder.configure(args.sslClientConfigs);
         this.selector = new Selector(5000, new Metrics(), TIME, "MetricGroup", clientChannelBuilder, new LogContext());
         InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
 
         NetworkTestUtils.waitForChannelReady(selector, node);
         // `waitForChannelReady` waits for client-side channel to be ready. This is sufficient for other tests
@@ -1042,14 +1049,14 @@ public class SslTransportLayerTest {
         ListenerName listenerName = ListenerName.forSecurityProtocol(securityProtocol);
         ChannelBuilder serverChannelBuilder = ChannelBuilders.serverChannelBuilder(listenerName,
             true, securityProtocol, config, null, null, TIME, new LogContext(),
-            defaultApiVersionsSupplier());
+            defaultApiVersionsSupplier(), true);
         server = new NioEchoServer(listenerName, securityProtocol, config,
                 "localhost", serverChannelBuilder, null, TIME);
         server.start();
 
         this.selector = createSelector(args.sslClientConfigs, null, null, null);
         InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
-        selector.connect("0", addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect("0", addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.checkClientConnection(selector, "0", 100, 10);
     }
 
@@ -1066,7 +1073,7 @@ public class SslTransportLayerTest {
         ListenerName listenerName = ListenerName.forSecurityProtocol(securityProtocol);
         assertThrows(KafkaException.class, () -> ChannelBuilders.serverChannelBuilder(
             listenerName, true, securityProtocol, config,
-            null, null, TIME, new LogContext(), defaultApiVersionsSupplier()));
+            null, null, TIME, new LogContext(), defaultApiVersionsSupplier(), true));
     }
 
     /**
@@ -1081,7 +1088,7 @@ public class SslTransportLayerTest {
         ListenerName listenerName = ListenerName.forSecurityProtocol(securityProtocol);
         ChannelBuilder serverChannelBuilder = ChannelBuilders.serverChannelBuilder(listenerName,
             false, securityProtocol, config, null, null, TIME, new LogContext(),
-            defaultApiVersionsSupplier());
+            defaultApiVersionsSupplier(), true);
         server = new NioEchoServer(listenerName, securityProtocol, config,
                 "localhost", serverChannelBuilder, null, TIME);
         server.start();
@@ -1092,7 +1099,7 @@ public class SslTransportLayerTest {
         Selector oldClientSelector = createSelector(args.sslClientConfigs);
         // take responsibility for closing oldClientSelector, so that we can keep it alive concurrent with the new one.
         this.selector = null;
-        oldClientSelector.connect(oldNode, addr, BUFFER_SIZE, BUFFER_SIZE);
+        oldClientSelector.connect(oldNode, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.checkClientConnection(oldClientSelector, oldNode, 100, 10);
 
         CertStores newServerCertStores = certBuilder(true, "server", args.useInlinePem).addHostName("localhost").build();
@@ -1104,13 +1111,13 @@ public class SslTransportLayerTest {
         reconfigurableBuilder.reconfigure(newKeystoreConfigs);
 
         // Verify that new client with old truststore fails
-        oldClientSelector.connect("1", addr, BUFFER_SIZE, BUFFER_SIZE);
+        oldClientSelector.connect("1", addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.waitForChannelClose(oldClientSelector, "1", ChannelState.State.AUTHENTICATION_FAILED);
 
         // Verify that new client with new truststore can authenticate, send and receive
         args.sslClientConfigs = args.getTrustingConfig(args.clientCertStores, newServerCertStores);
         Selector newClientSelector = createSelector(args.sslClientConfigs);
-        newClientSelector.connect("2", addr, BUFFER_SIZE, BUFFER_SIZE);
+        newClientSelector.connect("2", addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.checkClientConnection(newClientSelector, "2", 100, 10);
 
         // Verify that old client continues to work
@@ -1128,7 +1135,7 @@ public class SslTransportLayerTest {
         verifyInvalidReconfigure(reconfigurableBuilder, missingStoreConfigs);
 
         // Verify that new connections continue to work with the server with previously configured keystore after failed reconfiguration
-        newClientSelector.connect("3", addr, BUFFER_SIZE, BUFFER_SIZE);
+        newClientSelector.connect("3", addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.checkClientConnection(newClientSelector, "3", 100, 10);
         // manually stop the oldClientSelector because the test harness doesn't manage it.
         oldClientSelector.close();
@@ -1142,7 +1149,7 @@ public class SslTransportLayerTest {
         ListenerName listenerName = ListenerName.forSecurityProtocol(securityProtocol);
         ChannelBuilder serverChannelBuilder = ChannelBuilders.serverChannelBuilder(listenerName,
             false, securityProtocol, config, null, null, TIME, new LogContext(),
-            defaultApiVersionsSupplier());
+            defaultApiVersionsSupplier(), true);
         server = new NioEchoServer(listenerName, securityProtocol, config,
             "localhost", serverChannelBuilder, null, TIME);
         server.start();
@@ -1150,7 +1157,7 @@ public class SslTransportLayerTest {
 
         Selector selector = createSelector(args.sslClientConfigs);
         String node1 = "1";
-        selector.connect(node1, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node1, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.checkClientConnection(selector, node1, 100, 10);
         selector.close();
 
@@ -1178,7 +1185,7 @@ public class SslTransportLayerTest {
         }
         selector = createSelector(args.sslClientConfigs);
         String node2 = "2";
-        selector.connect(node2, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node2, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.checkClientConnection(selector, node2, 100, 10);
 
         TestSslUtils.CertificateBuilder invalidBuilder = new TestSslUtils.CertificateBuilder().sanDnsNames("localhost");
@@ -1191,7 +1198,7 @@ public class SslTransportLayerTest {
         }
         verifyInvalidReconfigure(reconfigurableBuilder, invalidKeystoreConfigs);
         String node3 = "3";
-        selector.connect(node3, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node3, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.checkClientConnection(selector, node3, 100, 10);
     }
 
@@ -1208,7 +1215,7 @@ public class SslTransportLayerTest {
         ListenerName listenerName = ListenerName.forSecurityProtocol(securityProtocol);
         ChannelBuilder serverChannelBuilder = ChannelBuilders.serverChannelBuilder(listenerName,
             false, securityProtocol, config, null, null, TIME, new LogContext(),
-            defaultApiVersionsSupplier());
+            defaultApiVersionsSupplier(), true);
         server = new NioEchoServer(listenerName, securityProtocol, config,
                 "localhost", serverChannelBuilder, null, TIME);
         server.start();
@@ -1219,7 +1226,7 @@ public class SslTransportLayerTest {
         Selector oldClientSelector = createSelector(args.sslClientConfigs);
         // take responsibility for closing oldClientSelector, so that we can keep it alive concurrent with the new one.
         this.selector = null;
-        oldClientSelector.connect(oldNode, addr, BUFFER_SIZE, BUFFER_SIZE);
+        oldClientSelector.connect(oldNode, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.checkClientConnection(oldClientSelector, oldNode, 100, 10);
 
         CertStores newClientCertStores = certBuilder(true, "client", args.useInlinePem).addHostName("localhost").build();
@@ -1232,12 +1239,12 @@ public class SslTransportLayerTest {
         reconfigurableBuilder.reconfigure(newTruststoreConfigs);
 
         // Verify that new client with old truststore fails
-        oldClientSelector.connect("1", addr, BUFFER_SIZE, BUFFER_SIZE);
+        oldClientSelector.connect("1", addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.waitForChannelClose(oldClientSelector, "1", ChannelState.State.AUTHENTICATION_FAILED);
 
         // Verify that new client with new truststore can authenticate, send and receive
         Selector newClientSelector = createSelector(args.sslClientConfigs);
-        newClientSelector.connect("2", addr, BUFFER_SIZE, BUFFER_SIZE);
+        newClientSelector.connect("2", addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.checkClientConnection(newClientSelector, "2", 100, 10);
 
         // Verify that old client continues to work
@@ -1254,7 +1261,7 @@ public class SslTransportLayerTest {
         verifyInvalidReconfigure(reconfigurableBuilder, missingStoreConfigs);
 
         // Verify that new connections continue to work with the server with previously configured keystore after failed reconfiguration
-        newClientSelector.connect("3", addr, BUFFER_SIZE, BUFFER_SIZE);
+        newClientSelector.connect("3", addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.checkClientConnection(newClientSelector, "3", 100, 10);
         // manually stop the oldClientSelector because the test harness doesn't manage it.
         oldClientSelector.close();
@@ -1428,7 +1435,7 @@ public class SslTransportLayerTest {
         };
         channelBuilder.configure(args.sslClientConfigs);
         selector = new Selector(5000, new Metrics(), TIME, "MetricGroup", channelBuilder, new LogContext());
-        selector.connect(node, new InetSocketAddress("localhost", server.port()), BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, new InetSocketAddress("localhost", server.port()), BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.checkClientConnection(selector, node, 100, 10);
         FileChannel fileChannel = fileChannelReadableUpTo(3 * TRANSFER_SIZE, () -> -1);
 
@@ -1447,16 +1454,17 @@ public class SslTransportLayerTest {
      */
     private void assertEchoOfParts(SslTransportLayer layer, FileChannel fileChannel, int parts, int bufferSize, int fileSize) throws IOException {
         ByteBuffer expected = ByteBuffer.allocate(parts * (bufferSize + fileSize));
-        ByteBuffer[] buffers = new ByteBuffer[parts];
+        List<ByteBuffer> buffers = new ArrayList<>();
         for (int i = 0; i < parts; i++) {
-            buffers[i] = ByteBuffer.allocate(bufferSize + (i == 0 ? 4 : 0));
+            ByteBuffer buffer = ByteBuffer.allocate(bufferSize + (i == 0 ? 4 : 0));
             if (i == 0)
-                buffers[i].putInt(expected.capacity());
-            while (buffers[i].hasRemaining()) {
-                buffers[i].put((byte) i);
+                buffer.putInt(expected.capacity());
+            while (buffer.hasRemaining()) {
+                buffer.put((byte) i);
                 expected.put((byte) i);
             }
-            buffers[i].flip();
+            buffer.flip();
+            buffers.add(buffer);
             expected.put(fileContents((i + 1) * fileSize), i * fileSize, fileSize);
         }
 
@@ -1465,8 +1473,8 @@ public class SslTransportLayerTest {
         while (part < parts || layer.hasPendingWrites()) {
             layer.startWriteBatch();
             while (part < parts) {
-                layer.write(buffers[part]);
-                if (buffers[part].hasRemaining())
+                layer.write(buffers.get(part));
+                if (buffers.get(part).hasRemaining())
                     break;
                 fileBytesSent += (int) layer.transferFrom(fileChannel, (long) part * fileSize + fileBytesSent, fileSize - fileBytesSent);
                 if (fileBytesSent < fileSize)
@@ -1530,7 +1538,7 @@ public class SslTransportLayerTest {
         };
         channelBuilder.configure(args.sslClientConfigs);
         selector = new Selector(5000, new Metrics(), TIME, "MetricGroup", channelBuilder, new LogContext());
-        selector.connect(node, new InetSocketAddress("localhost", server.port()), BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, new InetSocketAddress("localhost", server.port()), BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.checkClientConnection(selector, node, 100, 10);
         record.set(true);
         return transportLayer.get();
@@ -1632,37 +1640,11 @@ public class SslTransportLayerTest {
      * @return the number of receives the client completed
      */
     private int receiveFromCloseNotifyPeer(Args args, ByteBuffer response, boolean muteOnReceive) throws Exception {
-        String node = "0";
-        String peerId = "peer";
-        AtomicReference<SSLEngine> peerEngine = new AtomicReference<>();
-        TestSslChannelBuilder peerChannelBuilder = new TestSslChannelBuilder(ConnectionMode.SERVER) {
-            @Override
-            protected TestSslTransportLayer newTransportLayer(String id, SelectionKey key, SSLEngine sslEngine)
-                    throws IOException {
-                peerEngine.set(sslEngine);
-                return super.newTransportLayer(id, key, sslEngine);
-            }
-        };
-        peerChannelBuilder.configure(args.sslServerConfigs);
-        try (ServerSocketChannel peerServer = ServerSocketChannel.open();
-             Selector peerSelector = new Selector(100 * 5000, new Metrics(), TIME, "PeerMetricGroup",
-                 peerChannelBuilder, new LogContext())) {
-            peerServer.bind(new InetSocketAddress("localhost", 0));
-            createSelector(args.sslClientConfigs);
-            selector.connect(node, new InetSocketAddress("localhost", peerServer.socket().getLocalPort()),
-                BUFFER_SIZE, BUFFER_SIZE);
-            SocketChannel peerChannel = peerServer.accept();
-            peerChannel.configureBlocking(false);
-            peerSelector.register(peerId, peerChannel);
-            TestUtils.waitForCondition(() -> {
-                selector.poll(10);
-                peerSelector.poll(10);
-                return selector.isChannelReady(node) && peerSelector.isChannelReady(peerId);
-            }, TestUtils.DEFAULT_MAX_WAIT_MS, 1, () -> "TLS handshake did not complete");
-
-            // Bypass the peer's transport layer so that the response and the close_notify go out in a single write
-            // and the TCP connection stays open. The peer selector is not polled again.
-            SSLEngine engine = peerEngine.get();
+        try (TlsServer server = new TlsServer(args.sslClientConfigs, args.sslServerConfigs, BUFFER_SIZE)) {
+            String node = server.node;
+            // Bypass the server's transport layer so that the response and the close_notify go out in a single write
+            // and the TCP connection stays open. The server selector is not polled again.
+            SSLEngine engine = server.serverEngine;
             ByteBuffer data = peerWrap(engine, response);
             engine.closeOutbound();
             ByteBuffer closeNotify = peerWrap(engine, ByteBuffer.allocate(0));
@@ -1670,7 +1652,7 @@ public class SslTransportLayerTest {
                 .put(data)
                 .put(closeNotify);
             both.flip();
-            peerWrite(peerChannel, both);
+            peerWrite(server.serverChannel, both);
 
             int completedReceives = 0;
             long disconnectedAfterMs = -1;
@@ -1700,6 +1682,448 @@ public class SslTransportLayerTest {
             assertTrue(disconnectedAfterMs < 5_000, "Disconnect took " + disconnectedAfterMs + " ms");
             return completedReceives;
         }
+    }
+
+    /**
+     * A client Selector, {@link #selector}, connected over TLS to a server whose SSL engine and socket a test drives
+     * directly once the handshake is done. The server's own Selector is not polled after the handshake. The client's
+     * socket uses the given receive buffer size, or the default with {@link Selectable#USE_DEFAULT_BUFFER_SIZE}.
+     */
+    private class TlsServer implements AutoCloseable {
+        final String node = "0";
+        final String serverId = "server";
+        final ServerSocketChannel serverSocketChannel;
+        final Selector serverSelector;
+        final SocketChannel serverChannel;
+        final SSLEngine serverEngine;
+        final SSLEngine clientEngine;
+        final SslTransportLayer clientTransportLayer;
+
+        TlsServer(Map<String, Object> clientConfigs, Map<String, Object> serverConfigs, int receiveBufferSize)
+                throws Exception {
+            AtomicReference<SSLEngine> serverEngine = new AtomicReference<>();
+            TestSslChannelBuilder serverChannelBuilder = new TestSslChannelBuilder(ConnectionMode.SERVER) {
+                @Override
+                protected TestSslTransportLayer newTransportLayer(String id, SelectionKey key, SSLEngine sslEngine)
+                        throws IOException {
+                    serverEngine.set(sslEngine);
+                    return super.newTransportLayer(id, key, sslEngine);
+                }
+            };
+            serverChannelBuilder.configure(serverConfigs);
+            AtomicReference<SSLEngine> clientEngine = new AtomicReference<>();
+            AtomicReference<SslTransportLayer> clientTransportLayer = new AtomicReference<>();
+            TestSslChannelBuilder clientChannelBuilder = new TestSslChannelBuilder(ConnectionMode.CLIENT) {
+                @Override
+                protected TestSslTransportLayer newTransportLayer(String id, SelectionKey key, SSLEngine sslEngine)
+                        throws IOException {
+                    clientEngine.set(sslEngine);
+                    TestSslTransportLayer transportLayer = super.newTransportLayer(id, key, sslEngine);
+                    clientTransportLayer.set(transportLayer);
+                    return transportLayer;
+                }
+            };
+            clientChannelBuilder.configure(clientConfigs);
+            selector = new Selector(100 * 5000, new Metrics(), TIME, "MetricGroup", clientChannelBuilder, new LogContext());
+            serverSocketChannel = ServerSocketChannel.open();
+            serverSelector = new Selector(100 * 5000, new Metrics(), TIME, "ServerMetricGroup", serverChannelBuilder,
+                new LogContext());
+            try {
+                serverSocketChannel.bind(new InetSocketAddress("localhost", 0));
+                selector.connect(node, new InetSocketAddress("localhost", serverSocketChannel.socket().getLocalPort()),
+                    BUFFER_SIZE, receiveBufferSize, NetworkTestUtils.CLIENT_INSTANCE_ID);
+                serverChannel = serverSocketChannel.accept();
+                serverChannel.configureBlocking(false);
+                serverSelector.register(serverId, serverChannel);
+                TestUtils.waitForCondition(() -> {
+                    selector.poll(10);
+                    serverSelector.poll(10);
+                    return selector.isChannelReady(node) && serverSelector.isChannelReady(serverId);
+                }, TestUtils.DEFAULT_MAX_WAIT_MS, 1, () -> "TLS handshake did not complete");
+            } catch (Throwable e) {
+                try {
+                    close();
+                } catch (Exception closeException) {
+                    e.addSuppressed(closeException);
+                }
+                throw e;
+            }
+            this.serverEngine = serverEngine.get();
+            this.clientEngine = clientEngine.get();
+            this.clientTransportLayer = clientTransportLayer.get();
+        }
+
+        @Override
+        public void close() throws IOException {
+            serverSelector.close();
+            serverSocketChannel.close();
+        }
+    }
+
+    /**
+     * Reads records written by a real TLS engine of each provider. A read that fills dst at the end of one record goes on
+     * to unwrap the next ones: BouncyCastle and Conscrypt report an application buffer size of exactly 16 KiB, so a full
+     * record fills appReadBuffer completely, and the read must leave the next record buffered rather than unwrap it into
+     * no room. SunJSSE reports a larger application buffer size.
+     */
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("sslProvidersAndProtocols")
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    public void testReadFullRecordsAfterDstIsFullWithProvider(String sslProvider, String tlsProtocol) throws Exception {
+        byte[] small = TestUtils.randomBytes(100);
+        byte[] full = TestUtils.randomBytes(16384);
+        byte[] last = TestUtils.randomBytes(1);
+        withTlsServer(sslProvider, tlsProtocol, server -> {
+            SslTransportLayer transportLayer = writeRecordsFromServer(server, false, small, full, last);
+            ByteBuffer dst = ByteBuffer.allocate(small.length);
+            assertEquals(small.length, transportLayer.read(dst));
+            assertArrayEquals(small, dst.array());
+            assertTrue(transportLayer.hasBytesBuffered(), "The full and last records should still be buffered");
+
+            ByteBuffer rest = ByteBuffer.allocate(full.length + last.length);
+            assertEquals(rest.capacity(), readFully(transportLayer, rest));
+            assertArrayEquals(full, Arrays.copyOfRange(rest.array(), 0, full.length));
+            assertArrayEquals(last, Arrays.copyOfRange(rest.array(), full.length, rest.capacity()));
+        });
+    }
+
+    /**
+     * Once dst is full, a record that has room in appReadBuffer after the plaintext dst had no room for is unwrapped by
+     * the same read, without the engine overflowing.
+     */
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("sslProvidersAndProtocols")
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    public void testReadRecordWithRoomAfterDstIsFullWithProvider(String sslProvider, String tlsProtocol) throws Exception {
+        byte[] full = TestUtils.randomBytes(16384);
+        byte[] last = TestUtils.randomBytes(1);
+        withTlsServer(sslProvider, tlsProtocol, server -> {
+            SslTransportLayer transportLayer = writeRecordsFromServer(server, false, full, last);
+            // Leaves 100 bytes of the full record in appReadBuffer, with room for the last record.
+            ByteBuffer dst = ByteBuffer.allocate(full.length - 100);
+            assertEquals(dst.capacity(), transportLayer.read(dst));
+            assertEquals(0, transportLayer.netReadBuffer().position(), "The last record should have been unwrapped");
+
+            ByteBuffer rest = ByteBuffer.allocate(100 + last.length);
+            assertEquals(rest.capacity(), transportLayer.read(rest));
+            assertArrayEquals(full, concat(dst.array(), Arrays.copyOfRange(rest.array(), 0, 100)));
+            assertArrayEquals(last, Arrays.copyOfRange(rest.array(), 100, rest.capacity()));
+        });
+    }
+
+    /**
+     * A close_notify behind a record that does not have room in appReadBuffer once dst is full is read by a later read,
+     * which reports the end of the stream once the data before it has been read.
+     */
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("sslProvidersAndProtocols")
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    public void testReadCloseNotifyAfterRecordWithoutRoomWithProvider(String sslProvider, String tlsProtocol) throws Exception {
+        byte[] small = TestUtils.randomBytes(100);
+        byte[] full = TestUtils.randomBytes(16384);
+        withTlsServer(sslProvider, tlsProtocol, server -> {
+            SslTransportLayer transportLayer = writeRecordsFromServer(server, true, small, full);
+            ByteBuffer dst = ByteBuffer.allocate(small.length);
+            assertEquals(small.length, transportLayer.read(dst));
+            assertArrayEquals(small, dst.array());
+            assertTrue(transportLayer.hasBytesBuffered(), "The full record should still be buffered");
+            if (server.clientEngine.getSession().getApplicationBufferSize() == 16384)
+                assertFalse(server.clientEngine.isInboundDone(), "The close_notify should not have been read yet");
+
+            ByteBuffer rest = ByteBuffer.allocate(full.length);
+            assertEquals(full.length, readFully(transportLayer, rest));
+            assertArrayEquals(full, rest.array());
+            assertThrows(EOFException.class, () -> readFully(transportLayer, ByteBuffer.allocate(1)));
+        });
+    }
+
+    @FunctionalInterface
+    private interface TlsServerTest {
+        void run(TlsServer server) throws Exception;
+    }
+
+    /**
+     * Runs the test with a client and a server that use the given SSL provider and protocol.
+     */
+    private void withTlsServer(String sslProvider, String tlsProtocol, TlsServerTest test) throws Exception {
+        List<String> registered = registerSslProvider(sslProvider);
+        try {
+            Args args = new Args(tlsProtocol, false);
+            args.sslServerConfigs.put(SslConfigs.SSL_PROVIDER_CONFIG, sslProvider);
+            args.sslClientConfigs.put(SslConfigs.SSL_PROVIDER_CONFIG, sslProvider);
+            // The default receive buffer holds all the records a test writes, so its first read gets them all.
+            try (TlsServer server = new TlsServer(args.sslClientConfigs, args.sslServerConfigs,
+                    Selectable.USE_DEFAULT_BUFFER_SIZE)) {
+                test.run(server);
+            }
+        } finally {
+            registered.forEach(Security::removeProvider);
+        }
+    }
+
+    /**
+     * Writes each message as its own records from the server, then a close_notify if closeOutbound is set, and returns the
+     * client's transport layer once they have all arrived, so that its first read from the socket gets them all.
+     */
+    private static SslTransportLayer writeRecordsFromServer(TlsServer server, boolean closeOutbound, byte[]... messages)
+            throws Exception {
+        SSLEngine serverEngine = server.serverEngine;
+        ByteBuffer records = ByteBuffer.allocate((messages.length + 2) * serverEngine.getSession().getPacketBufferSize());
+        for (byte[] message : messages) {
+            ByteBuffer src = ByteBuffer.wrap(message);
+            while (src.hasRemaining())
+                assertEquals(SSLEngineResult.Status.OK, serverEngine.wrap(src, records).getStatus());
+        }
+        if (closeOutbound) {
+            serverEngine.closeOutbound();
+            while (!serverEngine.isOutboundDone())
+                serverEngine.wrap(ByteBuffer.allocate(0), records);
+        }
+        records.flip();
+        int size = records.remaining();
+        peerWrite(server.serverChannel, records);
+
+        SslTransportLayer transportLayer = server.clientTransportLayer;
+        InputStream clientInput = transportLayer.socketChannel().socket().getInputStream();
+        TestUtils.waitForCondition(() -> clientInput.available() >= size, "The records did not arrive");
+        return transportLayer;
+    }
+
+    private static int readFully(SslTransportLayer transportLayer, ByteBuffer dst) throws IOException {
+        int read = 0;
+        for (int i = 0; dst.hasRemaining(); i++) {
+            assertTrue(i < 100, "Read did not complete");
+            read += transportLayer.read(dst);
+        }
+        return read;
+    }
+
+    private static byte[] concat(byte[] first, byte[] second) {
+        byte[] result = Arrays.copyOf(first, first.length + second.length);
+        System.arraycopy(second, 0, result, first.length, second.length);
+        return result;
+    }
+
+    private static Stream<Arguments> sslProvidersAndProtocols() {
+        return Stream.of("SunJSSE", "BCJSSE", "Conscrypt")
+                .flatMap(provider -> Stream.of(Arguments.of(provider, "TLSv1.2"), Arguments.of(provider, "TLSv1.3")));
+    }
+
+    /**
+     * Registers the provider at the lowest priority, so that it is only used where a test names it, and returns the
+     * names of the providers it added, for the test to remove. BouncyCastle and Conscrypt are only runtime dependencies
+     * of the tests, so they are loaded reflectively. Conscrypt has no native library for some platforms.
+     */
+    private static List<String> registerSslProvider(String sslProvider) throws ReflectiveOperationException {
+        List<Provider> providers = new ArrayList<>();
+        if (sslProvider.equals("BCJSSE")) {
+            providers.add(newProvider("org.bouncycastle.jce.provider.BouncyCastleProvider"));
+            providers.add(newProvider("org.bouncycastle.jsse.provider.BouncyCastleJsseProvider"));
+        } else if (sslProvider.equals("Conscrypt")) {
+            Class<?> conscrypt = Class.forName("org.conscrypt.Conscrypt");
+            boolean available;
+            try {
+                available = (Boolean) conscrypt.getMethod("isAvailable").invoke(null);
+            } catch (InvocationTargetException e) {
+                available = false;
+            }
+            assumeTrue(available, "Conscrypt has no native library for this platform");
+            providers.add((Provider) conscrypt.getMethod("newProvider").invoke(null));
+        }
+        List<String> added = new ArrayList<>();
+        for (Provider provider : providers) {
+            if (Security.getProvider(provider.getName()) == null) {
+                Security.addProvider(provider);
+                added.add(provider.getName());
+            }
+        }
+        return added;
+    }
+
+    private static Provider newProvider(String className) throws ReflectiveOperationException {
+        return (Provider) Class.forName(className).getConstructor().newInstance();
+    }
+
+    /**
+     * Some providers (BouncyCastle, Conscrypt) report an application buffer size of exactly 16 KiB, so a full TLS record
+     * fills appReadBuffer completely. An engine may still overflow on a record whose header says it fits, if it wants
+     * more room than the record's length, as this one wants the whole application buffer size. A read that filled dst
+     * must then stop there rather than fail as if appReadBuffer were too small.
+     */
+    @Test
+    public void testReadWithApplicationBufferSizeEqualToMaxRecordSize() throws IOException {
+        int appBufferSize = 16384;
+        int netRecordSize = 100;
+        int records = 3;
+
+        SSLEngine sslEngine = mock(SSLEngine.class);
+        // Each record is netRecordSize bytes of ciphertext, its index followed by zeros, so that its header's length is 0 and
+        // it fits in any room left in appReadBuffer, and decrypts to appBufferSize bytes of its index.
+        when(sslEngine.unwrap(any(ByteBuffer.class), any(ByteBuffer.class))).then(invocation -> {
+            ByteBuffer src = invocation.getArgument(0);
+            ByteBuffer dst = invocation.getArgument(1);
+            if (src.remaining() < netRecordSize)
+                return new SSLEngineResult(SSLEngineResult.Status.BUFFER_UNDERFLOW, SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING, 0, 0);
+            if (dst.remaining() < appBufferSize)
+                return new SSLEngineResult(SSLEngineResult.Status.BUFFER_OVERFLOW, SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING, 0, 0);
+            byte index = src.get(src.position());
+            src.position(src.position() + netRecordSize);
+            for (int i = 0; i < appBufferSize; i++)
+                dst.put(index);
+            return new SSLEngineResult(SSLEngineResult.Status.OK, SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING, netRecordSize, appBufferSize);
+        });
+        byte[] netData = new byte[records * netRecordSize];
+        for (int record = 0; record < records; record++)
+            netData[record * netRecordSize] = (byte) record;
+        SslTransportLayer sslTransportLayer = newReadyTransportLayer(sslEngine, appBufferSize, netData);
+
+        // The first record is copied into dst, which it fills exactly, and the second fills appReadBuffer, then the third
+        // overflows and stays buffered.
+        ByteBuffer dst = ByteBuffer.allocate(appBufferSize);
+        assertEquals(appBufferSize, sslTransportLayer.read(dst));
+        assertTrue(sslTransportLayer.hasBytesBuffered());
+
+        ByteBuffer rest = ByteBuffer.allocate((records - 1) * appBufferSize);
+        assertEquals(rest.capacity(), sslTransportLayer.read(rest));
+        assertFalse(sslTransportLayer.hasBytesBuffered());
+
+        for (int i = 0; i < appBufferSize; i++)
+            assertEquals(0, dst.get(i));
+        for (int i = 0; i < rest.capacity(); i++)
+            assertEquals(1 + i / appBufferSize, rest.get(i));
+    }
+
+    /**
+     * An engine that overflows into an empty application buffer of the session's application buffer size has
+     * misreported that size, and unwrapping again can never make progress.
+     */
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD) // fails rather than hangs on a busy loop
+    public void testReadFailsWhenEngineOverflowsEmptyApplicationBuffer() throws IOException {
+        int appBufferSize = 16384;
+        SSLEngine sslEngine = mock(SSLEngine.class);
+        // Fails the read if it keeps unwrapping rather than throwing, before the mock's invocations exhaust the heap.
+        AtomicInteger unwraps = new AtomicInteger();
+        when(sslEngine.unwrap(any(ByteBuffer.class), any(ByteBuffer.class))).then(invocation -> {
+            if (unwraps.incrementAndGet() > 1000)
+                fail("The read keeps unwrapping into an empty application buffer that overflows");
+            return new SSLEngineResult(SSLEngineResult.Status.BUFFER_OVERFLOW, SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING, 0, 0);
+        });
+        SslTransportLayer sslTransportLayer = newReadyTransportLayer(sslEngine, appBufferSize, new byte[100]);
+
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> sslTransportLayer.read(ByteBuffer.allocate(appBufferSize)));
+        assertTrue(e.getMessage().contains("empty application buffer"), e.getMessage());
+    }
+
+    /**
+     * An engine that overflows into an empty appReadBuffer after the session's application buffer size grew is
+     * unwrapped again into appReadBuffer grown to that size.
+     */
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    public void testReadRetriesWhenEmptyApplicationBufferGrowsOnOverflow() throws IOException {
+        int initialAppBufferSize = 1024;
+        int appBufferSize = 16384;
+        int netRecordSize = 100;
+        SSLEngine sslEngine = mock(SSLEngine.class);
+        // The record is netRecordSize bytes of zeros, whose header's length is 0, and decrypts to appBufferSize bytes of 7.
+        when(sslEngine.unwrap(any(ByteBuffer.class), any(ByteBuffer.class))).then(invocation -> {
+            ByteBuffer src = invocation.getArgument(0);
+            ByteBuffer dst = invocation.getArgument(1);
+            if (src.remaining() < netRecordSize)
+                return new SSLEngineResult(SSLEngineResult.Status.BUFFER_UNDERFLOW, SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING, 0, 0);
+            if (dst.remaining() < appBufferSize)
+                return new SSLEngineResult(SSLEngineResult.Status.BUFFER_OVERFLOW, SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING, 0, 0);
+            src.position(src.position() + netRecordSize);
+            for (int i = 0; i < appBufferSize; i++)
+                dst.put((byte) 7);
+            return new SSLEngineResult(SSLEngineResult.Status.OK, SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING, netRecordSize, appBufferSize);
+        });
+        SslTransportLayer sslTransportLayer = newReadyTransportLayer(sslEngine, initialAppBufferSize, appBufferSize,
+                new byte[netRecordSize]);
+        assertEquals(initialAppBufferSize, sslTransportLayer.appReadBuffer().capacity());
+
+        ByteBuffer dst = ByteBuffer.allocate(appBufferSize);
+        assertEquals(appBufferSize, sslTransportLayer.read(dst));
+        assertEquals(appBufferSize, sslTransportLayer.appReadBuffer().capacity());
+        for (int i = 0; i < appBufferSize; i++)
+            assertEquals(7, dst.get(i));
+    }
+
+    /**
+     * Nothing reads appReadBuffer during the handshake, so an engine that overflows it during the handshake without the
+     * session's application buffer size growing can never make progress.
+     */
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD) // fails rather than hangs on a busy loop
+    public void testHandshakeFailsWhenEngineOverflowsApplicationBuffer() throws IOException {
+        int appBufferSize = 16384;
+        SSLEngine sslEngine = mock(SSLEngine.class);
+        SSLSession sslSession = mock(SSLSession.class);
+        when(sslEngine.getSession()).thenReturn(sslSession);
+        when(sslSession.getApplicationBufferSize()).thenReturn(appBufferSize);
+        when(sslSession.getPacketBufferSize()).thenReturn(appBufferSize + 325);
+        when(sslEngine.getHandshakeStatus()).thenReturn(SSLEngineResult.HandshakeStatus.NEED_UNWRAP);
+        // Fails the handshake if it keeps unwrapping rather than throwing, before the mock's invocations exhaust the heap.
+        AtomicInteger unwraps = new AtomicInteger();
+        when(sslEngine.unwrap(any(ByteBuffer.class), any(ByteBuffer.class))).then(invocation -> {
+            if (unwraps.incrementAndGet() > 1000)
+                fail("The handshake keeps unwrapping into an application buffer that overflows");
+            return new SSLEngineResult(SSLEngineResult.Status.BUFFER_OVERFLOW, SSLEngineResult.HandshakeStatus.NEED_UNWRAP, 0, 0);
+        });
+        SelectionKey selectionKey = mock(SelectionKey.class);
+        when(selectionKey.channel()).thenReturn(mock(SocketChannel.class));
+        SslTransportLayer sslTransportLayer = new SslTransportLayer("test-channel", selectionKey, sslEngine,
+                mock(ChannelMetadataRegistry.class));
+
+        IllegalStateException e = assertThrows(IllegalStateException.class, sslTransportLayer::handshake);
+        assertTrue(e.getMessage().contains("Buffer overflow during handshake"), e.getMessage());
+    }
+
+    /**
+     * Returns a transport layer past its handshake whose session reports the given application buffer size, and whose
+     * socket delivers netData on the first read and nothing after.
+     */
+    private static SslTransportLayer newReadyTransportLayer(SSLEngine sslEngine, int appBufferSize, byte[] netData)
+            throws IOException {
+        return newReadyTransportLayer(sslEngine, appBufferSize, appBufferSize, netData);
+    }
+
+    /**
+     * Returns a transport layer past its handshake whose session reported initialAppBufferSize as its application buffer
+     * size during the handshake, and appBufferSize after it, and whose socket delivers netData on the first read and
+     * nothing after.
+     */
+    private static SslTransportLayer newReadyTransportLayer(SSLEngine sslEngine, int initialAppBufferSize,
+                                                            int appBufferSize, byte[] netData) throws IOException {
+        SSLSession sslSession = mock(SSLSession.class);
+        when(sslEngine.getSession()).thenReturn(sslSession);
+        when(sslSession.getApplicationBufferSize()).thenReturn(initialAppBufferSize, appBufferSize);
+        when(sslSession.getPacketBufferSize()).thenReturn(appBufferSize + 325);
+        when(sslSession.getProtocol()).thenReturn("TLSv1.3");
+
+        SocketChannel socketChannel = mock(SocketChannel.class);
+        SelectionKey selectionKey = mock(SelectionKey.class);
+        when(selectionKey.channel()).thenReturn(socketChannel);
+        AtomicBoolean delivered = new AtomicBoolean();
+        when(socketChannel.read(any(ByteBuffer.class))).then(invocation -> {
+            if (delivered.getAndSet(true))
+                return 0;
+            ((ByteBuffer) invocation.getArgument(0)).put(netData);
+            return netData.length;
+        });
+
+        SslTransportLayer sslTransportLayer = spy(new SslTransportLayer(
+                "test-channel",
+                selectionKey,
+                sslEngine,
+                mock(ChannelMetadataRegistry.class)
+        ));
+        sslTransportLayer.startHandshake(); // to initialize the buffers
+        sslTransportLayer.netReadBuffer().clear();
+        doReturn(true).when(sslTransportLayer).ready();
+        return sslTransportLayer;
     }
 
     private static ByteBuffer peerWrap(SSLEngine engine, ByteBuffer src) throws Exception {
@@ -1750,7 +2174,7 @@ public class SslTransportLayerTest {
         createSelector(args.sslClientConfigs);
         InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
         String node = "0";
-        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.checkClientConnection(selector, node, 100, 10);
     }
 
@@ -1763,7 +2187,7 @@ public class SslTransportLayerTest {
         createSelector(args.sslClientConfigs);
         InetSocketAddress addr = new InetSocketAddress("localhost", server.port());
         String node = "0";
-        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.waitForChannelClose(selector, node, ChannelState.State.AUTHENTICATION_FAILED, pollDelayMs);
         server.verifyAuthenticationMetrics(0, 1);
     }
