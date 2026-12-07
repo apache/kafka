@@ -1108,6 +1108,108 @@ public class PartitionChangeBuilderTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testEligibleLeaderReplicas_CompletedReassignmentExcludesRemovedReplicas(boolean lastKnownLeaderEnabled) {
+        short version = 2;
+        // Reassign {0, 1, 2, 3} to {0, 3, 4, 5}. Replica 1 is in the ELR and replica 2 is in the ISR, and both are removed.
+        PartitionRegistration partition = new PartitionRegistration.Builder()
+            .setReplicas(new int[] {0, 3, 4, 5, 1, 2})
+            .setDirectories(DirectoryId.unassignedArray(6))
+            .setIsr(new int[] {2, 3, 4})
+            .setElr(new int[] {0, 1})
+            .setRemovingReplicas(new int[] {1, 2})
+            .setAddingReplicas(new int[] {4, 5})
+            .setLeader(3)
+            .setLeaderRecoveryState(LeaderRecoveryState.RECOVERED)
+            .setLeaderEpoch(100)
+            .setPartitionEpoch(200)
+            .build();
+        Uuid topicId = Uuid.fromString("FbrrdcfiR-KC2CPSTHaJrg");
+        // Min ISR is 4.
+        PartitionChangeBuilder builder = new PartitionChangeBuilder(partition, topicId, 0, r -> true,
+                metadataVersionForPartitionChangeRecordVersion(version), 4, isElrEnabled(version))
+            .setDefaultDirProvider(DEFAULT_DIR_PROVIDER)
+            .setUseLastKnownLeaderInBalancedRecovery(lastKnownLeaderEnabled);
+
+        // Replica 5 joins the ISR, so the reassignment completes. The new ISR {3, 4, 5} is still below the min ISR.
+        builder.setTargetIsrWithBrokerStates(AlterPartitionRequest.newIsrToSimpleNewIsrWithBrokerEpochs(List.of(2, 3, 4, 5)));
+
+        // The removed replicas delete their logs, so only replica 0 stays in the ELR.
+        ApiMessageAndVersion expectedRecord = new ApiMessageAndVersion(
+            new PartitionChangeRecord()
+                .setTopicId(topicId)
+                .setPartitionId(0)
+                .setIsr(List.of(3, 4, 5))
+                .setLeader(3)
+                .setReplicas(List.of(0, 3, 4, 5))
+                .setRemovingReplicas(List.of())
+                .setAddingReplicas(List.of())
+                .setDirectories(List.of(DirectoryId.UNASSIGNED, DirectoryId.UNASSIGNED, DirectoryId.UNASSIGNED,
+                    DirectoryId.UNASSIGNED))
+                .setEligibleLeaderReplicas(List.of(0))
+                .setLeaderRecoveryState(LeaderRecoveryState.NO_CHANGE),
+            version
+        );
+        assertEquals(Optional.of(expectedRecord), builder.build());
+        partition = partition.merge((PartitionChangeRecord) builder.build().get().message());
+        assertArrayEquals(new int[]{0}, partition.elr, partition.toString());
+        assertArrayEquals(new int[]{}, partition.lastKnownElr, partition.toString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testEligibleLeaderReplicas_RevertedReassignmentExcludesRemovedReplicas(boolean lastKnownLeaderEnabled) {
+        short version = 2;
+        // Revert the reassignment of {0, 1, 2} to {0, 3, 4}. Replica 3 is in the ISR and replica 4 is in the ELR,
+        // and both are removed.
+        PartitionRegistration partition = new PartitionRegistration.Builder()
+            .setReplicas(new int[] {0, 3, 4, 1, 2})
+            .setDirectories(DirectoryId.unassignedArray(5))
+            .setIsr(new int[] {0, 3})
+            .setElr(new int[] {2, 4})
+            .setRemovingReplicas(new int[] {1, 2})
+            .setAddingReplicas(new int[] {3, 4})
+            .setLeader(0)
+            .setLeaderRecoveryState(LeaderRecoveryState.RECOVERED)
+            .setLeaderEpoch(100)
+            .setPartitionEpoch(200)
+            .build();
+        PartitionReassignmentRevert revert = new PartitionReassignmentRevert(partition);
+        assertEquals(List.of(0, 1, 2), revert.replicas());
+        assertEquals(List.of(0), revert.isr());
+        Uuid topicId = Uuid.fromString("FbrrdcfiR-KC2CPSTHaJrg");
+        // Min ISR is 3.
+        PartitionChangeBuilder builder = new PartitionChangeBuilder(partition, topicId, 0, r -> true,
+                metadataVersionForPartitionChangeRecordVersion(version), 3, isElrEnabled(version))
+            .setDefaultDirProvider(DEFAULT_DIR_PROVIDER)
+            .setUseLastKnownLeaderInBalancedRecovery(lastKnownLeaderEnabled)
+            .setTargetIsr(revert.isr())
+            .setTargetReplicas(revert.replicas())
+            .setTargetRemoving(List.of())
+            .setTargetAdding(List.of());
+
+        // The removed replicas delete their logs, so only replica 2 stays in the ELR.
+        ApiMessageAndVersion expectedRecord = new ApiMessageAndVersion(
+            new PartitionChangeRecord()
+                .setTopicId(topicId)
+                .setPartitionId(0)
+                .setIsr(List.of(0))
+                .setLeader(0)
+                .setReplicas(List.of(0, 1, 2))
+                .setRemovingReplicas(List.of())
+                .setAddingReplicas(List.of())
+                .setDirectories(List.of(DirectoryId.UNASSIGNED, DirectoryId.UNASSIGNED, DirectoryId.UNASSIGNED))
+                .setEligibleLeaderReplicas(List.of(2))
+                .setLeaderRecoveryState(LeaderRecoveryState.NO_CHANGE),
+            version
+        );
+        assertEquals(Optional.of(expectedRecord), builder.build());
+        partition = partition.merge((PartitionChangeRecord) builder.build().get().message());
+        assertArrayEquals(new int[]{2}, partition.elr, partition.toString());
+        assertArrayEquals(new int[]{}, partition.lastKnownElr, partition.toString());
+    }
+
     @Test
     public void testKeepsDirectoriesAfterReassignment() {
         PartitionRegistration registration = new PartitionRegistration.Builder().
@@ -1352,6 +1454,37 @@ public class PartitionChangeBuilderTest {
         PartitionChangeBuilder builder = new PartitionChangeBuilder(partition, topicId, 0, r -> r != 3,
                 metadataVersionForPartitionChangeRecordVersion(version), 3, true)
             .setElection(Election.PREFERRED)
+            .setDefaultDirProvider(DEFAULT_DIR_PROVIDER)
+            .setUseLastKnownLeaderInBalancedRecovery(true);
+
+        builder.setTargetIsr(List.of());
+
+        // No change to the partition.
+        assertEquals(Optional.empty(), builder.build());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Election.class)
+    public void testEligibleLeaderReplicas_RemovedLastKnownLeaderIsNotElected(Election type) {
+        short version = 2;
+        // Broker 5 was the last known leader, and it is removed from the partition.
+        PartitionRegistration partition = new PartitionRegistration.Builder()
+            .setReplicas(new int[] {1, 2, 3, 4})
+            .setDirectories(DirectoryId.unassignedArray(4))
+            .setIsr(new int[] {})
+            .setElr(new int[] {})
+            .setLastKnownElr(new int[] {5})
+            .setLeader(-1)
+            .setLeaderRecoveryState(LeaderRecoveryState.RECOVERED)
+            .setLeaderEpoch(100)
+            .setPartitionEpoch(200)
+            .build();
+        Uuid topicId = Uuid.fromString("FbrrdcfiR-KC2CPSTHaJrg");
+
+        // Only broker 5 is online.
+        PartitionChangeBuilder builder = new PartitionChangeBuilder(partition, topicId, 0, r -> r == 5,
+                metadataVersionForPartitionChangeRecordVersion(version), 3, true)
+            .setElection(type)
             .setDefaultDirProvider(DEFAULT_DIR_PROVIDER)
             .setUseLastKnownLeaderInBalancedRecovery(true);
 
