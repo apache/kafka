@@ -112,16 +112,28 @@ public class SaslConfigs {
     public static final String SASL_LOGIN_CONNECT_TIMEOUT_MS = "sasl.login.connect.timeout.ms";
     public static final int DEFAULT_SASL_LOGIN_CONNECT_TIMEOUT_MS = 10000;
     public static final String SASL_LOGIN_CONNECT_TIMEOUT_MS_DOC = "The (optional) value in milliseconds for the external authentication provider connection timeout."
+            + " A default value of " + DEFAULT_SASL_LOGIN_CONNECT_TIMEOUT_MS + " (10 seconds) is used if no value is specified."
+            + " The value must be non-negative; a value of 0 disables the timeout (unlimited wait)."
+            + " Because login retries are bounded by sasl.login.retry.backoff.max.ms, and that window includes time spent on the HTTP request,"
+            + " a full timeout can exhaust the default retry window before another attempt is made. Raise sasl.login.retry.backoff.max.ms"
+            + " when retries after a timeout are needed."
             + OAUTHBEARER_NOTE;
 
     public static final String SASL_LOGIN_READ_TIMEOUT_MS = "sasl.login.read.timeout.ms";
     public static final int DEFAULT_SASL_LOGIN_READ_TIMEOUT_MS = 10000;
     public static final String SASL_LOGIN_READ_TIMEOUT_MS_DOC = "The (optional) value in milliseconds for the external authentication provider read timeout."
+            + " A default value of " + DEFAULT_SASL_LOGIN_READ_TIMEOUT_MS + " (10 seconds) is used if no value is specified."
+            + " The value must be non-negative; a value of 0 disables the timeout (unlimited wait)."
+            + " Because login retries are bounded by sasl.login.retry.backoff.max.ms, and that window includes time spent on the HTTP request,"
+            + " a full timeout can exhaust the default retry window before another attempt is made. Raise sasl.login.retry.backoff.max.ms"
+            + " when retries after a timeout are needed."
             + OAUTHBEARER_NOTE;
 
     private static final String LOGIN_EXPONENTIAL_BACKOFF_NOTE = " Login uses an exponential backoff algorithm with an initial wait based on the"
             + " sasl.login.retry.backoff.ms setting and will double in wait length between attempts up to a maximum wait length specified by the"
-            + " sasl.login.retry.backoff.max.ms setting."
+            + " sasl.login.retry.backoff.max.ms setting. The retry window includes time spent executing each login attempt, so a long-running"
+            + " attempt (for example one that reaches sasl.login.connect.timeout.ms or sasl.login.read.timeout.ms) can consume the window"
+            + " before another attempt is scheduled."
             + OAUTHBEARER_NOTE;
 
     public static final String SASL_LOGIN_RETRY_BACKOFF_MAX_MS = "sasl.login.retry.backoff.max.ms";
@@ -401,8 +413,8 @@ public class SaslConfigs {
                 .define(SaslConfigs.SASL_CLIENT_CALLBACK_HANDLER_CLASS, ConfigDef.Type.CLASS, null, ConfigDef.Importance.MEDIUM, SaslConfigs.SASL_CLIENT_CALLBACK_HANDLER_CLASS_DOC)
                 .define(SaslConfigs.SASL_LOGIN_CALLBACK_HANDLER_CLASS, ConfigDef.Type.CLASS, null, ConfigDef.Importance.MEDIUM, SaslConfigs.SASL_LOGIN_CALLBACK_HANDLER_CLASS_DOC)
                 .define(SaslConfigs.SASL_LOGIN_CLASS, ConfigDef.Type.CLASS, null, ConfigDef.Importance.MEDIUM, SaslConfigs.SASL_LOGIN_CLASS_DOC)
-                .define(SaslConfigs.SASL_LOGIN_CONNECT_TIMEOUT_MS, ConfigDef.Type.INT, DEFAULT_SASL_LOGIN_CONNECT_TIMEOUT_MS, ConfigDef.Importance.LOW, SASL_LOGIN_CONNECT_TIMEOUT_MS_DOC)
-                .define(SaslConfigs.SASL_LOGIN_READ_TIMEOUT_MS, ConfigDef.Type.INT, DEFAULT_SASL_LOGIN_READ_TIMEOUT_MS, ConfigDef.Importance.LOW, SASL_LOGIN_READ_TIMEOUT_MS_DOC)
+                .define(SaslConfigs.SASL_LOGIN_CONNECT_TIMEOUT_MS, ConfigDef.Type.INT, DEFAULT_SASL_LOGIN_CONNECT_TIMEOUT_MS, Range.atLeast(0), ConfigDef.Importance.LOW, SASL_LOGIN_CONNECT_TIMEOUT_MS_DOC)
+                .define(SaslConfigs.SASL_LOGIN_READ_TIMEOUT_MS, ConfigDef.Type.INT, DEFAULT_SASL_LOGIN_READ_TIMEOUT_MS, Range.atLeast(0), ConfigDef.Importance.LOW, SASL_LOGIN_READ_TIMEOUT_MS_DOC)
                 .define(SaslConfigs.SASL_LOGIN_RETRY_BACKOFF_MAX_MS, ConfigDef.Type.LONG, DEFAULT_SASL_LOGIN_RETRY_BACKOFF_MAX_MS, ConfigDef.Importance.LOW, SASL_LOGIN_RETRY_BACKOFF_MAX_MS_DOC)
                 .define(SaslConfigs.SASL_LOGIN_RETRY_BACKOFF_MS, ConfigDef.Type.LONG, DEFAULT_SASL_LOGIN_RETRY_BACKOFF_MS, ConfigDef.Importance.LOW, SASL_LOGIN_RETRY_BACKOFF_MS_DOC)
                 .define(SaslConfigs.SASL_OAUTHBEARER_JWT_RETRIEVER_CLASS, ConfigDef.Type.CLASS, DEFAULT_SASL_OAUTHBEARER_JWT_RETRIEVER_CLASS, ConfigDef.Importance.MEDIUM, SASL_OAUTHBEARER_JWT_RETRIEVER_CLASS_DOC)

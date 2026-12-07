@@ -17,6 +17,7 @@
 package org.apache.kafka.common.security.oauthbearer.internals.secured;
 
 import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.security.oauthbearer.JwtRetriever;
 import org.apache.kafka.common.security.oauthbearer.JwtRetrieverException;
@@ -125,10 +126,22 @@ public class HttpJwtRetriever implements JwtRetriever {
         this.loginRetryBackoffMaxMs = cu.validateLong(SASL_LOGIN_RETRY_BACKOFF_MAX_MS);
         // The timeouts are normally defaulted by the config definition, but the configs can also come from a plain
         // map (for example in tools), so fall back to the documented defaults to never wait indefinitely.
-        Integer connectTimeoutMs = cu.validateInteger(SASL_LOGIN_CONNECT_TIMEOUT_MS, false);
-        this.loginConnectTimeoutMs = connectTimeoutMs != null ? connectTimeoutMs : DEFAULT_SASL_LOGIN_CONNECT_TIMEOUT_MS;
-        Integer readTimeoutMs = cu.validateInteger(SASL_LOGIN_READ_TIMEOUT_MS, false);
-        this.loginReadTimeoutMs = readTimeoutMs != null ? readTimeoutMs : DEFAULT_SASL_LOGIN_READ_TIMEOUT_MS;
+        this.loginConnectTimeoutMs = validateTimeoutMs(
+            SASL_LOGIN_CONNECT_TIMEOUT_MS,
+            cu.validateInteger(SASL_LOGIN_CONNECT_TIMEOUT_MS, false),
+            DEFAULT_SASL_LOGIN_CONNECT_TIMEOUT_MS);
+        this.loginReadTimeoutMs = validateTimeoutMs(
+            SASL_LOGIN_READ_TIMEOUT_MS,
+            cu.validateInteger(SASL_LOGIN_READ_TIMEOUT_MS, false),
+            DEFAULT_SASL_LOGIN_READ_TIMEOUT_MS);
+    }
+
+    private static int validateTimeoutMs(String name, Integer configuredTimeoutMs, int defaultTimeoutMs) {
+        int timeoutMs = configuredTimeoutMs != null ? configuredTimeoutMs : defaultTimeoutMs;
+        if (timeoutMs < 0) {
+            throw new ConfigException(name, timeoutMs, "Login timeout values must be non-negative");
+        }
+        return timeoutMs;
     }
 
     // visible for testing

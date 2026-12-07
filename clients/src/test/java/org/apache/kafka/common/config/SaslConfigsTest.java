@@ -49,6 +49,30 @@ public class SaslConfigsTest {
     }
 
     @Test
+    public void testSaslLoginTimeoutZeroIsValid() {
+        Map<Object, Object> props = new HashMap<>();
+        props.put(SaslConfigs.SASL_LOGIN_CONNECT_TIMEOUT_MS, "0");
+        props.put(SaslConfigs.SASL_LOGIN_READ_TIMEOUT_MS, "0");
+        Map<String, Object> vals = new ConfigDef().withClientSaslSupport().parse(props);
+        assertEquals(0, vals.get(SaslConfigs.SASL_LOGIN_CONNECT_TIMEOUT_MS));
+        assertEquals(0, vals.get(SaslConfigs.SASL_LOGIN_READ_TIMEOUT_MS));
+    }
+
+    @Test
+    public void testSaslLoginConnectTimeoutRejectsNegative() {
+        Map<Object, Object> props = new HashMap<>();
+        props.put(SaslConfigs.SASL_LOGIN_CONNECT_TIMEOUT_MS, "-1");
+        assertThrows(ConfigException.class, () -> new ConfigDef().withClientSaslSupport().parse(props));
+    }
+
+    @Test
+    public void testSaslLoginReadTimeoutRejectsNegative() {
+        Map<Object, Object> props = new HashMap<>();
+        props.put(SaslConfigs.SASL_LOGIN_READ_TIMEOUT_MS, "-1");
+        assertThrows(ConfigException.class, () -> new ConfigDef().withClientSaslSupport().parse(props));
+    }
+
+    @Test
     public void testSaslLoginRefreshMinValuesAreValid() {
         Map<Object, Object> props = new HashMap<>();
         props.put(SaslConfigs.SASL_LOGIN_REFRESH_WINDOW_FACTOR, "0.5");

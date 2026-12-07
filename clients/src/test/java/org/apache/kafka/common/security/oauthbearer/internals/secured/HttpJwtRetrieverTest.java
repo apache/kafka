@@ -17,6 +17,8 @@
 
 package org.apache.kafka.common.security.oauthbearer.internals.secured;
 
+import org.apache.kafka.common.config.ConfigException;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -102,6 +104,65 @@ public class HttpJwtRetrieverTest extends OAuthBearerTest {
 
         assertEquals(1234, retriever.loginConnectTimeoutMs());
         assertEquals(5678, retriever.loginReadTimeoutMs());
+    }
+
+    @Test
+    public void testLoginTimeoutsZeroDisablesTimeout() {
+        System.setProperty(ALLOWED_SASL_OAUTHBEARER_URLS_CONFIG, TOKEN_ENDPOINT_URL);
+        Map<String, Object> overrides = new HashMap<>();
+        overrides.put(SASL_OAUTHBEARER_TOKEN_ENDPOINT_URL, TOKEN_ENDPOINT_URL);
+        overrides.put(SASL_LOGIN_CONNECT_TIMEOUT_MS, 0);
+        overrides.put(SASL_LOGIN_READ_TIMEOUT_MS, 0);
+        Map<String, ?> configs = getSaslConfigs(overrides);
+
+        HttpJwtRetriever retriever = new HttpJwtRetriever(mock(HttpRequestFormatter.class));
+        retriever.configure(configs, OAUTHBEARER_MECHANISM, getJaasConfigEntries());
+
+        assertEquals(0, retriever.loginConnectTimeoutMs());
+        assertEquals(0, retriever.loginReadTimeoutMs());
+    }
+
+    @Test
+    public void testLoginTimeoutsRejectNegativeOnPlainMap() {
+        System.setProperty(ALLOWED_SASL_OAUTHBEARER_URLS_CONFIG, TOKEN_ENDPOINT_URL);
+        Map<String, Object> configs = new HashMap<>();
+        configs.put(SASL_OAUTHBEARER_TOKEN_ENDPOINT_URL, TOKEN_ENDPOINT_URL);
+        configs.put(SASL_LOGIN_RETRY_BACKOFF_MS, 100L);
+        configs.put(SASL_LOGIN_RETRY_BACKOFF_MAX_MS, 10000L);
+        configs.put(SASL_LOGIN_CONNECT_TIMEOUT_MS, -1);
+
+        HttpJwtRetriever retriever = new HttpJwtRetriever(mock(HttpRequestFormatter.class));
+        assertThrows(ConfigException.class,
+            () -> retriever.configure(configs, OAUTHBEARER_MECHANISM, getJaasConfigEntries()));
+    }
+
+    @Test
+    public void testPostAppliesDefaultTimeouts() throws IOException {
+        HttpURLConnection mockedCon = createHttpURLConnection("ok");
+        HttpJwtRetriever.post(
+            mockedCon,
+            null,
+            null,
+            DEFAULT_SASL_LOGIN_CONNECT_TIMEOUT_MS,
+            DEFAULT_SASL_LOGIN_READ_TIMEOUT_MS);
+        verify(mockedCon).setConnectTimeout(DEFAULT_SASL_LOGIN_CONNECT_TIMEOUT_MS);
+        verify(mockedCon).setReadTimeout(DEFAULT_SASL_LOGIN_READ_TIMEOUT_MS);
+    }
+
+    @Test
+    public void testPostAppliesCustomTimeouts() throws IOException {
+        HttpURLConnection mockedCon = createHttpURLConnection("ok");
+        HttpJwtRetriever.post(mockedCon, null, null, 1234, 5678);
+        verify(mockedCon).setConnectTimeout(1234);
+        verify(mockedCon).setReadTimeout(5678);
+    }
+
+    @Test
+    public void testPostAppliesZeroTimeouts() throws IOException {
+        HttpURLConnection mockedCon = createHttpURLConnection("ok");
+        HttpJwtRetriever.post(mockedCon, null, null, 0, 0);
+        verify(mockedCon).setConnectTimeout(0);
+        verify(mockedCon).setReadTimeout(0);
     }
 
     @Test
