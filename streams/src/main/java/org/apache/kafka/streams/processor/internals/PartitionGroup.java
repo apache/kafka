@@ -220,6 +220,7 @@ class PartitionGroup extends AbstractPartitionGroup {
                 // if partition is removed should delete its queue
                 totalBuffered -= queueEntry.getValue().size();
                 totalBytesBuffered -= queueEntry.getValue().getTotalBytesBuffered();
+                totalInputBufferBytesSensor.record(totalBytesBuffered);
                 queuesIterator.remove();
                 removedPartitions.add(topicPartition);
             }
@@ -230,10 +231,6 @@ class PartitionGroup extends AbstractPartitionGroup {
         }
         nonEmptyQueuesByTime.removeIf(q -> removedPartitions.contains(q.partition()));
         allBuffered = allBuffered && newInputPartitions.isEmpty();
-        if (!removedPartitions.isEmpty()) {
-            // the removed queues' bytes are no longer buffered; report it now rather than on the next add/poll
-            totalInputBufferBytesSensor.record(totalBytesBuffered);
-        }
     }
 
     @Override
@@ -410,7 +407,6 @@ class PartitionGroup extends AbstractPartitionGroup {
         nonEmptyQueuesByTime.clear();
         totalBuffered = 0;
         totalBytesBuffered = 0L;
-        // the metric is otherwise only recorded on add/poll, so it would keep reporting the pre-clear size
         totalInputBufferBytesSensor.record(totalBytesBuffered);
         streamTime = RecordQueue.UNKNOWN;
         fetchedLags.clear();
