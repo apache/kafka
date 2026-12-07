@@ -37,6 +37,7 @@ import org.apache.kafka.streams.processor.internals.InternalProcessorContext;
 import org.apache.kafka.streams.processor.internals.ProcessorStateManager;
 import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
 import org.apache.kafka.streams.query.FailureReason;
+import org.apache.kafka.streams.query.Position;
 import org.apache.kafka.streams.query.QueryResult;
 import org.apache.kafka.streams.query.VersionedKeyQuery;
 import org.apache.kafka.streams.state.ValueTimestampHeaders;
@@ -381,6 +382,48 @@ public class MeteredVersionedKeyValueStoreWithHeadersTest {
         assertThrows(RuntimeException.class, () -> store.close());
 
         assertTrue(storeMetrics().isEmpty());
+    }
+
+    @Test
+    public void shouldNotSetFlushListenerIfInnerIsNotCaching() {
+        assertFalse(store.setFlushListener(null, false));
+    }
+
+    @Test
+    public void shouldDelegateName() {
+        when(inner.name()).thenReturn(STORE_NAME);
+
+        assertEquals(STORE_NAME, store.name());
+    }
+
+    @Test
+    public void shouldDelegatePersistent() {
+        // `persistent = true` case
+        when(inner.persistent()).thenReturn(true);
+        assertTrue(store.persistent());
+
+        // `persistent = false` case
+        when(inner.persistent()).thenReturn(false);
+        assertFalse(store.persistent());
+    }
+
+    @Test
+    public void shouldDelegateIsOpen() {
+        // `isOpen = true` case
+        when(inner.isOpen()).thenReturn(true);
+        assertTrue(store.isOpen());
+
+        // `isOpen = false` case
+        when(inner.isOpen()).thenReturn(false);
+        assertFalse(store.isOpen());
+    }
+
+    @Test
+    public void shouldDelegateGetPosition() {
+        final Position position = mock(Position.class);
+        when(inner.getPosition()).thenReturn(position);
+
+        assertEquals(position, store.getPosition());
     }
 
     private KafkaMetric getMetric(final String name) {
