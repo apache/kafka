@@ -20,7 +20,6 @@ import kafka.server.KafkaBroker;
 
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewPartitionReassignment;
-import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.GroupProtocol;
@@ -41,6 +40,7 @@ import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.ClusterTestDefaults;
 import org.apache.kafka.common.test.api.Type;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.metadata.MetadataCache;
 import org.apache.kafka.server.IntegrationTestUtils;
 import org.apache.kafka.server.TestUtils;
 
@@ -49,7 +49,6 @@ import org.junit.jupiter.api.Timeout;
 import java.net.Socket;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -276,29 +275,16 @@ public class FetchFromFollowerIntegrationTest {
         }
     }
 
-    private Map<String, Uuid> getTopicIds(ClusterInstance cluster, Collection<String> topics) throws Exception {
-        Map<String, Uuid> topicIds = new HashMap<>();
-        try (Admin admin = cluster.admin()) {
-            Map<String, TopicDescription> descriptions = admin.describeTopics(topics)
-                    .allTopicNames()
-                    .get();
-            descriptions.forEach((name, desc) -> topicIds.put(name, desc.topicId()));
-            return topicIds;
-        }
-    }
-
     private LinkedHashMap<TopicPartition, FetchRequest.PartitionData> createPartitionMap(
             ClusterInstance cluster,
             int maxPartitionBytes,
             List<TopicPartition> topicPartitions,
-            Map<TopicPartition, Long> offsetMap) throws Exception {
+            Map<TopicPartition, Long> offsetMap) {
 
-        Map<String, Uuid> topicIds = getTopicIds(cluster, topicPartitions.stream()
-                .map(TopicPartition::topic)
-                .collect(Collectors.toSet()));
+        MetadataCache metadataCache = cluster.brokers().get(LEADER_BROKER_ID).metadataCache();
         var partitionMap = new LinkedHashMap<TopicPartition, FetchRequest.PartitionData>();
         for (TopicPartition tp : topicPartitions) {
-            Uuid topicId = topicIds.get(tp.topic());
+            Uuid topicId = metadataCache.getTopicId(tp.topic());
             long fetchOffset = offsetMap.getOrDefault(tp, 0L);
             partitionMap.put(tp, new FetchRequest.PartitionData(
                     topicId,
