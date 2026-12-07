@@ -199,6 +199,8 @@ public class DefaultSslEngineFactory implements SslEngineFactory {
         SSLParameters sslParams = sslEngine.getSSLParameters();
         SslNamedGroupsUtils.apply(sslParams, namedGroups);
         if (clientMode) {
+            // SSLParameters#setEndpointIdentificationAlgorithm enables endpoint validation
+            // only in client mode. Hence, validation is enabled only for clients.
             sslParams.setEndpointIdentificationAlgorithm(endpointIdentification);
         }
         sslEngine.setSSLParameters(sslParams);

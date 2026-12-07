@@ -27,6 +27,7 @@ import java.util.List;
 import javax.net.ssl.SSLParameters;
 
 public final class SslNamedGroupsUtils {
+    // Resolve the Java 20 API reflectively so Kafka can still build and run on older JDKs.
     private static final Method SET_NAMED_GROUPS_METHOD = findSetNamedGroupsMethod();
 
     private SslNamedGroupsUtils() {

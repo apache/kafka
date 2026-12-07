@@ -336,20 +336,31 @@ Other configuration settings that may also be needed depending on our requiremen
 5. ssl.truststore.type=JKS
 6. ssl.keystore.type=JKS
 
-The available named groups depend on the SSL provider and Java runtime. Configuring a non-empty `ssl.named.groups` requires Java 20 or later and overrides the JVM-wide `jdk.tls.namedGroups` system property for Kafka-created SSL engines, so deployments should include any required fallback groups. When `ssl.named.groups` is empty or unset, Kafka does not override the named groups and the JVM system property, or otherwise the SSL provider defaults, remains effective. For example, a Java runtime that supports post-quantum hybrid TLS key exchange can be configured with:
-
-```java-properties
-ssl.named.groups=X25519MLKEM768,x25519,secp256r1
-```
-
-JSSE ignores unrecognized group names during negotiation. If the peers have no usable group in common, the TLS handshake can fail. Use the [Java standard named groups](https://docs.oracle.com/en/java/javase/27/docs/specs/security/standard-names.html#named-groups) and check which groups your provider supports.
-
-Post-quantum hybrid key exchange requires TLS 1.3 and support from the SSL provider. JDK 27 and some earlier JDK updates include hybrid groups, so check your runtime's defaults before configuring an explicit list. Set `ssl.named.groups` when you need to restrict the allowed groups or change their preference order. Support for ML-KEM alone does not imply support for ML-KEM TLS named groups.
-  
-Examples using console-producer and console-consumer: 
+Examples using console-producer and console-consumer:
 
 ```bash
 $ bin/kafka-console-producer.sh --bootstrap-server localhost:9093 --topic test --command-config client-ssl.properties
 $ bin/kafka-console-consumer.sh --bootstrap-server localhost:9093 --topic test --command-config client-ssl.properties
 ```
+
+### Post-quantum TLS key exchange
+
+Kafka clients and brokers can use `ssl.named.groups` to configure TLS key-exchange groups. A non-empty list requires Java 20 or later and takes precedence over the JVM-wide `jdk.tls.namedGroups` setting. An empty or unset list leaves group selection to the SSL provider, which uses the JVM property where supported or its own defaults.
+
+Hybrid groups require TLS 1.3 and a provider that supports hybrid TLS key exchange. JDK 27 and some earlier JDK updates include hybrid groups. Check your runtime's defaults before setting an explicit list. A classical-only list such as `x25519,x448` overrides any hybrid groups enabled by default.
+
+To allow hybrid key exchange with classical fallback on a compatible runtime, configure:
+
+```java-properties
+ssl.named.groups=X25519MLKEM768,x25519,secp256r1
+```
+
+To require hybrid key exchange, enable only TLS 1.3 and list only supported hybrid groups. A client can negotiate a classical group if the broker also allows it. A TLS 1.2 peer can still negotiate classical key exchange if TLS 1.2 remains enabled.
+
+```java-properties
+ssl.enabled.protocols=TLSv1.3
+ssl.named.groups=X25519MLKEM768
+```
+
+JSSE ignores unrecognized names during negotiation, so a typo can silently leave the other configured groups available. If the peers cannot negotiate a usable group, the handshake can fail. Check your provider's supported groups against the [Java standard named groups](https://docs.oracle.com/en/java/javase/27/docs/specs/security/standard-names.html#named-groups).
 

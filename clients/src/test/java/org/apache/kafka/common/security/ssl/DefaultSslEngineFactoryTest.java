@@ -16,12 +16,10 @@
  */
 package org.apache.kafka.common.security.ssl;
 
-import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.SslConfigs;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
 import org.apache.kafka.common.config.types.Password;
 import org.apache.kafka.common.errors.InvalidConfigurationException;
-import org.apache.kafka.common.network.ConnectionMode;
 import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -256,16 +254,6 @@ public class DefaultSslEngineFactoryTest {
 
         String[] providerDefaults = namedGroups(factory.sslContext().createSSLEngine("localhost", 0));
         assertArrayEquals(providerDefaults, namedGroups(factory.createClientSslEngine("localhost", 0, "HTTPS")));
-    }
-
-    @Test
-    @EnabledForJreRange(max = JRE.JAVA_19)
-    public void testNamedGroupsRequireJava20OrLater() {
-        configs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of("secp256r1"));
-        try (SslFactory sslFactory = new SslFactory(ConnectionMode.CLIENT)) {
-            ConfigException exception = assertThrows(ConfigException.class, () -> sslFactory.configure(configs));
-            assertTrue(exception.getMessage().contains(SslConfigs.SSL_NAMED_GROUPS_CONFIG));
-        }
     }
 
     private String[] namedGroups(SSLEngine sslEngine) throws Exception {

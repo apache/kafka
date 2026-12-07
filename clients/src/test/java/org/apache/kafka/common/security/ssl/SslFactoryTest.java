@@ -34,6 +34,8 @@ import org.apache.kafka.test.TestSslUtils;
 import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledForJreRange;
+import org.junit.jupiter.api.condition.JRE;
 
 import java.io.File;
 import java.io.IOException;
@@ -45,6 +47,8 @@ import java.security.Security;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
@@ -69,6 +73,40 @@ public abstract class SslFactoryTest {
 
     public SslFactoryTest(String tlsProtocol) {
         this.tlsProtocol = tlsProtocol;
+    }
+
+    @Test
+    @EnabledForJreRange(max = JRE.JAVA_19)
+    public void testNamedGroupsRequireJava20OrLater() {
+        Map<String, Object> configs = new HashMap<>();
+        configs.put(SslConfigs.SSL_PROTOCOL_CONFIG, tlsProtocol);
+        configs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of("secp256r1"));
+        try (SslFactory sslFactory = new SslFactory(ConnectionMode.CLIENT)) {
+            ConfigException exception = assertThrows(ConfigException.class, () -> sslFactory.configure(configs));
+            assertTrue(exception.getMessage().contains(SslConfigs.SSL_NAMED_GROUPS_CONFIG));
+
+            configs.put(SslConfigs.SSL_ENGINE_FACTORY_CLASS_CONFIG, TestSslUtils.TestSslEngineFactory.class);
+            ConfigException customFactoryException = assertThrows(ConfigException.class, () -> sslFactory.configure(configs));
+            assertEquals(exception.getMessage(), customFactoryException.getMessage());
+        }
+    }
+
+    @Test
+    @EnabledForJreRange(max = JRE.JAVA_19)
+    public void testNamedGroupsCanBeUnsetOrEmptyOnOlderJvms() {
+        Map<String, Object> configs = new HashMap<>();
+        configs.put(SslConfigs.SSL_PROTOCOL_CONFIG, tlsProtocol);
+        configs.put(SslConfigs.SSL_CIPHER_SUITES_CONFIG, List.of());
+        configs.put(SslConfigs.SSL_ENABLED_PROTOCOLS_CONFIG, List.of());
+        try (SslFactory sslFactory = new SslFactory(ConnectionMode.CLIENT)) {
+            sslFactory.configure(configs);
+            assertNotNull(sslFactory.createSslEngine("localhost", 0));
+        }
+        configs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of());
+        try (SslFactory sslFactory = new SslFactory(ConnectionMode.CLIENT)) {
+            sslFactory.configure(configs);
+            assertNotNull(sslFactory.createSslEngine("localhost", 0));
+        }
     }
 
     @Test
