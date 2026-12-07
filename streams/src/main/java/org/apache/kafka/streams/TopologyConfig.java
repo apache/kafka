@@ -67,6 +67,7 @@ import static org.apache.kafka.streams.StreamsConfig.STATESTORE_CACHE_MAX_BYTES_
 import static org.apache.kafka.streams.StreamsConfig.STATESTORE_CACHE_MAX_BYTES_DOC;
 import static org.apache.kafka.streams.StreamsConfig.TASK_TIMEOUT_MS_CONFIG;
 import static org.apache.kafka.streams.StreamsConfig.TASK_TIMEOUT_MS_DOC;
+import static org.apache.kafka.streams.internals.StreamsConfigUtils.getBufferedRecordsPerPartition;
 import static org.apache.kafka.streams.internals.StreamsConfigUtils.totalCacheSize;
 
 /**
@@ -199,7 +200,7 @@ public final class TopologyConfig extends AbstractConfig {
         this.applicationConfigs = globalAppConfigs;
         this.processingExceptionHandlerSupplier = () -> globalAppConfigs.getConfiguredInstance(PROCESSING_EXCEPTION_HANDLER_CLASS_CONFIG, ProcessingExceptionHandler.class);
 
-        maxBufferedSize = globalAppConfigs.getInt(BUFFERED_RECORDS_PER_PARTITION_CONFIG);
+        maxBufferedSize = getBufferedRecordsPerPartition(globalAppConfigs);
         cacheSize = totalCacheSize(globalAppConfigs);
         maxTaskIdleMs = globalAppConfigs.getLong(MAX_TASK_IDLE_MS_CONFIG);
         taskTimeoutMs = globalAppConfigs.getLong(TASK_TIMEOUT_MS_CONFIG);

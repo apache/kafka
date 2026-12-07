@@ -254,7 +254,18 @@ public class TaskManager {
                 .filter(t -> t.state() == Task.State.RUNNING)
                 .filter(t -> !corruptedTasks.contains(t.id()))
                 .collect(Collectors.toSet());
-            commitTasksAndMaybeUpdateCommittableOffsets(tasksToCommit, new HashMap<>());
+            final int committed = commitTasksAndMaybeUpdateCommittableOffsets(tasksToCommit, new HashMap<>());
+            if (committed == -1 && processingMode == EXACTLY_ONCE_V2 && !corruptedActiveTasks.isEmpty()) {
+                final Set<Task> uncommittedActiveTasks = tasksToCommit.stream()
+                    .filter(Task::isActive)
+                    .filter(Task::commitNeeded)
+                    .collect(Collectors.toSet());
+                if (!uncommittedActiveTasks.isEmpty()) {
+                    log.warn("Could not commit tasks {} during rebalance before aborting the transaction, these will be closed and revived",
+                        uncommittedActiveTasks.stream().map(Task::id).collect(Collectors.toSet()));
+                    closeDirtyAndRevive(uncommittedActiveTasks, false);
+                }
+            }
         } catch (final TaskCorruptedException e) {
             log.info("Some additional tasks were found corrupted while trying to commit, these will be added to the " +
                          "tasks to clean and revive: {}", e.corruptedTasks());
@@ -1893,12 +1904,38 @@ public class TaskManager {
 
     /**
      * Resumes polling in the main consumer for all partitions for which
-     * the corresponding record queues have capacity (again).
+     * the corresponding record queues have capacity (again), except for {@code excludedPartitions},
+     * which the StreamThread input-buffer bytes guard paused and resumes itself.
      */
-    public void resumePollingForPartitionsWithAvailableSpace() {
+    public void resumePollingForPartitionsWithAvailableSpace(final Set<TopicPartition> excludedPartitions) {
         for (final StreamTask t: tasks.activeInitializedTasks()) {
-            t.resumePollingForPartitionsWithAvailableSpace();
+            t.resumePollingForPartitionsWithAvailableSpace(excludedPartitions);
         }
+    }
+
+    public long getInputBufferSizeInBytes() {
+        long total = 0L;
+        for (final StreamTask t : tasks.activeInitializedTasks()) {
+            total += t.totalBytesBuffered();
+        }
+        return total;
+    }
+
+    public Set<TopicPartition> nonEmptyPartitions() {
+        final Set<TopicPartition> result = new HashSet<>();
+        for (final StreamTask t : tasks.activeInitializedTasks()) {
+            result.addAll(t.getNonEmptyTopicPartitions());
+        }
+        return result;
+    }
+
+    // The partitions getActiveTask can route polled records to; any other partition has no task to receive them.
+    public Set<TopicPartition> activeInitializedInputPartitions() {
+        final Set<TopicPartition> result = new HashSet<>();
+        for (final StreamTask t : tasks.activeInitializedTasks()) {
+            result.addAll(t.inputPartitions());
+        }
+        return result;
     }
 
     /**

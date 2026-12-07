@@ -72,9 +72,10 @@ public class ApiVersionsRequestTest {
         @ClusterConfigProperty(key = "unstable.feature.versions.enable", value = "true")
     })
     public void testApiVersionsRequest() throws IOException {
-        ApiVersionsRequest request = new ApiVersionsRequest.Builder().build();
+        short latestStableVersion = ApiKeys.API_VERSIONS.latestVersion(false);
+        ApiVersionsRequest request = new ApiVersionsRequest.Builder().build(latestStableVersion);
         ApiVersionsResponse apiVersionsResponse = IntegrationTestUtils.connectAndReceive(request, cluster.brokerBoundPorts().get(0));
-        validateApiVersionsResponse(apiVersionsResponse, cluster.clientListener(), false, ApiKeys.API_VERSIONS.latestVersion());
+        validateApiVersionsResponse(apiVersionsResponse, cluster.clientListener(), false, latestStableVersion);
     }
 
     @ClusterTest(types = {Type.KRAFT, Type.CO_KRAFT}, serverProperties = {
@@ -94,16 +95,54 @@ public class ApiVersionsRequestTest {
         validateApiVersionsResponse(apiVersionsResponse, cluster.controllerListenerName(), true, ApiKeys.API_VERSIONS.latestVersion());
     }
 
-    @ClusterTest(types = {Type.KRAFT, Type.CO_KRAFT})
+    @ClusterTest(types = {Type.KRAFT, Type.CO_KRAFT}, serverProperties = {
+        @ClusterConfigProperty(key = "unstable.api.versions.enable", value = "true")
+    })
     public void testApiVersionsRequestWithUnsupportedVersion() throws IOException {
         ApiVersionsRequest apiVersionsRequest = new ApiVersionsRequest.Builder().build();
         ApiVersionsResponse apiVersionsResponse = sendUnsupportedApiVersionRequest(apiVersionsRequest);
+        validateUnsupportedVersionResponse(apiVersionsResponse, ApiKeys.API_VERSIONS.latestVersion(true));
+    }
+
+    @ClusterTest(types = {Type.KRAFT, Type.CO_KRAFT}, serverProperties = {
+        @ClusterConfigProperty(key = "unstable.api.versions.enable", value = "false")
+    })
+    public void testApiVersionsRequestWithUnsupportedVersionAndUnstableVersionsDisabled() throws IOException {
+        ApiVersionsRequest apiVersionsRequest = new ApiVersionsRequest.Builder().build();
+        ApiVersionsResponse apiVersionsResponse = sendUnsupportedApiVersionRequest(apiVersionsRequest);
+        validateUnsupportedVersionResponse(apiVersionsResponse, ApiKeys.API_VERSIONS.latestVersion(false));
+    }
+
+    @ClusterTest(types = {Type.KRAFT, Type.CO_KRAFT}, serverProperties = {
+        @ClusterConfigProperty(key = "unstable.api.versions.enable", value = "false")
+    })
+    public void testApiVersionsRequestWithLatestVersionAndUnstableVersionsDisabled() throws IOException {
+        short latestVersion = ApiKeys.API_VERSIONS.latestVersion(true);
+        short latestStableVersion = ApiKeys.API_VERSIONS.latestVersion(false);
+        ApiVersionsRequest apiVersionsRequest = new ApiVersionsRequest.Builder().build(latestVersion);
+        try (Socket socket = IntegrationTestUtils.connect(cluster.brokerBoundPorts().get(0))) {
+            if (latestVersion == latestStableVersion) {
+                ApiVersionsResponse apiVersionsResponse = IntegrationTestUtils.sendAndReceive(apiVersionsRequest, socket);
+                assertEquals(Errors.NONE.code(), apiVersionsResponse.data().errorCode());
+            } else {
+                // An unstable version is treated like any other unsupported version, so the response is v0
+                // and only advertises the stable versions.
+                RequestHeader header = IntegrationTestUtils.nextRequestHeader(ApiKeys.API_VERSIONS, latestVersion);
+                IntegrationTestUtils.sendRequest(socket, Utils.toArray(
+                    RequestUtils.serialize(header.data(), header.headerVersion(), apiVersionsRequest.data(), latestVersion)));
+                ApiVersionsResponse apiVersionsResponse = IntegrationTestUtils.receive(socket, ApiKeys.API_VERSIONS, (short) 0);
+                validateUnsupportedVersionResponse(apiVersionsResponse, latestStableVersion);
+            }
+        }
+    }
+
+    private void validateUnsupportedVersionResponse(ApiVersionsResponse apiVersionsResponse, short expectedMaxVersion) {
         assertEquals(Errors.UNSUPPORTED_VERSION.code(), apiVersionsResponse.data().errorCode());
         assertFalse(apiVersionsResponse.data().apiKeys().isEmpty());
         ApiVersionsResponseData.ApiVersion apiVersion = apiVersionsResponse.data().apiKeys().find(ApiKeys.API_VERSIONS.id);
         assertEquals(ApiKeys.API_VERSIONS.id, apiVersion.apiKey());
         assertEquals(ApiKeys.API_VERSIONS.oldestVersion(), apiVersion.minVersion());
-        assertEquals(ApiKeys.API_VERSIONS.latestVersion(), apiVersion.maxVersion());
+        assertEquals(expectedMaxVersion, apiVersion.maxVersion());
     }
 
     @ClusterTest(types = {Type.KRAFT, Type.CO_KRAFT}, metadataVersion = MetadataVersion.IBP_3_8_IV0, serverProperties = {

@@ -89,7 +89,7 @@ class StreamsSmokeTest(BaseStreamsTest):
 
             self.driver.start()
 
-            monitor1.wait_until('processed',
+            monitor1.wait_until('processed [0-9]* records from topic=data',
                                 timeout_sec=30,
                                 err_msg="Didn't see any processing messages " + str(processor1.node.account)
                                 )
@@ -105,7 +105,7 @@ class StreamsSmokeTest(BaseStreamsTest):
                                 timeout_sec=120,
                                 err_msg="Never saw 'REBALANCING -> RUNNING' message " + str(processor2.node.account)
                                 )
-            monitor2.wait_until('processed',
+            monitor2.wait_until('processed [0-9]* records from topic=data',
                                 timeout_sec=30,
                                 err_msg="Didn't see any processing messages " + str(processor2.node.account)
                                 )
@@ -122,7 +122,7 @@ class StreamsSmokeTest(BaseStreamsTest):
                                 err_msg="Never saw 'REBALANCING -> RUNNING' message " + str(processor3.node.account)
                                 )
             # there should still be some data left for this processor to work on.
-            monitor3.wait_until('processed',
+            monitor3.wait_until('processed [0-9]* records from topic=data',
                                 timeout_sec=30,
                                 err_msg="Didn't see any processing messages " + str(processor3.node.account)
                                 )
