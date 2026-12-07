@@ -1018,7 +1018,7 @@ class SocketServerTest {
       }
       assertEquals(pending.size, pending.map(_._3).distinct.size)
       pending.foreach { case (socket, channel, deadline) =>
-        time.setCurrentTimeMs(deadline + 1)
+        time.sleep(deadline + 1 - time.milliseconds())
         acceptor.wakeup()
         TestUtils.waitUntilTrue(() => !channel.isOpen,
           "Expired throttled socket was blocked by a later deadline")
