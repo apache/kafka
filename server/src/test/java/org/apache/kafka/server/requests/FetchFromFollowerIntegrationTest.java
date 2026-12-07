@@ -217,15 +217,13 @@ public class FetchFromFollowerIntegrationTest {
                 .toList();
 
         String topicWithAllPartitionsOnAllRacks = "topicWithAllPartitionsOnAllRacks";
-        cluster.createTopic(topicWithAllPartitionsOnAllRacks,
-                cluster.brokers().size(),
-                (short) cluster.brokers().size());
+        cluster.createTopic(topicWithAllPartitionsOnAllRacks, BROKER_COUNT, (short) BROKER_COUNT);
 
         // Racks are in order of broker ids, assign leaders in reverse order
         String topicWithSingleRackPartitions = "topicWithSingleRackPartitions";
         var replicaAssignment = new LinkedHashMap<Integer, List<Integer>>();
         for (int i : partitionList) {
-            replicaAssignment.put(i, List.of(cluster.brokers().size() - i - 1));
+            replicaAssignment.put(i, List.of(BROKER_COUNT - i - 1));
         }
         cluster.createTopicWithAssignment(topicWithSingleRackPartitions, replicaAssignment);
 
