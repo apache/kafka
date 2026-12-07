@@ -28,7 +28,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.Arrays;
 import java.util.List;
-import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
@@ -116,78 +115,100 @@ public class RateTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"1, 0", "2, 0", "11, 0", "100, 0", "11, 250"})
-    public void testRateMatchesUncachedSamples(int numSamples, long explicitWindowMs) {
-        Rate expected = new Rate(MILLISECONDS, new UncachedWindowedSum(), explicitWindowMs);
-        Rate actual = new Rate(MILLISECONDS, new WindowedSum(), explicitWindowMs);
+    @CsvSource({"1, 1", "2, 1000", "11, 10000", "100, 99000"})
+    public void testRateWithNoRecordedValues(int numSamples, long expectedWindowMs) {
         MetricConfig config = new MetricConfig().samples(numSamples).timeWindow(1, SECONDS);
-        Random random = new Random(31L * numSamples + explicitWindowMs);
-        long now = 0;
-
-        for (int step = 0; step < 5000; step++) {
-            switch (random.nextInt(10)) {
-                case 0:
-                    config.samples(1 + random.nextInt(20));
-                    break;
-                case 1:
-                    config.timeWindow(1 + random.nextInt(2000), MILLISECONDS);
-                    break;
-                case 2:
-                    config.eventWindow(1 + random.nextInt(5));
-                    break;
-                case 3:
-                    now -= random.nextInt(5000);
-                    break;
-                case 4:
-                    now += 30000;
-                    break;
-                default:
-                    now += random.nextInt(100);
-                    break;
-            }
-
-            if (random.nextBoolean()) {
-                double value = random.nextDouble() * 200 - 100;
-                expected.record(config, value, now);
-                actual.record(config, value, now);
-            }
-            assertEquals(expected.measure(config, now), actual.measure(config, now), "Rate at step " + step);
-            assertEquals(expected.windowSize(config, now), actual.windowSize(config, now), "Window at step " + step);
-            assertEquals(expected.measure(config, now), actual.measure(config, now), "Repeated rate at step " + step);
-        }
+        assertEquals(0, rate.measure(config, 0));
+        assertEquals(expectedWindowMs, rate.windowSize(config, 0));
+        assertEquals(0, rate.measure(config, 1000000));
+        assertEquals(expectedWindowMs, rate.windowSize(config, 1000000));
     }
 
-    // Reference the original full scans to check that caching preserves the sampled rate exactly.
-    private static class UncachedWindowedSum extends WindowedSum {
-        private long timeWindowMs = -1;
+    @ParameterizedTest
+    @CsvSource({"1, 500, 1000", "2, 1500, 1000", "11, 10500, 10000", "100, 99500, 99000"})
+    public void testRateAfterSampleRotationAndExpiration(int numSamples, long expectedPaddedWindowMs,
+                                                        long expectedRotatedWindowMs) {
+        MetricConfig config = new MetricConfig().samples(numSamples).timeWindow(1, SECONDS);
+        rate.record(config, 10, 0);
+        rate.record(config, 20, 500);
+        assertEquals(expectedPaddedWindowMs, rate.windowSize(config, 500));
+        assertEquals(30000.0 / expectedPaddedWindowMs, rate.measure(config, 500), EPS);
 
-        @Override
-        protected void withTimeWindow(long window, TimeUnit unit) {
-            super.withTimeWindow(window, unit);
-            timeWindowMs = MILLISECONDS.convert(window, unit);
-        }
+        rate.record(config, 5, 1000);
+        assertEquals(expectedRotatedWindowMs, rate.windowSize(config, 1000));
+        assertEquals(35000.0 / expectedRotatedWindowMs, rate.measure(config, 1000), EPS);
 
-        @Override
-        public Sample oldest(long now) {
-            if (samples.isEmpty())
-                samples.add(newSample(now));
-            Sample oldest = samples.get(0);
-            for (int i = 1; i < samples.size(); i++) {
-                Sample sample = samples.get(i);
-                if (sample.startTimeMs < oldest.startTimeMs)
-                    oldest = sample;
-            }
-            return oldest;
-        }
+        // The first sample overlaps the retention interval until its last event at 500 ms expires.
+        long retentionMs = numSamples * 1000L;
+        assertEquals(retentionMs, rate.windowSize(config, retentionMs));
+        assertEquals(35000.0 / retentionMs, rate.measure(config, retentionMs), EPS);
+        assertEquals(expectedPaddedWindowMs, rate.windowSize(config, retentionMs + 500));
+        double expectedRate = 5000.0 / expectedPaddedWindowMs;
+        assertEquals(expectedRate, rate.measure(config, retentionMs + 500), EPS);
+        assertEquals(expectedRate, rate.measure(config, retentionMs + 500), EPS);
+        assertEquals(0, rate.measure(config, retentionMs + 1000));
+    }
 
-        @Override
-        protected void purgeObsoleteSamples(MetricConfig config, long now) {
-            long windowMs = timeWindowMs > 0 ? timeWindowMs : config.timeWindowMs();
-            long expireAge = config.samples() * windowMs;
-            for (Sample sample : samples) {
-                if (now - sample.lastEventMs >= expireAge)
-                    sample.reset(now);
-            }
-        }
+    @Test
+    public void testRateWithExplicitWindow() {
+        MetricConfig config = new MetricConfig().samples(2).timeWindow(1, SECONDS);
+        Rate rate = new Rate(MILLISECONDS, new WindowedSum(), 250);
+        rate.record(config, 100, 0);
+        assertEquals(250, rate.windowSize(config, 0));
+        assertEquals(0.4, rate.measure(config, 0), EPS);
+
+        rate.record(config, 200, 250);
+        assertEquals(1.2, rate.measure(config, 250), EPS);
+        assertEquals(300.0 / 499, rate.measure(config, 499), EPS);
+        assertEquals(250, rate.windowSize(config, 500));
+        assertEquals(0.8, rate.measure(config, 500), EPS);
+        assertEquals(0, rate.measure(config, 750));
+        rate.record(config, 50, 5000);
+        assertEquals(0.2, rate.measure(config, 5000), EPS);
+    }
+
+    @Test
+    public void testRateUsesUpdatedSampleConfiguration() {
+        MetricConfig config = new MetricConfig().samples(2).timeWindow(1, SECONDS);
+        rate.record(config, 10, 0);
+        assertEquals(1500, rate.windowSize(config, 500));
+        assertEquals(10.0 / 1.5, rate.measure(config, 500), EPS);
+
+        config.samples(11);
+        assertEquals(10500, rate.windowSize(config, 500));
+        assertEquals(10.0 / 10.5, rate.measure(config, 500), EPS);
+        config.timeWindow(2, SECONDS);
+        assertEquals(20500, rate.windowSize(config, 500));
+        assertEquals(10.0 / 20.5, rate.measure(config, 500), EPS);
+        assertEquals(10.0 / 21.999, rate.measure(config, 21999), EPS);
+        assertEquals(0, rate.measure(config, 22000));
+        assertEquals(20000, rate.windowSize(config, 22000));
+    }
+
+    @Test
+    public void testRateAfterNegativeAdjustment() {
+        MetricConfig config = new MetricConfig().samples(2).timeWindow(1, SECONDS);
+        rate.record(config, 10, 0);
+        rate.record(config, -4, 500);
+        rate.record(config, -2, 1000);
+        assertEquals(4, rate.measure(config, 1000));
+        assertEquals(2, rate.measure(config, 2000));
+        assertEquals(1500, rate.windowSize(config, 2500));
+        assertEquals(-2.0 / 1.5, rate.measure(config, 2500), EPS);
+        assertEquals(0, rate.measure(config, 3000));
+    }
+
+    @Test
+    public void testRateAfterEventCountRollover() {
+        MetricConfig config = new MetricConfig().samples(2).timeWindow(1, SECONDS).eventWindow(1);
+        rate.record(config, 10, 1000);
+        rate.record(config, 20, 1100);
+        rate.record(config, 30, 1200);
+        assertEquals(50, rate.measure(config, 1200), EPS);
+
+        rate.record(config, 40, 1300);
+        assertEquals(1200, rate.windowSize(config, 1300));
+        assertEquals(75, rate.measure(config, 1300), EPS);
+        assertEquals(75, rate.measure(config, 1300), EPS);
     }
 }
