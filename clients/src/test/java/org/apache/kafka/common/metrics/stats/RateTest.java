@@ -109,11 +109,16 @@ public class RateTest {
         assertEquals(60, rate.measure(config, 0));
         rate.record(config, 1, 1000);
         assertEquals(60.1, rate.measure(config, 1000), EPS);
+        // After 11 seconds we lost 600 value on timeMs = 0
         assertEquals(0.1, rate.measure(config, 11000), EPS);
         rate.record(config, 1, 290000);
         assertEquals(0.1, rate.measure(config, 290000), EPS);
     }
 
+    // In this test we check windowSize after call purgeObsoleteSamples
+    // numSamples = 1, expectedWindowMs = 1
+    // it's special case "window size is being calculated at the exact beginning of the window with no prior samples" expectedWindowMs = Math.max(0, 1);
+    // other cases expectedWindowMs = numSamples * 1000 - 1000(1 second)
     @ParameterizedTest
     @CsvSource({"1, 1", "2, 1000", "11, 10000", "100, 99000"})
     public void testRateWithNoRecordedValues(int numSamples, long expectedWindowMs) {
@@ -131,7 +136,13 @@ public class RateTest {
         MetricConfig config = new MetricConfig().samples(numSamples).timeWindow(1, SECONDS);
         rate.record(config, 10, 0);
         rate.record(config, 20, 500);
+        //  expectedPaddedWindowMs = numSamples * 1000 - 500
         assertEquals(expectedPaddedWindowMs, rate.windowSize(config, 500));
+        /*
+            rate = total / window in seconds
+                 = (10 + 20) / 0.5
+                 = 60 units/second
+         */
         assertEquals(30000.0 / expectedPaddedWindowMs, rate.measure(config, 500), EPS);
 
         rate.record(config, 5, 1000);
@@ -144,7 +155,9 @@ public class RateTest {
         assertEquals(35000.0 / retentionMs, rate.measure(config, retentionMs), EPS);
         assertEquals(expectedPaddedWindowMs, rate.windowSize(config, retentionMs + 500));
         double expectedRate = 5000.0 / expectedPaddedWindowMs;
+        // Now after rotation we lost value = 10 and value = 20
         assertEquals(expectedRate, rate.measure(config, retentionMs + 500), EPS);
+        // double that after call purgeObsoleteSamples we have the same result. Means don't delete smt else
         assertEquals(expectedRate, rate.measure(config, retentionMs + 500), EPS);
         assertEquals(0, rate.measure(config, retentionMs + 1000));
     }
@@ -155,12 +168,22 @@ public class RateTest {
         Rate rate = new Rate(MILLISECONDS, new WindowedSum(), 250);
         rate.record(config, 100, 0);
         assertEquals(250, rate.windowSize(config, 0));
+        /*
+            rate = total / window in seconds
+                 = 100 / 250
+                 = 0.4 units/second
+         */
         assertEquals(0.4, rate.measure(config, 0), EPS);
 
         rate.record(config, 200, 250);
         assertEquals(1.2, rate.measure(config, 250), EPS);
         assertEquals(300.0 / 499, rate.measure(config, 499), EPS);
         assertEquals(250, rate.windowSize(config, 500));
+        /*
+         rate = total / window in seconds
+                 = 200(cause first write 100 expired)/ 250 (now = 500 - oldest(250))
+                 = 0.8 units/second
+         */
         assertEquals(0.8, rate.measure(config, 500), EPS);
         assertEquals(0, rate.measure(config, 750));
         rate.record(config, 50, 5000);
