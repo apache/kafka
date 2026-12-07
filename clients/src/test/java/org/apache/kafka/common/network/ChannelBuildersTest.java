@@ -17,11 +17,18 @@
 package org.apache.kafka.common.network;
 
 import org.apache.kafka.common.Configurable;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
+import org.apache.kafka.common.message.ApiMessageType;
 import org.apache.kafka.common.security.TestSecurityConfig;
 import org.apache.kafka.common.security.auth.AuthenticationContext;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.common.security.auth.KafkaPrincipalBuilder;
+import org.apache.kafka.common.security.auth.SecurityProtocol;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.internals.LogContext;
+import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.Test;
 
@@ -33,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ChannelBuildersTest {
@@ -104,6 +112,23 @@ public class ChannelBuildersTest {
 
         assertEquals("custom.config2", configs.get("custom.config2.key"));
         assertFalse(securityConfig.unused().contains("custom.config2.key"));
+    }
+
+    @Test
+    public void testServerChannelBuilderValidatesListenerPrefixedSaslMechanisms() {
+        Properties props = new Properties();
+        props.put("listener.name.listener1.sasl.enabled.mechanisms", "plain");
+        props.put("listener.name.listener1.plain.sasl.jaas.config",
+            "org.apache.kafka.common.security.plain.PlainLoginModule required;");
+        TestSecurityConfig securityConfig = new TestSecurityConfig(props);
+
+        KafkaException exception = assertThrows(KafkaException.class, () -> ChannelBuilders.serverChannelBuilder(
+            new ListenerName("listener1"), false, SecurityProtocol.SASL_PLAINTEXT, securityConfig,
+            null, null, Time.SYSTEM, new LogContext(),
+            version -> TestUtils.defaultApiVersionsResponse(ApiMessageType.ListenerType.BROKER)));
+
+        ConfigException cause = assertInstanceOf(ConfigException.class, exception.getCause());
+        assertTrue(cause.getMessage().contains("Did you mean 'PLAIN'?"), cause.getMessage());
     }
 
     public static class ConfigurableKafkaPrincipalBuilder implements KafkaPrincipalBuilder, Configurable {

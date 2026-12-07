@@ -148,6 +148,9 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
         try {
             this.configs = configs;
             if (connectionMode == ConnectionMode.SERVER) {
+                // The configs passed to the channel builder have listener-prefixed values resolved,
+                // so this also validates listener.name.<listener>.sasl.enabled.mechanisms.
+                validateServerSaslMechanisms((List<String>) configs.get(BrokerSecurityConfigs.SASL_ENABLED_MECHANISMS_CONFIG));
                 createServerCallbackHandlers(configs);
                 createConnectionsMaxReauthMsMap(configs);
             } else {
@@ -200,11 +203,28 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
      * Package-private for testing.
      */
     static void validateClientSaslMechanism(String saslMechanism) {
+        validateSaslMechanism(SaslConfigs.SASL_MECHANISM, saslMechanism);
+    }
+
+    /**
+     * Fails fast if the broker enables a built-in SASL mechanism using the wrong case, for example
+     * {@code sasl.enabled.mechanisms=plain} instead of {@code PLAIN}. SASL mechanism names are case-sensitive, so
+     * without this check the broker would start successfully and clients configured with the correct name would only
+     * fail authentication later. Package-private for testing.
+     */
+    static void validateServerSaslMechanisms(List<String> saslMechanisms) {
+        if (saslMechanisms == null)
+            return;
+        for (String saslMechanism : saslMechanisms)
+            validateSaslMechanism(BrokerSecurityConfigs.SASL_ENABLED_MECHANISMS_CONFIG, saslMechanism);
+    }
+
+    private static void validateSaslMechanism(String configName, String saslMechanism) {
         if (BUILT_IN_SASL_MECHANISMS.contains(saslMechanism))
             return;
         for (String builtInMechanism : BUILT_IN_SASL_MECHANISMS) {
             if (builtInMechanism.equalsIgnoreCase(saslMechanism))
-                throw new ConfigException(SaslConfigs.SASL_MECHANISM, saslMechanism,
+                throw new ConfigException(configName, saslMechanism,
                     "SASL mechanism names are case-sensitive. Did you mean '" + builtInMechanism + "'?");
         }
     }
