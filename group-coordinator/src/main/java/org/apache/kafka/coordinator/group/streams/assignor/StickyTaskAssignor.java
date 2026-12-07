@@ -54,9 +54,12 @@ public class StickyTaskAssignor implements TaskAssignor {
      * Members that currently hold the task as a standby or warm-up rank ahead of members only known to hold state
      * through their reported offsets; within each group, the most caught-up state comes first.
      */
-    private static final Comparator<StandbyCandidate> STANDBY_CANDIDATE_ORDER =
-        Comparator.comparingInt((StandbyCandidate candidate) -> candidate.isPrevStandby() ? 0 : 1)
-            .thenComparing(Comparator.comparingLong(StandbyCandidate::offsetSum).reversed());
+    private static final Comparator<StandbyCandidate> STANDBY_CANDIDATE_ORDER = (candidate1, candidate2) -> {
+        if (candidate1.isPrevStandby() != candidate2.isPrevStandby()) {
+            return candidate1.isPrevStandby() ? -1 : 1;
+        }
+        return Long.compare(candidate2.offsetSum(), candidate1.offsetSum());
+    };
 
     /**
      * Least loaded process first; among equally loaded processes, the one with the fewest stateless active tasks, so
@@ -579,7 +582,7 @@ public class StickyTaskAssignor implements TaskAssignor {
         toLeastLoaded.sort((standby1, standby2) -> TASK_SUBTOPOLOGY_FIRST.compare(standby2.taskId, standby1.taskId));
 
         // 4. assigning any remaining standby tasks to the least loaded client
-        final PriorityQueue<ProcessState> processByLoad = new PriorityQueue<>((process1, process2) -> Double.compare(process1.load(), process2.load()));
+        final PriorityQueue<ProcessState> processByLoad = new PriorityQueue<>(Comparator.comparingDouble(ProcessState::load));
         processByLoad.addAll(localState.processIdToState.values());
         for (final StandbyToAssign toAssign : toLeastLoaded) {
             for (int i = 0; i < toAssign.remainingReplicas; i++) {
