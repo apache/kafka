@@ -20,7 +20,6 @@ import org.apache.kafka.common.metrics.Sensor;
 import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.streams.KeyValue;
 import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
-import org.apache.kafka.streams.processor.internals.metrics.TaskMetrics;
 import org.apache.kafka.streams.state.internals.metrics.NamedCacheMetrics;
 
 import org.slf4j.Logger;
@@ -51,7 +50,6 @@ class NamedCache {
 
     private final StreamsMetricsImpl streamsMetrics;
     private final Sensor hitRatioSensor;
-    private final Sensor totalCacheSizeSensor;
 
     // internal stats
     private long numReadHits = 0;
@@ -70,11 +68,6 @@ class NamedCache {
             taskName,
             storeName
         );
-        totalCacheSizeSensor = TaskMetrics.totalCacheSizeBytesSensor(
-                Thread.currentThread().getName(),
-                taskName,
-                streamsMetrics
-        );
     }
 
     final synchronized String name() {
@@ -83,15 +76,6 @@ class NamedCache {
 
     String taskName() {
         return taskName;
-    }
-
-    /**
-     * The task-level {@code cache-size-bytes-total} sensor, shared by every cache of this task.
-     * {@link ThreadCache} records the task's total into it, because a single cache only
-     * knows its own size.
-     */
-    Sensor totalCacheSizeSensor() {
-        return totalCacheSizeSensor;
     }
 
     synchronized long hits() {
@@ -377,13 +361,6 @@ class NamedCache {
         dirtyKeys.clear();
         cache.clear();
         streamsMetrics.removeAllCacheLevelSensors(Thread.currentThread().getName(), taskName, storeName);
-    }
-
-    synchronized void clear() {
-        head = tail = null;
-        currentSizeBytes = 0;
-        resetDirtyKeys();
-        cache.clear();
     }
 
     // HashMap#clear() nulls every slot of a table that never shrinks, so clearing a set that once held
