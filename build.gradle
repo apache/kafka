@@ -572,6 +572,7 @@ subprojects {
     from(test.reports.junitXml.entryPoint) {
       include "**/*.xml"
     }
+    includeEmptyDirs = false
     into(rootProject.layout.buildDirectory.dir("junit-xml/${projectToJUnitXmlPath(project)}/${output}"))
 
     def projectName = project.name

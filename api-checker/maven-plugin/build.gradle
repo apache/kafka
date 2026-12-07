@@ -46,9 +46,8 @@ processResources {
         mavenPluginAnnotationsVersion: apiCheckerVersions.mavenPluginAnnotations,
     ]
     inputs.properties(tokens)
-    def pattern = java.util.regex.Pattern.compile(tokens.keySet().collect { java.util.regex.Pattern.quote("@${it}@") }.join('|'))
     filesMatching('META-INF/maven/plugin.xml') {
-        filter { String line -> line.replaceAll(pattern) { String match -> tokens[match[1..-2]] } }
+        filter { String line -> tokens.inject(line) { l, k, v -> l.replace("@${k}@", v) } }
     }
 }
 
