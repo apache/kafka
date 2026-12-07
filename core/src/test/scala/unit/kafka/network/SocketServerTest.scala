@@ -1004,6 +1004,33 @@ class SocketServerTest {
       assertEquals(-1, second.getInputStream.read())
       TestUtils.waitUntilTrue(() => throttledSockets.get().isEmpty,
         "Throttled sockets were not drained")
+
+      // Keep three distinct deadlines pending, then remove each expired socket while later ones remain.
+      overrideServer.connectionQuotas.updateIpConnectionRateQuota(None, Some(0))
+      val pending = (0 until 3).map { i =>
+        if (i > 0)
+          time.sleep(500)
+        val socket = connect(overrideServer)
+        TestUtils.waitUntilTrue(() => throttledSockets.get().size == i + 1,
+          "Connection was not throttled")
+        val (channel, deadline) = throttledSockets.get().find(_._1.socket().getPort == socket.getLocalPort).get
+        (socket, channel, deadline)
+      }
+      assertEquals(pending.size, pending.map(_._3).distinct.size)
+      pending.foreach { case (socket, channel, deadline) =>
+        time.setCurrentTimeMs(deadline + 1)
+        acceptor.wakeup()
+        TestUtils.waitUntilTrue(() => !channel.isOpen,
+          "Expired throttled socket was blocked by a later deadline")
+        socket.setSoTimeout(2000)
+        assertEquals(-1, socket.getInputStream.read())
+        pending.filter(_._3 > deadline).foreach { case (_, laterChannel, _) =>
+          assertTrue(laterChannel.isOpen, "Unexpired throttled socket was closed")
+        }
+      }
+      TestUtils.waitUntilTrue(() => throttledSockets.get().isEmpty,
+        "Throttled sockets were not drained")
+      assertEquals(1, overrideServer.connectionQuotas.get(accepted.getInetAddress))
     } finally {
       shutdownServerAndMetrics(overrideServer)
     }
