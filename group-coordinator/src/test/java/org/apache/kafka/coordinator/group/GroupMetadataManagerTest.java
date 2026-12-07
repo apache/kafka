@@ -14867,6 +14867,238 @@ public class GroupMetadataManagerTest {
     }
 
     @Test
+    public void testConsumerGroupHeartbeatWithStableClassicGroupAndUnrevokedPartitions() throws Exception {
+        String groupId = "group-id";
+        String memberId1 = "member-id-1";
+        String memberId2 = "member-id-2";
+        Uuid fooTopicId = Uuid.randomUuid();
+        String fooTopicName = "foo";
+
+        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
+            .addTopic(fooTopicId, fooTopicName, 2)
+            .buildCoordinatorMetadataImage();
+
+        MockPartitionAssignor assignor = new MockPartitionAssignor("range");
+        assignor.prepareGroupAssignment(new GroupAssignment(Map.of(
+            memberId1, new MemberAssignmentImpl(mkAssignment(mkTopicAssignment(fooTopicId, 0))),
+            memberId2, new MemberAssignmentImpl(mkAssignment(mkTopicAssignment(fooTopicId, 1)))
+        )));
+
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, ConsumerGroupMigrationPolicy.UPGRADE.toString())
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNORS_CONFIG, List.of(assignor))
+            .withMetadataImage(metadataImage)
+            .build();
+
+        // Member 1 owned foo-0 and foo-1 when it joined. The assignment of generation 1 only gives it
+        // foo-0, and member 1 consumes foo-1 until it revokes it.
+        Map<String, byte[]> assignments = Map.of(
+            memberId1,
+            Utils.toArray(ConsumerProtocol.serializeAssignment(new ConsumerPartitionAssignor.Assignment(List.of(
+                new TopicPartition(fooTopicName, 0)
+            ))))
+        );
+
+        // Create a stable classic group with member 1.
+        ClassicGroup group = context.createClassicGroup(groupId);
+        group.setProtocolName(Optional.of("range"));
+        group.add(
+            new ClassicGroupMember(
+                memberId1,
+                Optional.empty(),
+                "client-id",
+                "client-host",
+                10000,
+                5000,
+                "consumer",
+                GroupMetadataManagerTestContext.toConsumerProtocol(
+                    List.of(fooTopicName),
+                    List.of(new TopicPartition(fooTopicName, 0), new TopicPartition(fooTopicName, 1))
+                ),
+                assignments.get(memberId1)
+            )
+        );
+
+        group.transitionTo(PREPARING_REBALANCE);
+        group.initNextGeneration();
+        group.transitionTo(STABLE);
+
+        context.replay(GroupCoordinatorRecordHelpers.newGroupMetadataRecord(group, assignments));
+        context.commit();
+
+        // Member 2 joins with the consumer protocol, triggering the upgrade. The upgrade bumps the
+        // group epoch because foo-1 is in no target assignment, and member 2 joining bumps it
+        // again. The new target assignment gives foo-1 to member 2, but it does not get foo-1 while
+        // member 1 owns it.
+        CoordinatorResult<ConsumerGroupHeartbeatResponseData, CoordinatorRecord> result = context.consumerGroupHeartbeat(
+            new ConsumerGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId2)
+                .setRebalanceTimeoutMs(5000)
+                .setServerAssignor("range")
+                .setSubscribedTopicNames(List.of(fooTopicName))
+                .setTopicPartitions(List.of())
+        );
+        assertResponseEquals(
+            new ConsumerGroupHeartbeatResponseData()
+                .setMemberId(memberId2)
+                .setMemberEpoch(3)
+                .setHeartbeatIntervalMs(5000)
+                .setAssignment(new ConsumerGroupHeartbeatResponseData.Assignment()),
+            result.response()
+        );
+        assertEquals(MemberState.UNREVOKED_PARTITIONS, context.consumerGroupMemberState(groupId, memberId1));
+        assertEquals(MemberState.UNRELEASED_PARTITIONS, context.consumerGroupMemberState(groupId, memberId2));
+
+        // Member 1 is asked to rejoin.
+        assertEquals(
+            new HeartbeatResponseData().setErrorCode(Errors.REBALANCE_IN_PROGRESS.code()),
+            context.sendClassicGroupHeartbeat(
+                new HeartbeatRequestData()
+                    .setGroupId(groupId)
+                    .setMemberId(memberId1)
+                    .setGenerationId(1)
+            ).response()
+        );
+
+        // Member 1 revokes foo-1 and rejoins.
+        JoinGroupRequestData request = new GroupMetadataManagerTestContext.JoinGroupRequestBuilder()
+            .withGroupId(groupId)
+            .withMemberId(memberId1)
+            .withSessionTimeoutMs(5000)
+            .withProtocols(GroupMetadataManagerTestContext.toConsumerProtocol(
+                List.of(fooTopicName),
+                List.of(new TopicPartition(fooTopicName, 0))
+            ))
+            .build();
+        GroupMetadataManagerTestContext.JoinResult joinResult = context.sendClassicGroupJoin(request);
+        joinResult.appendFuture.complete(null);
+        assertEquals(
+            new JoinGroupResponseData()
+                .setMemberId(memberId1)
+                .setGenerationId(3)
+                .setProtocolType(ConsumerProtocol.PROTOCOL_TYPE)
+                .setProtocolName("range"),
+            joinResult.joinFuture.get()
+        );
+        assertEquals(MemberState.STABLE, context.consumerGroupMemberState(groupId, memberId1));
+
+        // Member 2 gets foo-1.
+        result = context.consumerGroupHeartbeat(
+            new ConsumerGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId2)
+                .setMemberEpoch(3)
+                .setTopicPartitions(List.of())
+        );
+        assertResponseEquals(
+            new ConsumerGroupHeartbeatResponseData()
+                .setMemberId(memberId2)
+                .setMemberEpoch(3)
+                .setHeartbeatIntervalMs(5000)
+                .setAssignment(new ConsumerGroupHeartbeatResponseData.Assignment()
+                    .setTopicPartitions(List.of(
+                        new ConsumerGroupHeartbeatResponseData.TopicPartitions()
+                            .setTopicId(fooTopicId)
+                            .setPartitions(List.of(1))))),
+            result.response()
+        );
+        assertEquals(MemberState.STABLE, context.consumerGroupMemberState(groupId, memberId2));
+    }
+
+    @Test
+    public void testConsumerGroupHeartbeatWithStableClassicGroupAndUnrevokedPartitionsFromExistingStaticMember() {
+        String groupId = "group-id";
+        String memberId1 = "member-id-1";
+        String newMemberId1 = Uuid.randomUuid().toString();
+        String instanceId = "instance-id";
+        Uuid fooTopicId = Uuid.randomUuid();
+        String fooTopicName = "foo";
+
+        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
+            .addTopic(fooTopicId, fooTopicName, 2)
+            .buildCoordinatorMetadataImage();
+
+        MockPartitionAssignor assignor = new MockPartitionAssignor("range");
+        assignor.prepareGroupAssignment(new GroupAssignment(Map.of(
+            newMemberId1, new MemberAssignmentImpl(mkAssignment(mkTopicAssignment(fooTopicId, 0, 1)))
+        )));
+
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, ConsumerGroupMigrationPolicy.UPGRADE.toString())
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNORS_CONFIG, List.of(assignor))
+            .withMetadataImage(metadataImage)
+            .build();
+
+        // Static member 1 owned foo-0 and foo-1 when it joined. The assignment of generation 1 only
+        // gives it foo-0.
+        Map<String, byte[]> assignments = Map.of(
+            memberId1,
+            Utils.toArray(ConsumerProtocol.serializeAssignment(new ConsumerPartitionAssignor.Assignment(List.of(
+                new TopicPartition(fooTopicName, 0)
+            ))))
+        );
+
+        // Create a stable classic group with static member 1.
+        ClassicGroup group = context.createClassicGroup(groupId);
+        group.setProtocolName(Optional.of("range"));
+        group.add(
+            new ClassicGroupMember(
+                memberId1,
+                Optional.of(instanceId),
+                "client-id",
+                "client-host",
+                10000,
+                5000,
+                "consumer",
+                GroupMetadataManagerTestContext.toConsumerProtocol(
+                    List.of(fooTopicName),
+                    List.of(new TopicPartition(fooTopicName, 0), new TopicPartition(fooTopicName, 1))
+                ),
+                assignments.get(memberId1)
+            )
+        );
+
+        group.transitionTo(PREPARING_REBALANCE);
+        group.initNextGeneration();
+        group.transitionTo(STABLE);
+
+        context.replay(GroupCoordinatorRecordHelpers.newGroupMetadataRecord(group, assignments));
+        context.commit();
+
+        // Static member 1 restarts with the consumer protocol and the same subscription, triggering
+        // the upgrade. It owns no partition after the restart, so foo-1 is released at once. foo-1
+        // is in no target assignment, so the upgrade bumps the group epoch and the new target
+        // assignment gives foo-1 to the member.
+        CoordinatorResult<ConsumerGroupHeartbeatResponseData, CoordinatorRecord> result = context.consumerGroupHeartbeat(
+            new ConsumerGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(newMemberId1)
+                .setInstanceId(instanceId)
+                .setMemberEpoch(0)
+                .setRebalanceTimeoutMs(10000)
+                .setSubscribedTopicNames(List.of(fooTopicName))
+                .setTopicPartitions(List.of())
+        );
+        assertResponseEquals(
+            new ConsumerGroupHeartbeatResponseData()
+                .setMemberId(newMemberId1)
+                .setMemberEpoch(2)
+                .setHeartbeatIntervalMs(5000)
+                .setAssignment(new ConsumerGroupHeartbeatResponseData.Assignment()
+                    .setTopicPartitions(List.of(
+                        new ConsumerGroupHeartbeatResponseData.TopicPartitions()
+                            .setTopicId(fooTopicId)
+                            .setPartitions(List.of(0, 1))))),
+            result.response()
+        );
+        assertEquals(MemberState.STABLE, context.consumerGroupMemberState(groupId, newMemberId1));
+        assertEquals(2, context.groupMetadataManager.consumerGroup(groupId).currentPartitionEpoch(fooTopicId, 1));
+    }
+
+    @Test
     public void testConsumerGroupHeartbeatWithClassicGroupAfterTopicRecreatedWithFewerPartitions() {
         String groupId = "group-id";
         String memberId1 = "member-id-1";
@@ -16915,6 +17147,148 @@ public class GroupMetadataManagerTest {
         );
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testConsumerGroupHeartbeatToClassicGroupWithUnassignedPartitionFromExistingStaticMember(boolean offload) {
+        String groupId = "group-id";
+        String memberId1 = "member-id-1";
+        String memberId2 = "member-id-2";
+        String instanceId = "instance-id";
+        String newMemberId1 = Uuid.randomUuid().toString();
+        Uuid fooTopicId = Uuid.randomUuid();
+        String fooTopicName = "foo";
+        Uuid barTopicId = Uuid.randomUuid();
+        String barTopicName = "bar";
+
+        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
+            .addTopic(fooTopicId, fooTopicName, 2)
+            .addTopic(barTopicId, barTopicName, 1)
+            .buildCoordinatorMetadataImage();
+
+        MockPartitionAssignor assignor = new MockPartitionAssignor("range");
+        assignor.prepareGroupAssignment(new GroupAssignment(Map.of(
+            newMemberId1, new MemberAssignmentImpl(mkAssignment(mkTopicAssignment(fooTopicId, 0, 1))),
+            memberId2, new MemberAssignmentImpl(mkAssignment(mkTopicAssignment(barTopicId, 0)))
+        )));
+
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, ConsumerGroupMigrationPolicy.UPGRADE.toString())
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, offload)
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNORS_CONFIG, List.of(assignor))
+            .withMetadataImage(metadataImage)
+            .build();
+
+        JoinGroupRequestData.JoinGroupRequestProtocolCollection protocols = new JoinGroupRequestData.JoinGroupRequestProtocolCollection(1);
+        protocols.add(new JoinGroupRequestData.JoinGroupRequestProtocol()
+            .setName("range")
+            .setMetadata(Utils.toArray(ConsumerProtocol.serializeSubscription(new ConsumerPartitionAssignor.Subscription(
+                List.of(fooTopicName, barTopicName)
+            ))))
+        );
+
+        // The last assignment of the classic group leaves foo-1 out, as after the first rebalance
+        // of a cooperative transfer of foo-1 or after foo has grown.
+        Map<String, byte[]> assignments = Map.of(
+            memberId1,
+            Utils.toArray(ConsumerProtocol.serializeAssignment(new ConsumerPartitionAssignor.Assignment(
+                List.of(new TopicPartition(fooTopicName, 0))
+            ))),
+            memberId2,
+            Utils.toArray(ConsumerProtocol.serializeAssignment(new ConsumerPartitionAssignor.Assignment(
+                List.of(new TopicPartition(barTopicName, 0))
+            )))
+        );
+
+        // Create a stable classic group with a static member 1 and a dynamic member 2.
+        ClassicGroup group = context.createClassicGroup(groupId);
+        group.setProtocolName(Optional.of("range"));
+        group.add(
+            new ClassicGroupMember(
+                memberId1,
+                Optional.of(instanceId),
+                DEFAULT_CLIENT_ID,
+                DEFAULT_CLIENT_ADDRESS.toString(),
+                10000,
+                5000,
+                "consumer",
+                protocols,
+                assignments.get(memberId1)
+            )
+        );
+        group.add(
+            new ClassicGroupMember(
+                memberId2,
+                Optional.empty(),
+                DEFAULT_CLIENT_ID,
+                DEFAULT_CLIENT_ADDRESS.toString(),
+                10000,
+                5000,
+                "consumer",
+                protocols,
+                assignments.get(memberId2)
+            )
+        );
+
+        group.transitionTo(PREPARING_REBALANCE);
+        group.initNextGeneration();
+        group.transitionTo(STABLE);
+
+        context.replay(GroupCoordinatorRecordHelpers.newGroupMetadataRecord(group, assignments));
+        context.commit();
+
+        // The static member 1 rejoins with the consumer protocol and the same subscription after a
+        // restart, triggering the upgrade. The upgrade bumps the group epoch to 2 because foo-1 is
+        // unassigned. With the assignor offloaded, member 1 keeps the target assignment of epoch 1
+        // until the new target assignment is installed.
+        CoordinatorResult<ConsumerGroupHeartbeatResponseData, CoordinatorRecord> result = context.consumerGroupHeartbeat(
+            new ConsumerGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(newMemberId1)
+                .setInstanceId(instanceId)
+                .setMemberEpoch(0)
+                .setRebalanceTimeoutMs(10000)
+                .setSubscribedTopicNames(List.of(fooTopicName, barTopicName))
+                .setTopicPartitions(List.of())
+        );
+
+        assertResponseEquals(
+            new ConsumerGroupHeartbeatResponseData()
+                .setMemberId(newMemberId1)
+                .setMemberEpoch(offload ? 1 : 2)
+                .setHeartbeatIntervalMs(5000)
+                .setAssignment(new ConsumerGroupHeartbeatResponseData.Assignment()
+                    .setTopicPartitions(List.of(
+                        new ConsumerGroupHeartbeatResponseData.TopicPartitions()
+                            .setTopicId(fooTopicId)
+                            .setPartitions(offload ? List.of(0) : List.of(0, 1))))),
+            result.response()
+        );
+
+        // Run the offloaded assignor, if any.
+        context.processTasks();
+
+        ConsumerGroup consumerGroup = context.groupMetadataManager.consumerGroup(groupId);
+        assertEquals(
+            Map.of(
+                newMemberId1, new Assignment(mkAssignment(mkTopicAssignment(fooTopicId, 0, 1))),
+                memberId2, new Assignment(mkAssignment(mkTopicAssignment(barTopicId, 0)))
+            ),
+            Map.copyOf(consumerGroup.targetAssignment())
+        );
+        assertEquals(2, consumerGroup.assignmentEpoch());
+
+        // Member 2 is asked to rejoin to collect its assignment of epoch 2.
+        assertEquals(
+            new HeartbeatResponseData().setErrorCode(Errors.REBALANCE_IN_PROGRESS.code()),
+            context.sendClassicGroupHeartbeat(
+                new HeartbeatRequestData()
+                    .setGroupId(groupId)
+                    .setMemberId(memberId2)
+                    .setGenerationId(1)
+            ).response()
+        );
+    }
+
     @Test
     public void testConsumerGroupHeartbeatToClassicGroupWithEmptyAssignmentMember() throws ExecutionException, InterruptedException {
         String groupId = "group-id";
@@ -17035,6 +17409,134 @@ public class GroupMetadataManagerTest {
 
         context.assertSessionTimeout(groupId, memberId1, expectedMember1.classicProtocolSessionTimeout().get());
         context.assertSessionTimeout(groupId, memberId2, 45000);
+    }
+
+    @Test
+    public void testConsumerGroupHeartbeatToClassicGroupWithPartitionAssignedTwiceFromExistingStaticMember() {
+        String groupId = "group-id";
+        String memberId1 = "member-id-1";
+        String memberId2 = "member-id-2";
+        String memberId3 = "member-id-3";
+        String instanceId = "instance-id";
+        String newMemberId1 = Uuid.randomUuid().toString();
+        Uuid fooTopicId = Uuid.randomUuid();
+        String fooTopicName = "foo";
+        Uuid barTopicId = Uuid.randomUuid();
+        String barTopicName = "bar";
+
+        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
+            .addTopic(fooTopicId, fooTopicName, 1)
+            .addTopic(barTopicId, barTopicName, 1)
+            .buildCoordinatorMetadataImage();
+
+        MockPartitionAssignor assignor = new MockPartitionAssignor("range");
+        assignor.prepareGroupAssignment(new GroupAssignment(Map.of(
+            newMemberId1, new MemberAssignmentImpl(mkAssignment(mkTopicAssignment(barTopicId, 0))),
+            memberId2, new MemberAssignmentImpl(mkAssignment(mkTopicAssignment(fooTopicId, 0))),
+            memberId3, new MemberAssignmentImpl(Map.of())
+        )));
+
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, ConsumerGroupMigrationPolicy.UPGRADE.toString())
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNORS_CONFIG, List.of(assignor))
+            .withMetadataImage(metadataImage)
+            .build();
+
+        JoinGroupRequestData.JoinGroupRequestProtocolCollection protocols = new JoinGroupRequestData.JoinGroupRequestProtocolCollection(1);
+        protocols.add(new JoinGroupRequestData.JoinGroupRequestProtocol()
+            .setName("range")
+            .setMetadata(Utils.toArray(ConsumerProtocol.serializeSubscription(new ConsumerPartitionAssignor.Subscription(
+                List.of(fooTopicName, barTopicName)
+            ))))
+        );
+
+        // The leader of the classic group assigned foo-0 to both member 2 and member 3.
+        byte[] fooAssignment = Utils.toArray(ConsumerProtocol.serializeAssignment(new ConsumerPartitionAssignor.Assignment(
+            List.of(new TopicPartition(fooTopicName, 0))
+        )));
+        Map<String, byte[]> assignments = Map.of(
+            memberId1,
+            Utils.toArray(ConsumerProtocol.serializeAssignment(new ConsumerPartitionAssignor.Assignment(
+                List.of(new TopicPartition(barTopicName, 0))
+            ))),
+            memberId2,
+            fooAssignment,
+            memberId3,
+            fooAssignment
+        );
+
+        // Create a stable classic group with a static member 1 and dynamic members 2 and 3.
+        ClassicGroup group = context.createClassicGroup(groupId);
+        group.setProtocolName(Optional.of("range"));
+        for (String memberId : List.of(memberId1, memberId2, memberId3)) {
+            group.add(
+                new ClassicGroupMember(
+                    memberId,
+                    memberId.equals(memberId1) ? Optional.of(instanceId) : Optional.empty(),
+                    DEFAULT_CLIENT_ID,
+                    DEFAULT_CLIENT_ADDRESS.toString(),
+                    10000,
+                    5000,
+                    "consumer",
+                    protocols,
+                    assignments.get(memberId)
+                )
+            );
+        }
+
+        group.transitionTo(PREPARING_REBALANCE);
+        group.initNextGeneration();
+        group.transitionTo(STABLE);
+
+        context.replay(GroupCoordinatorRecordHelpers.newGroupMetadataRecord(group, assignments));
+        context.commit();
+
+        // The static member 1 rejoins with the consumer protocol and the same subscription after a
+        // restart, triggering the upgrade. foo-0 stays with one of member 2 and member 3, and the
+        // upgrade bumps the group epoch to 2, so a new target assignment is computed.
+        CoordinatorResult<ConsumerGroupHeartbeatResponseData, CoordinatorRecord> result = context.consumerGroupHeartbeat(
+            new ConsumerGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(newMemberId1)
+                .setInstanceId(instanceId)
+                .setMemberEpoch(0)
+                .setRebalanceTimeoutMs(10000)
+                .setSubscribedTopicNames(List.of(fooTopicName, barTopicName))
+                .setTopicPartitions(List.of())
+        );
+
+        assertResponseEquals(
+            new ConsumerGroupHeartbeatResponseData()
+                .setMemberId(newMemberId1)
+                .setMemberEpoch(2)
+                .setHeartbeatIntervalMs(5000)
+                .setAssignment(new ConsumerGroupHeartbeatResponseData.Assignment()
+                    .setTopicPartitions(List.of(
+                        new ConsumerGroupHeartbeatResponseData.TopicPartitions()
+                            .setTopicId(barTopicId)
+                            .setPartitions(List.of(0))))),
+            result.response()
+        );
+
+        // foo-0 is still owned at epoch 1, and the target assignment is at epoch 2.
+        ConsumerGroup consumerGroup = context.groupMetadataManager.consumerGroup(groupId);
+        assertEquals(1, consumerGroup.currentPartitionEpoch(fooTopicId, 0));
+        assertEquals(2, consumerGroup.assignmentEpoch());
+
+        // Members 2 and 3 are asked to rejoin, so the one that does not own foo-0 in the consumer
+        // group revokes it.
+        for (String memberId : List.of(memberId2, memberId3)) {
+            assertEquals(
+                new HeartbeatResponseData().setErrorCode(Errors.REBALANCE_IN_PROGRESS.code()),
+                context.sendClassicGroupHeartbeat(
+                    new HeartbeatRequestData()
+                        .setGroupId(groupId)
+                        .setMemberId(memberId)
+                        .setGenerationId(1)
+                ).response()
+            );
+        }
     }
 
     @Test
@@ -23186,6 +23688,63 @@ public class GroupMetadataManagerTest {
     }
 
     @Test
+    public void testStreamsGroupGivesAFencedMemberNoTasksWhenItRejoinsBeforeTheNextAssignment() {
+        String groupId = "fooup";
+        String memberA = Uuid.randomUuid().toString();
+        String memberB = Uuid.randomUuid().toString();
+        StreamsTopicFixture topic = streamsTopicFixture("subtopology1", "foo", 2);
+
+        // The assignment interval outlasts the session timeout, so the target assignment is not computed again between
+        // fencing memberA and memberA rejoining.
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withStreamsGroupTaskAssignors(List.of(new MockTaskAssignor("sticky")))
+            .withMetadataImage(topic.metadataImage())
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_MAX_ASSIGNMENT_INTERVAL_MS_CONFIG, 120_000)
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS_CONFIG, 120_000)
+            .withStreamsGroup(settledStreamsGroup(
+                groupId,
+                topic,
+                Map.of(memberA, List.of(0), memberB, List.of(1)),
+                Map.of(memberA, "process-a", memberB, "process-b")
+            ).withTargetAssignmentTimestamp(1000L))
+            .build();
+        StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
+
+        context.streamsGroupHeartbeat(
+            streamsGroupRefinementHeartbeat(groupId, memberA, "process-a", topic, List.of(0)));
+        context.streamsGroupHeartbeat(
+            streamsGroupRefinementHeartbeat(groupId, memberB, "process-b", topic, List.of(1)));
+
+        // memberB keeps heartbeating, memberA's session times out.
+        context.sleep(30_000);
+        context.streamsGroupHeartbeat(
+            streamsGroupRefinementHeartbeat(groupId, memberB, "process-b", topic, List.of(1)));
+        context.sleep(15_001);
+        assertFalse(group.hasMember(memberA));
+        assertEquals(11, group.groupEpoch());
+        assertEquals(10, group.assignmentEpoch());
+
+        // memberA rejoins with its previous member ID while the target assignment of epoch 10 is still the current one,
+        // which no longer has an entry for memberA.
+        CoordinatorResult<StreamsGroupHeartbeatResult, CoordinatorRecord> result = context.streamsGroupHeartbeat(
+            new StreamsGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberA)
+                .setMemberEpoch(0)
+                .setProcessId("process-a")
+                .setRebalanceTimeoutMs(1500)
+                .setTopology(topic.topology())
+                .setActiveTasks(List.of())
+                .setStandbyTasks(List.of())
+                .setWarmupTasks(List.of()));
+
+        assertEquals(10, group.assignmentEpoch());
+        assertEquals(List.of(), result.response().data().activeTasks());
+        assertEquals(TasksTupleWithEpochs.EMPTY, group.getMemberOrThrow(memberA).assignedTasks());
+    }
+
+    @Test
     public void testStreamsGroupStagesAMigrationBehindAWarmupTask() {
         String groupId = "fooup";
         String memberA = Uuid.randomUuid().toString();
@@ -23274,6 +23833,20 @@ public class GroupMetadataManagerTest {
             .setProcessId("process-b")
             .setRebalanceTimeoutMs(1500)
             .setActiveTasks(List.of())
+            .setStandbyTasks(List.of())
+            .setWarmupTasks(List.of());
+    }
+
+    private StreamsGroupHeartbeatRequestData heartbeatOfMemberA(String groupId, String memberA, int memberEpoch) {
+        return new StreamsGroupHeartbeatRequestData()
+            .setGroupId(groupId)
+            .setMemberId(memberA)
+            .setMemberEpoch(memberEpoch)
+            .setProcessId(DEFAULT_PROCESS_ID)
+            .setRebalanceTimeoutMs(1500)
+            .setActiveTasks(List.of(new StreamsGroupHeartbeatRequestData.TaskIds()
+                .setSubtopologyId("subtopology1")
+                .setPartitions(List.of(0, 1, 2))))
             .setStandbyTasks(List.of())
             .setWarmupTasks(List.of());
     }
@@ -23376,6 +23949,37 @@ public class GroupMetadataManagerTest {
         );
     }
 
+    @Test
+    public void testStreamsGroupDoesNotWarmUpAVersion0MemberWhenDerivingAnEpochFromBeforeTheLoadAgain() {
+        String groupId = "fooup";
+        String memberA = Uuid.randomUuid().toString();
+        String memberB = Uuid.randomUuid().toString();
+        // The group is in the middle of a refinement step when the coordinator loads it: memberA has already
+        // reconciled to epoch 12, which keeps 0_2 with it, while memberB, which runs an older client, has not.
+        GroupMetadataManagerTestContext context = streamsGroupContextMovingTask2ToMemberB(
+            groupId, 12, memberA, memberB, 11, TasksTupleWithEpochs.EMPTY);
+        context.groupMetadataManager.onLoaded();
+        context.commit();
+        StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
+
+        // Both members heartbeat, then the writes fail. The rollback drops the intermediate assignment of epoch 12, but
+        // the coordinator still remembers the heartbeat versions, so every member counts as heard from.
+        context.streamsGroupHeartbeat(heartbeatOfMemberA(groupId, memberA, 12));
+        context.streamsGroupHeartbeat(heartbeatOfIdleMemberB(groupId, memberB, 11), (short) 0);
+        context.rollback();
+
+        // The coordinator derives the intermediate assignment of epoch 12 again. 0_2 stays with memberA, and memberB
+        // gets no warm-up task, since it never reports its restore progress.
+        context.streamsGroupHeartbeat(heartbeatOfMemberA(groupId, memberA, 12));
+
+        assertEquals(12, group.groupEpoch());
+        assertEquals(
+            mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks("subtopology1", 0, 1, 2)),
+            group.refinedAssignment(12).get(memberA)
+        );
+        assertEquals(TasksTuple.EMPTY, group.refinedAssignment(12).get(memberB));
+    }
+
     /**
      * A streams group with one stateful subtopology of three tasks, handled by the real {@link AssignmentRefinerImpl},
      * whose target assignment moves 0_2 from memberA to memberB, on another process. memberA holds all three tasks as
@@ -23442,20 +24046,6 @@ public class GroupMetadataManagerTest {
             .build();
     }
 
-    private StreamsGroupHeartbeatRequestData heartbeatOfMemberA(String groupId, String memberA, int memberEpoch) {
-        return new StreamsGroupHeartbeatRequestData()
-            .setGroupId(groupId)
-            .setMemberId(memberA)
-            .setMemberEpoch(memberEpoch)
-            .setProcessId(DEFAULT_PROCESS_ID)
-            .setRebalanceTimeoutMs(1500)
-            .setActiveTasks(List.of(new StreamsGroupHeartbeatRequestData.TaskIds()
-                .setSubtopologyId("subtopology1")
-                .setPartitions(List.of(0, 1, 2))))
-            .setStandbyTasks(List.of())
-            .setWarmupTasks(List.of());
-    }
-
     /**
      * A heartbeat from a member that owns a warm-up task of the given task and reports how far it has restored it.
      */
@@ -23487,7 +24077,6 @@ public class GroupMetadataManagerTest {
                 .setOffset(endOffset)));
     }
 
-
     /**
      * A streams group that is settled at epoch 10 -- every member reconciled to its target assignment -- which is the
      * state a refinement step is derived from.
@@ -23495,6 +24084,23 @@ public class GroupMetadataManagerTest {
     private GroupMetadataManagerTestContext streamsGroupContextForRefinement(
         String groupId,
         MockAssignmentRefiner refiner,
+        StreamsTopicFixture topic,
+        Map<String, List<Integer>> activeTasksByMemberId,
+        Map<String, String> processIdByMemberId
+    ) {
+        return new GroupMetadataManagerTestContext.Builder()
+            .withStreamsGroupTaskAssignors(List.of(new MockTaskAssignor("sticky")))
+            .withStreamsGroupAssignmentRefiner(refiner)
+            .withMetadataImage(topic.metadataImage())
+            .withStreamsGroup(settledStreamsGroup(groupId, topic, activeTasksByMemberId, processIdByMemberId))
+            .build();
+    }
+
+    /**
+     * A streams group that is settled at epoch 10: every member reconciled to its target assignment.
+     */
+    private StreamsGroupBuilder settledStreamsGroup(
+        String groupId,
         StreamsTopicFixture topic,
         Map<String, List<Integer>> activeTasksByMemberId,
         Map<String, String> processIdByMemberId
@@ -23516,13 +24122,7 @@ public class GroupMetadataManagerTest {
                     .build())
                 .withTargetAssignment(memberId, topic.targetAssignment(activeTasks));
         });
-
-        return new GroupMetadataManagerTestContext.Builder()
-            .withStreamsGroupTaskAssignors(List.of(new MockTaskAssignor("sticky")))
-            .withStreamsGroupAssignmentRefiner(refiner)
-            .withMetadataImage(topic.metadataImage())
-            .withStreamsGroup(groupBuilder)
-            .build();
+        return groupBuilder;
     }
 
     private StreamsGroupHeartbeatRequestData streamsGroupRefinementHeartbeat(

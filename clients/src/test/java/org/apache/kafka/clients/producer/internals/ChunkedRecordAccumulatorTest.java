@@ -15,7 +15,6 @@
  * limitations under the License.
  */
 package org.apache.kafka.clients.producer.internals;
-
 import org.apache.kafka.clients.MetadataSnapshot;
 import org.apache.kafka.clients.producer.BufferExhaustedException;
 import org.apache.kafka.clients.producer.RecordMetadata;
@@ -35,6 +34,7 @@ import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.requests.MetadataResponse.PartitionMetadata;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.internals.LogContext;
+import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -166,6 +166,36 @@ public class ChunkedRecordAccumulatorTest {
         assertEquals(2, dq.peekFirst().recordCount,
                 "Second record should land in the extended batch");
         accum.close();
+    }
+
+    /**
+     * A record that fits in the chunks the batch already holds must be appended without asking the pool
+     * for anything. With {@code batch.size} equal to the chunk size, a second chunk could never be written
+     * to, so acquiring one would only waste memory, or fail the append when the pool has none to give.
+     */
+    @Test
+    public void testRecordFittingInAttachedChunksNeedsNoExtension() throws Exception {
+        int chunkSize = 256;
+        // The pool holds exactly one chunk, so any extension acquire would be refused.
+        ChunkedRecordAccumulator accum = newAccumulator(chunkSize, chunkSize, chunkSize, Compression.NONE);
+        try {
+            // 61 bytes of batch header and a 74 byte record.
+            accum.append(topic, partition1, 0L, key, new byte[64], Record.EMPTY_HEADERS, null,
+                maxBlockTimeMs, time.milliseconds(), cluster);
+            // A 120 byte record, taking the batch to 255 bytes: within the chunk, though the record's
+            // worst-case size estimate (136 bytes) would not be.
+            accum.append(topic, partition1, 0L, key, new byte[110], Record.EMPTY_HEADERS, null,
+                /* maxTimeToBlock */ 0L, time.milliseconds(), cluster);
+
+            Deque<ProducerBatch> dq = batchesFor(accum, tp1);
+            assertEquals(1, dq.size(), "both records belong in the one batch");
+            assertEquals(2, dq.peekLast().recordCount);
+            assertEquals(255, dq.peekLast().estimatedSizeInBytes());
+            KafkaMetric exhausted = metrics.metric(metrics.metricName("buffer-exhausted-total", "producer-metrics"));
+            assertEquals(0.0, (double) exhausted.metricValue());
+        } finally {
+            accum.close();
+        }
     }
 
     /**
@@ -936,11 +966,9 @@ public class ChunkedRecordAccumulatorTest {
                 "batch must produce a non-empty record set after close; chunks were deallocated prematurely");
 
         int count = 0;
-        for (RecordBatch rb : records.batches()) {
-            for (Record r : rb) {
-                count++;
-                assertNotNull(r.value());
-            }
+        for (Record r : TestUtils.records(records)) {
+            count++;
+            assertNotNull(r.value());
         }
         assertEquals(1, count, "expected exactly 1 record after close");
 

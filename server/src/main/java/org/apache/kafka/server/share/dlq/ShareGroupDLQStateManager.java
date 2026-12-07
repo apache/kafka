@@ -1044,8 +1044,11 @@ public class ShareGroupDLQStateManager {
         }
         List<SimpleRecord> simpleRecords = new ArrayList<>();
         for (MemoryRecords records : recordsList) {
-            for (Record record : records.records()) {
-                simpleRecords.add(new SimpleRecord(record.timestamp(), record.key(), record.value(), record.headers()));
+            try (var iterator = records.records()) {
+                while (iterator.hasNext()) {
+                    Record record = iterator.next();
+                    simpleRecords.add(new SimpleRecord(record.timestamp(), record.key(), record.value(), record.headers()));
+                }
             }
         }
         return MemoryRecords.withRecords(Compression.NONE, simpleRecords.toArray(new SimpleRecord[0]));

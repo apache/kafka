@@ -57,6 +57,7 @@ import static org.apache.kafka.streams.state.VersionedKeyValueStore.PUT_RETURN_C
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class RocksDBVersionedStoreTest {
 
@@ -1111,6 +1112,25 @@ public class RocksDBVersionedStoreTest {
             this.key = key;
             this.value = value;
             this.timestamp = timestamp;
+        }
+    }
+
+    @Test
+    public void shouldRegisterStoreBeforeMarkingItOpen() {
+        final RocksDBVersionedStore versionedStore =
+            new RocksDBVersionedStore(STORE_NAME, METRICS_SCOPE, HISTORY_RETENTION, SEGMENT_INTERVAL);
+        final InternalMockProcessorContext<?, ?> newContext = new InternalMockProcessorContext<>(
+            TestUtils.tempDirectory(),
+            Serdes.String(),
+            Serdes.String(),
+            new StreamsConfig(StreamsTestUtils.getStreamsConfig()));
+        newContext.setTime(BASE_TIMESTAMP);
+
+        try {
+            assertFalse(StateStoreInitTestUtils.isOpenWhenRegistered(versionedStore, newContext));
+            assertTrue(versionedStore.isOpen());
+        } finally {
+            versionedStore.close();
         }
     }
 }

@@ -20,6 +20,7 @@ import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.DeleteTopicsRequestData;
 import org.apache.kafka.common.message.DeleteTopicsRequestData.DeleteTopicState;
+import org.apache.kafka.common.protocol.Errors;
 
 import org.junit.jupiter.api.Test;
 
@@ -132,6 +133,20 @@ public class DeleteTopicsRequestTest {
                 assertEquals(2, requestWithIds.numberOfTopics());
                 assertEquals(2, serializedRequestWithIds.numberOfTopics());
             }
+        }
+    }
+
+    @Test
+    public void testGetErrorResponse() {
+        for (short version : DELETE_TOPICS.allVersions()) {
+            var request = new DeleteTopicsRequest.Builder(
+                    new DeleteTopicsRequestData().setTopicNames(List.of("topic1", "topic2"))).build(version);
+            var response = (DeleteTopicsResponse) request.getErrorResponse(10, Errors.UNKNOWN_SERVER_ERROR.exception());
+
+            assertEquals(10, response.throttleTimeMs());
+            assertEquals(2, response.data().responses().size());
+            response.data().responses().forEach(r ->
+                    assertEquals(Errors.UNKNOWN_SERVER_ERROR.code(), r.errorCode()));
         }
     }
 }
