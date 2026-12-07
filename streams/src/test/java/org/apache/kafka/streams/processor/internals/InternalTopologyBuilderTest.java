@@ -1069,6 +1069,16 @@ public class InternalTopologyBuilderTest {
     }
 
     @Test
+    public void shouldRewriteTopologyWithNullValuedConfig() {
+        final Map<Object, Object> streamsProps = new HashMap<>(StreamsTestUtils.getStreamsConfig());
+        streamsProps.put(StreamsConfig.DEFAULT_KEY_SERDE_CLASS_CONFIG, null);
+
+        builder.rewriteTopology(new StreamsConfig(streamsProps));
+
+        assertEquals(StreamsConfig.ROCKS_DB, builder.topologyConfigs().storeType);
+    }
+
+    @Test
     public void shouldAddTimestampExtractorPerSource() {
         builder.addSource(null, "source", new MockTimestampExtractor(), null, null, "topic");
         final ProcessorTopology processorTopology = builder.rewriteTopology(new StreamsConfig(StreamsTestUtils.getStreamsConfig())).buildTopology();

@@ -39,7 +39,6 @@ import java.util.Optional;
 import java.util.function.Supplier;
 
 import static org.apache.kafka.common.config.ConfigDef.ValidString.in;
-import static org.apache.kafka.common.utils.Utils.mkObjectProperties;
 import static org.apache.kafka.streams.StreamsConfig.BUFFERED_RECORDS_PER_PARTITION_CONFIG;
 import static org.apache.kafka.streams.StreamsConfig.BUFFERED_RECORDS_PER_PARTITION_DOC;
 import static org.apache.kafka.streams.StreamsConfig.CACHE_MAX_BYTES_BUFFERING_CONFIG;
@@ -71,11 +70,7 @@ import static org.apache.kafka.streams.StreamsConfig.TASK_TIMEOUT_MS_DOC;
 import static org.apache.kafka.streams.internals.StreamsConfigUtils.totalCacheSize;
 
 /**
- * Streams configs that apply at the topology level. The values in the {@link StreamsConfig} parameter of the
- * {@link org.apache.kafka.streams.KafkaStreams} constructor will determine the defaults, which can then be overridden
- * for specific topologies by passing them in when creating the topology builders via the
- * {@link StreamsBuilder#StreamsBuilder(TopologyConfig)} constructor for DSL applications,
- * or the {@link Topology#Topology(TopologyConfig)} for PAPI applications.
+ * Streams configs that apply at the topology level.
  * <p>
  * Note that some configs, such as the {@code processor.wrapper.class} config, can only take effect while the
  * topology is being built, which means they have to be passed in as a TopologyConfig to the
@@ -196,7 +191,7 @@ public final class TopologyConfig extends AbstractConfig {
     public final boolean transactionalStateStoresEnabled;
 
     public TopologyConfig(final StreamsConfig globalAppConfigs) {
-        super(CONFIG, mkObjectProperties(globalAppConfigs.originals()), false);
+        super(CONFIG, globalAppConfigs.originals(), false);
 
         this.globalAppConfigs = globalAppConfigs;
         this.eosEnabled = StreamsConfigUtils.eosEnabled(globalAppConfigs);
@@ -210,8 +205,7 @@ public final class TopologyConfig extends AbstractConfig {
         taskTimeoutMs = globalAppConfigs.getLong(TASK_TIMEOUT_MS_CONFIG);
         timestampExtractorSupplier = () -> globalAppConfigs.getConfiguredInstance(DEFAULT_TIMESTAMP_EXTRACTOR_CLASS_CONFIG, TimestampExtractor.class);
 
-        final String deserializationExceptionHandlerKey = (globalAppConfigs.originals().containsKey(DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG)
-            || originals().containsKey(DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG)) ?
+        final String deserializationExceptionHandlerKey = globalAppConfigs.originals().containsKey(DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG) ?
             DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG :
             DEFAULT_DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG;
         deserializationExceptionHandlerSupplier = () -> globalAppConfigs.getConfiguredInstance(deserializationExceptionHandlerKey, DeserializationExceptionHandler.class);

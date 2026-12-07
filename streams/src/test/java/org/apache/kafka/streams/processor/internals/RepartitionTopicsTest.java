@@ -28,7 +28,6 @@ import org.apache.kafka.streams.processor.internals.InternalTopologyBuilder.Topi
 import org.apache.kafka.streams.processor.internals.assignment.CopartitionedTopicsEnforcer;
 import org.apache.kafka.streams.processor.internals.testutil.DummyStreamsConfig;
 
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -105,10 +104,6 @@ public class RepartitionTopicsTest {
     CopartitionedTopicsEnforcer copartitionedTopicsEnforcer;
     @Mock
     Cluster clusterMetadata;
-
-    @BeforeEach
-    public void setup() {
-    }
 
     @Test
     public void shouldSetupRepartitionTopics() {
