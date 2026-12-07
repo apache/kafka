@@ -35,6 +35,7 @@ import org.apache.kafka.streams.errors.DefaultProductionExceptionHandler;
 import org.apache.kafka.streams.errors.LogAndContinueExceptionHandler;
 import org.apache.kafka.streams.errors.LogAndFailExceptionHandler;
 import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.internals.StreamsConfigUtils;
 import org.apache.kafka.streams.internals.UpgradeFromValues;
 import org.apache.kafka.streams.processor.FailOnInvalidTimestamp;
 import org.apache.kafka.streams.processor.TimestampExtractor;
@@ -53,6 +54,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
@@ -88,6 +91,8 @@ import static org.apache.kafka.streams.StreamsConfig.TRANSACTIONAL_STATE_STORES_
 import static org.apache.kafka.streams.StreamsConfig.adminClientPrefix;
 import static org.apache.kafka.streams.StreamsConfig.consumerPrefix;
 import static org.apache.kafka.streams.StreamsConfig.producerPrefix;
+import static org.apache.kafka.streams.internals.StreamsConfigUtils.getBufferedRecordsPerPartition;
+import static org.apache.kafka.streams.internals.StreamsConfigUtils.getInputBufferMaxBytes;
 import static org.apache.kafka.streams.internals.StreamsConfigUtils.totalCacheSize;
 import static org.apache.kafka.test.StreamsTestUtils.getStreamsConfig;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1620,6 +1625,62 @@ public class StreamsConfigTest {
         assertEquals(10 * 1024 * 1024, totalCacheSize(config));
     }
 
+    @SuppressWarnings("deprecation")
+    @Test
+    public void shouldUseInputBufferMaxBytesWhenBothBufferConfigsAreSet() {
+        props.put(StreamsConfig.INPUT_BUFFER_MAX_BYTES_CONFIG, 100L);
+        props.put(StreamsConfig.BUFFERED_RECORDS_PER_PARTITION_CONFIG, 10);
+        final StreamsConfig config = new StreamsConfig(props);
+        assertEquals(100L, getInputBufferMaxBytes(config));
+        // deprecated per-partition path is disabled when both are set
+        assertEquals(-1, getBufferedRecordsPerPartition(config));
+    }
+
+    @SuppressWarnings("deprecation")
+    @Test
+    public void shouldWarnOnceWhenBothBufferConfigsAreSet() {
+        props.put(StreamsConfig.INPUT_BUFFER_MAX_BYTES_CONFIG, 100L);
+        props.put(StreamsConfig.BUFFERED_RECORDS_PER_PARTITION_CONFIG, 10);
+        final StreamsConfig config = new StreamsConfig(props);
+        try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(StreamsConfigUtils.class)) {
+            appender.setClassLogger(StreamsConfigUtils.class, Level.WARN);
+
+            getInputBufferMaxBytes(config);
+            getBufferedRecordsPerPartition(config);
+
+            final List<String> warnings = appender.getMessages().stream()
+                .filter(msg -> msg.contains("Both deprecated config"))
+                .collect(Collectors.toList());
+            assertEquals(1, warnings.size(), "Expected the both-set warning exactly once, got: " + appender.getMessages());
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Test
+    public void shouldUseDefaultInputBufferMaxBytesWhenOnlyDeprecatedConfigIsSet() {
+        props.put(StreamsConfig.BUFFERED_RECORDS_PER_PARTITION_CONFIG, 10);
+        final StreamsConfig config = new StreamsConfig(props);
+        // KIP-770: legacy-only users still get the bytes cap at its default, so memory stays bounded,
+        // while the deprecated per-partition record cap remains active in parallel.
+        assertEquals(512 * 1024 * 1024L, getInputBufferMaxBytes(config));
+        assertEquals(10, getBufferedRecordsPerPartition(config));
+    }
+
+    @Test
+    public void shouldUseInputBufferMaxBytesWhenOnlyNewConfigIsSet() {
+        props.put(StreamsConfig.INPUT_BUFFER_MAX_BYTES_CONFIG, 100L);
+        final StreamsConfig config = new StreamsConfig(props);
+        assertEquals(100L, getInputBufferMaxBytes(config));
+        assertEquals(-1, getBufferedRecordsPerPartition(config));
+    }
+
+    @Test
+    public void shouldUseDefaultInputBufferMaxBytesWhenNoBufferConfigIsSet() {
+        final StreamsConfig config = new StreamsConfig(props);
+        assertEquals(512 * 1024 * 1024L, getInputBufferMaxBytes(config));
+        assertEquals(-1, getBufferedRecordsPerPartition(config));
+    }
+
     @Test
     public void testCaseInsensitiveSecurityProtocol() {
         final String saslSslLowerCase = SecurityProtocol.SASL_SSL.name.toLowerCase(Locale.ROOT);
@@ -2191,6 +2252,28 @@ public class StreamsConfigTest {
         props.put(TRANSACTIONAL_STATE_STORES_CONFIG, true);
         streamsConfig = new StreamsConfig(props);
         assertTrue(streamsConfig.getBoolean(TRANSACTIONAL_STATE_STORES_CONFIG));
+    }
+
+    /**
+     * Validates config/streams.properties file to avoid getting out of sync with StreamsConfig.
+     */
+    @Test
+    public void testValidateConfigPropertiesFile() {
+        final Properties fileProps = new Properties();
+
+        try (InputStream inputStream = new FileInputStream(System.getProperty("user.dir") + "/../config/streams.properties")) {
+            fileProps.load(inputStream);
+        } catch (final Exception e) {
+            fail("Failed to load config/streams.properties file: " + e.getMessage());
+        }
+
+        final StreamsConfig config = new StreamsConfig(fileProps);
+
+        for (final String key : config.originals().keySet()) {
+            if (!StreamsConfig.configDef().configKeys().containsKey(key)) {
+                fail("Invalid configuration key: " + key);
+            }
+        }
     }
 
     static class MisconfiguredSerde implements Serde<Object> {

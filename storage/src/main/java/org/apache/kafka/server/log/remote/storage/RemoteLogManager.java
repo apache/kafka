@@ -44,7 +44,6 @@ import org.apache.kafka.common.utils.internals.ChildFirstClassLoader;
 import org.apache.kafka.common.utils.internals.CloseableIterator;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.common.utils.internals.ThreadUtils;
-import org.apache.kafka.server.common.CheckpointFile;
 import org.apache.kafka.server.common.OffsetAndEpoch;
 import org.apache.kafka.server.common.StopPartition;
 import org.apache.kafka.server.log.remote.TopicPartitionLog;
@@ -59,6 +58,7 @@ import org.apache.kafka.server.purgatory.DelayedRemoteListOffsets;
 import org.apache.kafka.server.purgatory.TopicPartitionOperationKey;
 import org.apache.kafka.server.quota.QuotaType;
 import org.apache.kafka.server.storage.log.FetchIsolation;
+import org.apache.kafka.storage.internals.checkpoint.CheckpointFile;
 import org.apache.kafka.storage.internals.checkpoint.LeaderEpochCheckpointFile;
 import org.apache.kafka.storage.internals.epoch.LeaderEpochFileCache;
 import org.apache.kafka.storage.internals.log.AsyncOffsetReadFutureHolder;
@@ -737,6 +737,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         OptionalInt maybeEpoch = leaderEpochCache.epochForOffset(startingOffset);
         TopicIdPartition topicIdPartition = new TopicIdPartition(topicId, tp);
         NavigableMap<Integer, Long> epochWithOffsets = buildFilteredLeaderEpochMap(leaderEpochCache.epochWithOffsets());
+        long searchedThrough = startingOffset - 1;
         while (maybeEpoch.isPresent()) {
             int epoch = maybeEpoch.getAsInt();
             // KAFKA-15802: Add a new API for RLMM to choose how to implement the predicate.
@@ -744,6 +745,10 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
             Iterator<RemoteLogSegmentMetadata> iterator = remoteLogMetadataManagerPlugin.get().listRemoteLogSegments(topicIdPartition, epoch);
             while (iterator.hasNext()) {
                 RemoteLogSegmentMetadata rlsMetadata = iterator.next();
+                // Skip segments already searched: a segment spanning multiple leader epochs is listed once for each epoch.
+                if (rlsMetadata.endOffset() <= searchedThrough) {
+                    continue;
+                }
                 if (rlsMetadata.maxTimestampMs() >= timestamp
                     && rlsMetadata.endOffset() >= startingOffset
                     && isRemoteSegmentWithinLeaderEpochs(rlsMetadata, unifiedLog.logEndOffset(), epochWithOffsets)
@@ -752,14 +757,15 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
                     List<LogSegment> segmentsCopy = unifiedLog.logSegments();
                     if (segmentsCopy.isEmpty() || rlsMetadata.startOffset() < segmentsCopy.get(0).baseOffset()) {
                         // search in remote-log
-                        return lookupTimestamp(rlsMetadata, timestamp, startingOffset, maxRecordBodySize);
-                    } else {
-                        // search in local-log
-                        for (LogSegment segment : segmentsCopy) {
-                            if (segment.largestTimestamp() >= timestamp) {
-                                return segment.findOffsetByTimestamp(timestamp, startingOffset, maxRecordBodySize);
-                            }
+                        Optional<FileRecords.TimestampAndOffset> timestampAndOffset =
+                                lookupTimestamp(rlsMetadata, timestamp, startingOffset, maxRecordBodySize);
+                        if (timestampAndOffset.isPresent()) {
+                            return timestampAndOffset;
                         }
+                        searchedThrough = rlsMetadata.endOffset();
+                    } else {
+                        // The local log covers this segment and all later offsets, so its result is final.
+                        return unifiedLog.searchOffsetInLocalLog(segmentsCopy, timestamp, startingOffset);
                     }
                 }
             }
@@ -1918,6 +1924,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
                 enrichedRecordBatch = findFirstBatch(remoteLogInputStream, offset);
                 if (enrichedRecordBatch.batch == null) {
                     Utils.closeQuietly(remoteSegInputStream, "RemoteLogSegmentInputStream");
+                    remoteSegInputStream = null;
                     rlsMetadataOptional = findNextSegmentMetadata(rlsMetadataOptional.get(), logOptional.get().leaderEpochCache());
                 }
             }
@@ -1961,9 +1968,9 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
 
             return fetchDataInfo;
         } finally {
-            if (enrichedRecordBatch.batch != null) {
-                Utils.closeQuietly(remoteSegInputStream, "RemoteLogSegmentInputStream");
-            }
+            // The stream is set to null after it is closed within the loop above, so this closes the
+            // currently-open segment stream exactly once, including when findFirstBatch throws.
+            Utils.closeQuietly(remoteSegInputStream, "RemoteLogSegmentInputStream");
         }
     }
     // for testing
@@ -2298,9 +2305,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
     static ByteBuffer epochEntriesAsByteBuffer(List<EpochEntry> epochEntries) throws IOException {
         ByteArrayOutputStream stream = new ByteArrayOutputStream();
         try (BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(stream, StandardCharsets.UTF_8))) {
-            CheckpointFile.CheckpointWriteBuffer<EpochEntry> writeBuffer =
-                    new CheckpointFile.CheckpointWriteBuffer<>(writer, 0, LeaderEpochCheckpointFile.FORMATTER);
-            writeBuffer.write(epochEntries);
+            CheckpointFile.write(writer, 0, LeaderEpochCheckpointFile.FORMATTER, epochEntries);
             writer.flush();
         }
 

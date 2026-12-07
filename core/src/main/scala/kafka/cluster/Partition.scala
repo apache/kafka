@@ -37,7 +37,7 @@ import org.apache.kafka.common.utils.{Time, Utils}
 import org.apache.kafka.logger.StateChangeLogger
 import org.apache.kafka.metadata.{LeaderAndIsr, LeaderRecoveryState, MetadataCache, PartitionRegistration}
 import org.apache.kafka.server.LogDeleteRecordsResult
-import org.apache.kafka.server.common.{RequestLocal, TransactionVersion}
+import org.apache.kafka.server.common.{MinInSyncReplicas, RequestLocal, TransactionVersion}
 import org.apache.kafka.server.log.remote.TopicPartitionLog
 import org.apache.kafka.server.log.remote.storage.RemoteLogManager
 import org.apache.kafka.storage.internals.log.{AppendOrigin, AsyncOffsetReader, FetchDataInfo, LeaderHwChange, LogAppendInfo, LogManager, LogOffsetMetadata, LogOffsetSnapshot, LogOffsetsListener, LogReadInfo, LogStartOffsetIncrementReason, OffsetResultHolder, UnifiedLog, VerificationGuard}
@@ -244,7 +244,7 @@ class Partition(val topicPartition: TopicPartition,
  * is returned here.
  */
   private def effectiveMinIsr(leaderLog: UnifiedLog): Int = {
-      leaderLog.config.minInSyncReplicas.min(remoteReplicasMap.size + 1)
+      MinInSyncReplicas.effectiveMinIsr(leaderLog.config.minInSyncReplicas, remoteReplicasMap.size + 1)
   }
 
   /**
@@ -998,7 +998,8 @@ class Partition(val topicPartition: TopicPartition,
    * advancing the HW, the follower's log end offset may keep falling behind the HW (determined by the leader's log end
    * offset) and therefore will never be added to ISR.
    *
-   * The HW can only advance if the ISR size is equal or large than the min ISR(min.insync.replicas).
+   * The HW can only advance if the ISR size is equal to or larger than the effective min ISR
+   * (min(min.insync.replicas, replica count) - see effectiveMinIsr).
    *
    * With the addition of AlterPartition, we also consider newly added replicas as part of the ISR when advancing
    * the HW. These replicas have not yet been committed to the ISR by the controller, so we could revert to the previously

@@ -73,8 +73,11 @@ import static org.apache.kafka.streams.state.internals.InMemoryTimeOrderedKeyVal
 import static org.apache.kafka.streams.state.internals.Utils.rawValueTimestampHeaders;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 public class TimeOrderedKeyValueBufferTest<B extends TimeOrderedKeyValueBuffer<String, String, Change<String>>> {
@@ -182,12 +185,11 @@ public class TimeOrderedKeyValueBufferTest<B extends TimeOrderedKeyValueBuffer<S
         final TimeOrderedKeyValueBuffer<String, String, Change<String>> buffer = bufferSupplier.apply(testName);
         final MockInternalProcessorContext<?, ?> context = makeContext();
         buffer.init(context, buffer);
-        try {
-            buffer.put(0, new Record<>("asdf", null, 0L), getContext(0));
-            fail("expected an exception");
-        } catch (final NullPointerException expected) {
-            // expected
-        }
+        assertThrows(
+            NullPointerException.class,
+            () -> buffer.put(0, new Record<>("asdf", null, 0L), getContext(0)),
+            "should not buffer a record with a null value"
+        );
         cleanup(context, buffer);
     }
 
@@ -286,21 +288,22 @@ public class TimeOrderedKeyValueBufferTest<B extends TimeOrderedKeyValueBuffer<S
         assertEquals(82L, buffer.bufferSize());
         assertEquals(0L, buffer.minTimestamp());
 
+        // each entry is removed before its callback is invoked
         final AtomicInteger callbackCount = new AtomicInteger(0);
         buffer.evictWhile(() -> true, kv -> {
             switch (callbackCount.incrementAndGet()) {
                 case 1: {
                     assertEquals("asdf", kv.key());
-                    assertEquals(2, buffer.numRecords());
-                    assertEquals(82L, buffer.bufferSize());
-                    assertEquals(0L, buffer.minTimestamp());
+                    assertEquals(1, buffer.numRecords());
+                    assertEquals(42L, buffer.bufferSize());
+                    assertEquals(1L, buffer.minTimestamp());
                     break;
                 }
                 case 2: {
                     assertEquals("zxcv", kv.key());
-                    assertEquals(1, buffer.numRecords());
-                    assertEquals(42L, buffer.bufferSize());
-                    assertEquals(1L, buffer.minTimestamp());
+                    assertEquals(0, buffer.numRecords());
+                    assertEquals(0L, buffer.bufferSize());
+                    assertEquals(Long.MAX_VALUE, buffer.minTimestamp());
                     break;
                 }
                 default: {
@@ -1619,25 +1622,77 @@ public class TimeOrderedKeyValueBufferTest<B extends TimeOrderedKeyValueBuffer<S
 
         final byte[] todeleteValue = getBufferValue("doomed", 0).serialize(0).array();
         try {
-            stateRestoreCallback.restoreBatch(singletonList(
-                new ConsumerRecord<>("changelog-topic",
-                                     0,
-                                     0,
-                                     999,
-                                     TimestampType.CREATE_TIME,
-                                     -1,
-                                     -1,
-                                     "todelete".getBytes(UTF_8),
-                                     ByteBuffer.allocate(Long.BYTES + todeleteValue.length).putLong(0L).put(todeleteValue).array(),
-                                     unknownFlagHeaders,
-                                     Optional.empty())
-            ));
-            fail("expected an exception");
-        } catch (final IllegalArgumentException expected) {
-            // nothing to do.
+            assertThrows(
+                IllegalArgumentException.class,
+                () -> stateRestoreCallback.restoreBatch(singletonList(
+                    new ConsumerRecord<>("changelog-topic",
+                                         0,
+                                         0,
+                                         999,
+                                         TimestampType.CREATE_TIME,
+                                         -1,
+                                         -1,
+                                         "todelete".getBytes(UTF_8),
+                                         ByteBuffer.allocate(Long.BYTES + todeleteValue.length).putLong(0L).put(todeleteValue).array(),
+                                         unknownFlagHeaders,
+                                         Optional.empty())
+                )),
+                "should not restore a record with an unrecognized version header"
+            );
         } finally {
             cleanup(context, buffer);
         }
+    }
+
+    @ParameterizedTest
+    @MethodSource("parameters")
+    public void shouldAllowPutFromEvictionCallback(final String testName, final Function<String, B> bufferSupplier) {
+        setup(testName, bufferSupplier);
+        final TimeOrderedKeyValueBuffer<String, String, Change<String>> buffer = bufferSupplier.apply(testName);
+        final MockInternalProcessorContext<?, ?> context = makeContext();
+        buffer.init(context, buffer);
+
+        putRecord(buffer, context, 0L, 0L, "a", "1");
+        putRecord(buffer, context, 1L, 1L, "b", "2");
+
+        final List<String> evictedKeys = new ArrayList<>();
+        // modifying the buffer from within the callback used to throw a ConcurrentModificationException
+        buffer.evictWhile(() -> buffer.numRecords() > 0 && buffer.minTimestamp() < 2L, kv -> {
+            evictedKeys.add(kv.key());
+            if (evictedKeys.size() == 1) {
+                putRecord(buffer, context, 5L, 2L, "c", "3");
+            }
+        });
+
+        assertEquals(List.of("a", "b"), evictedKeys);
+        assertEquals(1, buffer.numRecords());
+        assertEquals(5L, buffer.minTimestamp());
+        cleanup(context, buffer);
+    }
+
+    @ParameterizedTest
+    @MethodSource("parameters")
+    public void shouldNotEmitStaleValueWhenCallbackUpdatesNotYetEvictedKey(final String testName, final Function<String, B> bufferSupplier) {
+        setup(testName, bufferSupplier);
+        final TimeOrderedKeyValueBuffer<String, String, Change<String>> buffer = bufferSupplier.apply(testName);
+        final MockInternalProcessorContext<?, ?> context = makeContext();
+        buffer.init(context, buffer);
+
+        putRecord(buffer, context, 0L, 0L, "a", "1");
+        putRecord(buffer, context, 1L, 1L, "b", "1");
+
+        final List<String> emitted = new ArrayList<>();
+        buffer.evictWhile(() -> buffer.numRecords() > 0, kv -> {
+            emitted.add(kv.key() + "=" + kv.value().newValue);
+            if ("a".equals(kv.key())) {
+                // update a key that was not evicted yet
+                putRecord(buffer, context, 1L, 2L, "b", "99");
+            }
+        });
+
+        assertEquals(List.of("a=1", "b=99"), emitted);
+        assertEquals(0, buffer.numRecords());
+        cleanup(context, buffer);
     }
 
     private static void putRecord(final TimeOrderedKeyValueBuffer<String, String, Change<String>> buffer,
@@ -1686,5 +1741,19 @@ public class TimeOrderedKeyValueBufferTest<B extends TimeOrderedKeyValueBuffer<S
                 + Character.digit(hexString.charAt(i + 1), 16));
         }
         return data;
+    }
+
+    @ParameterizedTest
+    @MethodSource("parameters")
+    public void shouldRegisterStoreBeforeMarkingItOpen(final String testName, final Function<String, B> bufferSupplier) {
+        setup(testName, bufferSupplier);
+        final TimeOrderedKeyValueBuffer<String, String, Change<String>> buffer = bufferSupplier.apply(testName);
+        final MockInternalProcessorContext<?, ?> context = makeContext();
+        try {
+            assertFalse(StateStoreInitTestUtils.isOpenWhenRegistered(buffer, context));
+            assertTrue(buffer.isOpen());
+        } finally {
+            cleanup(context, buffer);
+        }
     }
 }
