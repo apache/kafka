@@ -243,13 +243,12 @@ public class FetchFromFollowerIntegrationTest {
                 })
                 .toList();
 
-        List<Consumer<byte[], byte[]>> consumers = consumerConfigs.stream()
-                .map(cluster::<byte[], byte[]>consumer)
-                .toList();
-
+        List<Consumer<byte[], byte[]>> consumers = new ArrayList<>();
         try (Producer<byte[], byte[]> producer = cluster.producer(Map.of())) {
-            ExecutorService executor = Executors.newFixedThreadPool(consumers.size());
+            ExecutorService executor = Executors.newFixedThreadPool(consumerConfigs.size());
             try {
+                consumerConfigs.forEach(config -> consumers.add(cluster.consumer(config)));
+
                 // Rack-based assignment results in partitions assigned in reverse order since partition racks are in the reverse order.
                 verifyRackAwareAssignments(executor, consumers, producer, partitionList, topicWithSingleRackPartitions, reverseList(partitionList), List.of());
                 // Non-rack-aware assignment results in ordered partitions.
