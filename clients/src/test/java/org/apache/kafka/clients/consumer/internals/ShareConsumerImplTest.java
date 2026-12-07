@@ -99,6 +99,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -107,6 +108,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -621,6 +623,28 @@ public class ShareConsumerImplTest {
         consumer.close();
         verify(applicationEventHandler).addAndGet(any(ShareAcknowledgeOnCloseEvent.class));
         verify(applicationEventHandler).add(any(ShareUnsubscribeEvent.class));
+    }
+
+    @Test
+    public void testCloseSurfacesBackgroundThreadFailureInsteadOfHanging() {
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
+        consumer = newConsumer(subscriptions);
+
+        // Simulate the background thread having died: the bounded wait in addAndGet now gives up
+        // and throws instead of blocking forever.
+        KafkaException backgroundThreadGone = new KafkaException(
+                "The consumer background thread is not running and cannot process requests");
+        doThrow(backgroundThreadGone).when(applicationEventHandler).addAndGet(any());
+
+        // Complete the unsubscribe event as usual so that the rest of the close sequence can run,
+        // and so that the test does not depend on the mocked event handler completing it.
+        completeShareUnsubscribeApplicationEventSuccessfully(subscriptions);
+
+        // close() must still complete (the test returning proves it does not hang) and surface the
+        // failure, with the original exception as the cause.
+        KafkaException thrown = assertThrows(KafkaException.class,
+                () -> consumer.close(Duration.ofSeconds(5)));
+        assertSame(backgroundThreadGone, thrown.getCause());
     }
 
     @Test
