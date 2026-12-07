@@ -18,12 +18,14 @@
 package org.apache.kafka.image;
 
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.errors.InvalidMirrorException;
 import org.apache.kafka.common.metadata.MirrorTopicStateChangeRecord;
 import org.apache.kafka.common.metadata.TopicRecord;
 import org.apache.kafka.image.node.TopicImageNode;
 import org.apache.kafka.image.writer.ImageWriter;
 import org.apache.kafka.image.writer.ImageWriterOptions;
 import org.apache.kafka.metadata.PartitionRegistration;
+import org.apache.kafka.server.mirror.MirrorPartition;
 import org.apache.kafka.server.mirror.MirrorPartitionState;
 
 import java.util.Collections;
@@ -59,7 +61,12 @@ public record TopicImage(String name, Uuid id, Mirror mirror, Map<Integer, Parti
         public BoundMirror {
             Objects.requireNonNull(name, "mirror name must not be null");
             Objects.requireNonNull(desiredState, "desiredState must not be null");
-            if (name.isBlank() || !ALLOWED_DESIRED_STATES.contains(desiredState)) {
+            try {
+                MirrorPartition.validateMirrorName(name);
+            } catch (InvalidMirrorException e) {
+                throw new IllegalArgumentException("invalid bound mirror: name=" + name + ", desiredState=" + desiredState, e);
+            }
+            if (!ALLOWED_DESIRED_STATES.contains(desiredState)) {
                 throw new IllegalArgumentException("invalid bound mirror: name=" + name + ", desiredState=" + desiredState);
             }
         }

@@ -45,7 +45,13 @@ public record MirrorPartition(String mirrorName, Uuid topicId, int partition) {
         this.partition = partition;
     }
 
-    private static void validateMirrorName(String name) {
+    /**
+     * Validates the mirror name.
+     *
+     * @param name the mirror name to be validated
+     * @throws InvalidMirrorException if the mirror name is invalid
+     */
+    public static void validateMirrorName(String name) {
         if (name.isEmpty()) {
             throw new InvalidMirrorException("Mirror name is invalid: the empty string is not allowed");
         }
