@@ -889,6 +889,49 @@ public class RequestResponseTest {
     }
 
     @Test
+    public void testInvalidApiVersionsClientFrameworkInformationRequest() {
+        testInvalidClientFrameworkInformationCase("java@apache_kafka", "0.0.0-SNAPSHOT", "0.0.0");
+        testInvalidClientFrameworkInformationCase("apache-kafka-java", "0.0.0@java", "0.0.0");
+        testInvalidClientFrameworkInformationCase("-apache-kafka-java", "0.0.0", "0.0.0");
+        testInvalidClientFrameworkInformationCase("apache-kafka-java.", "0.0.0", "0.0.0");
+        testInvalidClientFrameworkInformationCase("apache-kafka-java", "0.0.0", "id@host");
+    }
+
+    private void testInvalidClientFrameworkInformationCase(String name, String version, String id) {
+        ApiVersionsRequest request = new ApiVersionsRequest(new ApiVersionsRequestData()
+            .setClientFrameworkName(name)
+            .setClientFrameworkVersion(version)
+            .setClientFrameworkId(id),
+            API_VERSIONS.latestVersion()
+        );
+        assertFalse(request.isValid());
+    }
+
+    @Test
+    public void testApiVersionsRequestWithClientFrameworkInformation() {
+        final String frameworkName = "A";
+        final String frameworkVersion = "B";
+        for (short version : API_VERSIONS.allVersions()) {
+            ApiVersionsRequestData data = new ApiVersionsRequestData()
+                .setClientFrameworkName(frameworkName)
+                .setClientFrameworkVersion(frameworkVersion);
+            ApiVersionsRequest request = new ApiVersionsRequest.Builder(data, version, version).build(version);
+            ByteBufferAccessor readable = request.serialize();
+            ApiVersionsRequest deserialized = ApiVersionsRequest.parse(readable, version);
+            // Client framework information fields are tagged v6+ and ignorable so are dropped on older versions
+            if (version >= 6) {
+                assertEquals(frameworkName, deserialized.data().clientFrameworkName());
+                assertEquals(frameworkVersion, deserialized.data().clientFrameworkVersion());
+                assertNull(deserialized.data().clientFrameworkId());
+            } else {
+                assertNull(deserialized.data().clientFrameworkName());
+                assertNull(deserialized.data().clientFrameworkVersion());
+                assertNull(deserialized.data().clientFrameworkId());
+            }
+        }
+    }
+
+    @Test
     public void testApiVersionResponseWithUnsupportedError() {
         for (short version : API_VERSIONS.allVersions()) {
             ApiVersionsRequest request = new ApiVersionsRequest.Builder().build(version);

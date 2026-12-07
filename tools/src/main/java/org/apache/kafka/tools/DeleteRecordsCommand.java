@@ -77,8 +77,7 @@ public class DeleteRecordsCommand {
     }
 
     static Map<TopicPartition, List<Long>> parseOffsetJsonStringWithoutDedup(String jsonData) throws JsonProcessingException {
-        JsonValue js = Json.parseFull(jsonData)
-            .orElseThrow(() -> new AdminOperationException("The input string is not a valid JSON"));
+        JsonValue js = Json.tryParseFull(jsonData);
 
         Optional<JsonValue> version = js.asJsonObject().get("version");
 

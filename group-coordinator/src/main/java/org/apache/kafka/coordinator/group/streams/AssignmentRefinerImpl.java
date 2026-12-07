@@ -65,18 +65,24 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         }
 
         final Set<String> statefulSubtopologies = statefulSubtopologies(subtopologies);
+        final Map<TaskId, String> targetOwnerByMisplacedTask =
+            misplacedTasks(members, targetAssignment, statefulSubtopologies);
+        if (targetOwnerByMisplacedTask.isEmpty()) {
+            // Every stateful active task is already on its target owner, so there is nothing to refine.
+            return targetAssignment;
+        }
+
         final CurrentAssignmentIndex currentAssignment =
             indexCurrentAssignment(members, taskOffsets, statefulSubtopologies, acceptableRecoveryLag);
         final TargetStandbyHolders targetStandbyHolders =
             new TargetStandbyHolders(targetAssignment, statefulSubtopologies);
         final TaskDecisions decisions = analyzeTasks(
             currentAssignment,
-            targetAssignment,
+            targetOwnerByMisplacedTask,
             targetStandbyHolders,
             members,
             heartbeatVersions,
-            keepActiveTasks,
-            statefulSubtopologies
+            keepActiveTasks
         );
         if (decisions.stagedMigrations().isEmpty()) {
             // Nothing is held back, so the remaining passes would patch nothing: warm-up tasks and withheld standbys
@@ -95,6 +101,46 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
             targetAssignment, targetStandbyHolders, currentAssignment, decisions, warmupPlan, members, statefulSubtopologies);
 
         return assemble(targetAssignment, currentAssignment, decisions, warmupPlan, withheldStandbys);
+    }
+
+    /**
+     * Returns the stateful active tasks which are not held by their target owner yet.
+     *
+     * @param members
+     *        All members of the group, with the tasks they hold.
+     * @param targetAssignment
+     *        All members' target assignments, as computed by the task assignor.
+     * @param statefulSubtopologies
+     *        The IDs of the stateful subtopologies.
+     *
+     * @return The target owner for each stateful active task that is not on its target owner yet.
+     *         Empty when every task is in place.
+     */
+    static Map<TaskId, String> misplacedTasks(
+        final Map<String, StreamsGroupMember> members,
+        final Map<String, TasksTuple> targetAssignment,
+        final Set<String> statefulSubtopologies
+    ) {
+        final Map<TaskId, String> misplaced = new HashMap<>();
+        targetAssignment.forEach((targetOwner, targetTasks) -> {
+            final StreamsGroupMember member = members.get(targetOwner);
+            // A target owner that is no longer in the group holds no tasks.
+            final Map<String, Map<Integer, Integer>> heldActiveTasks =
+                member == null ? Map.of() : member.assignedTasks().activeTasksWithEpochs();
+
+            targetTasks.activeTasks().forEach((subtopologyId, partitionIds) -> {
+                if (!statefulSubtopologies.contains(subtopologyId)) {
+                    return;
+                }
+                final Map<Integer, Integer> heldPartitions = heldActiveTasks.getOrDefault(subtopologyId, Map.of());
+                partitionIds.forEach(partition -> {
+                    if (!heldPartitions.containsKey(partition)) {
+                        misplaced.put(new TaskId(subtopologyId, partition), targetOwner);
+                    }
+                });
+            });
+        });
+        return misplaced;
     }
 
     /**
@@ -237,8 +283,8 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      *
      * @param currentAssignment
      *        The indexed current assignment, from {@link #indexCurrentAssignment}.
-     * @param targetAssignment
-     *        All members' target assignments, as computed by the task assignor.
+     * @param targetOwnerByMisplacedTask
+     *        The target owner for each stateful active task that is not on its target owner yet.
      * @param targetStandbyHolders
      *        The members the target assignment names as standby holders of each task.
      * @param members
@@ -247,34 +293,25 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      *        The version of the latest heartbeat of each member, which tells whether a member can be warmed up.
      * @param keepActiveTasks
      *        Whether every active task has to stay with the member that holds it, see {@link AssignmentRefiner#refine}.
-     * @param statefulSubtopologies
-     *        The IDs of the stateful subtopologies.
      *
      * @return What was decided for the tasks that are not already in place.
      */
     static TaskDecisions analyzeTasks(
         final CurrentAssignmentIndex currentAssignment,
-        final Map<String, TasksTuple> targetAssignment,
+        final Map<TaskId, String> targetOwnerByMisplacedTask,
         final TargetStandbyHolders targetStandbyHolders,
         final Map<String, StreamsGroupMember> members,
         final Map<String, Integer> heartbeatVersions,
-        final boolean keepActiveTasks,
-        final Set<String> statefulSubtopologies
+        final boolean keepActiveTasks
     ) {
-        final Map<TaskId, String> targetOwners = statefulActiveOwners(targetAssignment, statefulSubtopologies);
-
         final List<StagedMigration> stagedMigrations = new ArrayList<>();
         final List<TaskGrant> grantedTasks = new ArrayList<>();
 
-        for (final Map.Entry<TaskId, String> targetOwnerByTask : targetOwners.entrySet()) {
+        for (final Map.Entry<TaskId, String> targetOwnerByTask : targetOwnerByMisplacedTask.entrySet()) {
             final TaskId task = targetOwnerByTask.getKey();
             final String targetOwner = targetOwnerByTask.getValue();
 
             final ActiveHolder holder = currentAssignment.activeHolder().get(task);
-            if (holder != null && targetOwner.equals(holder.memberId())) {
-                // The task is already on its target owner (either processing or still restoring)
-                continue;
-            }
 
             // Because of assignment offloading and member fencing, the target assignment could contain a member which
             // was removed from the group in the meantime. For this case, all previously owned tasks of this member
@@ -1124,19 +1161,6 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
             .findFirst();
     }
 
-    /**
-     * Inverts the target assignment into a lookup from stateful task to the member that is to run it as an active task.
-     */
-    private static Map<TaskId, String> statefulActiveOwners(
-        final Map<String, TasksTuple> targetAssignment,
-        final Set<String> statefulSubtopologies
-    ) {
-        final Map<TaskId, String> owners = new HashMap<>();
-        targetAssignment.forEach((memberId, tasks) ->
-            forEachStatefulTask(tasks.activeTasks(), statefulSubtopologies, task -> owners.put(task, memberId)));
-        return owners;
-    }
-
     private static void addTaskCopy(
         final Map<TaskId, List<TaskCopy>> taskCopies,
         final TaskId task,
@@ -1282,9 +1306,8 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      * <p>Only a {@link #hot()} holder has state a staged migration can use, so the two flags it is derived
      * from are recorded alongside the member ID.
      *
-     * <p>The identity matters even for a holder that is not hot: it is what tells the case analysis the task is
-     * already in the right place, and what lets a task be kept where it is when the target assignment names a member
-     * the group no longer has.
+     * <p>The identity matters even for a holder that is not hot: it is what lets a task be kept where it is when the
+     * target assignment names a member the group no longer has.
      *
      * @param memberId
      *        The member holding the task.
