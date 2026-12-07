@@ -18,6 +18,7 @@
 package org.apache.kafka.streams.state.internals;
 
 import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.apache.kafka.common.metrics.KafkaMetric;
 import org.apache.kafka.common.metrics.MetricConfig;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.metrics.Sensor;
@@ -32,7 +33,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -681,6 +685,96 @@ public class ThreadCacheTest {
         assertEquals(0L, taskCacheSizeBytes(metrics, "0_0"));
     }
 
+    @Test
+    public void shouldReRegisterTaskCacheSizeMetricAfterTaskRecycle() {
+        final Metrics metrics = debugMetrics();
+        final MockStreamsMetrics streamsMetrics = new MockStreamsMetrics(metrics);
+        final ThreadCache cache = new ThreadCache(logContext, 100000, streamsMetrics);
+        final String storeA = ThreadCache.nameSpaceFromTaskIdAndStore("0_0", "storeA");
+        final String storeB = ThreadCache.nameSpaceFromTaskIdAndStore("0_0", "storeB");
+        cache.addDirtyEntryFlushListener(storeA, dirty -> { });
+        cache.addDirtyEntryFlushListener(storeB, dirty -> { });
+
+        cache.put(storeA, Bytes.wrap(new byte[]{1}), dirtyEntry(new byte[]{0}));
+        final long entrySize = cache.sizeBytes();
+        cache.put(storeB, Bytes.wrap(new byte[]{2}), dirtyEntry(new byte[]{0}));
+        assertEquals(2 * entrySize, taskCacheSizeBytes(metrics, "0_0"));
+
+        // task recycle: prepareRecycle() removes the task-level sensors, then the store caches are cleared
+        streamsMetrics.removeAllTaskLevelSensors(Thread.currentThread().getName(), "0_0");
+        cache.clear(storeA);
+        cache.clear(storeB);
+        assertEquals(0, cache.size());
+        assertNull(cache.get(storeA, Bytes.wrap(new byte[]{1})));
+        assertTrue(taskCacheSizeMetric(metrics, "0_0").isEmpty());
+
+        // the recycled task re-registers its flush listeners before using the caches again
+        cache.addDirtyEntryFlushListener(storeA, dirty -> { });
+        cache.addDirtyEntryFlushListener(storeB, dirty -> { });
+        cache.put(storeA, Bytes.wrap(new byte[]{3}), dirtyEntry(new byte[]{0}));
+        cache.put(storeB, Bytes.wrap(new byte[]{4}), dirtyEntry(new byte[]{0}));
+
+        assertEquals(2 * entrySize, taskCacheSizeBytes(metrics, "0_0"));
+    }
+
+    @Test
+    public void shouldNotDoubleCountSizeWhenFlushListenerPutsIntoSameCache() {
+        final Metrics metrics = debugMetrics();
+        final ThreadCache cache = new ThreadCache(logContext, 100000, new MockStreamsMetrics(metrics));
+        final String storeA = ThreadCache.nameSpaceFromTaskIdAndStore("0_0", "storeA");
+        final AtomicBoolean listenerPut = new AtomicBoolean();
+        cache.addDirtyEntryFlushListener(storeA, dirty -> {
+            if (listenerPut.compareAndSet(false, true)) {
+                cache.put(storeA, Bytes.wrap(new byte[]{2}), dirtyEntry(new byte[]{0}));
+            }
+        });
+
+        cache.put(storeA, Bytes.wrap(new byte[]{1}), dirtyEntry(new byte[]{0}));
+        final long entrySize = cache.sizeBytes();
+
+        cache.flush(storeA);
+
+        assertTrue(listenerPut.get());
+        assertEquals(2, cache.size());
+        assertEquals(2 * entrySize, cache.sizeBytes());
+        assertEquals(2 * entrySize, taskCacheSizeBytes(metrics, "0_0"));
+    }
+
+    @Test
+    public void shouldNotDoubleCountSizeWhenEvictionListenerPutsIntoSameCache() {
+        final long entrySize = dirtyEntrySizeBytes();
+        final Metrics metrics = debugMetrics();
+        // room for two entries, so a third put evicts
+        final ThreadCache cache = new ThreadCache(logContext, 2 * entrySize + entrySize / 2, new MockStreamsMetrics(metrics));
+        final String storeA = ThreadCache.nameSpaceFromTaskIdAndStore("0_0", "storeA");
+        final AtomicBoolean listenerPut = new AtomicBoolean();
+        cache.addDirtyEntryFlushListener(storeA, dirty -> {
+            if (listenerPut.compareAndSet(false, true)) {
+                cache.put(storeA, Bytes.wrap(new byte[]{4}), dirtyEntry(new byte[]{0}));
+            }
+        });
+
+        cache.put(storeA, Bytes.wrap(new byte[]{1}), dirtyEntry(new byte[]{0}));
+        cache.put(storeA, Bytes.wrap(new byte[]{2}), dirtyEntry(new byte[]{0}));
+        // evicts dirty key 1, whose flush listener puts key 4, which in turn evicts key 2
+        cache.put(storeA, Bytes.wrap(new byte[]{3}), dirtyEntry(new byte[]{0}));
+
+        assertTrue(listenerPut.get());
+        assertEquals(2, cache.size());
+        assertEquals(2 * entrySize, cache.sizeBytes());
+        assertEquals(2 * entrySize, taskCacheSizeBytes(metrics, "0_0"));
+    }
+
+    /**
+     * Size of one single-byte-key entry as created by these tests, measured on a cache that never evicts,
+     * so tests can size a cache to hold an exact number of entries.
+     */
+    private long dirtyEntrySizeBytes() {
+        final ThreadCache probe = new ThreadCache(logContext, 100000, new MockStreamsMetrics(new Metrics()));
+        probe.put("0_0-probe", Bytes.wrap(new byte[]{1}), dirtyEntry(new byte[]{0}));
+        return probe.sizeBytes();
+    }
+
     /**
      * {@code cache-size-bytes-total} is a DEBUG-level metric, so caches under test must use metrics
      * recording at DEBUG, otherwise the sensor never records and the metric stays at 0.
@@ -690,14 +784,15 @@ public class ThreadCacheTest {
     }
 
     private static long taskCacheSizeBytes(final Metrics metrics, final String taskId) {
-        final Object value = metrics.metrics().entrySet().stream()
+        return ((Double) taskCacheSizeMetric(metrics, taskId).orElseThrow().metricValue()).longValue();
+    }
+
+    private static Optional<KafkaMetric> taskCacheSizeMetric(final Metrics metrics, final String taskId) {
+        return metrics.metrics().entrySet().stream()
             .filter(e -> e.getKey().name().equals("cache-size-bytes-total"))
             .filter(e -> taskId.equals(e.getKey().tags().get("task-id")))
-            .findFirst()
-            .orElseThrow()
-            .getValue()
-            .metricValue();
-        return ((Double) value).longValue();
+            .map(Map.Entry::getValue)
+            .findFirst();
     }
 
     private LRUCacheEntry dirtyEntry(final byte[] key) {
