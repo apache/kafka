@@ -184,6 +184,8 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
                 if (assignmentChanged
                     || taskOffsetIntervalPassed(now)
                     || hasAtLeastOneHotWarmupTask(reconciledAssignment.warmupTasks(), taskOffsetSum, taskEndOffsetSum)
+                    || hasAtLeastOneHotRestoringActiveTask(reconciledAssignment.activeTasks(), taskOffsetSum, taskEndOffsetSum)
+                    || hasAtLeastOneActiveTaskStartedOrFinishedRestoring(reconciledAssignment.activeTasks(), taskOffsetSum)
                 ) {
                     // Task offsets and end-offsets are reported independently. A null field means "unchanged since the
                     // last heartbeat", so we send each one only when its value actually changed and leave it null
@@ -222,26 +224,57 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
             final Map<StreamsRebalanceData.TaskId, Long> taskOffsetSum,
             final Map<StreamsRebalanceData.TaskId, Long> taskEndOffsetSum
         ) {
-            if (warmupTasks.isEmpty()) {
+            return warmupTasks.stream().anyMatch(taskId -> isHot(taskId, taskOffsetSum, taskEndOffsetSum));
+        }
+
+        /**
+         * Whether an active task is restoring with a lag within the acceptable recovery lag: a client reports the
+         * offsets of an active task only while restoring it, so a running active task is never hot here.
+         */
+        private boolean hasAtLeastOneHotRestoringActiveTask(
+            final Set<StreamsRebalanceData.TaskId> activeTasks,
+            final Map<StreamsRebalanceData.TaskId, Long> taskOffsetSum,
+            final Map<StreamsRebalanceData.TaskId, Long> taskEndOffsetSum
+        ) {
+            return activeTasks.stream().anyMatch(taskId -> isHot(taskId, taskOffsetSum, taskEndOffsetSum));
+        }
+
+        private boolean isHot(
+            final StreamsRebalanceData.TaskId taskId,
+            final Map<StreamsRebalanceData.TaskId, Long> taskOffsetSum,
+            final Map<StreamsRebalanceData.TaskId, Long> taskEndOffsetSum
+        ) {
+            final long acceptableRecoveryLag = streamsRebalanceData.acceptableRecoveryLag();
+
+            final Long offset = taskOffsetSum.get(taskId);
+            final Long endOffset = taskEndOffsetSum.get(taskId);
+
+            // offset and endOffset might not be known,
+            // or be capped at MAX_VALUE due to overflow
+            if (offset == null || offset == Long.MAX_VALUE
+                || endOffset == null || endOffset == Long.MAX_VALUE) {
                 return false;
             }
 
-            final long acceptableRecoveryLag = streamsRebalanceData.acceptableRecoveryLag();
+            return endOffset - offset <= acceptableRecoveryLag;
+        }
 
-            return warmupTasks.stream()
-                .anyMatch(taskId -> {
-                    final Long offset = taskOffsetSum.get(taskId);
-                    final Long endOffset = taskEndOffsetSum.get(taskId);
+        /**
+         * Whether an active task is in exactly one of the last sent task offsets and the current ones: a client reports
+         * the offsets of an active task only while restoring it, so the task finished restoring, or started restoring
+         * again without an assignment change, as after a {@code TaskCorruptedException}.
+         */
+        private boolean hasAtLeastOneActiveTaskStartedOrFinishedRestoring(
+            final Set<StreamsRebalanceData.TaskId> activeTasks,
+            final Map<StreamsRebalanceData.TaskId, Long> taskOffsetSum
+        ) {
+            final Map<StreamsRebalanceData.TaskId, Long> lastSentTaskOffsets = lastSentFields.taskOffsets;
+            if (lastSentTaskOffsets == null) {
+                return false;
+            }
 
-                    // offset and endOffset might not be known,
-                    // or be capped at MAX_VALUE due to overflow
-                    if (offset == null || offset == Long.MAX_VALUE
-                        || endOffset == null || endOffset == Long.MAX_VALUE) {
-                        return false;
-                    }
-
-                    return endOffset - offset <= acceptableRecoveryLag;
-                });
+            return activeTasks.stream()
+                .anyMatch(taskId -> lastSentTaskOffsets.containsKey(taskId) != taskOffsetSum.containsKey(taskId));
         }
 
         private static List<StreamsGroupHeartbeatRequestData.TaskIds> fromStreamsToHeartbeatRequest(final Set<StreamsRebalanceData.TaskId> tasks) {
@@ -441,6 +474,8 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
      *     to Long.MAX_VALUE, as there's no need to send a heartbeat.</li>
      *     <li>If the member cannot send a heartbeat due to either exponential backoff, it will
      *     return the remaining time left on the backoff timer.</li>
+     *     <li>If a heartbeat request is in flight and the heartbeat timer has expired, it will
+     *     return the retry backoff.</li>
      *     <li>If the member's heartbeat timer has not expired, It will return the remaining time
      *     left on the heartbeat timer.</li>
      *     <li>If the member can send a heartbeat, the timer is set to the current heartbeat interval.</li>
@@ -630,14 +665,44 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
     private NetworkClientDelegate.UnsentRequest makeHeartbeatRequestAndHandleResponse(final long currentTimeMs) {
         NetworkClientDelegate.UnsentRequest request = makeHeartbeatRequest(currentTimeMs);
         return request.whenComplete((response, exception) -> {
-            long completionTimeMs = request.handler().completionTimeMs();
-            if (response != null) {
-                metricsManager.recordRequestLatency(response.requestLatencyMs());
-                onResponse((StreamsGroupHeartbeatResponse) response.responseBody(), completionTimeMs);
-            } else {
-                onFailure(exception, completionTimeMs);
+            // Handle unexpected errors when processing a HB response, so that
+            // the member moves to a fatal state and the error reaches the application.
+            final long completionTimeMs = request.handler().completionTimeMs();
+            try {
+                if (response != null) {
+                    metricsManager.recordRequestLatency(response.requestLatencyMs());
+                    onResponse((StreamsGroupHeartbeatResponse) response.responseBody(), completionTimeMs);
+                } else {
+                    onFailure(exception, completionTimeMs);
+                }
+            } catch (Throwable t) {
+                onUnexpectedResponseHandlingError(t, completionTimeMs);
             }
         });
+    }
+
+    /**
+     * Handle an unexpected error thrown while handling a heartbeat response or a heartbeat request
+     * failure. This would be the case of a bug on the client or an unexpected/buggy response from the broker.
+     * The member transitions to {@link MemberState#FATAL} and the error is propagated to the application
+     * (just like any other fatal heartbeat error).
+     */
+    private void onUnexpectedResponseHandlingError(final Throwable error, final long currentTimeMs) {
+        final String errorMessage = "Unexpected error while handling StreamsGroupHeartbeatRequest";
+        logger.error(errorMessage, error);
+        try {
+            // Record the attempt as failed only if handling did not get to record it, so that the
+            // request is not left in flight.
+            if (heartbeatRequestState.requestInFlight()) {
+                heartbeatRequestState.onFailedAttempt(currentTimeMs);
+            }
+            heartbeatState.reset();
+            handleFatalFailure(new KafkaException(errorMessage, error));
+            membershipManager.onFatalHeartbeatFailure();
+        } catch (final Throwable t) {
+            logger.error("Unexpected error while failing the member after an unexpected error handling "
+                + "StreamsGroupHeartbeatRequest", t);
+        }
     }
 
     private NetworkClientDelegate.UnsentRequest makeHeartbeatRequest(final long currentTimeMs) {

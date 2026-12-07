@@ -34,7 +34,7 @@ import org.apache.kafka.coordinator.group.Group.GroupType;
 import org.apache.kafka.coordinator.group.GroupConfig;
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
 import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfig;
-import org.apache.kafka.coordinator.mirror.ClusterMirrorConfigs;
+import org.apache.kafka.coordinator.mirror.ClusterMirrorBrokerConfig;
 import org.apache.kafka.coordinator.share.ShareCoordinatorConfig;
 import org.apache.kafka.coordinator.transaction.AddPartitionsToTxnConfig;
 import org.apache.kafka.coordinator.transaction.TransactionLogConfig;
@@ -99,7 +99,7 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
         BrokerSecurityConfigs.CONFIG_DEF,
         DelegationTokenManagerConfigs.CONFIG_DEF,
         AddPartitionsToTxnConfig.CONFIG_DEF,
-        ClusterMirrorConfigs.brokerConfigDef()
+        ClusterMirrorBrokerConfig.CONFIG_DEF
     ));
 
     public AbstractKafkaConfig(ConfigDef definition, Map<?, ?> originals, Map<String, ?> configProviderProps, boolean doLog) {
@@ -774,16 +774,9 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
     }
 
     public Set<ProcessRole> processRoles() {
-        Set<ProcessRole> result = new HashSet<>();
-        for (String role : getList(KRaftConfigs.PROCESS_ROLES_CONFIG)) {
-            switch (role) {
-                case "broker" -> result.add(ProcessRole.BrokerRole);
-                case "controller" -> result.add(ProcessRole.ControllerRole);
-                default -> throw new ConfigException("Unknown process role '" + role +
-                            "' (only 'broker' and 'controller' are allowed roles)");
-            }
-        }
-        return Collections.unmodifiableSet(result);
+        return getList(KRaftConfigs.PROCESS_ROLES_CONFIG).stream()
+            .map(ProcessRole::fromString)
+            .collect(Collectors.toUnmodifiableSet());
     }
 
     public String metadataLogDir() {
@@ -1006,6 +999,10 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
 
     public int maxIncrementalFetchSessionCacheSlots() {
         return getInt(ServerConfigs.MAX_INCREMENTAL_FETCH_SESSION_CACHE_SLOTS_CONFIG);
+    }
+
+    public int messageMaxArrayLength() {
+        return getInt(ServerConfigs.MESSAGE_MAX_ARRAY_LENGTH_CONFIG);
     }
 
     public int fetchMaxBytes() {

@@ -185,6 +185,16 @@ public class ReadOnlyTask implements Task {
     }
 
     @Override
+    public long totalBytesBuffered() {
+        throw new UnsupportedOperationException("This task is read-only");
+    }
+
+    @Override
+    public Set<TopicPartition> getNonEmptyTopicPartitions() {
+        throw new UnsupportedOperationException("This task is read-only");
+    }
+
+    @Override
     public Map<TopicPartition, OffsetAndMetadata> prepareCommit(final boolean clean) {
         throw new UnsupportedOperationException("This task is read-only");
     }
@@ -201,6 +211,11 @@ public class ReadOnlyTask implements Task {
 
     @Override
     public void maybeInitTaskTimeoutOrThrow(final long currentWallClockMs, final Exception cause) {
+        throw new UnsupportedOperationException("This task is read-only");
+    }
+
+    @Override
+    public Set<TopicPartition> partitionsForOffsetReset() {
         throw new UnsupportedOperationException("This task is read-only");
     }
 
@@ -254,6 +269,11 @@ public class ReadOnlyTask implements Task {
 
     @Override
     public long approximateNumUncommittedBytes() {
+        throw new UnsupportedOperationException("This task is read-only");
+    }
+
+    @Override
+    public long maxStoreUncommittedBytes() {
         throw new UnsupportedOperationException("This task is read-only");
     }
 }
