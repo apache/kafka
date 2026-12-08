@@ -691,6 +691,11 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
                     topic_cfg = {}
 
                 topic_cfg["topic"] = topic
+                if self.quorum_info.using_kraft:
+                    # A KRaft controller can commit a CreateTopics request and lose leadership before it
+                    # responds. The retried request then fails with TopicExistsException. The cluster has
+                    # just started, so an existing topic can only come from that first attempt.
+                    topic_cfg.setdefault("if-not-exists", True)
                 self.create_topic(topic_cfg)
         self.concurrent_start = False # in case it was True and this method was invoked directly instead of via start_concurrently()
 
