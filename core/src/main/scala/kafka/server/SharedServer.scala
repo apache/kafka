@@ -306,7 +306,7 @@ class SharedServer(
           time,
           metrics,
           externalKRaftMetrics,
-          Optional.of(s"kafka-${sharedServerConfig.nodeId}-raft"), // No dash expected at the end
+          s"kafka-${sharedServerConfig.nodeId}-raft", // No dash expected at the end
           controllerQuorumVotersFuture,
           bootstrapServers,
           listenerEndpoints,

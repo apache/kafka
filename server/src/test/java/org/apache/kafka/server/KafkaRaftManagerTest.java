@@ -54,7 +54,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -137,7 +136,7 @@ class KafkaRaftManagerTest {
             Time.SYSTEM,
             new Metrics(Time.SYSTEM),
             ignored -> { },
-            Optional.empty(),
+            "kafka-raft",
             CompletableFuture.completedFuture(QuorumConfig.parseVoterConnections(quorumConfig.voters())),
             QuorumConfig.parseBootstrapServers(quorumConfig.bootstrapServers()),
             endpoints,
