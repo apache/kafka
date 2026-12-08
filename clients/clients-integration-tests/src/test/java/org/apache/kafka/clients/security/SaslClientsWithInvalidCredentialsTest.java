@@ -197,9 +197,6 @@ public class SaslClientsWithInvalidCredentialsTest {
         try (Producer<byte[], byte[]> producer = cluster.producer(clientConfig(user, Map.of()))) {
             TestUtils.retryOnExceptionWithTimeout(() -> sendOneRecord(producer, 15000));
         }
-        if (consumer.assignment().contains(TP)) {
-            consumer.seek(TP, 0);
-        }
         TestUtils.waitForCondition(
             () -> {
                 try {
@@ -267,7 +264,6 @@ public class SaslClientsWithInvalidCredentialsTest {
         ProducerRecord<byte[], byte[]> record = new ProducerRecord<>(
             TP.topic(),
             TP.partition(),
-            0L,
             "key".getBytes(StandardCharsets.UTF_8),
             "value".getBytes(StandardCharsets.UTF_8)
         );
