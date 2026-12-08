@@ -692,34 +692,31 @@ public class KafkaClusterTestKit implements AutoCloseable {
      * @return A future which completes once the broker has started up and all the live brokers are ready.
      */
     public CompletableFuture<Void> restartBroker(int nodeId, Map<String, Object> propOverrides) {
-        BrokerServer broker = brokers.get(nodeId);
+        var broker = brokers.get(nodeId);
         if (broker == null) {
             throw new IllegalArgumentException("Unknown broker ID " + nodeId);
         }
-        if (!broker.isShutdown()) {
-            broker.shutdown();
-        }
-        broker.awaitShutdown();
-
-        Map<String, Object> props = new HashMap<>(broker.config().originals());
-        props.putAll(propOverrides);
-        KafkaConfig newConfig = new KafkaConfig(props, false);
-
-        SharedServer sharedServer = new SharedServer(
-            newConfig,
-            broker.sharedServer().metaPropsEnsemble(),
-            Time.SYSTEM,
-            new Metrics(),
-            CompletableFuture.completedFuture(
-                QuorumConfig.parseVoterConnections(newConfig.quorumConfig().voters())),
-            QuorumConfig.parseBootstrapServers(newConfig.quorumConfig().bootstrapServers()),
-            faultHandlerFactory,
-            socketFactoryManager.getOrCreateSocketFactory(nodeId)
-        );
-        BrokerServer newBroker = new BrokerServer(sharedServer);
-        brokers.put(nodeId, newBroker);
-
         return CompletableFuture.runAsync(() -> {
+            if (!broker.isShutdown()) {
+                broker.shutdown();
+            }
+            broker.awaitShutdown();
+            var props = new HashMap<>(broker.config().originals());
+            props.putAll(propOverrides);
+            var newConfig = new KafkaConfig(props, false);
+            var sharedServer = new SharedServer(
+                newConfig,
+                broker.sharedServer().metaPropsEnsemble(),
+                Time.SYSTEM,
+                new Metrics(),
+                CompletableFuture.completedFuture(
+                    QuorumConfig.parseVoterConnections(newConfig.quorumConfig().voters())),
+                QuorumConfig.parseBootstrapServers(newConfig.quorumConfig().bootstrapServers()),
+                faultHandlerFactory,
+                socketFactoryManager.getOrCreateSocketFactory(nodeId)
+            );
+            var newBroker = new BrokerServer(sharedServer);
+            brokers.put(nodeId, newBroker);
             newBroker.startup();
             try {
                 waitForReadyBrokers();
