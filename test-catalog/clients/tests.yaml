@@ -5277,6 +5277,7 @@ org.apache.kafka.common.security.authenticator.SaslAuthenticatorTest:
 - testInvalidMechanism
 - testInvalidPasswordSaslPlain
 - testInvalidPasswordSaslScram
+- testInvalidReceiveSizeStopsReadingWhileCloseIsDelayed
 - testInvalidSaslPacket
 - testInvalidUsernameSaslPlain
 - testJaasConfigurationForListener
