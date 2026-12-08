@@ -121,7 +121,11 @@ public class MeteredVersionedKeyValueStoreWithHeaders<K, V>
             try {
                 final long validTo = maybeMeasureLatency(
                     () -> {
-                        final Headers headers = value.headers();
+                        // a tombstone does not store headers, so it uses a copy, so that a header-aware key
+                        // serializer cannot modify the passed-in headers (e.g. the input record's headers)
+                        final Headers headers = value.value() == null
+                            ? new RecordHeaders(value.headers())
+                            : value.headers();
                         // the key and the value are serialized before the headers, so that headers a
                         // header-aware serializer adds are stored as well
                         final Bytes rawKey = serializeKey(key, headers);
