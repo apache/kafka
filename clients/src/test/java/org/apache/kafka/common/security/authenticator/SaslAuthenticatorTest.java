@@ -104,6 +104,8 @@ import org.apache.kafka.test.TestUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.AdditionalAnswers;
 import org.opentest4j.AssertionFailedError;
 
@@ -1698,6 +1700,37 @@ public class SaslAuthenticatorTest {
         TestUtils.waitForCondition(() -> !delayedClosingChannels.containsKey(b),
                 "The delayed close of the second failed authentication did not happen on time");
         assertFalse(delayedClosingChannels.containsKey(a));
+    }
+
+    /**
+     * A receive with an invalid size can't be read any further, so the channel is not read again while its close is
+     * delayed, even though the client sends more data.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testInvalidReceiveSizeStopsReadingWhileCloseIsDelayed(boolean afterFailedAuthentication) throws Exception {
+        String node = "0";
+        SecurityProtocol securityProtocol = SecurityProtocol.SASL_PLAINTEXT;
+        configureMechanisms("PLAIN", Collections.singletonList("PLAIN"));
+        server = NetworkTestUtils.createEchoServer(ListenerName.forSecurityProtocol(securityProtocol), securityProtocol,
+                new TestSecurityConfig(saslServerConfigs), credentialCache, (int) TimeUnit.HOURS.toMillis(1), time);
+        Map<?, ?> delayedClosingChannels = NetworkTestUtils.delayedClosingChannels(server.selector());
+
+        createClientConnection(SecurityProtocol.PLAINTEXT, node);
+        NetworkTestUtils.waitForChannelReady(selector, node);
+        int expectedDelayedCloses = 1;
+        if (afterFailedAuthentication)
+            failPlainAuthentication(node, delayedClosingChannels, expectedDelayedCloses);
+        selector.send(new NetworkSend(node, new ByteBufferSend(ByteBuffer.allocate(5).putInt(0, -1))));
+        TestUtils.waitForCondition(() -> {
+            selector.poll(50);
+            return delayedClosingChannels.size() == expectedDelayedCloses && !selector.channel(node).hasSend();
+        }, "Timeout waiting for the invalid receive to be sent");
+
+        double selectsBefore = server.metricValue("select-total");
+        Thread.sleep(1000);
+        double selects = server.metricValue("select-total") - selectsBefore;
+        assertTrue(selects < 1000, "The server selected " + selects + " times in a second");
     }
 
     private void failPlainAuthentication(String node, Map<?, ?> delayedClosingChannels, int expectedDelayedCloses)
