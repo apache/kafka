@@ -34,14 +34,18 @@ import java.util.Objects;
  * If a partitioner is configured via {@link ProducerConfig#PARTITIONER_CLASS_CONFIG partitioner.class}, that
  * partitioner chooses the partition, whether or not the record has a key.
  * </li>
- * <li>
- * Otherwise the default in-built partitioner is used. By default, if a key is present,
- * the partition is chosen using a hash of the key. If no key is present or
+ * <li>By default, when a key is present, the built-in partitioner chooses a
+ * partition using a hash of the key.</li>
+ * <li>If no key is present or
  * {@link ProducerConfig#PARTITIONER_IGNORE_KEYS_CONFIG partitioner.ignore.keys}
- * is set to {@code true}, the producer uses sticky partitioning, accumulating
- * at least {@link ProducerConfig#BATCH_SIZE_CONFIG batch.size} bytes for that partition
- * before selecting again.
- * </li>
+ * is set to {@code true}, the producer uses a sticky partitioning strategy.
+ * It accumulates at least {@link ProducerConfig#BATCH_SIZE_CONFIG batch.size}
+ * bytes for the current partition before choosing a partition for subsequent
+ * records. When keys are ignored, records with the same key may be sent to
+ * different partitions. If
+ * {@link ProducerConfig#PARTITIONER_RACK_AWARE_CONFIG partitioner.rack.aware}
+ * is enabled and {@code client.rack} is set, the producer prefers partitions
+ * whose leaders are in the client's rack.</li>
  * </ul>
  * Note that partition numbers are zero-based.
  * <p>
