@@ -32,7 +32,10 @@ import org.apache.kafka.test.StreamsTestUtils;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 
@@ -42,6 +45,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.spy;
 
 public class CompositeReadOnlySessionStoreTest {
 
@@ -97,6 +102,33 @@ public class CompositeReadOnlySessionStoreTest {
 
         assertEquals(singletonList(KeyValue.pair(keyOne, 0L)), keyOneResults);
         assertEquals(singletonList(KeyValue.pair(keyTwo, 10L)), keyTwoResults);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void shouldFetchSessionWithInstantTimestamps(final boolean sessionExists) {
+        final ReadOnlySessionStoreStub<String, Long> store = spy(underlyingSessionStore);
+        stubProviderOne.addStore(storeName, store);
+        final Long expected = sessionExists ? 10L : null;
+        doReturn(expected).when(store).fetchSession("key", 10L, 20L);
+
+        assertEquals(expected, sessionStore.fetchSession("key", Instant.ofEpochMilli(10), Instant.ofEpochMilli(20)));
+    }
+
+    @Test
+    public void shouldRejectInvalidInstantSessionTimestamps() {
+        for (final Instant invalid : new Instant[] {null, Instant.MIN, Instant.MAX}) {
+            assertThrows(IllegalArgumentException.class,
+                () -> sessionStore.fetchSession("key", invalid, Instant.ofEpochMilli(20)));
+            assertThrows(IllegalArgumentException.class,
+                () -> sessionStore.fetchSession("key", Instant.ofEpochMilli(10), invalid));
+        }
+    }
+
+    @Test
+    public void shouldRejectNullKeyWhenFetchingSessionWithInstantTimestamps() {
+        assertThrows(NullPointerException.class,
+            () -> sessionStore.fetchSession(null, Instant.ofEpochMilli(10), Instant.ofEpochMilli(20)));
     }
 
     @Test
