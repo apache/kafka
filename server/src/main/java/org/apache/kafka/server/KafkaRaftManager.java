@@ -85,19 +85,14 @@ import java.util.concurrent.ExecutionException;
  */
 public class KafkaRaftManager<T> implements RaftManager<T> {
 
-    private final AbstractKafkaConfig config;
     private final RecordSerde<T> serde;
-    private final Time time;
     private final Metrics metrics;
     private final ExternalKRaftMetrics externalKRaftMetrics;
-    private final String threadNamePrefix;
     private final CompletableFuture<Map<Integer, InetSocketAddress>> controllerQuorumVotersFuture;
-    private final QuorumConfig raftConfig;
-    private final LogContext logContext;
     private final Logger log;
     private final KafkaScheduler scheduler;
     private final File dataDir;
-    private final Optional<FileLock> dataDirLock;
+    private final FileLock dataDirLock;
     private final RaftLog raftLog;
     private final KafkaNetworkChannel netChannel;
     private final SystemTimer expirationTimer;
@@ -115,43 +110,53 @@ public class KafkaRaftManager<T> implements RaftManager<T> {
         Time time,
         Metrics metrics,
         ExternalKRaftMetrics externalKRaftMetrics,
-        Optional<String> threadNamePrefixOpt,
+        String threadNamePrefix,
         CompletableFuture<Map<Integer, InetSocketAddress>> controllerQuorumVotersFuture,
         Collection<InetSocketAddress> bootstrapServers,
         Endpoints localListeners,
         FaultHandler fatalFaultHandler
     ) throws IOException {
-        this.config = config;
         this.serde = serde;
-        this.time = time;
         this.metrics = metrics;
         this.externalKRaftMetrics = externalKRaftMetrics;
         this.controllerQuorumVotersFuture = controllerQuorumVotersFuture;
 
-        raftConfig = new QuorumConfig(config);
-        threadNamePrefix = threadNamePrefixOpt.orElse("kafka-raft");
-        logContext = new LogContext("[RaftManager id=" + config.nodeId() + "] ");
+        QuorumConfig raftConfig = new QuorumConfig(config);
+        LogContext logContext = new LogContext("[RaftManager id=" + config.nodeId() + "] ");
         log = logContext.logger(KafkaRaftManager.class);
 
         KafkaScheduler scheduler = new KafkaScheduler(1, true, threadNamePrefix + "-scheduler");
-        Optional<FileLock> dataDirLock = Optional.empty();
+        FileLock dataDirLock = null;
         RaftLog raftLog = null;
         KafkaNetworkChannel netChannel = null;
         SystemTimer expirationTimer = null;
         TimingWheelExpirationService expirationService = null;
         try {
             scheduler.startup();
-            ApiVersions apiVersions = new ApiVersions();
-            dataDir = createDataDir(topicPartition);
-            dataDirLock = createFileLock();
-            raftLog = buildMetadataLog(topicPartition, topicId, dataDir, scheduler);
-            netChannel = buildNetworkChannel(apiVersions);
+            dataDir = createDataDir(config, topicPartition);
+            dataDirLock = createFileLock(config);
+            raftLog = buildMetadataLog(config, topicPartition, topicId, dataDir, time, scheduler);
+            netChannel = buildNetworkChannel(config, raftConfig, time, metrics, logContext, threadNamePrefix);
             expirationTimer = new SystemTimer("raft-expiration-executor");
             expirationService = new TimingWheelExpirationService(expirationTimer);
-            client = buildRaftClient(
-                clusterId, metadataLogDirUuid, bootstrapServers, localListeners, netChannel, raftLog, expirationService);
-            clientDriver = new KafkaRaftClientDriver<>(
-                client, threadNamePrefix, fatalFaultHandler, logContext);
+            client = new KafkaRaftClient<>(
+                OptionalInt.of(config.nodeId()),
+                metadataLogDirUuid,
+                serde,
+                netChannel,
+                raftLog,
+                time,
+                expirationService,
+                logContext,
+                // Controllers should always flush the log on replication because they may become voters
+                config.processRoles().contains(ProcessRole.ControllerRole),
+                clusterId,
+                bootstrapServers,
+                localListeners,
+                Feature.KRAFT_VERSION.supportedVersionRange(config.unstableFeatureVersionsEnabled()),
+                raftConfig
+            );
+            clientDriver = new KafkaRaftClientDriver<>(client, threadNamePrefix, fatalFaultHandler, logContext);
         } catch (Throwable t) {
             closeResources(log, expirationService, expirationTimer, null, scheduler, netChannel, raftLog, dataDirLock);
             throw t;
@@ -212,7 +217,7 @@ public class KafkaRaftManager<T> implements RaftManager<T> {
         KafkaScheduler scheduler,
         KafkaNetworkChannel netChannel,
         RaftLog raftLog,
-        Optional<FileLock> dataDirLock
+        FileLock dataDirLock
     ) {
         if (expirationService != null) {
             Utils.swallow(log, expirationService::shutdown);
@@ -226,11 +231,9 @@ public class KafkaRaftManager<T> implements RaftManager<T> {
         }
         Utils.closeQuietly(netChannel, "net channel");
         Utils.closeQuietly(raftLog, "raft log");
-        Utils.swallow(log, () -> {
-            if (dataDirLock.isPresent()) {
-                dataDirLock.get().destroy();
-            }
-        });
+        if (dataDirLock != null) {
+            Utils.swallow(log, dataDirLock::destroy);
+        }
     }
 
     private static File createLogDirectory(File logDir, String logDirName) throws IOException {
@@ -261,28 +264,32 @@ public class KafkaRaftManager<T> implements RaftManager<T> {
             .noneMatch(metadataPath::equals);
     }
 
-    private File createDataDir(TopicPartition topicPartition) throws IOException {
+    private static File createDataDir(AbstractKafkaConfig config, TopicPartition topicPartition) throws IOException {
         String logDirName = UnifiedLog.logDirName(topicPartition);
         return createLogDirectory(new File(config.metadataLogDir()), logDirName);
     }
 
-    private Optional<FileLock> createFileLock() throws IOException {
+    /**
+     * Locks the metadata log dir if needed. Returns null if the lock is not required.
+     */
+    private static FileLock createFileLock(AbstractKafkaConfig config) throws IOException {
         // Acquire the log dir lock if the metadata log dir is different from the log dirs
         boolean differentMetadataLogDir = hasDifferentLogDir(config);
         // Or this node is only a controller
         boolean isOnlyController = config.processRoles().equals(Set.of(ProcessRole.ControllerRole));
 
         if (differentMetadataLogDir || isOnlyController) {
-            FileLock fileLock = lockDataDir(new File(config.metadataLogDir()));
-            return Optional.of(fileLock);
+            return lockDataDir(new File(config.metadataLogDir()));
         }
-        return Optional.empty();
+        return null;
     }
 
-    private KafkaRaftLog buildMetadataLog(
+    private static KafkaRaftLog buildMetadataLog(
+        AbstractKafkaConfig config,
         TopicPartition topicPartition,
         Uuid topicId,
         File dataDir,
+        Time time,
         KafkaScheduler scheduler
     ) throws IOException {
         return KafkaRaftLog.createLog(
@@ -296,103 +303,91 @@ public class KafkaRaftManager<T> implements RaftManager<T> {
         );
     }
 
-    private KafkaNetworkChannel buildNetworkChannel(ApiVersions apiVersions) {
-        ListenerName listenerName = buildControllerListenerName();
-        NetworkClient netClient = buildNetworkClient(listenerName, apiVersions);
+    private static KafkaNetworkChannel buildNetworkChannel(
+        AbstractKafkaConfig config,
+        QuorumConfig raftConfig,
+        Time time,
+        Metrics metrics,
+        LogContext logContext,
+        String threadNamePrefix
+    ) {
+        ListenerName listenerName = new ListenerName(config.controllerListenerNames().get(0));
+        NetworkClient netClient = buildNetworkClient(config, raftConfig, listenerName, time, metrics, logContext);
         return new KafkaNetworkChannel(time, listenerName, netClient, raftConfig.requestTimeoutMs(), threadNamePrefix);
     }
 
-    private ListenerName buildControllerListenerName() {
-        return new ListenerName(config.controllerListenerNames().get(0));
-    }
-
-    private NetworkClient buildNetworkClient(
+    private static NetworkClient buildNetworkClient(
+        AbstractKafkaConfig config,
+        QuorumConfig raftConfig,
         ListenerName controllerListenerName,
-        ApiVersions apiVersions
+        Time time,
+        Metrics metrics,
+        LogContext logContext
     ) {
         SecurityProtocol controllerSecurityProtocol =
             Optional.ofNullable(config.effectiveListenerSecurityProtocolMap().get(controllerListenerName))
                 .orElseGet(() -> SecurityProtocol.forName(controllerListenerName.value()));
-        ChannelBuilder channelBuilder = ChannelBuilders.clientChannelBuilder(
-            controllerSecurityProtocol,
-            JaasContext.Type.SERVER,
-            config,
-            controllerListenerName,
-            config.saslMechanismControllerProtocol(),
-            time,
-            logContext);
 
-        if (channelBuilder instanceof Reconfigurable reconfigurable) {
-            config.addReconfigurable(reconfigurable);
+        ChannelBuilder channelBuilder = null;
+        Selector selector = null;
+        try {
+            channelBuilder = ChannelBuilders.clientChannelBuilder(
+                controllerSecurityProtocol,
+                JaasContext.Type.SERVER,
+                config,
+                controllerListenerName,
+                config.saslMechanismControllerProtocol(),
+                time,
+                logContext);
+
+            if (channelBuilder instanceof Reconfigurable reconfigurable) {
+                config.addReconfigurable(reconfigurable);
+            }
+
+            String metricGroupPrefix = "raft-channel";
+            boolean collectPerConnectionMetrics = false;
+
+            selector = new Selector(
+                NetworkReceive.UNLIMITED,
+                config.connectionsMaxIdleMs(),
+                metrics,
+                time,
+                metricGroupPrefix,
+                Map.of(),
+                collectPerConnectionMetrics,
+                channelBuilder,
+                logContext);
+
+            String clientId = "raft-client-" + config.nodeId();
+            int maxInflightRequestsPerConnection = 1;
+            int reconnectBackoffMs = 50;
+            int reconnectBackoffMaxMs = 500;
+            boolean discoverBrokerVersions = true;
+
+            return new NetworkClient(
+                selector,
+                new ManualMetadataUpdater(),
+                clientId,
+                maxInflightRequestsPerConnection,
+                reconnectBackoffMs,
+                reconnectBackoffMaxMs,
+                Selectable.USE_DEFAULT_BUFFER_SIZE,
+                config.socketReceiveBufferBytes(),
+                raftConfig.requestTimeoutMs(),
+                config.connectionSetupTimeoutMs(),
+                config.connectionSetupTimeoutMaxMs(),
+                time,
+                discoverBrokerVersions,
+                new ApiVersions(),
+                logContext,
+                MetadataRecoveryStrategy.NONE,
+                BootstrapConfiguration.DISABLED,
+                false
+            );
+        } catch (Throwable t) {
+            Utils.closeQuietly(selector, "selector");
+            Utils.closeQuietly(channelBuilder, "channel builder");
+            throw t;
         }
-
-        String metricGroupPrefix = "raft-channel";
-        boolean collectPerConnectionMetrics = false;
-
-        Selector selector = new Selector(
-            NetworkReceive.UNLIMITED,
-            config.connectionsMaxIdleMs(),
-            metrics,
-            time,
-            metricGroupPrefix,
-            Map.of(),
-            collectPerConnectionMetrics,
-            channelBuilder,
-            logContext);
-
-        String clientId = "raft-client-" + config.nodeId();
-        int maxInflightRequestsPerConnection = 1;
-        int reconnectBackoffMs = 50;
-        int reconnectBackoffMaxMs = 500;
-        boolean discoverBrokerVersions = true;
-
-        return new NetworkClient(
-            selector,
-            new ManualMetadataUpdater(),
-            clientId,
-            maxInflightRequestsPerConnection,
-            reconnectBackoffMs,
-            reconnectBackoffMaxMs,
-            Selectable.USE_DEFAULT_BUFFER_SIZE,
-            config.socketReceiveBufferBytes(),
-            raftConfig.requestTimeoutMs(),
-            config.connectionSetupTimeoutMs(),
-            config.connectionSetupTimeoutMaxMs(),
-            time,
-            discoverBrokerVersions,
-            apiVersions,
-            logContext,
-            MetadataRecoveryStrategy.NONE,
-            BootstrapConfiguration.DISABLED,
-            false
-        );
-    }
-
-    private KafkaRaftClient<T> buildRaftClient(
-        String clusterId,
-        Uuid metadataLogDirUuid,
-        Collection<InetSocketAddress> bootstrapServers,
-        Endpoints localListeners,
-        KafkaNetworkChannel netChannel,
-        RaftLog raftLog,
-        TimingWheelExpirationService expirationService
-    ) {
-        return new KafkaRaftClient<>(
-            OptionalInt.of(config.nodeId()),
-            metadataLogDirUuid,
-            serde,
-            netChannel,
-            raftLog,
-            time,
-            expirationService,
-            logContext,
-            // Controllers should always flush the log on replication because they may become voters
-            config.processRoles().contains(ProcessRole.ControllerRole),
-            clusterId,
-            bootstrapServers,
-            localListeners,
-            Feature.KRAFT_VERSION.supportedVersionRange(config.unstableFeatureVersionsEnabled()),
-            raftConfig
-        );
     }
 }
