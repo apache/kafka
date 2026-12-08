@@ -20,7 +20,7 @@ from ducktape.tests.test import Test
 from ducktape.utils.util import wait_until
 from kafkatest.services.kafka import KafkaService, quorum
 from kafkatest.services.streams import StreamsSmokeTestDriverService, StreamsSmokeTestJobRunnerService
-from kafkatest.version import LATEST_2_2, LATEST_2_3, LATEST_2_4, LATEST_2_5, LATEST_2_6, LATEST_2_7, LATEST_2_8, \
+from kafkatest.version import LATEST_2_4, LATEST_2_5, LATEST_2_6, LATEST_2_7, LATEST_2_8, \
   LATEST_3_0, LATEST_3_1, LATEST_3_2, LATEST_3_3, LATEST_3_4, LATEST_3_5, LATEST_3_6, LATEST_3_7, LATEST_3_8, \
   LATEST_3_9, LATEST_4_0, LATEST_4_1, DEV_VERSION, KafkaVersion
 
@@ -38,13 +38,6 @@ class StreamsUpgradeTest(Test):
     Directly upgrading from 2.3 or below is no longer supported as
     of version 4.0
     """
-
-    def __init__(self, test_context):
-        super(StreamsUpgradeTest, self).__init__(test_context)
-        self.topics = {
-            'echo' : { 'partitions': 5 },
-            'data' : { 'partitions': 5 },
-        }
 
     processed_msg = "processed [0-9]* records"
     base_version_number = str(DEV_VERSION).split("-")[0]
@@ -81,8 +74,8 @@ class StreamsUpgradeTest(Test):
             'dif' : { 'partitions': 5, 'replication-factor': 1 },
             'cnt' : { 'partitions': 5, 'replication-factor': 1 },
             'avg' : { 'partitions': 5, 'replication-factor': 1 },
-            'wcnt' : { 'partitions': 5, 'replication-factor': 1 },
-            'tagg' : { 'partitions': 5, 'replication-factor': 1 }
+            'tagg' : { 'partitions': 5, 'replication-factor': 1 },
+            'fk' : { 'partitions': 5, 'replication-factor': 1 }
         }, controller_num_nodes_override=1)
         self.kafka.start()
 
