@@ -181,7 +181,7 @@ class TransactionCoordinatorConcurrencyTest extends AbstractCoordinatorConcurren
     val transactionalId = "stale-coordinator"
     val producerEpoch: Short = 5
     txnStateManager.putTransactionStateIfNotExists(new TransactionMetadata(transactionalId, producerId,
-      RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_ID, producerEpoch, (producerEpoch - 1).toShort, 60000,
+      RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_ID, producerEpoch, (producerEpoch - 1).toShort, RecordBatch.NO_PRODUCER_EPOCH, 60000,
       TransactionState.COMPLETE_COMMIT, new util.HashSet[TopicPartition](), time.milliseconds(), time.milliseconds(),
       TransactionVersion.TV_2))
     val txnPartition = txnStateManager.partitionFor(transactionalId)
@@ -212,7 +212,7 @@ class TransactionCoordinatorConcurrencyTest extends AbstractCoordinatorConcurren
     val producerEpoch: Short = 5
     val partition = new TopicPartition("topic", 0)
     txnStateManager.putTransactionStateIfNotExists(new TransactionMetadata(transactionalId, producerId,
-      RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_ID, producerEpoch, (producerEpoch - 1).toShort, 60000,
+      RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_ID, producerEpoch, (producerEpoch - 1).toShort, RecordBatch.NO_PRODUCER_EPOCH, 60000,
       TransactionState.ONGOING, new util.HashSet[TopicPartition](util.Set.of(partition)), time.milliseconds(),
       time.milliseconds(), TransactionVersion.TV_0))
 
@@ -237,7 +237,7 @@ class TransactionCoordinatorConcurrencyTest extends AbstractCoordinatorConcurren
     val producerEpoch: Short = 5
     val partition = new TopicPartition("topic", 0)
     txnStateManager.putTransactionStateIfNotExists(new TransactionMetadata(transactionalId, producerId,
-      RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_ID, producerEpoch, (producerEpoch - 1).toShort, 60000,
+      RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_ID, producerEpoch, (producerEpoch - 1).toShort, RecordBatch.NO_PRODUCER_EPOCH, 60000,
       TransactionState.ONGOING, new util.HashSet[TopicPartition](util.Set.of(partition)), time.milliseconds(),
       time.milliseconds(), TransactionVersion.TV_1))
 
@@ -589,7 +589,7 @@ class TransactionCoordinatorConcurrencyTest extends AbstractCoordinatorConcurren
     val topicPartition = new TopicPartition(TRANSACTION_STATE_TOPIC_NAME, partitionId)
     val startOffset = replicaManager.getLogEndOffset(topicPartition).getOrElse(20L)
     val records = MemoryRecords.withRecords(startOffset, Compression.NONE, txnRecordsByPartition(partitionId).toArray: _*)
-    val endOffset = startOffset + records.records.asScala.size
+    val endOffset = startOffset + org.apache.kafka.test.TestUtils.records(records).size()
 
     when(logMock.logStartOffset).thenReturn(startOffset)
     when(logMock.read(ArgumentMatchers.eq(startOffset),
@@ -617,6 +617,7 @@ class TransactionCoordinatorConcurrencyTest extends AbstractCoordinatorConcurren
       RecordBatch.NO_PRODUCER_ID,
       RecordBatch.NO_PRODUCER_ID,
       (Short.MaxValue - 1).toShort,
+      RecordBatch.NO_PRODUCER_EPOCH,
       RecordBatch.NO_PRODUCER_EPOCH,
       60000,
       TransactionState.EMPTY,

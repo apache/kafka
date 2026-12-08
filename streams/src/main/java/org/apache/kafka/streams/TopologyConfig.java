@@ -29,7 +29,6 @@ import org.apache.kafka.streams.kstream.Materialized;
 import org.apache.kafka.streams.kstream.internals.MaterializedInternal;
 import org.apache.kafka.streams.processor.TimestampExtractor;
 import org.apache.kafka.streams.processor.internals.NoOpProcessorWrapper;
-import org.apache.kafka.streams.processor.internals.namedtopology.KafkaStreamsNamedTopologyWrapper;
 import org.apache.kafka.streams.state.DslStoreSuppliers;
 
 import org.slf4j.Logger;
@@ -37,11 +36,9 @@ import org.slf4j.LoggerFactory;
 
 import java.util.Map;
 import java.util.Optional;
-import java.util.Properties;
 import java.util.function.Supplier;
 
 import static org.apache.kafka.common.config.ConfigDef.ValidString.in;
-import static org.apache.kafka.common.utils.Utils.mkObjectProperties;
 import static org.apache.kafka.streams.StreamsConfig.BUFFERED_RECORDS_PER_PARTITION_CONFIG;
 import static org.apache.kafka.streams.StreamsConfig.BUFFERED_RECORDS_PER_PARTITION_DOC;
 import static org.apache.kafka.streams.StreamsConfig.CACHE_MAX_BYTES_BUFFERING_CONFIG;
@@ -70,14 +67,11 @@ import static org.apache.kafka.streams.StreamsConfig.STATESTORE_CACHE_MAX_BYTES_
 import static org.apache.kafka.streams.StreamsConfig.STATESTORE_CACHE_MAX_BYTES_DOC;
 import static org.apache.kafka.streams.StreamsConfig.TASK_TIMEOUT_MS_CONFIG;
 import static org.apache.kafka.streams.StreamsConfig.TASK_TIMEOUT_MS_DOC;
+import static org.apache.kafka.streams.internals.StreamsConfigUtils.getBufferedRecordsPerPartition;
 import static org.apache.kafka.streams.internals.StreamsConfigUtils.totalCacheSize;
 
 /**
- * Streams configs that apply at the topology level. The values in the {@link StreamsConfig} parameter of the
- * {@link org.apache.kafka.streams.KafkaStreams} constructor or the {@link KafkaStreamsNamedTopologyWrapper} constructor (deprecated)
- * will determine the defaults, which can then be overridden for specific topologies by passing them in when creating the
- * topology builders via the {@link StreamsBuilder#StreamsBuilder(TopologyConfig)} constructor for DSL applications,
- * or the {@link Topology#Topology(TopologyConfig)} for PAPI applications.
+ * Streams configs that apply at the topology level.
  * <p>
  * Note that some configs, such as the {@code processor.wrapper.class} config, can only take effect while the
  * topology is being built, which means they have to be passed in as a TopologyConfig to the
@@ -180,11 +174,9 @@ public final class TopologyConfig extends AbstractConfig {
 
     private final StreamsConfig globalAppConfigs;
 
-    public final String topologyName;
     public final boolean eosEnabled;
 
     public final StreamsConfig applicationConfigs;
-    public final Properties topologyOverrides;
 
     public final int maxBufferedSize;
     public final long cacheSize;
@@ -199,114 +191,28 @@ public final class TopologyConfig extends AbstractConfig {
     public final boolean ensureExplicitInternalResourceNaming;
     public final boolean transactionalStateStoresEnabled;
 
-    public TopologyConfig(final StreamsConfig configs) {
-        this(null, configs, mkObjectProperties(configs.originals()));
-    }
-
-    public TopologyConfig(final String topologyName, final StreamsConfig globalAppConfigs, final Properties topologyOverrides) {
-        super(CONFIG, topologyOverrides, false);
+    public TopologyConfig(final StreamsConfig globalAppConfigs) {
+        super(CONFIG, globalAppConfigs.originals(), false);
 
         this.globalAppConfigs = globalAppConfigs;
-        this.topologyName = topologyName;
         this.eosEnabled = StreamsConfigUtils.eosEnabled(globalAppConfigs);
 
         this.applicationConfigs = globalAppConfigs;
-        this.topologyOverrides = topologyOverrides;
         this.processingExceptionHandlerSupplier = () -> globalAppConfigs.getConfiguredInstance(PROCESSING_EXCEPTION_HANDLER_CLASS_CONFIG, ProcessingExceptionHandler.class);
 
-        if (isTopologyOverride(BUFFERED_RECORDS_PER_PARTITION_CONFIG, topologyOverrides)) {
-            maxBufferedSize = getInt(BUFFERED_RECORDS_PER_PARTITION_CONFIG);
-            log.info("Topology {} is overriding {} to {}", topologyName, BUFFERED_RECORDS_PER_PARTITION_CONFIG, maxBufferedSize);
-        } else {
-            maxBufferedSize = globalAppConfigs.getInt(BUFFERED_RECORDS_PER_PARTITION_CONFIG);
-        }
+        maxBufferedSize = getBufferedRecordsPerPartition(globalAppConfigs);
+        cacheSize = totalCacheSize(globalAppConfigs);
+        maxTaskIdleMs = globalAppConfigs.getLong(MAX_TASK_IDLE_MS_CONFIG);
+        taskTimeoutMs = globalAppConfigs.getLong(TASK_TIMEOUT_MS_CONFIG);
+        timestampExtractorSupplier = () -> globalAppConfigs.getConfiguredInstance(DEFAULT_TIMESTAMP_EXTRACTOR_CLASS_CONFIG, TimestampExtractor.class);
 
-        final boolean stateStoreCacheMaxBytesOverridden = isTopologyOverride(STATESTORE_CACHE_MAX_BYTES_CONFIG, topologyOverrides);
-        final boolean cacheMaxBytesBufferingOverridden = isTopologyOverride(CACHE_MAX_BYTES_BUFFERING_CONFIG, topologyOverrides);
-
-        if (!stateStoreCacheMaxBytesOverridden && !cacheMaxBytesBufferingOverridden) {
-            cacheSize = totalCacheSize(globalAppConfigs);
-        } else {
-            if (stateStoreCacheMaxBytesOverridden && cacheMaxBytesBufferingOverridden) {
-                cacheSize = getLong(STATESTORE_CACHE_MAX_BYTES_CONFIG);
-                log.info("Topology {} is using both deprecated config {} and new config {}, hence {} is ignored and the new config {} (value {}) is used",
-                        topologyName,
-                        CACHE_MAX_BYTES_BUFFERING_CONFIG,
-                        STATESTORE_CACHE_MAX_BYTES_CONFIG,
-                        CACHE_MAX_BYTES_BUFFERING_CONFIG,
-                        STATESTORE_CACHE_MAX_BYTES_CONFIG,
-                        cacheSize);
-            } else if (cacheMaxBytesBufferingOverridden) {
-                cacheSize = getLong(CACHE_MAX_BYTES_BUFFERING_CONFIG);
-                log.info("Topology {} is using only deprecated config {}, and will be used to set cache size to {}; " +
-                                "we suggest setting the new config {} instead as deprecated {} would be removed in the future.",
-                        topologyName,
-                        CACHE_MAX_BYTES_BUFFERING_CONFIG,
-                        cacheSize,
-                        STATESTORE_CACHE_MAX_BYTES_CONFIG,
-                        CACHE_MAX_BYTES_BUFFERING_CONFIG);
-            } else {
-                cacheSize = getLong(STATESTORE_CACHE_MAX_BYTES_CONFIG);
-            }
-
-            if (cacheSize != 0) {
-                log.warn("Topology {} is overriding cache size to {} but this will not have any effect as the "
-                                + "topology-level cache size config only controls whether record buffering is enabled "
-                                + "or disabled, thus the only valid override value is 0",
-                        topologyName, cacheSize);
-            } else {
-                log.info("Topology {} is overriding cache size to {}, record buffering will be disabled",
-                        topologyName, cacheSize);
-            }
-        }
-
-        if (isTopologyOverride(MAX_TASK_IDLE_MS_CONFIG, topologyOverrides)) {
-            maxTaskIdleMs = getLong(MAX_TASK_IDLE_MS_CONFIG);
-            log.info("Topology {} is overriding {} to {}", topologyName, MAX_TASK_IDLE_MS_CONFIG, maxTaskIdleMs);
-        } else {
-            maxTaskIdleMs = globalAppConfigs.getLong(MAX_TASK_IDLE_MS_CONFIG);
-        }
-
-        if (isTopologyOverride(TASK_TIMEOUT_MS_CONFIG, topologyOverrides)) {
-            taskTimeoutMs = getLong(TASK_TIMEOUT_MS_CONFIG);
-            log.info("Topology {} is overriding {} to {}", topologyName, TASK_TIMEOUT_MS_CONFIG, taskTimeoutMs);
-        } else {
-            taskTimeoutMs = globalAppConfigs.getLong(TASK_TIMEOUT_MS_CONFIG);
-        }
-
-        if (isTopologyOverride(DEFAULT_TIMESTAMP_EXTRACTOR_CLASS_CONFIG, topologyOverrides)) {
-            timestampExtractorSupplier = () -> getConfiguredInstance(DEFAULT_TIMESTAMP_EXTRACTOR_CLASS_CONFIG, TimestampExtractor.class);
-            log.info("Topology {} is overriding {} to {}", topologyName, DEFAULT_TIMESTAMP_EXTRACTOR_CLASS_CONFIG, getClass(DEFAULT_TIMESTAMP_EXTRACTOR_CLASS_CONFIG));
-        } else {
-            timestampExtractorSupplier = () -> globalAppConfigs.getConfiguredInstance(DEFAULT_TIMESTAMP_EXTRACTOR_CLASS_CONFIG, TimestampExtractor.class);
-        }
-
-
-        final String deserializationExceptionHandlerKey = (globalAppConfigs.originals().containsKey(DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG)
-            || originals().containsKey(DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG)) ?
+        final String deserializationExceptionHandlerKey = globalAppConfigs.originals().containsKey(DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG) ?
             DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG :
             DEFAULT_DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG;
+        deserializationExceptionHandlerSupplier = () -> globalAppConfigs.getConfiguredInstance(deserializationExceptionHandlerKey, DeserializationExceptionHandler.class);
 
-        if (isTopologyOverride(deserializationExceptionHandlerKey, topologyOverrides)) {
-            deserializationExceptionHandlerSupplier = () -> getConfiguredInstance(deserializationExceptionHandlerKey, DeserializationExceptionHandler.class);
-            log.info("Topology {} is overriding {} to {}", topologyName, deserializationExceptionHandlerKey, getClass(deserializationExceptionHandlerKey));
-        } else {
-            deserializationExceptionHandlerSupplier = () -> globalAppConfigs.getConfiguredInstance(deserializationExceptionHandlerKey, DeserializationExceptionHandler.class);
-        }
-
-        if (isTopologyOverride(DEFAULT_DSL_STORE_CONFIG, topologyOverrides)) {
-            storeType = getString(DEFAULT_DSL_STORE_CONFIG);
-            log.info("Topology {} is overriding {} to {}", topologyName, DEFAULT_DSL_STORE_CONFIG, storeType);
-        } else {
-            storeType = globalAppConfigs.getString(DEFAULT_DSL_STORE_CONFIG);
-        }
-
-        if (isTopologyOverride(DSL_STORE_SUPPLIERS_CLASS_CONFIG, topologyOverrides)) {
-            dslStoreSuppliers = getClass(DSL_STORE_SUPPLIERS_CLASS_CONFIG);
-            log.info("Topology {} is overriding {} to {}", topologyName, DSL_STORE_SUPPLIERS_CLASS_CONFIG, dslStoreSuppliers);
-        } else {
-            dslStoreSuppliers = globalAppConfigs.getClass(DSL_STORE_SUPPLIERS_CLASS_CONFIG);
-        }
+        storeType = globalAppConfigs.getString(DEFAULT_DSL_STORE_CONFIG);
+        dslStoreSuppliers = globalAppConfigs.getClass(DSL_STORE_SUPPLIERS_CLASS_CONFIG);
 
         ensureExplicitInternalResourceNaming = globalAppConfigs.getBoolean(ENSURE_EXPLICIT_INTERNAL_RESOURCE_NAMING_CONFIG);
         this.transactionalStateStoresEnabled = Boolean.parseBoolean(
@@ -324,27 +230,13 @@ public final class TopologyConfig extends AbstractConfig {
      *         {@link StreamsConfig#DEFAULT_DSL_STORE} or {@link StreamsConfig#DSL_STORE_SUPPLIERS_CLASS_CONFIG})
      */
     public Optional<DslStoreSuppliers> resolveDslStoreSuppliers() {
-        if (isTopologyOverride(DSL_STORE_SUPPLIERS_CLASS_CONFIG, topologyOverrides) || globalAppConfigs.originals().containsKey(DSL_STORE_SUPPLIERS_CLASS_CONFIG)) {
+        if (globalAppConfigs.originals().containsKey(DSL_STORE_SUPPLIERS_CLASS_CONFIG)) {
             return Optional.of(Utils.newInstance(dslStoreSuppliers, DslStoreSuppliers.class));
-        } else if (isTopologyOverride(DEFAULT_DSL_STORE_CONFIG, topologyOverrides) || globalAppConfigs.originals().containsKey(DEFAULT_DSL_STORE_CONFIG)) {
+        } else if (globalAppConfigs.originals().containsKey(DEFAULT_DSL_STORE_CONFIG)) {
             return Optional.of(MaterializedInternal.parse(storeType));
         } else {
             return Optional.empty();
         }
-    }
-
-    public boolean isNamedTopology() {
-        return topologyName != null;
-    }
-
-    /**
-     * @return true if there is an override for this config in the properties of this NamedTopology. Applications that
-     *         don't use named topologies will just refer to the global defaults regardless of the topology properties
-     */
-    private boolean isTopologyOverride(final String config, final Properties topologyOverrides) {
-        // TODO KAFKA-13283: eventually we should always have the topology props override the global ones regardless
-        // of whether it's a named topology or not
-        return topologyName != null && topologyOverrides.containsKey(config);
     }
 
     public TaskConfig getTaskConfig() {
