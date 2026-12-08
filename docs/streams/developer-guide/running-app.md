@@ -90,7 +90,7 @@ The handler executes on the thread that produced the exception. Because the hand
 You can set a `StateRestoreListener` to be notified about the progress of state store restoration. This is useful for monitoring and logging the restoration process. The listener provides callbacks for the following lifecycle events:
 
   * `onRestoreStart` -- Called when restoration begins for a state store partition, providing the starting and ending offsets.
-  * `onBatchRestored` -- Called after each batch of records is restored, providing the batch end offset and the number of records restored in the batch.
+  * `onBatchRestored` -- Called after each batch of records is restored, providing the offset of the last record of the batch and the number of records restored in the batch.
   * `onRestoreEnd` -- Called when restoration completes for a state store partition, providing the total number of records restored.
   * `onRestoreSuspended` -- Called when restoration is suspended because the task was migrated to another instance.
 
@@ -107,7 +107,7 @@ Example:
 
         @Override
         public void onBatchRestored(TopicPartition topicPartition, String storeName,
-                                    long batchEndOffset, long numRestored) {
+                                    long lastBatchOffset, long numRestored) {
             // track progress
         }
 
@@ -125,7 +125,7 @@ Because the listener is shared across all `StreamThread` instances, the implemen
 You can set a `StandbyUpdateListener` to be notified about updates to standby state store replicas. Standby replicas keep a copy of the state store on a different instance for faster failover. The listener provides callbacks for the following lifecycle events:
 
   * `onUpdateStart` -- Called when a standby task begins consuming from the changelog, providing the starting offset.
-  * `onBatchLoaded` -- Called after each batch of records is loaded into the standby store, providing the batch end offset, batch size, and the current end offset of the changelog partition.
+  * `onBatchLoaded` -- Called after each batch of records is loaded into the standby store, providing the offset of the last record of the batch, the batch size, and the offset of the last record of the changelog partition.
   * `onUpdateSuspended` -- Called when the standby task stops updating. The `SuspendReason` parameter indicates why: `MIGRATED` means the task was moved to another instance, while `PROMOTED` means the standby was promoted to an active task (in which case the corresponding `StateRestoreListener.onRestoreStart` will be called next).
 
 Example:
@@ -141,14 +141,14 @@ Example:
 
         @Override
         public void onBatchLoaded(TopicPartition topicPartition, String storeName,
-                                  TaskId taskId, long batchEndOffset,
-                                  long batchSize, long currentEndOffset) {
+                                  TaskId taskId, long lastBatchOffset,
+                                  long batchSize, long lastChangelogOffset) {
             // track standby replication progress
         }
 
         @Override
         public void onUpdateSuspended(TopicPartition topicPartition, String storeName,
-                                      long storeOffset, long currentEndOffset,
+                                      long storeOffset, long lastChangelogOffset,
                                       StandbyUpdateListener.SuspendReason reason) {
             // log reason for suspension
         }
@@ -168,11 +168,11 @@ If you need more processing capacity for your stream processing application, you
 
 The various instances of your application each run in their own JVM process, which means that each instance can leverage all the processing capacity that is available to their respective JVM process (minus the capacity that any non-Kafka-Streams part of your application may be using). This explains why running additional instances will grant your application additional processing capacity. The exact capacity you will be adding by running a new instance depends of course on the environment in which the new instance runs: available CPU cores, available main memory and Java heap space, local storage, network bandwidth, and so on. Similarly, if you stop any of the running instances of your application, then you are removing and freeing up the respective processing capacity.
 
-![](/43/images/streams-elastic-scaling-1.png)
+![](/{version}/images/streams-elastic-scaling-1.png)
 
 Before adding capacity: only a single instance of your Kafka Streams application is running. At this point the corresponding Kafka consumer group of your application contains only a single member (this instance). All data is being read and processed by this single instance.
 
-![](/43/images/streams-elastic-scaling-2.png)
+![](/{version}/images/streams-elastic-scaling-2.png)
 
 After adding capacity: now two additional instances of your Kafka Streams application are running, and they have automatically joined the application's Kafka consumer group for a total of three current members. These three instances are automatically splitting the processing work between each other. The splitting is based on the Kafka topic partitions from which data is being read.
 
@@ -180,7 +180,7 @@ After adding capacity: now two additional instances of your Kafka Streams applic
 
 To remove processing capacity, you can stop running stream processing application instances (e.g., shut down two of the four instances), it will automatically leave the application’s consumer group, and the remaining instances of your application will automatically take over the processing work. The remaining instances take over the stream tasks that were run by the stopped instances. Moving stream tasks from one instance to another results in moving the processing work plus any internal state of these stream tasks. The state of a stream task is recreated in the target instance from its changelog topic.
 
-![](/43/images/streams-elastic-scaling-3.png)
+![](/{version}/images/streams-elastic-scaling-3.png)
 
 ## State restoration during workload rebalance
 

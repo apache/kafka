@@ -24,6 +24,7 @@ import org.apache.kafka.common.utils.Time;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 /**
  * Provides additional utilities for {@link NetworkClient} (e.g. to implement blocking behaviour).
@@ -57,6 +58,17 @@ public final class NetworkClientUtils {
      * care.
      */
     public static boolean awaitReady(KafkaClient client, Node node, Time time, long timeoutMs) throws IOException {
+        return awaitReady(client, node, time, timeoutMs, () -> false);
+    }
+
+    /**
+     * Like {@link #awaitReady(KafkaClient, Node, Time, long)}, but also stops waiting and returns `false` if
+     * `stopWaiting` returns `true` before the node is ready. `stopWaiting` is checked before every `client.poll`, so
+     * calling `client.wakeup()` after it becomes `true` makes this method return promptly. A `true` result does not
+     * mean that `stopWaiting` is still `false`, so callers must re-check it.
+     */
+    public static boolean awaitReady(KafkaClient client, Node node, Time time, long timeoutMs,
+                                     BooleanSupplier stopWaiting) throws IOException {
         if (timeoutMs < 0) {
             throw new IllegalArgumentException("Timeout needs to be greater than 0");
         }
@@ -67,6 +79,9 @@ public final class NetworkClientUtils {
 
         long attemptStartTime = time.milliseconds();
         while (!client.isReady(node, attemptStartTime) && attemptStartTime - startTime < timeoutMs) {
+            if (stopWaiting.getAsBoolean()) {
+                return false;
+            }
             if (client.connectionFailed(node)) {
                 throw new IOException("Connection to " + node + " failed.");
             }

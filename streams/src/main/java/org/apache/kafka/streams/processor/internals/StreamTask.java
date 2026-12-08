@@ -61,6 +61,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static org.apache.kafka.streams.StreamsConfig.PROCESSING_EXCEPTION_HANDLER_CLASS_CONFIG;
@@ -80,6 +81,9 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
     // leaked into this class, which is to checkpoint after committing if EOS is not enabled.
     private final boolean eosEnabled;
     private final boolean transactionalStateStoresEnabled;
+
+    // -1 means the legacy per-partition pause is off; StreamThread's bytes guard owns it instead.
+    static final int UNDEFINED_MAX_BUFFERED_SIZE = -1;
 
     private final int maxBufferedSize;
     private final AbstractPartitionGroup partitionGroup;
@@ -203,6 +207,7 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
 
         final Sensor enforcedProcessingSensor;
         enforcedProcessingSensor = TaskMetrics.enforcedProcessingSensor(threadId, taskId, streamsMetrics);
+        final Sensor totalInputBufferBytesSensor = TaskMetrics.totalInputBufferBytesSensor(threadId, taskId, streamsMetrics);
         final long maxTaskIdleMs = config.maxTaskIdleMs;
         if (processingThreadsEnabled) {
             partitionGroup = new SynchronizedPartitionGroup(new PartitionGroup(
@@ -211,6 +216,7 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
                 mainConsumer::currentLag,
                 TaskMetrics.recordLatenessSensor(threadId, taskId, streamsMetrics),
                 enforcedProcessingSensor,
+                totalInputBufferBytesSensor,
                 maxTaskIdleMs
             ));
         } else {
@@ -220,6 +226,7 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
                 mainConsumer::currentLag,
                 TaskMetrics.recordLatenessSensor(threadId, taskId, streamsMetrics),
                 enforcedProcessingSensor,
+                totalInputBufferBytesSensor,
                 maxTaskIdleMs
             );
         }
@@ -302,6 +309,11 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
             case RESTORING:
                 resetOffsetsIfNeededAndInitializeMetadata(offsetResetter);
                 initializeTopology();
+                // Processor.init() can write to transactional stores; without a commit those
+                // bytes never drain while processing is paused on the uncommitted-bytes limit.
+                if (stateMgr.approximateNumUncommittedBytes() > 0) {
+                    commitNeeded = true;
+                }
                 processorContext.initialize();
                 if (!eosEnabled) {
                     maybeCheckpoint();
@@ -468,6 +480,11 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
                 throw new IllegalStateException("Unknown state " + state() + " while preparing active task " + id + " for committing");
         }
     }
+    
+    @Override
+    public Set<TopicPartition> partitionsForOffsetReset() {
+        return Set.copyOf(resetOffsetsForPartitions);
+    }
 
     private Optional<OffsetAndMetadata> findOffsetAndMetadata(final TopicPartition partition) {
         Long offset = partitionGroup.headRecordOffset(partition);
@@ -614,6 +631,13 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
 
     @Override
     public void resumePollingForPartitionsWithAvailableSpace() {
+        resumePollingForPartitionsWithAvailableSpace(Set.of());
+    }
+
+    // StreamThread passes the partitions its bytes guard paused: it owns their resume, and resuming them here
+    // would undo that pause every iteration when both guards are active (only the deprecated config set).
+    void resumePollingForPartitionsWithAvailableSpace(final Set<TopicPartition> excludedPartitions) {
+        partitionsToResume.removeAll(excludedPartitions);
         if (!partitionsToResume.isEmpty()) {
             mainConsumer.resume(partitionsToResume);
             partitionsToResume.clear();
@@ -712,6 +736,9 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
         record = null;
         closeTaskSensor.record();
         partitionsToResume.clear();
+        consumedOffsets.clear();
+        // Clear so a revived task has no stale fallback for a partition it has not re-read.
+        nextOffsetsAndMetadataToBeConsumed.clear();
 
         transitionTo(State.CLOSED);
     }
@@ -719,6 +746,8 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
     /**
      * An active task is processable if its buffer contains data for all of its input
      * source topic partitions, or if it is enforced to be processable.
+     * Prolonged waits are logged at INFO, except routine idleness (no buffered records
+     * or waiting for new data within max.task.idle.ms), which is logged at DEBUG.
      */
     public boolean isProcessable(final long wallClockTime) {
         if (state() == State.CLOSED) {
@@ -738,7 +767,7 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
                 // READY -> NOT_READY - start timer
                 lastNotReadyLogTime = Optional.of(wallClockTime);
             } else {
-                maybeLogNotReady(wallClockTime, "Task is not ready to process: has pending transaction commit");
+                maybeLogNotReady(wallClockTime, () -> "Task is not ready to process: has pending transaction commit", false);
             }
             return false;
         }
@@ -750,7 +779,7 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
                 lastNotReadyLogTime = Optional.of(wallClockTime);
                 timeCurrentIdlingStarted = Optional.of(wallClockTime);
             } else {
-                maybeLogNotReady(wallClockTime, readyToProcess.getLogMessage().orElseThrow());
+                maybeLogNotReady(wallClockTime, readyToProcess.getLogMessageSupplier().orElseThrow(), readyToProcess.isNormalIdling());
             }
         } else {
             // Task is ready - clear the timer
@@ -761,11 +790,17 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
         return readyToProcess.isReady();
     }
 
-    private void maybeLogNotReady(final long wallClockTime, final String logMessage) {
+    private void maybeLogNotReady(final long wallClockTime, final Supplier<String> logMessage, final boolean isNormalIdling) {
         // NOT_READY - check if it should log
         final long timeSinceLastLog = lastNotReadyLogTime.map(aLong -> wallClockTime - aLong).orElse(-1L);
         if (timeSinceLastLog >= NOT_READY_LOG_INTERVAL_MS) {
-            log.info(logMessage);
+            if (isNormalIdling) {
+                if (log.isDebugEnabled()) {
+                    log.debug(logMessage.get());
+                }
+            } else {
+                log.info(logMessage.get());
+            }
             lastNotReadyLogTime = Optional.of(wallClockTime);
         }
     }
@@ -808,14 +843,24 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
             consumedOffsets.put(partition, record.offset());
             commitNeeded = true;
 
-            log.trace("Task processed record: topic={}, partition={}, offset={}",
-                record.topic(), record.partition(), record.offset());
+            if (log.isTraceEnabled()) {
+                log.trace("Task processed record: topic={}, partition={}, offset={}",
+                    record.topic(), record.partition(), record.offset());
+            }
 
-            // after processing this record, if its partition queue's buffered size has been
-            // decreased to the threshold, we can then resume the consumption on this partition
-            if (recordInfo.queue().size() <= maxBufferedSize) {
-                log.trace("Resume consumption for partition {}: buffered size {} is under the threshold {}",
-                        partition, recordInfo.queue().size(), maxBufferedSize);
+            // Only the legacy count-mode resumes here; in bytes-mode StreamThread owns pause/resume,
+            // so resuming per-task would undo its thread-wide pause and cause churn. When both are active,
+            // resumePollingForPartitionsWithAvailableSpace skips the partitions the bytes guard paused.
+            // headRecordIsCorrupted() catches a queue whose only remaining records are corrupted —
+            // size() never drops below the legacy threshold, so without this we'd stay paused forever.
+            if (maxBufferedSize != UNDEFINED_MAX_BUFFERED_SIZE
+                    && (recordInfo.queue().isEmpty()
+                        || recordInfo.queue().size() <= maxBufferedSize
+                        || recordInfo.queue().headRecordIsCorrupted())) {
+                if (log.isTraceEnabled()) {
+                    log.trace("Resume consumption for partition {}: buffered size {} is under the threshold {}",
+                            partition, recordInfo.queue().size(), maxBufferedSize);
+                }
                 partitionsToResume.add(partition);
             }
 
@@ -1040,9 +1085,9 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
      */
     private Map<TopicPartition, Long> checkpointableOffsets() {
         final Map<TopicPartition, Long> checkpointableOffsets = new HashMap<>(recordCollector.offsets());
-        for (final Map.Entry<TopicPartition, Long> entry : consumedOffsets.entrySet()) {
-            checkpointableOffsets.putIfAbsent(entry.getKey(), entry.getValue());
-        }
+        // The consumed offset wins over the produced offset: for a source-topic changelog the store is
+        // filled by consuming the partition, so the consumed offset is what was applied to the store.
+        checkpointableOffsets.putAll(consumedOffsets);
 
         log.debug("Checkpointable offsets {}", checkpointableOffsets);
 
@@ -1157,9 +1202,8 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
             log.trace("Added records into the buffered queue of partition {}, new queue size is {}", partition, newQueueSize);
         }
 
-        // if after adding these records, its partition queue's buffered size has been
-        // increased beyond the threshold, we can then pause the consumption for this partition
-        if (newQueueSize > maxBufferedSize) {
+        // legacy per-partition pause; the bytes guard in StreamThread takes over when -1.
+        if (maxBufferedSize != UNDEFINED_MAX_BUFFERED_SIZE && newQueueSize > maxBufferedSize) {
             mainConsumer.pause(Set.of(partition));
         }
     }
@@ -1452,6 +1496,11 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
     }
 
     @Override
+    public long maxStoreUncommittedBytes() {
+        return stateMgr.maxStoreUncommittedBytes();
+    }
+
+    @Override
     public boolean commitNeeded() {
         // we need to do an extra check if the flag was false, that
         // if the consumer position has been updated; this is because
@@ -1541,6 +1590,16 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
 
     long streamTime() {
         return partitionGroup.streamTime();
+    }
+
+    @Override
+    public long totalBytesBuffered() {
+        return partitionGroup.totalBytesBuffered();
+    }
+
+    @Override
+    public Set<TopicPartition> getNonEmptyTopicPartitions() {
+        return partitionGroup.getNonEmptyTopicPartitions();
     }
 
     private class RecordQueueCreator {

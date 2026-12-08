@@ -121,20 +121,28 @@ class StreamsBrokerBounceTest(Test):
                        'configs': {"min.insync.replicas": 2} },
             'min' : { 'partitions': self.partitions, 'replication-factor': self.replication,
                       'configs': {"min.insync.replicas": 2} },
+            'min-suppressed' : { 'partitions': self.partitions, 'replication-factor': self.replication,
+                                 'configs': {"min.insync.replicas": 2} },
+            'min-raw' : { 'partitions': self.partitions, 'replication-factor': self.replication,
+                          'configs': {"min.insync.replicas": 2} },
             'max' : { 'partitions': self.partitions, 'replication-factor': self.replication,
                       'configs': {"min.insync.replicas": 2} },
             'sum' : { 'partitions': self.partitions, 'replication-factor': self.replication,
                       'configs': {"min.insync.replicas": 2} },
+            'sws-raw' : { 'partitions': self.partitions, 'replication-factor': self.replication,
+                          'configs': {"min.insync.replicas": 2} },
+            'sws-suppressed' : { 'partitions': self.partitions, 'replication-factor': self.replication,
+                                 'configs': {"min.insync.replicas": 2} },
             'dif' : { 'partitions': self.partitions, 'replication-factor': self.replication,
                       'configs': {"min.insync.replicas": 2} },
             'cnt' : { 'partitions': self.partitions, 'replication-factor': self.replication,
                       'configs': {"min.insync.replicas": 2} },
             'avg' : { 'partitions': self.partitions, 'replication-factor': self.replication,
                       'configs': {"min.insync.replicas": 2} },
-            'wcnt' : { 'partitions': self.partitions, 'replication-factor': self.replication,
-                       'configs': {"min.insync.replicas": 2} },
             'tagg' : { 'partitions': self.partitions, 'replication-factor': self.replication,
                        'configs': {"min.insync.replicas": 2} },
+            'fk' : { 'partitions': self.partitions, 'replication-factor': self.replication,
+                     'configs': {"min.insync.replicas": 2} },
             '__consumer_offsets' : { 'partitions': self.partitions, 'replication-factor': self.replication,
                                      'configs': {"min.insync.replicas": 2} }
         }
@@ -176,8 +184,7 @@ class StreamsBrokerBounceTest(Test):
             server_prop_overrides.append(
                 ["group.streams.topology.description.plugin.class", INMEMORY_TOPOLOGY_DESCRIPTION_PLUGIN_CLASS])
         self.kafka = KafkaService(self.test_context, num_nodes=self.replication, zk=None, topics=self.topics,
-                                  server_prop_overrides=server_prop_overrides,
-                                  use_streams_groups=use_streams_groups)
+                                  server_prop_overrides=server_prop_overrides)
         self.kafka.start()
 
         # allow some time for topics to be created

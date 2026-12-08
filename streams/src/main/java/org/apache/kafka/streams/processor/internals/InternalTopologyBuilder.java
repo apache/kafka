@@ -37,7 +37,6 @@ import org.apache.kafka.streams.processor.api.ProcessorWrapper;
 import org.apache.kafka.streams.processor.api.WrappedFixedKeyProcessorSupplier;
 import org.apache.kafka.streams.processor.api.WrappedProcessorSupplier;
 import org.apache.kafka.streams.processor.internals.TopologyMetadata.Subtopology;
-import org.apache.kafka.streams.processor.internals.namedtopology.NamedTopology;
 import org.apache.kafka.streams.state.StoreBuilder;
 
 import org.slf4j.Logger;
@@ -59,7 +58,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -72,7 +70,6 @@ import static org.apache.kafka.streams.StreamsConfig.PROCESSOR_WRAPPER_CLASS_CON
 public class InternalTopologyBuilder {
 
     public InternalTopologyBuilder() {
-        this.topologyName = null;
         this.ensureExplicitInternalResourceNaming = false;
         this.processorWrapper = new NoOpProcessorWrapper();
     }
@@ -81,7 +78,6 @@ public class InternalTopologyBuilder {
         Objects.requireNonNull(topologyConfigs, "topologyConfigs cannot be null");
 
         this.topologyConfigs = topologyConfigs;
-        this.topologyName = topologyConfigs.topologyName;
         this.ensureExplicitInternalResourceNaming = topologyConfigs.ensureExplicitInternalResourceNaming;
         try {
             processorWrapper = topologyConfigs.getConfiguredInstance(
@@ -185,12 +181,6 @@ public class InternalTopologyBuilder {
 
     // keyed by subtopology id
     private Map<Integer, Set<String>> subtopologyIdToStateStoreNames = null;
-
-    // The name of the topology this builder belongs to, or null if this is not a NamedTopology
-    private final String topologyName;
-
-    @SuppressWarnings("deprecation")
-    private NamedTopology namedTopology;
 
     // TODO KAFKA-13283: once we enforce all configs be passed in when constructing the topology builder then we can set
     //  this up front and make it final, but for now we have to wait for the global app configs passed in to rewriteTopology
@@ -414,28 +404,11 @@ public class InternalTopologyBuilder {
     public final synchronized void setStreamsConfig(final StreamsConfig applicationConfig) {
         Objects.requireNonNull(applicationConfig, "config can't be null");
 
-        final Properties topologyOverrides = topologyConfigs == null
-            ? new Properties()
-            : topologyConfigs.topologyOverrides;
-        topologyConfigs = new TopologyConfig(topologyName, applicationConfig, topologyOverrides);
-    }
-
-    @SuppressWarnings("deprecation")
-    public final synchronized void setNamedTopology(final NamedTopology namedTopology) {
-        this.namedTopology = namedTopology;
+        topologyConfigs = new TopologyConfig(applicationConfig);
     }
 
     public synchronized TopologyConfig topologyConfigs() {
         return topologyConfigs;
-    }
-
-    public String topologyName() {
-        return topologyName;
-    }
-
-    @SuppressWarnings("deprecation")
-    public NamedTopology namedTopology() {
-        return namedTopology;
     }
 
     public final synchronized InternalTopologyBuilder rewriteTopology(final StreamsConfig config) {
@@ -598,30 +571,25 @@ public class InternalTopologyBuilder {
     public final void addStateStore(final StoreBuilder<?> storeBuilder,
                                     final String... processorNames) {
         Objects.requireNonNull(storeBuilder, "storeBuilder cannot be null");
-        addStateStore(StoreBuilderWrapper.wrapStoreBuilder(storeBuilder), false, processorNames);
+        addStateStore(StoreBuilderWrapper.wrapStoreBuilder(storeBuilder), processorNames);
     }
 
     public final void addStateStore(final StoreFactory storeFactory,
                                     final String... processorNames) {
-        addStateStore(storeFactory, false, processorNames);
-    }
-
-    public final void addStateStore(final StoreFactory storeFactory,
-                                    final boolean allowOverride,
-                                    final String... processorNames) {
-        Objects.requireNonNull(storeFactory, "stateStoreFactory cannot be null");
+        Objects.requireNonNull(storeFactory, "storeFactory cannot be null");
         final String storeName = storeFactory.storeName();
         Objects.requireNonNull(storeName, "state store name cannot be null");
 
         final StoreFactory stateFactory = stateFactories.get(storeName);
-        if (!allowOverride && stateFactory != null && !stateFactory.isCompatibleWith(storeFactory)) {
+        if (stateFactory != null && !stateFactory.isCompatibleWith(storeFactory)) {
             throw new TopologyException("A different StateStore has already been added with the name " + storeName);
         }
         if (globalStateBuilders.containsKey(storeName)) {
             throw new TopologyException("A different GlobalStateStore has already been added with the name " + storeName);
         }
 
-        stateFactories.put(storeName, storeFactory);
+        // Reuse existing compatible factory to preserve connectedProcessorNames (KAFKA-20464).
+        stateFactories.putIfAbsent(storeName, storeFactory);
 
         if (processorNames != null) {
             for (final String processorName : processorNames) {
@@ -1144,7 +1112,7 @@ public class InternalTopologyBuilder {
                                 applicationId :
                                 ProcessorContextUtils.topicNamePrefix(topologyConfigs.applicationConfigs.originals(), applicationId);
                         final String changelogTopic =
-                            ProcessorStateManager.storeChangelogTopic(prefix, stateStoreName, topologyName);
+                            ProcessorStateManager.storeChangelogTopic(prefix, stateStoreName);
                         storeToChangelogTopic.put(stateStoreName, changelogTopic);
                         changelogTopicToStore.put(changelogTopic, stateStoreName);
                     }
@@ -1262,7 +1230,7 @@ public class InternalTopologyBuilder {
                 }
             }
             if (!sourceTopics.isEmpty()) {
-                topicGroups.put(new Subtopology(entry.getKey(), topologyName), new TopicsInfo(
+                topicGroups.put(new Subtopology(entry.getKey()), new TopicsInfo(
                         Collections.unmodifiableSet(sinkTopics),
                         Collections.unmodifiableSet(sourceTopics),
                         Collections.unmodifiableMap(repartitionTopics),
@@ -1362,8 +1330,7 @@ public class InternalTopologyBuilder {
             return null;
         } else {
             throw new IllegalStateException(String.format(
-                "Unable to lookup offset reset strategy for the following topic as it does not exist in the topology%s: %s",
-                hasNamedTopology() ? topologyName : "",
+                "Unable to lookup offset reset strategy for the following topic as it does not exist in the topology: %s",
                 topic)
             );
         }
@@ -1481,11 +1448,7 @@ public class InternalTopologyBuilder {
             ? applicationId
             : ProcessorContextUtils.topicNamePrefix(topologyConfigs.applicationConfigs.originals(), applicationId);
 
-        if (hasNamedTopology()) {
-            return prefix + "-" + topologyName + "-" + topic;
-        } else {
-            return prefix + "-" + topic;
-        }
+        return prefix + "-" + topic;
     }
 
     void initializeSubscription() {
@@ -1597,7 +1560,7 @@ public class InternalTopologyBuilder {
     }
 
     public TopologyDescription describe() {
-        final TopologyDescription description = new TopologyDescription(topologyName);
+        final TopologyDescription description = new TopologyDescription();
 
         for (final Map.Entry<Integer, Set<String>> nodeGroup : makeNodeGroups().entrySet()) {
 
@@ -2142,16 +2105,6 @@ public class InternalTopologyBuilder {
     public static final class TopologyDescription implements org.apache.kafka.streams.TopologyDescription {
         private final TreeSet<Subtopology> subtopologies = new TreeSet<>(SUBTOPOLOGY_COMPARATOR);
         private final TreeSet<GlobalStore> globalStores = new TreeSet<>(GLOBALSTORE_COMPARATOR);
-        private final String namedTopology;
-
-        public TopologyDescription() {
-            this(null);
-        }
-
-        public TopologyDescription(final String namedTopology) {
-            this.namedTopology = namedTopology;
-        }
-
         public void addSubtopology(final Subtopology subtopology) {
             subtopologies.add(subtopology);
         }
@@ -2174,11 +2127,7 @@ public class InternalTopologyBuilder {
         public String toString() {
             final StringBuilder sb = new StringBuilder();
 
-            if (namedTopology == null) {
-                sb.append("Topologies:\n ");
-            } else {
-                sb.append("Topology: ").append(namedTopology).append(":\n ");
-            }
+            sb.append("Topologies:\n ");
             final Subtopology[] sortedSubtopologies =
                 subtopologies.descendingSet().toArray(new Subtopology[0]);
             final GlobalStore[] sortedGlobalStores =
@@ -2295,10 +2244,6 @@ public class InternalTopologyBuilder {
      */
     public synchronized List<String> allSourcePatternStrings() {
         return nodeToSourcePatterns.values().stream().map(Pattern::pattern).collect(Collectors.toList());
-    }
-
-    public boolean hasNamedTopology() {
-        return topologyName != null;
     }
 
     public synchronized Map<String, StoreFactory> stateStores() {

@@ -250,6 +250,9 @@ public class RocksDBStore implements KeyValueStore<Bytes, byte[]>, BatchWritingS
             configSetter.setConfig(name, userSpecifiedOptions, configs);
         }
 
+        // Atomic flush switches both CFs' memtables, so the offsets CF must allow the same flush backlog as the data CF.
+        offsetsCfOptions.setMaxWriteBufferNumber(columnFamilyOptions.maxWriteBufferNumber());
+
         dbDir = new File(new File(stateDir, parentDir), name);
         try {
             Files.createDirectories(dbDir.getParentFile().toPath());
@@ -536,22 +539,24 @@ public class RocksDBStore implements KeyValueStore<Bytes, byte[]>, BatchWritingS
         final PositionBound positionBound,
         final QueryConfig config) {
 
+        // Snapshot under the position lock only: holding it into handleBasicQueries
+        // would invert its store-then-position order (KAFKA-19629).
+        final Position queryPosition;
         synchronized (position) {
-            final Position queryPosition;
             if (config.getIsolationLevel() == IsolationLevel.READ_COMMITTED) {
                 queryPosition = position;
             } else {
                 queryPosition = position.copy().merge(dbAccessor.uncommittedPositionDeltas());
             }
-            return StoreQueryUtils.handleBasicQueries(
-                query,
-                positionBound,
-                config,
-                this,
-                queryPosition,
-                context
-            );
         }
+        return StoreQueryUtils.handleBasicQueries(
+            query,
+            positionBound,
+            config,
+            this,
+            queryPosition,
+            context
+        );
     }
 
     @Override

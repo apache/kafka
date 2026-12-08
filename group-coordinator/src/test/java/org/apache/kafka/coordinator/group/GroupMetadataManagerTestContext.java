@@ -109,7 +109,9 @@ import org.apache.kafka.coordinator.group.modern.consumer.ConsumerGroup;
 import org.apache.kafka.coordinator.group.modern.consumer.ConsumerGroupBuilder;
 import org.apache.kafka.coordinator.group.modern.share.ShareGroup;
 import org.apache.kafka.coordinator.group.modern.share.ShareGroupBuilder;
+import org.apache.kafka.coordinator.group.streams.AssignmentRefiner;
 import org.apache.kafka.coordinator.group.streams.MockTaskAssignor;
+import org.apache.kafka.coordinator.group.streams.NoOpAssignmentRefiner;
 import org.apache.kafka.coordinator.group.streams.StreamsGroup;
 import org.apache.kafka.coordinator.group.streams.StreamsGroupBuilder;
 import org.apache.kafka.coordinator.group.streams.StreamsGroupHeartbeatResult;
@@ -475,6 +477,7 @@ public class GroupMetadataManagerTestContext {
         private final Map<String, Object> config = new HashMap<>();
         private Optional<Plugin<Authorizer>> authorizerPlugin = Optional.empty();
         private List<TaskAssignor> streamsGroupAssignors = Collections.singletonList(new MockTaskAssignor("mock"));
+        private AssignmentRefiner streamsGroupAssignmentRefiner = new NoOpAssignmentRefiner();
 
         public Builder withConfig(String key, Object value) {
             config.put(key, value);
@@ -516,6 +519,11 @@ public class GroupMetadataManagerTestContext {
             return this;
         }
 
+        public Builder withStreamsGroupAssignmentRefiner(AssignmentRefiner streamsGroupAssignmentRefiner) {
+            this.streamsGroupAssignmentRefiner = streamsGroupAssignmentRefiner;
+            return this;
+        }
+
         public Builder withTime(MockTime time) {
             this.time = time;
             return this;
@@ -552,6 +560,7 @@ public class GroupMetadataManagerTestContext {
                     .withGroupConfigManager(groupConfigManager)
                     .withAuthorizerPlugin(authorizerPlugin)
                     .withStreamsGroupAssignors(streamsGroupAssignors)
+                    .withStreamsGroupAssignmentRefiner(streamsGroupAssignmentRefiner)
                     .build(),
                 groupConfigManager
             );
@@ -809,6 +818,14 @@ public class GroupMetadataManagerTestContext {
             }
         });
         return results;
+    }
+
+    public MockCoordinatorExecutor.ExecutorResult<CoordinatorRecord> processTask(String key) {
+        MockCoordinatorExecutor.ExecutorResult<CoordinatorRecord> result = executor.poll(key);
+        if (result != null && result.result().replayRecords()) {
+            result.result().records().forEach(this::replay);
+        }
+        return result;
     }
 
     public void assertSessionTimeout(
@@ -1394,16 +1411,21 @@ public class GroupMetadataManagerTestContext {
             false
         );
 
-        return groupMetadataManager.classicGroupHeartbeat(
+        CoordinatorResult<HeartbeatResponseData, CoordinatorRecord> result = groupMetadataManager.classicGroupHeartbeat(
             context,
             request
         );
+
+        if (result.replayRecords()) {
+            result.records().forEach(this::replay);
+        }
+        return result;
     }
 
     public List<ListGroupsResponseData.ListedGroup> sendListGroups(List<String> statesFilter, List<String> typesFilter) {
         Set<String> statesFilterSet = new HashSet<>(statesFilter);
         Set<String> typesFilterSet = new HashSet<>(typesFilter);
-        return groupMetadataManager.listGroups(statesFilterSet, typesFilterSet, lastCommittedOffset);
+        return groupMetadataManager.listGroups(statesFilterSet, typesFilterSet, groupId -> true, lastCommittedOffset);
     }
 
     public List<ConsumerGroupDescribeResponseData.DescribedGroup> sendConsumerGroupDescribe(List<String> groupIds) {

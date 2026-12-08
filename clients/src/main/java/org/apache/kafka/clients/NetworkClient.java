@@ -21,6 +21,7 @@ import org.apache.kafka.common.ClusterResource;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.AuthenticationException;
 import org.apache.kafka.common.errors.BootstrapResolutionException;
 import org.apache.kafka.common.errors.DisconnectException;
@@ -68,6 +69,7 @@ import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Random;
 import java.util.concurrent.CompletableFuture;
@@ -116,6 +118,14 @@ public class NetworkClient implements KafkaClient {
     /* the client id used to identify this client in requests to the server */
     private final String clientId;
 
+    /* the client instance id sent in the v3 request header */
+    private final Uuid clientInstanceId;
+
+    /* the network client information (KIP-1368) */
+    private final String clientFrameworkName;
+    private final String clientFrameworkVersion;
+    private final String clientFrameworkId;
+
     /* the current correlation id to use when sending requests to servers */
     private int correlation;
 
@@ -136,7 +146,7 @@ public class NetworkClient implements KafkaClient {
     private final Time time;
 
     /**
-     * True if we should send an ApiVersionRequest when first connecting to a broker.
+     * True if we should send an {@link ApiVersionsRequest} when first connecting to a broker.
      */
     private final boolean discoverBrokerVersions;
 
@@ -226,6 +236,7 @@ public class NetworkClient implements KafkaClient {
                 metadata,
                 selector,
                 clientId,
+                Uuid.randomUuid(),
                 maxInFlightRequestsPerConnection,
                 reconnectBackoffMs,
                 reconnectBackoffMax,
@@ -269,6 +280,7 @@ public class NetworkClient implements KafkaClient {
              metadata,
              selector,
              clientId,
+             Uuid.randomUuid(),
              maxInFlightRequestsPerConnection,
              reconnectBackoffMs,
              reconnectBackoffMax,
@@ -312,6 +324,7 @@ public class NetworkClient implements KafkaClient {
              null,
              selector,
              clientId,
+             Uuid.randomUuid(),
              maxInFlightRequestsPerConnection,
              reconnectBackoffMs,
              reconnectBackoffMax,
@@ -337,6 +350,63 @@ public class NetworkClient implements KafkaClient {
                          Metadata metadata,
                          Selectable selector,
                          String clientId,
+                         Uuid clientInstanceId,
+                         int maxInFlightRequestsPerConnection,
+                         long reconnectBackoffMs,
+                         long reconnectBackoffMax,
+                         int socketSendBuffer,
+                         int socketReceiveBuffer,
+                         int defaultRequestTimeoutMs,
+                         long connectionSetupTimeoutMs,
+                         long connectionSetupTimeoutMaxMs,
+                         Time time,
+                         boolean discoverBrokerVersions,
+                         ApiVersions apiVersions,
+                         Sensor throttleTimeSensor,
+                         LogContext logContext,
+                         HostResolver hostResolver,
+                         ClientTelemetrySender clientTelemetrySender,
+                         long rebootstrapTriggerMs,
+                         MetadataRecoveryStrategy metadataRecoveryStrategy,
+                         BootstrapConfiguration bootstrapConfiguration,
+                         boolean metadataClusterCheckEnable) {
+        this(metadataUpdater,
+             metadata,
+             selector,
+             clientId,
+             clientInstanceId,
+             null,
+             null,
+             null,
+             maxInFlightRequestsPerConnection,
+             reconnectBackoffMs,
+             reconnectBackoffMax,
+             socketSendBuffer,
+             socketReceiveBuffer,
+             defaultRequestTimeoutMs,
+             connectionSetupTimeoutMs,
+             connectionSetupTimeoutMaxMs,
+             time,
+             discoverBrokerVersions,
+             apiVersions,
+             throttleTimeSensor,
+             logContext,
+             hostResolver,
+             clientTelemetrySender,
+             rebootstrapTriggerMs,
+             metadataRecoveryStrategy,
+             bootstrapConfiguration,
+             metadataClusterCheckEnable);
+    }
+
+    public NetworkClient(MetadataUpdater metadataUpdater,
+                         Metadata metadata,
+                         Selectable selector,
+                         String clientId,
+                         Uuid clientInstanceId,
+                         String clientFrameworkName,
+                         String clientFrameworkVersion,
+                         String clientFrameworkId,
                          int maxInFlightRequestsPerConnection,
                          long reconnectBackoffMs,
                          long reconnectBackoffMax,
@@ -369,6 +439,10 @@ public class NetworkClient implements KafkaClient {
         }
         this.selector = selector;
         this.clientId = clientId;
+        this.clientInstanceId = Objects.requireNonNull(clientInstanceId, "clientInstanceId must not be null");
+        this.clientFrameworkName = clientFrameworkName;
+        this.clientFrameworkVersion = clientFrameworkVersion;
+        this.clientFrameworkId = clientFrameworkId;
         this.inFlightRequests = new InFlightRequests(maxInFlightRequestsPerConnection);
         this.connectionStates = new ClusterConnectionStates(
                 reconnectBackoffMs, reconnectBackoffMax,
@@ -631,7 +705,7 @@ public class NetworkClient implements KafkaClient {
             NodeApiVersions versionInfo = apiVersions.get(nodeId);
             short version;
             // Note: if versionInfo is null, we have no server version information. This would be
-            // the case when sending the initial ApiVersionRequest which fetches the version
+            // the case when sending the initial {@link ApiVersionsRequest} which fetches the version
             // information itself.  It is also the case when discoverBrokerVersions is set to false.
             if (versionInfo == null) {
                 version = builder.latestAllowedVersion();
@@ -720,7 +794,7 @@ public class NetworkClient implements KafkaClient {
         handleCompletedReceives(responses, updatedNow);
         handleDisconnections(responses, updatedNow);
         handleConnections();
-        handleInitiateApiVersionRequests(updatedNow);
+        handleInitiateApiVersionsRequests(updatedNow);
         handleTimedOutConnections(responses, updatedNow);
         handleTimedOutRequests(responses, updatedNow);
         handleRebootstrap(responses, updatedNow);
@@ -1135,7 +1209,7 @@ public class NetworkClient implements KafkaClient {
                 processDisconnection(responses, node, now, ChannelState.LOCAL_CLOSE);
             } else {
                 // Starting from Apache Kafka 2.4, ApiKeys field is populated with the supported versions of
-                // the ApiVersionsRequest when an UNSUPPORTED_VERSION error is returned.
+                // the {@link ApiVersionsRequest} when an UNSUPPORTED_VERSION error is returned.
                 // If not provided, the client falls back to version 0.
                 short maxApiVersion = 0;
                 if (!apiVersionsResponse.data().apiKeys().isEmpty()) {
@@ -1198,7 +1272,7 @@ public class NetworkClient implements KafkaClient {
         }
     }
 
-    private void handleInitiateApiVersionRequests(long now) {
+    private void handleInitiateApiVersionsRequests(long now) {
         Iterator<Map.Entry<String, ApiVersionsRequest.Builder>> iter = nodesNeedingApiVersionsFetch.entrySet().iterator();
         while (iter.hasNext()) {
             Map.Entry<String, ApiVersionsRequest.Builder> entry = iter.next();
@@ -1206,11 +1280,14 @@ public class NetworkClient implements KafkaClient {
             if (selector.isChannelReady(node) && inFlightRequests.canSendMore(node)) {
                 log.debug("Initiating API versions fetch from node {}.", node);
                 // We transition the connection to the CHECKING_API_VERSIONS state only when
-                // the ApiVersionsRequest is queued up to be sent out. Without this, the client
+                // the {@link ApiVersionsRequest} is queued up to be sent out. Without this, the client
                 // could remain in the CHECKING_API_VERSIONS state forever if the channel does
                 // not before ready.
                 this.connectionStates.checkingApiVersions(node);
-                ApiVersionsRequest.Builder apiVersionRequestBuilder = entry.getValue();
+                ApiVersionsRequest.Builder apiVersionsRequestBuilder = entry.getValue();
+                apiVersionsRequestBuilder.setClientFrameworkName(clientFrameworkName);
+                apiVersionsRequestBuilder.setClientFrameworkVersion(clientFrameworkVersion);
+                apiVersionsRequestBuilder.setClientFrameworkId(clientFrameworkId);
                 // If we know the cluster ID and node ID we are connecting to, we can include
                 // those details in the ApiVersions request for checking in the broker,
                 // provided that the metadata recovery strategy is not NONE. (KIP-1242)
@@ -1218,11 +1295,11 @@ public class NetworkClient implements KafkaClient {
                     String clusterId = this.metadataUpdater.clusterId();
                     int nodeId = Integer.parseInt(node);
                     if (clusterId != null && nodeId >= 0) {
-                        apiVersionRequestBuilder.setClusterId(clusterId);
-                        apiVersionRequestBuilder.setNodeId(nodeId);
+                        apiVersionsRequestBuilder.setClusterId(clusterId);
+                        apiVersionsRequestBuilder.setNodeId(nodeId);
                     }
                 }
-                ClientRequest clientRequest = newClientRequest(node, apiVersionRequestBuilder, now, true);
+                ClientRequest clientRequest = newClientRequest(node, apiVersionsRequestBuilder, now, true);
                 doSend(clientRequest, true, now);
                 iter.remove();
             }
@@ -1257,7 +1334,8 @@ public class NetworkClient implements KafkaClient {
             selector.connect(nodeConnectionId,
                     new InetSocketAddress(address, node.port()),
                     this.socketSendBuffer,
-                    this.socketReceiveBuffer);
+                    this.socketReceiveBuffer,
+                    clientInstanceId);
         } catch (IOException e) {
             log.warn("Error connecting to node {}", node, e);
             // Attempt failed, we'll try again after the backoff
@@ -1751,7 +1829,7 @@ public class NetworkClient implements KafkaClient {
     // visible for testing
     int nextCorrelationId() {
         if (SaslClientAuthenticator.isReserved(correlation)) {
-            // the numeric overflow is fine as negative values is acceptable
+            // the numeric overflow is fine as negative values are acceptable
             correlation = SaslClientAuthenticator.MAX_RESERVED_CORRELATION_ID + 1;
         }
         return correlation++;
@@ -1769,8 +1847,8 @@ public class NetworkClient implements KafkaClient {
                                           boolean expectResponse,
                                           int requestTimeoutMs,
                                           RequestCompletionHandler callback) {
-        return new ClientRequest(nodeId, requestBuilder, nextCorrelationId(), clientId, createdTimeMs, expectResponse,
-                requestTimeoutMs, callback);
+        return new ClientRequest(nodeId, requestBuilder, nextCorrelationId(), clientId, clientInstanceId, createdTimeMs,
+                expectResponse, requestTimeoutMs, callback);
     }
 
     public boolean discoverBrokerVersions() {
