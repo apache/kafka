@@ -1704,7 +1704,7 @@ public class SaslAuthenticatorTest {
 
     /**
      * A receive with an invalid size can't be read any further, so the channel is not read again while its close is
-     * delayed, even though the client sends more data.
+     * delayed, even though the client sends more data, and it is still closed when the delay ends.
      */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -1713,24 +1713,21 @@ public class SaslAuthenticatorTest {
         SecurityProtocol securityProtocol = SecurityProtocol.SASL_PLAINTEXT;
         configureMechanisms("PLAIN", Collections.singletonList("PLAIN"));
         server = NetworkTestUtils.createEchoServer(ListenerName.forSecurityProtocol(securityProtocol), securityProtocol,
-                new TestSecurityConfig(saslServerConfigs), credentialCache, (int) TimeUnit.HOURS.toMillis(1), time);
-        Map<?, ?> delayedClosingChannels = NetworkTestUtils.delayedClosingChannels(server.selector());
+                new TestSecurityConfig(saslServerConfigs), credentialCache, (int) TimeUnit.SECONDS.toMillis(1), time);
 
         createClientConnection(SecurityProtocol.PLAINTEXT, node);
         NetworkTestUtils.waitForChannelReady(selector, node);
-        int expectedDelayedCloses = 1;
         if (afterFailedAuthentication)
-            failPlainAuthentication(node, delayedClosingChannels, expectedDelayedCloses);
+            failPlainAuthentication(node, NetworkTestUtils.delayedClosingChannels(server.selector()), 1);
+        double selectsBefore = server.metricValue("select-total");
         selector.send(new NetworkSend(node, new ByteBufferSend(ByteBuffer.allocate(5).putInt(0, -1))));
         TestUtils.waitForCondition(() -> {
             selector.poll(50);
-            return delayedClosingChannels.size() == expectedDelayedCloses && !selector.channel(node).hasSend();
-        }, "Timeout waiting for the invalid receive to be sent");
+            return server.selector().channels().isEmpty();
+        }, "Timeout waiting for the server to close the channel");
 
-        double selectsBefore = server.metricValue("select-total");
-        Thread.sleep(1000);
         double selects = server.metricValue("select-total") - selectsBefore;
-        assertTrue(selects < 1000, "The server selected " + selects + " times in a second");
+        assertTrue(selects < 1000, "The server selected " + selects + " times before closing the channel");
     }
 
     private void failPlainAuthentication(String node, Map<?, ?> delayedClosingChannels, int expectedDelayedCloses)
