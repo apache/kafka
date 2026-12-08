@@ -5606,6 +5606,7 @@ org.apache.kafka.common.security.oauthbearer.internals.secured.RefreshingHttpsJw
 - testLongKey
 - testMaybeExpediteRefreshDelays
 - testMaybeExpediteRefreshNoDelay
+- testRefreshThreadConfiguration
 - testSecondaryRefreshAfterElapsedDelay
 org.apache.kafka.common.security.oauthbearer.internals.secured.RetryTest:
 - test
