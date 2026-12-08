@@ -167,12 +167,12 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
                 lastTaskOffsetIntervalTs = time.milliseconds();
             } else {
                 final StreamsRebalanceData.Assignment reconciledAssignment = streamsRebalanceData.reconciledAssignment();
-                final boolean assignmentChanged = !reconciledAssignment.isSameAssignment(lastSentFields.assignment);
+                final boolean assignmentChanged = !reconciledAssignment.equals(lastSentFields.assignment);
 
                 if (assignmentChanged) {
-                    data.setActiveTasks(fromStreamsToHeartbeatRequest(reconciledAssignment.ownedActiveTasks()));
-                    data.setStandbyTasks(fromStreamsToHeartbeatRequest(reconciledAssignment.ownedStandbyTasks()));
-                    data.setWarmupTasks(fromStreamsToHeartbeatRequest(reconciledAssignment.ownedWarmupTasks()));
+                    data.setActiveTasks(fromStreamsToHeartbeatRequest(reconciledAssignment.activeTasks()));
+                    data.setStandbyTasks(fromStreamsToHeartbeatRequest(reconciledAssignment.standbyTasks()));
+                    data.setWarmupTasks(fromStreamsToHeartbeatRequest(reconciledAssignment.warmupTasks()));
                     lastSentFields.assignment = reconciledAssignment;
                 }
 
@@ -183,9 +183,9 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
                 final long now = time.milliseconds();
                 if (assignmentChanged
                     || taskOffsetIntervalPassed(now)
-                    || hasAtLeastOneHotWarmupTask(reconciledAssignment.ownedWarmupTasks(), taskOffsetSum, taskEndOffsetSum)
-                    || hasAtLeastOneHotRestoringActiveTask(reconciledAssignment.ownedActiveTasks(), taskOffsetSum, taskEndOffsetSum)
-                    || hasAtLeastOneActiveTaskStartedOrFinishedRestoring(reconciledAssignment.ownedActiveTasks(), taskOffsetSum)
+                    || hasAtLeastOneHotWarmupTask(reconciledAssignment.warmupTasks(), taskOffsetSum, taskEndOffsetSum)
+                    || hasAtLeastOneHotRestoringActiveTask(reconciledAssignment.activeTasks(), taskOffsetSum, taskEndOffsetSum)
+                    || hasAtLeastOneActiveTaskStartedOrFinishedRestoring(reconciledAssignment.activeTasks(), taskOffsetSum)
                 ) {
                     // Task offsets and end-offsets are reported independently. A null field means "unchanged since the
                     // last heartbeat", so we send each one only when its value actually changed and leave it null

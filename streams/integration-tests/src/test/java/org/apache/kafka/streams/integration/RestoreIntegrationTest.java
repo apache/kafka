@@ -463,16 +463,7 @@ public class RestoreIntegrationTest {
         kafkaStreams.start();
 
         assertTrue(startupLatch.await(30, TimeUnit.SECONDS));
-
-        // With partial reconciliation, Streams may reach RUNNING before all assigned tasks are
-        // resolved and restored. Wait for the expected restoration count before asserting it.
-        final long expectedRestored = numberOfKeys - 2L * offsetCheckpointed;
-        waitForCondition(
-            () -> restored.get() >= expectedRestored,
-            30_000,
-            "Expected changelog restoration to complete"
-        );
-        assertEquals(expectedRestored, restored.get());
+        assertEquals((long) numberOfKeys - 2 * offsetCheckpointed, restored.get());
 
         assertTrue(shutdownLatch.await(30, TimeUnit.SECONDS));
         assertEquals(numberOfKeys, numReceived.get());

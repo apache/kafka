@@ -264,12 +264,7 @@ public class StreamsRebalanceListenerInvokerTest {
         Set<StreamsRebalanceData.TaskId> standbyTasks = Set.of();
         Set<StreamsRebalanceData.TaskId> warmupTasks = Set.of();
 
-        return new StreamsRebalanceData.Assignment(
-            activeTasks, standbyTasks, warmupTasks,
-            activeTasks, standbyTasks, warmupTasks,
-            Set.of(), Set.of(), Set.of(),
-            1L, true
-        );
+        return new StreamsRebalanceData.Assignment(activeTasks, standbyTasks, warmupTasks, Set.of(), Set.of(), Set.of(), 1L, true);
     }
 
     private Set<StreamsRebalanceData.TaskId> createMockTasks() {
