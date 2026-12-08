@@ -175,61 +175,22 @@ public class StreamsRebalanceData {
 
         public static final Assignment EMPTY = new Assignment();
 
-        /**
-         * Active tasks owned by this member for reporting to the broker, including
-         * tasks whose input partitions have not yet been resolved from local metadata.
-         */
         private final Set<TaskId> ownedActiveTasks;
 
-        /**
-         * Standby tasks owned by this member for reporting to the broker, including
-         * tasks whose input partitions have not yet been resolved from local metadata.
-         */
         private final Set<TaskId> ownedStandbyTasks;
 
-        /**
-         * Warm-up tasks owned by this member for reporting to the broker, including
-         * tasks whose input partitions have not yet been resolved from local metadata.
-         */
         private final Set<TaskId> ownedWarmupTasks;
 
-        /**
-         * Active tasks whose input partitions have been resolved from local metadata
-         * for assignment to the Streams runtime. May be a subset of {@link #ownedActiveTasks}.
-         */
         private final Set<TaskId> activeTasks;
 
-        /**
-         * Standby tasks whose input partitions have been resolved from local metadata
-         * for assignment to the Streams runtime. May be a subset of {@link #ownedStandbyTasks}.
-         */
         private final Set<TaskId> standbyTasks;
 
-        /**
-         * Warm-up tasks whose input partitions have been resolved from local metadata
-         * for assignment to the Streams runtime. May be a subset of {@link #ownedWarmupTasks}.
-         */
         private final Set<TaskId> warmupTasks;
 
-        /**
-         * Input partitions resolved for the active task assignment, captured from
-         * local metadata when this assignment was resolved.
-         * These partitions are assigned to the main consumer.
-         */
         private final Set<TopicPartition> assignedActivePartitions;
 
-        /**
-         * Input partitions resolved for the standby task assignment, captured from
-         * local metadata when this assignment was resolved.
-         * These are input partitions of the tasks, not their changelog partitions.
-         */
         private final Set<TopicPartition> assignedStandbyPartitions;
 
-        /**
-         * Input partitions resolved for the warm-up task assignment, captured from
-         * local metadata when this assignment was resolved.
-         * These are input partitions of the tasks, not their changelog partitions.
-         */
         private final Set<TopicPartition> assignedWarmupPartitions;
 
         private final boolean isGroupReady;
@@ -318,7 +279,7 @@ public class StreamsRebalanceData {
             return localEpoch;
         }
 
-        public boolean hasSameOwnership(Assignment that) {
+        public boolean isSameAssignment(Assignment that) {
             return that != null
                 && Objects.equals(ownedActiveTasks, that.ownedActiveTasks)
                 && Objects.equals(ownedStandbyTasks, that.ownedStandbyTasks)
