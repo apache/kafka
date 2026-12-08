@@ -144,7 +144,7 @@ class ControllerServer(
         linuxIoMetricsCollector.registerMetrics(metricsGroup)
       }
 
-      authorizerPlugin = config.createNewAuthorizer(metrics, ProcessRole.ControllerRole.toString)
+      authorizerPlugin = config.createNewAuthorizer(metrics, ProcessRole.ControllerRole.toString).toScala
 
       metadataCache = new KRaftMetadataCache(config.nodeId, () => raftManager.client.kraftVersion())
 
@@ -198,7 +198,7 @@ class ControllerServer(
             config.nodeId,
             listenerInfo.listeners().values(),
             listenerInfo.firstListener(),
-            config.earlyStartListeners.map(_.value()).asJava))
+            config.earlyStartListeners.asScala.map(_.value()).asJava))
       }
 
       sharedServer.startForController(listenerInfo)
