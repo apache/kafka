@@ -2221,8 +2221,6 @@ org.apache.kafka.streams.processor.internals.InternalTopologyBuilderTest:
 - shouldHandleWhenTopicPropertiesNumberOfPartitionsIsNull
 - shouldHaveCorrectInternalTopicConfigWhenInternalTopicPropertiesAreNotPresent
 - shouldHaveCorrectInternalTopicConfigWhenInternalTopicPropertiesArePresent
-- shouldHonorLegacyBufferedRecordsTopologyOverrideEvenWhenGlobalInputBufferMaxBytesIsSet
-- shouldIgnoreTopologyInputBufferMaxBytesOverrideAndHonorLegacyOverride
 - shouldNotAddNullInternalTopic
 - shouldNotAddNullInternalTopicProperties
 - shouldNotAddNullStateStoreSupplier
@@ -2244,7 +2242,7 @@ org.apache.kafka.streams.processor.internals.InternalTopologyBuilderTest:
 - shouldNotOverrideGlobalStreamsConfigWhenGivenUnnamedTopologyProps
 - shouldNotSetApplicationIdToNull
 - shouldNotSetStreamsConfigToNull
-- shouldOverrideGlobalStreamsConfigWhenGivenNamedTopologyProps
+- shouldRewriteTopologyWithNullValuedConfig
 - shouldSetCorrectSourceNodesWithRegexUpdatedTopics
 - shouldSetTopologyConfigOnRewriteTopology
 - shouldSortProcessorNodesCorrectly
@@ -2453,7 +2451,6 @@ org.apache.kafka.streams.processor.internals.ProcessorStateManagerTest:
 - shouldRestoreTimestampedStoreWithConverter
 - shouldReturnBaseDir
 - shouldReturnDefaultChangelogTopicName
-- shouldReturnDefaultChangelogTopicNameWithNamedTopology
 - shouldThrowIfLoadCheckpointThrows
 - shouldThrowIfRestoreCallbackThrows
 - shouldThrowIfRestoringUnregisteredStore
@@ -2875,6 +2872,7 @@ org.apache.kafka.streams.processor.internals.StoreChangelogReaderTest:
 - shouldOnlyRestoreStandbyChangelogInUpdateStandbyState
 - shouldPassSuspendReasonToStandbyListener
 - shouldPauseRestoringActiveChangelogsWhenUpdatingStandbyTasks
+- shouldPauseSourceChangelogStandbyAgainAfterActiveRestoration
 - shouldPollWithRightTimeout
 - shouldReportCaughtUpOffsetAfterRestoringEmptyChangelogWithHighEndOffset
 - shouldRequestCommittedOffsetsAndHandleTimeoutException
@@ -2884,6 +2882,7 @@ org.apache.kafka.streams.processor.internals.StoreChangelogReaderTest:
 - shouldRestoreFromPositionAndCheckForCompletion
 - shouldRestoreMultipleChangelogs
 - shouldRestoreToLimitInStandbyState
+- shouldResumeSourceChangelogStandbyOnceLimitPassesBufferedRecords
 - shouldRetryProbePollBeforeFallingBackToLogStart
 - shouldRouteEachStoredOffsetPartitionIndependentlyInOneRestore
 - shouldSeekByTimestampForWindowedStoreWithoutStoredOffset
@@ -2892,6 +2891,7 @@ org.apache.kafka.streams.processor.internals.StoreChangelogReaderTest:
 - shouldSeekToBeginningForNonWindowedStoreWithoutStoredOffset
 - shouldSeekToBeginningWhenBrokerReturnsNullForOffsetsForTimes
 - shouldSkipPausedActiveChangelogAfterPositionTimeout
+- shouldStopFetchingSourceChangelogStandbyBeyondLimit
 - shouldSupportUnregisterChangelogAfterCompletion
 - shouldSupportUnregisterChangelogBeforeCompletion
 - shouldSupportUnregisterChangelogBeforeInitialization
@@ -3127,7 +3127,6 @@ org.apache.kafka.streams.processor.internals.StreamThreadTest:
 - shouldTransmitTaskManagerMetrics
 - shouldUpdateLagsAfterPolling
 - testGetTopicPartitionInfo
-- testNamedTopologyWithStreamsProtocol
 - testStreamsProtocolIncorrectlyPartitionedTopics
 - testStreamsProtocolMissingSourceTopicRecovery
 - testStreamsProtocolRunOnceWithProcessingThreads
