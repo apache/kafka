@@ -1474,10 +1474,10 @@ public class StreamsMembershipManager implements RequestManager {
                 .subtopologies()
                 .get(taskId.subtopologyId());
 
-            final boolean allCountKnowns = subtopology.inputTopics().stream()
+            final boolean allCountsKnowns = subtopology.inputTopics().stream()
                 .allMatch(topic -> partitionCount(topic, metadataSnapshot).isPresent());
 
-            final boolean hasAtLeastValidTopicKnown = Stream.concat(
+            final boolean hasValidInputPartition = Stream.concat(
                 subtopology.sourceTopics().stream(),
                 subtopology.repartitionSourceTopics().keySet().stream()
             ).anyMatch(topic -> {
@@ -1496,7 +1496,7 @@ public class StreamsMembershipManager implements RequestManager {
             // no valid input partitions but does not guarantee that all input partitions are known.
             // For task 0_2, actual counts A=1, B=3, C=5 and cached counts A=1, B=3, C=1
             // resolve to {B-2}, missing C-2. Detecting this requires additional broker information.
-            if (allCountKnowns && hasAtLeastValidTopicKnown) {
+            if (allCountsKnowns && hasValidInputPartition) {
                 resolvedTasks.add(taskId);
             }
         }

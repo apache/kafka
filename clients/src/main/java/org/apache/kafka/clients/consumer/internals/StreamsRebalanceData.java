@@ -220,26 +220,53 @@ public class StreamsRebalanceData {
             this.isGroupReady = isGroupReady;
         }
 
+        /**
+         * Active tasks whose input partitions have been resolved from local metadata
+         * for assignment to the Streams runtime.
+         */
         public Set<TaskId> activeTasks() {
             return activeTasks;
         }
 
+        /**
+         * Standby tasks whose input partitions have been resolved from local metadata
+         * for assignment to the Streams runtime.
+         */
         public Set<TaskId> standbyTasks() {
             return standbyTasks;
         }
 
+        /**
+         * Warm-up tasks whose input partitions have been resolved from local metadata
+         * for assignment to the Streams runtime.
+         */
         public Set<TaskId> warmupTasks() {
             return warmupTasks;
         }
 
+        /**
+         * Input partitions resolved for the active task assignment, captured from
+         * local metadata when this assignment was resolved.
+         * These partitions are assigned to the main consumer.
+         */
         public Set<TopicPartition> assignedActivePartitions() {
             return assignedActivePartitions;
         }
 
+        /**
+         * Input partitions resolved for the standby task assignment, captured from
+         * local metadata when this assignment was resolved.
+         * These are input partitions of the tasks, not their changelog partitions.
+         */
         public Set<TopicPartition> assignedStandbyPartitions() {
             return assignedStandbyPartitions;
         }
 
+        /**
+         * Input partitions resolved for the warm-up task assignment, captured from
+         * local metadata when this assignment was resolved.
+         * These are input partitions of the tasks, not their changelog partitions.
+         */
         public Set<TopicPartition> assignedWarmupPartitions() {
             return assignedWarmupPartitions;
         }
@@ -278,6 +305,18 @@ public class StreamsRebalanceData {
 
         public Assignment copy() {
             return new Assignment(activeTasks, standbyTasks, warmupTasks, assignedActivePartitions, assignedStandbyPartitions, assignedWarmupPartitions, localEpoch, isGroupReady);
+        }
+
+        public boolean hasSameTaskAssignment(final Assignment that) {
+            // Even if additional assigned partitions are resolved, this is not relevant to the coordinator.
+            // Since the coordinator is only concerned with task assignments,
+            // we use this method to avoid resending unchanged task lists in heartbeats.
+            return that != null
+                && Objects.equals(activeTasks, that.activeTasks)
+                && Objects.equals(standbyTasks, that.standbyTasks)
+                && Objects.equals(warmupTasks, that.warmupTasks)
+                && localEpoch == that.localEpoch
+                && isGroupReady == that.isGroupReady;
         }
 
         @Override
