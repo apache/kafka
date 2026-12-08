@@ -161,6 +161,11 @@ public class StoreChangelogReader implements ChangelogReader {
             this.bufferedRecords.clear();
         }
 
+        // buffered records at or after bufferedLimitIndex are beyond the limit and cannot be applied yet
+        private boolean hasBufferedRecordsBeyondLimit() {
+            return bufferedRecords.size() > bufferedLimitIndex;
+        }
+
         private void transitTo(final ChangelogState newState) {
             if (newState.prevStates.contains(changelogState.ordinal())) {
                 changelogState = newState;
@@ -598,12 +603,15 @@ public class StoreChangelogReader implements ChangelogReader {
         restoreConsumer.pause(toPause);
     }
 
+    // fetching more for a partition whose buffer holds records beyond the limit would only grow the buffer,
+    // so it is paused even if its task is in tasks: restore still applies its buffered records up to the limit.
+    // This is evaluated before every poll, so it also re-pauses partitions resumed by transitToUpdateStandby()
     private boolean shouldResume(final Map<TaskId, Task> tasks, final TopicPartition partition, final TaskType taskType) {
         final ProcessorStateManager manager = changelogs.get(partition).stateManager;
         final TaskId taskId = manager.taskId();
         final Task task = tasks.get(taskId);
         if (manager.taskType() == taskType) {
-            return task != null;
+            return task != null && !changelogs.get(partition).hasBufferedRecordsBeyondLimit();
         }
         return false;
     }
@@ -613,7 +621,7 @@ public class StoreChangelogReader implements ChangelogReader {
         final TaskId taskId = manager.taskId();
         final Task task = tasks.get(taskId);
         if (manager.taskType() == taskType) {
-            return task == null;
+            return task == null || changelogs.get(partition).hasBufferedRecordsBeyondLimit();
         }
         return false;
     }
@@ -669,6 +677,9 @@ public class StoreChangelogReader implements ChangelogReader {
             // changelogs of paused tasks, which are not in tasks, are skipped: they are not restored until resumed, so
             // their limit offsets are not needed, and their tasks shouldn't have their task timeout started when the
             // lookup of committed offsets fails
+            //
+            // A partition paused for buffered records beyond the limit resumes only through this update.
+            // Such a partition always has buffered records, so the check below never skips the update for it.
             final Set<TopicPartition> changelogsWithLimitOffsets = changelogs.entrySet().stream()
                 .filter(entry -> entry.getValue().stateManager.taskType() == Task.TaskType.STANDBY &&
                     entry.getValue().stateManager.changelogAsSource(entry.getKey()) &&
