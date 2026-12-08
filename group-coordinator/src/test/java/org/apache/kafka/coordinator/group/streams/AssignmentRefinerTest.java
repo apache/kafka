@@ -494,10 +494,12 @@ public class AssignmentRefinerTest {
 
     @Test
     public void shouldIndexOnlyMisplacedTasks() {
-        // Only task 0 is misplaced. memberA is restoring task 1 and reports state on disk for task 3.
+        // Only task 0 is misplaced. memberA is restoring task 1 and reports state on disk for task 3. memberB holds a
+        // warm-up task of task 2.
         final Map<String, StreamsGroupMember> members = Map.of(
             "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0, 1))),
-            "memberB", member("memberB", "processB", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0, 1)))
+            "memberB", member("memberB", "processB", new TasksTuple(
+                Map.of(), Map.of(STATEFUL, Set.of(0, 1)), Map.of(STATEFUL, Set.of(2))))
         );
         final Map<String, MemberTaskOffsets> taskOffsets = Map.of(
             "memberA", offsets(Map.of(1, 500L, 3, 1000L), Map.of(1, 10_000L, 3, 1000L)),
@@ -522,11 +524,11 @@ public class AssignmentRefinerTest {
             index.taskCopies()
         );
         assertEquals(Map.of(), index.onDiskByProcess());
-        // The process load and the members restoring an active task are computed from all tasks.
+        // The process load and the members restoring an active task are computed from all stateful tasks.
         assertEquals(
             Map.of(
                 "processA", new AssignmentRefinerImpl.ProcessLoad(2, 1),
-                "processB", new AssignmentRefinerImpl.ProcessLoad(2, 1)
+                "processB", new AssignmentRefinerImpl.ProcessLoad(3, 1)
             ),
             index.processLoad()
         );

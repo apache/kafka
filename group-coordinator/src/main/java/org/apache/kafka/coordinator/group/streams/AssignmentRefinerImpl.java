@@ -73,7 +73,12 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         }
 
         final CurrentAssignmentIndex currentAssignment = indexCurrentAssignment(
-            members, taskOffsets, statefulSubtopologies, acceptableRecoveryLag, targetOwnerByMisplacedTask.keySet());
+            members,
+            taskOffsets,
+            statefulSubtopologies,
+            acceptableRecoveryLag,
+            targetOwnerByMisplacedTask.keySet()
+        );
         final TargetStandbyHolders targetStandbyHolders =
             new TargetStandbyHolders(targetAssignment, statefulSubtopologies);
         final TaskDecisions decisions = analyzeTasks(
@@ -147,7 +152,8 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      * Indexes the members' current assignment by task, so that the case analysis can look up what a task's situation is
      * without scanning the group again for every task. This is a single pass over the members' task entries.
      *
-     * <p>Only stateful tasks are indexed because a stateless task has no state to restore.
+     * <p>Only stateful tasks are indexed because a stateless task has no state to restore. Of the stateful tasks, only
+     * the misplaced tasks are indexed.
      *
      * <p>The index covers the tasks a member has been granted. A task the member has been told to give up is left
      * out, even though the member may still be running it until the revocation is acknowledged: recording that member
@@ -159,9 +165,8 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      * incarnation left on disk. Those reports are indexed per process as {@link CurrentAssignmentIndex#onDiskByProcess}
      * and are what lets the case analysis hand such a task straight back to the process that can reopen it.
      *
-     * <p>Only the misplaced tasks are indexed. Each process's load ({@link CurrentAssignmentIndex#processLoad}) and the
-     * members restoring an active task ({@link CurrentAssignmentIndex#membersRestoringAnActive}) are computed from all
-     * tasks.
+     * <p>The same pass counts each process's load ({@link CurrentAssignmentIndex#processLoad}) and collects the members
+     * restoring an active task ({@link CurrentAssignmentIndex#membersRestoringAnActive}), from all stateful tasks.
      *
      * @param members
      *        All members of the group.
@@ -172,7 +177,7 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      * @param acceptableRecoveryLag
      *        The lag at or below which a task's state counts as caught up.
      * @param misplacedTasks
-     *        The stateful active tasks that are not on their target owner yet.
+     *        The stateful active tasks that are not held by their target owner yet.
      *
      * @return The current assignment, indexed by task.
      */
@@ -193,6 +198,7 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         for (final StreamsGroupMember member : members.values()) {
             final MemberTaskOffsets offsets = taskOffsets.getOrDefault(member.memberId(), MemberTaskOffsets.EMPTY);
             final Set<TaskId> heldOnProcess = heldByProcess.computeIfAbsent(member.processId(), __ -> new HashSet<>());
+            // Counted rather than read off heldOnProcess, which holds the misplaced tasks only.
             final PrimitiveRef.IntRef statefulTaskCount = PrimitiveRef.ofInt(0);
 
             forEachStatefulActiveTask(
@@ -1253,7 +1259,7 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
 
     /**
      * The members' current assignment of the misplaced tasks, indexed by task. The process load and the members
-     * restoring an active task are computed from all tasks.
+     * restoring an active task are computed from all stateful tasks.
      *
      * @param activeHolder
      *        The member holding each task as an active task. A task that only sits in some member's pending revocation
