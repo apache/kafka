@@ -242,7 +242,7 @@ public class StateDirectory implements AutoCloseable {
                 // because it's possible that the topology has changed since that data was written, and is now stateless
                 // this therefore prevents us from creating unnecessary stores just because of some left-over state
                 if (subTopology.hasStateWithChangelogs()) {
-                    final Set<TopicPartition> inputPartitions = topologyMetadata.nodeToSourceTopics(task).values().stream()
+                    final Set<TopicPartition> inputPartitions = topologyMetadata.nodeToSourceTopics().values().stream()
                             .flatMap(Collection::stream)
                             .map(t -> new TopicPartition(t, task.partition()))
                             .collect(Collectors.toSet());

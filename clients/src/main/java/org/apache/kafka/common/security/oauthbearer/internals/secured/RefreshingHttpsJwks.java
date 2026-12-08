@@ -19,6 +19,7 @@ package org.apache.kafka.common.security.oauthbearer.internals.secured;
 
 import org.apache.kafka.common.security.oauthbearer.BrokerJwtValidator;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.internals.KafkaThread;
 
 import org.jose4j.jwk.HttpsJwks;
 import org.jose4j.jwk.JsonWebKey;
@@ -167,7 +168,8 @@ public final class RefreshingHttpsJwks implements OAuthBearerConfigurable {
                                long refreshMs,
                                long refreshRetryBackoffMs,
                                long refreshRetryBackoffMaxMs) {
-        this(time, httpsJwks, refreshMs, refreshRetryBackoffMs, refreshRetryBackoffMaxMs, Executors.newSingleThreadScheduledExecutor());
+        this(time, httpsJwks, refreshMs, refreshRetryBackoffMs, refreshRetryBackoffMaxMs,
+            Executors.newSingleThreadScheduledExecutor(runnable -> KafkaThread.daemon("kafka-jwks-refresh-thread", runnable)));
     }
 
     public void init() throws IOException {
