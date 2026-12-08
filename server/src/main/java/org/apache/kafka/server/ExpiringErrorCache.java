@@ -17,15 +17,11 @@
 
 package org.apache.kafka.server;
 
-import org.apache.kafka.common.message.CreateTopicsResponseData;
-import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.utils.Time;
 
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Optional;
 import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -54,45 +50,19 @@ class ExpiringErrorCache {
         this.time = time;
     }
 
-    void put(Collection<CreateTopicsResponseData.CreatableTopicResult> creatableTopicResults, long ttlMs) {
+    void put(Map<String, String> errorMessageByTopic, long ttlMs) {
         lock.lock();
         try {
             var currentTimeMs = time.milliseconds();
             var expirationTimeMs = currentTimeMs + ttlMs;
-            creatableTopicResults.stream()
-                .filter(result -> result.errorCode() != Errors.NONE.code())
-                .forEach(result -> {
-                    var errorMessage = Optional.ofNullable(result.errorMessage())
-                        .filter(s -> !s.isEmpty())
-                        .orElse(Errors.forCode(result.errorCode()).message());
-                    var entry = new Entry(result.name(), errorMessage, expirationTimeMs);
-                    byTopic.put(result.name(), entry);
-                    expiryQueue.add(entry);
-                    // Keep oversized batches from growing the cache far beyond its configured capacity.
-                    if (byTopic.size() > maxSize) {
-                        evictExpiredOrOverCapacity(currentTimeMs);
-                    }
-                });
-            evictExpiredOrOverCapacity(currentTimeMs);
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    void put(Set<String> topicNames, String errorMessage, long ttlMs) {
-        lock.lock();
-        try {
-            var currentTimeMs = time.milliseconds();
-            var expirationTimeMs = currentTimeMs + ttlMs;
-            topicNames.forEach(topicName -> {
+            errorMessageByTopic.forEach((topicName, errorMessage) -> {
                 var entry = new Entry(topicName, errorMessage, expirationTimeMs);
                 byTopic.put(topicName, entry);
                 expiryQueue.add(entry);
-                // Keep oversized batches from growing the cache far beyond its configured capacity.
-                if (byTopic.size() > maxSize) {
-                    evictExpiredOrOverCapacity(currentTimeMs);
-                }
+                // Evict per entry so oversized batches cannot grow the cache far beyond its configured capacity.
+                evictExpiredOrOverCapacity(currentTimeMs);
             });
+            // Clean up expired entries even when the batch has no errors to add.
             evictExpiredOrOverCapacity(currentTimeMs);
         } finally {
             lock.unlock();
