@@ -24,8 +24,17 @@ import org.apache.kafka.test.TestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.security.InvalidKeyException;
+import java.security.Key;
 import java.security.KeyFactory;
+import java.security.KeyFactorySpi;
 import java.security.KeyStore;
+import java.security.PrivateKey;
+import java.security.Provider;
+import java.security.PublicKey;
+import java.security.Security;
+import java.security.spec.InvalidKeySpecException;
+import java.security.spec.KeySpec;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
@@ -33,6 +42,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -372,6 +383,40 @@ public class DefaultSslEngineFactoryTest {
     }
 
     @Test
+    public void testKeyFactoriesSorted() {
+        List<String> algorithms = DefaultSslEngineFactory.PemStore.keyFactories(Security.getAlgorithms("KeyFactory"))
+                .stream()
+                .map(KeyFactory::getAlgorithm)
+                .collect(Collectors.toList());
+        assertFalse(algorithms.isEmpty());
+        assertEquals(algorithms.stream().sorted().collect(Collectors.toList()), algorithms);
+    }
+
+    @Test
+    public void testKeyFactoriesResolvedWhenLoadingKey() {
+        String bogusKey = "-----BEGIN PRIVATE KEY-----\n"
+                + Base64.getEncoder().encodeToString("not a valid key".getBytes()) + "\n"
+                + "-----END PRIVATE KEY-----";
+        // Register a provider after PemStore has already been used
+        assertNotNull(new DefaultSslEngineFactory.PemStore(new Password(RSA_CERTCHAIN), new Password(RSA_KEY), null).get());
+        Provider provider = new TestKeyFactoryProvider();
+        TestKeyFactorySpi.INVOCATIONS.set(0);
+        Security.addProvider(provider);
+        try {
+            assertThrows(InvalidConfigurationException.class, () ->
+                    new DefaultSslEngineFactory.PemStore(
+                            new Password(RSA_CERTCHAIN),
+                            new Password(bogusKey),
+                            null
+                    )
+            );
+            assertEquals(1, TestKeyFactorySpi.INVOCATIONS.get());
+        } finally {
+            Security.removeProvider(provider.getName());
+        }
+    }
+
+    @Test
     public void testPemKeyStoreWithUnparseablePrivateKey() {
         String bogusKey = "-----BEGIN PRIVATE KEY-----\n"
                 + Base64.getEncoder().encodeToString("not a valid key".getBytes()) + "\n"
@@ -384,6 +429,38 @@ public class DefaultSslEngineFactoryTest {
                         null
                 )
         );
+    }
+
+    private static class TestKeyFactoryProvider extends Provider {
+        TestKeyFactoryProvider() {
+            super("TestKeyFactoryProvider", "1.0", "Provider registering a KeyFactory at runtime");
+            put("KeyFactory.TEST-ALGORITHM", TestKeyFactorySpi.class.getName());
+        }
+    }
+
+    public static class TestKeyFactorySpi extends KeyFactorySpi {
+        static final AtomicInteger INVOCATIONS = new AtomicInteger();
+
+        @Override
+        protected PrivateKey engineGeneratePrivate(KeySpec keySpec) throws InvalidKeySpecException {
+            INVOCATIONS.incrementAndGet();
+            throw new InvalidKeySpecException("Unsupported key");
+        }
+
+        @Override
+        protected PublicKey engineGeneratePublic(KeySpec keySpec) throws InvalidKeySpecException {
+            throw new InvalidKeySpecException("Unsupported key");
+        }
+
+        @Override
+        protected <T extends KeySpec> T engineGetKeySpec(Key key, Class<T> keySpec) throws InvalidKeySpecException {
+            throw new InvalidKeySpecException("Unsupported key");
+        }
+
+        @Override
+        protected Key engineTranslateKey(Key key) throws InvalidKeyException {
+            throw new InvalidKeyException("Unsupported key");
+        }
     }
 
     private String pemFilePath(String pem) throws Exception {
