@@ -510,27 +510,13 @@ public class MockConsumerTest {
     }
 
     @Test
-    @SuppressWarnings("removal")
-    public void testSubscribeToEmptyListKeepsListenerFromDeprecatedSubscribe() {
+    public void testSubscribeToEmptyListActsAsUnsubscribe() {
         TopicPartition tp0 = new TopicPartition("test", 0);
-        List<TopicPartition> assigned = new ArrayList<>();
-        List<TopicPartition> revoked = new ArrayList<>();
-        consumer.subscribe(List.of("test"), new ConsumerRebalanceListener() {
-            @Override
-            public void onPartitionsRevoked(Collection<TopicPartition> partitions) {
-                revoked.addAll(partitions);
-            }
-
-            @Override
-            public void onPartitionsAssigned(Collection<TopicPartition> partitions) {
-                assigned.addAll(partitions);
-            }
-        });
+        consumer.subscribe(List.of("test"));
         consumer.rebalance(List.of(tp0));
-        assertEquals(List.of(tp0), assigned);
 
         consumer.subscribe(List.of());
-        consumer.rebalance(List.of());
-        assertEquals(List.of(tp0), revoked);
+        assertEquals(Set.of(), consumer.subscription());
+        assertEquals(Set.of(), consumer.assignment());
     }
 }

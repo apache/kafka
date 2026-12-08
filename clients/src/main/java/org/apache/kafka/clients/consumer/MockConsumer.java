@@ -240,10 +240,13 @@ public class MockConsumer<K, V> implements Consumer<K, V> {
 
     private synchronized void subscribeInternal(Collection<String> topics, RebalanceListener listener) {
         ensureNotClosed();
-        committed.clear();
-        if (listener != null || !topics.isEmpty())
+        if (topics.isEmpty()) {
+            unsubscribe();
+        } else {
+            committed.clear();
             subscriptions.setRebalanceListenerFromSubscribe(listener, this);
-        subscriptions.subscribe(new HashSet<>(topics));
+            subscriptions.subscribe(new HashSet<>(topics));
+        }
     }
 
     private synchronized void subscribeInternal(Pattern pattern, RebalanceListener listener) {

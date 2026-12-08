@@ -607,6 +607,7 @@ public class ConsumerSubscriptionStateTest {
     @Test
     public void testSubscribeWithoutListenerRemovesListenerFromDeprecatedSubscribe() {
         state.setRebalanceListenerFromSubscribe(mock(RebalanceListener.class), consumer);
+        assertTrue(state.hasRebalanceListener());
         state.setRebalanceListenerFromSubscribe(null, consumer);
         assertFalse(state.hasRebalanceListener());
     }

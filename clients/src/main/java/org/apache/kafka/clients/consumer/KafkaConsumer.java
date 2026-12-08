@@ -747,8 +747,8 @@ public class KafkaConsumer<K, V> implements Consumer<K, V> {
      * opportunity to commit offsets before a rebalance finishes.
      *
      * <p>
-     * If a listener was previously registered via one of the deprecated {@code subscribe(topics, listener)}
-     * variants, this method removes it, unless the given list of topics is empty. A listener registered via
+     * If a listener was previously registered via one of the deprecated {@code subscribe} overloads that take a
+     * listener, this method removes it, unless the given list of topics is empty. A listener registered via
      * {@link #setRebalanceListener(RebalanceListener)} is kept; to remove it, call
      * {@link #setRebalanceListener(RebalanceListener)} with a {@code null} reference.
      *
@@ -801,8 +801,8 @@ public class KafkaConsumer<K, V> implements Consumer<K, V> {
      * opportunity to commit offsets before a rebalance finishes.
      *
      * <p>
-     * If a listener was previously registered via one of the deprecated {@code subscribe(topics, listener)}
-     * variants, this method removes it. A listener registered via
+     * If a listener was previously registered via one of the deprecated {@code subscribe} overloads that take a
+     * listener, this method removes it. A listener registered via
      * {@link #setRebalanceListener(RebalanceListener)} is kept; to remove it, call
      * {@link #setRebalanceListener(RebalanceListener)} with a {@code null} reference.
      *
@@ -861,8 +861,8 @@ public class KafkaConsumer<K, V> implements Consumer<K, V> {
      * opportunity to commit offsets before a rebalance finishes.
      *
      * <p>
-     * If a listener was previously registered via one of the deprecated {@code subscribe(topics, listener)}
-     * variants, this method removes it. A listener registered via
+     * If a listener was previously registered via one of the deprecated {@code subscribe} overloads that take a
+     * listener, this method removes it. A listener registered via
      * {@link #setRebalanceListener(RebalanceListener)} is kept; to remove it, call
      * {@link #setRebalanceListener(RebalanceListener)} with a {@code null} reference.
      *

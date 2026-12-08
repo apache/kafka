@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
+import java.util.regex.Pattern;
 
 import static org.apache.kafka.clients.ClientsTestUtils.consumeAndVerifyRecords;
 import static org.apache.kafka.clients.ClientsTestUtils.sendRecords;
@@ -50,6 +51,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
     brokers = 3
 )
 public class PlaintextConsumerCallbackTest {
+
+    private static final String SUBSCRIBE_WITHOUT_LISTENER_TOPIC = "subscribe-without-listener";
 
     private final ClusterInstance cluster;
     private final String topic = "topic";
@@ -854,20 +857,58 @@ public class PlaintextConsumerCallbackTest {
     }
 
     @ClusterTest
-    public void testClassicConsumerSubscribeWithoutListenerRemovesListenerFromDeprecatedSubscribe() throws InterruptedException {
-        testSubscribeWithoutListenerRemovesListenerFromDeprecatedSubscribe(CLASSIC);
+    @SuppressWarnings("removal")
+    public void testClassicConsumerSubscribeWithoutListenerRemovesListener() throws InterruptedException {
+        var topics = List.of(SUBSCRIBE_WITHOUT_LISTENER_TOPIC);
+        testSubscribeWithoutListenerRemovesListener(CLASSIC,
+            (consumer, listener) -> consumer.subscribe(topics, listener),
+            consumer -> consumer.subscribe(topics));
     }
 
     @ClusterTest
-    public void testAsyncConsumerSubscribeWithoutListenerRemovesListenerFromDeprecatedSubscribe() throws InterruptedException {
-        testSubscribeWithoutListenerRemovesListenerFromDeprecatedSubscribe(CONSUMER);
+    @SuppressWarnings("removal")
+    public void testAsyncConsumerSubscribeWithoutListenerRemovesListener() throws InterruptedException {
+        var topics = List.of(SUBSCRIBE_WITHOUT_LISTENER_TOPIC);
+        testSubscribeWithoutListenerRemovesListener(CONSUMER,
+            (consumer, listener) -> consumer.subscribe(topics, listener),
+            consumer -> consumer.subscribe(topics));
+    }
+
+    @ClusterTest
+    @SuppressWarnings("removal")
+    public void testClassicConsumerPatternSubscribeWithoutListenerRemovesListener() throws InterruptedException {
+        var pattern = Pattern.compile(SUBSCRIBE_WITHOUT_LISTENER_TOPIC);
+        testSubscribeWithoutListenerRemovesListener(CLASSIC,
+            (consumer, listener) -> consumer.subscribe(pattern, listener),
+            consumer -> consumer.subscribe(pattern));
+    }
+
+    @ClusterTest
+    @SuppressWarnings("removal")
+    public void testAsyncConsumerPatternSubscribeWithoutListenerRemovesListener() throws InterruptedException {
+        var pattern = Pattern.compile(SUBSCRIBE_WITHOUT_LISTENER_TOPIC);
+        testSubscribeWithoutListenerRemovesListener(CONSUMER,
+            (consumer, listener) -> consumer.subscribe(pattern, listener),
+            consumer -> consumer.subscribe(pattern));
+    }
+
+    @ClusterTest
+    @SuppressWarnings("removal")
+    public void testAsyncConsumerRe2JPatternSubscribeWithoutListenerRemovesListener() throws InterruptedException {
+        var pattern = new SubscriptionPattern(SUBSCRIBE_WITHOUT_LISTENER_TOPIC);
+        testSubscribeWithoutListenerRemovesListener(CONSUMER,
+            (consumer, listener) -> consumer.subscribe(pattern, listener),
+            consumer -> consumer.subscribe(pattern));
     }
 
     @SuppressWarnings("removal")
-    private void testSubscribeWithoutListenerRemovesListenerFromDeprecatedSubscribe(GroupProtocol groupProtocol) throws InterruptedException {
-        var topicName = "subscribe-without-listener";
-        cluster.createTopic(topicName, 1, (short) 1);
-        var partition = new TopicPartition(topicName, 0);
+    private void testSubscribeWithoutListenerRemovesListener(
+        GroupProtocol groupProtocol,
+        BiConsumer<Consumer<byte[], byte[]>, ConsumerRebalanceListener> subscribeWithListener,
+        java.util.function.Consumer<Consumer<byte[], byte[]>> subscribeWithoutListener
+    ) throws InterruptedException {
+        cluster.createTopic(SUBSCRIBE_WITHOUT_LISTENER_TOPIC, 1, (short) 1);
+        var partition = new TopicPartition(SUBSCRIBE_WITHOUT_LISTENER_TOPIC, 0);
 
         var revokedCount = new AtomicInteger();
         var listener = new ConsumerRebalanceListener() {
@@ -884,16 +925,16 @@ public class PlaintextConsumerCallbackTest {
         };
 
         try (Consumer<byte[], byte[]> consumer = createConsumer(groupProtocol)) {
-            consumer.subscribe(List.of(topicName), listener);
+            subscribeWithListener.accept(consumer, listener);
             ClientsTestUtils.awaitAssignment(consumer, Set.of(partition));
             consumer.unsubscribe();
             assertEquals(1, revokedCount.get(), "unsubscribe() should invoke the listener while it is registered");
 
-            consumer.subscribe(List.of(topicName), listener);
+            subscribeWithListener.accept(consumer, listener);
             ClientsTestUtils.awaitAssignment(consumer, Set.of(partition));
-            consumer.subscribe(List.of(topicName));
+            subscribeWithoutListener.accept(consumer);
             consumer.unsubscribe();
-            assertEquals(1, revokedCount.get(), "unsubscribe() should not invoke the listener removed by subscribe(topics)");
+            assertEquals(1, revokedCount.get(), "unsubscribe() should not invoke the listener removed by subscribe without a listener");
         }
     }
 

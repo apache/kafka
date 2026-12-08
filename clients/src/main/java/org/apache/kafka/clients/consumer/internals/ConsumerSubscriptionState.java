@@ -351,8 +351,8 @@ public class ConsumerSubscriptionState implements AbstractSubscriptionState {
     }
 
     /**
-     * Sets the rebalance listener passed to {@code subscribe}. If the listener is {@code null}, removes the current
-     * listener only if it was also registered via {@code subscribe}, so a listener registered via
+     * Sets the rebalance listener passed to {@code subscribe}. A {@code null} listener removes the current listener
+     * only if it was registered via {@code subscribe}, so a listener registered via
      * {@link Consumer#setRebalanceListener(RebalanceListener)} is kept.
      * @param listener the listener, or {@code null} if {@code subscribe} was called without a listener
      * @param consumer the consumer instance to orchestrate callbacks in {@link RebalanceConsumer}. must not be null
@@ -1105,7 +1105,7 @@ public class ConsumerSubscriptionState implements AbstractSubscriptionState {
 
         /** User-provided listener to be invoked when assignment changes */
         private final RebalanceListener rebalanceListener;
-        /** The consumer that last registered a RebalanceListener via {@link Consumer#setRebalanceListener(RebalanceListener)}. */
+        /** The consumer that registered the listener */
         private final Consumer<?, ?> consumer;
         /** Which API registered the listener */
         private final ListenerSource source;
