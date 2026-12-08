@@ -345,7 +345,7 @@ $ bin/kafka-console-consumer.sh --bootstrap-server localhost:9093 --topic test -
 
 ### Post-quantum TLS key exchange
 
-Kafka clients and brokers can use `ssl.named.groups` to configure TLS key-exchange groups. A non-empty list requires Java 20 or later and takes precedence over the JVM-wide `jdk.tls.namedGroups` setting. An empty or unset list leaves group selection to the SSL provider, which uses the JVM property where supported or its own defaults.
+Kafka clients and brokers can use `ssl.named.groups` to configure TLS key-exchange groups. A non-empty list requires a JVM that supports `SSLParameters.setNamedGroups()` and takes precedence over the JVM-wide `jdk.tls.namedGroups` setting. An empty or unset list leaves group selection to the SSL provider, which uses the JVM property where supported or its own defaults.
 
 Hybrid groups require TLS 1.3 and a provider that supports hybrid TLS key exchange. JDK 27 and some earlier JDK updates include hybrid groups. Check your runtime's defaults before setting an explicit list. A classical-only list such as `x25519,x448` overrides any hybrid groups enabled by default.
 

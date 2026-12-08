@@ -24,8 +24,7 @@ import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledForJreRange;
-import org.junit.jupiter.api.condition.JRE;
+import org.junit.jupiter.api.condition.EnabledIf;
 
 import java.lang.reflect.Method;
 import java.security.KeyFactory;
@@ -224,7 +223,7 @@ public class DefaultSslEngineFactoryTest {
     }
 
     @Test
-    @EnabledForJreRange(min = JRE.JAVA_20)
+    @EnabledIf("org.apache.kafka.common.security.ssl.SslNamedGroupsUtils#supportsNamedGroups")
     public void testNamedGroupsAreAppliedToClientAndServerSslEngines() throws Exception {
         String[] namedGroups = {"secp256r1", "secp384r1"};
         configs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, Arrays.asList(namedGroups));
@@ -238,7 +237,7 @@ public class DefaultSslEngineFactoryTest {
     }
 
     @Test
-    @EnabledForJreRange(min = JRE.JAVA_20)
+    @EnabledIf("org.apache.kafka.common.security.ssl.SslNamedGroupsUtils#supportsNamedGroups")
     public void testUnsetNamedGroupsUseSslProviderDefaults() throws Exception {
         factory.configure(configs);
 
@@ -247,7 +246,7 @@ public class DefaultSslEngineFactoryTest {
     }
 
     @Test
-    @EnabledForJreRange(min = JRE.JAVA_20)
+    @EnabledIf("org.apache.kafka.common.security.ssl.SslNamedGroupsUtils#supportsNamedGroups")
     public void testEmptyNamedGroupsUseSslProviderDefaults() throws Exception {
         configs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of());
         factory.configure(configs);

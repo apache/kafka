@@ -33,8 +33,12 @@ public final class SslNamedGroupsUtils {
     private SslNamedGroupsUtils() {
     }
 
+    public static boolean supportsNamedGroups() {
+        return SET_NAMED_GROUPS_METHOD != null;
+    }
+
     public static void validate(List<?> namedGroups) {
-        if (namedGroups != null && !namedGroups.isEmpty() && SET_NAMED_GROUPS_METHOD == null) {
+        if (namedGroups != null && !namedGroups.isEmpty() && !supportsNamedGroups()) {
             throw unsupportedRuntime(namedGroups);
         }
     }
@@ -58,7 +62,8 @@ public final class SslNamedGroupsUtils {
     }
 
     private static ConfigException unsupportedRuntime(List<?> namedGroups) {
-        return new ConfigException(SslConfigs.SSL_NAMED_GROUPS_CONFIG, namedGroups, "Requires Java 20 or later");
+        return new ConfigException(SslConfigs.SSL_NAMED_GROUPS_CONFIG, namedGroups,
+                "Requires a JVM that supports SSLParameters.setNamedGroups()");
     }
 
     private static Method findSetNamedGroupsMethod() {

@@ -34,8 +34,7 @@ import org.apache.kafka.test.TestSslUtils;
 import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledForJreRange;
-import org.junit.jupiter.api.condition.JRE;
+import org.junit.jupiter.api.condition.DisabledIf;
 
 import java.io.File;
 import java.io.IOException;
@@ -76,8 +75,8 @@ public abstract class SslFactoryTest {
     }
 
     @Test
-    @EnabledForJreRange(max = JRE.JAVA_19)
-    public void testNamedGroupsRequireJava20OrLater() {
+    @DisabledIf("org.apache.kafka.common.security.ssl.SslNamedGroupsUtils#supportsNamedGroups")
+    public void testNamedGroupsRequireJvmSupport() {
         Map<String, Object> configs = new HashMap<>();
         configs.put(SslConfigs.SSL_PROTOCOL_CONFIG, tlsProtocol);
         configs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of("secp256r1"));
@@ -92,7 +91,7 @@ public abstract class SslFactoryTest {
     }
 
     @Test
-    @EnabledForJreRange(max = JRE.JAVA_19)
+    @DisabledIf("org.apache.kafka.common.security.ssl.SslNamedGroupsUtils#supportsNamedGroups")
     public void testNamedGroupsCanBeUnsetOrEmptyOnOlderJvms() {
         Map<String, Object> configs = new HashMap<>();
         configs.put(SslConfigs.SSL_PROTOCOL_CONFIG, tlsProtocol);
