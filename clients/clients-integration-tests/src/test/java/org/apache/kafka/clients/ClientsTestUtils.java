@@ -362,16 +362,16 @@ public class ClientsTestUtils {
         assertEquals(initialRevokeCalls, rebalanceListener.callsToRevoked);
     }
 
-
     public static <T extends Exception> T waitForPollThrowException(
         Consumer<byte[], byte[]> consumer,
         Class<T> expectedException
     ) throws InterruptedException {
         var exception = new AtomicReference<T>();
+        List<ConsumerRecord<byte[], byte[]>> records = new ArrayList<>();
         TestUtils.waitForCondition(() -> {
             try {
-                consumer.poll(Duration.ZERO);
-                return false;
+                consumer.poll(Duration.ZERO).forEach(records::add);
+                return !records.isEmpty();
             } catch (Exception e) {
                 if (expectedException.isInstance(e)) {
                     exception.set(expectedException.cast(e));
@@ -380,6 +380,8 @@ public class ClientsTestUtils {
                 return false;
             }
         }, "Consumer poll did not throw " + expectedException.getSimpleName());
+        assertTrue(records.isEmpty(),
+            "Consumer poll returned records before throwing " + expectedException.getSimpleName() + ": " + records);
         return exception.get();
     }
 

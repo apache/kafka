@@ -47,6 +47,7 @@ import static org.apache.kafka.common.test.api.TestKitDefaults.CONTROLLER_ID_OFF
 
 @ClusterTestDefaults(
     types = {Type.KRAFT},
+    brokers = BROKER_COUNT,
     serverProperties = {
         @ClusterConfigProperty(key = ServerConfigs.AUTHORIZER_CLASS_NAME_CONFIG, value = "org.apache.kafka.metadata.authorizer.StandardAuthorizer"),
         @ClusterConfigProperty(key = StandardAuthorizer.SUPER_USERS_CONFIG, value = "User:" + KAFKA_PLAIN_ADMIN),
