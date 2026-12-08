@@ -146,22 +146,7 @@ public class ResetStreamsGroupOffsetTest {
         String group = generateRandomAppId();
         String topic = generateRandomTopic();
         cluster.createTopic(topic, 2, (short) 1);
-        File file = TestUtils.tempFile("reset-selected-partitions", ".csv");
-        writeContentToFile(file, topic + ",0,0\n" + topic + ",1,0\n");
-        String[] args = {"--bootstrap-server", cluster.bootstrapServers(), "--reset-offsets", "--group", group,
-            "--from-file", file.getCanonicalPath(), "--input-topic", topic + ":0"};
-        try (Admin admin = cluster.admin()) {
-            for (String mode : List.of("--dry-run", "--execute")) {
-                Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
-                    assertEquals(1, StreamsGroupCommand.execute(addTo(args, mode, "--export"))));
-                assertTrue(output.getKey().isBlank());
-                assertTrue(output.getValue().contains("outside the selected inputs for group '" + group + "'"));
-                assertEquals(Map.of(), committedOffsets(admin, List.of(topic), group));
-            }
-            writeContentToFile(file, topic + ",0,0\n");
-            assertEquals(0, StreamsGroupCommand.execute(addTo(args, "--execute")));
-            assertEquals(Map.of(new TopicPartition(topic, 0), 0L), committedOffsets(admin, List.of(topic), group));
-        }
+        assertImportChecksSelectedPartitions(cluster, group, topic, Map.of(), Map.of(new TopicPartition(topic, 0), 0L));
     }
 
     @ClusterTest
@@ -399,6 +384,13 @@ public class ResetStreamsGroupOffsetTest {
                 new TopicPartition(otherInput, 1), (long) RECORD_TOTAL
             );
             assertEquals(originalOffsets, committedOffsets(admin, inputTopics, appId));
+
+            StreamsGroupCommandTestUtils.produce(cluster, topic, Optional.of(2),
+                List.of(new KeyValueTimestamp<>("new", "unprocessed", 0)));
+            for (String mode : List.of("--dry-run", "--execute")) {
+                resetOffsetsAndAssert(admin, addTo(args, "--to-current", mode),
+                    appId, inputTopics, originalOffsets, originalOffsets);
+            }
 
             Map<TopicPartition, Long> resetOffsets = Map.of(
                 new TopicPartition(topic, 0), 0L, new TopicPartition(topic, 1), 0L, new TopicPartition(topic, 2), 0L,
@@ -660,25 +652,35 @@ public class ResetStreamsGroupOffsetTest {
         String appId = generateRandomAppId();
         String topic = generateRandomTopic();
         produceConsumeShutdown(cluster, appId, topic, generateRandomTopic(), RECORD_TOTAL * 4);
-        File file = TestUtils.tempFile("reset-selected-partitions", ".csv");
-        String[] args = {"--bootstrap-server", cluster.bootstrapServers(), "--reset-offsets", "--group", appId,
-            "--from-file", file.getCanonicalPath(), "--input-topic", topic + ":0"};
         TopicPartition selected = new TopicPartition(topic, 0);
         TopicPartition unselected = new TopicPartition(topic, 1);
+        assertImportChecksSelectedPartitions(cluster, appId, topic,
+            Map.of(selected, (long) RECORD_TOTAL, unselected, (long) RECORD_TOTAL),
+            Map.of(selected, 0L, unselected, (long) RECORD_TOTAL));
+    }
 
+    private void assertImportChecksSelectedPartitions(
+        ClusterInstance cluster,
+        String groupId,
+        String topic,
+        Map<TopicPartition, Long> originalOffsets,
+        Map<TopicPartition, Long> updatedOffsets
+    ) throws Exception {
+        File file = TestUtils.tempFile("reset-selected-partitions", ".csv");
+        String[] args = {"--bootstrap-server", cluster.bootstrapServers(), "--reset-offsets", "--group", groupId,
+            "--from-file", file.getCanonicalPath(), "--input-topic", topic + ":0"};
         try (Admin admin = cluster.admin()) {
-            Map<TopicPartition, Long> originalOffsets = Map.of(selected, (long) RECORD_TOTAL, unselected, (long) RECORD_TOTAL);
             writeContentToFile(file, topic + ",0,0\n" + topic + ",1,0\n");
             for (String mode : List.of("--dry-run", "--execute")) {
                 Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
                     assertEquals(1, StreamsGroupCommand.execute(addTo(args, mode, "--export"))));
                 assertTrue(output.getKey().isBlank());
-                assertTrue(output.getValue().contains("outside the selected inputs for group '" + appId + "'"));
-                assertEquals(originalOffsets, committedOffsets(admin, List.of(topic), appId));
+                assertTrue(output.getValue().contains("outside the selected inputs for group '" + groupId + "'"));
+                assertEquals(originalOffsets, committedOffsets(admin, List.of(topic), groupId));
             }
             writeContentToFile(file, topic + ",0,0\n");
             assertEquals(0, StreamsGroupCommand.execute(addTo(args, "--execute")));
-            assertEquals(Map.of(selected, 0L, unselected, (long) RECORD_TOTAL), committedOffsets(admin, List.of(topic), appId));
+            assertEquals(updatedOffsets, committedOffsets(admin, List.of(topic), groupId));
         }
     }
 
@@ -897,7 +899,8 @@ public class ResetStreamsGroupOffsetTest {
                         order.get(0), "--group", order.get(1), "--all-input-topics", "--shift-by", "-1", mode};
                     Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
                         assertEquals(1, StreamsGroupCommand.execute(args)));
-                    assertTrue(output.getValue().contains(missing), output.getValue());
+                    assertTrue(output.getValue().contains("Cannot select all input topics for group '" + missing + "' before its first start."),
+                        output.getValue());
                     assertEquals(List.of("GROUP TOPIC PARTITION NEW-OFFSET", ready + " " + topic + " 0 1"),
                         output.getKey().strip().lines().map(line -> line.trim().replaceAll("\\s+", " ")).toList());
                     assertEquals(Map.of(partition, mode.equals("--execute") ? 1L : 2L), committedOffsets(admin, List.of(topic), ready));
