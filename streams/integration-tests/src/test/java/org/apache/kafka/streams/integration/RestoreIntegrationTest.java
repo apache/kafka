@@ -94,6 +94,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
@@ -297,6 +298,8 @@ public class RestoreIntegrationTest {
         }
 
         final CountDownLatch shutdownLatch = new CountDownLatch(1);
+        // with the new protocol, the first run only creates the group and may process records before it is closed; count only the restarted run
+        final AtomicBoolean countRecords = new AtomicBoolean(!useNewProtocol);
 
         topology.addReadOnlyStateStore(
             Stores.keyValueStoreBuilder(
@@ -309,7 +312,7 @@ public class RestoreIntegrationTest {
             new StringDeserializer(),
             inputStream,
             "readOnlyProcessor",
-            () -> new ReadOnlyStoreProcessor(numReceived, offsetLimitDelta, shutdownLatch)
+            () -> new ReadOnlyStoreProcessor(numReceived, countRecords, offsetLimitDelta, shutdownLatch)
         );
 
         kafkaStreams = new KafkaStreams(topology, props);
@@ -322,6 +325,7 @@ public class RestoreIntegrationTest {
             // For new protocol, we need to stop the streams instance before altering offsets
             kafkaStreams.close(CloseOptions.groupMembershipOperation(CloseOptions.GroupMembershipOperation.LEAVE_GROUP)
                 .withTimeout(Duration.ofSeconds(60)));
+            countRecords.set(true);
             setCommittedOffset(inputStream, offsetLimitDelta, useNewProtocol);
             setCheckpointedOffset(props, inputStream, offsetCheckpointed);
 
@@ -362,11 +366,13 @@ public class RestoreIntegrationTest {
 
         final CountDownLatch startupLatch = new CountDownLatch(1);
         final CountDownLatch shutdownLatch = new CountDownLatch(1);
+        // with the new protocol, the first run only creates the group and may process records before it is closed; count only the restarted run
+        final AtomicBoolean countRecords = new AtomicBoolean(!useNewProtocol);
 
         builder.table(inputStream, Materialized.<Integer, Integer, KeyValueStore<Bytes, byte[]>>as("store").withKeySerde(Serdes.Integer()).withValueSerde(Serdes.Integer()))
                 .toStream()
                 .foreach((key, value) -> {
-                    if (numReceived.incrementAndGet() == offsetLimitDelta * 2) {
+                    if (countRecords.get() && numReceived.incrementAndGet() == offsetLimitDelta * 2) {
                         shutdownLatch.countDown();
                     }
                 });
@@ -387,6 +393,7 @@ public class RestoreIntegrationTest {
         if (useNewProtocol) {
             // For new protocol, we need to stop the streams instance before altering offsets
             kafkaStreams.close(CloseOptions.groupMembershipOperation(CloseOptions.GroupMembershipOperation.LEAVE_GROUP));
+            countRecords.set(true);
             setCommittedOffset(inputStream, offsetLimitDelta, useNewProtocol);
             setCheckpointedOffset(props, inputStream, offsetCheckpointed);
 
@@ -1026,12 +1033,17 @@ public class RestoreIntegrationTest {
 
     private static class ReadOnlyStoreProcessor implements Processor<Integer, String, Void, Void> {
         private final AtomicInteger numReceived;
+        private final AtomicBoolean countRecords;
         private final int offsetLimitDelta;
         private final CountDownLatch shutdownLatch;
         KeyValueStore<Integer, String> store;
 
-        public ReadOnlyStoreProcessor(final AtomicInteger numReceived, final int offsetLimitDelta, final CountDownLatch shutdownLatch) {
+        public ReadOnlyStoreProcessor(final AtomicInteger numReceived,
+                                      final AtomicBoolean countRecords,
+                                      final int offsetLimitDelta,
+                                      final CountDownLatch shutdownLatch) {
             this.numReceived = numReceived;
+            this.countRecords = countRecords;
             this.offsetLimitDelta = offsetLimitDelta;
             this.shutdownLatch = shutdownLatch;
         }
@@ -1044,7 +1056,7 @@ public class RestoreIntegrationTest {
         @Override
         public void process(final Record<Integer, String> record) {
             store.put(record.key(), record.value());
-            if (numReceived.incrementAndGet() == offsetLimitDelta * 2) {
+            if (countRecords.get() && numReceived.incrementAndGet() == offsetLimitDelta * 2) {
                 shutdownLatch.countDown();
             }
         }
