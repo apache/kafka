@@ -195,9 +195,9 @@ public class ClientOAuthIntegrationTest {
         return configs;
     }
 
-    private Map<String, Object> consumerConfigs(Map<String, Object> configs, String groupProtocol) {
+    private Map<String, Object> consumerConfigs(Map<String, Object> configs, GroupProtocol groupProtocol) {
         var result = new HashMap<>(configs);
-        result.put(ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol);
+        result.put(ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name);
         return result;
     }
 
@@ -234,24 +234,32 @@ public class ClientOAuthIntegrationTest {
     }
 
     @ClusterTemplate("clusterConfigs")
-    public void testBasicClientCredentials(ClusterInstance cluster) {
-        var configs = defaultClientCredentialsConfigs();
+    public void testBasicClientCredentialsClassic(ClusterInstance cluster) {
+        assertClientsCreated(cluster, defaultClientCredentialsConfigs(), GroupProtocol.CLASSIC);
+    }
+
+    @ClusterTemplate("clusterConfigs")
+    public void testBasicClientCredentialsConsumer(ClusterInstance cluster) {
+        assertClientsCreated(cluster, defaultClientCredentialsConfigs(), GroupProtocol.CONSUMER);
+    }
+
+    private void assertClientsCreated(ClusterInstance cluster, Map<String, Object> configs, GroupProtocol groupProtocol) {
         assertDoesNotThrow(() -> cluster.producer(configs).close());
-        assertDoesNotThrow(() -> cluster.consumer(configs).close());
+        assertDoesNotThrow(() -> cluster.consumer(consumerConfigs(configs, groupProtocol)).close());
         assertDoesNotThrow(() -> cluster.admin(configs).close());
     }
 
     @ClusterTemplate("clusterConfigsWithJaasSslOptions")
     public void testBrokerStartsWithJaasSslOptionsForJwksClassic(ClusterInstance cluster) throws Exception {
-        verifyBrokerStartsWithJaasSslOptionsForJwks(cluster, "classic");
+        verifyBrokerStartsWithJaasSslOptionsForJwks(cluster, GroupProtocol.CLASSIC);
     }
 
     @ClusterTemplate("clusterConfigsWithJaasSslOptions")
     public void testBrokerStartsWithJaasSslOptionsForJwksConsumer(ClusterInstance cluster) throws Exception {
-        verifyBrokerStartsWithJaasSslOptionsForJwks(cluster, "consumer");
+        verifyBrokerStartsWithJaasSslOptionsForJwks(cluster, GroupProtocol.CONSUMER);
     }
 
-    private void verifyBrokerStartsWithJaasSslOptionsForJwks(ClusterInstance cluster, String groupProtocol) throws Exception {
+    private void verifyBrokerStartsWithJaasSslOptionsForJwks(ClusterInstance cluster, GroupProtocol groupProtocol) throws Exception {
         var topic = "jaas-ssl-options-test";
         var configs = defaultClientCredentialsConfigs();
 
@@ -266,7 +274,16 @@ public class ClientOAuthIntegrationTest {
     }
 
     @ClusterTemplate("clusterConfigs")
-    public void testBasicJwtBearer(ClusterInstance cluster) throws Exception {
+    public void testBasicJwtBearerClassic(ClusterInstance cluster) throws Exception {
+        verifyBasicJwtBearer(cluster, GroupProtocol.CLASSIC);
+    }
+
+    @ClusterTemplate("clusterConfigs")
+    public void testBasicJwtBearerConsumer(ClusterInstance cluster) throws Exception {
+        verifyBasicJwtBearer(cluster, GroupProtocol.CONSUMER);
+    }
+
+    private void verifyBasicJwtBearer(ClusterInstance cluster, GroupProtocol groupProtocol) throws Exception {
         var jwt = mockOAuthServer.issueToken(ISSUER_ID, "jdoe", "someaudience",
             Collections.singletonMap("scope", "test")).serialize();
         var assertionFile = TestUtils.tempFile(jwt);
@@ -275,13 +292,20 @@ public class ClientOAuthIntegrationTest {
         var configs = defaultJwtBearerConfigs();
         configs.put(SaslConfigs.SASL_OAUTHBEARER_ASSERTION_FILE, assertionFile.getAbsolutePath());
 
-        assertDoesNotThrow(() -> cluster.producer(configs).close());
-        assertDoesNotThrow(() -> cluster.consumer(configs).close());
-        assertDoesNotThrow(() -> cluster.admin(configs).close());
+        assertClientsCreated(cluster, configs, groupProtocol);
     }
 
     @ClusterTemplate("clusterConfigs")
-    public void testBasicJwtBearerWithPrivateKey(ClusterInstance cluster) throws Exception {
+    public void testBasicJwtBearerWithPrivateKeyClassic(ClusterInstance cluster) throws Exception {
+        verifyBasicJwtBearerWithPrivateKey(cluster, GroupProtocol.CLASSIC);
+    }
+
+    @ClusterTemplate("clusterConfigs")
+    public void testBasicJwtBearerWithPrivateKeyConsumer(ClusterInstance cluster) throws Exception {
+        verifyBasicJwtBearerWithPrivateKey(cluster, GroupProtocol.CONSUMER);
+    }
+
+    private void verifyBasicJwtBearerWithPrivateKey(ClusterInstance cluster, GroupProtocol groupProtocol) throws Exception {
         var privateKeyFile = generatePrivateKeyFile();
         System.setProperty(BrokerSecurityConfigs.ALLOWED_SASL_OAUTHBEARER_FILES_CONFIG, privateKeyFile.getAbsolutePath());
 
@@ -291,63 +315,113 @@ public class ClientOAuthIntegrationTest {
         configs.put(SaslConfigs.SASL_OAUTHBEARER_ASSERTION_CLAIM_SUB, "kafka-client-test-sub");
         configs.put(SaslConfigs.SASL_OAUTHBEARER_SCOPE, "default");
 
-        assertDoesNotThrow(() -> cluster.producer(configs).close());
-        assertDoesNotThrow(() -> cluster.consumer(configs).close());
-        assertDoesNotThrow(() -> cluster.admin(configs).close());
+        assertClientsCreated(cluster, configs, groupProtocol);
     }
 
     @Disabled("KAFKA-19394: Failure in ConsumerNetworkThread.initializeResources() can cause hangs on AsyncKafkaConsumer.close()")
     @ClusterTemplate("clusterConfigs")
-    public void testJwtBearerWithMalformedAssertionFile(ClusterInstance cluster) throws Exception {
+    public void testJwtBearerWithMalformedAssertionFileClassic(ClusterInstance cluster) throws Exception {
+        verifyJwtBearerWithMalformedAssertionFile(cluster, GroupProtocol.CLASSIC);
+    }
+
+    @Disabled("KAFKA-19394: Failure in ConsumerNetworkThread.initializeResources() can cause hangs on AsyncKafkaConsumer.close()")
+    @ClusterTemplate("clusterConfigs")
+    public void testJwtBearerWithMalformedAssertionFileConsumer(ClusterInstance cluster) throws Exception {
+        verifyJwtBearerWithMalformedAssertionFile(cluster, GroupProtocol.CONSUMER);
+    }
+
+    private void verifyJwtBearerWithMalformedAssertionFile(ClusterInstance cluster, GroupProtocol groupProtocol) throws Exception {
+        // Create the assertion file, but fill it with non-JWT garbage.
         var assertionFile = TestUtils.tempFile("CQEN*)Q#F)&)^#QNC");
         System.setProperty(BrokerSecurityConfigs.ALLOWED_SASL_OAUTHBEARER_FILES_CONFIG, assertionFile.getAbsolutePath());
 
         var configs = defaultJwtBearerConfigs();
         configs.put(SaslConfigs.SASL_OAUTHBEARER_ASSERTION_FILE, assertionFile.getAbsolutePath());
 
-        assertThrows(KafkaException.class, () -> cluster.producer(configs).close());
-        assertThrows(KafkaException.class, () -> cluster.consumer(configs).close());
-        assertThrows(KafkaException.class, () -> cluster.admin(configs).close());
+        assertClientsThrow(KafkaException.class, cluster, configs, groupProtocol);
+    }
+
+    private void assertClientsThrow(
+        Class<? extends Throwable> expected,
+        ClusterInstance cluster,
+        Map<String, Object> configs,
+        GroupProtocol groupProtocol
+    ) {
+        assertThrows(expected, () -> cluster.producer(configs).close());
+        assertThrows(expected, () -> cluster.consumer(consumerConfigs(configs, groupProtocol)).close());
+        assertThrows(expected, () -> cluster.admin(configs).close());
     }
 
     @Disabled("KAFKA-19394: Failure in ConsumerNetworkThread.initializeResources() can cause hangs on AsyncKafkaConsumer.close()")
     @ClusterTemplate("clusterConfigs")
-    public void testJwtBearerWithEmptyAssertionFile(ClusterInstance cluster) throws Exception {
+    public void testJwtBearerWithEmptyAssertionFileClassic(ClusterInstance cluster) throws Exception {
+        verifyJwtBearerWithEmptyAssertionFile(cluster, GroupProtocol.CLASSIC);
+    }
+
+    @Disabled("KAFKA-19394: Failure in ConsumerNetworkThread.initializeResources() can cause hangs on AsyncKafkaConsumer.close()")
+    @ClusterTemplate("clusterConfigs")
+    public void testJwtBearerWithEmptyAssertionFileConsumer(ClusterInstance cluster) throws Exception {
+        verifyJwtBearerWithEmptyAssertionFile(cluster, GroupProtocol.CONSUMER);
+    }
+
+    private void verifyJwtBearerWithEmptyAssertionFile(ClusterInstance cluster, GroupProtocol groupProtocol) throws Exception {
+        // Create the assertion file, but leave it empty.
         var assertionFile = TestUtils.tempFile();
         System.setProperty(BrokerSecurityConfigs.ALLOWED_SASL_OAUTHBEARER_FILES_CONFIG, assertionFile.getAbsolutePath());
 
         var configs = defaultJwtBearerConfigs();
         configs.put(SaslConfigs.SASL_OAUTHBEARER_ASSERTION_FILE, assertionFile.getAbsolutePath());
 
-        assertThrows(KafkaException.class, () -> cluster.producer(configs).close());
-        assertThrows(KafkaException.class, () -> cluster.consumer(configs).close());
-        assertThrows(KafkaException.class, () -> cluster.admin(configs).close());
+        assertClientsThrow(KafkaException.class, cluster, configs, groupProtocol);
     }
 
     @Disabled("KAFKA-19394: Failure in ConsumerNetworkThread.initializeResources() can cause hangs on AsyncKafkaConsumer.close()")
     @ClusterTemplate("clusterConfigs")
-    public void testJwtBearerWithMissingAssertionFile(ClusterInstance cluster) {
+    public void testJwtBearerWithMissingAssertionFileClassic(ClusterInstance cluster) {
+        verifyJwtBearerWithMissingAssertionFile(cluster, GroupProtocol.CLASSIC);
+    }
+
+    @Disabled("KAFKA-19394: Failure in ConsumerNetworkThread.initializeResources() can cause hangs on AsyncKafkaConsumer.close()")
+    @ClusterTemplate("clusterConfigs")
+    public void testJwtBearerWithMissingAssertionFileConsumer(ClusterInstance cluster) {
+        verifyJwtBearerWithMissingAssertionFile(cluster, GroupProtocol.CONSUMER);
+    }
+
+    private void verifyJwtBearerWithMissingAssertionFile(ClusterInstance cluster, GroupProtocol groupProtocol) {
         var configs = defaultJwtBearerConfigs();
         configs.put(SaslConfigs.SASL_OAUTHBEARER_ASSERTION_FILE, "/this/does/not/exist.txt");
-
-        assertThrows(KafkaException.class, () -> cluster.producer(configs).close());
-        assertThrows(KafkaException.class, () -> cluster.consumer(configs).close());
-        assertThrows(KafkaException.class, () -> cluster.admin(configs).close());
+        assertClientsThrow(KafkaException.class, cluster, configs, groupProtocol);
     }
 
     @ClusterTemplate("clusterConfigs")
-    public void testUnsupportedJwtRetriever(ClusterInstance cluster) {
+    public void testUnsupportedJwtRetrieverClassic(ClusterInstance cluster) {
+        verifyUnsupportedJwtRetriever(cluster, GroupProtocol.CLASSIC);
+    }
+
+    @ClusterTemplate("clusterConfigs")
+    public void testUnsupportedJwtRetrieverConsumer(ClusterInstance cluster) {
+        verifyUnsupportedJwtRetriever(cluster, GroupProtocol.CONSUMER);
+    }
+
+    private void verifyUnsupportedJwtRetriever(ClusterInstance cluster, GroupProtocol groupProtocol) {
         var configs = defaultOAuthConfigs();
         configs.put(SaslConfigs.SASL_OAUTHBEARER_JWT_RETRIEVER_CLASS,
             "org.apache.kafka.common.security.oauthbearer.ThisIsNotARealJwtRetriever");
 
-        assertThrows(ConfigException.class, () -> cluster.producer(configs).close());
-        assertThrows(ConfigException.class, () -> cluster.consumer(configs).close());
-        assertThrows(ConfigException.class, () -> cluster.admin(configs).close());
+        assertClientsThrow(ConfigException.class, cluster, configs, groupProtocol);
     }
 
     @ClusterTemplate("clusterConfigs")
-    public void testAuthenticationErrorOnTamperedJwt(ClusterInstance cluster) {
+    public void testAuthenticationErrorOnTamperedJwtClassic(ClusterInstance cluster) {
+        verifyAuthenticationErrorOnTamperedJwt(cluster, GroupProtocol.CLASSIC);
+    }
+
+    @ClusterTemplate("clusterConfigs")
+    public void testAuthenticationErrorOnTamperedJwtConsumer(ClusterInstance cluster) {
+        verifyAuthenticationErrorOnTamperedJwt(cluster, GroupProtocol.CONSUMER);
+    }
+
+    private void verifyAuthenticationErrorOnTamperedJwt(ClusterInstance cluster, GroupProtocol groupProtocol) {
         var configs = defaultOAuthConfigs();
         configs.put(SaslConfigs.SASL_OAUTHBEARER_JWT_RETRIEVER_CLASS, TamperedJwtRetriever.class.getName());
 
@@ -359,7 +433,7 @@ public class ClientOAuthIntegrationTest {
             assertThrows(SaslAuthenticationException.class, () -> producer.partitionsFor(tp.topic()));
         }
 
-        try (Consumer<byte[], byte[]> consumer = cluster.consumer(configs)) {
+        try (Consumer<byte[], byte[]> consumer = cluster.consumer(consumerConfigs(configs, groupProtocol))) {
             consumer.assign(List.of(tp));
             assertThrows(SaslAuthenticationException.class, () -> consumer.position(tp));
         }
@@ -393,15 +467,15 @@ public class ClientOAuthIntegrationTest {
 
     @ClusterTemplate("clusterConfigs")
     public void testClientAssertionProduceConsumeClassic(ClusterInstance cluster) throws Exception {
-        verifyClientAssertionProduceConsume(cluster, "classic", "client-assertion-test-classic");
+        verifyClientAssertionProduceConsume(cluster, GroupProtocol.CLASSIC, "client-assertion-test-classic");
     }
 
     @ClusterTemplate("clusterConfigs")
     public void testClientAssertionProduceConsumeConsumer(ClusterInstance cluster) throws Exception {
-        verifyClientAssertionProduceConsume(cluster, "consumer", "client-assertion-test-consumer");
+        verifyClientAssertionProduceConsume(cluster, GroupProtocol.CONSUMER, "client-assertion-test-consumer");
     }
 
-    private void verifyClientAssertionProduceConsume(ClusterInstance cluster, String groupProtocol, String topic) throws Exception {
+    private void verifyClientAssertionProduceConsume(ClusterInstance cluster, GroupProtocol groupProtocol, String topic) throws Exception {
         var privateKeyFile = generatePrivateKeyFile();
         System.setProperty(BrokerSecurityConfigs.ALLOWED_SASL_OAUTHBEARER_FILES_CONFIG, privateKeyFile.getAbsolutePath());
         var configs = defaultOAuthConfigs();
@@ -424,15 +498,15 @@ public class ClientOAuthIntegrationTest {
 
     @ClusterTemplate("clusterConfigs")
     public void testClientAssertionFileBasedProduceConsumeClassic(ClusterInstance cluster) throws Exception {
-        verifyClientAssertionFileBasedProduceConsume(cluster, "classic", "file-assertion-test-classic");
+        verifyClientAssertionFileBasedProduceConsume(cluster, GroupProtocol.CLASSIC, "file-assertion-test-classic");
     }
 
     @ClusterTemplate("clusterConfigs")
     public void testClientAssertionFileBasedProduceConsumeConsumer(ClusterInstance cluster) throws Exception {
-        verifyClientAssertionFileBasedProduceConsume(cluster, "consumer", "file-assertion-test-consumer");
+        verifyClientAssertionFileBasedProduceConsume(cluster, GroupProtocol.CONSUMER, "file-assertion-test-consumer");
     }
 
-    private void verifyClientAssertionFileBasedProduceConsume(ClusterInstance cluster, String groupProtocol, String topic) throws Exception {
+    private void verifyClientAssertionFileBasedProduceConsume(ClusterInstance cluster, GroupProtocol groupProtocol, String topic) throws Exception {
         var jwt = mockOAuthServer.issueToken(ISSUER_ID, "jdoe", "someaudience", Map.of("scope", "test")).serialize();
         var assertionFile = TestUtils.tempFile(jwt);
         System.setProperty(BrokerSecurityConfigs.ALLOWED_SASL_OAUTHBEARER_FILES_CONFIG, assertionFile.getAbsolutePath());
