@@ -1396,16 +1396,6 @@ kafka.server.ControllerMutationQuotaTest:
 - testUnboundedCreatePartitionsRequest
 - testUnboundedCreateTopicsRequest
 - testUnboundedDeleteTopicsRequest
-kafka.server.ControllerRegistrationManagerTest:
-- testCreateAndClose
-- testCreateStartAndClose
-- testReRegistrationAfterDifferentIncarnationId
-- testReRegistrationAfterUnregister
-- testRegistration
-- testRequestVersionFollowsRequestHeaderVersion
-- testRetransmitRegistration
-- testRetransmitRegistrationAfterTimeout
-- testWrongIncarnationId
 kafka.server.DelayedFetchTest:
 - testDelayedFetchWithMessageOnlyHighWatermark
 - testDivergingEpoch
