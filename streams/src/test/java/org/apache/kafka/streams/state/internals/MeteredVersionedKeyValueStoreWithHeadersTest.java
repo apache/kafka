@@ -324,6 +324,17 @@ public class MeteredVersionedKeyValueStoreWithHeadersTest {
     }
 
     @Test
+    public void shouldNotModifyInputHeadersOnPutWithNullValue() {
+        store.close();
+        store = newMeteredStore(headerAddingSerde("added-by-key-serializer"), STRING_SERDE);
+        final Headers inputHeaders = headers("h", "1");
+
+        store.put(KEY, ValueTimestampHeaders.makeAllowNullable(null, TIMESTAMP, inputHeaders));
+
+        assertEquals(headers("h", "1"), inputHeaders);
+    }
+
+    @Test
     public void shouldThrowNullPointerOnPutIfKeyIsNull() {
         assertThrows(NullPointerException.class, () -> store.put(null, ValueTimestampHeaders.make(VALUE, TIMESTAMP, null)));
     }
