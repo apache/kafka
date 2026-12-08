@@ -96,7 +96,6 @@ import static org.apache.kafka.common.utils.Utils.intersection;
 import static org.apache.kafka.common.utils.Utils.mkEntry;
 import static org.apache.kafka.common.utils.Utils.mkMap;
 import static org.apache.kafka.common.utils.Utils.union;
-import static org.apache.kafka.streams.processor.internals.TopologyMetadata.UNNAMED_TOPOLOGY;
 import static org.apache.kafka.test.StreamsTestUtils.TaskBuilder.standbyTask;
 import static org.apache.kafka.test.StreamsTestUtils.TaskBuilder.statefulTask;
 import static org.apache.kafka.test.StreamsTestUtils.TaskBuilder.statelessTask;
@@ -5590,7 +5589,7 @@ public class TaskManagerTest {
         assertTrue(taskManager.notPausedTasks().containsKey(taskId00));
         assertTrue(taskManager.notPausedTasks().containsKey(taskId01));
 
-        topologyMetadata.pauseTopology(UNNAMED_TOPOLOGY);
+        topologyMetadata.pause();
 
         assertEquals(0, taskManager.notPausedTasks().size());
     }

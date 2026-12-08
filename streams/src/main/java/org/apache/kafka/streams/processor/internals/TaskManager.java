@@ -1858,7 +1858,7 @@ public class TaskManager {
     Map<TaskId, Task> notPausedTasks() {
         return Collections.unmodifiableMap(tasks.allInitializedTasks()
             .stream()
-            .filter(t -> !topologyMetadata.isPaused(t.id().topologyName()))
+            .filter(t -> !topologyMetadata.isPaused())
             .collect(Collectors.toMap(Task::id, v -> v)));
     }
 
