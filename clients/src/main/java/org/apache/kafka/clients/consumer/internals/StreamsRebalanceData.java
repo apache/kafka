@@ -189,6 +189,8 @@ public class StreamsRebalanceData {
 
         private final boolean isGroupReady;
 
+        private final boolean isAllTasksResolved;
+
         private final long localEpoch;
 
         private Assignment() {
@@ -200,6 +202,7 @@ public class StreamsRebalanceData {
             this.assignedWarmupPartitions = Set.of();
             this.localEpoch = -1L;
             this.isGroupReady = false;
+            this.isAllTasksResolved = false;
         }
 
         public Assignment(final Set<TaskId> activeTasks,
@@ -209,7 +212,8 @@ public class StreamsRebalanceData {
                           final Set<TopicPartition> assignedStandbyPartitions,
                           final Set<TopicPartition> assignedWarmupPartitions,
                           final long localEpoch,
-                          final boolean isGroupReady) {
+                          final boolean isGroupReady,
+                          final boolean isAllTasksResolved) {
             this.activeTasks = Set.copyOf(Objects.requireNonNull(activeTasks, "Active tasks cannot be null"));
             this.standbyTasks = Set.copyOf(Objects.requireNonNull(standbyTasks, "Standby tasks cannot be null"));
             this.warmupTasks = Set.copyOf(Objects.requireNonNull(warmupTasks, "Warmup tasks cannot be null"));
@@ -218,6 +222,7 @@ public class StreamsRebalanceData {
             this.assignedWarmupPartitions = Set.copyOf(Objects.requireNonNull(assignedWarmupPartitions, "assigned warmup partitions cannot be null"));
             this.localEpoch = localEpoch;
             this.isGroupReady = isGroupReady;
+            this.isAllTasksResolved = isAllTasksResolved;
         }
 
         /**
@@ -275,6 +280,10 @@ public class StreamsRebalanceData {
             return isGroupReady;
         }
 
+        public boolean isAllTasksResolved() {
+            return isAllTasksResolved;
+        }
+
         public long localEpoch() {
             return localEpoch;
         }
@@ -295,16 +304,17 @@ public class StreamsRebalanceData {
                 && Objects.equals(assignedStandbyPartitions, that.assignedStandbyPartitions)
                 && Objects.equals(assignedWarmupPartitions, that.assignedWarmupPartitions)
                 && localEpoch == that.localEpoch
-                && isGroupReady == that.isGroupReady;
+                && isGroupReady == that.isGroupReady
+                && isAllTasksResolved == that.isAllTasksResolved;
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(activeTasks, standbyTasks, warmupTasks, assignedActivePartitions, assignedStandbyPartitions, assignedWarmupPartitions, localEpoch, isGroupReady);
+            return Objects.hash(activeTasks, standbyTasks, warmupTasks, assignedActivePartitions, assignedStandbyPartitions, assignedWarmupPartitions, localEpoch, isGroupReady, isAllTasksResolved);
         }
 
         public Assignment copy() {
-            return new Assignment(activeTasks, standbyTasks, warmupTasks, assignedActivePartitions, assignedStandbyPartitions, assignedWarmupPartitions, localEpoch, isGroupReady);
+            return new Assignment(activeTasks, standbyTasks, warmupTasks, assignedActivePartitions, assignedStandbyPartitions, assignedWarmupPartitions, localEpoch, isGroupReady, isAllTasksResolved);
         }
 
         public boolean hasSameTaskAssignment(final Assignment that) {
@@ -330,6 +340,7 @@ public class StreamsRebalanceData {
                 ", assignedWarmupPartitions=" + assignedWarmupPartitions +
                 ", localEpoch=" + localEpoch +
                 ", isGroupReady=" + isGroupReady +
+                ", isAllTasksResolved=" + isAllTasksResolved +
                 '}';
         }
     }

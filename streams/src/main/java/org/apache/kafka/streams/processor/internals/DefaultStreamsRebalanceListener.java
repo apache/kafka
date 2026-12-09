@@ -117,6 +117,7 @@ public class DefaultStreamsRebalanceListener implements StreamsRebalanceListener
         try {
             streamThread.setStreamsGroupReady(assignment.isGroupReady());
             taskManager.handleAssignment(activeTasksWithPartitions, standbyTasksWithPartitions);
+            streamThread.setAllTasksResolved(assignment.isAllTasksResolved());
             streamThread.setState(StreamThread.State.PARTITIONS_ASSIGNED);
             taskManager.handleRebalanceComplete();
             streamsRebalanceData.setReconciledAssignment(runningAssignment);
@@ -173,7 +174,8 @@ public class DefaultStreamsRebalanceListener implements StreamsRebalanceListener
             assignment.assignedStandbyPartitions(),
             assignment.assignedWarmupPartitions(),
             assignment.localEpoch(),
-            assignment.isGroupReady()
+            assignment.isGroupReady(),
+            assignment.isAllTasksResolved()
         );
     }
 

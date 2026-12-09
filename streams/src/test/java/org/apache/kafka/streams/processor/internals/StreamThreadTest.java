@@ -4120,6 +4120,28 @@ public class StreamThreadTest {
     }
 
     @Test
+    public void shouldProcessWhileWaitingForAllTasksToResolve() {
+        thread = setUpThread(configProps(false, false));
+        final TaskManager taskManager = thread.taskManager();
+        thread.setState(State.STARTING);
+        thread.setState(State.PARTITIONS_ASSIGNED);
+        thread.updateThreadMetadata("metadata");
+        thread.setAllTasksResolved(false);
+        when(taskManager.checkStateUpdater(anyLong(), Mockito.any())).thenReturn(true);
+
+        runOnce(false);
+
+        assertEquals(State.PARTITIONS_ASSIGNED, thread.state());
+        verify(taskManager).checkStateUpdater(anyLong(), Mockito.any());
+        verify(taskManager).process(Mockito.anyInt(), Mockito.any());
+
+        thread.setAllTasksResolved(true);
+        runOnce(false);
+
+        assertEquals(State.RUNNING, thread.state());
+    }
+
+    @Test
     public void shouldCheckStateUpdaterInBetweenProcessCalls() {
         final Properties streamsConfigProps = configProps(false, false);
         thread = setUpThread(streamsConfigProps);

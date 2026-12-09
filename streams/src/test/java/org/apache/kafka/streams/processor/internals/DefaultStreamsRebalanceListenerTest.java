@@ -29,7 +29,9 @@ import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 import org.slf4j.LoggerFactory;
@@ -140,7 +142,7 @@ public class DefaultStreamsRebalanceListenerTest {
             Set.of(new StreamsRebalanceData.TaskId("1", 0)), Set.of(), Set.of(),
             Set.of(new TopicPartition("source1", 0), new TopicPartition("repartition1", 0)),
             Set.of(), Set.of(),
-            1L, true
+            1L, true, true
         ));
         createRebalanceListenerWithRebalanceData(streamsRebalanceData);
         when(streamThread.state()).thenReturn(state);
@@ -175,8 +177,14 @@ public class DefaultStreamsRebalanceListenerTest {
         verify(streamThread, never()).setState(any());
     }
 
-    @Test
-    void testOnTasksAssigned() {
+    @ParameterizedTest
+    @CsvSource({
+        "true, true",
+        "true, false",
+        "false, true",
+        "false, false"
+    })
+    void testOnTasksAssigned(final boolean isGroupReady, final boolean allTasksResolved) {
         final StreamsRebalanceData streamsRebalanceData = mock(StreamsRebalanceData.class);
         when(streamsRebalanceData.subtopologies()).thenReturn(Map.of(
             "1",
@@ -214,7 +222,8 @@ public class DefaultStreamsRebalanceListenerTest {
             Set.of(new TopicPartition("source2", 0), new TopicPartition("repartition2", 0)),
             Set.of(new TopicPartition("source3", 0), new TopicPartition("repartition3", 0)),
             1L,
-            false
+            isGroupReady,
+            allTasksResolved
         );
 
         try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(DefaultStreamsRebalanceListener.class)) {
@@ -225,7 +234,7 @@ public class DefaultStreamsRebalanceListenerTest {
         }
 
         final InOrder inOrder = inOrder(taskManager, streamThread, streamsRebalanceData);
-        inOrder.verify(streamThread).setStreamsGroupReady(false);
+        inOrder.verify(streamThread).setStreamsGroupReady(isGroupReady);
         inOrder.verify(taskManager).handleAssignment(
             Map.of(new TaskId(1, 0), Set.of(new TopicPartition("source1", 0), new TopicPartition("repartition1", 0))),
             Map.of(
@@ -233,13 +242,15 @@ public class DefaultStreamsRebalanceListenerTest {
                 new TaskId(3, 0), Set.of(new TopicPartition("source3", 0), new TopicPartition("repartition3", 0))
             )
         );
+        inOrder.verify(streamThread).setAllTasksResolved(allTasksResolved);
         inOrder.verify(streamThread).setState(StreamThread.State.PARTITIONS_ASSIGNED);
         inOrder.verify(taskManager).handleRebalanceComplete();
         inOrder.verify(streamsRebalanceData).setReconciledAssignment(assignment);
     }
 
-    @Test
-    void shouldDropStandbyAndWarmupForTaskThatIsAlsoAssignedAsActive() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void shouldDropStandbyAndWarmupForTaskThatIsAlsoAssignedAsActive(final boolean allTasksResolved) {
         final StreamsRebalanceData streamsRebalanceData = rebalanceDataWithSubtopologies("1", "2", "3", "4");
         createRebalanceListenerWithRebalanceData(streamsRebalanceData);
 
@@ -251,7 +262,8 @@ public class DefaultStreamsRebalanceListenerTest {
             Set.of(new TopicPartition("source1", 0), new TopicPartition("source2", 0), new TopicPartition("source3", 0)),
             Set.of(new TopicPartition("source1", 0), new TopicPartition("source3", 0), new TopicPartition("source4", 0)),
             1L,
-            true
+            true,
+            allTasksResolved
         );
 
         try (final LogCaptureAppender appender = LogCaptureAppender.createAndRegister(DefaultStreamsRebalanceListener.class)) {
@@ -281,7 +293,8 @@ public class DefaultStreamsRebalanceListenerTest {
             assignment.assignedStandbyPartitions(),
             assignment.assignedWarmupPartitions(),
             1L,
-            true
+            true,
+            allTasksResolved
         ));
     }
 
@@ -295,7 +308,7 @@ public class DefaultStreamsRebalanceListenerTest {
         createRebalanceListenerWithRebalanceData(streamsRebalanceData);
 
         final Exception actualException = assertThrows(RuntimeException.class, () -> defaultStreamsRebalanceListener.onTasksAssigned(
-            new StreamsRebalanceData.Assignment(Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1L, false)
+            new StreamsRebalanceData.Assignment(Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1L, false, true)
         ));
 
         assertEquals(exception, actualException);
@@ -367,7 +380,7 @@ public class DefaultStreamsRebalanceListenerTest {
             Set.of(new StreamsRebalanceData.TaskId("1", 0)), Set.of(), Set.of(),
             Set.of(new TopicPartition("source1", 0), new TopicPartition("repartition1", 0)),
             Set.of(), Set.of(),
-            1L, true
+            1L, true, true
         ));
         createRebalanceListenerWithRebalanceData(streamsRebalanceData);
 
@@ -417,6 +430,7 @@ public class DefaultStreamsRebalanceListenerTest {
                 Set.of(),
                 Set.of(),
                 1L,
+                true,
                 true
             )
         );
@@ -495,7 +509,7 @@ public class DefaultStreamsRebalanceListenerTest {
         createRebalanceListenerWithRebalanceData(new StreamsRebalanceData(UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), Map::of, Map::of));
 
         assertThrows(RuntimeException.class, () -> defaultStreamsRebalanceListener.onTasksAssigned(
-            new StreamsRebalanceData.Assignment(Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1L, false)
+            new StreamsRebalanceData.Assignment(Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1L, false, true)
         ));
 
         verify(tasksAssignedSensor).record(75L);

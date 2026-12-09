@@ -1244,6 +1244,7 @@ public class StreamsMembershipManager implements RequestManager {
         markReconciliationInProgress();
 
         final LocalAssignment resolvedAssignmentToReconcile = findResolvableAssignmentAndTriggerMetadataUpdate();
+        final LocalAssignment currentTargetReconcilingAssignment = reconcilingAssignment;
         final LocalAssignment previouslyAssignedAssignment = currentAssignment;
 
         if (previouslyAssignedAssignment.matchesResolvedAssignment(resolvedAssignmentToReconcile)) {
@@ -1256,6 +1257,10 @@ public class StreamsMembershipManager implements RequestManager {
         SortedSet<StreamsRebalanceData.TaskId> activeTasksToRevoke = new TreeSet<>(ownedActiveTasks);
         activeTasksToRevoke.removeAll(assignedActiveTasks);
         boolean isGroupReady = resolvedAssignmentToReconcile.isGroupReady;
+        final boolean isAllTasksResolved =
+            toTaskIdSet(resolvedAssignmentToReconcile.activeTasks).equals(toTaskIdSet(currentTargetReconcilingAssignment.activeTasks))
+            && toTaskIdSet(resolvedAssignmentToReconcile.standbyTasks).equals(toTaskIdSet(currentTargetReconcilingAssignment.standbyTasks))
+            && toTaskIdSet(resolvedAssignmentToReconcile.warmupTasks).equals(toTaskIdSet(currentTargetReconcilingAssignment.warmupTasks));
 
         log.info("Assigned tasks with local epoch {} and group {}\n" +
                 "\tMember:                            {}\n" +
@@ -1304,7 +1309,7 @@ public class StreamsMembershipManager implements RequestManager {
 
         final CompletableFuture<Void> tasksRevokedAndAssigned = tasksRevoked.thenCompose(__ -> {
             if (!maybeAbortReconciliation()) {
-                return assignTasks(resolvedAssignmentToReconcile, previouslyAssignedAssignment, isGroupReady);
+                return assignTasks(resolvedAssignmentToReconcile, previouslyAssignedAssignment, isGroupReady, isAllTasksResolved);
             }
             return CompletableFuture.completedFuture(null);
         });
@@ -1357,7 +1362,8 @@ public class StreamsMembershipManager implements RequestManager {
 
     private CompletableFuture<Void> assignTasks(final LocalAssignment resolvedLocalAssignment,
                                                 final LocalAssignment previousAssignedAssignment,
-                                                final boolean isGroupReady
+                                                final boolean isGroupReady,
+                                                final boolean isAllTasksResolved
     ) {
         final SortedSet<StreamsRebalanceData.TaskId> activeTasksToAssign = toTaskIdSet(resolvedLocalAssignment.activeTasks);
         final SortedSet<StreamsRebalanceData.TaskId> standbyTasksToAssign = toTaskIdSet(resolvedLocalAssignment.standbyTasks);
@@ -1394,7 +1400,8 @@ public class StreamsMembershipManager implements RequestManager {
                     resolvedLocalAssignment.assignedStandbyPartitions,
                     resolvedLocalAssignment.assignedWarmupPartitions,
                     resolvedLocalAssignment.localEpoch,
-                    isGroupReady
+                    isGroupReady,
+                    isAllTasksResolved
                 )
             );
 

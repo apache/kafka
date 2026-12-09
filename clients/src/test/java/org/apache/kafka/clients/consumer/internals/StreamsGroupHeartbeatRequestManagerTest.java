@@ -999,6 +999,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(),
             Set.of(new TopicPartition(SOURCE_TOPIC_1, warmupTaskId.partitionId())),
             1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1052,6 +1053,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(),
             Set.of(new TopicPartition(SOURCE_TOPIC_1, warmupTaskId.partitionId())),
             1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1147,6 +1149,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(),
             Set.of(new TopicPartition(SOURCE_TOPIC_1, hotWarmup.partitionId()), new TopicPartition(SOURCE_TOPIC_3, coldWarmup.partitionId())),
             1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1220,6 +1223,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(new TopicPartition(SOURCE_TOPIC_1, standbyTask.partitionId())),
             Set.of(new TopicPartition(SOURCE_TOPIC_3, warmupTask.partitionId())),
             1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1280,6 +1284,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(),
             Set.of(new TopicPartition(SOURCE_TOPIC_1, warmupTaskId.partitionId())),
             1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1327,6 +1332,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(),
             Set.of(new TopicPartition(SOURCE_TOPIC_1, warmupTaskId.partitionId())),
             1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1404,6 +1410,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(),
             Set.of(),
             1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1460,6 +1467,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(),
             Set.of(),
             1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1538,6 +1546,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(new TopicPartition(SOURCE_TOPIC_1, standbyTaskId.partitionId())),
             Set.of(),
             1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1642,6 +1651,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(),
             Set.of(),
             1L,
+            true,
             true
         ));
         final StreamsGroupHeartbeatRequestData second = heartbeatState.buildRequestData();
@@ -1782,6 +1792,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(),
             Set.of(new TopicPartition(SOURCE_TOPIC_1, warmup.partitionId())),
             1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1839,6 +1850,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(new TopicPartition(SOURCE_TOPIC_1, standbyTaskId.partitionId())),
             Set.of(),
             1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1873,6 +1885,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(),
             Set.of(new TopicPartition(SOURCE_TOPIC_1, warmupTaskId.partitionId())),
             1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -1908,6 +1921,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(),
             Set.of(),
             1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
@@ -2068,6 +2082,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
                 Set.of(new TopicPartition(SOURCE_TOPIC_1, 2)),
                 Set.of(new TopicPartition(SOURCE_TOPIC_1, 3), new TopicPartition(SOURCE_TOPIC_1, 4), new TopicPartition(SOURCE_TOPIC_1, 5)),
                 1L,
+                true,
                 true
             )
         );
@@ -2127,6 +2142,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
                 Set.of(new TopicPartition(SOURCE_TOPIC_1, 2)),
                 Set.of(),
                 1L,
+                true,
                 true
             )
         );
@@ -2167,7 +2183,8 @@ class StreamsGroupHeartbeatRequestManagerTest {
             assignment.assignedStandbyPartitions(),
             assignment.assignedWarmupPartitions(),
             2L,
-            assignment.isGroupReady()
+            assignment.isGroupReady(),
+            assignment.isAllTasksResolved()
         );
         streamsRebalanceData.setReconciledAssignment(assignmentWithNewEpoch);
 
@@ -2226,17 +2243,17 @@ class StreamsGroupHeartbeatRequestManagerTest {
                         return new StreamsRebalanceData.Assignment(
                             tasksOfChangingRole, otherStandbyTasks, otherWarmupTasks,
                             changingPartitions, otherStandbyPartitions, otherWarmupPartitions,
-                            1L, true);
+                            1L, true, true);
                     case STANDBY:
                         return new StreamsRebalanceData.Assignment(
                             otherActiveTasks, tasksOfChangingRole, otherWarmupTasks,
                             otherActivePartitions, changingPartitions, otherWarmupPartitions,
-                            1L, true);
+                            1L, true, true);
                     default:
                         return new StreamsRebalanceData.Assignment(
                             otherActiveTasks, otherStandbyTasks, tasksOfChangingRole,
                             otherActivePartitions, otherStandbyPartitions, changingPartitions,
-                            1L, true);
+                            1L, true, true);
                 }
             };
         final StreamsRebalanceData.Assignment withoutTheTask = assignmentWhereRoleHolds.apply(Set.of());
@@ -2326,7 +2343,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
                 ),
                 Set.of(new TopicPartition(SOURCE_TOPIC_1, 2)),
                 Set.of(new TopicPartition(SOURCE_TOPIC_1, 3), new TopicPartition(SOURCE_TOPIC_1, 4), new TopicPartition(SOURCE_TOPIC_1, 5)),
-                1L, true
+                1L, true, true
             )
         );
         StreamsGroupHeartbeatRequestData requestDataBeforeReset = heartbeatState.buildRequestData();
