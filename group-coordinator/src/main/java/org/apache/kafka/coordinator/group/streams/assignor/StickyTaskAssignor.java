@@ -594,7 +594,8 @@ public class StickyTaskAssignor implements TaskAssignor {
             localState.processIdToState.values(),
             process -> localState.processIdToClientTags.get(process.processId()),
             ProcessState::load,
-            process -> hasRoom(localState, process)
+            process -> hasRoom(localState, process),
+            () -> localState.totalTasksPerMember
         );
         final Map<TaskId, List<ProcessState>> rackAwareStandbys = new HashMap<>();
 
@@ -602,7 +603,10 @@ public class StickyTaskAssignor implements TaskAssignor {
         for (final TaskId task : standbyTasks) {
             final List<ProcessState> standbys = new ArrayList<>();
             rackAwareStandbys.put(task, standbys);
-            placeRackAwareStandbys(localState, picker, task, standbys, true);
+            // A task without previous members has no standby to re-assign.
+            if (localState.activeTaskToPrevMember.containsKey(task) || localState.standbyTaskToPrevMember.containsKey(task)) {
+                placeRackAwareStandbys(localState, picker, task, standbys, true);
+            }
         }
 
         // 2. assigning remaining standby tasks in a new rack to the least loaded client
@@ -657,14 +661,8 @@ public class StickyTaskAssignor implements TaskAssignor {
                 newTaskCount = process.addTaskToLeastLoadedMember(task, false, true);
             }
 
-            final int totalTasksPerMember = localState.totalTasksPerMember;
             maybeUpdateTotalTasksPerMember(localState, newTaskCount);
-            if (localState.totalTasksPerMember < totalTasksPerMember) {
-                // A lower quota can take the room of any process.
-                picker.updatedAll();
-            } else {
-                picker.updated(process);
-            }
+            picker.updated(process);
             standbys.add(process);
             holders.add(process);
         }
