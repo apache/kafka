@@ -256,10 +256,6 @@ public interface ClusterInstance {
 
     //---------------------------[modify]---------------------------//
 
-    void start();
-
-    boolean started();
-
     void stop();
 
     boolean stopped();

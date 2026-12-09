@@ -130,9 +130,7 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
         return List.of(
                 (BeforeEachCallback) context -> {
                     clusterInstance.format();
-                    if (clusterConfig.isAutoStart()) {
-                        clusterInstance.start();
-                    }
+                    clusterInstance.start();
                 },
                 (AfterTestExecutionCallback) context -> clusterInstance.stop(),
                 new ClusterInstanceParameterResolver(clusterInstance)
@@ -142,7 +140,6 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
     private static class RaftClusterInstance implements ClusterInstance {
 
         private final ClusterConfig clusterConfig;
-        final AtomicBoolean started = new AtomicBoolean(false);
         final AtomicBoolean stopped = new AtomicBoolean(false);
         final AtomicBoolean formatted = new AtomicBoolean(false);
         private KafkaClusterTestKit clusterTestKit;
@@ -239,25 +236,16 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
             return clusterTestKit;
         }
 
-        @Override
         public void start() {
             try {
-                format();
-                if (started.compareAndSet(false, true)) {
-                    clusterTestKit.startup();
-                    waitForCondition(
-                            () -> this.clusterTestKit.brokers().values().stream().allMatch(
-                                    brokers -> brokers.brokerState() == BrokerState.RUNNING
-                            ), "Broker never made it to RUNNING state.");
-                }
+                clusterTestKit.startup();
+                waitForCondition(
+                        () -> this.clusterTestKit.brokers().values().stream().allMatch(
+                                brokers -> brokers.brokerState() == BrokerState.RUNNING
+                        ), "Broker never made it to RUNNING state.");
             } catch (Exception e) {
                 throw new RuntimeException("Failed to start Raft server", e);
             }
-        }
-
-        @Override
-        public boolean started() {
-            return started.get();
         }
 
         @Override
