@@ -21,7 +21,6 @@ import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.util.{OptionalInt, Collection => JCollection, Map => JMap}
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import kafka.server.KafkaConfig
 import kafka.utils.Logging
@@ -95,7 +94,7 @@ class KafkaRaftManager[T](
   metrics: Metrics,
   externalKRaftMetrics: ExternalKRaftMetrics,
   threadNamePrefixOpt: Option[String],
-  val controllerQuorumVotersFuture: CompletableFuture[JMap[Integer, InetSocketAddress]],
+  private val controllerQuorumVoters: JMap[Integer, InetSocketAddress],
   bootstrapServers: JCollection[InetSocketAddress],
   localListeners: Endpoints,
   fatalFaultHandler: FaultHandler
@@ -135,7 +134,7 @@ class KafkaRaftManager[T](
 
   def startup(): Unit = {
     client.initialize(
-      controllerQuorumVotersFuture.get(),
+      controllerQuorumVoters,
       new FileQuorumStateStore(new File(dataDir, FileQuorumStateStore.DEFAULT_FILE_NAME)),
       metrics,
       externalKRaftMetrics
