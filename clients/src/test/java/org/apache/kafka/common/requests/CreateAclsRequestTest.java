@@ -61,7 +61,7 @@ public class CreateAclsRequestTest {
 
     @Test
     public void shouldThrowOnV3IfClusterMirror() {
-        assertThrows(UnsupportedVersionException.class, () -> new CreateAclsRequest(data(LITERAL_ACL1, CLUSTER_MIRROR_ACL1), V3));
+        assertThrows(UnsupportedVersionException.class, () -> new CreateAclsRequest.Builder(data(LITERAL_ACL1, CLUSTER_MIRROR_ACL1)).build(V3));
     }
 
     @Test

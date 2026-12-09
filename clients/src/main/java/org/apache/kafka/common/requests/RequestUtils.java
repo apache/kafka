@@ -43,16 +43,25 @@ public final class RequestUtils {
     private RequestUtils() {}
 
     // The first CreateAcls, DescribeAcls and DeleteAcls version that supports the CLUSTER_MIRROR resource type.
-    static final short MIN_CLUSTER_MIRROR_ACLS_VERSION = 4;
+    public static final short MIN_CLUSTER_MIRROR_ACLS_VERSION = 4;
 
     /**
-     * Throws {@link UnsupportedProtocolFieldException} if the given ACL resource type is CLUSTER_MIRROR and the given
-     * CreateAcls, DescribeAcls or DeleteAcls version is below {@link #MIN_CLUSTER_MIRROR_ACLS_VERSION}. Other resource
-     * types are not checked because every version supports them, except USER (version 3+), which was never checked
-     * when it was added.
+     * Returns false if the given ACL resource type is CLUSTER_MIRROR and the given CreateAcls, DescribeAcls or
+     * DeleteAcls version is below {@link #MIN_CLUSTER_MIRROR_ACLS_VERSION}. Other resource types are not checked
+     * because every version supports them, except USER (version 3+), which was never checked when it was added.
+     */
+    public static boolean isAclsResourceTypeSupported(byte resourceType, short version) {
+        if (resourceType == ResourceType.CLUSTER_MIRROR.code())
+            return version >= MIN_CLUSTER_MIRROR_ACLS_VERSION;
+        return true;
+    }
+
+    /**
+     * Used by the request builders, so it only runs on the client. Throws {@link UnsupportedProtocolFieldException}
+     * if {@link #isAclsResourceTypeSupported(byte, short)} returns false.
      */
     static void validateAclsResourceType(byte resourceType, ApiKeys apiKey, short version) {
-        if (resourceType == ResourceType.CLUSTER_MIRROR.code() && version < MIN_CLUSTER_MIRROR_ACLS_VERSION)
+        if (!isAclsResourceTypeSupported(resourceType, version))
             throw new UnsupportedProtocolFieldException(ResourceType.CLUSTER_MIRROR.name(), apiKey.name(), version, MIN_CLUSTER_MIRROR_ACLS_VERSION);
     }
 

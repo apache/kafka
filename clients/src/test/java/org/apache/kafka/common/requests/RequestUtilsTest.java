@@ -51,6 +51,13 @@ public class RequestUtilsTest {
     }
 
     @Test
+    public void testIsAclsResourceTypeSupported() {
+        assertFalse(RequestUtils.isAclsResourceTypeSupported(ResourceType.CLUSTER_MIRROR.code(), (short) 3));
+        assertTrue(RequestUtils.isAclsResourceTypeSupported(ResourceType.CLUSTER_MIRROR.code(), (short) 4));
+        assertTrue(RequestUtils.isAclsResourceTypeSupported(ResourceType.TOPIC.code(), (short) 1));
+    }
+
+    @Test
     public void testValidateAclsResourceType() {
         // CLUSTER_MIRROR needs version 4
         assertThrows(UnsupportedProtocolFieldException.class,

@@ -46,6 +46,7 @@ public class CreateAclsRequest extends AbstractRequest {
 
         @Override
         public CreateAclsRequest build(short version) {
+            data.creations().forEach(creation -> RequestUtils.validateAclsResourceType(creation.resourceType(), ApiKeys.CREATE_ACLS, version));
             return new CreateAclsRequest(data, version);
         }
 
@@ -59,7 +60,6 @@ public class CreateAclsRequest extends AbstractRequest {
 
     CreateAclsRequest(CreateAclsRequestData data, short version) {
         super(ApiKeys.CREATE_ACLS, version);
-        data.creations().forEach(creation -> RequestUtils.validateAclsResourceType(creation.resourceType(), apiKey(), version()));
         final boolean unknown = data.creations().stream().anyMatch(creation ->
             creation.resourcePatternType() == PatternType.UNKNOWN.code()
                 || creation.resourceType() == ResourceType.UNKNOWN.code()
