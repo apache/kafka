@@ -276,14 +276,25 @@ public class StreamsRebalanceData {
             return assignedWarmupPartitions;
         }
 
+        /**
+         * True if the group is ready for processing, as determined from coordinator heartbeat statuses.
+         */
         public boolean isGroupReady() {
             return isGroupReady;
         }
 
+        /**
+         * True if this assignment contains every task of the target assignment,
+         * i.e. no assigned task is waiting for input topic metadata.
+         */
         public boolean isAllTasksResolved() {
             return isAllTasksResolved;
         }
 
+        /**
+         * Locally generated version of the target assignment, incremented when its tasks or group readiness change.
+         * Partial resolutions of the same target assignment share this epoch.
+         */
         public long localEpoch() {
             return localEpoch;
         }

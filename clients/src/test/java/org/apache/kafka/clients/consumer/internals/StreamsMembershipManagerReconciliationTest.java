@@ -522,6 +522,66 @@ public class StreamsMembershipManagerReconciliationTest {
     }
 
     @Test
+    public void testPartialReconciliationCompletesWhenNewTargetRemovesUnresolvedTasks() {
+        setupStreamsReabalanceDataWithTwoSubtopologies(
+            SUBTOPOLOGY_ID_0, TOPIC_0,
+            SUBTOPOLOGY_ID_1, TOPIC_1
+        );
+        when(metadata.fetch()).thenReturn(TestUtils.clusterWith(1, Map.of(TOPIC_0, 1)));
+        final Set<StreamsRebalanceData.TaskId> activeTasks = Set.of(
+            new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_0)
+        );
+        final Set<TopicPartition> activePartitions = Set.of(
+            new TopicPartition(TOPIC_0, PARTITION_0)
+        );
+
+        joining();
+
+        reconcile(makeHeartbeatResponseWithActiveTasks(
+            SUBTOPOLOGY_ID_0, List.of(PARTITION_0),
+            SUBTOPOLOGY_ID_1, List.of(PARTITION_0)
+        ));
+        final StreamsTasksAssignedEvent partialAssignment = verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            activeTasks,
+            Set.of(),
+            Set.of(),
+            activePartitions,
+            Set.of(),
+            Set.of(),
+            0L,
+            false
+        );
+        acknowledging(partialAssignment);
+        when(subscriptionState.assignedPartitions()).thenReturn(activePartitions);
+        membershipManager.onHeartbeatRequestGenerated();
+        verifyInStateReconciling(membershipManager);
+        assertTrue(membershipManager.isPartialAssignmentReconciled());
+
+        reconcile(makeHeartbeatResponseWithActiveTasks(
+            SUBTOPOLOGY_ID_0, List.of(PARTITION_0), MEMBER_EPOCH + 1)
+        );
+
+        final StreamsTasksAssignedEvent resolvedAssignment = verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            activeTasks,
+            Set.of(),
+            Set.of(),
+            activePartitions,
+            Set.of(),
+            Set.of(),
+            1L,
+            true
+        );
+        assertEquals(Set.of(), resolvedAssignment.addedPartitions());
+        acknowledging(resolvedAssignment);
+        assertFalse(membershipManager.isPartialAssignmentReconciled());
+        verifyThatNoTasksHaveBeenRevoked();
+
+        membershipManager.onHeartbeatRequestGenerated();
+
+        verifyInStateStable(membershipManager);
+    }
+
+    @Test
     public void testPartialReconciliationSkipsAcknowledgementWhenMetadataUpdateDoesNotChangeAssignment() {
         setupStreamsReabalanceDataWithTwoSubtopologies(SUBTOPOLOGY_ID_0, TOPIC_0, SUBTOPOLOGY_ID_1, TOPIC_1);
         when(metadata.fetch()).thenReturn(TestUtils.clusterWith(1, Map.of(TOPIC_0, 1)));

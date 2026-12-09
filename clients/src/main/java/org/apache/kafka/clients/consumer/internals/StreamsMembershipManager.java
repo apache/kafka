@@ -1527,9 +1527,9 @@ public class StreamsMembershipManager implements RequestManager {
         }
     }
 
-    private SortedSet<TopicPartition> topicPartitionsForTasks(final SortedSet<StreamsRebalanceData.TaskId> activeTasks) {
+    private SortedSet<TopicPartition> topicPartitionsForTasks(final SortedSet<StreamsRebalanceData.TaskId> tasks) {
         final SortedSet<TopicPartition> topicPartitions = new TreeSet<>(TOPIC_PARTITION_COMPARATOR);
-        activeTasks.forEach(task ->
+        tasks.forEach(task ->
             Stream.concat(
                 streamsRebalanceData.subtopologies().get(task.subtopologyId()).sourceTopics().stream(),
                 streamsRebalanceData.subtopologies().get(task.subtopologyId()).repartitionSourceTopics().keySet().stream()
