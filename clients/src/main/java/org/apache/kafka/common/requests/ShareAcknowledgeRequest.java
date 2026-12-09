@@ -47,7 +47,6 @@ public class ShareAcknowledgeRequest extends AbstractRequest {
                 data.setShareSessionEpoch(metadata.epoch());
             }
             data.setIsRenewAck(isRenewAck);
-
             data.setTopics(new ArrayList<>(acknowledgeTopics.values()));
             return new ShareAcknowledgeRequest.Builder(data);
         }
