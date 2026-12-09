@@ -596,6 +596,7 @@ final class KRaftControlRecordStateMachineTest {
         // The listener reads everything, so its cursor is now past divergenceOffset
         partitionState.updateState();
         assertEquals(divergedVoterSet, partitionState.lastVoterSet());
+        assertEquals(kraftVersion, partitionState.lastKraftVersion());
 
         // Diverging-epoch truncation, as done by KafkaRaftClient on a FETCH response
         log.truncateTo(divergenceOffset);
@@ -614,22 +615,12 @@ final class KRaftControlRecordStateMachineTest {
             ),
             newEpoch
         );
-        // One more record so the log end moves past the stale cursor
-        log.appendAsLeader(
-            MemoryRecords.withKRaftVersionRecord(
-                log.endOffset().offset(),
-                0,
-                newEpoch,
-                bufferSupplier.get(300),
-                new KRaftVersionRecord().setKRaftVersion(kraftVersion.featureLevel())
-            ),
-            newEpoch
-        );
 
         partitionState.updateState();
 
         // The VotersRecord appended by the new leader at divergenceOffset must be read
         assertEquals(newVoterSet, partitionState.lastVoterSet());
         assertEquals(Optional.of(newVoterSet), partitionState.voterSetAtOffset(divergenceOffset));
+        assertEquals(kraftVersion, partitionState.lastKraftVersion());
     }
 }
