@@ -2010,10 +2010,12 @@ class DefaultStateUpdaterTest {
         verifyMetric(metrics, standbyUpdatingTasks, value -> assertEquals(2.0, value));
         verifyMetric(metrics, activePausedTasks, value -> assertEquals(0.0, value));
         verifyMetric(metrics, standbyPausedTasks, value -> assertEquals(0.0, value));
+        verify(changelogReader, timeout(VERIFICATION_TIMEOUT).atLeast(1)).restore(tasks1234);
 
         when(topologyMetadata.isPaused()).thenReturn(true);
 
         verifyPausedTasks(activeTask1, activeTask2, standbyTask3, standbyTask4);
+        verifyUpdatingTasks();
         verifyMetric(metrics, activeRestoringTasks, value -> assertEquals(0.0, value));
         verifyMetric(metrics, standbyUpdatingTasks, value -> assertEquals(0.0, value));
         verifyMetric(metrics, activePausedTasks, value -> assertEquals(2.0, value));

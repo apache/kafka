@@ -155,19 +155,7 @@ public class TopologyMetadata {
     }
 
     public Optional<AutoOffsetResetStrategy> offsetResetStrategy(final String topic) {
-        if (builder.containsTopic(topic)) {
-            return Optional.ofNullable(builder.offsetResetStrategy(topic));
-        }
-        log.warn("Unable to look up offset reset strategy for topic {} " +
-            "as this topic does not appear in the sources of the topology\n " +
-                "This may be due to natural race condition when removing a topology but it should not " +
-                "persist or appear frequently.",
-            topic
-        );
-        // returning `null` for an Optional return type triggers spotbugs
-        // we added an exception for NP_OPTIONAL_RETURN_NULL for this method
-        // when we remove NamedTopologies, we can remove this exception
-        return null;
+        return Optional.ofNullable(builder.offsetResetStrategy(topic));
     }
 
     public Collection<String> allFullSourceTopicNames() {

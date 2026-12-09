@@ -1732,73 +1732,67 @@ public class StreamThread extends Thread implements ProcessingThread {
         for (final TopicPartition partition : partitions) {
             final Optional<AutoOffsetResetStrategy> offsetResetStrategy = topologyMetadata.offsetResetStrategy(partition.topic());
 
-            // TODO
-            // This may be null if the task we are currently processing was part of a named topology that was just removed.
-            // After named topologies are removed, we can update `topologyMetadata.offsetResetStrategy()` so it
-            // will not return null any longer, and we can remove this check
-            if (offsetResetStrategy != null) {
-                if (offsetResetStrategy.isPresent()) {
-                    final AutoOffsetResetStrategy resetPolicy = offsetResetStrategy.get();
+            if (offsetResetStrategy.isPresent()) {
+                final AutoOffsetResetStrategy resetPolicy = offsetResetStrategy.get();
 
-                    if (resetPolicy == AutoOffsetResetStrategy.NONE) {
-                        notReset.add(partition);
-                    } else if (resetPolicy == AutoOffsetResetStrategy.EARLIEST) {
-                        addToResetList(
-                            partition,
-                            seekToBeginning,
-                            "Setting topic '{}' to consume from 'earliest' offset",
-                            loggedTopics
-                        );
-                    } else if (resetPolicy == AutoOffsetResetStrategy.LATEST) {
-                        addToResetList(
-                            partition,
-                            seekToEnd,
-                            "Setting topic '{}' to consume from 'latest' offset",
-                            loggedTopics
-                        );
-                    } else if (resetPolicy.type() == AutoOffsetResetStrategy.StrategyType.BY_DURATION) {
-                        addToResetList(
-                            partition,
-                            seekByDuration,
-                            resetPolicy.duration().get(),
-                            "Setting topic '{}' to consume from 'by_duration:{}'",
-                            resetPolicy.duration().get().toString(),
-                            loggedTopics
-                        );
-                    } else {
-                        throw new IllegalStateException("Unknown reset policy " + resetPolicy);
-                    }
+                if (resetPolicy == AutoOffsetResetStrategy.NONE) {
+                    notReset.add(partition);
+                } else if (resetPolicy == AutoOffsetResetStrategy.EARLIEST) {
+                    addToResetList(
+                        partition,
+                        seekToBeginning,
+                        "Setting topic '{}' to consume from 'earliest' offset",
+                        loggedTopics
+                    );
+                } else if (resetPolicy == AutoOffsetResetStrategy.LATEST) {
+                    addToResetList(
+                        partition,
+                        seekToEnd,
+                        "Setting topic '{}' to consume from 'latest' offset",
+                        loggedTopics
+                    );
+                } else if (resetPolicy.type() == AutoOffsetResetStrategy.StrategyType.BY_DURATION) {
+                    addToResetList(
+                        partition,
+                        seekByDuration,
+                        resetPolicy.duration().get(),
+                        "Setting topic '{}' to consume from 'by_duration:{}'",
+                        resetPolicy.duration().get().toString(),
+                        loggedTopics
+                    );
                 } else {
-                    final AutoOffsetResetStrategy resetPolicy = AutoOffsetResetStrategy.fromString(originalReset);
+                    throw new IllegalStateException("Unknown reset policy " + resetPolicy);
+                }
+            } else {
+                final AutoOffsetResetStrategy resetPolicy = AutoOffsetResetStrategy.fromString(originalReset);
 
-                    if (resetPolicy == AutoOffsetResetStrategy.NONE) {
-                        notReset.add(partition);
-                    } else if (resetPolicy == AutoOffsetResetStrategy.EARLIEST) {
-                        addToResetList(
-                            partition,
-                            seekToBeginning,
-                            "No custom setting defined for topic '{}' using original config 'earliest' for offset reset",
-                            loggedTopics
-                        );
-                    } else if (resetPolicy == AutoOffsetResetStrategy.LATEST) {
-                        addToResetList(
-                            partition,
-                            seekToEnd,
-                            "No custom setting defined for topic '{}' using original config 'latest' for offset reset",
-                            loggedTopics
-                        );
-                    } else if (resetPolicy.type() == AutoOffsetResetStrategy.StrategyType.BY_DURATION) {
-                        addToResetList(
-                            partition,
-                            seekByDuration,
-                            resetPolicy.duration().get(),
-                            "No custom setting defined for topic '{}' using original config 'by_duration:{}' for offset reset",
-                            resetPolicy.duration().get().toString(),
-                            loggedTopics
-                        );
-                    } else {
-                        throw new IllegalStateException("Unknown reset policy " + resetPolicy);
-                    }
+                if (resetPolicy == AutoOffsetResetStrategy.NONE) {
+                    notReset.add(partition);
+                } else if (resetPolicy == AutoOffsetResetStrategy.EARLIEST) {
+                    addToResetList(
+                        partition,
+                        seekToBeginning,
+                        "No custom setting defined for topic '{}' using original config 'earliest' for offset reset",
+                        loggedTopics
+                    );
+                } else if (resetPolicy == AutoOffsetResetStrategy.LATEST) {
+                    addToResetList(
+                        partition,
+                        seekToEnd,
+                        "No custom setting defined for topic '{}' using original config 'latest' for offset reset",
+                        loggedTopics
+                    );
+                } else if (resetPolicy.type() == AutoOffsetResetStrategy.StrategyType.BY_DURATION) {
+                    addToResetList(
+                        partition,
+                        seekByDuration,
+                        resetPolicy.duration().get(),
+                        "No custom setting defined for topic '{}' using original config 'by_duration:{}' for offset reset",
+                        resetPolicy.duration().get().toString(),
+                        loggedTopics
+                    );
+                } else {
+                    throw new IllegalStateException("Unknown reset policy " + resetPolicy);
                 }
             }
         }
