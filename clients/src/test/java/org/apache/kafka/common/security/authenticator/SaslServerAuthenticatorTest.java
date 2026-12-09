@@ -62,10 +62,12 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.stubbing.Answer;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
+import java.nio.channels.SelectionKey;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
@@ -81,12 +83,14 @@ import javax.security.sasl.SaslServer;
 
 import static org.apache.kafka.common.security.scram.internals.ScramMechanism.SCRAM_SHA_256;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -190,6 +194,56 @@ public class SaslServerAuthenticatorTest {
                     ApiKeys.SASL_AUTHENTICATE.latestVersion());
             assertEquals(Errors.UNSUPPORTED_VERSION, response.error());
         }
+    }
+
+    @Test
+    public void testFailedAuthenticationStopsReadingAtFirstByteOfData() throws IOException {
+        String mechanism = OAuthBearerLoginModule.OAUTHBEARER_MECHANISM;
+        try (
+            MockedStatic<?> ignored = Mockito.mockStatic(Sasl.class, (Answer<SaslServer>) invocation -> mock(SaslServer.class));
+            TransportLayer transportLayer = mockTransportLayer()
+        ) {
+            SaslServerAuthenticator authenticator = failAuthentication(mechanism, transportLayer);
+
+            when(transportLayer.read(any(ByteBuffer.class))).then(invocation -> {
+                invocation.<ByteBuffer>getArgument(0).put((byte) 0);
+                return 1;
+            });
+            authenticator.authenticate();
+            authenticator.authenticate();
+            assertFalse(authenticator.complete());
+            verify(transportLayer).removeInterestOps(SelectionKey.OP_READ);
+            // Two reads each for the SaslHandshake and SaslAuthenticate requests, then one byte of data
+            verify(transportLayer, times(5)).read(any(ByteBuffer.class));
+        }
+    }
+
+    @Test
+    public void testFailedAuthenticationNoticesEndOfStream() throws IOException {
+        String mechanism = OAuthBearerLoginModule.OAUTHBEARER_MECHANISM;
+        try (
+            MockedStatic<?> ignored = Mockito.mockStatic(Sasl.class, (Answer<SaslServer>) invocation -> mock(SaslServer.class));
+            TransportLayer transportLayer = mockTransportLayer()
+        ) {
+            SaslServerAuthenticator authenticator = failAuthentication(mechanism, transportLayer);
+
+            when(transportLayer.read(any(ByteBuffer.class))).thenReturn(0, -1);
+            authenticator.authenticate();
+            assertThrows(EOFException.class, authenticator::authenticate);
+            verify(transportLayer, never()).removeInterestOps(SelectionKey.OP_READ);
+        }
+    }
+
+    private SaslServerAuthenticator failAuthentication(String mechanism, TransportLayer transportLayer) throws IOException {
+        Map<String, ?> configs = Collections.singletonMap(BrokerSecurityConfigs.SASL_ENABLED_MECHANISMS_CONFIG,
+                Collections.singletonList(mechanism));
+        SaslServerAuthenticator authenticator = setupAuthenticator(configs, transportLayer, mechanism,
+                new DefaultChannelMetadataRegistry(), new MockTime(), null, false);
+        mockRequest(saslHandshakeRequest(mechanism), transportLayer);
+        authenticator.authenticate();
+        mockRequest(saslAuthenticateRequest(), transportLayer);
+        assertThrows(IllegalSaslStateException.class, authenticator::authenticate);
+        return authenticator;
     }
 
     @Test

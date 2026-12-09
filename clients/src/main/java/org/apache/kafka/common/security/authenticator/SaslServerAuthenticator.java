@@ -70,6 +70,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.Closeable;
+import java.io.EOFException;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.nio.ByteBuffer;
@@ -148,6 +149,7 @@ public class SaslServerAuthenticator implements Authenticator {
     // buffers used in `authenticate`
     private Integer saslAuthRequestMaxReceiveSize;
     private NetworkReceive netInBuffer;
+    private ByteBuffer failedAuthenticationProbe;
     private Send netOutBuffer;
     private Send authenticationFailureSend = null;
     // flag indicating if sasl tokens are sent as Kafka SaslAuthenticate request/responses
@@ -262,6 +264,11 @@ public class SaslServerAuthenticator implements Authenticator {
             // A failed authentication stays failed while its close is delayed, even though its SaslServer is complete
             if (saslState != SaslState.FAILED && saslServer != null && saslServer.isComplete()) {
                 setSaslState(SaslState.COMPLETE);
+                return;
+            }
+
+            if (saslState == SaslState.FAILED) {
+                discardAfterFailedAuthentication();
                 return;
             }
 
@@ -401,6 +408,22 @@ public class SaslServerAuthenticator implements Authenticator {
             if (exception != null)
                 throw exception;
         }
+    }
+
+    /**
+     * A client waiting for the response to its failed authentication has nothing more to send, so this reads one byte
+     * at a time to notice it disconnecting, and stops reading at the first byte of data rather than read and discard it.
+     */
+    private void discardAfterFailedAuthentication() throws IOException {
+        netInBuffer = null;
+        if (failedAuthenticationProbe == null)
+            failedAuthenticationProbe = ByteBuffer.allocate(1);
+        else if (!failedAuthenticationProbe.hasRemaining())
+            return;
+        if (transportLayer.read(failedAuthenticationProbe) < 0)
+            throw new EOFException();
+        if (!failedAuthenticationProbe.hasRemaining())
+            transportLayer.removeInterestOps(SelectionKey.OP_READ);
     }
 
     private boolean flushNetOutBufferAndUpdateInterestOps() throws IOException {
