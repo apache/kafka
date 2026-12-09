@@ -21,7 +21,6 @@ import java.nio.channels.FileChannel
 import java.nio.channels.OverlappingFileLockException
 import java.nio.file.{Files, Path, StandardOpenOption}
 import java.util.Properties
-import java.util.concurrent.CompletableFuture
 import kafka.server.{DynamicBrokerConfig, KafkaConfig}
 import kafka.tools.TestRaftServer.ByteArraySerde
 import kafka.utils.TestUtils
@@ -109,7 +108,7 @@ class RaftManagerTest {
       new Metrics(Time.SYSTEM),
       _ => {},
       Option.empty,
-      CompletableFuture.completedFuture(QuorumConfig.parseVoterConnections(config.quorumConfig.voters)),
+      QuorumConfig.parseVoterConnections(config.quorumConfig.voters),
       QuorumConfig.parseBootstrapServers(config.quorumConfig.bootstrapServers),
       endpoints,
       mock(classOf[FaultHandler])

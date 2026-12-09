@@ -18,7 +18,6 @@ package kafka.server
 
 import java.io.File
 import java.nio.file.Path
-import java.util.concurrent.CompletableFuture
 import kafka.utils.{Logging, Mx4jLoader}
 import org.apache.kafka.common.config.{ConfigDef, ConfigResource}
 import org.apache.kafka.common.internals.Topic
@@ -67,7 +66,7 @@ class KafkaRaftServer(
     metaPropsEnsemble,
     time,
     metrics,
-    CompletableFuture.completedFuture(QuorumConfig.parseVoterConnections(config.quorumConfig.voters)),
+    QuorumConfig.parseVoterConnections(config.quorumConfig.voters),
     QuorumConfig.parseBootstrapServers(config.quorumConfig.bootstrapServers),
     new StandardFaultHandlerFactory(),
     ServerSocketFactory.INSTANCE,
