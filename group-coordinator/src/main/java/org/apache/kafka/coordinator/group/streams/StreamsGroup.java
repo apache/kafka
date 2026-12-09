@@ -1353,10 +1353,7 @@ public class StreamsGroup implements Group {
             currentTasksProcessId.compute(subtopologyId, (__, partitionsOrNull) -> {
                 if (partitionsOrNull != null) {
                     assignedPartitions.forEach(partitionId -> {
-                        if (!partitionsOrNull.containsKey(partitionId)) {
-                            log.debug("[GroupId {}] Cannot remove the process ID {} from task {}_{} because the task is " +
-                                    "not owned by this process ID", groupId, processIdToRemove, subtopologyId, partitionId);
-                        } else  if (partitionsOrNull.get(partitionId).contains(processIdToRemove)) {
+                        if (partitionsOrNull.containsKey(partitionId) && partitionsOrNull.get(partitionId).contains(processIdToRemove)) {
                             // The sets stored in these maps must not be mutated in place:
                             // snapshot rollback restores map entries, not changes to the sets themselves.
                             // To update a set, create a copy and replace the map entry.
