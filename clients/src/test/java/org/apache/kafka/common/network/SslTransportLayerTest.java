@@ -2112,11 +2112,15 @@ public class SslTransportLayerTest {
         verifyHandshakeWithListenerNamedGroupsOverride("X25519MLKEM768");
     }
 
-    static boolean supportsHybridNamedGroup() {
-        // Cover the JDK 25 backport used by CI and JDKs that include JEP 527.
-        Runtime.Version version = Runtime.version();
-        return SslNamedGroupsUtils.supportsNamedGroups()
-                && (version.feature() >= 27 || (version.feature() == 25 && version.update() >= 5));
+    static boolean supportsHybridNamedGroup() throws Exception {
+        if (!SslNamedGroupsUtils.supportsNamedGroups()) {
+            return false;
+        }
+        SSLContext context = SSLContext.getInstance("TLSv1.3");
+        context.init(null, null, null);
+        String[] groups = (String[]) SSLParameters.class.getMethod("getNamedGroups")
+                .invoke(context.getSupportedSSLParameters());
+        return groups != null && Arrays.asList(groups).contains("X25519MLKEM768");
     }
 
     private void verifyHandshakeWithListenerNamedGroupsOverride(String group) throws Exception {
