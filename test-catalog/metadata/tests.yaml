@@ -507,12 +507,14 @@ org.apache.kafka.image.FeaturesImageTest:
 - testImage3RoundTrip
 org.apache.kafka.image.ImageDowngradeTest:
 - testDirectoryAssignmentState
+- testMirrorTopicState
 - testPreZkMigrationSupportVersion
 org.apache.kafka.image.MetadataImageTest:
 - testApplyDelta1
 - testEmptyImageRoundTrip
 - testImage1RoundTrip
 - testImage2RoundTrip
+- testMirrorTopicRoundTrip
 org.apache.kafka.image.MetadataVersionChangeTest:
 - testConstructorThrowsExceptionWhenBothVersionsAreNull
 - testConstructorThrowsExceptionWhenNewVersionIsNull
@@ -537,6 +539,12 @@ org.apache.kafka.image.ScramImageTest:
 - testImage1RoundTrip
 - testImage1withInvalidIBP
 - testImage2RoundTrip
+org.apache.kafka.image.TopicImageTest:
+- testBoundMirrorValidation
+- testDefaultLossHandlerAllowsTopicWithoutMirrorBeforeMirrorSupport
+- testDefaultLossHandlerThrowsForMirroredTopicBeforeMirrorSupport
+- testWriteMirroredTopic
+- testWriteTopicWithoutMirrorHasNoLoss
 org.apache.kafka.image.TopicsImageTest:
 - testApplyDelta1
 - testBasicLocalChanges
@@ -550,8 +558,23 @@ org.apache.kafka.image.TopicsImageTest:
 - testImage1RoundTrip
 - testImage2RoundTrip
 - testLocalReassignmentChanges
+- testMirrorTopicDesiredStateCannotBeFailed
+- testMirrorTopicDesiredStateChange
+- testMirrorTopicDisassociation
+- testMirrorTopicDisassociationWithInvalidDesiredState
+- testMirrorTopicStateChangeAfterCreatedTopicDeleted
+- testMirrorTopicStateChangeAfterRecreatingMirroredTopic
+- testMirrorTopicStateChangeAfterTopicRecreated
+- testMirrorTopicStateChangeLastRecordWins
+- testMirrorTopicStateChangeOnDeletedTopic
+- testMirrorTopicStateChangeOnExistingTopic
+- testMirrorTopicStateChangeOnNewTopic
+- testMirrorTopicStateChangeOnNonExistingTopic
+- testMirrorTopicStateChangeThenTopicDeleted
+- testMirrorTopicStateChangeWithUnchangedStateReported
 - testPartitionReplicas
 - testPartitionReplicasWithEmptyImage
+- testSnapshotClearsMirrorTopicAssociation
 - testTopicDeltaElectionStatsWithEmptyImage
 - testTopicDeltaElectionStatsWithNonEmptyImage
 - testTopicIdToNameView
@@ -638,10 +661,12 @@ org.apache.kafka.image.node.ScramCredentialDataNodeTest:
 - testPrintRedacted
 - testPrintUnredacted
 org.apache.kafka.image.node.TopicImageNodeTest:
+- testChildMirror
 - testChildNames
 - testChildPartitionId
 - testChildPartitionIdNull
 - testIdChild
+- testMirrorChildNames
 - testNameChild
 - testUnknownChild
 org.apache.kafka.image.node.printer.MetadataNodeRedactionCriteriaTest:
