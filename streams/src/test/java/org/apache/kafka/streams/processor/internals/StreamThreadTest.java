@@ -5494,7 +5494,9 @@ public class StreamThreadTest {
         consumer.seek(t1p1, 99L);
         consumer.seek(t1p2, 99L);
         listener.onTasksAssigned(new StreamsRebalanceData.Assignment(
-            Set.of(revokedId, retainedId), emptySet(), emptySet(), true));
+            Set.of(revokedId, retainedId), emptySet(), emptySet(),
+            Set.of(t1p1, t1p2), emptySet(), emptySet(),
+            0L, true, true));
         assertTrue(runUntilTimeoutOrCondition(() -> runOnce(false), () -> thread.state() == State.RUNNING));
 
         // Establish a successful transaction with committed next offset 100 for both tasks.
@@ -5545,7 +5547,9 @@ public class StreamThreadTest {
         assertEquals(commitTimeout ? 100L : 110L, consumer.committed(Set.of(t1p2)).get(t1p2).offset());
         assertEquals(110L, consumer.position(t1p2));
         listener.onTasksAssigned(new StreamsRebalanceData.Assignment(
-            Set.of(retainedId), emptySet(), emptySet(), true));
+            Set.of(retainedId), emptySet(), emptySet(),
+            Set.of(t1p2), emptySet(), emptySet(),
+            1L, true, true));
         assertTrue(runUntilTimeoutOrCondition(() -> runOnce(false), () -> thread.state() == State.RUNNING));
         final Task retainedAfter = thread.taskManager().activeTaskMap().get(task2);
         assertEquals(Task.State.RUNNING, retainedAfter.state());
