@@ -177,6 +177,21 @@ public class ConnectorValidationIntegrationTest {
     }
 
     @Test
+    public void testSinkConnectorDeadLetterQueueTopicWithInvalidTopicsRegex() throws InterruptedException {
+        Map<String, String> config = defaultSinkConnectorProps();
+        config.put(TOPICS_REGEX_CONFIG, "r[");
+        config.put(DLQ_TOPIC_NAME_CONFIG, "ruh.roh");
+        config.remove(TOPICS_CONFIG);
+        connect.assertions().assertExactlyNumErrorsOnConnectorConfigValidation(
+                config.get(CONNECTOR_CLASS_CONFIG),
+                config,
+                1,
+                "Sink connector config should fail preflight validation when topics regex is invalid and a DLQ topic is set",
+                0
+        );
+    }
+
+    @Test
     public void testSinkConnectorDefaultGroupIdConflictsWithWorkerGroupId() throws InterruptedException {
         Map<String, String> config = defaultSinkConnectorProps();
         // Combined with the logic in SinkUtils::consumerGroupId, this should conflict with the worker group ID
