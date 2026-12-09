@@ -18,25 +18,47 @@ package org.apache.kafka.streams.state.internals;
 
 import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.kstream.Windowed;
+import org.apache.kafka.streams.kstream.internals.TimeWindow;
+import org.apache.kafka.streams.state.KeyValueIterator;
 import org.apache.kafka.streams.state.ReadOnlyWindowStore;
 import org.apache.kafka.streams.state.WindowStore;
+import org.apache.kafka.streams.state.WindowStoreIterator;
 
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.function.Function;
+import java.util.stream.Stream;
 
 import static org.apache.kafka.streams.state.TimestampedBytesStore.convertToTimestampedFormat;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 public class WindowToTimestampedWindowByteStoreAdapterTest {
+
+    private static final Bytes KEY = Bytes.wrap("key".getBytes(StandardCharsets.UTF_8));
+    private static final Instant FROM = Instant.ofEpochMilli(10L);
+    private static final Instant TO = Instant.ofEpochMilli(20L);
+    private static final byte[] PLAIN_VALUE = "value".getBytes(StandardCharsets.UTF_8);
 
     @Mock
     private WindowStore<Bytes, byte[]> mockStore;
@@ -58,5 +80,73 @@ public class WindowToTimestampedWindowByteStoreAdapterTest {
         assertNotSame(adapter, view);
         assertArrayEquals(convertToTimestampedFormat(committedPlain), view.fetch(key, 10L));
         verify(mockStore).readOnly(IsolationLevel.READ_COMMITTED);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void shouldConvertReadOnlyWindowIteratorValues(final boolean backward) {
+        when(mockStore.persistent()).thenReturn(true);
+        final WindowToTimestampedWindowByteStoreAdapter adapter = new WindowToTimestampedWindowByteStoreAdapter(mockStore);
+        final ReadOnlyWindowStore<Bytes, byte[]> innerView = mock(ReadOnlyWindowStore.class);
+        final WindowStoreIterator<byte[]> innerIterator = mock(WindowStoreIterator.class);
+        final Function<ReadOnlyWindowStore<Bytes, byte[]>, WindowStoreIterator<byte[]>> accessor = backward
+            ? view -> view.backwardFetch(KEY, FROM, TO) : view -> view.fetch(KEY, FROM, TO);
+        when(mockStore.readOnly(IsolationLevel.READ_COMMITTED)).thenReturn(innerView);
+        when(accessor.apply(innerView)).thenReturn(innerIterator);
+        when(innerIterator.hasNext()).thenReturn(true, true, false);
+        when(innerIterator.peekNextKey()).thenReturn(10L);
+        when(innerIterator.next()).thenReturn(KeyValue.pair(10L, PLAIN_VALUE), KeyValue.pair(10L, null));
+
+        assertConvertsIterator(accessor.apply(adapter.readOnly(IsolationLevel.READ_COMMITTED)), 10L);
+        verify(innerIterator).close();
+        verify(mockStore).readOnly(IsolationLevel.READ_COMMITTED);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("readOnlyViewAccessors")
+    public void shouldConvertReadOnlyKeyValueIteratorValues(final ReadOnlyViewAccessor accessor) {
+        when(mockStore.persistent()).thenReturn(true);
+        final WindowToTimestampedWindowByteStoreAdapter adapter = new WindowToTimestampedWindowByteStoreAdapter(mockStore);
+        final ReadOnlyWindowStore<Bytes, byte[]> innerView = mock(ReadOnlyWindowStore.class);
+        final KeyValueIterator<Windowed<Bytes>, byte[]> innerIterator = mock(KeyValueIterator.class);
+        final Windowed<Bytes> key = new Windowed<>(KEY, new TimeWindow(10L, 20L));
+        when(mockStore.readOnly(IsolationLevel.READ_COMMITTED)).thenReturn(innerView);
+        when(accessor.apply(innerView)).thenReturn(innerIterator);
+        when(innerIterator.hasNext()).thenReturn(true, true, false);
+        when(innerIterator.peekNextKey()).thenReturn(key);
+        when(innerIterator.next()).thenReturn(KeyValue.pair(key, PLAIN_VALUE), KeyValue.pair(key, null));
+
+        assertConvertsIterator(accessor.apply(adapter.readOnly(IsolationLevel.READ_COMMITTED)), key);
+        verify(innerIterator).close();
+        verify(mockStore).readOnly(IsolationLevel.READ_COMMITTED);
+    }
+
+    private <K> void assertConvertsIterator(final KeyValueIterator<K, byte[]> iterator, final K key) {
+        try (iterator) {
+            assertTrue(iterator.hasNext());
+            assertEquals(key, iterator.peekNextKey());
+            final KeyValue<K, byte[]> entry = iterator.next();
+            assertEquals(key, entry.key);
+            assertArrayEquals(convertToTimestampedFormat(PLAIN_VALUE), entry.value);
+            assertTrue(iterator.hasNext());
+            assertNull(iterator.next().value);
+            assertFalse(iterator.hasNext());
+        }
+    }
+
+    private static Stream<Arguments> readOnlyViewAccessors() {
+        return Stream.of(
+            Arguments.of(Named.of("keyRangeFetch", (ReadOnlyViewAccessor) view -> view.fetch(KEY, KEY, FROM, TO))),
+            Arguments.of(Named.of("keyRangeBackwardFetch", (ReadOnlyViewAccessor) view -> view.backwardFetch(KEY, KEY, FROM, TO))),
+            Arguments.of(Named.of("fetchAll", (ReadOnlyViewAccessor) view -> view.fetchAll(FROM, TO))),
+            Arguments.of(Named.of("backwardFetchAll", (ReadOnlyViewAccessor) view -> view.backwardFetchAll(FROM, TO))),
+            Arguments.of(Named.of("all", (ReadOnlyViewAccessor) ReadOnlyWindowStore::all)),
+            Arguments.of(Named.of("backwardAll", (ReadOnlyViewAccessor) ReadOnlyWindowStore::backwardAll))
+        );
+    }
+
+    @FunctionalInterface
+    private interface ReadOnlyViewAccessor {
+        KeyValueIterator<Windowed<Bytes>, byte[]> apply(ReadOnlyWindowStore<Bytes, byte[]> view);
     }
 }

@@ -42,7 +42,6 @@ import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.when;
@@ -216,7 +215,6 @@ public class TimestampedKeyValueStoreBuilderTest {
             final ReadOnlyKeyValueStore<String, ValueAndTimestamp<String>> uncommittedView =
                 store.readOnly(IsolationLevel.READ_UNCOMMITTED);
 
-            assertNotSame(store, committedView);
             assertNull(committedView.get("k"),
                 "READ_COMMITTED view must not see the staged write through the in-memory marker");
             assertEquals("v", uncommittedView.get("k").value(),

@@ -36,8 +36,12 @@ import org.apache.kafka.streams.state.ReadOnlySessionStore;
 import org.apache.kafka.streams.state.SessionStore;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -46,10 +50,12 @@ import org.mockito.quality.Strictness;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.apache.kafka.streams.state.HeadersBytesStore.convertToHeaderFormat;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -382,5 +388,45 @@ public class SessionToHeadersStoreAdapterTest {
         final KeyValueIterator<Windowed<Bytes>, byte[]> result =
             adapter.findSessions(KEY, Instant.ofEpochMilli(10L), Instant.ofEpochMilli(20L));
         assertAddsEmptyHeaders(result);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("readOnlyViewAccessors")
+    public void shouldConvertReadOnlyIteratorValues(final ReadOnlyViewAccessor accessor) {
+        final ReadOnlySessionStore<Bytes, byte[]> innerView = mock(ReadOnlySessionStore.class);
+        final KeyValueIterator<Windowed<Bytes>, byte[]> innerIterator = mock(KeyValueIterator.class);
+        when(innerStore.readOnly(IsolationLevel.READ_COMMITTED)).thenReturn(innerView);
+        when(accessor.apply(innerView)).thenReturn(innerIterator);
+        when(innerIterator.hasNext()).thenReturn(true, true, false);
+        when(innerIterator.peekNextKey()).thenReturn(SESSION_KEY);
+        when(innerIterator.next()).thenReturn(KeyValue.pair(SESSION_KEY, RAW_VALUE), KeyValue.pair(SESSION_KEY, null));
+
+        try (final KeyValueIterator<Windowed<Bytes>, byte[]> iterator = accessor.apply(adapter.readOnly(IsolationLevel.READ_COMMITTED))) {
+            assertEquals(SESSION_KEY, iterator.peekNextKey());
+            assertAddsEmptyHeaders(iterator);
+            assertTrue(iterator.hasNext());
+            assertNull(iterator.next().value);
+            assertFalse(iterator.hasNext());
+        }
+        verify(innerIterator).close();
+        verify(innerStore).readOnly(IsolationLevel.READ_COMMITTED);
+    }
+
+    private static Stream<Arguments> readOnlyViewAccessors() {
+        return Stream.of(
+            Arguments.of(Named.of("findSessions", (ReadOnlyViewAccessor) view -> view.findSessions(KEY, 10L, 20L))),
+            Arguments.of(Named.of("backwardFindSessions", (ReadOnlyViewAccessor) view -> view.backwardFindSessions(KEY, 10L, 20L))),
+            Arguments.of(Named.of("keyRangeFindSessions", (ReadOnlyViewAccessor) view -> view.findSessions(KEY_FROM, KEY_TO, 10L, 20L))),
+            Arguments.of(Named.of("keyRangeBackwardFindSessions", (ReadOnlyViewAccessor) view -> view.backwardFindSessions(KEY_FROM, KEY_TO, 10L, 20L))),
+            Arguments.of(Named.of("fetch", (ReadOnlyViewAccessor) view -> view.fetch(KEY))),
+            Arguments.of(Named.of("backwardFetch", (ReadOnlyViewAccessor) view -> view.backwardFetch(KEY))),
+            Arguments.of(Named.of("keyRangeFetch", (ReadOnlyViewAccessor) view -> view.fetch(KEY_FROM, KEY_TO))),
+            Arguments.of(Named.of("keyRangeBackwardFetch", (ReadOnlyViewAccessor) view -> view.backwardFetch(KEY_FROM, KEY_TO)))
+        );
+    }
+
+    @FunctionalInterface
+    private interface ReadOnlyViewAccessor {
+        KeyValueIterator<Windowed<Bytes>, byte[]> apply(ReadOnlySessionStore<Bytes, byte[]> view);
     }
 }
