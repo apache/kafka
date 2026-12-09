@@ -1011,6 +1011,106 @@ public abstract class AbstractStickyAssignorTest {
 
     @ParameterizedTest(name = TEST_NAME_WITH_RACK_CONFIG)
     @EnumSource(RackConfig.class)
+    public void testOwnedPartitionsWithNonexistentPartitionIdsAreIgnoredEqualSubscription(RackConfig rackConfig) {
+        initializeRacks(rackConfig);
+        // topic1 has 1 partition (like "a"); topic2 has 4 (like "b")
+        Map<String, List<PartitionInfo>> partitionsPerTopic = new HashMap<>();
+        partitionsPerTopic.put(topic1, partitionInfos(topic1, 1));
+        partitionsPerTopic.put(topic2, partitionInfos(topic2, 4));
+
+        List<String> subscribedTopics = topics(topic1, topic2);
+        // C2 claims topic1-1 which does not exist (topic1 only has partition 0)
+        TopicPartition nonexistentOwnedPartition = tp(topic1, 1);
+        subscriptions.put(consumer1, buildSubscriptionV2Above(
+            subscribedTopics,
+            partitions(tp(topic1, 0), tp(topic2, 0), tp(topic2, 2)),
+            generationId, 0));
+        subscriptions.put(consumer2, buildSubscriptionV2Above(
+            subscribedTopics,
+            partitions(nonexistentOwnedPartition, tp(topic2, 1), tp(topic2, 3)),
+            generationId, 1));
+
+        // Without the fix this throws IllegalStateException from the constrained assignor.
+        Map<String, List<TopicPartition>> assignment = assignor.assignPartitions(partitionsPerTopic, subscriptions);
+
+        for (List<TopicPartition> assigned : assignment.values()) {
+            assertFalse(assigned.contains(nonexistentOwnedPartition),
+                "Nonexistent owned partition should not appear in the assignment: " + assignment);
+            for (TopicPartition tp : assigned) {
+                List<PartitionInfo> partitions = partitionsPerTopic.get(tp.topic());
+                assertTrue(partitions != null && tp.partition() < partitions.size(),
+                    "Assigned partition does not exist in metadata: " + tp + "; assignment=" + assignment);
+            }
+        }
+    }
+
+    @ParameterizedTest(name = TEST_NAME_WITH_RACK_CONFIG)
+    @EnumSource(RackConfig.class)
+    public void testOwnedPartitionsWithNonexistentPartitionIdsAreIgnoredEqualSubscriptionWithExtraMembers(RackConfig rackConfig) {
+        initializeRacks(rackConfig);
+        Map<String, List<PartitionInfo>> partitionsPerTopic = new HashMap<>();
+        partitionsPerTopic.put(topic1, partitionInfos(topic1, 1));
+        partitionsPerTopic.put(topic2, partitionInfos(topic2, 4));
+
+        List<String> subscribedTopics = topics(topic1, topic2);
+        TopicPartition nonexistentOwnedPartition = tp(topic1, 1);
+        subscriptions.put(consumer1, buildSubscriptionV2Above(
+            subscribedTopics,
+            partitions(tp(topic1, 0), tp(topic2, 0), tp(topic2, 2)),
+            generationId, 0));
+        subscriptions.put(consumer2, buildSubscriptionV2Above(
+            subscribedTopics,
+            partitions(nonexistentOwnedPartition, tp(topic2, 1), tp(topic2, 3)),
+            generationId, 1));
+        subscriptions.put(consumer3, buildSubscriptionV2Above(
+            subscribedTopics, Collections.emptyList(), generationId, 2));
+        subscriptions.put(consumer4, buildSubscriptionV2Above(
+            subscribedTopics, Collections.emptyList(), generationId, 3));
+
+        Map<String, List<TopicPartition>> assignment = assignor.assignPartitions(partitionsPerTopic, subscriptions);
+
+        Set<TopicPartition> seen = new HashSet<>();
+        for (List<TopicPartition> assigned : assignment.values()) {
+            assertFalse(assigned.contains(nonexistentOwnedPartition),
+                "Nonexistent owned partition should not appear in the assignment: " + assignment);
+            for (TopicPartition tp : assigned) {
+                assertTrue(seen.add(tp),
+                    "Partition assigned to more than one member: " + tp + "; assignment=" + assignment);
+            }
+        }
+    }
+
+    @ParameterizedTest(name = TEST_NAME_WITH_RACK_CONFIG)
+    @EnumSource(RackConfig.class)
+    public void testNonexistentOwnedPartitionsIgnoredWithUnequalSubscriptions(RackConfig rackConfig) {
+        initializeRacks(rackConfig);
+        Map<String, List<PartitionInfo>> partitionsPerTopic = new HashMap<>();
+        partitionsPerTopic.put(topic1, partitionInfos(topic1, 2));
+        partitionsPerTopic.put(topic2, partitionInfos(topic2, 1));
+        TopicPartition nonexistentOwnedPartition = tp(topic2, 1);
+        subscriptions.put(consumer1, buildSubscriptionV2Above(
+            topics(topic1),
+            partitions(tp(topic1, 0), tp(topic1, 1)),
+            generationId, 0));
+        subscriptions.put(consumer2, buildSubscriptionV2Above(
+            topics(topic1, topic2),
+            partitions(tp(topic2, 0), nonexistentOwnedPartition),
+            generationId, 1));
+
+        Map<String, List<TopicPartition>> assignment = assignor.assignPartitions(partitionsPerTopic, subscriptions);
+
+        Set<TopicPartition> seen = new HashSet<>();
+        for (List<TopicPartition> assigned : assignment.values()) {
+            assertFalse(assigned.contains(nonexistentOwnedPartition),
+                "Nonexistent owned partition should not appear in the assignment: " + assignment);
+            for (TopicPartition tp : assigned) {
+                assertTrue(seen.add(tp), "Partition assigned to more than one member: " + tp + "; assignment=" + assignment);
+            }
+        }
+    }
+
+    @ParameterizedTest(name = TEST_NAME_WITH_RACK_CONFIG)
+    @EnumSource(RackConfig.class)
     public void testAssignmentUpdatedForDeletedTopic(RackConfig rackConfig) {
         initializeRacks(rackConfig);
         Map<String, List<PartitionInfo>> partitionsPerTopic = new HashMap<>();
