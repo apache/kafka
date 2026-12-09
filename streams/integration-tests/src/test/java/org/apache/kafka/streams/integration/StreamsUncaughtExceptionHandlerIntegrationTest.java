@@ -66,9 +66,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import static java.util.Arrays.asList;
 import static org.apache.kafka.common.utils.Utils.mkEntry;
@@ -82,6 +85,7 @@ import static org.apache.kafka.streams.integration.utils.IntegrationTestUtils.st
 import static org.apache.kafka.streams.utils.TestUtils.safeUniqueTestName;
 import static org.apache.kafka.streams.utils.TestUtils.waitForApplicationState;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 @Tag("integration")
@@ -363,12 +367,29 @@ public class StreamsUncaughtExceptionHandlerIntegrationTest {
 
         final Topology topology = builder.build();
         final MockTime time = new MockTime(0L);
-        
-        try (final KafkaStreams kafkaStreams1 = new KafkaStreams(topology, properties, time);
-             final KafkaStreams kafkaStreams2 = new KafkaStreams(topology, properties, time);
+
+        // distinct client ids let us tell the two clients apart in the log prefix
+        final Properties properties1 = new Properties();
+        properties1.putAll(properties);
+        properties1.put(StreamsConfig.CLIENT_ID_CONFIG, "client1");
+        final Properties properties2 = new Properties();
+        properties2.putAll(properties);
+        properties2.put(StreamsConfig.CLIENT_ID_CONFIG, "client2");
+
+        // the client whose thread failed and requested the shutdown
+        final AtomicReference<String> requester = new AtomicReference<>();
+
+        try (final KafkaStreams kafkaStreams1 = new KafkaStreams(topology, properties1, time);
+             final KafkaStreams kafkaStreams2 = new KafkaStreams(topology, properties2, time);
              final LogCaptureAppender logCaptureAppender = LogCaptureAppender.createAndRegister()) {
-            kafkaStreams1.setUncaughtExceptionHandler(exception -> SHUTDOWN_APPLICATION);
-            kafkaStreams2.setUncaughtExceptionHandler(exception -> SHUTDOWN_APPLICATION);
+            kafkaStreams1.setUncaughtExceptionHandler(exception -> {
+                requester.set("client1");
+                return SHUTDOWN_APPLICATION;
+            });
+            kafkaStreams2.setUncaughtExceptionHandler(exception -> {
+                requester.set("client2");
+                return SHUTDOWN_APPLICATION;
+            });
             logCaptureAppender.setClassLogger(StreamThread.class, Level.WARN);
 
             startApplicationAndWaitUntilRunning(asList(kafkaStreams1, kafkaStreams2));
@@ -377,9 +398,20 @@ public class StreamsUncaughtExceptionHandlerIntegrationTest {
             waitForApplicationState(asList(kafkaStreams1, kafkaStreams2), KafkaStreams.State.ERROR, DEFAULT_DURATION);
 
             assertEquals(1, processorValueCollector.size());
+
+            final List<String> shutdownWarnings = logCaptureAppender.getMessages(Level.WARN).stream()
+                .filter(msg -> msg.contains("Detected that shutdown was requested"))
+                .collect(Collectors.toList());
+            // the other client may also log the warning once per thread if it loops again before its asynchronous
+            // shutdown completes, so only the client that requested the shutdown is guaranteed to log it exactly once
             assertEquals(1L,
-                logCaptureAppender.getMessages(Level.WARN).stream().filter(msg -> msg.contains("Detected that shutdown was requested")).count(),
-                "Shutdown warning log message should be exported exactly once");
+                shutdownWarnings.stream().filter(msg -> msg.contains("stream-thread [" + requester.get() + "-StreamThread-")).count(),
+                "Shutdown warning log message should be exported exactly once by the client that requested the shutdown");
+            // the warning is throttled per thread and time doesn't advance, so no thread on any client may log it more than once
+            final Map<String, Long> warningsPerThread = shutdownWarnings.stream()
+                .collect(Collectors.groupingBy(msg -> msg.substring(0, msg.indexOf(']') + 1), Collectors.counting()));
+            assertTrue(warningsPerThread.values().stream().allMatch(count -> count == 1L),
+                "Shutdown warning log message should be exported at most once per thread, but got " + warningsPerThread);
         }
     }
 
