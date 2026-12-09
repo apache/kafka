@@ -48,7 +48,7 @@ import static org.mockito.Mockito.verify;
 
 public class ApplicationEventHandlerTest {
     private final Time time = new MockTime();
-    private final int initializationTimeoutMs = 50;
+    private final int initializationTimeoutMs = 500;
     private final BlockingQueue<ApplicationEvent> applicationEventsQueue =  new LinkedBlockingQueue<>();
     private final ApplicationEventProcessor applicationEventProcessor = mock(ApplicationEventProcessor.class);
     private final NetworkClientDelegate networkClientDelegate = mock(NetworkClientDelegate.class);
@@ -82,6 +82,7 @@ public class ApplicationEventHandlerTest {
         RuntimeException rootFailure = new RuntimeException("root failure");
         KafkaException error = assertInitializeResourcesError(
             KafkaException.class,
+            initializationTimeoutMs,
             () -> {
                 throw rootFailure;
             }
@@ -91,10 +92,12 @@ public class ApplicationEventHandlerTest {
 
     @Test
     public void testDelayInInitializeResources() {
+        int shortInitializationTimeoutMs = 50;
         assertInitializeResourcesError(
             TimeoutException.class,
+            shortInitializationTimeoutMs,
             () -> {
-                long delayMs = initializationTimeoutMs * 2;
+                long delayMs = shortInitializationTimeoutMs * 2;
                 org.apache.kafka.common.utils.Utils.sleep(delayMs);
                 return networkClientDelegate;
             }
@@ -104,7 +107,7 @@ public class ApplicationEventHandlerTest {
     @Test
     public void testInterruptInInitializeResources() {
         Thread.currentThread().interrupt();
-        assertInitializeResourcesError(InterruptException.class, () -> networkClientDelegate);
+        assertInitializeResourcesError(InterruptException.class, initializationTimeoutMs, () -> networkClientDelegate);
     }
 
     @Test
@@ -131,13 +134,14 @@ public class ApplicationEventHandlerTest {
     }
 
     private <T extends Throwable> T assertInitializeResourcesError(Class<T> exceptionClass,
+                                                                   int timeoutMs,
                                                                    Supplier<NetworkClientDelegate> networkClientDelegateSupplier) {
         try (Metrics metrics = new Metrics();
              AsyncConsumerMetrics asyncConsumerMetrics = spy(new AsyncConsumerMetrics(metrics, "test-group"))) {
             return assertThrows(exceptionClass, () -> new ApplicationEventHandler(
                 new LogContext(),
                 time,
-                initializationTimeoutMs,
+                timeoutMs,
                 applicationEventsQueue,
                 applicationEventReaper,
                 () -> applicationEventProcessor,
