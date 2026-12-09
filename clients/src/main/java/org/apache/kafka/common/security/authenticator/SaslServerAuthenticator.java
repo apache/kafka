@@ -418,12 +418,18 @@ public class SaslServerAuthenticator implements Authenticator {
         netInBuffer = null;
         if (failedAuthenticationProbe == null)
             failedAuthenticationProbe = ByteBuffer.allocate(1);
-        else if (!failedAuthenticationProbe.hasRemaining())
-            return;
-        if (transportLayer.read(failedAuthenticationProbe) < 0)
-            throw new EOFException();
-        if (!failedAuthenticationProbe.hasRemaining())
+        if (failedAuthenticationProbe.hasRemaining()) {
+            if (transportLayer.read(failedAuthenticationProbe) < 0)
+                throw new EOFException();
+            if (failedAuthenticationProbe.hasRemaining())
+                return;
             transportLayer.removeInterestOps(SelectionKey.OP_READ);
+        }
+        // Data an SSL transport decrypted past that byte would have the Selector process this channel on every poll. A
+        // read into the full buffer clears that without reading the socket, so only an end of stream stays buffered.
+        transportLayer.read(failedAuthenticationProbe);
+        if (transportLayer.hasBytesBuffered())
+            throw new EOFException();
     }
 
     private boolean flushNetOutBufferAndUpdateInterestOps() throws IOException {

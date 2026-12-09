@@ -69,6 +69,7 @@ import java.nio.Buffer;
 import java.nio.ByteBuffer;
 import java.nio.channels.SelectionKey;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -205,16 +206,21 @@ public class SaslServerAuthenticatorTest {
         ) {
             SaslServerAuthenticator authenticator = failAuthentication(mechanism, transportLayer);
 
+            List<Integer> readSizes = new ArrayList<>();
             when(transportLayer.read(any(ByteBuffer.class))).then(invocation -> {
-                invocation.<ByteBuffer>getArgument(0).put((byte) 0);
+                ByteBuffer buffer = invocation.getArgument(0);
+                readSizes.add(buffer.remaining());
+                if (!buffer.hasRemaining())
+                    return 0;
+                buffer.put((byte) 0);
                 return 1;
             });
             authenticator.authenticate();
             authenticator.authenticate();
             assertFalse(authenticator.complete());
             verify(transportLayer).removeInterestOps(SelectionKey.OP_READ);
-            // Two reads each for the SaslHandshake and SaslAuthenticate requests, then one byte of data
-            verify(transportLayer, times(5)).read(any(ByteBuffer.class));
+            // One byte of data, then only reads that clear what the transport has buffered
+            assertEquals(List.of(1, 0, 0), readSizes);
         }
     }
 
