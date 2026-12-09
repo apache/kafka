@@ -22,7 +22,6 @@ import org.apache.kafka.common.metrics.Quota;
 import org.apache.kafka.common.metrics.QuotaViolationException;
 import org.apache.kafka.common.metrics.Sensor;
 import org.apache.kafka.common.metrics.stats.Rate;
-import org.apache.kafka.common.metrics.stats.WindowedSum;
 import org.apache.kafka.server.quota.QuotaUtils;
 
 import org.openjdk.jmh.annotations.Benchmark;
