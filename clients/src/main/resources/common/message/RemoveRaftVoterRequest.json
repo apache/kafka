@@ -31,6 +31,6 @@
     { "name": "VoterId", "type": "int32", "versions": "0+",
       "about": "The replica id of the voter getting removed from the topic partition." },
     { "name": "VoterDirectoryId", "type": "uuid", "versions": "0+",
-      "about": "The directory id of the voter getting removed from the topic partition." }
+      "about": "The directory id of the voter getting removed from the topic partition. Starting with version 1, ZERO_UUID means the leader derives it from the current voter set." }
   ]
 }

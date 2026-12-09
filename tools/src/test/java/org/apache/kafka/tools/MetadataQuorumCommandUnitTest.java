@@ -45,6 +45,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -410,6 +411,7 @@ public class MetadataQuorumCommandUnitTest {
                 null, false, true));
         assertTrue(e.getMessage().contains("Specify --controller-directory-id and retry"),
             "Expected --controller-directory-id hint; got: " + e.getMessage());
+        assertFalse(e.getMessage().contains(".."), "Unexpected \"..\"; got: " + e.getMessage());
         assertTrue(!e.getMessage().contains("kafka-cluster.sh unregister-controller"),
             "Unexpected kafka-cluster.sh hint; got: " + e.getMessage());
     }
@@ -423,8 +425,9 @@ public class MetadataQuorumCommandUnitTest {
         when(admin.addRaftVoter(5)).thenReturn(addResult);
         TerseException e = assertThrows(TerseException.class,
             () -> MetadataQuorumCommand.handleAddControllerById(admin, false, 5));
-        assertTrue(e.getMessage().contains("Use --command-config"),
-            "Expected --command-config hint; got: " + e.getMessage());
+        assertTrue(e.getMessage().contains("Retry without --controller-id"),
+            "Expected --controller-id hint; got: " + e.getMessage());
+        assertFalse(e.getMessage().contains(".."), "Unexpected \"..\"; got: " + e.getMessage());
     }
 
     @Test

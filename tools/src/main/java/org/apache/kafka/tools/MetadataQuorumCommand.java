@@ -114,8 +114,9 @@ public class MetadataQuorumCommand {
         parser.addArgument("--command-config")
             .type(Arguments.fileType())
             .help("Property file containing configs to be passed to Admin Client. " +
-                "For add-controller, the file is used to specify the controller properties as well " +
-                "unless --controller-id is provided.");
+                "For add-controller, the file is used to specify the controller properties as well, " +
+                "unless --controller-id is provided, in which case --controller-id takes precedence " +
+                "and the file is only passed to Admin Client.");
         Subparsers subparsers = parser.addSubparsers().dest("command");
         addDescribeSubParser(subparsers);
         addAddControllerSubParser(subparsers);
@@ -354,7 +355,10 @@ public class MetadataQuorumCommand {
                 "required for controller properties. Note that adding a controller by ID is not " +
                 "idempotent: the directory ID is derived from the current state of the active " +
                 "controller, so running the same command again may add a different replica with " +
-                "the same node ID, e.g. after the controller restarted with a new log directory.")
+                "the same node ID, e.g. after the controller restarted with a new log directory. " +
+                "Requires Kafka 4.5 or later on the brokers or controllers the command connects " +
+                "to; otherwise omit --controller-id and pass the configuration file of the " +
+                "controller to add with --command-config.")
             .type(Integer.class)
             .action(Arguments.store());
 
@@ -453,15 +457,15 @@ public class MetadataQuorumCommand {
             try {
                 admin.addRaftVoter(controllerId).all().get();
             } catch (ExecutionException e) {
-                // Only thrown by the client when the active controller doesn't support
-                // AddRaftVoter v2. A plain UnsupportedVersionException from the server, e.g.
-                // kraft.version 0, can't be fixed by using --command-config.
+                // Only thrown by the client when the node it sends the request to doesn't
+                // support AddRaftVoter v2. A plain UnsupportedVersionException from the server,
+                // e.g. kraft.version 0, can't be fixed by passing the controller's
+                // configuration file.
                 if (e.getCause() instanceof UnsupportedProtocolFieldException) {
                     throw new TerseException("Failed to add KRaft controller " + controllerId
                         + ": " + e.getCause().getMessage()
-                        + ". The active controller does not support adding a controller by "
-                        + "--controller-id only. Use --command-config with the configuration "
-                        + "file of the controller you are adding instead.");
+                        + " Retry without --controller-id, and pass the configuration file "
+                        + "of the controller you are adding with --command-config.");
                 }
                 throw e;
             }
@@ -528,7 +532,8 @@ public class MetadataQuorumCommand {
                 "will derive the directory ID from its in-memory state. Note that removing a " +
                 "controller without its directory ID is not idempotent: running the same command " +
                 "again may remove a different replica with the same node ID, e.g. after the " +
-                "controller was added back with a new log directory.")
+                "controller was added back with a new log directory. Omitting it requires Kafka " +
+                "4.5 or later on the brokers or controllers the command connects to.")
             .action(Arguments.store());
 
         removeControllerParser
@@ -596,15 +601,14 @@ public class MetadataQuorumCommand {
             ).all().get();
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
-            // Only thrown by the client when the active controller doesn't support
+            // Only thrown by the client when the node it sends the request to doesn't support
             // RemoveRaftVoter v1. A plain UnsupportedVersionException from the server, e.g.
             // kraft.version 0, can't be fixed by specifying --controller-directory-id.
             if (directoryId.equals(Uuid.ZERO_UUID) &&
                 cause instanceof UnsupportedProtocolFieldException) {
                 throw new TerseException("Failed to remove KRaft voter " + controllerId
                     + ": " + cause.getMessage()
-                    + ". The active controller does not support removing a controller without "
-                    + "its directory ID. Specify --controller-directory-id and retry.");
+                    + " Specify --controller-directory-id and retry.");
             }
             if (unregister && (cause instanceof UnsupportedVersionException ||
                 cause instanceof VoterNotFoundException)) {

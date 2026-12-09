@@ -34,9 +34,9 @@
     { "name": "VoterId", "type": "int32", "versions": "0+",
       "about": "The replica id of the voter getting added to the topic partition." },
     { "name": "VoterDirectoryId", "type": "uuid", "versions": "0+",
-      "about": "The directory id of the voter getting added to the topic partition." },
+      "about": "The directory id of the voter getting added to the topic partition. Starting with version 2, ZERO_UUID means the leader derives it from the observer with the same replica id." },
     { "name": "Listeners", "type": "[]Listener", "versions": "0+",
-      "about": "The endpoints that can be used to communicate with the voter.", "fields": [
+      "about": "The endpoints that can be used to communicate with the voter. Starting with version 2, an empty list means the leader derives them from the voter's registration.", "fields": [
       { "name": "Name", "type": "string", "versions": "0+", "mapKey": true,
         "about": "The name of the endpoint." },
       { "name": "Host", "type": "string", "versions": "0+",
