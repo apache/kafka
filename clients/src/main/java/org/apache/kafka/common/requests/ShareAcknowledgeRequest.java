@@ -16,7 +16,7 @@
  */
 package org.apache.kafka.common.requests;
 
-import org.apache.kafka.common.TopicIdPartition;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.ShareAcknowledgeRequestData;
 import org.apache.kafka.common.message.ShareAcknowledgeResponseData;
@@ -24,7 +24,7 @@ import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.Readable;
 
-import java.util.List;
+import java.util.ArrayList;
 import java.util.Map;
 
 public class ShareAcknowledgeRequest extends AbstractRequest {
@@ -39,7 +39,7 @@ public class ShareAcknowledgeRequest extends AbstractRequest {
         }
 
         public static ShareAcknowledgeRequest.Builder forConsumer(String groupId, ShareRequestMetadata metadata, boolean isRenewAck,
-                                                                  Map<TopicIdPartition, List<ShareAcknowledgeRequestData.AcknowledgementBatch>> acknowledgementsMap) {
+                                                                  Map<Uuid, ShareAcknowledgeRequestData.AcknowledgeTopic> acknowledgeTopics) {
             ShareAcknowledgeRequestData data = new ShareAcknowledgeRequestData();
             data.setGroupId(groupId);
             if (metadata != null) {
@@ -48,26 +48,7 @@ public class ShareAcknowledgeRequest extends AbstractRequest {
             }
             data.setIsRenewAck(isRenewAck);
 
-            ShareAcknowledgeRequestData.AcknowledgeTopicCollection ackTopics = new ShareAcknowledgeRequestData.AcknowledgeTopicCollection();
-            for (Map.Entry<TopicIdPartition, List<ShareAcknowledgeRequestData.AcknowledgementBatch>> acknowledgeEntry : acknowledgementsMap.entrySet()) {
-                TopicIdPartition tip = acknowledgeEntry.getKey();
-                ShareAcknowledgeRequestData.AcknowledgeTopic ackTopic = ackTopics.find(tip.topicId());
-                if (ackTopic == null) {
-                    ackTopic = new ShareAcknowledgeRequestData.AcknowledgeTopic()
-                            .setTopicId(tip.topicId())
-                            .setPartitions(new ShareAcknowledgeRequestData.AcknowledgePartitionCollection());
-                    ackTopics.add(ackTopic);
-                }
-                ShareAcknowledgeRequestData.AcknowledgePartition ackPartition = ackTopic.partitions().find(tip.partition());
-                if (ackPartition == null) {
-                    ackPartition = new ShareAcknowledgeRequestData.AcknowledgePartition()
-                            .setPartitionIndex(tip.partition());
-                    ackTopic.partitions().add(ackPartition);
-                }
-                ackPartition.setAcknowledgementBatches(acknowledgeEntry.getValue());
-            }
-
-            data.setTopics(ackTopics);
+            data.setTopics(new ArrayList<>(acknowledgeTopics.values()));
             return new ShareAcknowledgeRequest.Builder(data);
         }
 

@@ -2553,7 +2553,16 @@ class ShareFetchAcknowledgeRequestTest(cluster: ClusterInstance) extends GroupCo
                                             metadata: ShareRequestMetadata,
                                             acknowledgementsMap: util.Map[TopicIdPartition, util.List[ShareAcknowledgeRequestData.AcknowledgementBatch]],
                                             isRenewAck: Boolean = false): ShareAcknowledgeRequest = {
-    ShareAcknowledgeRequest.Builder.forConsumer(groupId, metadata, isRenewAck, acknowledgementsMap)
+    val acknowledgeTopics = new util.LinkedHashMap[Uuid, ShareAcknowledgeRequestData.AcknowledgeTopic]()
+    acknowledgementsMap.forEach { (tip, batches) =>
+      acknowledgeTopics.computeIfAbsent(tip.topicId, topicId => new ShareAcknowledgeRequestData.AcknowledgeTopic()
+        .setTopicId(topicId)
+        .setPartitions(new util.ArrayList[ShareAcknowledgeRequestData.AcknowledgePartition]()))
+        .partitions.add(new ShareAcknowledgeRequestData.AcknowledgePartition()
+          .setPartitionIndex(tip.partition)
+          .setAcknowledgementBatches(batches))
+    }
+    ShareAcknowledgeRequest.Builder.forConsumer(groupId, metadata, isRenewAck, acknowledgeTopics)
       .build()
   }
 }
