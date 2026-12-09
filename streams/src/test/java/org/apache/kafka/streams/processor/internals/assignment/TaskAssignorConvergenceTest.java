@@ -121,7 +121,7 @@ public class TaskAssignorConvergenceTest {
                     nodeIndex++;
 
                     partitionsForTask.put(taskId, Set.of(new TopicPartition(TOPIC_PREFIX + "_" + subtopology, i)));
-                    tasksForTopicGroup.computeIfAbsent(new Subtopology(subtopology, null), k -> new HashSet<>()).add(taskId);
+                    tasksForTopicGroup.computeIfAbsent(new Subtopology(subtopology), k -> new HashSet<>()).add(taskId);
                 }
                 subtopology++;
             }
@@ -145,7 +145,7 @@ public class TaskAssignorConvergenceTest {
 
                     partitionsForTask.put(taskId, Set.of(new TopicPartition(TOPIC_PREFIX + "_" + subtopology, i)));
                     changelogPartitionsForTask.put(taskId, Set.of(new TopicPartition(changelogTopicName, i)));
-                    tasksForTopicGroup.computeIfAbsent(new Subtopology(subtopology, null), k -> new HashSet<>()).add(taskId);
+                    tasksForTopicGroup.computeIfAbsent(new Subtopology(subtopology), k -> new HashSet<>()).add(taskId);
 
                     final int changelogNodeIndex = random.nextInt(nodes.size());
                     replica = getRandomReplica(nodes, changelogNodeIndex, i);
