@@ -1471,12 +1471,12 @@ public class StreamsMembershipManager implements RequestManager {
     }
 
     private SortedSet<StreamsRebalanceData.TaskId> filterTasksResolvableFromLocalMetadata(
-        final SortedSet<StreamsRebalanceData.TaskId> activeTasks,
+        final SortedSet<StreamsRebalanceData.TaskId> tasks,
         final Cluster metadataSnapshot
     ) {
         final SortedSet<StreamsRebalanceData.TaskId> resolvedTasks = new TreeSet<>();
 
-        for (final StreamsRebalanceData.TaskId taskId : activeTasks) {
+        for (final StreamsRebalanceData.TaskId taskId : tasks) {
             final StreamsRebalanceData.Subtopology subtopology = streamsRebalanceData
                 .subtopologies()
                 .get(taskId.subtopologyId());
