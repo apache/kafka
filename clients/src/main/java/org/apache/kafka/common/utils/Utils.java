@@ -449,7 +449,7 @@ public final class Utils {
     /**
      * Cast {@code klass} to {@code base} and instantiate it.
      * @param klass The class to instantiate
-     * @param base A know baseclass of klass.
+     * @param base A known baseclass of klass.
      * @param <T> the type of the base class
      * @throws ClassCastException If {@code klass} is not a subclass of {@code base}.
      * @return the new instance.
