@@ -56,23 +56,6 @@ import java.util.concurrent.TimeUnit;
  *         catching the violation, and calculating the throttle duration.</li>
  * </ul>
  *
- * <p>Each parameter combination runs as a separate trial, reporting average nanoseconds per invocation.
- * Each thread owns its sensors so lock contention does not obscure the cost of sample accounting.
- * {@code BEFORE} uses the original recording and full-scan methods; {@code OPTIMIZED} uses the current
- * production implementation. Both use the same {@link Rate}, sensors, and throttle calculation.
- * {@code sampleCount} controls the configured number of one-second samples; the implementation retains
- * up to one additional overlapping sample.
- *
- * <p>{@link #setup()} fills the sample ring before warmup. {@link #nextTime()} advances a simulated clock
- * once per {@code recordsPerMs} operations, exercising expiration and recycling while avoiding a wall-clock
- * read on every invocation. This parameter controls the amount of recorded usage per simulated millisecond;
- * it does not pace execution or represent measured throughput. Sample state carries over from warmup into
- * measurement and between iterations of the same trial.
- *
- * <p>For example:
- * <pre>
- * jmh-benchmarks/jmh.sh -p implementation=BEFORE,OPTIMIZED -p sampleCount=11 -p recordsPerMs=1000 RateWindowBenchmark
- * </pre>
  */
 @State(Scope.Thread)
 @Fork(1)
@@ -81,18 +64,8 @@ import java.util.concurrent.TimeUnit;
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 public class RateWindowBenchmark {
-    public enum Implementation {
-        BEFORE, OPTIMIZED;
 
-        Rate createRate() {
-            return this == BEFORE ? new Rate(new BeforeChangesWindowedSum()) : new Rate();
-        }
-    }
-
-    @Param({"BEFORE", "OPTIMIZED"})
-    public Implementation implementation;
-
-    @Param({"2", "11", "100"})
+    @Param({"11", "100","1000"})
     public int sampleCount;
 
     @Param({"1", "1000"})
@@ -125,11 +98,12 @@ public class RateWindowBenchmark {
         MetricConfig limitedConfig = new MetricConfig().samples(sampleCount).timeWindow(1, TimeUnit.SECONDS)
             .quota(Quota.upperBound(0.01));
         metrics = new Metrics(config);
-        rate = implementation.createRate();
+        rate = new Rate();
         allowed = metrics.sensor("allowed");
         allowed.add(metrics.metricName("rate", "allowed"), rate, config);
         exceeded = metrics.sensor("exceeded");
-        exceeded.add(metrics.metricName("rate", "exceeded"), implementation.createRate(), limitedConfig);
+        Rate exceededRate = new Rate();
+        exceeded.add(metrics.metricName("rate", "exceeded"), exceededRate, limitedConfig);
         for (int i = 0; i <= sampleCount; i++) {
             now = 1000L * i;
             allowed.record(1, now, false);
@@ -183,76 +157,6 @@ public class RateWindowBenchmark {
     @TearDown(Level.Trial)
     public void close() {
         metrics.close();
-    }
-
-    /**
-     * The SampledStat methods from before oldest-sample caching and the expiration guard were added.
-     * Recording is overridden as well so the baseline does not perform the new cache maintenance.
-     * Sample creation, updates, measurement, and summation retain the unchanged production methods.
-     */
-    private static final class BeforeChangesWindowedSum extends WindowedSum {
-        private int current = 0;
-        private long timeWindowMs = -1;
-
-        @Override
-        public void record(MetricConfig config, double value, long timeMs) {
-            Sample sample = current(timeMs);
-            if (sample.isComplete(timeMs, config))
-                sample = advance(config, timeMs);
-            update(sample, config, value, timeMs);
-            sample.eventCount += 1;
-            sample.lastEventMs = timeMs;
-        }
-
-        private Sample advance(MetricConfig config, long timeMs) {
-            int maxSamples = config.samples() + 1;
-            this.current = (this.current + 1) % maxSamples;
-            if (this.current >= samples.size()) {
-                Sample sample = newSample(timeMs);
-                this.samples.add(sample);
-                return sample;
-            } else {
-                Sample sample = current(timeMs);
-                sample.reset(timeMs);
-                return sample;
-            }
-        }
-
-        @Override
-        public Sample current(long timeMs) {
-            if (samples.isEmpty())
-                this.samples.add(newSample(timeMs));
-            return this.samples.get(this.current);
-        }
-
-        @Override
-        public Sample oldest(long now) {
-            if (samples.isEmpty())
-                this.samples.add(newSample(now));
-            Sample oldest = this.samples.get(0);
-            for (int i = 1; i < this.samples.size(); i++) {
-                Sample sample = this.samples.get(i);
-                if (sample.startTimeMs < oldest.startTimeMs)
-                    oldest = sample;
-            }
-            return oldest;
-        }
-
-        @Override
-        protected void withTimeWindow(long window, TimeUnit unit) {
-            super.withTimeWindow(window, unit);
-            timeWindowMs = TimeUnit.MILLISECONDS.convert(window, unit);
-        }
-
-        @Override
-        protected void purgeObsoleteSamples(MetricConfig config, long now) {
-            long windowMs = this.timeWindowMs > 0 ? this.timeWindowMs : config.timeWindowMs();
-            long expireAge = config.samples() * windowMs;
-            for (Sample sample : samples) {
-                if (now - sample.lastEventMs >= expireAge)
-                    sample.reset(now);
-            }
-        }
     }
 
     public static void main(String[] args) throws Exception {

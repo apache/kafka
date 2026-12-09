@@ -49,43 +49,22 @@ import java.util.concurrent.TimeUnit;
 /**
  * Measures a finite batch of quota checks on one sensor, with successful checks at the beginning and
  * quota violations at the end. {@code exceedPercent} selects the percentage of requests that violate
- * the quota: 0, 20, 50, or 100. Both implementations from {@link RateWindowBenchmark} receive the same
- * timestamps and recorded values, and the quota bound remains fixed throughout the batch.
- *
- * <p>A batch spans 100 simulated one-second windows at one request per millisecond:
- * {@code 100 * 1000 = 100000} requests. {@code sampleCount} independently controls the retained sample
- * history. Each benchmark invocation processes one request; JMH times all invocations in the batch
- * together using {@link Mode#SingleShotTime}. The reported milliseconds per operation cover the whole
- * batch. Divide the batch duration by {@link #REQUESTS_PER_BATCH} to obtain time per request.
- *
- * <p>{@link #setup()} creates and primes a fresh sensor before every warmup and measurement batch,
- * outside the timed section. {@link #recordAndCheckQuota1()} loads values from the prepared array.
- * {@link #recordAndCheckQuota(NextIndex)} reads a value prepared by an invocation-level fixture, which
- * also introduces JMH's per-invocation timing overhead. Large request values make the first request in
- * the final phase exceed quota immediately and keep subsequent requests above quota as samples expire.
- * {@link #tearDown()} verifies the request and violation
- * counts outside measurement. Warmup and measurement batch sizes must remain {@link #REQUESTS_PER_BATCH}.
- *
- * <p>For example:
- * <pre>
- * jmh-benchmarks/jmh.sh -p sampleCount=100 -p exceedPercent=0,20,50,100 RateWindowBatchBenchmark
- * </pre>
+ * the quota: 0, 20, 50, or 100.
  */
 @State(Scope.Thread)
-@Fork(1)
-@Warmup(iterations = 7, batchSize = RateWindowBatchBenchmark.REQUESTS_PER_BATCH)
-@Measurement(iterations = 7, batchSize = RateWindowBatchBenchmark.REQUESTS_PER_BATCH)
+@Fork(3)
+@Warmup(iterations = 50, batchSize = RateWindowBatchBenchmark.REQUESTS_PER_BATCH)
+@Measurement(iterations = 30, batchSize = RateWindowBatchBenchmark.REQUESTS_PER_BATCH)
 @BenchmarkMode(Mode.SingleShotTime)
 @OutputTimeUnit(TimeUnit.MILLISECONDS)
 public class RateWindowBatchBenchmark {
+    // A batch spans 100 simulated one-second windows at one request per millisecond:
+    // * 100 * 1000 = 100000 requests.
     private static final int WINDOWS_PER_BATCH = 100;
     private static final int WINDOW_MS = 1000;
     public static final int REQUESTS_PER_BATCH = WINDOWS_PER_BATCH * WINDOW_MS;
     private static final double QUOTA_UNITS_PER_SECOND = 2000;
     private static final double WITHIN_QUOTA_VALUE = 1;
-
-    @Param({"BEFORE","OPTIMIZED"})
-    public RateWindowBenchmark.Implementation implementation;
 
     @Param({"2", "11", "100"})
     public int sampleCount;
@@ -115,7 +94,7 @@ public class RateWindowBatchBenchmark {
         MetricConfig config = new MetricConfig().samples(sampleCount).timeWindow(WINDOW_MS, TimeUnit.MILLISECONDS)
             .quota(Quota.upperBound(QUOTA_UNITS_PER_SECOND));
         metrics = new Metrics(config);
-        Rate rate = implementation.createRate();
+        Rate rate = new Rate();
         sensor = metrics.sensor("quota");
         sensor.add(metrics.metricName("rate", "rate-window-batch"), rate, config);
         for (int i = 0; i <= sampleCount; i++) {
@@ -144,6 +123,9 @@ public class RateWindowBatchBenchmark {
      * Prepares the next value before each benchmark invocation, using its own per-thread counter.
      * Configuration comes from JMH's benchmark parameters, avoiding a second benchmark state instance
      * as a fixture dependency. Primitive arguments such as an index cannot be injected into fixtures.
+     *
+     * This class and test were created to prevent JMH from optimizing away the calculations
+     * and to ensure that the calculation results are consumed in the next step.
      */
     @State(Scope.Thread)
     public static class NextIndex {
@@ -170,7 +152,7 @@ public class RateWindowBatchBenchmark {
     }
 
     @Benchmark
-    public boolean recordAndCheckQuota(NextIndex nextIndex) {
+    public boolean recordAndCheckQuotaNextIndex(NextIndex nextIndex) {
         int index = requests++;
         long now = startTimeMs + index + 1;
         try {
@@ -183,7 +165,7 @@ public class RateWindowBatchBenchmark {
     }
 
     @Benchmark
-    public boolean recordAndCheckQuota1() {
+    public boolean recordAndCheckQuota() {
         int index = requests++;
         long now = startTimeMs + index + 1;
         try {
@@ -228,11 +210,11 @@ public class RateWindowBatchBenchmark {
     public static void main(String[] args) throws Exception {
         Options opt = new OptionsBuilder()
                 .include(RateWindowBatchBenchmark.class.getSimpleName())
-                .warmupIterations(7)
+                .warmupIterations(50)
                 .warmupTime(TimeValue.seconds(1))
                 .measurementBatchSize(RateWindowBatchBenchmark.REQUESTS_PER_BATCH)
                 .warmupBatchSize(RateWindowBatchBenchmark.REQUESTS_PER_BATCH)
-                .measurementIterations(7)
+                .measurementIterations(30)
                 .measurementTime(TimeValue.seconds(1))
                 .timeUnit(TimeUnit.MILLISECONDS)
                 .forks(1)
