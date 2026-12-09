@@ -164,6 +164,30 @@ public class DefaultStreamsRebalanceListenerTest {
     }
 
     @Test
+    void shouldRevokeOnlyAssignedSourcePartitions() {
+        final StreamsRebalanceData streamsRebalanceData = mock(StreamsRebalanceData.class);
+        final Set<StreamsRebalanceData.TaskId> tasks = Set.of(
+            new StreamsRebalanceData.TaskId("0", 2)
+        );
+        final Set<TopicPartition> assignedPartitions = Set.of(
+            new TopicPartition("B", 2)
+        );
+        when(streamsRebalanceData.subtopologies()).thenReturn(
+            Map.of("0", new StreamsRebalanceData.Subtopology(Set.of("A", "B"), Set.of(), Map.of(), Map.of(), Set.of())
+        ));
+        // A has 1 partition and B has 3, so task 0_2 only consumes B-2.
+        when(streamsRebalanceData.reconciledAssignment()).thenReturn(new StreamsRebalanceData.Assignment(
+            tasks, Set.of(), Set.of(), assignedPartitions, Set.of(), Set.of(), 1L, true, true
+        ));
+        createRebalanceListenerWithRebalanceData(streamsRebalanceData);
+
+        defaultStreamsRebalanceListener.onTasksRevoked(tasks);
+
+        // Revoke only the assigned B-2 partition, excluding the nonexistent A-2 partition.
+        verify(taskManager).handleRevocation(assignedPartitions);
+    }
+
+    @Test
     void testOnTasksRevokedWithException() {
         final Exception exception = new RuntimeException("sample exception");
         doThrow(exception).when(taskManager).handleRevocation(any());
