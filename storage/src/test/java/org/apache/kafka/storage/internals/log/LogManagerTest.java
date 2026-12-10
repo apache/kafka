@@ -317,7 +317,7 @@ public class LogManagerTest {
             loadLogCalled.incrementAndGet();
             return invocation.callRealMethod();
         }).when(logManager).loadLog(any(File.class), any(Boolean.class), anyMap(), anyMap(),
-            any(LogConfig.class), anyMap(), any(ConcurrentMap.class), any(Function.class));
+            any(LogConfig.class), anyMap(), any(), any());
 
         Thread t = new Thread(() -> {
             try {
@@ -952,6 +952,7 @@ public class LogManagerTest {
         }
     }
 
+    @SuppressWarnings("unchecked")
     private void verifyRemainingLogsToRecoverMetric(LogManager spyLogManager, Map<String, Integer> expectedParams) {
         String logManagerClassName = LogManager.class.getSimpleName();
         // get all `remainingLogsToRecover` metrics
@@ -967,7 +968,7 @@ public class LogManagerTest {
         int expectedCallTimes = expectedParams.values().stream()
                 .mapToInt(Integer::intValue)
                 .sum();
-        verify(spyLogManager, times(expectedCallTimes)).decNumRemainingLogs(any(ConcurrentMap.class), capturedPath.capture());
+        verify(spyLogManager, times(expectedCallTimes)).decNumRemainingLogs(any(), capturedPath.capture());
 
         List<String> paths = capturedPath.getAllValues();
         expectedParams.forEach((path, totalLogs) -> {
@@ -979,6 +980,7 @@ public class LogManagerTest {
         logMetrics.forEach(gauge -> assertEquals(0, gauge.value()));
     }
 
+    @SuppressWarnings("unchecked")
     private void verifyRemainingSegmentsToRecoverMetric(List<File> logDirs,
                                                         int recoveryThreadsPerDataDir,
                                                         ConcurrentHashMap<String, Integer> mockMap,
@@ -1094,7 +1096,7 @@ public class LogManagerTest {
                     LogOffsetsListener.NO_OP_OFFSETS_LISTENER);
 
         }).when(spyLogManager).loadLog(any(File.class), any(Boolean.class), anyMap(), any(),
-            any(LogConfig.class), anyMap(), any(ConcurrentMap.class), any(Function.class));
+            any(LogConfig.class), anyMap(), any(), any());
 
         // do nothing for removeLogRecoveryMetrics for metrics verification
         doNothing().when(spyLogManager).removeLogRecoveryMetrics();
@@ -1103,11 +1105,11 @@ public class LogManagerTest {
         spyLogManager.startup(Set.of());
 
         // make sure log recovery metrics are added and removed
-        verify(spyLogManager, times(1)).addLogRecoveryMetrics(any(ConcurrentMap.class), any(ConcurrentMap.class));
+        verify(spyLogManager, times(1)).addLogRecoveryMetrics(any(), any());
         verify(spyLogManager, times(1)).removeLogRecoveryMetrics();
         // Verify loadLog was called for all 4 partitions
         verify(spyLogManager, times(4)).loadLog(any(File.class), any(Boolean.class), anyMap(), any(),
-                any(LogConfig.class), anyMap(), any(ConcurrentMap.class), any(Function.class));
+                any(LogConfig.class), anyMap(), any(), any());
 
         // expected 2 logs in each log dir since we created 4 partitions (2 per dir)
         Map<String, Integer> expectedRemainingLogsParams = Map.of(
@@ -1140,7 +1142,7 @@ public class LogManagerTest {
         spyLogManager.startup(Set.of());
 
         // make sure log recovery metrics are added and removed once
-        verify(spyLogManager, times(1)).addLogRecoveryMetrics(any(ConcurrentMap.class), any(ConcurrentMap.class));
+        verify(spyLogManager, times(1)).addLogRecoveryMetrics(any(), any());
         verify(spyLogManager, times(1)).removeLogRecoveryMetrics();
 
         verifyLogRecoverMetricsRemoved();
@@ -1181,6 +1183,7 @@ public class LogManagerTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     public void testLogManagerMetrics() throws IOException {
         KafkaYammerMetrics.defaultRegistry().allMetrics().keySet().forEach(metricName ->
             KafkaYammerMetrics.defaultRegistry().removeMetric(metricName));
@@ -1308,6 +1311,7 @@ public class LogManagerTest {
      * where a concurrent read/flush could fail with ClosedChannelException.
      */
     @Test
+    @SuppressWarnings("unchecked")
     public void testReplaceCurrentWithFutureLogDoesNotCloseSourceLog() throws Exception {
         File logDir1 = TestUtils.tempDirectory();
         File logDir2 = TestUtils.tempDirectory();
