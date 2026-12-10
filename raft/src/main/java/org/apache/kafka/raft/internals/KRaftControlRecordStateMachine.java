@@ -63,8 +63,10 @@ public final class KRaftControlRecordStateMachine {
     private final LogHistory<KRaftVersion> kraftVersionHistory = new TreeMapLogHistory<>();
 
     // This synchronization is enough because
-    // 1. The write operation updateState only sets the value without reading it and updates to
-    // voterSetHistory or kraftVersionHistory are done before setting the nextOffset
+    // 1. The write operations updateState and truncateNewEntries are only called by the raft
+    // thread. updateState sets the value without reading it and updates to voterSetHistory or
+    // kraftVersionHistory are done before setting the nextOffset. truncateNewEntries truncates
+    // voterSetHistory and kraftVersionHistory before lowering the nextOffset.
     //
     // 2. The read operations lastVoterSet, voterSetAtOffset and kraftVersionAtOffset read
     // the nextOffset first before reading voterSetHistory or kraftVersionHistory
