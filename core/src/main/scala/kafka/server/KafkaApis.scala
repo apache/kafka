@@ -2350,6 +2350,11 @@ class KafkaApis(val requestChannel: RequestChannel,
     val ownerPrincipalName = createTokenRequest.data.ownerPrincipalName
     val owner = if (ownerPrincipalName == null || ownerPrincipalName.isEmpty) {
       request.context.principal
+    } else if (createTokenRequest.data.ownerPrincipalType == null) {
+      requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
+        CreateDelegationTokenResponse.prepareResponse(createTokenRequest.version, requestThrottleMs,
+          Errors.INVALID_PRINCIPAL_TYPE, KafkaPrincipal.ANONYMOUS, requester))
+      return
     } else {
       new KafkaPrincipal(createTokenRequest.data.ownerPrincipalType, ownerPrincipalName)
     }

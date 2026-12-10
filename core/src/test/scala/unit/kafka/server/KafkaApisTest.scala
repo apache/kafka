@@ -598,6 +598,24 @@ class KafkaApisTest extends Logging {
     )
   }
 
+  @ParameterizedTest
+  @ApiKeyVersionsSource(apiKey = ApiKeys.CREATE_DELEGATION_TOKEN, fromVersion = 3)
+  def testCreateDelegationTokenWithNullOwnerPrincipalType(version: Short): Unit = {
+    val createTokenRequest = new CreateDelegationTokenRequest.Builder(
+      new CreateDelegationTokenRequestData()
+        .setOwnerPrincipalName("foo")
+        .setOwnerPrincipalType(null)
+    ).build(version)
+    val request = buildRequest(createTokenRequest)
+
+    kafkaApis = createKafkaApis()
+    kafkaApis.handle(request, RequestLocal.noCaching)
+
+    val response = verifyNoThrottling[CreateDelegationTokenResponse](request)
+    assertEquals(Errors.INVALID_PRINCIPAL_TYPE, response.error)
+    verifyNoInteractions(forwardingManager)
+  }
+
   private def testKraftForwarding(
     apiKey: ApiKeys,
     requestBuilder: AbstractRequest.Builder[_ <: AbstractRequest]
