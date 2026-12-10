@@ -744,8 +744,10 @@ public class FetchCollectorTest {
         FetchMetricsAggregator aggregator = new FetchMetricsAggregator(metricsManager,
                 partitions(topicAPartition0, topicAPartition1));
 
-        // The first partition has good records. The second has bytes but no complete batch, which fails to initialize.
+        // The first partition has good records.
         fetchBuffer.add(new CompletedFetchBuilder().metricsAggregator(aggregator).build());
+
+        // The second partition has 10 bytes, too short for a record batch, so it fails to initialize.
         fetchBuffer.add(new CompletedFetchBuilder()
                 .partition(topicAPartition1)
                 .partitionData(new FetchResponseData.PartitionData()
