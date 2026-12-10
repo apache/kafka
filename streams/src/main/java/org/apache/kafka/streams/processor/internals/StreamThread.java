@@ -247,6 +247,10 @@ public class StreamThread extends Thread implements ProcessingThread {
         this.lastPartitionAssignedMs = lastPartitionAssignedMs;
     }
 
+    void setAllTasksResolved(final boolean allTasksResolved) {
+        this.allTasksResolved = allTasksResolved;
+    }
+
     /**
      * Sets the state
      *
@@ -347,6 +351,11 @@ public class StreamThread extends Thread implements ProcessingThread {
     private long lastPartitionAssignedMs = -1L;
     private int numIterations;
     private boolean streamsGroupReady = false;
+
+    // Default to true because the classic protocol does not report task resolution status.
+    // For the Streams protocol, DefaultStreamsRebalanceListener must update this flag
+    // when applying an assignment.
+    private boolean allTasksResolved = true;
     private volatile State state = State.CREATED;
     private volatile ThreadMetadata threadMetadata;
     private StreamThread.StateListener stateListener;
@@ -1541,7 +1550,7 @@ public class StreamThread extends Thread implements ProcessingThread {
         final java.util.function.Consumer<Set<TopicPartition>> offsetResetter = partitions -> resetOffsets(partitions, null);
         final State stateSnapshot = state;
         final boolean allRunning = taskManager.checkStateUpdater(now, offsetResetter);
-        if (allRunning && stateSnapshot == State.PARTITIONS_ASSIGNED) {
+        if (allRunning && stateSnapshot == State.PARTITIONS_ASSIGNED && allTasksResolved) {
             setState(State.RUNNING);
         }
     }
