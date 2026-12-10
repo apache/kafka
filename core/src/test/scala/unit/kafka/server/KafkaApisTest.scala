@@ -4349,7 +4349,7 @@ class KafkaApisTest extends Logging {
         .setPartitionIndex(tp.partition)
         .setTimestamp(ListOffsetsRequest.EARLIEST_TIMESTAMP)
         .setCurrentLeaderEpoch(currentLeaderEpoch.get))))
-    val listOffsetRequest = ListOffsetsRequest.Builder.forConsumer(true, isolationLevel)
+    val listOffsetRequest = ListOffsetsRequest.Builder.forConsumer(isolationLevel)
       .setTargetTimes(targetTimes).build()
     val request = buildRequest(listOffsetRequest)
     when(clientRequestQuotaManager.maybeRecordAndGetThrottleTimeMs(any[Request](),
@@ -4376,6 +4376,84 @@ class KafkaApisTest extends Logging {
   @Test
   def testReadCommittedConsumerListOffsetLatest(): Unit = {
     testConsumerListOffsetLatest(IsolationLevel.READ_COMMITTED)
+  }
+
+  @Test
+  def testReplicaListOffsetWithoutClusterAction(): Unit = {
+    val tp = new TopicPartition("foo", 0)
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    authorizeResource(authorizer, AclOperation.CLUSTER_ACTION, ResourceType.CLUSTER,
+      Resource.CLUSTER_NAME, AuthorizationResult.DENIED)
+    authorizeResource(authorizer, AclOperation.DESCRIBE, ResourceType.TOPIC,
+      tp.topic, AuthorizationResult.ALLOWED)
+
+    val targetTimes = util.List.of(new ListOffsetsTopic()
+      .setName(tp.topic)
+      .setPartitions(util.List.of(new ListOffsetsPartition()
+        .setPartitionIndex(tp.partition)
+        .setTimestamp(ListOffsetsRequest.LATEST_TIMESTAMP))))
+    val listOffsetRequest = ListOffsetsRequest.Builder.forReplica(ApiKeys.LIST_OFFSETS.latestVersion, 1)
+      .setTargetTimes(targetTimes).build()
+    val request = buildRequest(listOffsetRequest)
+    kafkaApis = createKafkaApis(authorizer = Some(authorizer))
+    kafkaApis.handleListOffsetRequest(request)
+
+    verify(replicaManager, never()).fetchOffset(any(), any(), any(), anyInt(), any(), anyInt(), anyShort(),
+      any(), any(), anyInt())
+    val response = verifyNoThrottling[ListOffsetsResponse](request)
+    val partitionData = response.topics.asScala.find(_.name == tp.topic).get
+      .partitions.asScala.find(_.partitionIndex == tp.partition).get
+    assertEquals(Errors.TOPIC_AUTHORIZATION_FAILED.code, partitionData.errorCode)
+  }
+
+  @Test
+  def testReplicaListOffsetWithClusterActionWithoutTopicDescribe(): Unit = {
+    val tp = new TopicPartition("foo", 0)
+    val latestOffset = 15L
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    authorizeResource(authorizer, AclOperation.CLUSTER_ACTION, ResourceType.CLUSTER,
+      Resource.CLUSTER_NAME, AuthorizationResult.ALLOWED)
+    authorizeResource(authorizer, AclOperation.DESCRIBE, ResourceType.TOPIC,
+      tp.topic, AuthorizationResult.DENIED)
+
+    val targetTimes = util.List.of(new ListOffsetsTopic()
+      .setName(tp.topic)
+      .setPartitions(util.List.of(new ListOffsetsPartition()
+        .setPartitionIndex(tp.partition)
+        .setTimestamp(ListOffsetsRequest.LATEST_TIMESTAMP))))
+
+    when(replicaManager.fetchOffset(
+      ArgumentMatchers.eq(targetTimes.asScala.toSeq),
+      ArgumentMatchers.eq(Set.empty[TopicPartition]),
+      ArgumentMatchers.any[IsolationLevel](),
+      ArgumentMatchers.eq(1),
+      ArgumentMatchers.eq[String](clientId),
+      ArgumentMatchers.anyInt(),
+      ArgumentMatchers.anyShort(),
+      ArgumentMatchers.any[(Errors, ListOffsetsPartition) => ListOffsetsPartitionResponse](),
+      ArgumentMatchers.any[Consumer[util.Collection[ListOffsetsTopicResponse]]],
+      ArgumentMatchers.anyInt()
+    )).thenAnswer(ans => {
+      val callback = ans.getArgument[Consumer[util.List[ListOffsetsTopicResponse]]](8)
+      val partitionResponse = new ListOffsetsPartitionResponse()
+        .setErrorCode(Errors.NONE.code())
+        .setOffset(latestOffset)
+        .setTimestamp(ListOffsetsResponse.UNKNOWN_TIMESTAMP)
+        .setPartitionIndex(tp.partition())
+      callback.accept(util.List.of(new ListOffsetsTopicResponse().setName(tp.topic()).setPartitions(util.List.of(partitionResponse))))
+    })
+
+    val listOffsetRequest = ListOffsetsRequest.Builder.forReplica(ApiKeys.LIST_OFFSETS.latestVersion, 1)
+      .setTargetTimes(targetTimes).build()
+    val request = buildRequest(listOffsetRequest)
+    kafkaApis = createKafkaApis(authorizer = Some(authorizer))
+    kafkaApis.handleListOffsetRequest(request)
+
+    val response = verifyNoThrottling[ListOffsetsResponse](request)
+    val partitionData = response.topics.asScala.find(_.name == tp.topic).get
+      .partitions.asScala.find(_.partitionIndex == tp.partition).get
+    assertEquals(Errors.NONE.code, partitionData.errorCode)
+    assertEquals(latestOffset, partitionData.offset)
   }
 
   @Test
@@ -10699,7 +10777,7 @@ class KafkaApisTest extends Logging {
       callback.accept(util.List.of(new ListOffsetsTopicResponse().setName(tp.topic()).setPartitions(util.List.of(partitionResponse))))
     })
 
-    val listOffsetRequest = ListOffsetsRequest.Builder.forConsumer(true, isolationLevel)
+    val listOffsetRequest = ListOffsetsRequest.Builder.forConsumer(isolationLevel)
       .setTargetTimes(targetTimes).build()
     val request = buildRequest(listOffsetRequest)
     kafkaApis = createKafkaApis()
@@ -12657,6 +12735,39 @@ class KafkaApisTest extends Logging {
 
     val expectedResponse = new PushTelemetryResponseData().setErrorCode(Errors.INVALID_REQUEST.code)
     assertEquals(expectedResponse, response.data)
+  }
+
+  @Test
+  def testGetTelemetrySubscriptionsWithoutExporter(): Unit = {
+    val request = buildRequest(new GetTelemetrySubscriptionsRequest.Builder(
+      new GetTelemetrySubscriptionsRequestData(), true).build())
+
+    when(clientMetricsManager.isTelemetryExporterConfigured).thenReturn(false)
+
+    metadataCache = new KRaftMetadataCache(brokerId, () => KRaftVersion.KRAFT_VERSION_0)
+    kafkaApis = createKafkaApis()
+    kafkaApis.handle(request, RequestLocal.noCaching)
+
+    val response = verifyNoThrottling[GetTelemetrySubscriptionsResponse](request)
+
+    assertEquals(Errors.UNSUPPORTED_VERSION.code, response.data.errorCode)
+    verify(clientMetricsManager, never).processGetTelemetrySubscriptionRequest(any[GetTelemetrySubscriptionsRequest](),
+      any[RequestContext]())
+  }
+
+  @Test
+  def testPushTelemetryWithoutExporter(): Unit = {
+    val request = buildRequest(new PushTelemetryRequest.Builder(new PushTelemetryRequestData(), true).build())
+
+    when(clientMetricsManager.isTelemetryExporterConfigured).thenReturn(false)
+
+    metadataCache = new KRaftMetadataCache(brokerId, () => KRaftVersion.KRAFT_VERSION_0)
+    kafkaApis = createKafkaApis()
+    kafkaApis.handle(request, RequestLocal.noCaching)
+    val response = verifyNoThrottling[PushTelemetryResponse](request)
+
+    assertEquals(Errors.UNSUPPORTED_VERSION.code, response.data.errorCode)
+    verify(clientMetricsManager, never).processPushTelemetryRequest(any[PushTelemetryRequest](), any[RequestContext]())
   }
 
   @Test

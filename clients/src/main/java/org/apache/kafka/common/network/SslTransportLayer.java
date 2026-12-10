@@ -73,6 +73,9 @@ public class SslTransportLayer implements TransportLayer {
     }
 
     private static final String TLS13 = "TLSv1.3";
+    // A TLS record header is the content type (1 byte), the protocol version (2) and the length of the record (2)
+    private static final int TLS_RECORD_LENGTH_OFFSET = 3;
+    private static final int TLS_RECORD_HEADER_SIZE = TLS_RECORD_LENGTH_OFFSET + 2;
 
     private final String channelId;
     private final SSLEngine sslEngine;
@@ -382,10 +385,14 @@ public class SslTransportLayer implements TransportLayer {
                     handshakeResult = handshakeUnwrap(read, false);
                     if (handshakeResult.getStatus() == Status.BUFFER_OVERFLOW) {
                         int currentAppBufferSize = applicationBufferSize();
+                        int previousCapacity = appReadBuffer.capacity();
                         appReadBuffer = Utils.ensureCapacity(appReadBuffer, currentAppBufferSize);
-                        if (appReadBuffer.position() > currentAppBufferSize) {
-                            throw new IllegalStateException("Buffer underflow when available data size (" + appReadBuffer.position() +
-                                                           ") > packet buffer size (" + currentAppBufferSize + ")");
+                        // Nothing reads appReadBuffer during the handshake, so unwrapping again without growing it would
+                        // overflow again, forever.
+                        if (appReadBuffer.capacity() == previousCapacity) {
+                            throw new IllegalStateException("Buffer overflow during handshake when unwrapping into an application buffer of size " +
+                                                            previousCapacity + " holding " + appReadBuffer.position() +
+                                                            " bytes, application buffer size (" + currentAppBufferSize + ")");
                         }
                     }
                 } while (handshakeResult.getStatus() == Status.BUFFER_OVERFLOW);
@@ -585,6 +592,16 @@ public class SslTransportLayer implements TransportLayer {
             }
 
             while (netReadBuffer.position() > 0) {
+                // Once dst is full, the plaintext of the records unwrapped stays in appReadBuffer. Only unwrap a record
+                // that has room there, and leave the others for the next read: providers whose application buffer size
+                // is exactly the 16 KiB maximum record size (BouncyCastle, Conscrypt) would overflow appReadBuffer, and
+                // Conscrypt consumes the record when it does, keeping its plaintext where the next read would not look
+                // for it. Records that have room are still unwrapped, so that a peer's close_notify is seen and a
+                // response to a peer that closed its connection fails right away. A record that does not, and anything
+                // behind it such as a close_notify, is unwrapped by a later read, the same as a record whose unwrap
+                // overflows.
+                if (!dst.hasRemaining() && !appReadBufferHasRoomForNextRecord())
+                    break;
                 netReadBuffer.flip();
                 SSLEngineResult unwrapResult;
                 try {
@@ -616,20 +633,25 @@ public class SslTransportLayer implements TransportLayer {
                 if (unwrapResult.getStatus() == Status.OK) {
                     read += readFromAppBuffer(dst);
                 } else if (unwrapResult.getStatus() == Status.BUFFER_OVERFLOW) {
-                    int currentApplicationBufferSize = applicationBufferSize();
-                    appReadBuffer = Utils.ensureCapacity(appReadBuffer, currentApplicationBufferSize);
-                    if (appReadBuffer.position() >= currentApplicationBufferSize) {
-                        throw new IllegalStateException("Buffer overflow when available data size (" + appReadBuffer.position() +
-                                                        ") >= application buffer size (" + currentApplicationBufferSize + ")");
+                    if (appReadBuffer.position() > 0) {
+                        // The plaintext that dst had no room for takes up appReadBuffer: read it into dst before
+                        // unwrapping again, or stop if dst is full. If appReadBuffer is also too small, it grows once
+                        // it is empty.
+                        if (dst.hasRemaining())
+                            read += readFromAppBuffer(dst);
+                        else
+                            break;
+                    } else {
+                        // An empty appReadBuffer overflows only if it is smaller than the session's application buffer
+                        // size. If it already has that size, the engine misreported it and unwrapping again would loop
+                        // forever.
+                        int currentApplicationBufferSize = applicationBufferSize();
+                        if (appReadBuffer.capacity() >= currentApplicationBufferSize) {
+                            throw new IllegalStateException("Buffer overflow when unwrapping into an empty application buffer of size " +
+                                                            appReadBuffer.capacity() + ", application buffer size (" + currentApplicationBufferSize + ")");
+                        }
+                        appReadBuffer = ByteBuffer.allocate(currentApplicationBufferSize);
                     }
-
-                    // appReadBuffer will extended upto currentApplicationBufferSize
-                    // we need to read the existing content into dst before we can do unwrap again. If there are no space in dst
-                    // we can break here.
-                    if (dst.hasRemaining())
-                        read += readFromAppBuffer(dst);
-                    else
-                        break;
                 } else if (unwrapResult.getStatus() == Status.BUFFER_UNDERFLOW) {
                     int currentNetReadBufferSize = netReadBufferSize();
                     netReadBuffer = Utils.ensureCapacity(netReadBuffer, currentNetReadBufferSize);
@@ -856,6 +878,23 @@ public class SslTransportLayer implements TransportLayer {
      */
     protected Runnable delegatedTask() {
         return sslEngine.getDelegatedTask();
+    }
+
+    /**
+     * Returns whether the room left in appReadBuffer fits the next TLS record in netReadBuffer once unwrapped. An empty
+     * appReadBuffer has room for any record. A record whose header has not arrived yet cannot be unwrapped before more
+     * is read from the socket, and its length is not known, so it is left for the next read. Otherwise, netReadBuffer
+     * starts on a record boundary, since unwrap consumes whole records and netReadBuffer is compacted after each one.
+     * The record's length also counts its tag and any padding, so a record whose plaintext would only just fit is left
+     * for the next read.
+     */
+    private boolean appReadBufferHasRoomForNextRecord() {
+        if (appReadBuffer.position() == 0)
+            return true;
+        if (netReadBuffer.position() < TLS_RECORD_HEADER_SIZE)
+            return false;
+        int recordLength = Short.toUnsignedInt(netReadBuffer.getShort(TLS_RECORD_LENGTH_OFFSET));
+        return recordLength <= appReadBuffer.remaining();
     }
 
     /**

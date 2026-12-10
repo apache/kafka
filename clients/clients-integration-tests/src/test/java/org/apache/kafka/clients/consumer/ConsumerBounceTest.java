@@ -514,8 +514,7 @@ public class ConsumerBounceTest {
         brokerIds.add(coordinatorId);
         Map<String, Object> newConfig = Map.of(GroupCoordinatorConfig.GROUP_MAX_SIZE_CONFIG, Integer.toString(newMaxGroupSize));
         for (int brokerId : brokerIds) {
-            clusterInstance.restartBroker(brokerId, newConfig);
-            clusterInstance.waitForReadyBrokers();
+            clusterInstance.restartBroker(brokerId, newConfig).get();
             waitForGroupMetadataTopicFullyReplicated();
         }
 

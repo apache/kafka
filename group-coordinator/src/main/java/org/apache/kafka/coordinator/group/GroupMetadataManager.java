@@ -147,6 +147,7 @@ import org.apache.kafka.coordinator.group.modern.MemberState;
 import org.apache.kafka.coordinator.group.modern.ModernGroup;
 import org.apache.kafka.coordinator.group.modern.SubscriptionCount;
 import org.apache.kafka.coordinator.group.modern.TargetAssignmentBuilder;
+import org.apache.kafka.coordinator.group.modern.consumer.ClassicGroupConverter;
 import org.apache.kafka.coordinator.group.modern.consumer.ConsumerGroup;
 import org.apache.kafka.coordinator.group.modern.consumer.ConsumerGroupMember;
 import org.apache.kafka.coordinator.group.modern.consumer.CurrentAssignmentBuilder;
@@ -1097,14 +1098,6 @@ public class GroupMetadataManager {
             return consumerGroup;
         } else if (group.type() == CONSUMER) {
             return (ConsumerGroup) group;
-        } else if (group.type() == CLASSIC && ((ClassicGroup) group).isSimpleGroup()) {
-            // If the group is a simple classic group, it was automatically created to hold committed
-            // offsets if no group existed. Simple classic groups are not backed by any records
-            // in the __consumer_offsets topic hence we can safely replace it here. Without this,
-            // replaying consumer group records after offset commit records would not work.
-            ConsumerGroup consumerGroup = new ConsumerGroup(logContext, snapshotRegistry, groupId);
-            groups.put(groupId, consumerGroup);
-            return consumerGroup;
         } else {
             throw new IllegalStateException(String.format("Group %s is not a consumer group", groupId));
         }
@@ -1139,18 +1132,8 @@ public class GroupMetadataManager {
             return streamsGroup;
         } else if (group.type() == STREAMS) {
             return (StreamsGroup) group;
-        } else if (group.type() == CLASSIC && ((ClassicGroup) group).isSimpleGroup()) {
-            // If the group is a simple classic group, it was automatically created to hold committed
-            // offsets when no group-metadata-backed group existed. Simple classic groups do not have
-            // any GroupMetadataKey/Value records in the __consumer_offsets topic, only offset commit
-            // records, so the in-memory group can be safely replaced here. Without this, replaying
-            // streams group records after offset commit records would not work.
-            StreamsGroup streamsGroup = new StreamsGroup(logContext, snapshotRegistry, groupId);
-            groups.put(groupId, streamsGroup);
-            return streamsGroup;
         } else {
-            // We don't support upgrading/downgrading between protocols at the moment, so
-            // we throw an exception if a group exists with the wrong type.
+            // The replay methods remove a group of another type first, see maybeRemovePreviousGroup.
             throw new IllegalStateException(String.format("Group %s is not a streams group.", groupId));
         }
     }
@@ -1278,14 +1261,11 @@ public class GroupMetadataManager {
             ShareGroup shareGroup = new ShareGroup(snapshotRegistry, groupId);
             groups.put(groupId, shareGroup);
             return shareGroup;
+        } else if (group.type() == SHARE) {
+            return (ShareGroup) group;
         } else {
-            if (group.type() == SHARE) {
-                return (ShareGroup) group;
-            } else {
-                // We don't support upgrading/downgrading between protocols at the moment so
-                // we throw an exception if a group exists with the wrong type.
-                throw new IllegalStateException(String.format("Group %s is not a share group.", groupId));
-            }
+            // The replay methods remove a group of another type first, see maybeRemovePreviousGroup.
+            throw new IllegalStateException(String.format("Group %s is not a share group.", groupId));
         }
     }
 
@@ -1497,8 +1477,6 @@ public class GroupMetadataManager {
      * @return The created ConsumerGroup.
      */
     ConsumerGroup convertToConsumerGroup(ClassicGroup classicGroup, List<CoordinatorRecord> records) {
-        // The upgrade is always triggered by a new member joining the classic group, which always results in
-        // updatedMember.subscribedTopicNames changing, the group epoch being bumped, and triggering a new rebalance.
         // If the ClassicGroup is rebalancing, inform the awaiting consumers of another ongoing rebalance
         // so that they will rejoin for the new rebalance.
         classicGroup.completeAllJoinFutures(Errors.REBALANCE_IN_PROGRESS);
@@ -1508,13 +1486,11 @@ public class GroupMetadataManager {
 
         ConsumerGroup consumerGroup;
         try {
-            consumerGroup = ConsumerGroup.fromClassicGroup(
-                logContext,
-                snapshotRegistry,
-                classicGroup,
-                topicHashCache,
-                metadataImage
-            );
+            consumerGroup = new ClassicGroupConverter(logContext, snapshotRegistry)
+                .withClassicGroup(classicGroup)
+                .withTopicHashCache(topicHashCache)
+                .withMetadataImage(metadataImage)
+                .build();
         } catch (SchemaException e) {
             log.warn("[GroupId {}] Cannot upgrade the classic group to consumer group because the embedded consumer protocol is malformed: {}.",
                 classicGroup.groupId(), e.getMessage(), e);
@@ -1574,6 +1550,30 @@ public class GroupMetadataManager {
         }
         if (group instanceof ShareGroup) {
             shareGroupStatePartitionMetadata.remove(groupId);
+        }
+    }
+
+    /**
+     * Removes the group with this id if it has another type than the replayed record.
+     *
+     * The coordinator writes the tombstones of a group before it writes any record of a group
+     * of another type with the same id. A group of another type was therefore deleted, and
+     * compaction removed some of its tombstones. This also covers the simple classic group that
+     * the replay of offset commits creates when no group exists.
+     *
+     * @param groupId The group id.
+     * @param type    The group type of the record being replayed.
+     */
+    private void maybeRemovePreviousGroup(
+        String groupId,
+        Group.GroupType type
+    ) {
+        Group group = groups.get(groupId);
+        if (group != null && group.type() != type) {
+            log.info("[GroupId {}] Removed the {} group while replaying a record of a {} group;"
+                + " its tombstones were likely removed by compaction.",
+                groupId, group.type(), type);
+            removeGroup(groupId);
         }
     }
 
@@ -2428,6 +2428,19 @@ public class GroupMetadataManager {
         // from a settled group, so it also holds for the target assignment of the bumped epoch, which a refinement
         // step leaves unchanged; if we did not, it matches every member's assigned tasks.
         if (refinedGroupAssignment == null) {
+            if (replaceStaticOldMember != null) {
+                // Replacing a static member relabels its target assignment from the old to the new member ID.
+                // If the target assignment epoch remains unchanged, an intermediate assignment cached for this
+                // epoch no longer matches the members it was derived for. This also applies when the group epoch
+                // has advanced but a new target assignment is still pending.
+                // Re-key it rather than dropping it: the replacement copies the old member's assignment state,
+                // so the decisions of this epoch still hold, and deriving a new one here would re-plan
+                // mid-epoch and could revise the slice of a member that already reconciled and is therefore not
+                // reconciled again within this epoch. This must run after maybeUpdateTopology and
+                // throwIfRequestContainsInvalidTasks, the last checks that can reject the request, because
+                // the cache is mutated directly and is not rolled back if the request is rejected.
+                group.relabelRefinedAssignment(replaceStaticOldMember.memberId(), updatedMember.memberId());
+            }
             refinedGroupAssignment = refinedAssignmentForEpoch(
                 group,
                 updateTargetAssignmentResult.targetAssignmentEpoch(),
@@ -2766,17 +2779,22 @@ public class GroupMetadataManager {
         int groupEpoch = group.groupEpoch();
         SubscriptionType subscriptionType = group.subscriptionType();
 
+        boolean hasRackIdOfStaticMemberChanged = group.hasStaticMember(instanceId) &&
+            !Objects.equals(member.rackId(), updatedMember.rackId());
+
         boolean bumpGroupEpoch =
             // Bumping the group epoch signals that the target assignment should be updated. We bump
             // the group epoch when the member has changed its subscribed topic names or the member
-            // has changed its subscribed topic regex to a regex that is already resolved. We avoid
-            // bumping the group epoch when the new subscribed topic regex has not been resolved
-            // yet, since we will have to update the target assignment again later. We also bump the
+            // has changed its subscribed topic regex to a regex that is already resolved or
+            // the static member's rack id has changed. We avoid bumping the group epoch
+            // when the new subscribed topic regex has not been resolved yet, since we will
+            // have to update the target assignment again later. We also bump the
             // group epoch when the effective preferred server assignor changes, since the target
             // assignment must be recomputed with the new assignor.
             subscribedTopicNamesChanged ||
             updateRegularExpressionStatus == UpdateRegularExpressionStatus.REGEX_UPDATED_AND_RESOLVED ||
-            preferredServerAssignorChanged;
+            preferredServerAssignorChanged ||
+            hasRackIdOfStaticMemberChanged;
 
         if (bumpGroupEpoch || group.hasMetadataExpired(currentTimeMs)) {
             // The subscription metadata is updated in two cases:
@@ -2954,7 +2972,11 @@ public class GroupMetadataManager {
             records
         );
 
-        boolean bumpGroupEpoch = hasMemberSubscriptionChanged || updateRegularExpressionStatus.regexUpdated();
+        boolean hasRackIdOfStaticMemberChanged = group.hasStaticMember(instanceId) &&
+            !Objects.equals(member.rackId(), updatedMember.rackId());
+        boolean hasSubscriptionChanged = hasMemberSubscriptionChanged ||
+            updateRegularExpressionStatus.regexUpdated();
+        boolean bumpGroupEpoch = hasSubscriptionChanged || hasRackIdOfStaticMemberChanged;
 
         if (bumpGroupEpoch || group.hasMetadataExpired(currentTimeMs)) {
             // The subscription metadata is updated in two cases:
@@ -3025,7 +3047,7 @@ public class GroupMetadataManager {
                 updateTargetAssignmentResult.targetAssignment(),
                 group.resolvedRegularExpressions(),
                 // Force consistency with the subscription when the subscription has changed.
-                bumpGroupEpoch,
+                hasSubscriptionChanged,
                 toTopicPartitions(subscription.ownedPartitions(), metadataImage),
                 records
             );
@@ -3727,15 +3749,6 @@ public class GroupMetadataManager {
             .build();
 
         replaceStreamsMember(records, group, previousStaticMemberOrNull, newMember);
-
-        // Replacing a static member relabels its target assignment from the old to the new member ID without
-        // bumping the assignment epoch, so an intermediate assignment derived for this epoch no longer matches
-        // the members it was derived for. Re-key it rather than dropping it: the replacement copies the old
-        // member's state, so the decisions of this epoch still hold, and deriving a new one here would re-plan
-        // mid-epoch and could revise the slice of a member that already reconciled and is therefore not
-        // reconciled again within this epoch. This must only happen once the replacement is certain, because
-        // the cache is mutated directly and is not rolled back if the request is rejected.
-        group.relabelRefinedAssignment(previousStaticMemberOrNull.memberId(), memberId);
 
         log.info("[GroupId {}][MemberId {}] Static member with instance id {} re-joins the streams group " +
                 "using the streams protocol. Created a new member {} to replace the existing member {}.",
@@ -6403,6 +6416,11 @@ public class GroupMetadataManager {
         StreamsGroupTopologyValue value
     ) {
         String groupId = key.groupId();
+
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, STREAMS);
+
         StreamsGroup streamsGroup;
         try {
             streamsGroup = getOrMaybeCreatePersistedStreamsGroup(groupId, value != null);
@@ -6629,6 +6647,10 @@ public class GroupMetadataManager {
         String groupId = key.groupId();
         String memberId = key.memberId();
 
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, CONSUMER);
+
         ConsumerGroup consumerGroup;
         try {
             consumerGroup = getOrMaybeCreatePersistedConsumerGroup(groupId, value != null);
@@ -6763,6 +6785,10 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
 
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, CONSUMER);
+
         if (value != null) {
             ConsumerGroup consumerGroup = getOrMaybeCreatePersistedConsumerGroup(groupId, true);
             consumerGroup.setGroupEpoch(value.epoch());
@@ -6811,6 +6837,10 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
 
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, CONSUMER);
+
         ConsumerGroup group;
         try {
             group = getOrMaybeCreatePersistedConsumerGroup(groupId, value != null);
@@ -6837,6 +6867,10 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, CONSUMER);
 
         if (value != null) {
             ConsumerGroup group = getOrMaybeCreatePersistedConsumerGroup(groupId, true);
@@ -6866,6 +6900,10 @@ public class GroupMetadataManager {
         ConsumerGroupTargetAssignmentMetadataValue value
     ) {
         String groupId = key.groupId();
+
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, CONSUMER);
 
         if (value != null) {
             ConsumerGroup group = getOrMaybeCreatePersistedConsumerGroup(groupId, true);
@@ -6901,6 +6939,10 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, CONSUMER);
 
         if (value != null) {
             ConsumerGroup group = getOrMaybeCreatePersistedConsumerGroup(groupId, true);
@@ -6950,6 +6992,10 @@ public class GroupMetadataManager {
         String groupId = key.groupId();
         String regex = key.regularExpression();
 
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, CONSUMER);
+
         ConsumerGroup consumerGroup;
         try {
             consumerGroup = getOrMaybeCreatePersistedConsumerGroup(groupId, value != null);
@@ -6989,6 +7035,10 @@ public class GroupMetadataManager {
         StreamsGroupMetadataValue value
     ) {
         String groupId = key.groupId();
+
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, STREAMS);
 
         if (value != null) {
             StreamsGroup streamsGroup = getOrMaybeCreatePersistedStreamsGroup(groupId, true);
@@ -7047,6 +7097,10 @@ public class GroupMetadataManager {
         String groupId = key.groupId();
         String memberId = key.memberId();
 
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, SHARE);
+
         ShareGroup shareGroup;
         ShareGroupMember oldMember;
         try {
@@ -7100,6 +7154,10 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
 
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, SHARE);
+
         ShareGroup shareGroup;
         try {
             shareGroup = getOrMaybeCreatePersistedShareGroup(groupId, value != null);
@@ -7146,6 +7204,10 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, STREAMS);
 
         StreamsGroup streamsGroup;
         try {
@@ -7200,6 +7262,10 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
 
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, STREAMS);
+
         if (value != null) {
             StreamsGroup streamsGroup = getOrMaybeCreatePersistedStreamsGroup(groupId, true);
             streamsGroup.setTargetAssignmentMetadata(value.assignmentEpoch(), value.assignmentTimestamp());
@@ -7236,6 +7302,10 @@ public class GroupMetadataManager {
         String groupId = key.groupId();
         String memberId = key.memberId();
 
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, STREAMS);
+
         if (value != null) {
             StreamsGroup streamsGroup = getOrMaybeCreatePersistedStreamsGroup(groupId, true);
             streamsGroup.updateTargetAssignment(memberId, org.apache.kafka.coordinator.group.streams.TasksTuple.fromTargetAssignmentRecord(value));
@@ -7265,6 +7335,10 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, STREAMS);
 
         if (value != null) {
             StreamsGroup streamsGroup = getOrMaybeCreatePersistedStreamsGroup(groupId, true);
@@ -7314,6 +7388,10 @@ public class GroupMetadataManager {
         String groupId = key.groupId();
         String memberId = key.memberId();
 
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, SHARE);
+
         ShareGroup group;
         try {
             group = getOrMaybeCreatePersistedShareGroup(groupId, value != null);
@@ -7342,6 +7420,10 @@ public class GroupMetadataManager {
         ShareGroupTargetAssignmentMetadataValue value
     ) {
         String groupId = key.groupId();
+
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, SHARE);
 
         ShareGroup group;
         try {
@@ -7377,6 +7459,10 @@ public class GroupMetadataManager {
     ) {
         String groupId = key.groupId();
         String memberId = key.memberId();
+
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, SHARE);
 
         ShareGroup group;
         ShareGroupMember oldMember;
@@ -7419,6 +7505,10 @@ public class GroupMetadataManager {
         ShareGroupStatePartitionMetadataValue value
     ) {
         String groupId = key.groupId();
+
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, SHARE);
 
         // Update timeline structures with info about initialized/deleted topics.
         try {
@@ -7691,6 +7781,10 @@ public class GroupMetadataManager {
         GroupMetadataValue value
     ) {
         String groupId = key.group();
+
+        // A group of another type with this id was deleted before this record was written,
+        // and compaction may have removed its tombstones.
+        maybeRemovePreviousGroup(groupId, CLASSIC);
 
         if (value == null)  {
             // Tombstone. Group should be removed.

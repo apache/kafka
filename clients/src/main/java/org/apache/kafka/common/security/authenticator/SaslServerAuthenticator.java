@@ -130,6 +130,7 @@ public class SaslServerAuthenticator implements Authenticator {
     private final ReauthInfo reauthInfo;
     private final ChannelMetadataRegistry metadataRegistry;
     private final Function<Short, ApiVersionsResponse> apiVersionSupplier;
+    private final boolean enableUnstableLastVersion;
 
     // Current SASL state
     private SaslState saslState = SaslState.INITIAL_REQUEST;
@@ -163,7 +164,8 @@ public class SaslServerAuthenticator implements Authenticator {
                                    Map<String, Long> connectionsMaxReauthMsByMechanism,
                                    ChannelMetadataRegistry metadataRegistry,
                                    Time time,
-                                   Function<Short, ApiVersionsResponse> apiVersionSupplier) {
+                                   Function<Short, ApiVersionsResponse> apiVersionSupplier,
+                                   boolean enableUnstableLastVersion) {
         this.callbackHandlers = callbackHandlers;
         this.connectionId = connectionId;
         this.subjects = subjects;
@@ -176,6 +178,7 @@ public class SaslServerAuthenticator implements Authenticator {
         this.reauthInfo = new ReauthInfo();
         this.metadataRegistry = metadataRegistry;
         this.apiVersionSupplier = apiVersionSupplier;
+        this.enableUnstableLastVersion = enableUnstableLastVersion;
 
         this.configs = configs;
         @SuppressWarnings("unchecked")
@@ -256,7 +259,8 @@ public class SaslServerAuthenticator implements Authenticator {
             if (netOutBuffer != null && !flushNetOutBufferAndUpdateInterestOps())
                 return;
 
-            if (saslServer != null && saslServer.isComplete()) {
+            // A failed authentication stays failed while its close is delayed, even though its SaslServer is complete
+            if (saslState != SaslState.FAILED && saslServer != null && saslServer.isComplete()) {
                 setSaslState(SaslState.COMPLETE);
                 return;
             }
@@ -267,6 +271,8 @@ public class SaslServerAuthenticator implements Authenticator {
             try {
                 netInBuffer.readFrom(transportLayer);
             } catch (InvalidReceiveException e) {
+                // The rest of this receive can't be read, so a readable channel would be selected again at once
+                transportLayer.removeInterestOps(SelectionKey.OP_READ);
                 throw new SaslAuthenticationException("Failing SASL authentication due to invalid receive size", e);
             }
             if (!netInBuffer.complete())
@@ -451,6 +457,12 @@ public class SaslServerAuthenticator implements Authenticator {
                 throw e;
             }
             short version = header.apiVersion();
+            if (!apiKey.isVersionEnabled(version, enableUnstableLastVersion)) {
+                UnsupportedVersionException e = new UnsupportedVersionException("Received request for disabled api with key " + apiKey.id + " (" +
+                        apiKey.name() + ") and version " + version);
+                buildResponseOnAuthenticateFailure(requestContext, requestAndSize.request.getErrorResponse(e));
+                throw new IllegalSaslStateException(e.getMessage(), e);
+            }
             /*
              * The client sends multiple SASL_AUTHENTICATE requests, and the client is known
              * to support the required version if any one of them indicates it supports that
@@ -521,7 +533,8 @@ public class SaslServerAuthenticator implements Authenticator {
             LOG.debug("Handling Kafka request {} during {}", apiKey, reauthInfo.authenticationOrReauthenticationText());
 
             RequestContext requestContext = new RequestContext(header, connectionId, clientAddress(), Optional.of(clientPort()),
-                    KafkaPrincipal.ANONYMOUS, listenerName, securityProtocol, ClientInformation.EMPTY, false);
+                    KafkaPrincipal.ANONYMOUS, listenerName, securityProtocol, ClientInformation.EMPTY, false,
+                    Optional.empty(), enableUnstableLastVersion);
             RequestAndSize requestAndSize = requestContext.parseRequest(requestBuffer);
 
             // A valid Kafka request was received, we can now update the sasl state

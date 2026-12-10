@@ -67,6 +67,7 @@ import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static org.apache.kafka.coordinator.group.streams.TaskAssignmentTestUtil.mkTasks;
@@ -264,6 +265,43 @@ public class StreamsGroupTest {
         streamsGroup.relabelRefinedAssignment("not-in-the-cache", "new-member-id");
 
         assertEquals(refinedAssignment, streamsGroup.refinedAssignment(5));
+    }
+
+    @Test
+    public void testRemoveMemberRemovesItFromTheRefinedAssignment() {
+        StreamsGroup streamsGroup = createStreamsGroup("foo");
+        streamsGroup.updateMember(new StreamsGroupMember.Builder("removed-member-id").build());
+        streamsGroup.updateMember(new StreamsGroupMember.Builder("other-member-id").build());
+
+        TasksTuple removedMemberTasks = new TasksTuple(Map.of("sub-1", Set.of(0)), Map.of(), Map.of());
+        TasksTuple otherMemberTasks = new TasksTuple(Map.of("sub-1", Set.of(1)), Map.of(), Map.of());
+        streamsGroup.setRefinedAssignment(5, Map.of(
+            "removed-member-id", removedMemberTasks,
+            "other-member-id", otherMemberTasks
+        ));
+
+        streamsGroup.removeMember("removed-member-id");
+
+        // A member that rejoins with the removed member's ID within the epoch must not get the removed member's
+        // intermediate assignment. Every other member's entry is left as derived.
+        assertEquals(Map.of("other-member-id", otherMemberTasks), streamsGroup.refinedAssignment(5));
+    }
+
+    @Test
+    public void testRemoveReplacedStaticMemberKeepsItsRelabeledRefinedAssignment() {
+        StreamsGroup streamsGroup = createStreamsGroup("foo");
+        streamsGroup.updateMember(new StreamsGroupMember.Builder("old-member-id").build());
+
+        TasksTuple memberTasks = new TasksTuple(Map.of("sub-1", Set.of(0)), Map.of(), Map.of());
+        streamsGroup.setRefinedAssignment(5, Map.of("old-member-id", memberTasks));
+
+        // A static replacement re-keys the cached entry on the heartbeat path, before the replaced member's tombstone
+        // is replayed.
+        streamsGroup.relabelRefinedAssignment("old-member-id", "new-member-id");
+        streamsGroup.updateMember(new StreamsGroupMember.Builder("new-member-id").build());
+        streamsGroup.removeMember("old-member-id");
+
+        assertEquals(Map.of("new-member-id", memberTasks), streamsGroup.refinedAssignment(5));
     }
 
     @Test
@@ -611,6 +649,78 @@ public class StreamsGroupTest {
         if (taskRole == TaskRole.ACTIVE) {
             assertEquals("process", streamsGroup.currentActiveTaskProcessId(fooSubtopologyId, 1));
         }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TaskRole.class, names = {"STANDBY", "WARMUP"})
+    public void testAddingTaskProcessIdIsRevertedOnRollback(TaskRole taskRole) {
+        String subtopologyId = "foo-sub";
+        SnapshotRegistry snapshotRegistry = new SnapshotRegistry(LOG_CONTEXT);
+        StreamsGroup streamsGroup = new StreamsGroup(LOG_CONTEXT, snapshotRegistry, "foo");
+        Supplier<Set<String>> currentProcessIds = taskRole == TaskRole.STANDBY
+            ? () -> streamsGroup.currentStandbyTaskProcessIds(subtopologyId, 1)
+            : () -> streamsGroup.currentWarmupTaskProcessIds(subtopologyId, 1);
+        TasksTupleWithEpochs tasks = TaskAssignmentTestUtil.mkTasksTupleWithCommonEpoch(
+            taskRole, 10, mkTasks(subtopologyId, 1));
+        StreamsGroupMember member1 = new StreamsGroupMember.Builder("member1")
+            .setProcessId("process1")
+            .setAssignedTasks(tasks)
+            .build();
+        StreamsGroupMember member2 = new StreamsGroupMember.Builder("member2")
+            .setProcessId("process2")
+            .setAssignedTasks(TasksTupleWithEpochs.EMPTY)
+            .build();
+
+        streamsGroup.updateMember(member1);
+        streamsGroup.updateMember(member2);
+        assertEquals(Set.of("process1"), currentProcessIds.get());
+        snapshotRegistry.idempotentCreateSnapshot(0);
+
+        // Add an owner to an existing task so the change must restore the previous owner set.
+        StreamsGroupMember updatedMember2 = new StreamsGroupMember.Builder(member2)
+            .setAssignedTasks(tasks)
+            .build();
+        streamsGroup.updateMember(updatedMember2);
+        assertEquals(updatedMember2, streamsGroup.getMemberOrThrow("member2"));
+        assertEquals(Set.of("process1", "process2"), currentProcessIds.get());
+
+        snapshotRegistry.revertToSnapshot(0);
+
+        assertEquals(member1, streamsGroup.getMemberOrThrow("member1"));
+        assertEquals(member2, streamsGroup.getMemberOrThrow("member2"));
+        assertEquals(Set.of("process1"), currentProcessIds.get());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TaskRole.class, names = {"STANDBY", "WARMUP"})
+    public void testRemovingTaskProcessIdIsRevertedOnRollback(TaskRole taskRole) {
+        String subtopologyId = "foo-sub";
+        SnapshotRegistry snapshotRegistry = new SnapshotRegistry(LOG_CONTEXT);
+        StreamsGroup streamsGroup = new StreamsGroup(LOG_CONTEXT, snapshotRegistry, "foo");
+        Supplier<Set<String>> currentProcessIds = taskRole == TaskRole.STANDBY
+            ? () -> streamsGroup.currentStandbyTaskProcessIds(subtopologyId, 1)
+            : () -> streamsGroup.currentWarmupTaskProcessIds(subtopologyId, 1);
+        StreamsGroupMember member = new StreamsGroupMember.Builder("member")
+            .setProcessId("process")
+            .setAssignedTasks(TaskAssignmentTestUtil.mkTasksTupleWithCommonEpoch(
+                taskRole, 10, mkTasks(subtopologyId, 1)))
+            .build();
+
+        streamsGroup.updateMember(member);
+        assertEquals(Set.of("process"), currentProcessIds.get());
+        snapshotRegistry.idempotentCreateSnapshot(0);
+
+        StreamsGroupMember updatedMember = new StreamsGroupMember.Builder(member)
+            .setAssignedTasks(TasksTupleWithEpochs.EMPTY)
+            .build();
+        streamsGroup.updateMember(updatedMember);
+        assertEquals(updatedMember, streamsGroup.getMemberOrThrow("member"));
+        assertEquals(Set.of(), currentProcessIds.get());
+
+        snapshotRegistry.revertToSnapshot(0);
+
+        assertEquals(member, streamsGroup.getMemberOrThrow("member"));
+        assertEquals(Set.of("process"), currentProcessIds.get());
     }
 
     @Test

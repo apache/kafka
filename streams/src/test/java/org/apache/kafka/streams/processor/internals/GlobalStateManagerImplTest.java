@@ -154,7 +154,7 @@ public class GlobalStateManagerImplTest {
                 put(StreamsConfig.STATE_DIR_CONFIG, TestUtils.tempDirectory().getPath());
             }
         });
-        stateDirectory = new StateDirectory(streamsConfig, time, true, false);
+        stateDirectory = new StateDirectory(streamsConfig, time, true);
         consumer = new MockConsumer<>(AutoOffsetResetStrategy.NONE.name());
         stateManager = new GlobalStateManagerImpl(
             new LogContext("test"),
@@ -1281,7 +1281,7 @@ public class GlobalStateManagerImplTest {
         props.put(StreamsConfig.STATE_DIR_CONFIG, TestUtils.tempDirectory().getPath());
         props.put(StreamsConfig.UPGRADE_FROM_CONFIG, UpgradeFromValues.UPGRADE_FROM_42.toString());
         final StreamsConfig downgradeConfig = new StreamsConfig(props);
-        final StateDirectory downgradeStateDir = new StateDirectory(downgradeConfig, time, true, false);
+        final StateDirectory downgradeStateDir = new StateDirectory(downgradeConfig, time, true);
         final GlobalStateManagerImpl downgradeManager = new GlobalStateManagerImpl(
             new LogContext("test"),
             time,
