@@ -207,11 +207,15 @@ final class AssignmentMetrics {
     /**
      * Stickiness since the assignment before the trigger, over the tasks some member held then; tasks of a
      * subtopology just added have no state anywhere and are left out. Every row is empty for the initial assignment.
-     * A process had state of a task when it held a replica or a warm-up task of it before the trigger.
+     * A process had state of a task when it held a replica or a warm-up task of it before the trigger: at the end
+     * offset for the active task, at the offset its member reported for a standby or warm-up task.
      * <ul>
      * <li>the three stateful active rows put every stateful task in one level, so they add up to 1: its active task
      * stays on its member; moves to another member of a process with state, so it is revoked and granted again but
      * not restored; or moves to a process without state, a full restore.</li>
+     * <li>moved to the most caught-up process: of the stateful active tasks moved to a process with state, those on
+     * the process whose state had the highest offset among the processes still in the group, so the least is left
+     * to restore.</li>
      * <li>active tasks kept on member: the same as the first level, over stateful and stateless tasks.</li>
      * <li>standby tasks placed without state: the standby tasks of stateful tasks on a process without state, each a
      * full restore. A standby task moved within its process keeps its persistent state, so it is not counted.</li>
@@ -224,7 +228,7 @@ final class AssignmentMetrics {
         final Map<TaskId, Set<String>> standbyProcessesOf
     ) {
         final Map<TaskId, String> previousActiveMemberOf = new HashMap<>();
-        final Map<TaskId, Set<String>> processesWithStateOf = new HashMap<>();
+        final Map<TaskId, Map<String, Long>> stateOffsetPerProcessOf = new HashMap<>();
         for (final Map.Entry<String, MemberAssignment> entry : before.assignment().entrySet()) {
             final String previousMember = entry.getKey();
             final Set<TaskId> previousActive = toTaskIds(entry.getValue().activeTasks());
@@ -232,14 +236,19 @@ final class AssignmentMetrics {
             final Set<TaskId> previousTasks = new HashSet<>(previousActive);
             previousTasks.addAll(toTaskIds(entry.getValue().standbyTasks()));
             previousTasks.addAll(toTaskIds(before.warmupTasks().getOrDefault(previousMember, Map.of())));
+            final Map<String, Map<Integer, Long>> reportedOffsets = before.reportedOffsets().getOrDefault(previousMember, Map.of());
             for (final TaskId task : previousTasks) {
-                processesWithStateOf.computeIfAbsent(task, t -> new HashSet<>()).add(before.processOfMember().get(previousMember));
+                final long offset = previousActive.contains(task)
+                    ? TaskAssignorTestbed.END_OFFSET
+                    : reportedOffsets.get(task.subtopologyId()).get(task.partition());
+                stateOffsetPerProcessOf.computeIfAbsent(task, t -> new HashMap<>()).put(before.processOfMember().get(previousMember), offset);
             }
         }
         int activeKept = 0;
         int statefulHeld = 0;
         int statefulKept = 0;
         int statefulMovedWithState = 0;
+        int statefulMovedToMostCaughtUp = 0;
         int statefulMovedWithoutState = 0;
         int standbysWithoutState = 0;
         for (final Map.Entry<TaskId, String> entry : previousActiveMemberOf.entrySet()) {
@@ -250,17 +259,21 @@ final class AssignmentMetrics {
             if (!scenario.topology.statefulTasks().contains(task)) {
                 continue;
             }
-            final Set<String> processesWithState = processesWithStateOf.get(task);
+            final Map<String, Long> stateOffsetPerProcess = stateOffsetPerProcessOf.get(task);
+            final String activeProcess = scenario.processOf(activeMember);
             statefulHeld++;
             if (kept) {
                 statefulKept++;
-            } else if (processesWithState.contains(scenario.processOf(activeMember))) {
+            } else if (stateOffsetPerProcess.containsKey(activeProcess)) {
                 statefulMovedWithState++;
+                if (stateOffsetPerProcess.get(activeProcess) == mostCaughtUpOffset(scenario, stateOffsetPerProcess)) {
+                    statefulMovedToMostCaughtUp++;
+                }
             } else {
                 statefulMovedWithoutState++;
             }
             for (final String processId : standbyProcessesOf.getOrDefault(task, Set.of())) {
-                if (!processesWithState.contains(processId)) {
+                if (!stateOffsetPerProcess.containsKey(processId)) {
                     standbysWithoutState++;
                 }
             }
@@ -269,9 +282,21 @@ final class AssignmentMetrics {
         rows.put("Stateful active tasks kept on member", fraction(statefulKept, statefulHeld));
         rows.put("Stateful active tasks moved to a process with state", fraction(statefulMovedWithState, statefulHeld));
         rows.put("Stateful active tasks moved to a process without state", fraction(statefulMovedWithoutState, statefulHeld));
+        rows.put("Stateful active tasks moved to the most caught-up process", fraction(statefulMovedToMostCaughtUp, statefulMovedWithState));
         rows.put("Active tasks kept on member", fraction(activeKept, previousActiveMemberOf.size()));
         rows.put("Standby tasks placed without state", before.assignment().isEmpty() ? OptionalDouble.empty() : OptionalDouble.of(standbysWithoutState));
         return rows;
+    }
+
+    /** The highest offset of the task's state among the processes still in the group. */
+    private static long mostCaughtUpOffset(final Scenario scenario, final Map<String, Long> stateOffsetPerProcess) {
+        long mostCaughtUp = 0;
+        for (final Map.Entry<String, Long> entry : stateOffsetPerProcess.entrySet()) {
+            if (scenario.processes.containsKey(entry.getKey())) {
+                mostCaughtUp = Math.max(mostCaughtUp, entry.getValue());
+            }
+        }
+        return mostCaughtUp;
     }
 
     /** {@code max - min} of the values, 0 when there are none. */

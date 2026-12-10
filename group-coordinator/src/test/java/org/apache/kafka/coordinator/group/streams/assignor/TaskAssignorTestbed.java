@@ -40,10 +40,10 @@ import java.util.TreeSet;
  * Randomized testbed for {@link TaskAssignor} implementations. Each scenario generates a random topology and group
  * from a seed, runs the assignor, then applies random triggers (a process joining, leaving or restarting, a member
  * leaving, a subtopology being added) and runs it again after each one. A trigger may hit while warm-up tasks are in
- * flight, so the assignor also sees them in its input. Every assignment is checked against
- * {@link AssignmentInvariants}; the assignment of each rebalance is graded by {@link AssignmentMetrics} on what every
- * assignor is compared on, and the summary is printed so two assignors, or two versions of one, can be compared on
- * the same scenarios.
+ * flight, so the assignor also sees them in its input, with the offsets members report for their standby and warm-up
+ * tasks. Every assignment is checked against {@link AssignmentInvariants}; the assignment of each rebalance is graded
+ * by {@link AssignmentMetrics} on what every assignor is compared on, and the summary is printed so two assignors, or
+ * two versions of one, can be compared on the same scenarios.
  * <p>
  * Runs are deterministic: {@link #run} derives all scenarios from {@link #DEFAULT_BASE_SEED}.
  * {@link #runFromEnvironment}, for a fuzz test's {@code main}, takes the seeds from the environment: set
@@ -68,7 +68,8 @@ final class TaskAssignorTestbed {
     private static final String BASE_SEED_ENVIRONMENT_VARIABLE = "STREAMS_ASSIGNOR_FUZZ_BASE_SEED";
     private static final int MAX_TRIGGERS = 8;
     private static final int MAX_CONVERGENCE_ITERATIONS = 10;
-    private static final long REPORTED_OFFSET = 100L;
+    /** The changelog end offset of every stateful task: its active task is there, no other replica is ahead of it. */
+    static final long END_OFFSET = 100L;
     /** Mean of {@link Profile#LARGE}'s membersPerProcess draw, used to size the group from the task count. */
     private static final int EXPECTED_MEMBERS_PER_LARGE_PROCESS = 9;
 
@@ -266,14 +267,15 @@ final class TaskAssignorTestbed {
     ) {
         final Random random = new Random(seed);
         final Scenario scenario = Scenario.generate(random, profile);
-        // Where warm-up tasks go depends on the assignment, so they draw from their own random: the triggers are then
-        // the same for every assignor on the same seed.
+        // Where warm-up tasks go and which members report offsets depend on the assignment, so they draw from their
+        // own random: the triggers are then the same for every assignor on the same seed.
         final Random warmupRandom = new Random(random.nextLong());
         try {
             rebalance(scenario, fromEmpty, scenario.baseline());
             final int triggers = random.nextInt(MAX_TRIGGERS) + 1;
             for (int i = 0; i < triggers; i++) {
                 scenario.startWarmups(warmupRandom);
+                scenario.reportOffsets(warmupRandom);
                 final Scenario.Baseline before = scenario.baseline();
                 scenario.applyRandomTrigger(random);
                 rebalance(scenario, fromPrevious, before);
@@ -434,7 +436,10 @@ final class TaskAssignorTestbed {
 
         private final int valuesPerTag;
         private final Map<String, String> memberToProcess = new HashMap<>();
-        /** Offsets a restarted process reports for the stateful tasks on its disk, keyed by its new member ids. */
+        /**
+         * Offsets the members report when the rebalance starts, keyed by member id: for their standby and warm-up
+         * tasks, and a restarted process for the stateful tasks on its disk, keyed by its new member ids.
+         */
         private final Map<String, Map<String, Map<Integer, Long>>> reportedOffsets = new HashMap<>();
         /** Warm-up tasks the members hold when the rebalance starts, keyed by member id. */
         private final Map<String, Map<String, Set<Integer>>> warmupTasks = new HashMap<>();
@@ -443,12 +448,14 @@ final class TaskAssignorTestbed {
         private int nextSubtopology;
 
         /**
-         * What the members held before the trigger of a rebalance, warm-up tasks included, and on which process, so
-         * that stickiness can tell which processes had the state of a task, including processes that left.
+         * What the members held before the trigger of a rebalance, warm-up tasks included, the offsets they reported,
+         * and on which process, so that stickiness can tell which processes had the state of a task and how caught-up
+         * it was, including processes that left.
          */
         record Baseline(
             Map<String, MemberAssignment> assignment,
             Map<String, Map<String, Set<Integer>>> warmupTasks,
+            Map<String, Map<String, Map<Integer, Long>>> reportedOffsets,
             Map<String, String> processOfMember
         ) {
         }
@@ -552,6 +559,27 @@ final class TaskAssignorTestbed {
             }
         }
 
+        /**
+         * Members report how far they have restored their standby and warm-up tasks, anywhere up to the end offset;
+         * a running active task is not reported.
+         */
+        void reportOffsets(final Random random) {
+            for (final Map.Entry<String, MemberAssignment> entry : new TreeMap<>(previousAssignment).entrySet()) {
+                final String memberId = entry.getKey();
+                final Set<TaskId> restoring = new TreeSet<>(toTaskIds(entry.getValue().standbyTasks()));
+                restoring.addAll(toTaskIds(warmupTasks.getOrDefault(memberId, Map.of())));
+                for (final TaskId task : restoring) {
+                    final long offset = random.nextInt((int) END_OFFSET + 1);
+                    reportedOffsets.computeIfAbsent(memberId, m -> new HashMap<>())
+                        .computeIfAbsent(task.subtopologyId(), s -> new HashMap<>())
+                        .put(task.partition(), offset);
+                }
+            }
+            if (profile.fullHistory()) {
+                history.append("reported offsets ").append(new TreeMap<>(reportedOffsets)).append('\n');
+            }
+        }
+
         private static boolean holds(final Map<String, Set<Integer>> tasks, final TaskId task) {
             return tasks.getOrDefault(task.subtopologyId(), Set.of()).contains(task.partition());
         }
@@ -643,7 +671,8 @@ final class TaskAssignorTestbed {
 
         /**
          * The process comes back with fresh member ids and no target assignment, but its state directories still
-         * hold the stateful tasks it owned or was warming up, which it reports as task offsets.
+         * hold the stateful tasks it owned or was warming up, which it reports as task offsets: the end offset for
+         * its active tasks, the offsets it reported before for its standby and warm-up tasks.
          */
         private void restartProcess(final String processId) {
             final ProcessSpec process = processes.get(processId);
@@ -652,16 +681,15 @@ final class TaskAssignorTestbed {
             process.members.clear();
             for (final String oldMember : oldMembers) {
                 memberToProcess.remove(oldMember);
-                reportedOffsets.remove(oldMember);
+                final Map<String, Map<Integer, Long>> restoring = reportedOffsets.remove(oldMember);
                 final MemberAssignment previous = remaining.remove(oldMember);
-                final Map<String, Set<Integer>> warmups = warmupTasks.remove(oldMember);
+                warmupTasks.remove(oldMember);
                 final String newMember = addMember(processId);
                 if (previous != null) {
                     final Map<String, Map<Integer, Long>> offsets = new HashMap<>();
-                    addOffsets(offsets, previous.activeTasks());
-                    addOffsets(offsets, previous.standbyTasks());
-                    if (warmups != null) {
-                        addOffsets(offsets, warmups);
+                    addEndOffsets(offsets, previous.activeTasks());
+                    if (restoring != null) {
+                        restoring.forEach((subtopology, partitions) -> offsets.computeIfAbsent(subtopology, s -> new HashMap<>()).putAll(partitions));
                     }
                     reportedOffsets.put(newMember, offsets);
                 }
@@ -670,14 +698,14 @@ final class TaskAssignorTestbed {
         }
 
         Baseline baseline() {
-            return new Baseline(previousAssignment, Map.copyOf(warmupTasks), Map.copyOf(memberToProcess));
+            return new Baseline(previousAssignment, Map.copyOf(warmupTasks), Map.copyOf(reportedOffsets), Map.copyOf(memberToProcess));
         }
 
-        /** Only stateful tasks leave state on disk, so only they are reported. */
-        private void addOffsets(final Map<String, Map<Integer, Long>> offsets, final Map<String, Set<Integer>> tasks) {
-            tasks.forEach((subtopology, partitions) -> partitions.forEach(partition -> {
+        /** Only stateful tasks leave state on disk, so only they are reported; an active task was at the end offset. */
+        private void addEndOffsets(final Map<String, Map<Integer, Long>> offsets, final Map<String, Set<Integer>> activeTasks) {
+            activeTasks.forEach((subtopology, partitions) -> partitions.forEach(partition -> {
                 if (topology.statefulTasks().contains(new TaskId(subtopology, partition))) {
-                    offsets.computeIfAbsent(subtopology, s -> new HashMap<>()).put(partition, REPORTED_OFFSET);
+                    offsets.computeIfAbsent(subtopology, s -> new HashMap<>()).put(partition, END_OFFSET);
                 }
             }));
         }
