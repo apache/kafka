@@ -79,6 +79,7 @@ public class ClientMetricsManagerTest {
     private MockTime time;
     private Metrics kafkaMetrics;
     private ClientTelemetryExporterPlugin clientTelemetryExporterPlugin;
+    private ClientMetricsTestUtils.TestClientTelemetryExporter exporter;
     private ClientMetricsManager clientMetricsManager;
 
     @AfterAll
@@ -97,6 +98,8 @@ public class ClientMetricsManagerTest {
         time = new MockTime();
         kafkaMetrics = new Metrics();
         clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin();
+        exporter = new ClientMetricsTestUtils.TestClientTelemetryExporter();
+        clientTelemetryExporterPlugin.add("exporter", exporter);
         clientMetricsManager = new ClientMetricsManager(clientTelemetryExporterPlugin, 100, time, 100, kafkaMetrics);
     }
 
@@ -286,8 +289,6 @@ public class ClientMetricsManagerTest {
     @Test
     public void testPushTelemetryV1UsesClientInstanceIdFromRequestHeader() throws Exception {
         clientMetricsManager.updateSubscription("sub-1", ClientMetricsTestUtils.defaultTestProperties());
-        ClientMetricsTestUtils.TestClientTelemetryExporter exporter = new ClientMetricsTestUtils.TestClientTelemetryExporter();
-        clientTelemetryExporterPlugin.add("exporter", exporter);
         Uuid clientInstanceId = Uuid.randomUuid();
 
         GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
@@ -344,6 +345,34 @@ public class ClientMetricsManagerTest {
         ClientMetricsInstance instance = clientMetricsManager.clientInstance(response.data().clientInstanceId());
         assertNotNull(instance);
         assertEquals(Errors.NONE, instance.lastKnownError());
+    }
+
+    @Test
+    public void testGetTelemetryWithoutExporter() throws UnknownHostException {
+        clientMetricsManager.updateSubscription("sub-1", ClientMetricsTestUtils.defaultTestProperties());
+        clientTelemetryExporterPlugin.remove("exporter");
+
+        var withoutExporter = clientMetricsManager.processGetTelemetrySubscriptionRequest(
+            new GetTelemetrySubscriptionsRequest.Builder(new GetTelemetrySubscriptionsRequestData(), true).build((short) 0),
+            ClientMetricsTestUtils.requestContext());
+
+        assertEquals(Errors.NONE, withoutExporter.error());
+        assertTrue(withoutExporter.data().requestedMetrics().isEmpty());
+        assertEquals(ClientMetricsConfigs.INTERVAL_MS_DEFAULT, withoutExporter.data().pushIntervalMs());
+        var clientInstanceId = withoutExporter.data().clientInstanceId();
+        assertNotEquals(Uuid.ZERO_UUID, clientInstanceId);
+        assertNull(clientMetricsManager.clientInstance(clientInstanceId));
+
+        clientTelemetryExporterPlugin.add("exporter", exporter);
+        var withExporter = clientMetricsManager.processGetTelemetrySubscriptionRequest(
+            new GetTelemetrySubscriptionsRequest.Builder(
+                new GetTelemetrySubscriptionsRequestData().setClientInstanceId(clientInstanceId), true).build((short) 0),
+            ClientMetricsTestUtils.requestContext());
+
+        assertEquals(Errors.NONE, withExporter.error());
+        assertEquals(ClientMetricsTestUtils.METRICS_TEST_DEFAULT.split(",").length, withExporter.data().requestedMetrics().size());
+        Arrays.stream(ClientMetricsTestUtils.METRICS_TEST_DEFAULT.split(",")).forEach(metric ->
+            assertTrue(withExporter.data().requestedMetrics().contains(metric)));
     }
 
     @Test
@@ -666,6 +695,22 @@ public class ClientMetricsManagerTest {
         // Should not have default NaN value, must register actual export time.
         assertNotEquals(Double.NaN, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT_TIME + "-avg").metricValue());
         assertNotEquals(Double.NaN, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT_TIME + "-max").metricValue());
+    }
+
+    @Test
+    public void testPushTelemetryWithoutExporter() throws UnknownHostException {
+        clientTelemetryExporterPlugin.remove("exporter");
+        var clientInstanceId = Uuid.randomUuid();
+
+        var request = new Builder(
+            new PushTelemetryRequestData()
+                .setClientInstanceId(clientInstanceId)
+                .setCompressionType(CompressionType.NONE.id)
+                .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build((short) 0);
+        var response = clientMetricsManager.processPushTelemetryRequest(request, ClientMetricsTestUtils.requestContext());
+
+        assertEquals(Errors.UNKNOWN_SUBSCRIPTION_ID, response.error());
+        assertNull(clientMetricsManager.clientInstance(clientInstanceId));
     }
 
     @Test

@@ -3083,10 +3083,6 @@ class KafkaApis(val requestChannel: RequestChannel,
 
   def handleGetTelemetrySubscriptionsRequest(request: Request): Unit = {
     val subscriptionRequest = request.body(classOf[GetTelemetrySubscriptionsRequest])
-    if (!clientMetricsManager.isTelemetryExporterConfigured) {
-      requestHelper.sendMaybeThrottle(request, subscriptionRequest.getErrorResponse(Errors.UNSUPPORTED_VERSION.exception))
-      return
-    }
     try {
       requestHelper.sendMaybeThrottle(request, clientMetricsManager.processGetTelemetrySubscriptionRequest(subscriptionRequest, request.context))
     } catch {
@@ -3097,10 +3093,6 @@ class KafkaApis(val requestChannel: RequestChannel,
 
   private def handlePushTelemetryRequest(request: Request): Unit = {
     val pushTelemetryRequest = request.body(classOf[PushTelemetryRequest])
-    if (!clientMetricsManager.isTelemetryExporterConfigured) {
-      requestHelper.sendMaybeThrottle(request, pushTelemetryRequest.getErrorResponse(Errors.UNSUPPORTED_VERSION.exception))
-      return
-    }
     try {
       requestHelper.sendMaybeThrottle(request, clientMetricsManager.processPushTelemetryRequest(pushTelemetryRequest, request.context))
     } catch {
