@@ -402,11 +402,11 @@ public class StreamsUncaughtExceptionHandlerIntegrationTest {
             final List<String> shutdownWarnings = logCaptureAppender.getMessages(Level.WARN).stream()
                 .filter(msg -> msg.contains("Detected that shutdown was requested"))
                 .collect(Collectors.toList());
-            // the other client may also log the warning once per thread if it loops again before its asynchronous
-            // shutdown completes, so only the client that requested the shutdown is guaranteed to log it exactly once
+            // with the classic protocol, the other client may also log the warning once per thread if it loops again before
+            // its asynchronous shutdown completes, so only the client that requested the shutdown is guaranteed to log it exactly once
             assertEquals(1L,
                 shutdownWarnings.stream().filter(msg -> msg.contains("stream-thread [" + requester.get() + "-StreamThread-")).count(),
-                "Shutdown warning log message should be exported exactly once by the client that requested the shutdown");
+                "Shutdown warning log message should be exported exactly once by the client that requested the shutdown, but got " + shutdownWarnings);
             // the warning is throttled per thread and time doesn't advance, so no thread on any client may log it more than once
             final Map<String, Long> warningsPerThread = shutdownWarnings.stream()
                 .collect(Collectors.groupingBy(msg -> msg.substring(0, msg.indexOf(']') + 1), Collectors.counting()));
