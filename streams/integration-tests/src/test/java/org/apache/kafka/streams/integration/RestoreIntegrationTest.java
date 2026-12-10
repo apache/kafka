@@ -298,7 +298,8 @@ public class RestoreIntegrationTest {
         }
 
         final CountDownLatch shutdownLatch = new CountDownLatch(1);
-        // with the new protocol, the first run only creates the group and may process records before it is closed; count only the restarted run
+        // with the new protocol, the first instance only exists to create the group before offsets can be altered,
+        // so records it processes are excluded from the expected count
         final AtomicBoolean countRecords = new AtomicBoolean(!useNewProtocol);
 
         topology.addReadOnlyStateStore(
@@ -323,8 +324,8 @@ public class RestoreIntegrationTest {
 
         if (useNewProtocol) {
             // For new protocol, we need to stop the streams instance before altering offsets
-            kafkaStreams.close(CloseOptions.groupMembershipOperation(CloseOptions.GroupMembershipOperation.LEAVE_GROUP)
-                .withTimeout(Duration.ofSeconds(60)));
+            assertTrue(kafkaStreams.close(CloseOptions.groupMembershipOperation(CloseOptions.GroupMembershipOperation.LEAVE_GROUP)
+                .withTimeout(Duration.ofSeconds(60))));
             countRecords.set(true);
             setCommittedOffset(inputStream, offsetLimitDelta, useNewProtocol);
             setCheckpointedOffset(props, inputStream, offsetCheckpointed);
@@ -366,7 +367,8 @@ public class RestoreIntegrationTest {
 
         final CountDownLatch startupLatch = new CountDownLatch(1);
         final CountDownLatch shutdownLatch = new CountDownLatch(1);
-        // with the new protocol, the first run only creates the group and may process records before it is closed; count only the restarted run
+        // with the new protocol, the first instance only exists to create the group before offsets can be altered,
+        // so records it processes are excluded from the expected count
         final AtomicBoolean countRecords = new AtomicBoolean(!useNewProtocol);
 
         builder.table(inputStream, Materialized.<Integer, Integer, KeyValueStore<Bytes, byte[]>>as("store").withKeySerde(Serdes.Integer()).withValueSerde(Serdes.Integer()))
@@ -392,7 +394,8 @@ public class RestoreIntegrationTest {
 
         if (useNewProtocol) {
             // For new protocol, we need to stop the streams instance before altering offsets
-            kafkaStreams.close(CloseOptions.groupMembershipOperation(CloseOptions.GroupMembershipOperation.LEAVE_GROUP));
+            assertTrue(kafkaStreams.close(CloseOptions.groupMembershipOperation(CloseOptions.GroupMembershipOperation.LEAVE_GROUP)
+                .withTimeout(Duration.ofSeconds(60))));
             countRecords.set(true);
             setCommittedOffset(inputStream, offsetLimitDelta, useNewProtocol);
             setCheckpointedOffset(props, inputStream, offsetCheckpointed);
