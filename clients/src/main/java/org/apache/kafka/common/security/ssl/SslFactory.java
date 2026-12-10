@@ -88,6 +88,7 @@ public class SslFactory implements Reconfigurable, Closeable {
         if (sslEngineFactory != null) {
             throw new IllegalStateException("SslFactory was already configured.");
         }
+        SslNamedGroupsUtils.validate((List<?>) configs.get(SslConfigs.SSL_NAMED_GROUPS_CONFIG));
         this.endpointIdentification = (String) configs.get(SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG);
 
         // The input map must be a mutable RecordingMap in production.

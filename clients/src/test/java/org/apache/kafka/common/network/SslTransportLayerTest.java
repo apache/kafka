@@ -29,6 +29,7 @@ import org.apache.kafka.common.security.TestSecurityConfig;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.security.ssl.DefaultSslEngineFactory;
 import org.apache.kafka.common.security.ssl.SslFactory;
+import org.apache.kafka.common.security.ssl.SslNamedGroupsUtils;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.LogContext;
@@ -38,6 +39,7 @@ import org.apache.kafka.test.TestUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.api.extension.ExtensionContext;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -2078,6 +2080,60 @@ public class SslTransportLayerTest {
 
     private NioEchoServer createEchoServer(Args args, SecurityProtocol securityProtocol) throws Exception {
         return createEchoServer(args, ListenerName.forSecurityProtocol(securityProtocol), securityProtocol);
+    }
+
+    @Test
+    @EnabledIf("org.apache.kafka.common.security.ssl.SslNamedGroupsUtils#supportsNamedGroups")
+    public void testHandshakeWithMatchingNamedGroups() throws Exception {
+        Args args = new Args("TLSv1.3", false);
+        args.sslServerConfigs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of("secp256r1"));
+        args.sslClientConfigs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of("secp256r1"));
+        verifySslConfigs(args);
+    }
+
+    @Test
+    @EnabledIf("org.apache.kafka.common.security.ssl.SslNamedGroupsUtils#supportsNamedGroups")
+    public void testHandshakeWithDisjointNamedGroups() throws Exception {
+        Args args = new Args("TLSv1.3", false);
+        args.sslServerConfigs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of("secp256r1"));
+        args.sslClientConfigs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of("secp384r1"));
+        verifySslConfigsWithHandshakeFailure(args);
+    }
+
+    @Test
+    @EnabledIf("org.apache.kafka.common.security.ssl.SslNamedGroupsUtils#supportsNamedGroups")
+    public void testHandshakeWithListenerNamedGroupsOverride() throws Exception {
+        verifyHandshakeWithListenerNamedGroupsOverride("secp384r1");
+    }
+
+    @Test
+    @EnabledIf("supportsHybridNamedGroup")
+    public void testHandshakeWithListenerHybridNamedGroupsOverride() throws Exception {
+        verifyHandshakeWithListenerNamedGroupsOverride("X25519MLKEM768");
+    }
+
+    static boolean supportsHybridNamedGroup() throws Exception {
+        if (!SslNamedGroupsUtils.supportsNamedGroups()) {
+            return false;
+        }
+        SSLContext context = SSLContext.getInstance("TLSv1.3");
+        context.init(null, null, null);
+        String[] groups = (String[]) SSLParameters.class.getMethod("getNamedGroups")
+                .invoke(context.getSupportedSSLParameters());
+        return groups != null && Arrays.asList(groups).contains("X25519MLKEM768");
+    }
+
+    private void verifyHandshakeWithListenerNamedGroupsOverride(String group) throws Exception {
+        Args args = new Args("TLSv1.3", false);
+        ListenerName listenerName = new ListenerName("external");
+        args.sslServerConfigs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of("secp256r1"));
+        args.sslServerConfigs.put(listenerName.configPrefix() + SslConfigs.SSL_NAMED_GROUPS_CONFIG, group);
+        args.sslClientConfigs.put(SslConfigs.SSL_NAMED_GROUPS_CONFIG, List.of(group));
+
+        server = createEchoServer(args, listenerName, SecurityProtocol.SSL);
+        createSelector(args.sslClientConfigs);
+        selector.connect("0", new InetSocketAddress("localhost", server.port()), BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
+        NetworkTestUtils.checkClientConnection(selector, "0", 100, 10);
     }
 
     private Selector createSelector(Args args) {

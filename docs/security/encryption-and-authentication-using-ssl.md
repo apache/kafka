@@ -270,10 +270,11 @@ ssl.truststore.password=test1234
 Note: ssl.truststore.password is technically optional but highly recommended. If a password is not set access to the truststore is still available, but integrity checking is disabled. Optional settings that are worth considering: 
 1. ssl.client.auth=none ("required" => client authentication is required, "requested" => client authentication is requested and client without certs can still connect. The usage of "requested" is discouraged as it provides a false sense of security and misconfigured clients will still connect successfully.)
 2. ssl.cipher.suites (Optional). A cipher suite is a named combination of authentication, encryption, MAC and key exchange algorithm used to negotiate the security settings for a network connection using TLS or SSL network protocol. (Default is an empty list)
-3. ssl.enabled.protocols=TLSv1.2,TLSv1.1,TLSv1 (list out the SSL protocols that you are going to accept from clients. Do note that SSL is deprecated in favor of TLS and using SSL in production is not recommended)
-4. ssl.keystore.type=JKS
-5. ssl.truststore.type=JKS
-6. ssl.secure.random.implementation=SHA1PRNG
+3. ssl.named.groups (Optional). An ordered list of key exchange named groups, with the most preferred group first. By default, the SSL provider's default named groups are used.
+4. ssl.enabled.protocols=TLSv1.2,TLSv1.3 (list out the TLS protocols that you are going to accept from clients)
+5. ssl.keystore.type=JKS
+6. ssl.truststore.type=JKS
+7. ssl.secure.random.implementation=SHA1PRNG
 If you want to enable SSL for inter-broker communication, add the following to the server.properties file (it defaults to PLAINTEXT):
 
 ```java-properties
@@ -330,16 +331,36 @@ ssl.key.password=test1234
 Other configuration settings that may also be needed depending on our requirements and the broker configuration: 
 1. ssl.provider (Optional). The name of the security provider used for SSL connections. Default value is the default security provider of the JVM.
 2. ssl.cipher.suites (Optional). A cipher suite is a named combination of authentication, encryption, MAC and key exchange algorithm used to negotiate the security settings for a network connection using TLS or SSL network protocol.
-3. ssl.enabled.protocols=TLSv1.2,TLSv1.1,TLSv1. It should list at least one of the protocols configured on the broker side
-4. ssl.truststore.type=JKS
-5. ssl.keystore.type=JKS
-  
-Examples using console-producer and console-consumer: 
+3. ssl.named.groups (Optional). An ordered list of key exchange named groups, with the most preferred group first. By default, the SSL provider's default named groups are used.
+4. ssl.enabled.protocols=TLSv1.2,TLSv1.3. It should list at least one of the protocols configured on the broker side
+5. ssl.truststore.type=JKS
+6. ssl.keystore.type=JKS
+
+Examples using console-producer and console-consumer:
 
 ```bash
 $ bin/kafka-console-producer.sh --bootstrap-server localhost:9093 --topic test --command-config client-ssl.properties
 $ bin/kafka-console-consumer.sh --bootstrap-server localhost:9093 --topic test --command-config client-ssl.properties
 ```
 
+### Post-quantum TLS key exchange
 
+Kafka clients and brokers can use `ssl.named.groups` to configure TLS key-exchange groups. A non-empty list requires a JVM that supports `SSLParameters.setNamedGroups()` and takes precedence over the JVM-wide `jdk.tls.namedGroups` setting. An empty or unset list leaves group selection to the SSL provider, which uses the JVM property where supported or its own defaults.
+
+Hybrid groups require TLS 1.3 and a provider that supports hybrid TLS key exchange. JDK 27 and some earlier JDK updates include hybrid groups. Check your runtime's defaults before setting an explicit list. A classical-only list such as `x25519,x448` overrides any hybrid groups enabled by default.
+
+To allow hybrid key exchange with classical fallback on a compatible runtime, configure:
+
+```java-properties
+ssl.named.groups=X25519MLKEM768,x25519,secp256r1
+```
+
+To require hybrid key exchange, enable only TLS 1.3 and list only supported hybrid groups. A client can negotiate a classical group if the broker also allows it. A TLS 1.2 peer can still negotiate classical key exchange if TLS 1.2 remains enabled.
+
+```java-properties
+ssl.enabled.protocols=TLSv1.3
+ssl.named.groups=X25519MLKEM768
+```
+
+JSSE ignores unrecognized names during negotiation, so a typo can silently leave the other configured groups available. If the peers cannot negotiate a usable group, the handshake can fail. Check your provider's supported groups against the [Java standard named groups](https://docs.oracle.com/en/java/javase/27/docs/specs/security/standard-names.html#named-groups).
 
