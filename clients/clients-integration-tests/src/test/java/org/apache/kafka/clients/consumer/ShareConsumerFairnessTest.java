@@ -16,9 +16,14 @@
  */
 package org.apache.kafka.clients.consumer;
 
+import kafka.server.BrokerServer;
+
+import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.record.internal.DefaultRecordBatch;
 import org.apache.kafka.common.record.internal.SimpleRecord;
 import org.apache.kafka.common.test.ClusterInstance;
@@ -26,6 +31,7 @@ import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.ClusterTestDefaults;
 import org.apache.kafka.common.test.api.Type;
+import org.apache.kafka.server.share.session.ShareSessionKey;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -33,8 +39,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Consumer;
 
+import static org.apache.kafka.test.TestUtils.waitForCondition;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -169,6 +180,130 @@ public class ShareConsumerFairnessTest extends ShareConsumerTestBase {
             Map<Integer, Integer> nextPoll = new TreeMap<>();
             pollRecords(consumer).forEach(record -> nextPoll.merge(record.partition(), 1, Integer::sum));
             assertEquals(Map.of(0, MAX_POLL_RECORDS - lateRecords, 1, lateRecords), nextPoll);
+        }
+    }
+
+    @ClusterTest(brokers = 2)
+    public void testRecordLimitSkipsDrainedPartitionAndFetchesNewRecords() throws Exception {
+        verifyRecordLimitBacklogAcrossBrokers("uneven-backlog", 80, 20);
+    }
+
+    @ClusterTest(brokers = 2)
+    public void testRecordLimitSkipsInitiallyEmptyPartitionAndFetchesNewRecords() throws Exception {
+        verifyRecordLimitBacklogAcrossBrokers("single-partition-backlog", 100, 0);
+    }
+
+    @ClusterTest(brokers = 2)
+    public void testRecordLimitFetchesNewRecordsAfterBalancedBacklogDrains() throws Exception {
+        verifyRecordLimitBacklogAcrossBrokers("balanced-backlog", 50, 50);
+    }
+
+    private void verifyRecordLimitBacklogAcrossBrokers(String topic, int highBacklog, int lowBacklog) throws Exception {
+        String groupId = topic + "-group";
+        int maxPollRecords = 5;
+        int fetchMaxWaitMs = lowBacklog == 0 ? 5000 : 500;
+        cluster.createTopicWithAssignment(topic, Map.of(0, List.of(0), 1, List.of(1)));
+        alterShareAutoOffsetReset(groupId, "earliest");
+        var lowBacklogBroker = (BrokerServer) cluster.brokers().get(1);
+        var sessionCache = lowBacklogBroker.sharePartitionManager().shareSessionCache();
+        TopicPartition secondPartition = new TopicPartition(topic, 1);
+
+        try (Admin admin = createAdminClient();
+             Producer<byte[], byte[]> producer = createProducer();
+             ShareConsumer<byte[], byte[]> consumer = createShareConsumer(groupId, Map.of(
+                 ConsumerConfig.MAX_POLL_RECORDS_CONFIG, maxPollRecords,
+                 ConsumerConfig.FETCH_MAX_WAIT_MS_CONFIG, fetchMaxWaitMs,
+                 ConsumerConfig.SHARE_ACQUIRE_MODE_CONFIG, RECORD_LIMIT,
+                 ConsumerConfig.SHARE_ACKNOWLEDGEMENT_MODE_CONFIG, EXPLICIT))) {
+            consumer.subscribe(Set.of(topic));
+            if (lowBacklog == 0) {
+                // Initialize the share partition so that its empty backlog is reported as zero rather than unknown.
+                var seed = producer.send(new ProducerRecord<>(topic, 1, null, new byte[1])).get();
+                var initial = waitedPoll(consumer, 2500L, 1);
+                assertEquals(seed.partition(), initial.iterator().next().partition());
+                assertEquals(seed.offset(), initial.iterator().next().offset());
+                initial.forEach(consumer::acknowledge);
+                consumer.commitSync();
+                verifySharePartitionLag(admin, groupId, secondPartition, 0L);
+            }
+
+            for (int i = 0; i < highBacklog; i++) {
+                producer.send(new ProducerRecord<>(topic, 0, null, new byte[1]));
+            }
+            for (int i = 0; i < lowBacklog; i++) {
+                producer.send(new ProducerRecord<>(topic, 1, null, new byte[1]));
+            }
+            producer.flush();
+
+            List<Long> highBacklogOffsets = new ArrayList<>();
+            List<Long> lowBacklogOffsets = new ArrayList<>();
+            Map<Integer, List<Long>> offsetsByPartition = Map.of(0, highBacklogOffsets, 1, lowBacklogOffsets);
+            List<Integer> pollSizes = new ArrayList<>();
+            List<KafkaException> commitErrors = new ArrayList<>();
+            Consumer<ConsumerRecords<byte[], byte[]>> acknowledge = records -> {
+                pollSizes.add(records.count());
+                for (var record : records) {
+                    offsetsByPartition.get(record.partition()).add(record.offset());
+                    consumer.acknowledge(record);
+                }
+                if (!records.isEmpty()) {
+                    consumer.commitSync().values().forEach(error -> error.ifPresent(commitErrors::add));
+                }
+            };
+            Runnable pollAndAcknowledge = () -> acknowledge.accept(consumer.poll(Duration.ofMillis(200)));
+
+            if (highBacklog > lowBacklog) {
+                waitForCondition(() -> {
+                    pollAndAcknowledge.run();
+                    return !highBacklogOffsets.isEmpty() && lowBacklogOffsets.size() >= lowBacklog;
+                }, "The partition with the smaller backlog did not drain");
+                assertEquals(lowBacklog, lowBacklogOffsets.size());
+
+                var group = admin.describeShareGroups(List.of(groupId)).describedGroups().get(groupId).get();
+                var sessionKey = new ShareSessionKey(groupId, group.members().iterator().next().consumerId());
+                if (lowBacklog > 0) {
+                    var session = sessionCache.get(sessionKey);
+                    assertNotNull(session);
+                    assertEquals(1, session.size());
+                }
+
+                // The broker's session should lose its only partition while the other broker still has records.
+                waitForCondition(() -> {
+                    pollAndAcknowledge.run();
+                    var currentSession = sessionCache.get(sessionKey);
+                    return currentSession == null || currentSession.isEmpty() || highBacklogOffsets.size() >= highBacklog;
+                }, "The empty partition was not removed from the fetch session");
+                assertTrue(highBacklogOffsets.size() < highBacklog,
+                    "The larger backlog drained before the empty partition was skipped");
+
+                if (lowBacklog == 0) {
+                    // With the empty partition skipped, fetch up to two batches before a long poll could expire.
+                    Duration pollBudget = Duration.ofMillis(fetchMaxWaitMs / 2L);
+                    for (int i = 0; i < 2 && highBacklogOffsets.size() < highBacklog; i++) {
+                        var records = assertTimeout(pollBudget, () -> consumer.poll(pollBudget));
+                        assertFalse(records.isEmpty(), "Expected records before the empty broker's fetch wait elapsed");
+                        acknowledge.accept(records);
+                    }
+                }
+            } else {
+                waitForCondition(() -> {
+                    pollAndAcknowledge.run();
+                    return highBacklogOffsets.size() >= highBacklog && lowBacklogOffsets.size() >= lowBacklog;
+                }, "The balanced backlog did not drain");
+                verifySharePartitionLag(admin, groupId, new TopicPartition(topic, 0), 0L);
+                verifySharePartitionLag(admin, groupId, secondPartition, 0L);
+            }
+
+            var appended = producer.send(new ProducerRecord<>(topic, 1, null, new byte[1])).get();
+            waitForCondition(() -> {
+                pollAndAcknowledge.run();
+                return highBacklogOffsets.size() == highBacklog && lowBacklogOffsets.contains(appended.offset());
+            }, "The consumer did not drain the remaining backlog and fetch the new record");
+            assertEquals(lowBacklog + 1, lowBacklogOffsets.size());
+            assertEquals(highBacklog, Set.copyOf(highBacklogOffsets).size());
+            assertEquals(lowBacklog + 1, Set.copyOf(lowBacklogOffsets).size());
+            assertTrue(pollSizes.stream().allMatch(size -> size <= maxPollRecords));
+            assertTrue(commitErrors.isEmpty(), () -> "Failed acknowledgements: " + commitErrors);
         }
     }
 
