@@ -90,7 +90,12 @@ public class MockProducerTest {
         MockProducer<String, String> producer = new MockProducer<>(
             cluster,
             true,
-            new org.apache.kafka.clients.producer.RoundRobinPartitioner(),
+            new RoundRobinPartitioner() {
+                @Override
+                int initialCounterValue() {
+                    return 0;
+                }
+            },
             new StringSerializer(),
             new StringSerializer()
         );
