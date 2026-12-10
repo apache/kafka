@@ -52,6 +52,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.ArgumentsProvider;
 import org.junit.jupiter.params.provider.ArgumentsSource;
+import org.junit.jupiter.params.support.ParameterDeclarations;
 import org.mockito.Mockito;
 
 import java.io.IOException;
@@ -771,7 +772,7 @@ public class ShareFetchUtilsTest {
 
     private static class RecordsArgumentsProvider implements ArgumentsProvider {
         @Override
-        public Stream<? extends Arguments> provideArguments(ExtensionContext context) throws Exception {
+        public Stream<? extends Arguments> provideArguments(ParameterDeclarations parameters, ExtensionContext context) throws Exception {
             return Stream.of(
                 Arguments.of("FileRecords", createFileRecords(Map.of(5L, 10))),
                 Arguments.of("MemoryRecords", createMemoryRecords(5L, 10))
@@ -787,7 +788,7 @@ public class ShareFetchUtilsTest {
 
     private static class MultipleBatchesRecordsArgumentsProvider implements ArgumentsProvider {
         @Override
-        public Stream<? extends Arguments> provideArguments(ExtensionContext context) throws Exception {
+        public Stream<? extends Arguments> provideArguments(ParameterDeclarations parameters, ExtensionContext context) throws Exception {
             LinkedHashMap<Long, Integer> recordsPerOffset = new LinkedHashMap<>();
             recordsPerOffset.put(0L, 3);
             recordsPerOffset.put(3L, 2);
