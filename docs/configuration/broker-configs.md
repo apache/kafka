@@ -89,6 +89,8 @@ All configs that are configurable at cluster level may also be configured at per
   * Static broker config from `server.properties`
   * Kafka default, see broker configs
 
+Note: In KRaft mode with isolated controllers and brokers (separate `process.roles=controller` and `process.roles=broker` nodes), static configuration files (`controller.properties` vs. `broker.properties`) are local to each node's process and are not shared between brokers and controllers. For controller-evaluated properties such as `unclean.leader.election.enable`, the active controller ignores broker static and per-broker dynamic configurations and instead falls back to its own static configuration (from `controller.properties`) when no dynamic topic, active-controller node, or cluster-wide default override is set. Note that `describeConfigs` queried against a broker may still display the broker's static or per-broker dynamic value (`STATIC_BROKER_CONFIG` / `DYNAMIC_BROKER_CONFIG`) even though the active controller does not use it. To ensure consistent behavior in isolated KRaft deployments, configure such properties statically on all controllers as well as brokers, or set them dynamically at the cluster-wide default or topic level (where supported).
+
 
 
 ### Updating SSL Keystore of an Existing Listener
