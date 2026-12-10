@@ -11,6 +11,7 @@ org.apache.kafka.common.test.KafkaClusterTestKitTest:
 - testCreateClusterWithBadPerServerProperties
 - testCreateClusterWithSpecificBaseDir
 - testExposedFaultHandlers
+- testRestartBrokerFailure
 org.apache.kafka.common.test.KafkaClusterThreadFactoryTest:
 - testGetThreadIds
 org.apache.kafka.common.test.TestKitNodeTest:
