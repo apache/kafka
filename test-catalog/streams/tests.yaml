@@ -1987,6 +1987,7 @@ org.apache.kafka.streams.processor.internals.DefaultStreamPartitionerTest:
 - shouldThrowUnsupportedOperationExceptionForDeprecatedMethod
 org.apache.kafka.streams.processor.internals.DefaultStreamsRebalanceListenerTest:
 - shouldDropStandbyAndWarmupForTaskThatIsAlsoAssignedAsActive
+- shouldRevokeOnlyAssignedSourcePartitions
 - testOnAllTasksLost
 - testOnAllTasksLostRecordsMetrics
 - testOnAllTasksLostRecordsMetricsEvenWithException
@@ -3089,6 +3090,7 @@ org.apache.kafka.streams.processor.internals.StreamThreadTest:
 - shouldProcessWhenRunning
 - shouldProcessWhenStarting
 - shouldProcessWhenUncommittedBytesPlusLargestStoreAreWithinLimit
+- shouldProcessWhileWaitingForAllTasksToResolve
 - shouldPublishTaskOffsetSumSnapshotOnEveryIteration
 - shouldPunctuateActiveTask
 - shouldPunctuateWithTimestampPreservedInProcessorContext
