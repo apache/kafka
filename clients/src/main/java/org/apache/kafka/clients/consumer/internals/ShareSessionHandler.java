@@ -268,7 +268,7 @@ public class ShareSessionHandler {
 
         nextAcknowledgements = new LinkedHashMap<>();
 
-        return ShareAcknowledgeRequest.Builder.forConsumer(groupId, nextMetadata, hasRenewAcknowledgements, acknowledgeTopics);
+        return ShareAcknowledgeRequest.Builder.forConsumer(groupId, nextMetadata, hasRenewAcknowledgements, new ArrayList<>(acknowledgeTopics.values()));
     }
 
     private String topicIdPartitionsToLogString(Collection<TopicIdPartition> partitions) {

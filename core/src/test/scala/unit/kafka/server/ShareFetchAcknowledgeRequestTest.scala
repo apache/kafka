@@ -2562,7 +2562,7 @@ class ShareFetchAcknowledgeRequestTest(cluster: ClusterInstance) extends GroupCo
           .setPartitionIndex(tip.partition)
           .setAcknowledgementBatches(batches))
     }
-    ShareAcknowledgeRequest.Builder.forConsumer(groupId, metadata, isRenewAck, acknowledgeTopics)
+    ShareAcknowledgeRequest.Builder.forConsumer(groupId, metadata, isRenewAck, new util.ArrayList(acknowledgeTopics.values))
       .build()
   }
 }

@@ -16,7 +16,6 @@
  */
 package org.apache.kafka.common.requests;
 
-import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.ShareAcknowledgeRequestData;
 import org.apache.kafka.common.message.ShareAcknowledgeResponseData;
@@ -24,8 +23,7 @@ import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.Readable;
 
-import java.util.ArrayList;
-import java.util.Map;
+import java.util.List;
 
 public class ShareAcknowledgeRequest extends AbstractRequest {
 
@@ -39,7 +37,7 @@ public class ShareAcknowledgeRequest extends AbstractRequest {
         }
 
         public static ShareAcknowledgeRequest.Builder forConsumer(String groupId, ShareRequestMetadata metadata, boolean isRenewAck,
-                                                                  Map<Uuid, ShareAcknowledgeRequestData.AcknowledgeTopic> acknowledgeTopics) {
+                                                                  List<ShareAcknowledgeRequestData.AcknowledgeTopic> acknowledgeTopics) {
             ShareAcknowledgeRequestData data = new ShareAcknowledgeRequestData();
             data.setGroupId(groupId);
             if (metadata != null) {
@@ -47,7 +45,7 @@ public class ShareAcknowledgeRequest extends AbstractRequest {
                 data.setShareSessionEpoch(metadata.epoch());
             }
             data.setIsRenewAck(isRenewAck);
-            data.setTopics(new ArrayList<>(acknowledgeTopics.values()));
+            data.setTopics(acknowledgeTopics);
             return new ShareAcknowledgeRequest.Builder(data);
         }
 
