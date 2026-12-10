@@ -812,7 +812,7 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
     }
 
     public OptionalLong metadataMaxIdleIntervalNs() {
-        long value = TimeUnit.MILLISECONDS.toNanos(getInt(MetadataLogConfig.METADATA_MAX_IDLE_INTERVAL_MS_CONFIG).longValue());
+long value = TimeUnit.MILLISECONDS.toNanos(getInt(MetadataLogConfig.METADATA_MAX_IDLE_INTERVAL_MS_CONFIG));
         return value > 0 ? OptionalLong.of(value) : OptionalLong.empty();
     }
 
