@@ -54,7 +54,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.concurrent.ExecutionException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
@@ -271,8 +271,8 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
         }
 
         @Override
-        public void restartBroker(int brokerId, Map<String, Object> propOverrides) {
-            clusterTestKit.restartBroker(brokerId, propOverrides);
+        public CompletableFuture<Void> restartBroker(int brokerId, Map<String, Object> propOverrides) {
+            return clusterTestKit.restartBroker(brokerId, propOverrides);
         }
 
         @Override
@@ -292,15 +292,6 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
         @Override
         public Optional<FaultHandlerException> firstNonFatalException() {
             return Optional.ofNullable(clusterTestKit.nonFatalFaultHandler().firstException());
-        }
-
-        @Override
-        public void waitForReadyBrokers() throws InterruptedException {
-            try {
-                clusterTestKit.waitForReadyBrokers();
-            } catch (ExecutionException e) {
-                throw new AssertionError("Failed while waiting for brokers to become ready", e);
-            }
         }
 
         @Override
