@@ -68,6 +68,7 @@ import org.apache.kafka.security.DelegationTokenManager
 import org.apache.kafka.server.{ApiVersionManager, AuthHelper, AutoTopicCreationManager, ClientMetricsManager, FetchManager, ForwardingManager, ProcessRole}
 import org.apache.kafka.server.authorizer._
 import org.apache.kafka.server.common.{GroupVersion, RequestLocal, ShareVersion, StreamsVersion, TransactionVersion}
+import org.apache.kafka.server.config.{ConfigAdminManager => JConfigAdminManager}
 import org.apache.kafka.server.quota.{ReplicaQuota, ReplicationQuotaManager}
 import org.apache.kafka.server.share.context.ShareFetchContext
 import org.apache.kafka.server.share.{ErroneousAndValidPartitionData, SharePartitionKey}
@@ -2244,12 +2245,12 @@ class KafkaApis(val requestChannel: RequestChannel,
     val original = request.body(classOf[AlterConfigsRequest])
     val preprocessingResponses = configManager.preprocess(original.data(),
       (rType, rName) => authHelper.authorize(request.context, ALTER_CONFIGS, rType, rName))
-    val remaining = ConfigAdminManager.copyWithoutPreprocessed(original.data(), preprocessingResponses)
+    val remaining = JConfigAdminManager.copyWithoutPreprocessed(original.data(), preprocessingResponses)
     def sendResponse(secondPart: Optional[ApiMessage]): Unit = {
       secondPart.toScala match {
         case Some(result: AlterConfigsResponseData) =>
           requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
-            new AlterConfigsResponse(ConfigAdminManager.reassembleLegacyResponse(
+            new AlterConfigsResponse(JConfigAdminManager.reassembleLegacyResponse(
               original.data(),
               preprocessingResponses,
               result).setThrottleTimeMs(requestThrottleMs)))
@@ -2269,13 +2270,13 @@ class KafkaApis(val requestChannel: RequestChannel,
     val original = request.body(classOf[IncrementalAlterConfigsRequest])
     val preprocessingResponses = configManager.preprocess(original.data(),
       (rType, rName) => authHelper.authorize(request.context, ALTER_CONFIGS, rType, rName))
-    val remaining = ConfigAdminManager.copyWithoutPreprocessed(original.data(), preprocessingResponses)
+    val remaining = JConfigAdminManager.copyWithoutPreprocessed(original.data(), preprocessingResponses)
 
     def sendResponse(secondPart: Optional[ApiMessage]): Unit = {
       secondPart.toScala match {
         case Some(result: IncrementalAlterConfigsResponseData) =>
           requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
-            new IncrementalAlterConfigsResponse(ConfigAdminManager.reassembleIncrementalResponse(
+            new IncrementalAlterConfigsResponse(JConfigAdminManager.reassembleIncrementalResponse(
               original.data(),
               preprocessingResponses,
               result).setThrottleTimeMs(requestThrottleMs)))
