@@ -36,7 +36,6 @@ import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.ClusterTestDefaults;
 import org.apache.kafka.common.test.api.Type;
 import org.apache.kafka.test.TestUtils;
-import org.apache.kafka.tools.ToolsTestUtils;
 
 import java.io.BufferedWriter;
 import java.io.File;
@@ -341,9 +340,7 @@ public class ResetConsumerGroupOffsetTest {
 
         try (Admin admin = cluster.admin()) {
             cluster.createTopic(topic, 1, (short) 1);
-            String output = ToolsTestUtils.captureStandardOut(() ->
-                resetAndAssertOffsets(cluster, args, 0, false, List.of(topic)));
-            assertTrue(output.contains("Falling back to latest known offset."), output);
+            resetAndAssertOffsets(cluster, args, 0, false, List.of(topic));
             admin.deleteTopics(Set.of(topic)).all().get();
         }
     }

@@ -33,16 +33,12 @@ import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.server.util.CommandLineUtils;
 import org.apache.kafka.tools.consumer.group.CsvUtils;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.dataformat.csv.CsvParser;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.io.PrintStream;
 import java.text.ParseException;
 import java.time.Duration;
 import java.time.Instant;
@@ -56,7 +52,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Function;
-import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -70,17 +65,11 @@ public class GroupOffsetsResetter {
     private final Admin adminClient;
     private final GroupOffsetsResetterOptions opts;
     private final OptionParser parser;
-    private final Supplier<PrintStream> diagnosticOutput;
 
     public GroupOffsetsResetter(Admin adminClient, OptionParser parser, GroupOffsetsResetterOptions opts) {
-        this(adminClient, parser, opts, () -> System.out);
-    }
-
-    public GroupOffsetsResetter(Admin adminClient, OptionParser parser, GroupOffsetsResetterOptions opts, Supplier<PrintStream> diagnosticOutput) {
         this.adminClient = adminClient;
         this.opts = opts;
         this.parser = parser;
-        this.diagnosticOutput = diagnosticOutput;
     }
 
     public static void printOffsetsToReset(Map<String, Map<TopicPartition, OffsetAndMetadata>> groupAssignmentsToReset) {
@@ -106,97 +95,47 @@ public class GroupOffsetsResetter {
     }
 
     public Optional<Map<String, Map<TopicPartition, OffsetAndMetadata>>> resetPlanFromFile() {
-        return readResetPlanCsv().map(csv -> parseResetPlan(csv, Optional.empty()));
-    }
-
-    private Optional<String> readResetPlanCsv() {
         if (opts.resetFromFileOpt() != null && !opts.resetFromFileOpt().isEmpty()) {
             try {
-                return Optional.of(Utils.readFileAsString(opts.resetFromFileOpt().get(0)));
+                String resetPlanPath = opts.resetFromFileOpt().get(0);
+                String resetPlanCsv = Utils.readFileAsString(resetPlanPath);
+                Map<String, Map<TopicPartition, OffsetAndMetadata>> resetPlan = parseResetPlan(resetPlanCsv);
+                return Optional.of(resetPlan);
             } catch (IOException e) {
                 throw new RuntimeException(e);
             }
-        }
-        return Optional.empty();
+        } else return Optional.empty();
     }
 
-    public Optional<String> readStreamsResetPlanCsv() {
-        return readResetPlanCsv().map(csv -> {
-            if (csv.isBlank()) {
-                throw new IllegalArgumentException("Invalid Streams offset reset CSV at row 1: no records found");
-            }
-            String[] lines = csv.split("\n");
-            ObjectReader legacyReader = streamsResetPlanReader(CsvUtils.CsvRecordNoGroup.class);
-            ObjectReader reader = isLegacyResetPlan(lines, legacyReader)
-                ? legacyReader : streamsResetPlanReader(CsvUtils.CsvRecordWithGroup.class);
-            for (int i = 0; i < lines.length; i++) {
-                String rowError = "Invalid Streams offset reset CSV at row " + (i + 1) + ": ";
-                try {
-                    Object record = reader.readValue(lines[i]);
-                    String topic;
-                    if (record instanceof CsvUtils.CsvRecordWithGroup grouped) {
-                        String group = grouped.getGroup();
-                        if (group == null || group.isEmpty()) {
-                            throw new IllegalArgumentException(rowError + "missing group ID");
-                        }
-                        topic = grouped.getTopic();
-                    } else {
-                        topic = ((CsvUtils.CsvRecordNoGroup) record).getTopic();
-                    }
-                    if (Utils.isBlank(topic)) {
-                        throw new IllegalArgumentException(rowError + "missing topic name");
-                    }
-                } catch (JsonProcessingException e) {
-                    throw new IllegalArgumentException(rowError + e.getOriginalMessage(), e);
-                }
-            }
-            return csv;
-        });
-    }
-
-    private ObjectReader streamsResetPlanReader(Class<?> recordClass) {
-        return CsvUtils.readerFor(recordClass)
-            .without(CsvParser.Feature.ALLOW_TRAILING_COMMA)
-            .with(CsvParser.Feature.FAIL_ON_MISSING_COLUMNS)
-            .with(CsvParser.Feature.EMPTY_STRING_AS_NULL)
-            .with(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
-            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-    }
-
-    private boolean isLegacyResetPlan(String[] lines, ObjectReader legacyReader) {
-        if (opts.groupOpt().size() != 1 || lines.length == 0) {
-            return false;
-        }
-        try {
-            legacyReader.readValue(lines[0]);
-            return true;
-        } catch (IOException e) {
-            return false;
-        }
-    }
-
-    private Map<String, Map<TopicPartition, OffsetAndMetadata>> parseResetPlan(String resetPlanCsv, Optional<String> selectedGroup) {
+    private Map<String, Map<TopicPartition, OffsetAndMetadata>> parseResetPlan(String resetPlanCsv) {
+        ObjectReader csvReader = CsvUtils.readerFor(CsvUtils.CsvRecordNoGroup.class);
         String[] lines = resetPlanCsv.split("\n");
+        boolean isSingleGroupQuery = opts.groupOpt().size() == 1;
+        boolean isOldCsvFormat = false;
+        try {
+            if (lines.length > 0) {
+                csvReader.readValue(lines[0], CsvUtils.CsvRecordNoGroup.class);
+                isOldCsvFormat = true;
+            }
+        } catch (IOException e) {
+            // Ignore.
+        }
+
         Map<String, Map<TopicPartition, OffsetAndMetadata>> dataMap = new HashMap<>();
-        Function<Class<?>, ObjectReader> readerFor = selectedGroup.isPresent() ? this::streamsResetPlanReader : CsvUtils::readerFor;
-        ObjectReader legacyReader = readerFor.apply(CsvUtils.CsvRecordNoGroup.class);
 
         try {
             // Single group CSV format: "topic,partition,offset"
-            if (isLegacyResetPlan(lines, legacyReader)) {
+            if (isSingleGroupQuery && isOldCsvFormat) {
                 String group = opts.groupOpt().get(0);
                 for (String line : lines) {
-                    CsvUtils.CsvRecordNoGroup rec = legacyReader.readValue(line, CsvUtils.CsvRecordNoGroup.class);
+                    CsvUtils.CsvRecordNoGroup rec = csvReader.readValue(line, CsvUtils.CsvRecordNoGroup.class);
                     dataMap.computeIfAbsent(group, k -> new HashMap<>())
                         .put(new TopicPartition(rec.getTopic(), rec.getPartition()), new OffsetAndMetadata(rec.getOffset()));
                 }
             } else {
-                ObjectReader csvReader = readerFor.apply(CsvUtils.CsvRecordWithGroup.class);
+                csvReader = CsvUtils.readerFor(CsvUtils.CsvRecordWithGroup.class);
                 for (String line : lines) {
                     CsvUtils.CsvRecordWithGroup rec = csvReader.readValue(line, CsvUtils.CsvRecordWithGroup.class);
-                    if (selectedGroup.isPresent() && !selectedGroup.get().equals(rec.getGroup())) {
-                        continue;
-                    }
                     dataMap.computeIfAbsent(rec.getGroup(), k -> new HashMap<>())
                         .put(new TopicPartition(rec.getTopic(), rec.getPartition()), new OffsetAndMetadata(rec.getOffset()));
                 }
@@ -265,7 +204,7 @@ public class GroupOffsetsResetter {
                 .collect(Collectors.toMap(Map.Entry::getKey, e -> new LogOffset(e.getValue().offset())));
 
             unsuccessfulOffsetsForTimes.forEach((tp, offsetResultInfo) ->
-                diagnosticOutput.get().println("\nWarn: Partition " + tp.partition() + " from topic " + tp.topic() +
+                System.out.println("\nWarn: Partition " + tp.partition() + " from topic " + tp.topic() +
                     " is empty. Falling back to latest known offset."));
 
             successfulLogTimestampOffsets.putAll(getLogEndOffsets(unsuccessfulOffsetsForTimes.keySet()));
@@ -446,22 +385,11 @@ public class GroupOffsetsResetter {
     }
 
     public Map<TopicPartition, OffsetAndMetadata> resetFromFile(String groupId) {
-        return resetFromFile(groupId, resetPlanFromFile());
-    }
-
-    public Map<TopicPartition, OffsetAndMetadata> resetFromFileForGroup(String groupId, String resetPlanCsv) {
-        return resetFromFile(groupId, Optional.of(parseResetPlan(resetPlanCsv, Optional.of(groupId))));
-    }
-
-    private Map<TopicPartition, OffsetAndMetadata> resetFromFile(
-        String groupId,
-        Optional<Map<String, Map<TopicPartition, OffsetAndMetadata>>> plan
-    ) {
-        return plan.map(resetPlan -> {
+        return resetPlanFromFile().map(resetPlan -> {
             Map<TopicPartition, OffsetAndMetadata> resetPlanForGroup = resetPlan.get(groupId);
 
             if (resetPlanForGroup == null) {
-                diagnosticOutput.get().println("\nError: No reset plan for group " + groupId + " found.");
+                printError("No reset plan for group " + groupId + " found.", Optional.empty());
                 return Map.<TopicPartition, OffsetAndMetadata>of();
             }
 
@@ -562,6 +490,11 @@ public class GroupOffsetsResetter {
     private <T extends AbstractOptions<T>> T withTimeoutMs(T options) {
         int t = (int) opts.timeoutMsOpt();
         return options.timeoutMs(t);
+    }
+
+    private static void printError(String msg, Optional<Throwable> e) {
+        System.out.println("\nError: " + msg);
+        e.ifPresent(Throwable::printStackTrace);
     }
 
     public interface LogOffsetResult { }

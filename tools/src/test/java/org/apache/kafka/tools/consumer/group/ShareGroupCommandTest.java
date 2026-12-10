@@ -1633,37 +1633,6 @@ public class ShareGroupCommandTest {
     }
 
     @Test
-    public void testResetOffsetsFromFileWithoutPlanForGroup() throws Exception {
-        String group = "share-group";
-        String topic = "topic";
-        File file = TestUtils.tempFile("reset", ".csv");
-        writeContentToFile(file, "another-group," + topic + ",0,10\n");
-        Admin admin = mock(KafkaAdminClient.class);
-
-        DescribeShareGroupsResult groupResult = mock(DescribeShareGroupsResult.class);
-        ShareGroupDescription description = new ShareGroupDescription(group, List.of(), GroupState.EMPTY,
-            new Node(0, "localhost", 9092), 0, 0);
-        when(groupResult.describedGroups()).thenReturn(Map.of(group, completedFuture(description)));
-        when(admin.describeShareGroups(anyCollection(), any(DescribeShareGroupsOptions.class))).thenReturn(groupResult);
-
-        DescribeTopicsResult topicResult = mock(DescribeTopicsResult.class);
-        TopicDescription topicDescription = new TopicDescription(topic, false, List.of(
-            new TopicPartitionInfo(0, new Node(0, "localhost", 9092), List.of(), List.of())));
-        when(topicResult.allTopicNames()).thenReturn(completedFuture(Map.of(topic, topicDescription)));
-        when(admin.describeTopics(anyCollection(), any(DescribeTopicsOptions.class))).thenReturn(topicResult);
-
-        ListShareGroupOffsetsResult offsets = AdminClientTestUtils.createListShareGroupOffsetsResult(Map.of(
-            group, completedFuture(Map.of(new TopicPartition(topic, 0), new SharePartitionOffsetInfo(0L, Optional.empty(), Optional.empty())))));
-        when(admin.listShareGroupOffsets(anyMap(), any(ListShareGroupOffsetsOptions.class))).thenReturn(offsets);
-        String[] args = {"--bootstrap-server", "localhost:9092", "--group", group,
-            "--reset-offsets", "--from-file", file.getCanonicalPath(), "--dry-run"};
-        try (ShareGroupService service = getShareGroupService(args, admin)) {
-            String output = ToolsTestUtils.captureStandardOut(() -> service.resetOffsets());
-            assertTrue(output.contains("No reset plan for group " + group + " found."), output);
-        }
-    }
-
-    @Test
     public void testResetOffsetsExportImportComplexPlan() throws Exception {
         String group = "share-group";
         String topic = "topic";

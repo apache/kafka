@@ -161,7 +161,7 @@ public class MeteredTimestampedWindowStoreTest {
     public void shouldPassDefaultChangelogTopicNameToStateStoreSerdeIfLoggingDisabled() {
         setUp();
         final String defaultChangelogTopicName =
-            ProcessorStateManager.storeChangelogTopic(context.applicationId(), STORE_NAME, taskId.topologyName());
+            ProcessorStateManager.storeChangelogTopic(context.applicationId(), STORE_NAME);
         doShouldPassChangelogTopicNameToStateStoreSerde(defaultChangelogTopicName);
     }
 

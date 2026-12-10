@@ -50,9 +50,8 @@ import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.TopicPartitionInfo;
-import org.apache.kafka.common.errors.GroupAuthorizationException;
 import org.apache.kafka.common.errors.GroupIdNotFoundException;
-import org.apache.kafka.common.errors.TopicAuthorizationException;
+import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.apache.kafka.common.internals.KafkaFutureImpl;
 import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.test.TestUtils;
@@ -68,13 +67,10 @@ import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.io.StringWriter;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -113,6 +109,31 @@ public class StreamsGroupCommandTest {
     private static final Admin ADMIN_CLIENT = mock(KafkaAdminClient.class);
     private static final String BOOTSTRAP_SERVERS = "localhost:9092";
 
+    @Test
+    public void testResetAllGroupsDoesNotInitializeAGroupThatDisappeared() {
+        String groupId = "disappeared-group";
+        Admin admin = mock(Admin.class);
+        ListGroupsResult groups = listGroupResult(groupId);
+        when(admin.listGroups(any(ListGroupsOptions.class))).thenReturn(groups);
+        KafkaFutureImpl<StreamsGroupDescription> missingGroup = new KafkaFutureImpl<>();
+        missingGroup.completeExceptionally(new GroupIdNotFoundException("Group no longer exists"));
+        DescribeStreamsGroupsResult descriptions = mock(DescribeStreamsGroupsResult.class);
+        when(descriptions.describedGroups()).thenReturn(Map.of(groupId, missingGroup));
+        when(admin.describeStreamsGroups(eq(List.of(groupId)), any(DescribeStreamsGroupsOptions.class))).thenReturn(descriptions);
+
+        try (MockedStatic<Admin> factory = mockStatic(Admin.class)) {
+            factory.when(() -> Admin.create(any(Properties.class))).thenReturn(admin);
+            String[] args = {"--bootstrap-server", BOOTSTRAP_SERVERS, "--reset-offsets", "--all-groups",
+                "--input-topic", "input", "--to-earliest", "--execute", "--export"};
+            Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
+                assertEquals(1, StreamsGroupCommand.execute(args)));
+            assertTrue(output.getKey().isBlank());
+            assertTrue(output.getValue().contains("Cannot reset offsets for group '" + groupId + "': Group no longer exists"));
+            verify(admin, never()).describeConsumerGroups(anyCollection(), any(DescribeConsumerGroupsOptions.class));
+            verify(admin, never()).alterStreamsGroupOffsets(eq(groupId), anyMap(), any(AlterStreamsGroupOffsetsOptions.class));
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"--dry-run", "--execute"})
     public void testResetWhenNoStreamsGroupsExist(String mode) throws Exception {
@@ -124,39 +145,36 @@ public class StreamsGroupCommandTest {
             factory.when(() -> Admin.create(any(Properties.class))).thenReturn(admin);
             String[] args = {"--bootstrap-server", BOOTSTRAP_SERVERS, "--reset-offsets", "--all-groups",
                 "--all-input-topics", "--to-earliest", mode, "--export"};
-            String output = ToolsTestUtils.captureStandardOut(() -> assertEquals(0, StreamsGroupCommand.execute(args)));
+            String output = ToolsTestUtils.captureStandardOut(() -> assertEquals(1, StreamsGroupCommand.execute(args)));
             assertTrue(output.isBlank());
         }
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"--dry-run", "--execute"})
-    public void testResetFromFileWhenNoStreamsGroupsExist(String mode) throws Exception {
-        Admin admin = mock(Admin.class);
-        ListGroupsResult groups = mock(ListGroupsResult.class);
-        when(groups.all()).thenReturn(completedFuture(List.of()));
-        when(admin.listGroups(any(ListGroupsOptions.class))).thenReturn(groups);
-        String validCsv = "\"123\",\"456\",0,0\n\" \",input,0,0\n";
-        Path file = TestUtils.tempFile(validCsv).toPath();
-        try (MockedStatic<Admin> factory = mockStatic(Admin.class)) {
-            factory.when(() -> Admin.create(any(Properties.class))).thenReturn(admin);
-            String[] args = {"--bootstrap-server", BOOTSTRAP_SERVERS, "--reset-offsets", "--all-groups",
-                "--from-file", file.toString(), mode, "--export"};
-            Map.Entry<String, String> valid = ToolsTestUtils.grabConsoleOutputAndError(
-                () -> assertEquals(0, StreamsGroupCommand.execute(args)));
-            assertTrue(valid.getKey().isBlank());
-            assertTrue(valid.getValue().isBlank());
-
-            for (String csv : List.of("streams-group,input,0,\n", "", "\n")) {
-                Files.writeString(file, csv);
-                Map.Entry<String, String> invalid = ToolsTestUtils.grabConsoleOutputAndError(
-                    () -> assertEquals(1, StreamsGroupCommand.execute(args)));
-                assertTrue(invalid.getKey().isBlank());
-                assertTrue(invalid.getValue().contains("Invalid Streams offset reset CSV at row 1"));
-            }
-            verify(admin).listGroups(any(ListGroupsOptions.class));
-            verify(admin, never()).describeStreamsGroups(anyCollection(), any(DescribeStreamsGroupsOptions.class));
+    @Test
+    public void testResetRejectsConflictingInputSelectorsBeforeCreatingAdmin() {
+        try (MockedStatic<Exit> exit = mockStatic(Exit.class);
+             MockedStatic<Admin> factory = mockStatic(Admin.class)) {
+            exit.when(() -> Exit.exit(eq(1), anyString())).thenThrow(new IllegalArgumentException("Invalid option combination"));
+            String[] args = {"--bootstrap-server", BOOTSTRAP_SERVERS, "--reset-offsets", "--group", "streams-group",
+                "--all-input-topics", "--input-topic", "input:0", "--to-earliest", "--execute", "--export"};
+            Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
+                assertEquals(1, StreamsGroupCommand.execute(args)));
+            assertTrue(output.getKey().isBlank());
+            assertTrue(output.getValue().contains("Option \"[all-input-topics]\" can't be used with option \"[input-topic]\""));
+            exit.verify(() -> Exit.exit(eq(1), anyString()));
+            factory.verifyNoInteractions();
         }
+    }
+
+    @Test
+    public void testResetInputTopicHelpExplainsInternalTopicDeletion() throws IOException {
+        var options = new StreamsGroupCommandOptions(new String[]{"--help"});
+        var help = new StringWriter();
+        options.parser.printHelpOn(help);
+
+        String helpText = help.toString().replaceAll("\\s+", " ");
+        assertTrue(helpText.contains("Internal topics are deleted only if you specify "
+            + "--delete-internal-topic or --delete-all-internal-topics with --execute."));
     }
 
     @ParameterizedTest
@@ -234,76 +252,6 @@ public class StreamsGroupCommandTest {
             Arguments.of(List.of("--to-current"), "--dry-run", "Cannot reset to current offsets"),
             Arguments.of(List.of("--to-current"), "--execute", "Cannot reset to current offsets")
         );
-    }
-
-    @Test
-    public void testResetRejectsConflictingInputSelectorsBeforeCreatingAdmin() {
-        try (MockedStatic<Exit> exit = mockStatic(Exit.class);
-             MockedStatic<Admin> factory = mockStatic(Admin.class)) {
-            exit.when(() -> Exit.exit(eq(1), anyString())).thenThrow(new IllegalArgumentException("Invalid option combination"));
-            String[] args = {"--bootstrap-server", BOOTSTRAP_SERVERS, "--reset-offsets", "--group", "streams-group",
-                "--all-input-topics", "--input-topic", "input:0", "--from-file", "plan.csv", "--execute", "--export"};
-            Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
-                assertEquals(1, StreamsGroupCommand.execute(args)));
-            assertTrue(output.getKey().isBlank());
-            assertTrue(output.getValue().contains("Option \"[all-input-topics]\" can't be used with option \"[input-topic]\""));
-            exit.verify(() -> Exit.exit(eq(1), anyString()));
-            factory.verifyNoInteractions();
-        }
-    }
-
-    private static Stream<Arguments> invalidResetOptions() {
-        return Stream.of(
-            Arguments.of(List.of("--dry-run", "--all-input-topics"), "requires one of the following scenarios"),
-            Arguments.of(List.of("--dry-run", "--to-earliest"), "One of the reset scopes should be defined"),
-            Arguments.of(List.of("--execute", "--all-input-topics", "--to-earliest", "--delete-all-internal-topics",
-                "--delete-internal-topic", "app-store-changelog"),
-                "Option \"[delete-all-internal-topics]\" can't be used with option \"[delete-internal-topic]\"")
-        );
-    }
-
-    @ParameterizedTest
-    @MethodSource("invalidResetOptions")
-    public void testResetRejectsInvalidArgumentsBeforeCreatingAdmin(List<String> suppliedOptions, String expectedError) {
-        try (MockedStatic<Exit> exit = mockStatic(Exit.class);
-             MockedStatic<Admin> factory = mockStatic(Admin.class)) {
-            exit.when(() -> Exit.exit(eq(1), anyString())).thenThrow(new IllegalArgumentException("Incomplete reset options"));
-            List<String> args = new ArrayList<>(List.of("--bootstrap-server", BOOTSTRAP_SERVERS,
-                "--reset-offsets", "--all-groups", "--export"));
-            args.addAll(suppliedOptions);
-            Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
-                assertEquals(1, StreamsGroupCommand.execute(args.toArray(String[]::new))));
-            assertTrue(output.getKey().isBlank());
-            assertTrue(output.getValue().contains(expectedError));
-            factory.verifyNoInteractions();
-        }
-    }
-
-    @Test
-    public void testResetAllGroupsDoesNotInitializeAGroupThatDisappeared() {
-        String groupId = "disappeared-group";
-        Admin admin = mock(Admin.class);
-        ListGroupsResult groups = mock(ListGroupsResult.class);
-        when(groups.all()).thenReturn(completedFuture(List.of(
-            new GroupListing(groupId, Optional.of(GroupType.STREAMS), "streams", Optional.of(GroupState.EMPTY)))));
-        when(admin.listGroups(any(ListGroupsOptions.class))).thenReturn(groups);
-        KafkaFutureImpl<StreamsGroupDescription> missingGroup = new KafkaFutureImpl<>();
-        missingGroup.completeExceptionally(new GroupIdNotFoundException("Group no longer exists"));
-        DescribeStreamsGroupsResult descriptions = mock(DescribeStreamsGroupsResult.class);
-        when(descriptions.describedGroups()).thenReturn(Map.of(groupId, missingGroup));
-        when(admin.describeStreamsGroups(eq(List.of(groupId)), any(DescribeStreamsGroupsOptions.class))).thenReturn(descriptions);
-
-        try (MockedStatic<Admin> factory = mockStatic(Admin.class)) {
-            factory.when(() -> Admin.create(any(Properties.class))).thenReturn(admin);
-            String[] args = {"--bootstrap-server", BOOTSTRAP_SERVERS, "--reset-offsets", "--all-groups",
-                "--input-topic", "input", "--to-earliest", "--execute", "--export"};
-            Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
-                assertEquals(1, StreamsGroupCommand.execute(args)));
-            assertTrue(output.getKey().isBlank());
-            assertTrue(output.getValue().contains("Cannot reset offsets for group '" + groupId + "'"));
-            verify(admin, never()).describeConsumerGroups(anyCollection(), any(DescribeConsumerGroupsOptions.class));
-            verify(admin, never()).alterStreamsGroupOffsets(eq(groupId), anyMap(), any(AlterStreamsGroupOffsetsOptions.class));
-        }
     }
 
     @Test
@@ -744,8 +692,10 @@ public class StreamsGroupCommandTest {
         when(describeTopicsResult.allTopicNames()).thenReturn(completedFuture(descriptions));
         when(adminClient.listOffsets(anyMap(), any(ListOffsetsOptions.class)))
             .thenReturn(listOffsetsResult());
+        ListGroupsResult listGroupsResult = listGroupResult(groupId);
+        when(adminClient.listGroups(any(ListGroupsOptions.class))).thenReturn(listGroupsResult);
         StreamsGroupCommand.StreamsGroupService service = getStreamsGroupService(args.toArray(new String[0]), adminClient);
-        Map<String, Map<TopicPartition, OffsetAndMetadata>> resetResult = service.resetOffsets().offsets();
+        Map<String, Map<TopicPartition, OffsetAndMetadata>> resetResult = service.resetOffsets();
 
         assertEquals(Set.of(groupId), resetResult.keySet());
         assertEquals(Set.of(new TopicPartition(topics.get(0), 0)),
@@ -865,251 +815,6 @@ public class StreamsGroupCommandTest {
     }
     
     @Test
-    public void testResetInputTopicHelpExplainsInternalTopicDeletion() throws IOException {
-        var options = new StreamsGroupCommandOptions(new String[]{"--help"});
-        var help = new StringWriter();
-        options.parser.printHelpOn(help);
-
-        String helpText = help.toString().replaceAll("\\s+", " ");
-        assertTrue(helpText.contains("Internal topics are deleted only if you specify "
-            + "--delete-internal-topic or --delete-all-internal-topics with --execute."));
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    public void testResetAllInputsWithUnauthorizedTopic(boolean deniedFirst) throws Exception {
-        String ready = "ready";
-        String denied = "denied";
-        String topic = "topic1";
-        String restricted = "restricted";
-        List<String> groups = deniedFirst ? List.of(denied, ready) : List.of(ready, denied);
-        Admin admin = mock(Admin.class);
-        Map<String, KafkaFuture<StreamsGroupDescription>> descriptions = new LinkedHashMap<>();
-        for (String group : groups) {
-            descriptions.putAll(describeStreamsResult(group, GroupState.EMPTY,
-                List.of(group.equals(denied) ? restricted : topic)).describedGroups());
-        }
-        DescribeStreamsGroupsResult describeGroups = mock(DescribeStreamsGroupsResult.class);
-        when(describeGroups.describedGroups()).thenReturn(descriptions);
-        when(admin.describeStreamsGroups(eq(groups), any(DescribeStreamsGroupsOptions.class))).thenReturn(describeGroups);
-
-        KafkaFutureImpl<TopicDescription> failure = new KafkaFutureImpl<>();
-        failure.completeExceptionally(new TopicAuthorizationException(Set.of(restricted)));
-        DescribeTopicsResult deniedTopics = mock(DescribeTopicsResult.class);
-        when(deniedTopics.topicNameValues()).thenReturn(Map.of(restricted, failure));
-        when(admin.describeTopics(eq(Set.of(restricted)), any(DescribeTopicsOptions.class))).thenReturn(deniedTopics);
-        DescribeTopicsResult readyTopics = mock(DescribeTopicsResult.class);
-        TopicDescription description = new TopicDescription(topic, false,
-            List.of(new TopicPartitionInfo(0, new Node(0, "localhost", 9092), List.of(), List.of())));
-        when(readyTopics.topicNameValues()).thenReturn(Map.of(topic, completedFuture(description)));
-        when(admin.describeTopics(eq(Set.of(topic)), any(DescribeTopicsOptions.class))).thenReturn(readyTopics);
-        when(admin.listOffsets(anyMap(), any(ListOffsetsOptions.class))).thenReturn(listOffsetsResult());
-
-        try (MockedStatic<Admin> factory = mockStatic(Admin.class)) {
-            factory.when(() -> Admin.create(any(Properties.class))).thenReturn(admin);
-            String[] args = {"--bootstrap-server", BOOTSTRAP_SERVERS, "--reset-offsets", "--group", groups.get(0),
-                "--group", groups.get(1), "--all-input-topics", "--to-earliest", "--dry-run", "--export"};
-            Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
-                assertEquals(1, StreamsGroupCommand.execute(args)));
-            assertEquals(List.of(ready + "," + topic + ",0,100"), output.getKey().strip().lines().toList());
-            assertTrue(output.getValue().contains("Cannot reset offsets for group '" + denied + "'"));
-            assertTrue(output.getValue().contains(restricted));
-        }
-    }
-
-    private enum SecondGroupDescription { AVAILABLE, UNAVAILABLE, DISAPPEARED }
-
-    private static Stream<Arguments> explicitInternalTopicDeletionScenarios() {
-        String secondInternal = "app-store-changelog";
-        return Stream.of(
-            Arguments.of("two successful groups", GroupState.EMPTY, List.of(),
-                List.of(secondInternal, secondInternal), List.of(secondInternal), "", false, SecondGroupDescription.AVAILABLE, List.of()),
-            Arguments.of("owning group is active", GroupState.STABLE, List.of(),
-                List.of(secondInternal), List.of(), "current state is Stable", false, SecondGroupDescription.AVAILABLE, List.of()),
-            Arguments.of("unassigned topic across all groups", GroupState.EMPTY, List.of(),
-                List.of(secondInternal, "unrelated"), List.of(secondInternal), "does not belong to any selected Streams group", true, SecondGroupDescription.AVAILABLE, List.of()),
-            Arguments.of("ambiguous ownership with an alternative prefix", GroupState.EMPTY, List.of(secondInternal),
-                List.of(secondInternal), List.of(), "multiple selected groups", false, SecondGroupDescription.AVAILABLE, List.of()),
-            Arguments.of("selected topology unavailable", GroupState.EMPTY, List.of("other-store-changelog"),
-                List.of("other-store-changelog"), List.of(), "topology is unavailable for group", false, SecondGroupDescription.UNAVAILABLE, List.of()),
-            Arguments.of("topic is an input of another selected group", GroupState.EMPTY, List.of(),
-                List.of(secondInternal), List.of(), "is an input of a selected Streams group", false, SecondGroupDescription.AVAILABLE, List.of(secondInternal)),
-            Arguments.of("automatic deletion with two successful groups", GroupState.EMPTY, List.of(),
-                List.of(), List.of(secondInternal), "", false, SecondGroupDescription.AVAILABLE, List.of()),
-            Arguments.of("automatic deletion reports an invalid internal topic name", GroupState.EMPTY, List.of("foreign-store-changelog"),
-                List.of(), List.of(secondInternal), "does not follow the internal naming convention", true, SecondGroupDescription.AVAILABLE, List.of()),
-            Arguments.of("automatic deletion with an alternative prefix", GroupState.EMPTY, List.of(secondInternal),
-                List.of(), List.of(), "multiple selected groups", false, SecondGroupDescription.AVAILABLE, List.of()),
-            Arguments.of("automatic deletion of another group's input", GroupState.EMPTY, List.of(),
-                List.of(), List.of(), "is an input of a selected Streams group", false, SecondGroupDescription.AVAILABLE, List.of(secondInternal)),
-            Arguments.of("automatic deletion with a selected topology unavailable", GroupState.EMPTY, List.of("other-store-changelog"),
-                List.of(), List.of(), "topology is unavailable for group", true, SecondGroupDescription.UNAVAILABLE, List.of()),
-            Arguments.of("automatic deletion after a listed group disappears", GroupState.EMPTY, List.of("other-store-changelog"),
-                List.of(), List.of("other-store-changelog"), "Group no longer exists", true, SecondGroupDescription.DISAPPEARED, List.of()),
-            Arguments.of("explicit deletion after a listed group disappears", GroupState.EMPTY, List.of("other-store-changelog"),
-                List.of("other-store-changelog"), List.of("other-store-changelog"), "Group no longer exists",
-                true, SecondGroupDescription.DISAPPEARED, List.of())
-        );
-    }
-
-    @ParameterizedTest(name = "{0}")
-    @MethodSource("explicitInternalTopicDeletionScenarios")
-    public void testBatchResetDeletesOnlyInternalTopicsOfSuccessfulGroups(
-        String scenario,
-        GroupState secondState,
-        List<String> firstInternalTopics,
-        List<String> requestedTopics,
-        List<String> expectedDeletion,
-        String expectedError,
-        boolean useAllGroups,
-        SecondGroupDescription secondDescription,
-        List<String> firstExtraInputs
-    ) {
-        String first = "other";
-        String second = "app";
-        String sourceTopic = "topic1";
-        Admin admin = mock(Admin.class);
-        Map<String, KafkaFuture<StreamsGroupDescription>> descriptions = new LinkedHashMap<>();
-        List<String> firstInputs = new ArrayList<>(List.of(sourceTopic));
-        firstInputs.addAll(firstExtraInputs);
-        descriptions.putAll(describeStreamsResult(first, GroupState.EMPTY, firstInputs, firstInternalTopics).describedGroups());
-        if (secondDescription != SecondGroupDescription.AVAILABLE) {
-            KafkaFutureImpl<StreamsGroupDescription> failedDescription = new KafkaFutureImpl<>();
-            failedDescription.completeExceptionally(secondDescription == SecondGroupDescription.DISAPPEARED
-                ? new GroupIdNotFoundException("Group no longer exists")
-                : GroupAuthorizationException.forGroupId(second));
-            descriptions.put(second, failedDescription);
-        } else {
-            descriptions.putAll(describeStreamsResult(second, secondState, List.of(sourceTopic),
-                List.of("app-store-changelog")).describedGroups());
-        }
-        DescribeStreamsGroupsResult described = mock(DescribeStreamsGroupsResult.class);
-        // Check the failing describe both before and after the successful one.
-        if (useAllGroups && secondDescription == SecondGroupDescription.UNAVAILABLE) {
-            descriptions.put(first, descriptions.remove(first));
-        }
-        when(described.describedGroups()).thenReturn(descriptions);
-        when(admin.describeStreamsGroups(eq(List.of(first, second)), any(DescribeStreamsGroupsOptions.class))).thenReturn(described);
-        if (useAllGroups) {
-            ListGroupsResult groups = mock(ListGroupsResult.class);
-            when(groups.all()).thenReturn(completedFuture(List.of(
-                new GroupListing(first, Optional.of(GroupType.STREAMS), "streams", Optional.of(GroupState.EMPTY)),
-                new GroupListing(second, Optional.of(GroupType.STREAMS), "streams", Optional.of(secondState)))));
-            when(admin.listGroups(any(ListGroupsOptions.class))).thenReturn(groups);
-        }
-
-        DescribeTopicsResult topics = mock(DescribeTopicsResult.class);
-        TopicDescription source = new TopicDescription(sourceTopic, false,
-            List.of(new TopicPartitionInfo(0, new Node(0, "localhost", 9092), List.of(), List.of())));
-        when(topics.allTopicNames()).thenReturn(completedFuture(Map.of(sourceTopic, source)));
-        when(admin.describeTopics(eq(Set.of(sourceTopic)), any(DescribeTopicsOptions.class))).thenReturn(topics);
-        when(admin.listOffsets(anyMap(), any(ListOffsetsOptions.class))).thenReturn(listOffsetsResult());
-        AlterStreamsGroupOffsetsResult altered = mock(AlterStreamsGroupOffsetsResult.class);
-        when(altered.all()).thenReturn(completedFuture(null));
-        when(admin.alterStreamsGroupOffsets(anyString(), anyMap(), any(AlterStreamsGroupOffsetsOptions.class))).thenReturn(altered);
-        DeleteTopicsResult deleted = mock(DeleteTopicsResult.class);
-        when(deleted.all()).thenReturn(completedFuture(null));
-        when(admin.deleteTopics(anyCollection(), any(DeleteTopicsOptions.class))).thenReturn(deleted);
-
-        try (MockedStatic<Admin> factory = mockStatic(Admin.class)) {
-            factory.when(() -> Admin.create(any(Properties.class))).thenReturn(admin);
-            List<String> args = batchResetDeleteArgs(first, second, sourceTopic, useAllGroups, requestedTopics);
-            Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(
-                () -> assertEquals(expectedError.isEmpty() ? 0 : 1, StreamsGroupCommand.execute(args.toArray(String[]::new)), scenario));
-            assertBatchResetWrites(admin, first, second, sourceTopic, secondState, secondDescription, output.getKey());
-            if (expectedError.isEmpty()) {
-                assertTrue(output.getValue().isBlank());
-            } else {
-                assertTrue(output.getValue().contains(expectedError));
-            }
-            verify(admin, times(expectedDeletion.isEmpty() ? 0 : 1)).deleteTopics(anyCollection(), any(DeleteTopicsOptions.class));
-            if (!expectedDeletion.isEmpty()) {
-                verify(admin).deleteTopics(eq(expectedDeletion), any(DeleteTopicsOptions.class));
-            }
-        }
-    }
-
-    private static void assertBatchResetWrites(
-        Admin admin,
-        String first,
-        String second,
-        String sourceTopic,
-        GroupState secondState,
-        SecondGroupDescription secondDescription,
-        String output
-    ) {
-        List<String> resetGroups = switch (secondDescription) {
-            case AVAILABLE -> secondState == GroupState.EMPTY ? List.of(first, second) : List.of(first);
-            case DISAPPEARED -> List.of(first);
-            case UNAVAILABLE -> List.of();
-        };
-        List<String> expectedOutput = resetGroups.stream().map(group -> group + "," + sourceTopic + ",0,100").sorted().toList();
-        assertEquals(expectedOutput, output.strip().lines().sorted().toList());
-        Map<TopicPartition, OffsetAndMetadata> expectedOffsets =
-            Map.of(new TopicPartition(sourceTopic, 0), new OffsetAndMetadata(100));
-        for (String group : resetGroups) {
-            verify(admin).alterStreamsGroupOffsets(eq(group), eq(expectedOffsets), any(AlterStreamsGroupOffsetsOptions.class));
-        }
-        verify(admin, times(resetGroups.size())).alterStreamsGroupOffsets(anyString(), anyMap(), any(AlterStreamsGroupOffsetsOptions.class));
-    }
-
-    private static List<String> batchResetDeleteArgs(
-        String first,
-        String second,
-        String sourceTopic,
-        boolean useAllGroups,
-        List<String> requestedTopics
-    ) {
-        List<String> args = new ArrayList<>(List.of("--bootstrap-server", BOOTSTRAP_SERVERS, "--reset-offsets",
-            "--input-topic", sourceTopic + ":0", "--to-earliest", "--execute", "--export"));
-        args.addAll(useAllGroups ? List.of("--all-groups") : List.of("--group", first, "--group", second));
-        if (requestedTopics.isEmpty()) {
-            args.add("--delete-all-internal-topics");
-        } else {
-            requestedTopics.forEach(topic -> args.addAll(List.of("--delete-internal-topic", topic)));
-        }
-        return args;
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"app-source-changelog", "app-archive-changelog", "unrelated"})
-    public void testSingleGroupResetDeletesOnlyNamedInternalTopics(String unsafeTopic) {
-        String group = "app";
-        String sourceTopic = "app-source-changelog";
-        String internalTopic = "app-store-changelog";
-        TopicPartition partition = new TopicPartition(sourceTopic, 0);
-        Admin admin = mock(Admin.class);
-        when(admin.describeStreamsGroups(eq(List.of(group)), any(DescribeStreamsGroupsOptions.class)))
-            .thenReturn(describeStreamsResult(group, GroupState.EMPTY, List.of(sourceTopic), List.of(internalTopic)));
-        DescribeTopicsResult topics = mock(DescribeTopicsResult.class);
-        TopicDescription source = new TopicDescription(sourceTopic, false,
-            List.of(new TopicPartitionInfo(0, new Node(0, "localhost", 9092), List.of(), List.of())));
-        when(topics.topicNameValues()).thenReturn(Map.of(sourceTopic, completedFuture(source)));
-        when(admin.describeTopics(eq(Set.of(sourceTopic)), any(DescribeTopicsOptions.class))).thenReturn(topics);
-        when(admin.listOffsets(anyMap(), any(ListOffsetsOptions.class))).thenReturn(new ListOffsetsResult(Map.of(
-            partition, completedFuture(new ListOffsetsResult.ListOffsetsResultInfo(0, -1, Optional.empty())))));
-        AlterStreamsGroupOffsetsResult altered = mock(AlterStreamsGroupOffsetsResult.class);
-        when(altered.all()).thenReturn(completedFuture(null));
-        when(admin.alterStreamsGroupOffsets(eq(group), anyMap(), any(AlterStreamsGroupOffsetsOptions.class))).thenReturn(altered);
-        DeleteTopicsResult deleted = mock(DeleteTopicsResult.class);
-        when(deleted.all()).thenReturn(completedFuture(null));
-        when(admin.deleteTopics(anyCollection(), any(DeleteTopicsOptions.class))).thenReturn(deleted);
-
-        try (MockedStatic<Admin> factory = mockStatic(Admin.class)) {
-            factory.when(() -> Admin.create(any(Properties.class))).thenReturn(admin);
-            String[] args = {"--bootstrap-server", BOOTSTRAP_SERVERS, "--reset-offsets", "--group", group,
-                "--all-input-topics", "--to-earliest", "--execute", "--export",
-                "--delete-internal-topic", unsafeTopic, "--delete-internal-topic", internalTopic};
-            Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(
-                () -> assertEquals(1, StreamsGroupCommand.execute(args)));
-            assertEquals(sourceTopic + ",0,0", output.getKey().strip());
-            assertTrue(output.getValue().contains(unsafeTopic));
-            verify(admin).deleteTopics(anyCollection(), any(DeleteTopicsOptions.class));
-            verify(admin).deleteTopics(eq(List.of(internalTopic)), any(DeleteTopicsOptions.class));
-        }
-    }
-
-    @Test
     public void testResetOffsetsWithPartitionNotExist() {
         Admin adminClient = mock(KafkaAdminClient.class);
         String groupId = "foo-group";
@@ -1128,9 +833,7 @@ public class StreamsGroupCommandTest {
             .thenReturn(describeTopicsResult);
         when(describeTopicsResult.allTopicNames()).thenReturn(completedFuture(descriptions));
         StreamsGroupCommand.StreamsGroupService service = getStreamsGroupService(args.toArray(new String[0]), adminClient);
-        String error = ToolsTestUtils.grabConsoleError(() ->
-            assertEquals(Map.of(groupId, Map.of()), service.resetOffsets().offsets()));
-        assertTrue(error.contains("topic-3"));
+        assertThrows(UnknownTopicOrPartitionException.class, service::resetOffsets);
         service.close();
     }
 
@@ -1308,6 +1011,14 @@ public class StreamsGroupCommandTest {
         service.close();
     }
 
+    private ListGroupsResult listGroupResult(String groupId) {
+        ListGroupsResult listGroupsResult = mock(ListGroupsResult.class);
+        when(listGroupsResult.all()).thenReturn(KafkaFuture.completedFuture(List.of(
+            new GroupListing(groupId, Optional.of(GroupType.STREAMS), "streams", Optional.of(GroupState.DEAD))
+        )));
+        return listGroupsResult;
+    }
+
     StreamsGroupCommand.StreamsGroupService getStreamsGroupService(String[] args) {
         StreamsGroupCommandOptions opts = new StreamsGroupCommandOptions(args);
         return new StreamsGroupCommand.StreamsGroupService(opts, ADMIN_CLIENT);
@@ -1333,12 +1044,6 @@ public class StreamsGroupCommandTest {
     }
 
     private DescribeStreamsGroupsResult describeStreamsResult(String groupId, GroupState groupState, List<String> sourceTopics) {
-        return describeStreamsResult(groupId, groupState, sourceTopics, List.of());
-    }
-
-    private DescribeStreamsGroupsResult describeStreamsResult(String groupId, GroupState groupState, List<String> sourceTopics, List<String> internalTopics) {
-        Map<String, StreamsGroupSubtopologyDescription.TopicInfo> changelogs = internalTopics.stream().collect(Collectors.toMap(
-            Function.identity(), topic -> mock(StreamsGroupSubtopologyDescription.TopicInfo.class)));
         StreamsGroupMemberDescription memberDescription = new StreamsGroupMemberDescription("foo", 0, Optional.empty(),
             Optional.empty(), "bar", "baz", 0, "qux",
             Optional.empty(), Map.of(), List.of(), List.of(),
@@ -1348,7 +1053,7 @@ public class StreamsGroupCommandTest {
             0,
             0,
             0,
-            List.of(new StreamsGroupSubtopologyDescription("subtopologyId", sourceTopics, List.of(), changelogs, Map.of())),
+            List.of(new StreamsGroupSubtopologyDescription("subtopologyId", sourceTopics, List.of(), Map.of(), Map.of())),
             List.of(memberDescription),
             groupState,
             new Node(1, "localhost", 9092),
