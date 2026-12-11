@@ -1140,6 +1140,50 @@ public class ReplicationControlManagerTest {
         assertEquals(Map.of(), configs);
     }
 
+    @ParameterizedTest(name = "emptyIsr={0}")
+    @ValueSource(booleans = {true, false})
+    public void testRemoveTopicClearsDirectoryMapping(boolean emptyIsr) {
+        ReplicationControlTestContext ctx = new ReplicationControlTestContext.Builder()
+            .setIsElrEnabled(true).build();
+        List<Uuid> directories = List.of(
+            Uuid.fromString("suitdzfTTdqoWcy8VqmkUg"),
+            Uuid.fromString("yh3acnzGSeurSTj8aIhOjw"),
+            Uuid.fromString("OmpmJ8RjQliQlEFht56DwQ"));
+        List<Uuid> remainingDirectories = List.of(Uuid.randomUuid(), Uuid.randomUuid(), Uuid.randomUuid());
+        ctx.registerBrokersWithDirs(0, List.of(directories.get(0), remainingDirectories.get(0)),
+            1, List.of(directories.get(1), remainingDirectories.get(1)),
+            2, List.of(directories.get(2), remainingDirectories.get(2)));
+        ctx.unfenceBrokers(0, 1, 2);
+        Uuid topicId = ctx.createTestTopic("foo", new int[][] {new int[] {0, 1, 2}}).topicId();
+        TopicIdPartition topicIdPartition = new TopicIdPartition(topicId, 0);
+        for (int brokerId = 0; brokerId < directories.size(); brokerId++) {
+            ctx.assignReplicasToDirs(brokerId, Map.of(topicIdPartition, directories.get(brokerId)));
+        }
+
+        if (emptyIsr) {
+            ctx.alterTopicConfig("foo", TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, "3");
+            ctx.fenceBrokers(1, 2);
+            ctx.handleBrokersShutdown(true, 0);
+        }
+        assertEquals(emptyIsr ? 0 : 3, ctx.replicationControl.getPartition(topicId, 0).isr.length);
+
+        ctx.deleteTopic(anonymousContextFor(ApiKeys.DELETE_TOPICS), topicId);
+        assertNull(ctx.replicationControl.getPartition(topicId, 0));
+
+        // All replica directories must be cleaned up, regardless of ISR membership at deletion.
+        for (int brokerId = 0; brokerId < directories.size(); brokerId++) {
+            long brokerEpoch = ctx.currentBrokerEpoch(brokerId);
+            List<ApiMessageAndVersion> records = new ArrayList<>();
+            ctx.replicationControl.handleDirectoriesOffline(brokerId, brokerEpoch,
+                List.of(directories.get(brokerId)), records);
+            assertEquals(List.of(new ApiMessageAndVersion(new BrokerRegistrationChangeRecord()
+                .setBrokerId(brokerId).setBrokerEpoch(brokerEpoch)
+                .setLogDirs(List.of(remainingDirectories.get(brokerId))), (short) 2)), records);
+            ctx.replay(records);
+            assertEquals(List.of(remainingDirectories.get(brokerId)), ctx.clusterControl.registration(brokerId).directories());
+        }
+    }
+
     @Test
     public void testDeleteTopics() {
         ReplicationControlTestContext ctx = new ReplicationControlTestContext.Builder().build();
