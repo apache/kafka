@@ -393,6 +393,25 @@ class PartitionGroup extends AbstractPartitionGroup {
         return nonEmpty;
     }
 
+    // Empty partitions that readyToProcess() waits on without a deadline (lag unknown or > 0) while other
+    // partitions of this task still hold records. Empty when the task holds no records, has a single input,
+    // or never waits.
+    @Override
+    Set<TopicPartition> emptyPartitionsBlockingProcessing() {
+        if (maxTaskIdleMs == StreamsConfig.MAX_TASK_IDLE_MS_DISABLED || totalBuffered == 0 || partitionQueues.size() < 2) {
+            return Set.of();
+        }
+        final Set<TopicPartition> blocking = new HashSet<>();
+        for (final Map.Entry<TopicPartition, RecordQueue> entry : partitionQueues.entrySet()) {
+            final long fetchedLag = fetchedLags.getOrDefault(entry.getKey(), -1L);
+            // same conditions as the two indefinite waits in readyToProcess()
+            if (entry.getValue().isEmpty() && (fetchedLag == -1L || fetchedLag > 0L)) {
+                blocking.add(entry.getKey());
+            }
+        }
+        return blocking;
+    }
+
     // for testing only
     boolean allPartitionsBufferedLocally() {
         return allBuffered;

@@ -449,6 +449,27 @@ public class TaskManagerTest {
     }
 
     @Test
+    public void shouldReturnEmptyPartitionsBlockingProcessingOfAllActiveInitializedTasks() {
+        final StreamTask activeTask1 = statefulTask(taskId00, taskId00ChangelogPartitions)
+            .inState(State.RUNNING)
+            .withInputPartitions(taskId00Partitions).build();
+        final StreamTask activeTask2 = statefulTask(taskId01, taskId01ChangelogPartitions)
+            .inState(State.RUNNING)
+            .withInputPartitions(taskId01Partitions).build();
+        final StreamTask activeTask3 = statefulTask(taskId02, taskId02ChangelogPartitions)
+            .inState(State.RUNNING)
+            .withInputPartitions(taskId02Partitions).build();
+        final TasksRegistry tasks = mock(TasksRegistry.class);
+        final TaskManager taskManager = setUpTaskManager(ProcessingMode.AT_LEAST_ONCE, tasks);
+        when(tasks.activeInitializedTasks()).thenReturn(Set.of(activeTask1, activeTask2, activeTask3));
+        when(activeTask1.emptyPartitionsBlockingProcessing()).thenReturn(Set.of(t1p0));
+        when(activeTask2.emptyPartitionsBlockingProcessing()).thenReturn(Set.of(t1p1));
+        when(activeTask3.emptyPartitionsBlockingProcessing()).thenReturn(Set.of());
+
+        assertEquals(Set.of(t1p0, t1p1), taskManager.emptyPartitionsBlockingProcessing());
+    }
+
+    @Test
     public void shouldUpdateLagForAllActiveTasks() {
         final StreamTask activeTask1 = statefulTask(taskId00, taskId00ChangelogPartitions)
             .inState(State.RUNNING)
