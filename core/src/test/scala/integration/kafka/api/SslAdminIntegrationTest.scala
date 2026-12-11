@@ -276,7 +276,7 @@ class SslAdminIntegrationTest extends SaslSslAdminIntegrationTest {
       assertEquals("SSL", context.listenerName)
       assertEquals(clientPrincipal, context.principal)
       assertEquals(apiKey.id.toInt, context.requestType)
-      assertEquals(apiKey.latestVersion.toInt, context.requestVersion)
+      assertEquals(apiKey.latestVersion(false).toInt, context.requestVersion)
       assertTrue(context.correlationId > 0, s"Invalid correlation id: ${context.correlationId}")
       assertTrue(context.clientId.startsWith("adminclient"), s"Invalid client id: ${context.clientId}")
       assertTrue(context.clientAddress.isLoopbackAddress, s"Invalid host address: ${context.clientAddress}")
