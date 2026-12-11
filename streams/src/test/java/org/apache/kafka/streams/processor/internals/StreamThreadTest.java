@@ -5419,13 +5419,13 @@ public class StreamThreadTest {
         when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
         final TaskManager taskManager = mockTaskManager();
         // one multi-input task: `drained` empties first and its lag keeps the task waiting, `holding` keeps its bytes
-        final TopicPartition drained = new TopicPartition("topic", 0);
-        final TopicPartition holding = new TopicPartition("topic", 1);
+        final TopicPartition drained = new TopicPartition("left", 0);
+        final TopicPartition holding = new TopicPartition("right", 0);
         final AtomicReference<Set<TopicPartition>> nonEmpty = new AtomicReference<>(Set.of(drained, holding));
         final AtomicReference<Set<TopicPartition>> blocking = new AtomicReference<>(Set.of());
         // the poll after the resume fetches `drained` again, so the task is no longer blocked
         final ConsumerRecords<byte[], byte[]> drainedRecords = new ConsumerRecords<>(
-            Map.of(drained, List.of(new ConsumerRecord<>("topic", 0, 0L, new byte[0], new byte[0]))), Map.of());
+            Map.of(drained, List.of(new ConsumerRecord<>("left", 0, 0L, new byte[0], new byte[0]))), Map.of());
         when(mainConsumer.poll(Mockito.any()))
             .thenReturn(ConsumerRecords.empty())
             .thenAnswer(invocation -> {
