@@ -746,6 +746,7 @@ org.apache.kafka.raft.internals.KRaftControlRecordStateMachineTest:
 - testUpdateWithSnapshot
 - testUpdateWithSnapshotAndLogOverride
 - testUpdateWithoutSnapshot
+- testVotersRecordAppendedInTruncatedRangeIsRead
 org.apache.kafka.raft.internals.KafkaRaftLogTest:
 - testAdvanceLogStartOffsetAfterCleaning
 - testCleanupOlderSnapshots
