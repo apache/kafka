@@ -18,6 +18,7 @@ package org.apache.kafka.streams.state.internals;
 
 import org.apache.kafka.streams.processor.StateStore;
 import org.apache.kafka.streams.processor.StateStoreContext;
+import org.apache.kafka.test.InternalMockProcessorContext;
 
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -38,15 +39,13 @@ final class StateStoreInitTestUtils {
      * Initializes {@code store} with the given context and returns whether the store already
      * reported itself as open at the moment it called {@code register()} on the context.
      */
-    static boolean isOpenWhenRegistered(final StateStore store, final StateStoreContext context) {
+    static boolean isOpenWhenRegistered(final StateStore store, final InternalMockProcessorContext<?, ?> context) {
         final AtomicReference<Boolean> openWhenRegistered = new AtomicReference<>();
-        final StateStoreContext spyContext = spy(context);
+        final InternalMockProcessorContext<?, ?> spyContext = spy(context);
+        // the two-argument register() of InternalMockProcessorContext delegates to this one,
+        // so stores using either variant are covered
         doAnswer(invocation -> {
-            openWhenRegistered.compareAndSet(null, store.isOpen());
-            return invocation.callRealMethod();
-        }).when(spyContext).register(any(), any());
-        doAnswer(invocation -> {
-            openWhenRegistered.compareAndSet(null, store.isOpen());
+            openWhenRegistered.set(store.isOpen());
             return invocation.callRealMethod();
         }).when(spyContext).register(any(), any(), any());
 
