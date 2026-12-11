@@ -23825,6 +23825,77 @@ public class GroupMetadataManagerTest {
         );
     }
 
+    @Test
+    public void testStreamsGroupPlacesAnUnheldTaskOnAStableMemberInTheNextEpochWhenTheCoordinatorLoadsTheGroupMidEpoch() {
+        String groupId = "fooup";
+        String memberA = Uuid.randomUuid().toString();
+        String memberB = Uuid.randomUuid().toString();
+        String subtopology1 = "subtopology1";
+        // The coordinator loads the group in the middle of epoch 12, whose target assignment gives 0_2 to memberB, so
+        // the intermediate assignment of epoch 12 is not cached. No member holds 0_2 as an active task. memberA has
+        // already reconciled to epoch 12 and holds a standby task of 0_2; memberB has not reconciled yet.
+        GroupMetadataManagerTestContext context = streamsGroupContextMovingTask2ToMemberB(
+            groupId, 12, memberA, memberB, 11, TasksTupleWithEpochs.EMPTY);
+        StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
+        context.replay(StreamsCoordinatorRecordHelpers.newStreamsGroupCurrentAssignmentRecord(groupId,
+            streamsGroupMemberBuilderWithDefaults(memberA)
+                .setMemberEpoch(12)
+                .setPreviousMemberEpoch(12)
+                .setProcessId(DEFAULT_PROCESS_ID)
+                .setAssignedTasks(new TasksTupleWithEpochs(
+                    Map.of(subtopology1, Map.of(0, 12, 1, 12)),
+                    Map.of(subtopology1, Set.of(2)),
+                    Map.of()))
+                .build()));
+        context.replay(StreamsCoordinatorRecordHelpers.newStreamsGroupTargetAssignmentRecord(groupId, memberA,
+            new TasksTuple(Map.of(subtopology1, Set.of(0, 1)), Map.of(subtopology1, Set.of(2)), Map.of())));
+        context.groupMetadataManager.onLoaded();
+
+        // The intermediate assignment of epoch 12 is derived again on memberB's heartbeat. It promotes memberA's
+        // standby task, which memberA is not told about within epoch 12 since it is already stable at that epoch, so
+        // nobody runs 0_2 for now.
+        CoordinatorResult<StreamsGroupHeartbeatResult, CoordinatorRecord> result =
+            context.streamsGroupHeartbeat(heartbeatOfIdleMemberB(groupId, memberB, 11));
+        assertEquals(12, group.groupEpoch());
+        assertEquals(12, group.getMemberOrThrow(memberB).memberEpoch());
+        assertEquals(List.of(), result.response().data().activeTasks());
+        assertEquals(
+            mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks(subtopology1, 0, 1, 2)),
+            group.refinedAssignment(12).get(memberA)
+        );
+
+        // Every member has reconciled to epoch 12, so the group is stable. memberA reports that its standby task is
+        // caught up, and the next refinement step, which is an epoch of its own, tells memberA to run 0_2, while
+        // memberB warms the task up.
+        context.streamsGroupHeartbeat(new StreamsGroupHeartbeatRequestData()
+            .setGroupId(groupId)
+            .setMemberId(memberA)
+            .setMemberEpoch(12)
+            .setProcessId(DEFAULT_PROCESS_ID)
+            .setRebalanceTimeoutMs(1500)
+            .setActiveTasks(List.of(new StreamsGroupHeartbeatRequestData.TaskIds()
+                .setSubtopologyId(subtopology1)
+                .setPartitions(List.of(0, 1))))
+            .setStandbyTasks(List.of(new StreamsGroupHeartbeatRequestData.TaskIds()
+                .setSubtopologyId(subtopology1)
+                .setPartitions(List.of(2))))
+            .setWarmupTasks(List.of())
+            .setTaskOffsets(List.of(new StreamsGroupHeartbeatRequestData.TaskOffset()
+                .setSubtopologyId(subtopology1).setPartition(2).setOffset(100L)))
+            .setTaskEndOffsets(List.of(new StreamsGroupHeartbeatRequestData.TaskOffset()
+                .setSubtopologyId(subtopology1).setPartition(2).setOffset(100L))));
+        assertEquals(13, group.groupEpoch());
+        assertEquals(13, group.assignmentEpoch());
+        assertEquals(
+            mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks(subtopology1, 0, 1, 2)),
+            group.refinedAssignment(13).get(memberA)
+        );
+        assertEquals(
+            mkTasksTuple(TaskRole.WARMUP, TaskAssignmentTestUtil.mkTasks(subtopology1, 2)),
+            group.refinedAssignment(13).get(memberB)
+        );
+    }
+
     private StreamsGroupHeartbeatRequestData heartbeatOfIdleMemberB(String groupId, String memberB, int memberEpoch) {
         return new StreamsGroupHeartbeatRequestData()
             .setGroupId(groupId)
