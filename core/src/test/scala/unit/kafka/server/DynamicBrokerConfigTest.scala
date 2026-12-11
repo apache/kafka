@@ -229,6 +229,56 @@ class DynamicBrokerConfigTest {
   }
 
   @Test
+  def testUpdateRemoteFetchPrincipalMetricsEnabled(): Unit = {
+    val config = KafkaConfig(TestUtils.createBrokerConfig(0, port = 8181))
+    assertFalse(config.remoteLogManagerConfig.remoteFetchPrincipalMetricsEnabled())
+
+    val remoteLogManager = mock(classOf[RemoteLogManager])
+
+    config.dynamicConfig.initialize(None)
+    config.dynamicConfig.addBrokerReconfigurable(new DynamicRemoteLogConfig(() => config, Optional.of(remoteLogManager)))
+
+    val props = new Properties()
+    props.put(RemoteLogManagerConfig.REMOTE_FETCH_PRINCIPAL_METRICS_ENABLE_PROP, "true")
+    config.dynamicConfig.validate(props, perBrokerConfig = false)
+    config.dynamicConfig.updateDefaultConfig(props)
+    assertTrue(config.remoteLogManagerConfig.remoteFetchPrincipalMetricsEnabled())
+    verify(remoteLogManager).updateFetchPrincipalMetricsEnabled(true)
+
+    props.put(RemoteLogManagerConfig.REMOTE_FETCH_PRINCIPAL_METRICS_ENABLE_PROP, "false")
+    config.dynamicConfig.updateDefaultConfig(props)
+    assertFalse(config.remoteLogManagerConfig.remoteFetchPrincipalMetricsEnabled())
+    verify(remoteLogManager).updateFetchPrincipalMetricsEnabled(false)
+  }
+
+  @Test
+  def testUpdateRemoteFetchPrincipalMetricsLimits(): Unit = {
+    val config = KafkaConfig(TestUtils.createBrokerConfig(0, port = 8181))
+    val remoteLogManager = mock(classOf[RemoteLogManager])
+
+    config.dynamicConfig.initialize(None)
+    config.dynamicConfig.addBrokerReconfigurable(new DynamicRemoteLogConfig(() => config, Optional.of(remoteLogManager)))
+
+    val props = new Properties()
+    props.put(RemoteLogManagerConfig.REMOTE_FETCH_PRINCIPAL_METRICS_TTL_MS_PROP, "60000")
+    props.put(RemoteLogManagerConfig.REMOTE_FETCH_PRINCIPAL_METRICS_MAX_KEYS_PROP, "5")
+    config.dynamicConfig.validate(props, perBrokerConfig = false)
+    config.dynamicConfig.updateDefaultConfig(props)
+    assertEquals(60000L, config.remoteLogManagerConfig.remoteFetchPrincipalMetricsTtlMs())
+    assertEquals(5, config.remoteLogManagerConfig.remoteFetchPrincipalMetricsMaxKeys())
+    verify(remoteLogManager).updateFetchPrincipalMetricsTtlMs(60000L)
+    verify(remoteLogManager).updateFetchPrincipalMetricsMaxKeys(5)
+
+    // the key shape is read at startup, because it changes the MBean names
+    for (name <- Seq(RemoteLogManagerConfig.REMOTE_FETCH_PRINCIPAL_METRICS_TOPIC_ENABLE_PROP,
+                     RemoteLogManagerConfig.REMOTE_FETCH_PRINCIPAL_METRICS_CLIENT_ID_ENABLE_PROP)) {
+      val staticProps = new Properties()
+      staticProps.put(name, "true")
+      assertThrows(classOf[ConfigException], () => config.dynamicConfig.validate(staticProps, perBrokerConfig = false))
+    }
+  }
+
+  @Test
   def testRemoteLogDynamicThreadPoolWithInvalidValues(): Unit = {
     val origProps = TestUtils.createBrokerConfig(0, port = 8181)
     val config = KafkaConfig(origProps)
