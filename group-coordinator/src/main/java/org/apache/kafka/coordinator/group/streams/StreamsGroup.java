@@ -625,6 +625,10 @@ public class StreamsGroup implements Group {
         // the member's target assignment is removed with the member.
         removeTargetAssignment(memberId);
 
+        // A member that rejoins with the same member ID within the assignment epoch is a new member, so it must not get
+        // the intermediate assignment derived for the removed one.
+        removeFromRefinedAssignment(memberId);
+
         maybeRemoveTaskProcessId(oldMember);
         removeStaticMember(oldMember);
         maybeUpdateNumStableMembers(oldMember, null);
@@ -703,8 +707,8 @@ public class StreamsGroup implements Group {
     }
 
     /**
-     * Caches the intermediate assignment derived for the given assignment epoch. This is transient state; it must be
-     * set from the heartbeat path only, never while replaying records.
+     * Caches the intermediate assignment derived for the given assignment epoch. This is transient state, so only the
+     * heartbeat path sets it; replaying records only removes the entry of a removed member, see {@link #removeMember}.
      * <p>
      * The given map is copied, so that the cached assignment is genuinely fixed for its epoch rather than tracking
      * whatever the caller hands over: a refiner that returns the target assignment as-is would otherwise leave the
@@ -746,7 +750,28 @@ public class StreamsGroup implements Group {
         final Map<String, TasksTuple> relabeled = new HashMap<>(cached.assignment());
         relabeled.remove(oldMemberId);
         relabeled.put(newMemberId, refinedTasks);
-        this.refinedAssignment.set(new RefinedAssignment(cached.assignmentEpoch(), Map.copyOf(relabeled)));
+        this.refinedAssignment.set(
+            new RefinedAssignment(cached.assignmentEpoch(), Collections.unmodifiableMap(relabeled))
+        );
+    }
+
+    /**
+     * Removes the member from the cached intermediate assignment, leaving every other member's entry and the epoch as
+     * derived. A static member that is replaced has already been re-keyed by {@link #relabelRefinedAssignment}, so its
+     * old member ID has no entry left to remove.
+     *
+     * @param memberId The member ID to remove.
+     */
+    private void removeFromRefinedAssignment(String memberId) {
+        final RefinedAssignment cached = refinedAssignment.get();
+        if (!cached.assignment().containsKey(memberId)) {
+            return;
+        }
+        final Map<String, TasksTuple> remaining = new HashMap<>(cached.assignment());
+        remaining.remove(memberId);
+        this.refinedAssignment.set(
+            new RefinedAssignment(cached.assignmentEpoch(), Collections.unmodifiableMap(remaining))
+        );
     }
 
     /**
@@ -1456,9 +1481,20 @@ public class StreamsGroup implements Group {
             currentTasksProcessId.compute(subtopologyId, (__, partitionsOrNull) -> {
                 if (partitionsOrNull != null) {
                     assignedPartitions.forEach(partitionId -> {
-                        if (!partitionsOrNull.containsKey(partitionId) || !partitionsOrNull.get(partitionId).remove(processIdToRemove)) {
+                        if (partitionsOrNull.containsKey(partitionId) && partitionsOrNull.get(partitionId).contains(processIdToRemove)) {
+                            // The sets stored in these maps must not be mutated in place:
+                            // snapshot rollback restores map entries, not changes to the sets themselves.
+                            // To update a set, create a copy and replace the map entry.
+                            Set<String> updated = new HashSet<>(partitionsOrNull.get(partitionId));
+                            updated.remove(processIdToRemove);
+                            if (updated.isEmpty()) {
+                                partitionsOrNull.remove(partitionId);
+                            } else {
+                                partitionsOrNull.put(partitionId, updated);
+                            }
+                        } else {
                             log.debug("[GroupId {}] Cannot remove the process ID {} from task {}_{} because the task is " +
-                                    "not owned by this process ID", groupId, processIdToRemove, subtopologyId, partitionId);
+                                "not owned by this process ID", groupId, processIdToRemove, subtopologyId, partitionId);
                         }
                     });
                     if (partitionsOrNull.isEmpty()) {
@@ -1526,7 +1562,12 @@ public class StreamsGroup implements Group {
                     partitionsOrNull = new TimelineHashMap<>(snapshotRegistry, assignedTaskPartitions.size());
                 }
                 for (Integer partitionId : assignedTaskPartitions) {
-                    partitionsOrNull.computeIfAbsent(partitionId, ___ -> new HashSet<>()).add(processId);
+                    Set<String> processIds = partitionsOrNull.getOrDefault(partitionId, Set.of());
+                    if (!processIds.contains(processId)) {
+                        Set<String> updated = new HashSet<>(processIds);
+                        updated.add(processId);
+                        partitionsOrNull.put(partitionId, updated);
+                    }
                 }
                 return partitionsOrNull;
             });

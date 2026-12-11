@@ -22,6 +22,7 @@ import org.apache.kafka.common.errors.FencedMemberEpochException;
 import org.apache.kafka.common.errors.GroupIdNotFoundException;
 import org.apache.kafka.common.errors.GroupMaxSizeReachedException;
 import org.apache.kafka.common.errors.InvalidRequestException;
+import org.apache.kafka.common.errors.StreamsInvalidTopologyEpochException;
 import org.apache.kafka.common.errors.UnknownMemberIdException;
 import org.apache.kafka.common.errors.UnreleasedInstanceIdException;
 import org.apache.kafka.common.message.StreamsGroupHeartbeatRequestData;
@@ -59,6 +60,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
@@ -371,6 +373,7 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
 
         MockTaskAssignor assignor = new MockTaskAssignor("sticky");
         GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
             .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_MAX_SIZE_CONFIG, maxSize)
             .withStreamsGroupTaskAssignors(List.of(assignor))
             .withMetadataImage(topic.metadataImage())
@@ -534,6 +537,7 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
 
         MockTaskAssignor assignor = new MockTaskAssignor("sticky");
         GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
             .withStreamsGroupTaskAssignors(List.of(assignor))
             .withMetadataImage(topic.metadataImage())
             .withStreamsGroup(new StreamsGroupBuilder(groupId, groupEpoch)
@@ -1375,6 +1379,7 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
 
         MockTaskAssignor assignor = new MockTaskAssignor("sticky");
         GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
             .withStreamsGroupTaskAssignors(List.of(assignor))
             .withMetadataImage(topic.metadataImage())
             .withStreamsGroup(new StreamsGroupBuilder(groupId, groupEpoch)
@@ -1626,6 +1631,59 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
             streamsGroup.refinedAssignment(groupEpoch).get(rejoinMemberId).activeTasks()
         );
         assertFalse(streamsGroup.refinedAssignment(groupEpoch).containsKey(oldMemberId));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"rejected-member", "another-member"})
+    public void testStaticMemberRejoinAfterTopologyRejection(String retryMemberId) {
+        String groupId = "group";
+        String instanceId = "instance";
+        String oldMemberId = "old-member";
+        String rejectedMemberId = "rejected-member";
+        int epoch = DEFAULT_GROUP_EPOCH;
+        StreamsTopicFixture topic = streamsTopicFixture("subtopology1", "foo", 1);
+        TasksTuple assignment = topic.targetAssignment(0);
+
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_NUM_WARMUP_REPLICAS_CONFIG, 1)
+            .withMetadataImage(topic.metadataImage())
+            .withStreamsGroup(new StreamsGroupBuilder(groupId, epoch)
+                .withMember(streamsGroupMemberBuilderWithDefaults(oldMemberId, instanceId)
+                    .setMemberEpoch(epoch)
+                    .setAssignedTasks(topic.assignedTasks(epoch, 0))
+                    .build())
+                .withTargetAssignment(oldMemberId, assignment)
+                .withTargetAssignmentEpoch(epoch)
+                .withTopology(StreamsTopology.fromHeartbeatRequest(topic.topology()))
+                .withValidatedTopologyEpoch(0)
+                .withMetadataHash(topic.metadataHash())
+                .withLastAssignmentConfigs(AssignmentConfigsImpl.DEFAULT))
+            .build();
+
+        StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
+        // Populate the cache with a regular heartbeat before the static member temporarily leaves.
+        context.streamsGroupHeartbeat(staticHeartbeat(groupId, oldMemberId, instanceId, epoch));
+        context.streamsGroupHeartbeat(staticHeartbeat(groupId, oldMemberId, instanceId, LEAVE_GROUP_STATIC_MEMBER_EPOCH));
+        assertEquals(
+            Map.of(oldMemberId, assignment),
+            group.refinedAssignment(epoch)
+        );
+
+        Topology differentTopology = topic.topology().duplicate();
+        differentTopology.subtopologies().get(0).setSourceTopics(List.of("foo", "bar"));
+
+        // A different topology at the same epoch must be rejected without moving the old member's cached assignment
+        assertThrows(StreamsInvalidTopologyEpochException.class, () -> context.streamsGroupHeartbeat(
+            staticJoinHeartbeat(groupId, rejectedMemberId, instanceId, topic).setTopology(differentTopology)
+        ));
+        assertEquals(Map.of(oldMemberId, assignment), group.refinedAssignment(epoch));
+
+        StreamsGroupHeartbeatResponseData response = context.streamsGroupHeartbeat(
+            staticJoinHeartbeat(groupId, retryMemberId, instanceId, topic)
+        ).response().data();
+        assertEquals(topic.responseTasks(0), response.activeTasks());
+        assertEquals(epoch, response.memberEpoch());
+        assertEquals(Map.of(retryMemberId, assignment), group.refinedAssignment(epoch));
     }
 
     @Test
@@ -2247,6 +2305,7 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
             .withStreamsGroupTaskAssignors(List.of(assignor))
             .withMetadataImage(topic.metadataImage())
             .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_INITIAL_REBALANCE_DELAY_MS_CONFIG, 0)
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
             .build();
 
         assignor.prepareGroupAssignment(Map.of(memberId, topic.targetAssignment(0, 1, 2, 3)));
@@ -2374,6 +2433,7 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
                 .withTargetAssignment(oldMemberId, targetAssignment)
                 .withLastAssignmentConfigs(AssignmentConfigsImpl.DEFAULT))
             .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_INITIAL_REBALANCE_DELAY_MS_CONFIG, 0)
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
             .build();
         
         assertEquals(0, context.groupMetadataManager.streamsGroup(groupId).endpointInformationEpoch());

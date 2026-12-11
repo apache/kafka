@@ -60,25 +60,13 @@ public class TopologyMetadataTest {
 
     @Test
     public void testSubtopologyCompare() {
-        Subtopology subtopology1 = new Subtopology(0, "1");
-        Subtopology subtopology2 = new Subtopology(1, "1");
+        Subtopology subtopology1 = new Subtopology(0);
+        Subtopology subtopology2 = new Subtopology(1);
 
         assertTrue(subtopology1.compareTo(subtopology2) < 0);
 
-        subtopology1 = new Subtopology(0, null);
-        subtopology2 = new Subtopology(0, null);
+        subtopology1 = new Subtopology(0);
+        subtopology2 = new Subtopology(0);
         assertEquals(0, subtopology1.compareTo(subtopology2));
-
-        subtopology1 = new Subtopology(0, null);
-        subtopology2 = new Subtopology(0, "1");
-        assertTrue(subtopology1.compareTo(subtopology2) < 0);
-
-        subtopology1 = new Subtopology(0, "1");
-        subtopology2 = new Subtopology(0, null);
-        assertTrue(subtopology1.compareTo(subtopology2) > 0);
-
-        subtopology1 = new Subtopology(0, "1");
-        subtopology2 = new Subtopology(0, "2");
-        assertTrue(subtopology1.compareTo(subtopology2) < 0);
     }
 }

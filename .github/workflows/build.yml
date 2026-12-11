@@ -127,6 +127,9 @@ jobs:
       - name: Check Python dependency conflicts
         shell: bash
         run: pip install --dry-run ./tests
+      - name: Test release contributors script
+        working-directory: release
+        run: python -m unittest test_contributors -v
       - name: Setup Gradle
         uses: ./.github/actions/setup-gradle
         with:
@@ -161,8 +164,6 @@ jobs:
       - name: Annotate Rat errors
         if: failure()
         run: python .github/scripts/rat.py
-        env:
-          GITHUB_WORKSPACE: ${{ github.workspace }}
       - name: Check generated documentation
         # Check if there are any empty files under ./site-docs/generated, If any empty files are found, print an error 
         # message and list the empty files
@@ -251,7 +252,6 @@ jobs:
           java-version: ${{ matrix.java }}
           gradle-cache-read-only: ${{ !inputs.is-trunk }}
           gradle-cache-write-only: ${{ inputs.is-trunk }}
-          develocity-access-key: ${{ secrets.DEVELOCITY_ACCESS_KEY }}
 
       # If the load-catalog job failed, we won't be able to download the artifact. Since we don't want this to fail
       # the overall workflow, so we'll continue here without a test catalog.

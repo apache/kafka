@@ -47,8 +47,8 @@ public class ClientTelemetryTest {
         TestClientMetricsReceiver receiver1 = new TestClientMetricsReceiver();
         TestClientMetricsReceiver receiver2 = new TestClientMetricsReceiver();
 
-        clientTelemetryExporterPlugin.add(receiver1);
-        clientTelemetryExporterPlugin.add(receiver2);
+        clientTelemetryExporterPlugin.add("receiver1", receiver1);
+        clientTelemetryExporterPlugin.add("receiver2", receiver2);
 
         byte[] metrics = "test-metrics-multiple".getBytes(StandardCharsets.UTF_8);
         Uuid clientInstanceId = Uuid.randomUuid();
@@ -71,8 +71,8 @@ public class ClientTelemetryTest {
         TestClientTelemetryExporter exporter1 = new TestClientTelemetryExporter();
         TestClientTelemetryExporter exporter2 = new TestClientTelemetryExporter();
 
-        clientTelemetryExporterPlugin.add(exporter1);
-        clientTelemetryExporterPlugin.add(exporter2);
+        clientTelemetryExporterPlugin.add("exporter1", exporter1);
+        clientTelemetryExporterPlugin.add("exporter2", exporter2);
 
         byte[] metrics = "test-metrics-multiple-new".getBytes(StandardCharsets.UTF_8);
         int pushIntervalMs = 20000;

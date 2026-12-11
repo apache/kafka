@@ -316,6 +316,35 @@ class SocketServerTest {
   }
 
   @Test
+  def testClientInformationRetainedAfterUnsupportedApiVersionsRequest(): Unit = {
+    val plainSocket = connect()
+    val clientId = "clientId"
+
+    // Send a valid ApiVersionsRequest to register the client information
+    sendRequest(plainSocket, apiVersionRequestBytes(clientId, ApiKeys.API_VERSIONS.latestVersion))
+    var receivedReq = receiveRequest(server.dataPlaneRequestChannel)
+    server.dataPlaneRequestChannel.sendNoOpResponse(receivedReq)
+
+    // Send an ApiVersionsRequest with an unsupported version, which is treated as v0
+    val request = new ApiVersionsRequest.Builder().build()
+    val header = new RequestHeader(ApiKeys.API_VERSIONS, Short.MaxValue, clientId, -1)
+    sendRequest(plainSocket, Utils.toArray(
+      RequestUtils.serialize(header.data, header.headerVersion, request.data, request.version)))
+    receivedReq = receiveRequest(server.dataPlaneRequestChannel)
+    assertTrue(receivedReq.body(classOf[ApiVersionsRequest]).hasUnsupportedRequestVersion)
+    server.dataPlaneRequestChannel.sendNoOpResponse(receivedReq)
+
+    // The client information from the valid request is retained
+    sendRequest(plainSocket, producerRequestBytes())
+    receivedReq = receiveRequest(server.dataPlaneRequestChannel)
+    assertEquals("apache-kafka-java", receivedReq.context.clientInformation.softwareName)
+    server.dataPlaneRequestChannel.sendNoOpResponse(receivedReq)
+
+    plainSocket.setSoLinger(true, 0)
+    plainSocket.close()
+  }
+
+  @Test
   def testStagedListenerShutdownWhenConnectionQueueIsFull(): Unit = {
     shutdownServerAndMetrics(server)
     val testProps = new Properties
