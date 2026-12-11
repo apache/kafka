@@ -35,6 +35,9 @@ org.apache.kafka.network.SocketServerConfigsTest:
 org.apache.kafka.network.metrics.RequestMetricsTest:
 - testDeprecatedRequestRateMetersAreLimited
 - testDeprecatedRequestRateTagsAreTruncated
+org.apache.kafka.security.authorizer.AclEntryTest:
+- testClusterMirror
+- testEveryConcreteResourceTypeHasSupportedOperations
 org.apache.kafka.security.authorizer.AuthorizerTest:
 - testAccessAllowedIfAllowAclExistsOnPrefixedResource
 - testAccessAllowedIfAllowAclExistsOnWildcardResource

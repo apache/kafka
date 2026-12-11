@@ -923,6 +923,7 @@ org.apache.kafka.metadata.authorizer.StandardAuthorizerTest:
 - testAuthorizationWithManyAcls
 - testAuthorizeByResourceTypeWithCidrHost
 - testAuthorizerMetrics
+- testClusterMirrorAcl
 - testCompleteInitialLoad
 - testCompleteInitialLoadWithException
 - testConfigure

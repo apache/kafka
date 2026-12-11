@@ -4915,11 +4915,15 @@ org.apache.kafka.common.requests.ConsumerGroupDescribeRequestTest:
 org.apache.kafka.common.requests.ConsumerGroupDescribeResponseTest:
 - testErrorCounts
 org.apache.kafka.common.requests.CreateAclsRequestTest:
+- shouldRoundTripClusterMirrorV4
 - shouldRoundTripV1
 - shouldThrowOnIfUnknown
+- shouldThrowOnV3IfClusterMirror
 org.apache.kafka.common.requests.DeleteAclsRequestTest:
+- shouldRoundTripClusterMirrorV4
 - shouldRoundTripV1
 - shouldThrowOnUnknownElements
+- shouldThrowOnV3IfClusterMirror
 org.apache.kafka.common.requests.DeleteAclsResponseTest:
 - shouldRoundTripV1
 - shouldThrowOnIfUnknown
@@ -4937,8 +4941,10 @@ org.apache.kafka.common.requests.DeleteTopicsRequestTest:
 - testTopicNormalization
 org.apache.kafka.common.requests.DescribeAclsRequestTest:
 - shouldRoundTripAnyV1
+- shouldRoundTripClusterMirrorV4
 - shouldRoundTripPrefixedV1
 - shouldThrowIfUnknown
+- shouldThrowOnV3IfClusterMirror
 org.apache.kafka.common.requests.DescribeAclsResponseTest:
 - shouldRoundTripV1
 - shouldThrowIfUnknown
@@ -5142,7 +5148,9 @@ org.apache.kafka.common.requests.RequestResponseTest:
 - testValidTaggedFieldsWithSaslAuthenticateRequest
 - verifyFetchResponseFullWrites
 org.apache.kafka.common.requests.RequestUtilsTest:
+- testIsAclsResourceTypeSupported
 - testIsFatalException
+- testValidateAclsResourceType
 org.apache.kafka.common.requests.StreamsGroupHeartbeatRequestTest:
 - testBuildClearsOwnedWarmupTasksForVersion0
 - testBuildClearsTaskOffsetsForVersion0
@@ -5620,11 +5628,14 @@ org.apache.kafka.common.security.oauthbearer.internals.secured.JwtResponseParser
 - testParseJwtMissingAccessToken
 org.apache.kafka.common.security.oauthbearer.internals.secured.RefreshingHttpsJwksTest:
 - testBasicScheduleRefresh
+- testGetJsonWebKeysAfterFailedInit
 - testLongKey
 - testMaybeExpediteRefreshDelays
 - testMaybeExpediteRefreshNoDelay
 - testRefreshThreadConfiguration
 - testSecondaryRefreshAfterElapsedDelay
+org.apache.kafka.common.security.oauthbearer.internals.secured.RefreshingHttpsJwksVerificationKeyResolverTest:
+- testResolveKeyAfterFailedConfigure
 org.apache.kafka.common.security.oauthbearer.internals.secured.RetryTest:
 - test
 - testIOExceptionFailure
