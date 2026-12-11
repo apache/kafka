@@ -49,6 +49,7 @@ public class DescribeAclsRequest extends AbstractRequest {
 
         @Override
         public DescribeAclsRequest build(short version) {
+            RequestUtils.validateAclsResourceType(data.resourceTypeFilter(), ApiKeys.DESCRIBE_ACLS, version);
             return new DescribeAclsRequest(data, version);
         }
 

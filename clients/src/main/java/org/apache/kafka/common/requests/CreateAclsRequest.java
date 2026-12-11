@@ -46,6 +46,7 @@ public class CreateAclsRequest extends AbstractRequest {
 
         @Override
         public CreateAclsRequest build(short version) {
+            data.creations().forEach(creation -> RequestUtils.validateAclsResourceType(creation.resourceType(), ApiKeys.CREATE_ACLS, version));
             return new CreateAclsRequest(data, version);
         }
 

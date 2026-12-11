@@ -781,9 +781,11 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
      */
     public void onHeartbeatRequestSkipped() {
         if (state == MemberState.LEAVING) {
-            log.warn("Heartbeat to leave group cannot be sent (most probably due to coordinator " +
-                    "not known/available). Member {} with epoch {} will transition to {}.",
-                memberId, memberEpoch, MemberState.UNSUBSCRIBED);
+            if (!shouldSkipLeaveHeartbeat()) {
+                log.warn("Heartbeat to leave group cannot be sent (most probably due to coordinator " +
+                        "not known/available). Member {} with epoch {} will transition to {}.",
+                    memberId, memberEpoch, MemberState.UNSUBSCRIBED);
+            }
             transitionTo(MemberState.UNSUBSCRIBED);
             maybeCompleteLeaveInProgress();
         }
@@ -806,6 +808,13 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
             state == MemberState.FATAL ||
             state == MemberState.STALE ||
             state == MemberState.FENCED;
+    }
+
+    /**
+     * @return true if the member should not send the leave heartbeat
+     */
+    protected boolean shouldSkipLeaveHeartbeat() {
+        return false;
     }
 
     /**

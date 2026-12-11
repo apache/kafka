@@ -90,7 +90,7 @@ class RaftManagerTest {
     val topicId = new Uuid(0L, 2L)
 
     val endpoints = Endpoints.fromInetSocketAddresses(
-      config.effectiveAdvertisedControllerListeners
+      config.effectiveAdvertisedControllerListeners.asScala
         .map { endpoint =>
           (ListenerName.normalised(endpoint.listener), InetSocketAddress.createUnresolved(endpoint.host, endpoint.port))
         }
