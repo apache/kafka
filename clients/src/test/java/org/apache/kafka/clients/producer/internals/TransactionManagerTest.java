@@ -24,6 +24,7 @@ import org.apache.kafka.clients.NodeApiVersions;
 import org.apache.kafka.clients.consumer.CommitFailedException;
 import org.apache.kafka.clients.consumer.ConsumerGroupMetadata;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.clients.producer.Callback;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Node;
@@ -57,6 +58,7 @@ import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.record.TimestampType;
+import org.apache.kafka.common.record.internal.DefaultRecord;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.MemoryRecordsBuilder;
 import org.apache.kafka.common.record.internal.MutableRecordBatch;
@@ -114,6 +116,7 @@ import java.util.function.Supplier;
 import static java.util.Collections.singleton;
 import static java.util.Collections.singletonList;
 import static java.util.Collections.singletonMap;
+import static org.apache.kafka.clients.producer.internals.ProducerTestUtils.append;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -844,7 +847,7 @@ public class TransactionManagerTest {
         ProducerBatch batch = new ProducerBatch(tp, MemoryRecords.builder(ByteBuffer.allocate(1024),
                 Compression.NONE, TimestampType.CREATE_TIME, 0L), now);
         for (String value : values) {
-            batch.tryAppend(now, new byte[0], value.getBytes(StandardCharsets.UTF_8), new Header[0], null, now);
+            tryAppend(batch, now, new byte[0], value.getBytes(StandardCharsets.UTF_8), new Header[0], null, now);
         }
         batch.setProducerState(manager.producerIdAndEpoch(), manager.sequenceNumber(tp), isTransactional);
         manager.incrementSequenceNumber(tp, batch.recordCount);
@@ -995,7 +998,7 @@ public class TransactionManagerTest {
 
         assertEquals(0, transactionManager.sequenceNumber(tp0));
 
-        Future<RecordMetadata> responseFuture1 = accumulator.append(tp0.topic(), tp0.partition(), time.milliseconds(),
+        Future<RecordMetadata> responseFuture1 = append(accumulator, tp0.topic(), tp0.partition(), time.milliseconds(),
                 "1".getBytes(), "1".getBytes(), Record.EMPTY_HEADERS, null, MAX_BLOCK_TIMEOUT, time.milliseconds(),
                 TestUtils.singletonCluster()).future;
         sender.runOnce();
@@ -1026,7 +1029,7 @@ public class TransactionManagerTest {
         assertEquals(epoch + 1, transactionManager.producerIdAndEpoch().epoch);
         assertEquals(0, transactionManager.sequenceNumber(tp0));
 
-        Future<RecordMetadata> responseFuture2 = accumulator.append(tp0.topic(), tp0.partition(), time.milliseconds(),
+        Future<RecordMetadata> responseFuture2 = append(accumulator, tp0.topic(), tp0.partition(), time.milliseconds(),
                 "2".getBytes(), "2".getBytes(), Record.EMPTY_HEADERS, null, MAX_BLOCK_TIMEOUT, time.milliseconds(),
                 TestUtils.singletonCluster()).future;
         sender.runOnce();
@@ -1073,7 +1076,7 @@ public class TransactionManagerTest {
                 Compression.NONE, TimestampType.CREATE_TIME, 0L);
         long currentTimeMs = time.milliseconds();
         ProducerBatch batch = new ProducerBatch(tp, builder, currentTimeMs);
-        batch.tryAppend(currentTimeMs, new byte[0], value.getBytes(), new Header[0], null, currentTimeMs);
+        tryAppend(batch, currentTimeMs, new byte[0], value.getBytes(), new Header[0], null, currentTimeMs);
         return batch;
     }
 
@@ -4387,7 +4390,7 @@ public class TransactionManagerTest {
 
     private FutureRecordMetadata appendToAccumulator(TopicPartition tp) throws InterruptedException {
         final long nowMs = time.milliseconds();
-        return accumulator.append(tp.topic(), tp.partition(), nowMs, "key".getBytes(), "value".getBytes(), Record.EMPTY_HEADERS,
+        return append(accumulator, tp.topic(), tp.partition(), nowMs, "key".getBytes(), "value".getBytes(), Record.EMPTY_HEADERS,
                 null, MAX_BLOCK_TIMEOUT, nowMs, TestUtils.singletonCluster()).future;
     }
 
@@ -4986,6 +4989,12 @@ public class TransactionManagerTest {
 
     private void runUntil(Supplier<Boolean> condition) {
         ProducerTestUtils.runUntil(sender, condition);
+    }
+
+    private static FutureRecordMetadata tryAppend(ProducerBatch batch, long timestamp, byte[] key, byte[] value,
+                                                  Header[] headers, Callback callback, long now) {
+        return batch.tryAppend(timestamp, key, value, headers, DefaultRecord.sizeOfKeyValueAndHeaders(key, value, headers),
+                callback, now);
     }
 
     /**

@@ -27,6 +27,7 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.record.internal.DefaultRecord;
 import org.apache.kafka.common.record.internal.DefaultRecordBatch;
 import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.requests.MetadataResponse;
@@ -152,6 +153,7 @@ public class RecordAccumulatorFlushBenchmark {
     private void appendRecords(Cluster cluster) throws InterruptedException {
         byte[] key = "key".getBytes(StandardCharsets.UTF_8);
         byte[] value = "value".getBytes(StandardCharsets.UTF_8);
+        int keyValueAndHeadersSize = DefaultRecord.sizeOfKeyValueAndHeaders(key, value, Record.EMPTY_HEADERS);
 
         for (int i = 0; i < numRecords; i++) {
             accum.append(
@@ -161,6 +163,7 @@ public class RecordAccumulatorFlushBenchmark {
                 key,
                 value,
                 Record.EMPTY_HEADERS,
+                keyValueAndHeadersSize,
                 null,
                 1000L,
                 time.milliseconds(),

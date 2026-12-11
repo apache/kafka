@@ -111,6 +111,7 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                                      byte[] key,
                                      byte[] value,
                                      Header[] headers,
+                                     int keyValueAndHeadersSize,
                                      AppendCallbacks callbacks,
                                      long maxTimeToBlock,
                                      long nowMs,
@@ -168,7 +169,7 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                     // but its chunks lack capacity for this record, so it will allocate the gap
                     // outside the deque lock. A needsNewBatch result means there is no open batch
                     // (full or absent), so it will fall through to the first-record (new batch) path.
-                    appendResult = tryAppend(timestamp, key, value, headers, callbacks, dq, nowMs);
+                    appendResult = tryAppend(timestamp, key, value, headers, keyValueAndHeadersSize, callbacks, dq, nowMs);
                     if (appendResult.appended())
                         return updatePartitionInfoOnAppend(appendResult, topicInfo, partitionInfo, dq, cluster);
                     if (appendResult.needsBufferExtension())
@@ -193,7 +194,7 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                     // a whole batch.size.
                     // TODO: review when compression is supported.
                     int newBatchSize = AbstractRecords.estimateSizeInBytesUpperBound(
-                            RecordBatch.CURRENT_MAGIC_VALUE, compression.type(), key, value, headers);
+                            RecordBatch.CURRENT_MAGIC_VALUE, compression.type(), key, value, keyValueAndHeadersSize);
                     long remainingTimeToBlock = remainingTimeToBlockMs(deadlineMs);
                     log.trace("Allocating {} byte chunked buffer ({} byte chunks) for topic {} partition {} with remaining timeout {}ms",
                             newBatchSize, chunkedFree.poolableSize(), topic, effectivePartition, remainingTimeToBlock);
@@ -233,10 +234,10 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                         // would throw). The instanceof covers the one case it cannot: a replacement
                         // that is a plain ProducerBatch (a split batch), which takes no chunks at all.
                         if (last instanceof ChunkedProducerBatch
-                                && ((ChunkedProducerBatch) last).extensionBytesNeeded(timestamp, key, value, headers) > 0) {
+                                && ((ChunkedProducerBatch) last).extensionBytesNeeded(timestamp, key, value, keyValueAndHeadersSize) > 0) {
                             ((ChunkedProducerBatch) last).addBuffers(extensionChunks);
                             extensionChunks = null;
-                            RecordAppendResult retryResult = tryAppend(timestamp, key, value, headers, callbacks, dq, nowMs);
+                            RecordAppendResult retryResult = tryAppend(timestamp, key, value, headers, keyValueAndHeadersSize, callbacks, dq, nowMs);
                             if (retryResult.appended())
                                 return updatePartitionInfoOnAppend(retryResult, topicInfo, partitionInfo, dq, cluster);
                             // Still not appended: concurrent appenders filled the batch,
@@ -258,7 +259,7 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                     // Reuse the new-batch size estimate as the write-limit basis.
                     // TODO: review when compression is supported.
                     final NewBatchBuffer pendingNewBatch = newBatch;
-                    appendResult = appendNewBatch(tp, dq, timestamp, key, value, headers, callbacks,
+                    appendResult = appendNewBatch(tp, dq, timestamp, key, value, headers, keyValueAndHeadersSize, callbacks,
                             () -> chunkedRecordsBuilder(pendingNewBatch.stream, pendingNewBatch.firstAppendSize), nowMs);
                     if (appendResult.needsNewBatch())
                         throw new IllegalStateException("appendNewBatch must not return a needsNewBatch result");
@@ -346,18 +347,19 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
      */
     @Override
     protected RecordAppendResult tryAppend(long timestamp, byte[] key, byte[] value, Header[] headers,
-                                           Callback callback, Deque<ProducerBatch> deque, long nowMs) {
+                                           int keyValueAndHeadersSize, Callback callback,
+                                           Deque<ProducerBatch> deque, long nowMs) {
         if (closed)
             throw new KafkaException("Producer closed while send in progress");
         ProducerBatch last = deque.peekLast();
         // Split batches in an incremental deque are plain ProducerBatch (heap-backed, grow-on-demand)
         // and never need chunk extension, so the check only applies to chunked batches.
         if (last instanceof ChunkedProducerBatch) {
-            int extensionBytes = ((ChunkedProducerBatch) last).extensionBytesNeeded(timestamp, key, value, headers);
+            int extensionBytes = ((ChunkedProducerBatch) last).extensionBytesNeeded(timestamp, key, value, keyValueAndHeadersSize);
             if (extensionBytes > 0)
                 return RecordAppendResult.needsExtension(extensionBytes);
         }
-        return super.tryAppend(timestamp, key, value, headers, callback, deque, nowMs);
+        return super.tryAppend(timestamp, key, value, headers, keyValueAndHeadersSize, callback, deque, nowMs);
     }
 
     @Override

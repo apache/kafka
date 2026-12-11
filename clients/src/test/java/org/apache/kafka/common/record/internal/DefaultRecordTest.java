@@ -81,6 +81,44 @@ public class DefaultRecordTest {
     }
 
     @Test
+    public void testPrecomputedKeyValueAndHeadersSizeMatchesComputedSizes() throws IOException {
+        Header[] headers = new Header[] {
+            new RecordHeader("foo", "value".getBytes()),
+            new RecordHeader("bar", null),
+            new RecordHeader("\"A\\u00ea\\u00f1\\u00fcC\"", "value".getBytes())
+        };
+        byte[][] keys = {"hi".getBytes(), null};
+        byte[][] values = {"there".getBytes(), null, new byte[200]};
+        Header[][] headerSets = {Record.EMPTY_HEADERS, headers};
+        int offsetDelta = 10;
+        long timestampDelta = 323;
+
+        for (byte[] key : keys) {
+            for (byte[] value : values) {
+                for (Header[] recordHeaders : headerSets) {
+                    ByteBuffer keyBuffer = key == null ? null : ByteBuffer.wrap(key);
+                    ByteBuffer valueBuffer = value == null ? null : ByteBuffer.wrap(value);
+                    int keyValueAndHeadersSize = DefaultRecord.sizeOfKeyValueAndHeaders(key, value, recordHeaders);
+
+                    assertEquals(DefaultRecord.sizeInBytes(offsetDelta, timestampDelta, keyBuffer, valueBuffer, recordHeaders),
+                            DefaultRecord.sizeInBytes(offsetDelta, timestampDelta, keyValueAndHeadersSize));
+                    assertEquals(DefaultRecord.recordSizeUpperBound(keyBuffer, valueBuffer, recordHeaders),
+                            DefaultRecord.recordSizeUpperBound(keyValueAndHeadersSize));
+
+                    ByteBufferOutputStream computed = new SingleByteBufferOutputStream(1024);
+                    int computedSize = DefaultRecord.writeTo(new DataOutputStream(computed), offsetDelta, timestampDelta,
+                            keyBuffer, valueBuffer, recordHeaders);
+                    ByteBufferOutputStream precomputed = new SingleByteBufferOutputStream(1024);
+                    int precomputedSize = DefaultRecord.writeTo(new DataOutputStream(precomputed), offsetDelta, timestampDelta,
+                            keyBuffer, valueBuffer, recordHeaders, keyValueAndHeadersSize);
+                    assertEquals(computedSize, precomputedSize);
+                    assertEquals(computed.buffer().flip(), precomputed.buffer().flip());
+                }
+            }
+        }
+    }
+
+    @Test
     public void testBasicSerdeInvalidHeaderCountTooHigh() throws IOException {
         Header[] headers = new Header[] {
             new RecordHeader("foo", "value".getBytes()),
