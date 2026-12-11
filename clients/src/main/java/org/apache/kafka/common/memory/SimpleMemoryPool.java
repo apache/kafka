@@ -119,6 +119,16 @@ public class SimpleMemoryPool implements MemoryPool {
         log.trace("released buffer of size {}", justReleased.capacity());
     }
 
+    @Override
+    public String toString() {
+        return "SimpleMemoryPool(" +
+            "sizeBytes=" + sizeBytes +
+            ", availableMemory=" + availableMemory.get() +
+            ", strict=" + strict +
+            ", maxSingleAllocationSize=" + maxSingleAllocationSize +
+            ")";
+    }
+
     protected void maybeRecordEndOfDrySpell() {
         if (oomTimeSensor != null) {
             long startOfDrySpell = startOfNoMemPeriod.getAndSet(0);
