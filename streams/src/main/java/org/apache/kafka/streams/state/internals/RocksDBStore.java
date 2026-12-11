@@ -125,6 +125,9 @@ public class RocksDBStore implements KeyValueStore<Bytes, byte[]>, BatchWritingS
     protected final AtomicBoolean open = new AtomicBoolean(false);
     // package-private: read by DualColumnFamilyAccessor
     boolean isTransactional;
+    // Under EOS without transactional stores, a store flushed while open carries an "open" status marker,
+    // so a crash wipes it anyway and flushing on commit would only turn more crashes into a full restore.
+    private volatile boolean skipFlushOnCommit;
 
     // the following option objects will be created in openDB and closed in the close() method
     private RocksDBGenericOptionsToDbOptionsColumnFamilyOptionsAdapter userSpecifiedOptions;
@@ -262,6 +265,7 @@ public class RocksDBStore implements KeyValueStore<Bytes, byte[]>, BatchWritingS
         }
 
         isTransactional = StreamsConfig.InternalConfig.getBoolean(configs, StreamsConfig.TRANSACTIONAL_STATE_STORES_CONFIG, false);
+        skipFlushOnCommit = eosEnabled && !isTransactional;
 
         // Setup statistics before the database is opened, otherwise the statistics are not updated
         // with the measurements from Rocks DB
@@ -931,6 +935,36 @@ public class RocksDBStore implements KeyValueStore<Bytes, byte[]>, BatchWritingS
         }
     }
 
+    /**
+     * Atomically flushes all data column families together with the offsets column family if any data column
+     * family has writes that are only in memory. Does nothing under EOS without transactional state stores.
+     *
+     * @return whether a flush ran
+     */
+    public synchronized boolean flushIfDirty() {
+        if (db == null || skipFlushOnCommit) {
+            return false;
+        }
+        try {
+            final List<ColumnFamilyHandle> dataColumnFamilies = cfAccessor.dataColumnFamilies();
+            long unflushed = 0;
+            for (final ColumnFamilyHandle columnFamily : dataColumnFamilies) {
+                unflushed += db.getLongProperty(columnFamily, "rocksdb.num-entries-active-mem-table")
+                    + db.getLongProperty(columnFamily, "rocksdb.num-entries-imm-mem-tables");
+            }
+            if (unflushed == 0) {
+                return false;
+            }
+            // a manual atomic flush covers only the listed column families
+            final List<ColumnFamilyHandle> toFlush = new ArrayList<>(dataColumnFamilies);
+            toFlush.add(cfAccessor.offsetsColumnFamily());
+            dbAccessor.flush(toFlush.toArray(new ColumnFamilyHandle[0]));
+            return true;
+        } catch (final RocksDBException e) {
+            throw new ProcessorStateException("Error while flushing store " + name, e);
+        }
+    }
+
     @Override
     public void addToBatch(final KeyValue<byte[], byte[]> record,
                            final WriteBatchInterface batch) throws RocksDBException {
@@ -1437,6 +1471,14 @@ public class RocksDBStore implements KeyValueStore<Bytes, byte[]>, BatchWritingS
          * land there and reads check it first.
          */
         ColumnFamilyHandle dataColumnFamily();
+
+        /**
+         * Returns every column family that holds store data. For dual-CF (upgrade-mode) stores these are
+         * the legacy and the new-format CF, since deletes write to both.
+         */
+        default List<ColumnFamilyHandle> dataColumnFamilies() {
+            return List.of(dataColumnFamily());
+        }
 
         /**
          * Returns the column family handle used to persist offset metadata.
