@@ -50,6 +50,7 @@ import java.util.Properties;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -157,6 +158,7 @@ abstract class AbstractSegmentsTest<S extends Segments> {
         final S failedSegments = getSegments();
         try {
             assertThrows(TaskCorruptedException.class, () -> failedSegments.openExisting(context, 0L));
+            assertNull(failedSegments.segmentForTimestamp(0L));
 
             // A new store instance (e.g. the one created when the task is initialized after the startup stores)
             // must be able to open the older segment again, so the failed open must not leave it open and locked.
