@@ -47,6 +47,8 @@ import org.apache.kafka.common.utils.internals.LogContext;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
@@ -58,8 +60,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import static java.util.Collections.emptyList;
+import static java.util.Collections.emptyMap;
 import static java.util.Collections.emptySet;
 import static java.util.Collections.singleton;
 import static java.util.Collections.singletonList;
@@ -287,6 +291,46 @@ public class DescribeConsumerGroupsHandlerTest {
                 ConsumerGroupState.STABLE,
                 coordinator);
         assertCompleted(handleClassicGroupWithError(Errors.NONE, ""), expected);
+    }
+
+    private static Stream<Arguments> malformedAssignments() {
+        return Stream.of(
+            // Version 0 followed by a bogus array length, as seen with custom assignment formats.
+            Arguments.of("bogus array length", new byte[]{0, 0, 0x71, 0x75, 0x69, 0x63, 0x6b}),
+            // Too short to hold the version.
+            Arguments.of("truncated version", new byte[]{0}),
+            // Negative, unsupported version.
+            Arguments.of("unsupported version", new byte[]{(byte) 0xff, (byte) 0xff})
+        );
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("malformedAssignments")
+    public void testHandleClassicGroupResponseWithMalformedAssignment(String caseName, byte[] malformedAssignment) {
+        DescribeGroupsResponse response = buildResponse(Errors.NONE, "");
+        DescribedGroup group = response.data().groups().get(0);
+        group.members().get(0).setMemberAssignment(malformedAssignment);
+        List<DescribedGroupMember> groupMembers = new ArrayList<>(group.members());
+        groupMembers.add(new DescribedGroupMember()
+            .setClientHost("host")
+            .setClientId("clientId2")
+            .setMemberId("memberId2")
+            .setMemberAssignment(ConsumerProtocol.serializeAssignment(
+                new Assignment(new ArrayList<>(tps))).array()));
+        group.setMembers(groupMembers);
+
+        DescribeConsumerGroupsHandler handler = new DescribeConsumerGroupsHandler(true, logContext);
+        AdminApiHandler.ApiResult<CoordinatorKey, ConsumerGroupDescription> result =
+            handler.handleResponse(coordinator, singleton(CoordinatorKey.byGroupId(groupId1)), response);
+
+        assertEquals(emptyMap(), result.failedKeys);
+        ConsumerGroupDescription description = result.completedKeys.get(CoordinatorKey.byGroupId(groupId1));
+        List<MemberDescription> members = new ArrayList<>(description.members());
+        assertEquals(2, members.size());
+        assertEquals("memberId", members.get(0).consumerId());
+        assertEquals(emptySet(), members.get(0).assignment().topicPartitions());
+        assertEquals("memberId2", members.get(1).consumerId());
+        assertEquals(tps, members.get(1).assignment().topicPartitions());
     }
 
     @Test
