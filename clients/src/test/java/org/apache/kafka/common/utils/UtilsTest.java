@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.stubbing.OngoingStubbing;
 
 import java.io.Closeable;
@@ -519,6 +520,36 @@ public class UtilsTest {
         assertEquals(2, map3.size());
         assertEquals("v4", map3.get("k4"));
         assertEquals("v5=vv5=vvv5", map3.get("k5"));
+    }
+
+    @Test
+    public void testSplitMapping() {
+        assertArrayEquals(new String[]{"a"}, Utils.splitMapping("a", "test.config", 1, 2));
+        assertArrayEquals(new String[]{"a", "b"}, Utils.splitMapping("a:b", "test.config", 1, 2));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"a:b:", "a:b::"})
+    public void testSplitMappingTrailingSeparator(String mapping) {
+        assertArrayEquals(new String[]{"a", "b"}, Utils.splitMapping(mapping, "test.config", 1, 2));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"a, 2, 2", "a:b:c, 1, 2"})
+    public void testSplitMappingInvalidPartCount(String mapping, int minParts, int maxParts) {
+        ConfigException exception = assertThrows(ConfigException.class,
+                () -> Utils.splitMapping(mapping, "test.config", minParts, maxParts));
+        assertEquals(String.format("Invalid value %s for configuration test.config: The mapping must have between %d and %d parts",
+                mapping, minParts, maxParts), exception.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {":b", " :b", ":", "a:", "a:::"})
+    public void testSplitMappingBlankPart(String mapping) {
+        ConfigException exception = assertThrows(ConfigException.class,
+                () -> Utils.splitMapping(mapping, "test.config", 1, 2));
+        assertEquals("Invalid value " + mapping + " for configuration test.config: Each part of the mapping must not be blank",
+                exception.getMessage());
     }
 
     @Test
