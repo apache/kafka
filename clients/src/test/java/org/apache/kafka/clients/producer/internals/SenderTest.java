@@ -3293,31 +3293,23 @@ public class SenderTest {
     @ParameterizedTest(name = "commitBeforeClose={0}")
     @ValueSource(booleans = {true, false})
     public void testEmptyTransactionShutdownDoesNotBlock(boolean commitBeforeClose) {
-        Metrics m = new Metrics();
-        SenderMetricsRegistry senderMetrics = new SenderMetricsRegistry(m);
-        try {
-            TransactionManager txnManager = new TransactionManager(logContext, "testEmptyTransactionShutdownDoesNotBlock", 6000, 100, apiVersions, metadata, false);
-            Sender sender = new Sender(logContext, client, metadata, this.accumulator, false, MAX_REQUEST_SIZE, ACKS_ALL,
-                    1, senderMetrics, time, REQUEST_TIMEOUT, RETRY_BACKOFF_MS, txnManager);
+        TransactionManager txnManager = new TransactionManager(logContext, "testEmptyTransactionShutdownDoesNotBlock", 6000, 100, apiVersions, metadata, false);
 
-            setupWithTransactionState(txnManager);
-            doInitTransactions(txnManager, new ProducerIdAndEpoch(123456L, (short) 0));
+        setupWithTransactionState(txnManager);
+        doInitTransactions(txnManager, new ProducerIdAndEpoch(123456L, (short) 0));
 
-            txnManager.beginTransaction();
-            TransactionalRequestResult result = commitBeforeClose ? txnManager.beginCommit() : null;
-            client.advanceTimeDuringPoll(true);
-            long startMs = time.milliseconds();
-            sender.initiateClose();
-            sender.run();
+        txnManager.beginTransaction();
+        TransactionalRequestResult result = commitBeforeClose ? txnManager.beginCommit() : null;
+        client.advanceTimeDuringPoll(true);
+        long startMs = time.milliseconds();
+        sender.initiateClose();
+        sender.run();
 
-            if (commitBeforeClose)
-                assertTrue(result.isCompleted());
-            assertFalse(txnManager.hasOngoingTransaction());
-            assertTrue(time.milliseconds() - startMs < REQUEST_TIMEOUT,
-                    "Sender shutdown took " + (time.milliseconds() - startMs) + " ms with an empty transaction");
-        } finally {
-            m.close();
-        }
+        if (commitBeforeClose)
+            assertTrue(result.isCompleted());
+        assertFalse(txnManager.hasOngoingTransaction());
+        assertTrue(time.milliseconds() - startMs < REQUEST_TIMEOUT,
+            "Sender shutdown took " + (time.milliseconds() - startMs) + " ms with an empty transaction");
     }
 
     @Timeout(10L)
