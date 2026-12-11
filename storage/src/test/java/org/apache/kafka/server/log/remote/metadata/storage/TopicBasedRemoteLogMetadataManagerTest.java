@@ -372,6 +372,52 @@ public class TopicBasedRemoteLogMetadataManagerTest {
     }
 
     @ClusterTest
+    public void testInitializationFailureDoesNotDeadlockOnClose() throws Exception {
+        CountDownLatch closeCompleted = new CountDownLatch(1);
+        CountDownLatch releaseExit = new CountDownLatch(1);
+        AtomicInteger exitCode = new AtomicInteger(-1);
+        TopicBasedRemoteLogMetadataManager rlmm = new TopicBasedRemoteLogMetadataManager();
+
+        // Simulate JVM Shutdown.exit(1): block on the exiting thread until the shutdown hook finishes close().
+        Exit.setExitProcedure((statusCode, message) -> {
+            exitCode.set(statusCode);
+            Thread shutdownHook = new Thread(() -> {
+                try {
+                    rlmm.close();
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                } finally {
+                    closeCompleted.countDown();
+                    releaseExit.countDown();
+                }
+            }, "test-kafka-shutdown-hook");
+            shutdownHook.start();
+            try {
+                releaseExit.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        try {
+            Map<String, Object> configs = Map.of(
+                TopicBasedRemoteLogMetadataManagerConfig.LOG_DIR, TestUtils.tempDirectory("rlmm_segs_").getAbsolutePath(),
+                TopicBasedRemoteLogMetadataManagerConfig.NODE_ID, 0
+            );
+            rlmm.configure(configs);
+            rlmm.onBrokerReady();
+
+            assertTrue(closeCompleted.await(10, TimeUnit.SECONDS),
+                "close() invoked from shutdown hook should not deadlock with initialization failure exit");
+            assertEquals(1, exitCode.get());
+        } finally {
+            releaseExit.countDown();
+            Exit.resetExitProcedure();
+            rlmm.close();
+        }
+    }
+
+    @ClusterTest
     public void testRemoteLogMetadataTopicWithDefaultMinIsr() throws ExecutionException, InterruptedException {
         // Initialize the manager which will create the __remote_log_metadata topic
         TopicBasedRemoteLogMetadataManager topicBasedRemoteLogMetadataManager = topicBasedRlmm();
