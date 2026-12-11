@@ -17,6 +17,7 @@
 package org.apache.kafka.common.security.oauthbearer.internals.secured;
 
 import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.security.oauthbearer.JwtRetriever;
 import org.apache.kafka.common.security.oauthbearer.JwtRetrieverException;
@@ -48,6 +49,8 @@ import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLSocketFactory;
 import javax.security.auth.login.AppConfigurationEntry;
 
+import static org.apache.kafka.common.config.SaslConfigs.DEFAULT_SASL_LOGIN_CONNECT_TIMEOUT_MS;
+import static org.apache.kafka.common.config.SaslConfigs.DEFAULT_SASL_LOGIN_READ_TIMEOUT_MS;
 import static org.apache.kafka.common.config.SaslConfigs.SASL_LOGIN_CONNECT_TIMEOUT_MS;
 import static org.apache.kafka.common.config.SaslConfigs.SASL_LOGIN_READ_TIMEOUT_MS;
 import static org.apache.kafka.common.config.SaslConfigs.SASL_LOGIN_RETRY_BACKOFF_MAX_MS;
@@ -101,9 +104,9 @@ public class HttpJwtRetriever implements JwtRetriever {
 
     private long loginRetryBackoffMaxMs;
 
-    private Integer loginConnectTimeoutMs;
+    private int loginConnectTimeoutMs;
 
-    private Integer loginReadTimeoutMs;
+    private int loginReadTimeoutMs;
 
     public HttpJwtRetriever(HttpRequestFormatter requestFormatter) {
         this.requestFormatter = Objects.requireNonNull(requestFormatter);
@@ -125,8 +128,34 @@ public class HttpJwtRetriever implements JwtRetriever {
 
         this.loginRetryBackoffMs = cu.validateLong(SASL_LOGIN_RETRY_BACKOFF_MS);
         this.loginRetryBackoffMaxMs = cu.validateLong(SASL_LOGIN_RETRY_BACKOFF_MAX_MS);
-        this.loginConnectTimeoutMs = cu.validateInteger(SASL_LOGIN_CONNECT_TIMEOUT_MS, false);
-        this.loginReadTimeoutMs = cu.validateInteger(SASL_LOGIN_READ_TIMEOUT_MS, false);
+        // The timeouts are normally defaulted by the config definition, but the configs can also come from a plain
+        // map (for example in tools), so fall back to the documented defaults to never wait indefinitely.
+        this.loginConnectTimeoutMs = validateTimeoutMs(
+            SASL_LOGIN_CONNECT_TIMEOUT_MS,
+            cu.validateInteger(SASL_LOGIN_CONNECT_TIMEOUT_MS, false),
+            DEFAULT_SASL_LOGIN_CONNECT_TIMEOUT_MS);
+        this.loginReadTimeoutMs = validateTimeoutMs(
+            SASL_LOGIN_READ_TIMEOUT_MS,
+            cu.validateInteger(SASL_LOGIN_READ_TIMEOUT_MS, false),
+            DEFAULT_SASL_LOGIN_READ_TIMEOUT_MS);
+    }
+
+    private static int validateTimeoutMs(String name, Integer configuredTimeoutMs, int defaultTimeoutMs) {
+        int timeoutMs = configuredTimeoutMs != null ? configuredTimeoutMs : defaultTimeoutMs;
+        if (timeoutMs < 0) {
+            throw new ConfigException(name, timeoutMs, "Login timeout values must be non-negative");
+        }
+        return timeoutMs;
+    }
+
+    // visible for testing
+    int loginConnectTimeoutMs() {
+        return loginConnectTimeoutMs;
+    }
+
+    // visible for testing
+    int loginReadTimeoutMs() {
+        return loginReadTimeoutMs;
     }
 
     /**
