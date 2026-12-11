@@ -65,7 +65,7 @@ import org.apache.kafka.test.TestUtils
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.{AfterEach, Test}
 import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.ValueSource
+import org.junit.jupiter.params.provider.{EnumSource, ValueSource}
 import org.mockito.ArgumentMatchers._
 import org.mockito.Mockito._
 import org.mockito.{ArgumentCaptor, ArgumentMatchers}
@@ -623,6 +623,57 @@ class ControllerApisTest {
         setResourceType(invalidResource.`type`().id()).
         setErrorCode(INVALID_REQUEST.code()).
         setErrorMessage(s"Unknown operation type $invalidOperation"),
+      new AlterConfigsResourceResponse().
+        setResourceName(validResource.name()).
+        setResourceType(validResource.`type`().id()).
+        setErrorCode(NONE.code()).
+        setErrorMessage(null)),
+      response.data().responses().asScala.toSet)
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = classOf[AlterConfigOp.OpType], names = Array("SET", "APPEND", "SUBTRACT"))
+  def testIncrementalAlterConfigsWithNullValue(opType: AlterConfigOp.OpType): Unit = {
+    val invalidResource = new ConfigResource(ConfigResource.Type.TOPIC, "invalid")
+    val validResource = new ConfigResource(ConfigResource.Type.TOPIC, "valid")
+    val requestData = new IncrementalAlterConfigsRequestData().setValidateOnly(true).setResources(
+      new AlterConfigsResourceCollection(util.Arrays.asList(
+        new AlterConfigsResource().
+          setResourceName(invalidResource.name()).
+          setResourceType(invalidResource.`type`().id()).
+          setConfigs(new AlterableConfigCollection(util.Arrays.asList(new AlterableConfig().
+            setName(TopicConfig.CLEANUP_POLICY_CONFIG).
+            setValue(null).
+            setConfigOperation(opType.id())))),
+        // DELETE does not need a value, so null is allowed.
+        new AlterConfigsResource().
+          setResourceName(validResource.name()).
+          setResourceType(validResource.`type`().id()).
+          setConfigs(new AlterableConfigCollection(util.Arrays.asList(new AlterableConfig().
+            setName(TopicConfig.CLEANUP_POLICY_CONFIG).
+            setValue(null).
+            setConfigOperation(AlterConfigOp.OpType.DELETE.id())))))))
+    val request = buildRequest(new IncrementalAlterConfigsRequest.Builder(requestData).build(0))
+    val controller = spy(new MockController.Builder().build())
+    controllerApis = createControllerApis(None, controller)
+    controllerApis.handleIncrementalAlterConfigs(request).get()
+
+    verify(controller).incrementalAlterConfigs(
+      any(classOf[ControllerRequestContext]),
+      ArgumentMatchers.eq(util.Map.of(validResource, util.Map.of(TopicConfig.CLEANUP_POLICY_CONFIG,
+        new util.AbstractMap.SimpleEntry[AlterConfigOp.OpType, String](AlterConfigOp.OpType.DELETE, null)))),
+      ArgumentMatchers.eq(true),
+      ArgumentMatchers.eq(false))
+
+    val capturedResponse = ArgumentCaptor.forClass(classOf[AbstractResponse])
+    verify(requestChannel).sendResponse(ArgumentMatchers.eq(request), capturedResponse.capture())
+    val response = capturedResponse.getValue.asInstanceOf[IncrementalAlterConfigsResponse]
+    assertEquals(Set(
+      new AlterConfigsResourceResponse().
+        setResourceName(invalidResource.name()).
+        setResourceType(invalidResource.`type`().id()).
+        setErrorCode(INVALID_REQUEST.code()).
+        setErrorMessage("Null value not supported for : cleanup.policy"),
       new AlterConfigsResourceResponse().
         setResourceName(validResource.name()).
         setResourceType(validResource.`type`().id()).
