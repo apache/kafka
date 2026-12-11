@@ -178,6 +178,17 @@ public class ClientMetricsManager implements AutoCloseable {
         }
 
         /*
+         Without an exporter, ask for no metrics instead of failing the request. The client then
+         fetches the subscription again every push interval, so it starts pushing once an exporter is
+         added. An error such as UNSUPPORTED_VERSION would turn its telemetry off until it restarts.
+        */
+        if (!isTelemetryExporterConfigured()) {
+            var pushIntervalMs = ClientMetricsConfigs.INTERVAL_MS_DEFAULT;
+            var subscriptionId = computeSubscriptionId(Set.of(), pushIntervalMs, clientInstanceId);
+            return createGetSubscriptionResponse(clientInstanceId, subscriptionId, Set.of(), pushIntervalMs, request.version());
+        }
+
+        /*
          Get the client instance from the cache or create a new one. If subscription has changed
          since the last request, then the client instance will be re-evaluated. Validation of the
          request will be done after the client instance is created. If client issues another get
@@ -195,7 +206,8 @@ public class ClientMetricsManager implements AutoCloseable {
         }
 
         clientInstance.lastKnownError(Errors.NONE);
-        return createGetSubscriptionResponse(clientInstanceId, clientInstance, request.version());
+        return createGetSubscriptionResponse(clientInstanceId, clientInstance.subscriptionId(), clientInstance.metrics(),
+            clientInstance.pushIntervalMs(), request.version());
     }
 
     public PushTelemetryResponse processPushTelemetryRequest(PushTelemetryRequest request, RequestContext requestContext) {
@@ -206,6 +218,14 @@ public class ClientMetricsManager implements AutoCloseable {
             : request.data().clientInstanceId();
         if (!isValidClientInstanceId(clientInstanceId)) {
             return request.getErrorResponse(0, invalidClientInstanceIdException(clientInstanceId));
+        }
+
+        /*
+         Without an exporter, make the client fetch a new subscription, which asks for no metrics. An
+         error such as UNSUPPORTED_VERSION would turn its telemetry off until it restarts.
+        */
+        if (!isTelemetryExporterConfigured()) {
+            return request.errorResponse(0, Errors.UNKNOWN_SUBSCRIPTION_ID);
         }
 
         long now = time.milliseconds();
@@ -404,14 +424,14 @@ public class ClientMetricsManager implements AutoCloseable {
         return (int) computedCrc ^ clientInstanceId.hashCode();
     }
 
-    private GetTelemetrySubscriptionsResponse createGetSubscriptionResponse(Uuid clientInstanceId,
-        ClientMetricsInstance clientInstance, short version) {
+    private GetTelemetrySubscriptionsResponse createGetSubscriptionResponse(Uuid clientInstanceId, int subscriptionId,
+        Set<String> metrics, int pushIntervalMs, short version) {
 
         GetTelemetrySubscriptionsResponseData data = new GetTelemetrySubscriptionsResponseData()
-            .setSubscriptionId(clientInstance.subscriptionId())
-            .setRequestedMetrics(new ArrayList<>(clientInstance.metrics()))
+            .setSubscriptionId(subscriptionId)
+            .setRequestedMetrics(new ArrayList<>(metrics))
             .setAcceptedCompressionTypes(SUPPORTED_COMPRESSION_TYPES)
-            .setPushIntervalMs(clientInstance.pushIntervalMs())
+            .setPushIntervalMs(pushIntervalMs)
             .setTelemetryMaxBytes(clientTelemetryMaxBytes)
             .setDeltaTemporality(true)
             .setErrorCode(Errors.NONE.code());
