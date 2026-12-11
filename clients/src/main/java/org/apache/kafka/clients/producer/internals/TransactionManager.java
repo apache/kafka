@@ -1042,10 +1042,13 @@ public class TransactionManager {
 
     /**
      * Looks up the coordinator of {@code request} again after it could not be connected to, did not become ready
-     * within the request timeout, or disconnected while {@code request} was in flight. The lookup must be held back for {@link #coordinatorLookupBackoffRemainingMs(long)}:
-     * {@code retry.backoff.ms}, growing exponentially with jitter up to {@code retry.backoff.max.ms} with
-     * every further failed connection until a coordinator returns a response. {@link #nextRequest(boolean)} does
-     * not check this, so its caller must not send the lookup before then.
+     * within the request timeout, or disconnected while {@code request} was in flight.
+     *
+     * <p>The lookup request is enqueued at once, but must not be sent before
+     * {@link #coordinatorLookupBackoffRemainingMs(long)} has passed, as {@link #nextRequest(boolean)} does not check
+     * it. The delay starts at {@code retry.backoff.ms} and grows exponentially with jitter up to
+     * {@code retry.backoff.max.ms} with every further failed coordinator connection, until a coordinator returns a
+     * response.
      */
     synchronized void lookupCoordinatorAfterConnectionFailure(TxnRequestHandler request, long currentTimeMs) {
         long backoffMs = coordinatorLookupBackoff.backoff(coordinatorConnectionFailures);
