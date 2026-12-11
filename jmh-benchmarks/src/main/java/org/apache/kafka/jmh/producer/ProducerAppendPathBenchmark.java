@@ -55,6 +55,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -83,14 +84,27 @@ import java.util.stream.Stream;
  * A slower append should show in {@code steadyStateAppend} and {@code builtInPartitionerAppend} but hardly
  * in {@code newBatchAppend}; slower batch creation should show in {@code newBatchAppend} alone.
  * <p>
- * Strategies: {@code full} reserves a whole {@code batch.size} buffer per batch; {@code full-lz4} is
- * the same compressed; {@code incremental} is {@link ChunkedRecordAccumulator} over an
- * {@link BufferPool.AllocationMode#INCREMENTAL} pool, taking chunks on demand. Under {@code incremental}
- * a batch extends when a record does not fit its attached chunks; larger batches and values load that
- * path more heavily.
+ * Strategies:
+ * <ul>
+ * <li>{@code full} — reserves a whole {@code batch.size} buffer per batch.</li>
+ * <li>{@code full-lz4} — {@code full}, compressed with lz4.</li>
+ * <li>{@code incremental} — {@link ChunkedRecordAccumulator} over an
+ *     {@link BufferPool.AllocationMode#INCREMENTAL} pool, taking chunks on demand. A batch extends when
+ *     a record does not fit its attached chunks.</li>
+ * <li>{@code incremental-lz4} — {@code incremental}, compressed with lz4. Its setup fails on a revision
+ *     whose {@link ChunkedRecordAccumulator} rejects compression, so compare it against {@code full-lz4}
+ *     on the same revision rather than against an older one.</li>
+ * </ul>
  * <p>
- * {@code full-lz4} appends a zero-filled value, so it measures the compressed path on a highly
- * compressible payload.
+ * {@link #randomFraction} controls how compressible each value is, and so the compression ratio of the
+ * compressed strategies. A better ratio fits more records per batch, so fewer appends create a batch
+ * (or when {@code incremental-lz4} is used, fewer appends extend a batch).
+ * <ul>
+ * <li>{@code 0.0} (default) — every append uses the same zero-filled value, a highly compressible
+ *     payload.</li>
+ * <li>Above {@code 0.0} — appends rotate through {@value #PAYLOAD_VARIANTS} distinct values. The larger
+ *     working set also slows the uncompressed strategies slightly, so compare those at {@code 0.0}.</li>
+ * </ul>
  * <p>
  * Some examples of how to run it:
  * <pre>
@@ -100,6 +114,8 @@ import java.util.stream.Stream;
  * jmh-benchmarks/jmh.sh -p strategy=full,incremental ProducerAppendPathBenchmark.steadyStateAppend
  * # load the incremental extension path
  * jmh-benchmarks/jmh.sh -p strategy=incremental -p batchSize=262144 -p valueSize=8192 ProducerAppendPathBenchmark
+ * # compressed strategies across payload compressibility
+ * jmh-benchmarks/jmh.sh -p strategy=full-lz4,incremental-lz4 -p randomFraction=0.0,0.5,1.0 ProducerAppendPathBenchmark
  * # allocation per record
  * jmh-benchmarks/jmh.sh -prof gc ProducerAppendPathBenchmark
  * </pre>
@@ -122,9 +138,17 @@ public class ProducerAppendPathBenchmark {
     private static final String FULL = "full";
     private static final String FULL_LZ4 = "full-lz4";
     private static final String INCREMENTAL = "incremental";
+    private static final String INCREMENTAL_LZ4 = "incremental-lz4";
+    /**
+     * Distinct values rotated through when {@link #randomFraction} is above zero, so the compressor
+     * cannot match a record against identical earlier ones in the batch. A power of two, above the
+     * ~2,200 records an incompressible batch holds at {@code batchSize=262144}, {@code valueSize=100}.
+     */
+    private static final int PAYLOAD_VARIANTS = 4096;
+    /** Fixed so payloads, and so the compression ratio, are identical across forks and revisions. */
+    private static final long PAYLOAD_SEED = 42L;
 
-    // TODO: extend to support compression + incremental.
-    @Param({FULL, FULL_LZ4, INCREMENTAL})
+    @Param({FULL, FULL_LZ4, INCREMENTAL, INCREMENTAL_LZ4})
     private String strategy;
 
     /**
@@ -138,9 +162,19 @@ public class ProducerAppendPathBenchmark {
     @Param({"100", "1024"})
     private int valueSize;
 
+    /**
+     * Fraction of each value that is random bytes, the rest zeros: {@code 0.0} is maximally
+     * compressible, {@code 1.0} effectively incompressible. Only the compressed strategies' batch sizes
+     * depend on it.
+     */
+    @Param({"0.0"})
+    private double randomFraction;
+
     private Time time;
     private byte[] key;
-    private byte[] value;
+    /** See {@link #buildValues()}. Appends index it with {@link #valueMask}. */
+    private byte[][] values;
+    private int valueMask;
     private Set<Node> nodes;
     private MetadataSnapshot metadataSnapshot;
     /** Covers only {@link #STEADY_STATE_PARTITION}. See {@link #resetAccumulator()}. */
@@ -155,7 +189,8 @@ public class ProducerAppendPathBenchmark {
     public void setupTrial() {
         time = Time.SYSTEM;
         key = "key".getBytes(StandardCharsets.UTF_8);
-        value = new byte[valueSize];
+        values = buildValues();
+        valueMask = values.length - 1;
 
         Node node = new Node(0, "localhost", 1111);
         nodes = Set.of(node);
@@ -216,8 +251,8 @@ public class ProducerAppendPathBenchmark {
     public void steadyStateAppend(Blackhole blackhole) throws InterruptedException {
         long nowMs = time.milliseconds();
         for (int i = 0; i < STEADY_STATE_RECORDS; i++) {
-            blackhole.consume(accum.append(TOPIC, STEADY_STATE_PARTITION, 0L, key, value, Record.EMPTY_HEADERS,
-                    null, 1000L, nowMs, cluster));
+            blackhole.consume(accum.append(TOPIC, STEADY_STATE_PARTITION, 0L, key, values[i & valueMask],
+                    Record.EMPTY_HEADERS, null, 1000L, nowMs, cluster));
         }
     }
 
@@ -227,8 +262,8 @@ public class ProducerAppendPathBenchmark {
     public void newBatchAppend(Blackhole blackhole) throws InterruptedException {
         long nowMs = time.milliseconds();
         for (int partition = 0; partition < NUM_PARTITIONS; partition++) {
-            blackhole.consume(accum.append(TOPIC, partition, 0L, key, value, Record.EMPTY_HEADERS,
-                    null, 1000L, nowMs, cluster));
+            blackhole.consume(accum.append(TOPIC, partition, 0L, key, values[partition & valueMask],
+                    Record.EMPTY_HEADERS, null, 1000L, nowMs, cluster));
         }
     }
 
@@ -241,7 +276,7 @@ public class ProducerAppendPathBenchmark {
     public void builtInPartitionerAppend(Blackhole blackhole) throws InterruptedException {
         long nowMs = time.milliseconds();
         for (int i = 0; i < STEADY_STATE_RECORDS; i++) {
-            blackhole.consume(accum.append(TOPIC, RecordMetadata.UNKNOWN_PARTITION, 0L, key, value,
+            blackhole.consume(accum.append(TOPIC, RecordMetadata.UNKNOWN_PARTITION, 0L, key, values[i & valueMask],
                     Record.EMPTY_HEADERS, null, 1000L, nowMs, cluster));
         }
     }
@@ -252,13 +287,15 @@ public class ProducerAppendPathBenchmark {
         // partitioner picks uniformly at random and the adaptive branch of nextPartition is not exercised.
         RecordAccumulator.PartitionerConfig partitionerConfig =
                 new RecordAccumulator.PartitionerConfig(true, 0, false, "");
-        if (INCREMENTAL.equals(strategy)) {
+        Compression compression = FULL_LZ4.equals(strategy) || INCREMENTAL_LZ4.equals(strategy)
+                ? Compression.lz4().build() : Compression.NONE;
+        if (INCREMENTAL.equals(strategy) || INCREMENTAL_LZ4.equals(strategy)) {
             BufferPool pool = new BufferPool(TOTAL_MEMORY, ChunkedRecordAccumulator.CHUNK_SIZE, metrics, time,
                     "producer-metrics", BufferPool.AllocationMode.INCREMENTAL);
             return new ChunkedRecordAccumulator(
                 new LogContext(),
                 batchSize,
-                Compression.NONE,
+                compression,
                 Integer.MAX_VALUE,  // lingerMs, so nothing ever becomes ready
                 100L,               // retryBackoffMs
                 1000L,              // retryBackoffMaxMs
@@ -271,8 +308,6 @@ public class ProducerAppendPathBenchmark {
                 pool
             );
         }
-        // TODO: extend to support compression + incremental.
-        Compression compression = FULL_LZ4.equals(strategy) ? Compression.lz4().build() : Compression.NONE;
         BufferPool pool = new BufferPool(TOTAL_MEMORY, batchSize, metrics, time, "producer-metrics",
                 BufferPool.AllocationMode.FULL);
         return new RecordAccumulator(
@@ -290,6 +325,27 @@ public class ProducerAppendPathBenchmark {
             null,
             pool
         );
+    }
+
+    /**
+     * Values whose leading {@link #randomFraction} is random bytes and whose remainder is zeros. A
+     * single zero-filled value when there are no random bytes, since the variants would all be equal.
+     */
+    private byte[][] buildValues() {
+        if (randomFraction < 0.0 || randomFraction > 1.0)
+            throw new IllegalArgumentException("randomFraction must be within [0.0, 1.0], but was " + randomFraction);
+        int randomBytes = (int) Math.round(valueSize * randomFraction);
+        if (randomBytes == 0)
+            return new byte[][] {new byte[valueSize]};
+        Random random = new Random(PAYLOAD_SEED);
+        byte[][] out = new byte[PAYLOAD_VARIANTS][];
+        byte[] head = new byte[randomBytes];
+        for (int v = 0; v < PAYLOAD_VARIANTS; v++) {
+            random.nextBytes(head);
+            out[v] = new byte[valueSize];
+            System.arraycopy(head, 0, out[v], 0, randomBytes);
+        }
+        return out;
     }
 
     private MetadataSnapshot createMetadataSnapshot(Node node, int partitionCount) {
