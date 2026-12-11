@@ -483,7 +483,8 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
                     node.config = KafkaConfig(**kraft_broker_plus_zk_configs)
                 else:
                     node.config = KafkaConfig(**kraft_broker_configs)
-        self.combined_nodes_started = 0
+        self.combined_nodes = [node for node in self.nodes
+                               if quorum.NodeQuorumInfo(self.quorum_info, node).has_combined_broker_and_controller_roles]
         self.nodes_to_start = self.nodes
 
     def node_id_as_isolated_controller(self, node):
@@ -943,8 +944,6 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
         cmd = self.start_cmd(node)
         self.logger.debug("Attempting to start KafkaService %s on %s with command: %s" %\
                           ("concurrently" if self.concurrent_start else "serially", str(node.account), cmd))
-        if self.node_quorum_info.has_controller_role and self.node_quorum_info.has_broker_role:
-            self.combined_nodes_started += 1
         if self.concurrent_start:
             node.account.ssh(cmd) # and then don't wait for the startup message
         else:
@@ -1018,33 +1017,30 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
         """
         return math.ceil((1 + self.num_nodes_controller_role) / 2)
 
+    def combined_nodes_alive(self):
+        """Return the number of nodes with combined broker and controller roles that have a running process."""
+        return sum(1 for node in self.combined_nodes if self.pids(node))
+
     def stop_node(self, node, clean_shutdown=True, timeout_sec=60):
         pids = self.pids(node)
         cluster_has_combined_controllers = self.quorum_info.has_brokers and self.quorum_info.has_controllers
-        force_sigkill_due_to_too_few_combined_controllers =\
-            clean_shutdown and cluster_has_combined_controllers\
-            and self.combined_nodes_started < self.controllers_required_for_quorum()
-        if force_sigkill_due_to_too_few_combined_controllers:
-            self.logger.info("Forcing node to stop via SIGKILL due to too few combined KRaft controllers: %i/%i" %\
-                             (self.combined_nodes_started, self.num_nodes_controller_role))
+        force_sigkill_due_to_too_few_combined_controllers = False
+        if clean_shutdown and cluster_has_combined_controllers:
+            combined_nodes_alive = self.combined_nodes_alive()
+            if combined_nodes_alive < self.controllers_required_for_quorum():
+                force_sigkill_due_to_too_few_combined_controllers = True
+                self.logger.info("Forcing node to stop via SIGKILL due to too few combined KRaft controllers: %i/%i" %\
+                                 (combined_nodes_alive, self.num_nodes_controller_role))
 
         sig = signal.SIGTERM if clean_shutdown and not force_sigkill_due_to_too_few_combined_controllers else signal.SIGKILL
 
         for pid in pids:
             node.account.signal(pid, sig, allow_fail=False)
 
-        node_quorum_info = quorum.NodeQuorumInfo(self.quorum_info, node)
-        node_has_combined_controllers = node_quorum_info.has_controller_role and node_quorum_info.has_broker_role
-        if pids and node_has_combined_controllers:
-            self.combined_nodes_started -= 1
-
         try:
             wait_until(lambda: not self.pids(node), timeout_sec=timeout_sec,
                        err_msg="Kafka node failed to stop in %d seconds" % timeout_sec)
         except Exception:
-            if node_has_combined_controllers:
-                # it didn't stop
-                self.combined_nodes_started += 1
             self.thread_dump(node)
             raise
 
