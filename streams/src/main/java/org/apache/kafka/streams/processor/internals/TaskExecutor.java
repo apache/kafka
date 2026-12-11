@@ -231,23 +231,32 @@ public class TaskExecutor {
     }
 
     /**
-     * @param afterTaskPunctuated called after each task that ran at least one punctuator
+     * @param afterPunctuation called after each punctuation
      * @throws TaskMigratedException if the task producer got fenced (EOS only)
      */
-    int punctuate(final Runnable afterTaskPunctuated) {
+    int punctuate(final Runnable afterPunctuation) {
         int punctuated = 0;
+        // a failure of the action after a punctuation is not a failure of the punctuation, so it must bypass the handling below
+        final Runnable wrappingAfterPunctuation = () -> {
+            try {
+                afterPunctuation.run();
+            } catch (final RuntimeException e) {
+                throw new AfterPunctuationException(e);
+            }
+        };
 
         for (final StreamTask task : tasks.activeInitializedTasks()) {
-            final int punctuatedBeforeTask = punctuated;
             try {
                 if (executionMetadata.canPunctuateTask(task)) {
-                    if (task.maybePunctuateStreamTime()) {
+                    if (task.maybePunctuateStreamTime(wrappingAfterPunctuation)) {
                         punctuated++;
                     }
-                    if (task.maybePunctuateSystemTime()) {
+                    if (task.maybePunctuateSystemTime(wrappingAfterPunctuation)) {
                         punctuated++;
                     }
                 }
+            } catch (final AfterPunctuationException e) {
+                throw e.failure;
             } catch (final TaskMigratedException e) {
                 log.info("Failed to punctuate stream task {} since it got migrated to another thread already. " +
                     "Will trigger a new rebalance and close all tasks as zombies together.", task.id());
@@ -260,12 +269,17 @@ public class TaskExecutor {
                 log.error("Failed to punctuate stream task {} due to the following error:", task.id(), e);
                 throw new StreamsException(e, task.id());
             }
-
-            if (punctuated > punctuatedBeforeTask) {
-                afterTaskPunctuated.run();
-            }
         }
 
         return punctuated;
+    }
+
+    private static final class AfterPunctuationException extends RuntimeException {
+        private final RuntimeException failure;
+
+        private AfterPunctuationException(final RuntimeException failure) {
+            super(null, null, false, false);
+            this.failure = failure;
+        }
     }
 }

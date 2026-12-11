@@ -1588,7 +1588,7 @@ public class StreamThreadTest {
 
         assertEquals(
             List.of("punctuate", "commit", "punctuate", "commit", "purge"),
-            runIterationWithTwoPunctuatingTasks(mockTaskManager(), true, commitInterval, 0L, commitInterval + 1, commitInterval + 1)
+            runIterationWithTwoPunctuations(mockTaskManager(), true, commitInterval, 0L, commitInterval + 1, commitInterval + 1)
         );
     }
 
@@ -1596,10 +1596,10 @@ public class StreamThreadTest {
     public void shouldNotCommitBetweenPunctuationsBeforeCommitIntervalWithEos() {
         final long commitInterval = 100L;
 
-        // the work of the first task stays uncommitted for the commit interval plus the punctuation of the second task
+        // the first punctuation stays uncommitted for the commit interval plus the second punctuation
         assertEquals(
             List.of("punctuate", "punctuate", "commit", "purge"),
-            runIterationWithTwoPunctuatingTasks(mockTaskManager(), true, commitInterval, 0L, commitInterval, 10 * commitInterval)
+            runIterationWithTwoPunctuations(mockTaskManager(), true, commitInterval, 0L, commitInterval, 10 * commitInterval)
         );
     }
 
@@ -1609,7 +1609,7 @@ public class StreamThreadTest {
 
         assertEquals(
             List.of("punctuate", "punctuate", "commit", "purge"),
-            runIterationWithTwoPunctuatingTasks(mockTaskManager(), false, commitInterval, 0L, commitInterval + 1, commitInterval + 1)
+            runIterationWithTwoPunctuations(mockTaskManager(), false, commitInterval, 0L, commitInterval + 1, commitInterval + 1)
         );
     }
 
@@ -1621,7 +1621,7 @@ public class StreamThreadTest {
 
         assertEquals(
             List.of("punctuate", "punctuate", "commit", "purge"),
-            runIterationWithTwoPunctuatingTasks(taskManager, true, commitInterval, 0L, commitInterval + 1, commitInterval + 1)
+            runIterationWithTwoPunctuations(taskManager, true, commitInterval, 0L, commitInterval + 1, commitInterval + 1)
         );
     }
 
@@ -1631,7 +1631,7 @@ public class StreamThreadTest {
         final long commitLatency = 10L;
         final long punctuationLatency = commitInterval + 1;
 
-        runIterationWithTwoPunctuatingTasks(mockTaskManager(), true, commitInterval, commitLatency, punctuationLatency, punctuationLatency);
+        runIterationWithTwoPunctuations(mockTaskManager(), true, commitInterval, commitLatency, punctuationLatency, punctuationLatency);
 
         final Map<String, String> threadTags = Map.of("thread-id", CLIENT_ID);
         assertEquals(
@@ -1645,12 +1645,12 @@ public class StreamThreadTest {
     }
 
     /**
-     * Runs one iteration in which two tasks punctuate one after the other. A commit and a purge of the repartition
+     * Runs one iteration in which two punctuators run one after the other. A commit and a purge of the repartition
      * topics are due after the same interval.
      *
      * @return the punctuations, the calls of {@link TaskManager#commit(Collection)} and the purges in the order they happened
      */
-    private List<String> runIterationWithTwoPunctuatingTasks(final TaskManager taskManager,
+    private List<String> runIterationWithTwoPunctuations(final TaskManager taskManager,
                                                              final boolean eosEnabled,
                                                              final long commitIntervalMs,
                                                              final long commitLatencyMs,
@@ -1676,11 +1676,11 @@ public class StreamThreadTest {
             return null;
         }).when(taskManager).maybePurgeCommittedRecords();
         when(taskManager.punctuate(any())).thenAnswer(invocation -> {
-            final Runnable afterTaskPunctuated = invocation.getArgument(0);
+            final Runnable afterPunctuation = invocation.getArgument(0);
             for (final long punctuationMs : List.of(firstPunctuationMs, secondPunctuationMs)) {
                 mockTime.sleep(punctuationMs);
                 events.add("punctuate");
-                afterTaskPunctuated.run();
+                afterPunctuation.run();
             }
             return 2;
         });

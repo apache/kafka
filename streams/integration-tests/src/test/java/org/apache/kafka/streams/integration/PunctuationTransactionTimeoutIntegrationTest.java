@@ -66,12 +66,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * One stream thread runs the punctuators of all its tasks in the same transaction. A commit that is due must not wait
- * until all tasks have punctuated, or else the punctuators together can exceed the transaction timeout although each of
+ * until all punctuators have run, or else the punctuators together can exceed the transaction timeout although each of
  * them finishes in time.
  * <p>
- * In this test, a first task writes to the transaction and lets the commit interval elapse. The punctuator of a
- * second task then does not return until the test has seen how the transaction ended. The broker aborts a transaction
- * that is still open after the transaction timeout.
+ * In this test, a punctuator or a processed record writes to the transaction and lets the commit interval elapse. A
+ * second punctuator, of another task or of the same task, then does not return until the test has seen how the
+ * transaction ended. The broker aborts a transaction that is still open after the transaction timeout.
  * <p>
  * The test does not cover processing threads: with them, no commit is possible before the second punctuator returns.
  */
@@ -88,8 +88,8 @@ public class PunctuationTransactionTimeoutIntegrationTest {
     // the time of the Streams application only advances when a processor of this test moves it
     private final MockTime streamsTime = new MockTime();
     private final AtomicBoolean transactionOpened = new AtomicBoolean(false);
-    private final CountDownLatch secondTaskPunctuating = new CountDownLatch(1);
-    private final CountDownLatch secondTaskCanFinish = new CountDownLatch(1);
+    private final CountDownLatch secondPunctuatorRunning = new CountDownLatch(1);
+    private final CountDownLatch secondPunctuatorCanFinish = new CountDownLatch(1);
 
     private String applicationId;
     private String inputTopic;
@@ -119,20 +119,33 @@ public class PunctuationTransactionTimeoutIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"classic", "streams"})
     public void shouldCommitRecordForwardedByPunctuatorBeforeNextTaskPunctuates(final String groupProtocol) throws Exception {
-        try (final KafkaStreams streams = createStreams(true, groupProtocol)) {
+        try (final KafkaStreams streams = createStreams(true, false, groupProtocol)) {
             startApplicationAndWaitUntilRunning(streams);
 
             // makes the punctuators of both tasks due
             streamsTime.sleep(PUNCTUATION_INTERVAL_MS);
 
-            assertEquals(TransactionState.COMPLETE_COMMIT, transactionStateWhileSecondTaskPunctuates());
+            assertEquals(TransactionState.COMPLETE_COMMIT, transactionStateWhileSecondPunctuatorRuns());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"classic", "streams"})
+    public void shouldCommitRecordForwardedByPunctuatorBeforeNextPunctuatorOfSameTask(final String groupProtocol) throws Exception {
+        try (final KafkaStreams streams = createStreams(true, true, groupProtocol)) {
+            startApplicationAndWaitUntilRunning(streams);
+
+            // makes both punctuators of the first task due
+            streamsTime.sleep(PUNCTUATION_INTERVAL_MS);
+
+            assertEquals(TransactionState.COMPLETE_COMMIT, transactionStateWhileSecondPunctuatorRuns());
         }
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"classic", "streams"})
     public void shouldCommitProcessedRecordBeforeAllTasksPunctuated(final String groupProtocol) throws Exception {
-        try (final KafkaStreams streams = createStreams(false, groupProtocol)) {
+        try (final KafkaStreams streams = createStreams(false, false, groupProtocol)) {
             startApplicationAndWaitUntilRunning(streams);
 
             produceKeyValuesSynchronously(
@@ -142,14 +155,16 @@ public class PunctuationTransactionTimeoutIntegrationTest {
                 CLUSTER.time
             );
 
-            assertEquals(TransactionState.COMPLETE_COMMIT, transactionStateWhileSecondTaskPunctuates());
+            assertEquals(TransactionState.COMPLETE_COMMIT, transactionStateWhileSecondPunctuatorRuns());
         }
     }
 
-    private KafkaStreams createStreams(final boolean forwardOnPunctuation, final String groupProtocol) {
+    private KafkaStreams createStreams(final boolean forwardOnPunctuation,
+                                       final boolean bothPunctuatorsInFirstTask,
+                                       final String groupProtocol) {
         final StreamsBuilder builder = new StreamsBuilder();
         builder.stream(inputTopic, Consumed.with(Serdes.Integer(), Serdes.String()))
-            .process(() -> new TransactionOpeningProcessor(forwardOnPunctuation))
+            .process(() -> new TransactionOpeningProcessor(forwardOnPunctuation, bothPunctuatorsInFirstTask))
             .to(outputTopic, Produced.with(Serdes.Integer(), Serdes.String()));
 
         final Properties streamsConfiguration = new Properties();
@@ -164,13 +179,13 @@ public class PunctuationTransactionTimeoutIntegrationTest {
     }
 
     /**
-     * @return how the transaction ended that the first task wrote to, seen while the second task is still punctuating
+     * @return how the transaction ended that was open before the second punctuator, seen while that punctuator is still running
      */
-    private TransactionState transactionStateWhileSecondTaskPunctuates() throws Exception {
+    private TransactionState transactionStateWhileSecondPunctuatorRuns() throws Exception {
         try (final Admin admin = Admin.create(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, CLUSTER.bootstrapServers()))) {
             assertTrue(
-                secondTaskPunctuating.await(MAX_WAIT_MS, TimeUnit.MILLISECONDS),
-                "The second task did not punctuate after the first task wrote to the transaction"
+                secondPunctuatorRunning.await(MAX_WAIT_MS, TimeUnit.MILLISECONDS),
+                "The second punctuator did not run after the write to the transaction"
             );
 
             final AtomicReference<TransactionState> state = new AtomicReference<>();
@@ -184,7 +199,7 @@ public class PunctuationTransactionTimeoutIntegrationTest {
             );
             return state.get();
         } finally {
-            secondTaskCanFinish.countDown();
+            secondPunctuatorCanFinish.countDown();
         }
     }
 
@@ -200,20 +215,25 @@ public class PunctuationTransactionTimeoutIntegrationTest {
 
     private class TransactionOpeningProcessor implements Processor<Integer, String, Integer, String> {
         private final boolean forwardOnPunctuation;
+        private final boolean bothPunctuatorsInFirstTask;
         private ProcessorContext<Integer, String> context;
 
-        TransactionOpeningProcessor(final boolean forwardOnPunctuation) {
+        TransactionOpeningProcessor(final boolean forwardOnPunctuation, final boolean bothPunctuatorsInFirstTask) {
             this.forwardOnPunctuation = forwardOnPunctuation;
+            this.bothPunctuatorsInFirstTask = bothPunctuatorsInFirstTask;
         }
 
         @Override
         public void init(final ProcessorContext<Integer, String> context) {
             this.context = context;
-            context.schedule(
-                Duration.ofMillis(PUNCTUATION_INTERVAL_MS),
-                PunctuationType.WALL_CLOCK_TIME,
-                context.taskId().partition() == 0 ? this::punctuateFirstTask : this::punctuateSecondTask
-            );
+            final boolean firstTask = context.taskId().partition() == 0;
+            if (firstTask) {
+                // due one millisecond earlier, so that it runs before the other punctuator of the same task
+                context.schedule(Duration.ofMillis(PUNCTUATION_INTERVAL_MS - 1), PunctuationType.WALL_CLOCK_TIME, this::firstPunctuator);
+            }
+            if (!firstTask || bothPunctuatorsInFirstTask) {
+                context.schedule(Duration.ofMillis(PUNCTUATION_INTERVAL_MS), PunctuationType.WALL_CLOCK_TIME, this::secondPunctuator);
+            }
         }
 
         @Override
@@ -222,18 +242,18 @@ public class PunctuationTransactionTimeoutIntegrationTest {
             letCommitIntervalElapse();
         }
 
-        private void punctuateFirstTask(final long timestamp) {
+        private void firstPunctuator(final long timestamp) {
             if (forwardOnPunctuation && !transactionOpened.get()) {
                 context.forward(new Record<>(context.taskId().partition(), "punctuation", timestamp));
                 letCommitIntervalElapse();
             }
         }
 
-        private void punctuateSecondTask(final long timestamp) {
+        private void secondPunctuator(final long timestamp) {
             if (transactionOpened.get()) {
-                secondTaskPunctuating.countDown();
+                secondPunctuatorRunning.countDown();
                 try {
-                    secondTaskCanFinish.await();
+                    secondPunctuatorCanFinish.await();
                 } catch (final InterruptedException e) {
                     Thread.currentThread().interrupt();
                     throw new IllegalStateException(e);
@@ -241,7 +261,7 @@ public class PunctuationTransactionTimeoutIntegrationTest {
             }
         }
 
-        // called right after a write to the transaction; this also makes the punctuators of both tasks due
+        // called right after a write to the transaction; this also makes all punctuators due
         private void letCommitIntervalElapse() {
             transactionOpened.set(true);
             streamsTime.sleep(PUNCTUATION_INTERVAL_MS);

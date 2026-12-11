@@ -5037,7 +5037,7 @@ public class TaskManagerTest {
             .withInputPartitions(taskId00Partitions)
             .build();
 
-        when(task00.maybePunctuateStreamTime())
+        when(task00.maybePunctuateStreamTime(any()))
             .thenThrow(new TaskMigratedException("migrated", new RuntimeException("cause")));
 
         final TasksRegistry tasks = mock(TasksRegistry.class);
@@ -5055,7 +5055,7 @@ public class TaskManagerTest {
             .withInputPartitions(taskId00Partitions)
             .build();
 
-        when(task00.maybePunctuateStreamTime()).thenThrow(new KafkaException("oops"));
+        when(task00.maybePunctuateStreamTime(any())).thenThrow(new KafkaException("oops"));
 
         final TasksRegistry tasks = mock(TasksRegistry.class);
         when(tasks.activeInitializedTasks()).thenReturn(Set.of(task00));
@@ -5072,8 +5072,8 @@ public class TaskManagerTest {
             .inState(State.RUNNING)
             .build();
 
-        when(task00.maybePunctuateStreamTime()).thenReturn(true);
-        when(task00.maybePunctuateSystemTime()).thenReturn(true);
+        when(task00.maybePunctuateStreamTime(any())).thenReturn(true);
+        when(task00.maybePunctuateSystemTime(any())).thenReturn(true);
 
         final TasksRegistry tasks = mock(TasksRegistry.class);
         when(tasks.activeInitializedTasks()).thenReturn(Set.of(task00));
@@ -5083,8 +5083,8 @@ public class TaskManagerTest {
         // one for stream and one for system time
         assertEquals(2, taskManager.punctuate(() -> { }));
 
-        verify(task00).maybePunctuateStreamTime();
-        verify(task00).maybePunctuateSystemTime();
+        verify(task00).maybePunctuateStreamTime(any());
+        verify(task00).maybePunctuateSystemTime(any());
     }
 
     @Test

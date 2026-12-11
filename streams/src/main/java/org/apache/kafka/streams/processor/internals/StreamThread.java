@@ -346,7 +346,7 @@ public class StreamThread extends Thread implements ProcessingThread {
     private long now;
     private long lastPollMs;
     private long lastCommitMs;
-    // the time spent on commits between the punctuations of two tasks, since the punctuations of the current iteration began
+    // the time spent on commits between punctuations, since the punctuations of the current iteration began
     private long commitLatencyBetweenPunctuations;
     private boolean processingPausedForUncommittedBytes = false;
     private long lastPurgeMs;
@@ -1344,7 +1344,7 @@ public class StreamThread extends Thread implements ProcessingThread {
 
             /*
              * Within an iteration, after processing up to N (N initialized as 1 upon start up) records for each applicable tasks, check the current time:
-             *  1. If it is time to punctuate, do it; with exactly-once, also commit between the punctuations of two tasks if it is time to commit;
+             *  1. If it is time to punctuate, do it; with exactly-once, also commit between two punctuations if it is time to commit;
              *  2. If it is time to commit, do it, this should be after 1) since punctuate may trigger commit;
              *  3. If there's no records processed, end the current iteration immediately;
              *  4. If we are close to consumer's next poll deadline, end the current iteration immediately;
@@ -1937,8 +1937,8 @@ public class StreamThread extends Thread implements ProcessingThread {
 
     /**
      * Under exactly-once, the punctuators of all tasks write to one transaction, so a commit that is due must not
-     * wait until every task has punctuated. At-least-once has no transaction that can time out, and keeps committing
-     * after all tasks have punctuated.
+     * wait until all punctuators have run. At-least-once has no transaction that can time out, and keeps committing
+     * after all punctuators have run.
      */
     private void maybeCommitBetweenPunctuations() {
         // while a rebalance is in progress no commit is possible, and one attempt after all punctuations is enough

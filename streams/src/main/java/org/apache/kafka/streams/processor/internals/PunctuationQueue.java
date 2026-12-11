@@ -40,9 +40,13 @@ public class PunctuationQueue {
     }
 
     /**
+     * @param afterPunctuation called after each punctuation
      * @throws TaskMigratedException if the task producer got fenced (EOS only)
      */
-    boolean maybePunctuate(final long timestamp, final PunctuationType type, final ProcessorNodePunctuator processorNodePunctuator) {
+    boolean maybePunctuate(final long timestamp,
+                           final PunctuationType type,
+                           final ProcessorNodePunctuator processorNodePunctuator,
+                           final Runnable afterPunctuation) {
         synchronized (pq) {
             boolean punctuated = false;
             PunctuationSchedule top = pq.peek();
@@ -60,6 +64,7 @@ public class PunctuationQueue {
                         }
                     }
                     punctuated = true;
+                    afterPunctuation.run();
                 }
 
 

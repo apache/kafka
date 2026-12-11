@@ -95,6 +95,7 @@ import java.io.File;
 import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -2086,6 +2087,23 @@ public class StreamTaskTest {
                 : "Waiting for new data to be produced";
             assertTrue(appender.getMessages(Level.DEBUG).stream().allMatch(message -> message.contains(expectedMessage)));
         }
+    }
+
+    @Test
+    public void shouldNeedCommitWhenCallbackRunsAfterPunctuation() {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        task = createStatelessTask(createConfig("100"));
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+        time.sleep(10);
+        assertFalse(task.commitNeeded());
+
+        final List<Boolean> commitNeededInCallback = new ArrayList<>();
+        assertTrue(task.maybePunctuateSystemTime(() -> commitNeededInCallback.add(task.commitNeeded())));
+
+        assertFalse(commitNeededInCallback.isEmpty());
+        assertFalse(commitNeededInCallback.contains(false));
     }
 
     @Test
