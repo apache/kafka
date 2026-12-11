@@ -38,6 +38,7 @@ import org.apache.kafka.common.test.api.ClusterTests;
 import org.apache.kafka.common.test.api.Flaky;
 import org.apache.kafka.common.test.api.Type;
 import org.apache.kafka.common.utils.internals.LogContext;
+import org.apache.kafka.common.utils.internals.ThreadUtils;
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
 import org.apache.kafka.raft.KRaftConfigs;
 import org.apache.kafka.server.IntegrationTestUtils;
@@ -112,9 +113,11 @@ public class ConsumerBounceTest {
 
     public static final int BROKER_COUNT = 3;
     public static final String MAX_GROUP_SIZE = "5";
+    private static final String EXECUTOR_THREAD_PREFIX = "ConsumerBounceTest-executor-";
 
     private final Optional<Long> gracefulCloseTimeMs = Optional.of(1000L);
-    private final ScheduledExecutorService executor = Executors.newScheduledThreadPool(2);
+    private final ScheduledExecutorService executor =
+        Executors.newScheduledThreadPool(2, ThreadUtils.createThreadFactory(EXECUTOR_THREAD_PREFIX + "%d", false));
     private final String topic = "topic";
     private final int partition = 0;
     private final int numPartitions = 3;
@@ -147,6 +150,8 @@ public class ConsumerBounceTest {
         executor.shutdownNow();
         // Wait for any active tasks to terminate to ensure consumer is not closed while being used from another thread
         assertTrue(executor.awaitTermination(5000, TimeUnit.MILLISECONDS), "Executor did not terminate");
+        // awaitTermination() can return while the last worker thread is still exiting
+        TestUtils.assertNoLeakedThreadsWithNameAndDaemonStatus(EXECUTOR_THREAD_PREFIX, false);
         consumers.forEach(Consumer::close);
     }
 
@@ -339,8 +344,15 @@ public class ConsumerBounceTest {
      * broker is available.
      */
     private void checkCloseWithCoordinatorFailure(GroupProtocol groupProtocol, int numRecords, String dynamicGroup, String manualGroup) throws Exception {
-        Consumer<byte[], byte[]> dynamicConsumer = createConsumerAndReceive(dynamicGroup, false, numRecords, Map.of(ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name));
-        Consumer<byte[], byte[]> manualConsumer = createConsumerAndReceive(manualGroup, true, numRecords, Map.of(ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name));
+        Map<String, String> consumerConfig = new HashMap<>();
+        if (groupProtocol.equals(GroupProtocol.CLASSIC)) {
+            consumerConfig.put(ConsumerConfig.SESSION_TIMEOUT_MS_CONFIG, "5000");
+            consumerConfig.put(ConsumerConfig.HEARTBEAT_INTERVAL_MS_CONFIG, "1000");
+        }
+        consumerConfig.put(ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name);
+
+        Consumer<byte[], byte[]> dynamicConsumer = createConsumerAndReceive(dynamicGroup, false, numRecords, consumerConfig);
+        Consumer<byte[], byte[]> manualConsumer = createConsumerAndReceive(manualGroup, true, numRecords, consumerConfig);
 
         findCoordinators(List.of(dynamicGroup, manualGroup)).forEach(clusterInstance::shutdownBroker);
 
