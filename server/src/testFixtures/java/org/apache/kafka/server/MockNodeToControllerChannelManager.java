@@ -37,14 +37,14 @@ public class MockNodeToControllerChannelManager implements NodeToControllerChann
     private final ConcurrentLinkedDeque<NodeToControllerQueueItem> unsentQueue = new ConcurrentLinkedDeque<>();
     private final MockClient client;
     private final MockTime time;
-    private final Supplier<ControllerInformation> controllerNodeProvider;
+    private final Supplier<Optional<Node>> controllerNodeProvider;
     private final NodeApiVersions controllerApiVersions;
     private final int retryTimeoutMs = 60000;
 
     public MockNodeToControllerChannelManager(
             MockClient client,
             MockTime time,
-            Supplier<ControllerInformation> controllerNodeProvider,
+            Supplier<Optional<Node>> controllerNodeProvider,
             NodeApiVersions controllerApiVersions
     ) {
         this.client = client;
@@ -103,7 +103,7 @@ public class MockNodeToControllerChannelManager implements NodeToControllerChann
                 queueItem.callback().onTimeout();
                 unsentIterator.remove();
             } else {
-                Optional<Node> nodeOpt = controllerNodeProvider.get().node();
+                Optional<Node> nodeOpt = controllerNodeProvider.get();
                 if (nodeOpt.isPresent() && client.ready(nodeOpt.get(), time.milliseconds())) {
                     Node controller = nodeOpt.get();
                     ClientRequest clientRequest = client.newClientRequest(

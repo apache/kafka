@@ -24,15 +24,18 @@ import org.apache.kafka.clients.ManualMetadataUpdater;
 import org.apache.kafka.clients.MetadataRecoveryStrategy;
 import org.apache.kafka.clients.NetworkClient;
 import org.apache.kafka.clients.NodeApiVersions;
+import org.apache.kafka.common.Node;
 import org.apache.kafka.common.Reconfigurable;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.network.ChannelBuilder;
 import org.apache.kafka.common.network.ChannelBuilders;
+import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.network.NetworkReceive;
 import org.apache.kafka.common.network.Selectable;
 import org.apache.kafka.common.network.Selector;
 import org.apache.kafka.common.requests.AbstractRequest;
 import org.apache.kafka.common.security.JaasContext;
+import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.raft.KRaftConfigs;
@@ -68,7 +71,7 @@ public class NodeToControllerChannelManagerImpl implements NodeToControllerChann
     private final ApiVersions apiVersions = new ApiVersions();
     private final NodeToControllerRequestThread requestThread;
 
-    public NodeToControllerChannelManagerImpl(Supplier<ControllerInformation> controllerNodeProvider, Time time, Metrics metrics, AbstractKafkaConfig config, String channelName, String threadNamePrefix, Long retryTimeoutMs) {
+    public NodeToControllerChannelManagerImpl(Supplier<Optional<Node>> controllerNodeProvider, Time time, Metrics metrics, AbstractKafkaConfig config, String channelName, String threadNamePrefix, Long retryTimeoutMs) {
         this.time = time;
         this.metrics = metrics;
         this.config = config;
@@ -77,9 +80,8 @@ public class NodeToControllerChannelManagerImpl implements NodeToControllerChann
         this.logContext = new LogContext(String.format("[NodeToControllerChannelManager id=%s name=%s] ",
                 config.getInt(KRaftConfigs.NODE_ID_CONFIG), channelName));
         String threadName = String.format("%sto-controller-%s-channel-manager", threadNamePrefix, channelName);
-        ControllerInformation controllerInformation = controllerNodeProvider.get();
         this.requestThread = new NodeToControllerRequestThread(
-                buildNetworkClient(controllerInformation),
+                buildNetworkClient(),
                 manualMetadataUpdater,
                 controllerNodeProvider,
                 config.controllerSocketTimeoutMs(),
@@ -89,13 +91,18 @@ public class NodeToControllerChannelManagerImpl implements NodeToControllerChann
         );
     }
 
-    private KafkaClient buildNetworkClient(ControllerInformation controllerInfo) {
+    private KafkaClient buildNetworkClient() {
+        ListenerName listenerName = new ListenerName(config.controllerListenerNames().get(0));
+        SecurityProtocol securityProtocol = Optional.ofNullable(config.effectiveListenerSecurityProtocolMap().get(listenerName))
+            .orElseGet(() -> SecurityProtocol.forName(listenerName.value()));
+        String saslMechanism = config.getString(KRaftConfigs.SASL_MECHANISM_CONTROLLER_PROTOCOL_CONFIG);
+
         ChannelBuilder channelBuilder = ChannelBuilders.clientChannelBuilder(
-                controllerInfo.securityProtocol(),
+                securityProtocol,
                 JaasContext.Type.SERVER,
                 config,
-                controllerInfo.listenerName(),
-                controllerInfo.saslMechanism(),
+                listenerName,
+                saslMechanism,
                 time,
                 logContext
         );

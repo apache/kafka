@@ -24,7 +24,6 @@ import org.apache.kafka.common.Node;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.message.BrokerRegistrationRequestData;
 import org.apache.kafka.common.metrics.Metrics;
-import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AbstractRequest;
 import org.apache.kafka.common.requests.AbstractResponse;
@@ -210,36 +209,15 @@ class BrokerRegistrationRequestTest {
     }
 
     record TestControllerNodeProvider(ClusterInstance clusterInstance)
-            implements Supplier<ControllerInformation> {
+            implements Supplier<Optional<Node>> {
 
-        public Optional<Node> node() {
+        @Override
+        public Optional<Node> get() {
             return Optional.of(new Node(
                     clusterInstance.controllers().keySet().iterator().next(),
                     "127.0.0.1",
                     clusterInstance.controllerBoundPorts().get(0)
             ));
-        }
-        
-        public ListenerName listenerName() {
-            return clusterInstance.controllerListenerName();
-        }
-
-        public SecurityProtocol securityProtocol() {
-            return SecurityProtocol.PLAINTEXT;
-        }
-
-        public String saslMechanism() {
-            return "";
-        }
-
-        @Override
-        public ControllerInformation get() {
-            return new ControllerInformation(
-                    node(),
-                    listenerName(),
-                    securityProtocol(),
-                    saslMechanism()
-            );
         }
     }
 }
