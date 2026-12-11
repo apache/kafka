@@ -16,7 +16,6 @@
  */
 package org.apache.kafka.clients.consumer.internals;
 
-import org.apache.kafka.clients.consumer.CloseOptions;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
 import org.apache.kafka.clients.consumer.internals.events.BackgroundEventHandler;
@@ -45,7 +44,6 @@ import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 
-import static org.apache.kafka.clients.consumer.CloseOptions.GroupMembershipOperation.DEFAULT;
 import static org.apache.kafka.clients.consumer.CloseOptions.GroupMembershipOperation.LEAVE_GROUP;
 import static org.apache.kafka.clients.consumer.CloseOptions.GroupMembershipOperation.REMAIN_IN_GROUP;
 import static org.apache.kafka.clients.consumer.internals.ConsumerRebalanceListenerMethodName.ON_PARTITIONS_ASSIGNED;
@@ -407,6 +405,17 @@ public class ConsumerMembershipManager extends AbstractMembershipManager<Consume
     }
 
     /**
+     * Returns true if the leave heartbeat should be skipped: only when the member is dynamic
+     * (no group instance ID) and the operation is REMAIN_IN_GROUP. Static members send a leave
+     * heartbeat with epoch -2 for DEFAULT or REMAIN_IN_GROUP so the broker can hold the assignment,
+     * or epoch -1 for LEAVE_GROUP to leave permanently.
+     */
+    @Override
+    protected boolean shouldSkipLeaveHeartbeat() {
+        return leaveGroupOperation() == REMAIN_IN_GROUP && groupInstanceId().isEmpty();
+    }
+
+    /**
      * Log partitions being revoked that were already paused, since the pause flag will be
      * effectively lost.
      */
@@ -416,27 +425,6 @@ public class ConsumerMembershipManager extends AbstractMembershipManager<Consume
         if (!revokePausedPartitions.isEmpty()) {
             log.info("The pause flag in partitions {} will be removed due to revocation.", revokePausedPartitions);
         }
-    }
-
-    @Override
-    public boolean isLeavingGroup() {
-        CloseOptions.GroupMembershipOperation leaveGroupOperation = leaveGroupOperation();
-        if (REMAIN_IN_GROUP == leaveGroupOperation && groupInstanceId.isEmpty()) {
-            return false;
-        }
-
-        MemberState state = state();
-        boolean isLeavingState = state == MemberState.PREPARE_LEAVING || state == MemberState.LEAVING;
-
-        // Default operation: both static and dynamic consumers will send a leave heartbeat
-        boolean hasLeaveOperation = DEFAULT == leaveGroupOperation ||
-            // Leave operation: both static and dynamic consumers will send a leave heartbeat
-            LEAVE_GROUP == leaveGroupOperation ||
-            // Remain in group: static consumers will send a leave heartbeat with -2 epoch to reflect that a member using the given
-            // instance id decided to leave the group and would be back within the session timeout.
-            groupInstanceId().isPresent();
-
-        return isLeavingState && hasLeaveOperation;
     }
 
     /**
