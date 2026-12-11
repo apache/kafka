@@ -250,8 +250,16 @@ public final class Utils {
             } else if (ch <= 0x7FF) {
                 count += 2;
             } else if (Character.isHighSurrogate(ch)) {
-                count += 4;
-                ++i;
+                if (i + 1 < len && Character.isLowSurrogate(s.charAt(i + 1))) {
+                    count += 4;
+                    ++i;
+                } else {
+                    // unpaired high surrogate is encoded as the replacement byte '?'
+                    count++;
+                }
+            } else if (Character.isLowSurrogate(ch)) {
+                // unpaired low surrogate is encoded as the replacement byte '?'
+                count++;
             } else {
                 count += 3;
             }

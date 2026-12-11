@@ -367,6 +367,27 @@ public class UtilsTest {
     }
 
     @Test
+    public void utf8LengthMatchesEncodedLength() {
+        String[] inputs = {
+            "",
+            "abc",
+            "A\u00ea\u00f1\u00fcC",
+            "\u20ac",
+            "\uD83D\uDE00",             // valid surrogate pair
+            "a\uD83D\uDE00b",
+            "\uD800",                    // unpaired high surrogate at end
+            "\uD800a",                   // unpaired high surrogate followed by a non-surrogate
+            "\uD800\uD800\uDC00",      // unpaired high surrogate followed by a valid pair
+            "\uDC00",                    // unpaired low surrogate
+            "\uDC00\uD800"              // low surrogate followed by high surrogate
+        };
+        for (String input : inputs) {
+            assertEquals(input.getBytes(StandardCharsets.UTF_8).length, Utils.utf8Length(input),
+                "Unexpected UTF-8 length for input with code units " + input.chars().boxed().collect(Collectors.toList()));
+        }
+    }
+
+    @Test
     public void utf8ByteBufferSerde() {
         doTestUtf8ByteBuffer(ByteBuffer.allocate(20));
         doTestUtf8ByteBuffer(ByteBuffer.allocateDirect(20));
