@@ -346,6 +346,8 @@ public class StreamThread extends Thread implements ProcessingThread {
     private long now;
     private long lastPollMs;
     private long lastCommitMs;
+    // the time spent on commits between the punctuations of two tasks, since the punctuations of the current iteration began
+    private long commitLatencyBetweenPunctuations;
     private boolean processingPausedForUncommittedBytes = false;
     private long lastPurgeMs;
     private long lastPartitionAssignedMs = -1L;
@@ -1342,7 +1344,7 @@ public class StreamThread extends Thread implements ProcessingThread {
 
             /*
              * Within an iteration, after processing up to N (N initialized as 1 upon start up) records for each applicable tasks, check the current time:
-             *  1. If it is time to punctuate, do it;
+             *  1. If it is time to punctuate, do it; with exactly-once, also commit between the punctuations of two tasks if it is time to commit;
              *  2. If it is time to commit, do it, this should be after 1) since punctuate may trigger commit;
              *  3. If there's no records processed, end the current iteration immediately;
              *  4. If we are close to consumer's next poll deadline, end the current iteration immediately;
@@ -1386,10 +1388,15 @@ public class StreamThread extends Thread implements ProcessingThread {
                           processed,
                           numIterations);
 
-                final int punctuated = processingPaused ? 0 : taskManager.punctuate();
+                final long beforePunctuateMs = now;
+                commitLatencyBetweenPunctuations = 0L;
+                final int punctuated = processingPaused ? 0 : taskManager.punctuate(this::maybeCommitBetweenPunctuations);
                 totalPunctuatorsSinceLastSummary += punctuated;
-                final long punctuateLatency = advanceNowAndComputeLatency();
+                now = time.milliseconds();
+                // the commits between punctuations count as commit latency, not as punctuate latency
+                final long punctuateLatency = Math.max(now - beforePunctuateMs - commitLatencyBetweenPunctuations, 0);
                 totalPunctuateLatency += punctuateLatency;
+                totalCommitLatency += commitLatencyBetweenPunctuations;
                 if (punctuated > 0) {
                     punctuateSensor.record(punctuateLatency / (double) punctuated, now);
                 }
@@ -1400,15 +1407,7 @@ public class StreamThread extends Thread implements ProcessingThread {
                 final int committed = maybeCommit();
                 final long commitLatency = Math.max(now - beforeCommitMs, 0);
                 totalCommitLatency += commitLatency;
-                if (committed > 0) {
-                    totalCommittedSinceLastSummary += committed;
-                    commitSensor.record(commitLatency / (double) committed, now);
-
-                    if (log.isDebugEnabled()) {
-                        log.debug("Committed all active tasks {} and standby tasks {} in {}ms",
-                            taskManager.activeRunningTaskIds(), taskManager.standbyTaskIds(), commitLatency);
-                    }
-                }
+                recordCommit(committed, commitLatency);
 
                 if (processed == 0) {
                     // if there are no records to be processed, exit after punctuate / commit
@@ -1937,6 +1936,40 @@ public class StreamThread extends Thread implements ProcessingThread {
     }
 
     /**
+     * Under exactly-once, the punctuators of all tasks write to one transaction, so a commit that is due must not
+     * wait until every task has punctuated. At-least-once has no transaction that can time out, and keeps committing
+     * after all tasks have punctuated.
+     */
+    private void maybeCommitBetweenPunctuations() {
+        // while a rebalance is in progress no commit is possible, and one attempt after all punctuations is enough
+        if (!eosEnabled || taskManager.rebalanceInProgress()) {
+            return;
+        }
+
+        final long beforeCommitMs = time.milliseconds();
+        if (beforeCommitMs - lastCommitMs > commitTimeMs) {
+            now = beforeCommitMs;
+            // only the commit runs earlier, the purge of the repartition topics stays after all punctuations
+            final int committed = maybeCommitTasks();
+            final long commitLatency = Math.max(now - beforeCommitMs, 0);
+            commitLatencyBetweenPunctuations += commitLatency;
+            recordCommit(committed, commitLatency);
+        }
+    }
+
+    private void recordCommit(final int committed, final long commitLatency) {
+        if (committed > 0) {
+            totalCommittedSinceLastSummary += committed;
+            commitSensor.record(commitLatency / (double) committed, now);
+
+            if (log.isDebugEnabled()) {
+                log.debug("Committed all active tasks {} and standby tasks {} in {}ms",
+                    taskManager.activeRunningTaskIds(), taskManager.standbyTaskIds(), commitLatency);
+            }
+        }
+    }
+
+    /**
      * Try to commit all active tasks owned by this thread.
      *
      * @throws TaskMigratedException if committing offsets failed (non-EOS)
@@ -1944,6 +1977,18 @@ public class StreamThread extends Thread implements ProcessingThread {
      */
     // visible for testing
     int maybeCommit() {
+        final int committed = maybeCommitTasks();
+
+        if ((now - lastPurgeMs) > purgeTimeMs) {
+            // try to purge the committed records for repartition topics if possible
+            taskManager.maybePurgeCommittedRecords();
+            lastPurgeMs = now;
+        }
+
+        return committed;
+    }
+
+    private int maybeCommitTasks() {
         final int committed;
         if (now - lastCommitMs > commitTimeMs || shouldCommitDueToUncommittedBytes()) {
             if (log.isDebugEnabled()) {
@@ -1967,12 +2012,6 @@ public class StreamThread extends Thread implements ProcessingThread {
             }
         } else {
             committed = taskManager.maybeCommitActiveTasksPerUserRequested();
-        }
-
-        if ((now - lastPurgeMs) > purgeTimeMs) {
-            // try to purge the committed records for repartition topics if possible
-            taskManager.maybePurgeCommittedRecords();
-            lastPurgeMs = now;
         }
 
         return committed;

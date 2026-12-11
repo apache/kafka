@@ -231,12 +231,14 @@ public class TaskExecutor {
     }
 
     /**
+     * @param afterTaskPunctuated called after each task that ran at least one punctuator
      * @throws TaskMigratedException if the task producer got fenced (EOS only)
      */
-    int punctuate() {
+    int punctuate(final Runnable afterTaskPunctuated) {
         int punctuated = 0;
 
         for (final StreamTask task : tasks.activeInitializedTasks()) {
+            final int punctuatedBeforeTask = punctuated;
             try {
                 if (executionMetadata.canPunctuateTask(task)) {
                     if (task.maybePunctuateStreamTime()) {
@@ -257,6 +259,10 @@ public class TaskExecutor {
             } catch (final KafkaException e) {
                 log.error("Failed to punctuate stream task {} due to the following error:", task.id(), e);
                 throw new StreamsException(e, task.id());
+            }
+
+            if (punctuated > punctuatedBeforeTask) {
+                afterTaskPunctuated.run();
             }
         }
 

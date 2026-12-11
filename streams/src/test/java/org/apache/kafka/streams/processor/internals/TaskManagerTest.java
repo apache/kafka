@@ -5045,7 +5045,7 @@ public class TaskManagerTest {
 
         final TaskManager taskManager = setUpTaskManager(ProcessingMode.AT_LEAST_ONCE, tasks);
 
-        assertThrows(TaskMigratedException.class, taskManager::punctuate);
+        assertThrows(TaskMigratedException.class, () -> taskManager.punctuate(() -> { }));
     }
 
     @Test
@@ -5062,7 +5062,7 @@ public class TaskManagerTest {
 
         final TaskManager taskManager = setUpTaskManager(ProcessingMode.AT_LEAST_ONCE, tasks);
 
-        assertThrows(KafkaException.class, taskManager::punctuate);
+        assertThrows(KafkaException.class, () -> taskManager.punctuate(() -> { }));
     }
 
     @Test
@@ -5081,7 +5081,7 @@ public class TaskManagerTest {
         final TaskManager taskManager = setUpTaskManager(ProcessingMode.AT_LEAST_ONCE, tasks);
 
         // one for stream and one for system time
-        assertEquals(2, taskManager.punctuate());
+        assertEquals(2, taskManager.punctuate(() -> { }));
 
         verify(task00).maybePunctuateStreamTime();
         verify(task00).maybePunctuateSystemTime();

@@ -2127,10 +2127,11 @@ public class TaskManager {
     }
 
     /**
+     * @param afterTaskPunctuated called after each task that ran at least one punctuator
      * @throws TaskMigratedException if the task producer got fenced (EOS only)
      */
-    int punctuate() {
-        return  taskExecutor.punctuate();
+    int punctuate(final Runnable afterTaskPunctuated) {
+        return taskExecutor.punctuate(afterTaskPunctuated);
     }
 
     void maybePurgeCommittedRecords() {

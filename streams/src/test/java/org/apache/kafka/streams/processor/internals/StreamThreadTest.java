@@ -711,7 +711,7 @@ public class StreamThreadTest {
         verify(mainConsumer).poll(Mockito.any());
         verify(taskManager).commit(Mockito.any());
         verify(taskManager, never()).process(Mockito.anyInt(), Mockito.any());
-        verify(taskManager, never()).punctuate();
+        verify(taskManager, never()).punctuate(any());
     }
 
     @Test
@@ -747,11 +747,11 @@ public class StreamThreadTest {
         rebalanceInProgress.set(false);
         thread.runOnceWithoutProcessingThreads();
         verify(taskManager, never()).process(Mockito.anyInt(), Mockito.any());
-        verify(taskManager, never()).punctuate();
+        verify(taskManager, never()).punctuate(any());
 
         thread.runOnceWithoutProcessingThreads();
         verify(taskManager).process(Mockito.anyInt(), Mockito.any());
-        verify(taskManager).punctuate();
+        verify(taskManager).punctuate(any());
     }
 
     @Test
@@ -869,7 +869,7 @@ public class StreamThreadTest {
         verify(mainConsumer).poll(Mockito.any());
         verify(taskManager).commit(Mockito.any());
         verify(taskManager, never()).process(Mockito.anyInt(), Mockito.any());
-        verify(taskManager, never()).punctuate();
+        verify(taskManager, never()).punctuate(any());
     }
 
     @Test
@@ -892,7 +892,7 @@ public class StreamThreadTest {
         thread.runOnceWithoutProcessingThreads();
 
         verify(taskManager).process(Mockito.anyInt(), Mockito.any());
-        verify(taskManager).punctuate();
+        verify(taskManager).punctuate(any());
     }
 
     @Test
@@ -1580,6 +1580,124 @@ public class StreamThreadTest {
         thread.setNow(mockTime.milliseconds());
         thread.maybeCommit();
         assertTrue(committed.get());
+    }
+
+    @Test
+    public void shouldCommitBetweenPunctuationsAfterCommitIntervalWithEos() {
+        final long commitInterval = 100L;
+
+        assertEquals(
+            List.of("punctuate", "commit", "punctuate", "commit", "purge"),
+            runIterationWithTwoPunctuatingTasks(mockTaskManager(), true, commitInterval, 0L, commitInterval + 1, commitInterval + 1)
+        );
+    }
+
+    @Test
+    public void shouldNotCommitBetweenPunctuationsBeforeCommitIntervalWithEos() {
+        final long commitInterval = 100L;
+
+        // the work of the first task stays uncommitted for the commit interval plus the punctuation of the second task
+        assertEquals(
+            List.of("punctuate", "punctuate", "commit", "purge"),
+            runIterationWithTwoPunctuatingTasks(mockTaskManager(), true, commitInterval, 0L, commitInterval, 10 * commitInterval)
+        );
+    }
+
+    @Test
+    public void shouldNotCommitBetweenPunctuationsWithAlos() {
+        final long commitInterval = 100L;
+
+        assertEquals(
+            List.of("punctuate", "punctuate", "commit", "purge"),
+            runIterationWithTwoPunctuatingTasks(mockTaskManager(), false, commitInterval, 0L, commitInterval + 1, commitInterval + 1)
+        );
+    }
+
+    @Test
+    public void shouldNotCommitBetweenPunctuationsWhileRebalanceInProgress() {
+        final long commitInterval = 100L;
+        final TaskManager taskManager = mockTaskManager();
+        when(taskManager.rebalanceInProgress()).thenReturn(true);
+
+        assertEquals(
+            List.of("punctuate", "punctuate", "commit", "purge"),
+            runIterationWithTwoPunctuatingTasks(taskManager, true, commitInterval, 0L, commitInterval + 1, commitInterval + 1)
+        );
+    }
+
+    @Test
+    public void shouldRecordCommitsBetweenPunctuationsAsCommitLatency() {
+        final long commitInterval = 100L;
+        final long commitLatency = 10L;
+        final long punctuationLatency = commitInterval + 1;
+
+        runIterationWithTwoPunctuatingTasks(mockTaskManager(), true, commitInterval, commitLatency, punctuationLatency, punctuationLatency);
+
+        final Map<String, String> threadTags = Map.of("thread-id", CLIENT_ID);
+        assertEquals(
+            (double) punctuationLatency,
+            metrics.metrics().get(new MetricName("punctuate-latency-avg", "stream-thread-metrics", "", threadTags)).metricValue()
+        );
+        assertEquals(
+            (double) commitLatency,
+            metrics.metrics().get(new MetricName("commit-latency-avg", "stream-thread-metrics", "", threadTags)).metricValue()
+        );
+    }
+
+    /**
+     * Runs one iteration in which two tasks punctuate one after the other. A commit and a purge of the repartition
+     * topics are due after the same interval.
+     *
+     * @return the punctuations, the calls of {@link TaskManager#commit(Collection)} and the purges in the order they happened
+     */
+    private List<String> runIterationWithTwoPunctuatingTasks(final TaskManager taskManager,
+                                                             final boolean eosEnabled,
+                                                             final long commitIntervalMs,
+                                                             final long commitLatencyMs,
+                                                             final long firstPunctuationMs,
+                                                             final long secondPunctuationMs) {
+        final Properties props = configProps(eosEnabled, false);
+        props.setProperty(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, Long.toString(commitIntervalMs));
+        props.setProperty(StreamsConfig.REPARTITION_PURGE_INTERVAL_MS_CONFIG, Long.toString(commitIntervalMs));
+        final StreamsConfig config = new StreamsConfig(props);
+        when(mainConsumer.poll(Mockito.any())).thenReturn(ConsumerRecords.empty());
+        final ConsumerGroupMetadata consumerGroupMetadata = mock(ConsumerGroupMetadata.class);
+        when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
+        when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
+
+        final List<String> events = new ArrayList<>();
+        when(taskManager.commit(Mockito.any())).thenAnswer(invocation -> {
+            events.add("commit");
+            mockTime.sleep(commitLatencyMs);
+            return 1;
+        });
+        doAnswer(invocation -> {
+            events.add("purge");
+            return null;
+        }).when(taskManager).maybePurgeCommittedRecords();
+        when(taskManager.punctuate(any())).thenAnswer(invocation -> {
+            final Runnable afterTaskPunctuated = invocation.getArgument(0);
+            for (final long punctuationMs : List.of(firstPunctuationMs, secondPunctuationMs)) {
+                mockTime.sleep(punctuationMs);
+                events.add("punctuate");
+                afterTaskPunctuated.run();
+            }
+            return 2;
+        });
+
+        final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
+        topologyMetadata.buildAndRewriteTopology();
+        thread = buildStreamThread(mainConsumer, taskManager, config, topologyMetadata);
+        thread.setState(State.STARTING);
+        thread.setState(State.PARTITIONS_ASSIGNED);
+        // start the commit interval and the purge interval now
+        thread.setNow(mockTime.milliseconds());
+        thread.maybeCommit();
+        events.clear();
+
+        thread.runOnceWithoutProcessingThreads();
+
+        return events;
     }
 
     @ParameterizedTest
