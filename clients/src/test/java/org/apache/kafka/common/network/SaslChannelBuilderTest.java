@@ -18,6 +18,7 @@ package org.apache.kafka.common.network;
 
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.config.ConfigDef;
+import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.config.SslConfigs;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
@@ -45,12 +46,16 @@ import org.ietf.jgss.GSSName;
 import org.ietf.jgss.Oid;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.lang.reflect.Field;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Function;
 
@@ -59,7 +64,9 @@ import javax.security.auth.callback.CallbackHandler;
 import javax.security.auth.login.LoginException;
 import javax.security.auth.spi.LoginModule;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -216,28 +223,99 @@ public class SaslChannelBuilderTest {
         return channelBuilder;
     }
 
+    @ParameterizedTest
+    @CsvSource({"plain, PLAIN", "scram-sha-256, SCRAM-SHA-256", "oauthbearer, OAUTHBEARER", "gssapi, GSSAPI"})
+    public void testClientConfigureFailsFastForMechanismWithWrongCase(String mechanism, String expectedMechanism) {
+        SaslChannelBuilder builder = createChannelBuilder(SecurityProtocol.SASL_PLAINTEXT, mechanism, loginModuleFor(expectedMechanism));
+        KafkaException exception = assertThrows(KafkaException.class, () -> builder.configure(new HashMap<>()));
+        ConfigException cause = assertInstanceOf(ConfigException.class, exception.getCause());
+        assertTrue(cause.getMessage().contains("Did you mean '" + expectedMechanism + "'?"), cause.getMessage());
+        // Validation happens before any login manager is acquired
+        assertTrue(builder.loginManagers().isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"gssapi", "plain", "Plain", "scram-sha-256", "scram-sha-512", "oauthbearer", "OAuthBearer"})
+    public void testValidateClientSaslMechanismRejectsBuiltInMechanismWithWrongCase(String mechanism) {
+        String expected = mechanism.toUpperCase(Locale.ROOT);
+        ConfigException exception = assertThrows(ConfigException.class,
+            () -> SaslChannelBuilder.validateClientSaslMechanism(mechanism));
+        assertTrue(exception.getMessage().contains("Did you mean '" + expected + "'?"), exception.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"GSSAPI", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512", "OAUTHBEARER"})
+    public void testValidateClientSaslMechanismAcceptsBuiltInMechanismWithExactCase(String mechanism) {
+        assertDoesNotThrow(() -> SaslChannelBuilder.validateClientSaslMechanism(mechanism));
+    }
+
+    @Test
+    public void testClientConfigureDoesNotValidateCustomMechanism() {
+        assertDoesNotThrow(() -> SaslChannelBuilder.validateClientSaslMechanism("CUSTOM-MECHANISM"));
+        SaslChannelBuilder builder = createChannelBuilder(SecurityProtocol.SASL_PLAINTEXT, "CUSTOM-MECHANISM", PlainLoginModule.class);
+        builder.configure(new HashMap<>());
+        assertNotNull(builder.loginManagers().get("CUSTOM-MECHANISM"));
+        builder.close();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"plain, PLAIN", "scram-sha-256, SCRAM-SHA-256", "oauthbearer, OAUTHBEARER", "gssapi, GSSAPI"})
+    public void testServerConfigureFailsFastForMechanismWithWrongCase(String mechanism, String expectedMechanism) {
+        SaslChannelBuilder builder = createServerChannelBuilder(SecurityProtocol.SASL_PLAINTEXT, mechanism,
+            loginModuleFor(expectedMechanism));
+        Map<String, Object> configs = new HashMap<>(new TestSecurityConfig(new HashMap<>()).values());
+        configs.put(BrokerSecurityConfigs.SASL_ENABLED_MECHANISMS_CONFIG, List.of(mechanism));
+        KafkaException exception = assertThrows(KafkaException.class, () -> builder.configure(configs));
+        ConfigException cause = assertInstanceOf(ConfigException.class, exception.getCause());
+        assertTrue(cause.getMessage().contains("Did you mean '" + expectedMechanism + "'?"), cause.getMessage());
+        // Validation happens before any login manager is acquired
+        assertTrue(builder.loginManagers().isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"gssapi", "plain", "Plain", "scram-sha-256", "scram-sha-512", "oauthbearer", "OAuthBearer"})
+    public void testValidateServerSaslMechanismsRejectsBuiltInMechanismWithWrongCase(String mechanism) {
+        String expected = mechanism.toUpperCase(Locale.ROOT);
+        ConfigException exception = assertThrows(ConfigException.class,
+            () -> SaslChannelBuilder.validateServerSaslMechanisms(List.of(mechanism)));
+        assertTrue(exception.getMessage().contains("Did you mean '" + expected + "'?"), exception.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"GSSAPI", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512", "OAUTHBEARER"})
+    public void testValidateServerSaslMechanismsAcceptsBuiltInMechanismWithExactCase(String mechanism) {
+        assertDoesNotThrow(() -> SaslChannelBuilder.validateServerSaslMechanisms(List.of(mechanism)));
+    }
+
+    @Test
+    public void testValidateServerSaslMechanismsDoesNotValidateCustomMechanism() {
+        assertDoesNotThrow(() -> SaslChannelBuilder.validateServerSaslMechanisms(List.of("CUSTOM-MECHANISM")));
+    }
+
     private Function<Short, ApiVersionsResponse> defaultApiVersionsSupplier() {
         return version -> TestUtils.defaultApiVersionsResponse(ApiMessageType.ListenerType.BROKER);
     }
 
     private SaslChannelBuilder createChannelBuilder(SecurityProtocol securityProtocol, String saslMechanism) {
-        Class<?> loginModule;
+        return createChannelBuilder(securityProtocol, saslMechanism, loginModuleFor(saslMechanism));
+    }
+
+    private static Class<?> loginModuleFor(String saslMechanism) {
         switch (saslMechanism) {
             case "PLAIN":
-                loginModule = PlainLoginModule.class;
-                break;
+                return PlainLoginModule.class;
             case "SCRAM-SHA-256":
-                loginModule = ScramLoginModule.class;
-                break;
+                return ScramLoginModule.class;
             case "OAUTHBEARER":
-                loginModule = OAuthBearerLoginModule.class;
-                break;
+                return OAuthBearerLoginModule.class;
             case "GSSAPI":
-                loginModule = TestGssapiLoginModule.class;
-                break;
+                return TestGssapiLoginModule.class;
             default:
                 throw new IllegalArgumentException("Unsupported SASL mechanism " + saslMechanism);
         }
+    }
+
+    private SaslChannelBuilder createChannelBuilder(SecurityProtocol securityProtocol, String saslMechanism, Class<?> loginModule) {
         TestJaasConfig jaasConfig = new TestJaasConfig();
         jaasConfig.addEntry("jaasContext", loginModule.getName(), new HashMap<>());
         JaasContext jaasContext = new JaasContext("jaasContext", JaasContext.Type.SERVER, jaasConfig, null);
@@ -245,6 +323,17 @@ public class SaslChannelBuilderTest {
         return new SaslChannelBuilder(ConnectionMode.CLIENT, jaasContexts, securityProtocol, new ListenerName(saslMechanism),
                 false, saslMechanism, null,
                 null, null, Time.SYSTEM, new LogContext(), defaultApiVersionsSupplier(), true);
+    }
+
+    private SaslChannelBuilder createServerChannelBuilder(SecurityProtocol securityProtocol, String saslMechanism,
+                                                          Class<?> loginModule) {
+        TestJaasConfig jaasConfig = new TestJaasConfig();
+        jaasConfig.addEntry("jaasContext", loginModule.getName(), new HashMap<>());
+        JaasContext jaasContext = new JaasContext("jaasContext", JaasContext.Type.SERVER, jaasConfig, null);
+        Map<String, JaasContext> jaasContexts = Collections.singletonMap(saslMechanism, jaasContext);
+        return new SaslChannelBuilder(ConnectionMode.SERVER, jaasContexts, securityProtocol, new ListenerName(saslMechanism),
+                false, saslMechanism, null,
+                null, null, Time.SYSTEM, new LogContext(), defaultApiVersionsSupplier());
     }
 
     public static final class TestGssapiLoginModule implements LoginModule {

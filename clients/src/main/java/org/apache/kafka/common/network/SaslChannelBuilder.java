@@ -71,12 +71,20 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import javax.security.auth.Subject;
 import javax.security.auth.kerberos.KerberosPrincipal;
 
 public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurable {
     static final String GSS_NATIVE_PROP = "sun.security.jgss.native";
+
+    // SASL mechanisms supported by Kafka out of the box. Used to detect a mechanism configured with the wrong case.
+    private static final Set<String> BUILT_IN_SASL_MECHANISMS = Stream.concat(
+            Stream.of(SaslConfigs.GSSAPI_MECHANISM, PlainSaslServer.PLAIN_MECHANISM, OAuthBearerLoginModule.OAUTHBEARER_MECHANISM),
+            ScramMechanism.mechanismNames().stream())
+        .collect(Collectors.toUnmodifiableSet());
 
     private final SecurityProtocol securityProtocol;
     private final ListenerName listenerName;
@@ -144,10 +152,15 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
         try {
             this.configs = configs;
             if (connectionMode == ConnectionMode.SERVER) {
+                // The configs passed to the channel builder have listener-prefixed values resolved,
+                // so this also validates listener.name.<listener>.sasl.enabled.mechanisms.
+                validateServerSaslMechanisms((List<String>) configs.get(BrokerSecurityConfigs.SASL_ENABLED_MECHANISMS_CONFIG));
                 createServerCallbackHandlers(configs);
                 createConnectionsMaxReauthMsMap(configs);
-            } else
+            } else {
+                validateClientSaslMechanism(clientSaslMechanism);
                 createClientCallbackHandler(configs);
+            }
             for (Map.Entry<String, AuthenticateCallbackHandler> entry : saslCallbackHandlers.entrySet()) {
                 String mechanism = entry.getKey();
                 entry.getValue().configure(configs, mechanism, jaasContexts.get(mechanism).configurationEntries());
@@ -184,6 +197,39 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
         } catch (Throwable e) {
             close();
             throw new KafkaException(e);
+        }
+    }
+
+    /**
+     * Fails fast if the client is configured with a built-in SASL mechanism using the wrong case, for example
+     * {@code sasl.mechanism=plain} instead of {@code PLAIN}. SASL mechanism names are case-sensitive, so without this
+     * check the client would fail to create a channel on every connection attempt and keep retrying without a clear error.
+     * Package-private for testing.
+     */
+    static void validateClientSaslMechanism(String saslMechanism) {
+        validateSaslMechanism(SaslConfigs.SASL_MECHANISM, saslMechanism);
+    }
+
+    /**
+     * Fails fast if the broker enables a built-in SASL mechanism using the wrong case, for example
+     * {@code sasl.enabled.mechanisms=plain} instead of {@code PLAIN}. SASL mechanism names are case-sensitive, so
+     * without this check the broker would start successfully and clients configured with the correct name would only
+     * fail authentication later. Package-private for testing.
+     */
+    static void validateServerSaslMechanisms(List<String> saslMechanisms) {
+        if (saslMechanisms == null)
+            return;
+        for (String saslMechanism : saslMechanisms)
+            validateSaslMechanism(BrokerSecurityConfigs.SASL_ENABLED_MECHANISMS_CONFIG, saslMechanism);
+    }
+
+    private static void validateSaslMechanism(String configName, String saslMechanism) {
+        if (BUILT_IN_SASL_MECHANISMS.contains(saslMechanism))
+            return;
+        for (String builtInMechanism : BUILT_IN_SASL_MECHANISMS) {
+            if (builtInMechanism.equalsIgnoreCase(saslMechanism))
+                throw new ConfigException(configName, saslMechanism,
+                    "SASL mechanism names are case-sensitive. Did you mean '" + builtInMechanism + "'?");
         }
     }
 
