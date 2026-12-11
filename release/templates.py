@@ -396,7 +396,7 @@ def _patch_release_blog_body(release_version, previous_version, num_commits, con
     major, minor, _ = release_version.split(".")
     docs_slot = f"{major}{minor}"
     upgrade_anchor = release_version.replace(".", "")
-    return f"""We are proud to announce the release of Apache Kafka {release_version}. This is a bugfix release that fixes around <!-- TODO: number of issues --> issues since the {previous_version} release, most notably <!-- TODO: most notable fixes -->. For a full list of changes, be sure to check the [release notes](https://downloads.apache.org/kafka/{release_version}/RELEASE_NOTES.html).
+    return f"""We are proud to announce the release of Apache Kafka {release_version}. This is a bugfix release that fixes around <!-- TODO: number of issues --> issues since the {previous_version} release, most notably <!-- TODO: most notable fixes -->. For a full list of changes, be sure to check the [release notes](https://archive.apache.org/dist/kafka/{release_version}/RELEASE_NOTES.html).
 
 See the [Upgrading to {release_version}](https://kafka.apache.org/{docs_slot}/getting-started/upgrade/#upgrading-to-{upgrade_anchor}) section in the documentation for the list of notable changes and detailed upgrade steps.
 
