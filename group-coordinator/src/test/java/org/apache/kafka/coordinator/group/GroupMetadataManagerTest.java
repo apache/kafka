@@ -20928,6 +20928,110 @@ public class GroupMetadataManagerTest {
         );
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testClassicGroupSyncToConsumerGroupAfterUpgrade(boolean offloadAssignor) throws Exception {
+        String groupId = "group-id";
+        String memberId1 = "member-id-1";
+        String memberId2 = "member-id-2";
+        String memberId3 = "member-id-3";
+        Uuid fooTopicId = Uuid.randomUuid();
+        String fooTopicName = "foo";
+
+        MockPartitionAssignor assignor = new MockPartitionAssignor("range");
+        assignor.prepareGroupAssignment(new GroupAssignment(Map.of(
+            memberId1, new MemberAssignmentImpl(Map.of()),
+            memberId2, new MemberAssignmentImpl(Map.of()),
+            memberId3, new MemberAssignmentImpl(mkAssignment(mkTopicAssignment(fooTopicId, 0)))
+        )));
+
+        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
+            .addTopic(fooTopicId, fooTopicName, 1)
+            .buildCoordinatorMetadataImage();
+
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, ConsumerGroupMigrationPolicy.UPGRADE.toString())
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, offloadAssignor)
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNORS_CONFIG, List.of(assignor))
+            .withMetadataImage(metadataImage)
+            .build();
+
+        // Member 1 lists "range" first and member 2 only lists "cooperative-sticky". The first
+        // protocol of each member subscribes to foo.
+        JoinGroupRequestProtocolCollection protocols1 = GroupMetadataManagerTestContext.toProtocols("range", "cooperative-sticky");
+        JoinGroupRequestProtocolCollection protocols2 = GroupMetadataManagerTestContext.toProtocols("cooperative-sticky");
+
+        // The classic group completes its join phase on "cooperative-sticky", the only protocol
+        // that both members list, and names it in the JoinGroup responses of the members.
+        ClassicGroup group = context.createClassicGroup(groupId);
+        group.add(
+            new ClassicGroupMember(
+                memberId1,
+                Optional.empty(),
+                "client-id",
+                "client-host",
+                10000,
+                5000,
+                "consumer",
+                protocols1,
+                new byte[0]
+            )
+        );
+        group.add(
+            new ClassicGroupMember(
+                memberId2,
+                Optional.empty(),
+                "client-id",
+                "client-host",
+                10000,
+                5000,
+                "consumer",
+                protocols2,
+                new byte[0]
+            )
+        );
+        group.transitionTo(PREPARING_REBALANCE);
+        group.initNextGeneration();
+        assertEquals(Optional.of("cooperative-sticky"), group.protocolName());
+        assertEquals(1, group.generationId());
+
+        // Member 3 joins with the consumer protocol and triggers the upgrade before member 1 sends
+        // its SyncGroup.
+        context.consumerGroupHeartbeat(
+            new ConsumerGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId3)
+                .setRebalanceTimeoutMs(5000)
+                .setServerAssignor("range")
+                .setSubscribedTopicNames(List.of(fooTopicName))
+                .setTopicPartitions(List.of())
+        );
+
+        // Member 1 sends its SyncGroup with the protocol of its JoinGroup response.
+        if (offloadAssignor) {
+            // The new target assignment is not installed yet, so member 1 gets its current
+            // assignment.
+            context.verifyClassicGroupSyncToConsumerGroup(
+                groupId,
+                memberId1,
+                1,
+                "cooperative-sticky",
+                ConsumerProtocol.PROTOCOL_TYPE,
+                List.of()
+            );
+        } else {
+            // The new target assignment is installed, so member 1 is asked to rejoin.
+            assertThrows(RebalanceInProgressException.class, () -> context.sendClassicGroupSync(
+                new GroupMetadataManagerTestContext.SyncGroupRequestBuilder()
+                    .withGroupId(groupId)
+                    .withMemberId(memberId1)
+                    .withGenerationId(1)
+                    .withProtocolName("cooperative-sticky")
+                    .build())
+            );
+        }
+    }
+
     @Test
     public void testClassicGroupHeartbeatToConsumerGroupMaintainsSession() throws Exception {
         String groupId = "group-id";
