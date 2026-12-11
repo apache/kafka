@@ -240,18 +240,6 @@ public class NamedCacheTest {
     }
 
     @Test
-    public void shouldReplaceDirtyKeysOnClearAfterPeak() {
-        cache.setListener(dirty -> { /* no-op */ });
-        putDirty(0, 16);
-        cache.flush();
-        final Set<Bytes> dirtyKeys = cache.dirtyKeys();
-
-        cache.clear();
-
-        assertNotSame(dirtyKeys, cache.dirtyKeys());
-    }
-
-    @Test
     public void shouldTrackDirtyKeysPeakAcrossDeletes() {
         cache.setListener(dirty -> { /* no-op */ });
         putDirty(0, 16);
