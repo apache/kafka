@@ -224,10 +224,6 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
         return listeners().stream().filter(l -> controllerListenerNames().contains(l.listener())).toList();
     }
 
-    public String saslMechanismControllerProtocol() {
-        return getString(KRaftConfigs.SASL_MECHANISM_CONTROLLER_PROTOCOL_CONFIG);
-    }
-
     public List<Endpoint> dataPlaneListeners() {
         return listeners().stream().filter(listener -> !controllerListenerNames().contains(listener.listener())).toList();
     }
@@ -245,7 +241,7 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
         for (int i = 0; i < names.size(); i++) {
             nameToEndpoint(names.get(i), i == 0, controllerAdvertisedListeners, controllerListenersValue).ifPresent(result::add);
         }
-        return result;
+        return Collections.unmodifiableList(result);
     }
 
     private Optional<Endpoint> nameToEndpoint(String name, boolean isDefault, List<Endpoint> controllerAdvertisedListeners, List<Endpoint> controllerListenersValue) {
@@ -1073,6 +1069,10 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
     public String saslMechanismMirrorAdminProtocol() {
         String configured = getString(BrokerSecurityConfigs.SASL_MECHANISM_MIRROR_ADMIN_PROTOCOL_CONFIG);
         return configured != null ? configured : saslMechanismInterBrokerProtocol();
+    }
+
+    public String saslMechanismControllerProtocol() {
+        return getString(KRaftConfigs.SASL_MECHANISM_CONTROLLER_PROTOCOL_CONFIG);
     }
 
     // ********* Fetch Configuration **********
