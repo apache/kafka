@@ -408,6 +408,8 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
 
     private final HeartbeatMetricsManager metricsManager;
 
+    private long heartbeatGeneration;
+
     private final StreamsRebalanceData streamsRebalanceData;
 
     private String lastMissingClientTagsDetail = null;
@@ -499,6 +501,8 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
                 "messages. You can address this either by increasing max.poll.interval.ms or by " +
                 "reducing the maximum size of batches returned in poll() with max.poll.records.");
 
+            // Completions from before the leave must not update the next membership's request state.
+            heartbeatGeneration++;
             membershipManager.onPollTimerExpired();
             NetworkClientDelegate.UnsentRequest leaveHeartbeat = makeHeartbeatRequestAndLogResponse(currentTimeMs);
 
@@ -663,20 +667,27 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
     }
 
     private NetworkClientDelegate.UnsentRequest makeHeartbeatRequestAndHandleResponse(final long currentTimeMs) {
+        final long requestGeneration = heartbeatGeneration;
         NetworkClientDelegate.UnsentRequest request = makeHeartbeatRequest(currentTimeMs);
         return request.whenComplete((response, exception) -> {
-            // Handle unexpected errors when processing a HB response, so that
-            // the member moves to a fatal state and the error reaches the application.
+            // Preserve latency metrics even when the heartbeat belongs to an old generation.
             final long completionTimeMs = request.handler().completionTimeMs();
             try {
                 if (response != null) {
                     metricsManager.recordRequestLatency(response.requestLatencyMs());
+                }
+                if (requestGeneration != heartbeatGeneration) {
+                    return;
+                }
+                if (response != null) {
                     onResponse((StreamsGroupHeartbeatResponse) response.responseBody(), completionTimeMs);
                 } else {
                     onFailure(exception, completionTimeMs);
                 }
             } catch (Throwable t) {
-                onUnexpectedResponseHandlingError(t, completionTimeMs);
+                if (requestGeneration == heartbeatGeneration) {
+                    onUnexpectedResponseHandlingError(t, completionTimeMs);
+                }
             }
         });
     }

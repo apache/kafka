@@ -98,6 +98,8 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
      */
     private final HeartbeatMetricsManager metricsManager;
 
+    private long heartbeatGeneration;
+
     public static final String CONSUMER_PROTOCOL_NOT_SUPPORTED_MSG = "The cluster does not support the new CONSUMER " +
         "group protocol. Set group.protocol=classic on the consumer configs to revert to the CLASSIC protocol " +
         "until the cluster is upgraded.";
@@ -179,6 +181,8 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
                 "messages. You can address this either by increasing max.poll.interval.ms or by " +
                 "reducing the maximum size of batches returned in poll() with max.poll.records.");
 
+            // Completions from before the leave must not update the next membership's request state.
+            heartbeatGeneration++;
             membershipManager().transitionToSendingLeaveGroup(true);
             NetworkClientDelegate.UnsentRequest leaveHeartbeat = makeHeartbeatRequest(currentTimeMs, true);
 
@@ -328,22 +332,28 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
         NetworkClientDelegate.UnsentRequest request = buildHeartbeatRequest();
         if (ignoreResponse)
             return logResponse(request);
-        else
-            return request.whenComplete((response, exception) -> {
-                // Handle unexpected errors when processing a HB response, so that
-                // the member moves to a fatal state and the error reaches the application.
-                long completionTimeMs = request.handler().completionTimeMs();
-                try {
-                    if (response != null) {
-                        metricsManager.recordRequestLatency(response.requestLatencyMs());
-                        onResponse((R) response.responseBody(), completionTimeMs);
-                    } else {
-                        onFailure(exception, completionTimeMs);
-                    }
-                } catch (Throwable t) {
+        final long requestGeneration = heartbeatGeneration;
+        return request.whenComplete((response, exception) -> {
+            // Preserve latency metrics even when the heartbeat belongs to an old generation.
+            final long completionTimeMs = request.handler().completionTimeMs();
+            try {
+                if (response != null) {
+                    metricsManager.recordRequestLatency(response.requestLatencyMs());
+                }
+                if (requestGeneration != heartbeatGeneration) {
+                    return;
+                }
+                if (response != null) {
+                    onResponse((R) response.responseBody(), completionTimeMs);
+                } else {
+                    onFailure(exception, completionTimeMs);
+                }
+            } catch (Throwable t) {
+                if (requestGeneration == heartbeatGeneration) {
                     onUnexpectedResponseHandlingError(t, completionTimeMs);
                 }
-            });
+            }
+        });
     }
 
     /**
