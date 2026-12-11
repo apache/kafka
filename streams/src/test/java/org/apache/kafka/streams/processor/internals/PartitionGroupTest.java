@@ -883,6 +883,44 @@ public class PartitionGroupTest {
     }
 
     @Test
+    public void shouldReportEveryEmptyPartitionBlockingProcessing() {
+        final TopicPartition partition3 = new TopicPartition(topics[0], 3);
+        final RecordQueue queue3 = new RecordQueue(
+            partition3,
+            new MockSourceNode<>(intDeserializer, intDeserializer),
+            timestampExtractor,
+            new LogAndContinueExceptionHandler(),
+            new InternalMockProcessorContext(),
+            logContext
+        );
+        final HashMap<TopicPartition, OptionalLong> lags = new HashMap<>();
+        final PartitionGroup group = new PartitionGroup(
+            logContext,
+            mkMap(
+                mkEntry(partition1, queue1),
+                mkEntry(partition2, queue2),
+                mkEntry(partition3, queue3)
+            ),
+            tp -> lags.getOrDefault(tp, OptionalLong.empty()),
+            getValueSensor(metrics, lastLatenessValue),
+            enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
+            0L
+        );
+
+        lags.put(partition1, OptionalLong.of(3L));
+        group.updateLags();
+        group.addRawRecords(partition3, List.of(new ConsumerRecord<>("topic", 3, 1L, recordKey, recordValue)));
+        // readyToProcess() stops at the first blocking partition; both must be reported
+        assertEquals(Set.of(partition1, partition2), group.emptyPartitionsBlockingProcessing());
+
+        // readyToProcess() only waits without a deadline for lag -1 or > 0
+        lags.put(partition2, OptionalLong.of(-2L));
+        group.updateLags();
+        assertEquals(Set.of(partition1), group.emptyPartitionsBlockingProcessing());
+    }
+
+    @Test
     public void shouldIdleAsSpecifiedWhenLagIsZero() {
         final PartitionGroup group = new PartitionGroup(
             logContext,
