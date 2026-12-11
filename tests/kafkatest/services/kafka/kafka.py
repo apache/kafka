@@ -1540,6 +1540,33 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
         self.logger.debug("Verify partition reassignment:")
         self.logger.debug(output)
 
+    def delete_records(self, topic, partitions, node=None):
+        """Run kafka-delete-records.sh to delete all records in the given partitions.
+        Returns {(topic, partition): low_watermark}.
+        """
+        if node is None:
+            node = self.nodes[0]
+        json_file = "/tmp/%s_delete_records.json" % str(time.time())
+        payload = {"version": 1,
+                   "partitions": [{"topic": topic, "partition": partition, "offset": -1}
+                                  for partition in partitions]}
+        json_str = json.dumps(json.dumps(payload))
+
+        cmd = fix_opts_for_new_jvm(node)
+        cmd += "echo %s > %s && " % (json_str, json_file)
+        cmd += "%s " % self.path.script("kafka-delete-records.sh", node)
+        cmd += "--bootstrap-server %s " % self.bootstrap_servers(self.security_protocol)
+        cmd += "--offset-json-file %s" % json_file
+        cmd += " && rm -f %s" % json_file
+
+        self.logger.info("Deleting records...")
+        output = self.run_cli_tool(node, cmd)
+
+        low_watermarks = {}
+        for match in re.finditer(r"partition: (\S+)-(\d+)\tlow_watermark: (\d+)", output):
+            low_watermarks[(match.group(1), int(match.group(2)))] = int(match.group(3))
+        return low_watermarks
+
     def search_data_files(self, topic, messages):
         """Check if a set of messages made it into the Kafka data files. Note that
         this method takes no account of replication. It simply looks for the
