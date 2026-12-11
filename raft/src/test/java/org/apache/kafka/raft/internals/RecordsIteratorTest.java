@@ -34,13 +34,17 @@ import org.apache.kafka.common.record.internal.DefaultRecordBatch;
 import org.apache.kafka.common.record.internal.FileRecords;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.MemoryRecordsBuilder;
+import org.apache.kafka.common.record.internal.MutableRecordBatch;
+import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.record.internal.Records;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.internals.BufferSupplier;
+import org.apache.kafka.common.utils.internals.CloseableIterator;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.raft.Batch;
 import org.apache.kafka.raft.ControlRecord;
+import org.apache.kafka.raft.KafkaRaftClient;
 import org.apache.kafka.raft.VoterSet;
 import org.apache.kafka.raft.VoterSetTest;
 import org.apache.kafka.server.common.KRaftVersion;
@@ -132,6 +136,60 @@ public final class RecordsIteratorTest {
         });
     }
 
+    @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    void testRecordLargerThanCompressedBatch(CompressionType compressionType) {
+        TestBatch<String> batch = new TestBatch<>(0, 1, 0, List.of("a".repeat(10_000)));
+        testIterator(List.of(batch), buildBatch(compressionType, batch), true);
+    }
+
+    @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    void testRecordsSpanningDecompressionChunks(CompressionType compressionType) {
+        Random random = new Random(1);
+        List<String> records = new ArrayList<>();
+        for (int i = 0; i < 500; i++) {
+            StringBuilder record = new StringBuilder();
+            while (record.length() < 1000) {
+                record.append("partition-").append(random.nextInt(100)).append('-');
+            }
+            records.add(record.toString());
+        }
+        TestBatch<String> batch = new TestBatch<>(0, 1, 0, records);
+        testIterator(List.of(batch), buildBatch(compressionType, batch), true);
+    }
+
+    @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    void testRecordLargerThanMaxRecordSize(CompressionType compressionType) {
+        int maxRecordSize = 1024;
+        TestBatch<String> batch = new TestBatch<>(0, 1, 0, List.of("a".repeat(maxRecordSize + 1)));
+        MemoryRecords records = buildBatch(compressionType, batch);
+        try (RecordsIterator<String> iterator = createIterator(records, BufferSupplier.NO_CACHING, maxRecordSize, true)) {
+            RuntimeException e = assertThrows(RuntimeException.class, iterator::next);
+            assertTrue(e.getMessage().contains("is larger than the maximum record size"), e.getMessage());
+        }
+    }
+
+    private static MemoryRecords buildBatch(CompressionType compressionType, TestBatch<String> batch) {
+        ByteBuffer buffer = ByteBuffer.allocate(1024 * 1024);
+        BatchBuilder<String> builder = new BatchBuilder<>(
+            buffer,
+            STRING_SERDE,
+            Compression.of(compressionType).build(),
+            batch.baseOffset,
+            batch.appendTimestamp,
+            batch.epoch,
+            buffer.capacity()
+        );
+        for (String record : batch.records) {
+            builder.appendRecord(record, null);
+        }
+        builder.build();
+        buffer.flip();
+        return MemoryRecords.readableRecords(buffer);
+    }
+
     @Test
     public void testFileRecordsSliceLargerThanBatchSize() throws IOException {
         // Models KafkaRaftClient reading committed records: the slice ends at the high-watermark
@@ -202,6 +260,7 @@ public final class RecordsIteratorTest {
             try (RecordsIterator<String> iterator = createIterator(
                 slice,
                 bufferSupplier,
+                Records.HEADER_SIZE_UP_TO_MAGIC,
                 true
             )) {
                 assertFalse(iterator::hasNext);
@@ -244,11 +303,13 @@ public final class RecordsIteratorTest {
         });
     }
 
-    @Test
-    public void testControlRecordIterationWithKraftVersion0() {
+    @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    public void testControlRecordIterationWithKraftVersion0(CompressionType compressionType) {
         AtomicReference<ByteBuffer> buffer = new AtomicReference<>(null);
         RecordsSnapshotWriter.Builder builder = new RecordsSnapshotWriter.Builder()
             .setTime(new MockTime())
+            .setCompression(Compression.of(compressionType).build())
             .setKraftVersion(KRaftVersion.KRAFT_VERSION_0)
             .setVoterSet(Optional.empty())
             .setRawSnapshotWriter(
@@ -350,6 +411,61 @@ public final class RecordsIteratorTest {
     }
 
     @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    public void testControlRecordIterationWithLongHostNames(CompressionType compressionType) {
+        AtomicReference<ByteBuffer> buffer = new AtomicReference<>(null);
+        // With host names as long as the ones of a Kubernetes service, the VotersRecord is larger than its compressed batch
+        VoterSet voterSet = VoterSet.fromMap(
+            VoterSetTest.voterMap(IntStream.of(1, 2, 3), true, "controller.kafka-controller-headless.kafka-production.svc.cluster.local")
+        );
+        RecordsSnapshotWriter.Builder builder = new RecordsSnapshotWriter.Builder()
+            .setTime(new MockTime())
+            .setCompression(Compression.of(compressionType).build())
+            .setKraftVersion(KRaftVersion.KRAFT_VERSION_1)
+            .setVoterSet(Optional.of(voterSet))
+            .setRawSnapshotWriter(
+                new MockRawSnapshotWriter(new OffsetAndEpoch(100, 10), buffer::set)
+            );
+        try (RecordsSnapshotWriter<String> snapshot = builder.build(STRING_SERDE)) {
+            snapshot.append(List.of("a", "b", "c"));
+            snapshot.freeze();
+        }
+        assertVotersRecordLargerThanBatch(compressionType != CompressionType.NONE, buffer.get());
+
+        try (RecordsIterator<String> iterator = createIterator(
+                MemoryRecords.readableRecords(buffer.get()),
+                BufferSupplier.NO_CACHING,
+                true
+            )
+        ) {
+            Batch<String> batch = iterator.next();
+            assertEquals(ControlRecordType.KRAFT_VOTERS, batch.controlRecords().get(2).type());
+            assertEquals(voterSet.toVotersRecord((short) 0), batch.controlRecords().get(2).message());
+
+            assertEquals(List.of("a", "b", "c"), iterator.next().records());
+
+            batch = iterator.next();
+            assertEquals(ControlRecordType.SNAPSHOT_FOOTER, batch.controlRecords().get(0).type());
+            assertFalse(iterator.hasNext());
+        }
+    }
+
+    private static void assertVotersRecordLargerThanBatch(boolean expected, ByteBuffer snapshot) {
+        MutableRecordBatch headerBatch = MemoryRecords.readableRecords(snapshot.duplicate()).batches().iterator().next();
+        int largestRecordSize = 0;
+        try (CloseableIterator<Record> records = headerBatch.streamingIterator(BufferSupplier.NO_CACHING)) {
+            while (records.hasNext()) {
+                largestRecordSize = Math.max(largestRecordSize, records.next().sizeInBytes());
+            }
+        }
+        assertEquals(
+            expected,
+            largestRecordSize > headerBatch.sizeInBytes(),
+            "The largest record is " + largestRecordSize + " bytes and the header batch is " + headerBatch.sizeInBytes() + " bytes"
+        );
+    }
+
+    @ParameterizedTest
     @EnumSource(
         value = ControlRecordType.class,
         names = {"LEADER_CHANGE", "SNAPSHOT_HEADER", "SNAPSHOT_FOOTER", "KRAFT_VERSION", "KRAFT_VOTERS"}
@@ -406,7 +522,7 @@ public final class RecordsIteratorTest {
         BufferSupplier bufferSupplier,
         boolean validateCrc
     ) {
-        return createIterator(records, bufferSupplier, Records.HEADER_SIZE_UP_TO_MAGIC, validateCrc);
+        return createIterator(records, bufferSupplier, KafkaRaftClient.MAX_BATCH_SIZE_BYTES, validateCrc);
     }
 
     static RecordsIterator<String> createIterator(
