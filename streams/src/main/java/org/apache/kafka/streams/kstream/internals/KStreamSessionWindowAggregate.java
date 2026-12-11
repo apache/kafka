@@ -211,7 +211,7 @@ public class KStreamSessionWindowAggregate<KIn, VIn, VAgg> implements KStreamAgg
                 if (!mergedWindow.equals(newSessionWindow)) {
                     for (final KeyValue<Windowed<KIn>, AggregationWithHeaders<VAgg>> session : merged) {
                         store.remove(session.key);
-                        maybeForwardUpdate(session.key, AggregationWithHeaders.getAggregationOrNull(session.value), null);
+                        maybeForwardUpdate(record, session.key, AggregationWithHeaders.getAggregationOrNull(session.value), null);
                     }
                 }
 
@@ -219,13 +219,14 @@ public class KStreamSessionWindowAggregate<KIn, VIn, VAgg> implements KStreamAgg
                 final Windowed<KIn> sessionKey = new Windowed<>(record.key(), mergedWindow);
                 store.put(sessionKey, AggregationWithHeaders.make(agg, new RecordHeaders()));
 
-                maybeForwardUpdate(sessionKey, null, agg);
+                maybeForwardUpdate(record, sessionKey, null, agg);
             }
 
             maybeForwardFinalResult(record, windowCloseTime);
         }
 
-        private void maybeForwardUpdate(final Windowed<KIn> windowedkey,
+        private void maybeForwardUpdate(final Record<KIn, VIn> record,
+                                        final Windowed<KIn> windowedkey,
                                         final VAgg oldAgg,
                                         final VAgg newAgg) {
             if (emitStrategy.type() == EmitStrategy.StrategyType.ON_WINDOW_CLOSE) {
@@ -234,7 +235,10 @@ public class KStreamSessionWindowAggregate<KIn, VIn, VAgg> implements KStreamAgg
 
             // Update the sent record timestamp to the window end time if possible
             final long newTimestamp = windowedkey.window().end();
-            tupleForwarder.maybeForward(new Record<>(windowedkey, new Change<>(newAgg, sendOldValues ? oldAgg : null), newTimestamp));
+            tupleForwarder.maybeForward(
+                record.withKey(windowedkey)
+                    .withValue(new Change<>(newAgg, sendOldValues ? oldAgg : null))
+                    .withTimestamp(newTimestamp));
         }
 
         // TODO: consolidate SessionWindow with TimeWindow to merge common functions

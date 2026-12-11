@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.streams.kstream.internals;
 
+import org.apache.kafka.common.header.Headers;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.streams.kstream.Windowed;
 import org.apache.kafka.streams.processor.api.Record;
@@ -27,6 +28,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+
+import java.nio.charset.StandardCharsets;
 
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
@@ -55,5 +58,46 @@ public class SessionCacheFlushListenerWithHeaderTest {
                 42L));
 
         verify(context, times(2)).setCurrentNode(null);
+    }
+
+    @Test
+    public void shouldForwardRecordHeadersForUpdateAndTombstone() {
+        @SuppressWarnings("unchecked")
+        final InternalProcessorContext<Windowed<String>, Change<String>> context = mock(InternalProcessorContext.class);
+        final Headers updateHeaders = new RecordHeaders().add("h1", "v1".getBytes(StandardCharsets.UTF_8));
+        final Headers deleteHeaders = new RecordHeaders().add("h2", "v2".getBytes(StandardCharsets.UTF_8));
+
+        doNothing().when(context).forward(
+            new Record<>(
+                new Windowed<>("key", new SessionWindow(21L, 73L)),
+                new Change<>("newValue", "oldValue"),
+                73L,
+                updateHeaders));
+        doNothing().when(context).forward(
+            new Record<>(
+                new Windowed<>("key", new SessionWindow(21L, 73L)),
+                new Change<>(null, "oldValue"),
+                73L,
+                deleteHeaders));
+
+        final SessionCacheFlushListenerWithHeader<String, String> listener = new SessionCacheFlushListenerWithHeader<>(context);
+        listener.apply(
+            new Record<>(
+                new Windowed<>("key", new SessionWindow(21L, 73L)),
+                new Change<>(
+                    AggregationWithHeaders.make("newValue", new RecordHeaders()),
+                    AggregationWithHeaders.make("oldValue", new RecordHeaders())),
+                42L,
+                updateHeaders));
+        listener.apply(
+            new Record<>(
+                new Windowed<>("key", new SessionWindow(21L, 73L)),
+                new Change<>(
+                    null,
+                    AggregationWithHeaders.make("oldValue", new RecordHeaders())),
+                42L,
+                deleteHeaders));
+
+        verify(context, times(4)).setCurrentNode(null);
     }
 }
