@@ -50,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class DefaultSslEngineFactoryTest {
 
@@ -373,6 +374,65 @@ public class DefaultSslEngineFactoryTest {
         assertNotNull(keyStore.getCertificate("kafka"), "Certificate not found");
         assertNotNull(keyStore.getKey("kafka", KEY_PASSWORD.value().toCharArray()), "Private key not found");
         assertEquals(KeyStore.getDefaultType(), keyStore.getType());
+    }
+
+    @Test
+    public void testEmptyKeyStoreLocationAndPasswordTreatedAsAbsent() {
+        // KAFKA-13607: empty values are treated as absent so entries inherited from a template can be cleared
+        // (configuration values can only be set to an empty string, never to null).
+        configs.put(SslConfigs.SSL_KEYSTORE_LOCATION_CONFIG, "");
+        configs.put(SslConfigs.SSL_KEYSTORE_PASSWORD_CONFIG, new Password(""));
+        factory.configure(configs);
+        assertNull(factory.keystore());
+    }
+
+    @Test
+    public void testEmptyTrustStoreLocationAndPasswordTreatedAsAbsent() {
+        configs.put(SslConfigs.SSL_TRUSTSTORE_LOCATION_CONFIG, "");
+        configs.put(SslConfigs.SSL_TRUSTSTORE_PASSWORD_CONFIG, new Password(""));
+        factory.configure(configs);
+        assertNull(factory.truststore());
+    }
+
+    @Test
+    public void testPemKeyStoreOverridesEmptyInheritedFileStore() throws Exception {
+        // A template configured a file-based key store; it is overridden to PEM by clearing the file-based
+        // entries with empty values. The empty location/password must not be treated as a file store.
+        configs.put(SslConfigs.SSL_KEYSTORE_LOCATION_CONFIG, "");
+        configs.put(SslConfigs.SSL_KEYSTORE_PASSWORD_CONFIG, new Password(""));
+        configs.put(SslConfigs.SSL_KEYSTORE_KEY_CONFIG, pemAsConfigValue(KEY));
+        configs.put(SslConfigs.SSL_KEYSTORE_CERTIFICATE_CHAIN_CONFIG, pemAsConfigValue(CERTCHAIN));
+        configs.put(SslConfigs.SSL_KEYSTORE_TYPE_CONFIG, DefaultSslEngineFactory.PEM_TYPE);
+        factory.configure(configs);
+
+        KeyStore keyStore = factory.keystore();
+        assertEquals(List.of("kafka"), Collections.list(keyStore.aliases()));
+        assertNotNull(keyStore.getCertificate("kafka"), "Certificate not loaded");
+        assertNotNull(keyStore.getKey("kafka", null), "Private key not loaded");
+    }
+
+    @Test
+    public void testPemTrustStoreOverridesEmptyInheritedFileStore() throws Exception {
+        configs.put(SslConfigs.SSL_TRUSTSTORE_LOCATION_CONFIG, "");
+        configs.put(SslConfigs.SSL_TRUSTSTORE_PASSWORD_CONFIG, new Password(""));
+        configs.put(SslConfigs.SSL_TRUSTSTORE_CERTIFICATES_CONFIG, pemAsConfigValue(CA1));
+        configs.put(SslConfigs.SSL_TRUSTSTORE_TYPE_CONFIG, DefaultSslEngineFactory.PEM_TYPE);
+        factory.configure(configs);
+
+        KeyStore trustStore = factory.truststore();
+        assertEquals(List.of("kafka0"), Collections.list(trustStore.aliases()));
+        assertNotNull(trustStore.getCertificate("kafka0"), "Certificate not found");
+    }
+
+    @Test
+    public void testFileKeyStoreWithoutPasswordIsAccepted() {
+        // KAFKA-13607: a file-based key store may be configured without a password; the factory should attempt to
+        // load it (and here fail because the file is missing) rather than reject the config for a missing password.
+        configs.put(SslConfigs.SSL_KEYSTORE_LOCATION_CONFIG, "/does/not/exist/store.p12");
+        configs.put(SslConfigs.SSL_KEYSTORE_TYPE_CONFIG, "PKCS12");
+        Exception e = assertThrows(Exception.class, () -> factory.configure(configs));
+        assertTrue(e.getMessage() != null && e.getMessage().contains("Failed to load SSL keystore"),
+            "Expected a file-load failure (no password required), but got: " + e.getMessage());
     }
 
     @Test
