@@ -61,6 +61,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -114,16 +116,22 @@ public class ConsoleConsumerTest {
         ConsoleConsumer.messageCount = 0;
     }
 
-    @Test
-    public void shouldThrowTimeoutExceptionWhenTimeoutIsReached() throws IOException {
+    // timeoutMs is 1000:
+    // 501:  poll returns early
+    // 1000: poll blocks for the full timeout
+    @ParameterizedTest
+    @ValueSource(ints = {501, 1000})
+    public void shouldThrowTimeoutExceptionWhenTimeoutIsReached(int pollDurationMs) throws IOException {
         final Time time = new MockTime();
         final int timeoutMs = 1000;
 
         @SuppressWarnings("unchecked")
         Consumer<byte[], byte[]> mockConsumer = mock(Consumer.class);
 
-        when(mockConsumer.poll(Duration.ofMillis(timeoutMs))).thenAnswer(invocation -> {
-            time.sleep(timeoutMs / 2 + 1);
+        when(mockConsumer.poll(any(Duration.class))).thenAnswer(invocation -> {
+            Duration pollTimeout = invocation.getArgument(0);
+            // a poll never blocks longer than its timeout
+            time.sleep(Math.min(pollDurationMs, pollTimeout.toMillis()));
             return ConsumerRecords.EMPTY;
         });
 
@@ -135,10 +143,13 @@ public class ConsoleConsumerTest {
 
         ConsoleConsumer.ConsumerWrapper consumer = new ConsoleConsumer.ConsumerWrapper(
             new ConsoleConsumerOptions(args),
-            mockConsumer
+            mockConsumer,
+            time
         );
 
+        long startMs = time.milliseconds();
         assertThrows(TimeoutException.class, consumer::receive);
+        assertEquals(timeoutMs, time.milliseconds() - startMs);
     }
 
     @Test
