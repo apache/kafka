@@ -88,4 +88,4 @@ def as_json():
     """
     Export all saved preferences in JSON format.
     """
-    json.dumps(prefs, indent=2)
+    return json.dumps(prefs, indent=2)
