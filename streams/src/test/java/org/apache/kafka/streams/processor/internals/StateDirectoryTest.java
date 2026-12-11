@@ -191,12 +191,6 @@ public class StateDirectoryTest {
     }
 
     @Test
-    public void shouldParseNamedTaskId() {
-        final TaskId task = new TaskId(1, 0, "namedTopology");
-        assertEquals(task, TaskId.parse(task.toString()));
-    }
-
-    @Test
     public void shouldCreateTaskStateDirectory() {
         final TaskId taskId = new TaskId(0, 0);
         final File taskDirectory = directory.getOrCreateDirectoryForTask(taskId);

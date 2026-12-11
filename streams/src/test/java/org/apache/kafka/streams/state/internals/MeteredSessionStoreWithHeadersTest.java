@@ -106,7 +106,7 @@ public class MeteredSessionStoreWithHeadersTest {
     private static final long END_TIMESTAMP = 42L;
 
     private final String threadId = Thread.currentThread().getName();
-    private final TaskId taskId = new TaskId(0, 0, "My-Topology");
+    private final TaskId taskId = new TaskId(0, 0);
     private final Metrics metrics = new Metrics();
     private MockTime mockTime;
     private MeteredSessionStoreWithHeaders<String, String> store;

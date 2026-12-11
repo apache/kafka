@@ -86,7 +86,7 @@ public class MeteredTimestampedKeyValueStoreTest {
 
 
     private final String threadId = Thread.currentThread().getName();
-    private final TaskId taskId = new TaskId(0, 0, "My-Topology");
+    private final TaskId taskId = new TaskId(0, 0);
     @Mock
     private KeyValueStore<Bytes, byte[]> inner;
     @Mock

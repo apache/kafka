@@ -106,10 +106,6 @@ class DefaultStateUpdaterTest {
     private static final TaskId TASK_0_2 = new TaskId(0, 2);
     private static final TaskId TASK_1_0 = new TaskId(1, 0);
     private static final TaskId TASK_1_1 = new TaskId(1, 1);
-    private static final TaskId TASK_A_0_0 = new TaskId(0, 0, "A");
-    private static final TaskId TASK_A_0_1 = new TaskId(0, 1, "A");
-    private static final TaskId TASK_B_0_0 = new TaskId(0, 0, "B");
-    private static final TaskId TASK_B_0_1 = new TaskId(0, 1, "B");
 
     // need an auto-tick timer to work for draining with timeout
     private final Time time = new MockTime(1L);
@@ -1962,10 +1958,10 @@ class DefaultStateUpdaterTest {
 
     @Test
     public void shouldRecordMetrics() throws Exception {
-        final StreamTask activeTask1 = statefulTask(TASK_A_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
-        final StreamTask activeTask2 = statefulTask(TASK_B_0_0, Set.of(TOPIC_PARTITION_B_0)).inState(State.RESTORING).build();
-        final StandbyTask standbyTask3 = standbyTask(TASK_A_0_1, Set.of(TOPIC_PARTITION_A_1)).inState(State.RUNNING).build();
-        final StandbyTask standbyTask4 = standbyTask(TASK_B_0_1, Set.of(TOPIC_PARTITION_B_1)).inState(State.RUNNING).build();
+        final StreamTask activeTask1 = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
+        final StreamTask activeTask2 = statefulTask(TASK_1_0, Set.of(TOPIC_PARTITION_B_0)).inState(State.RESTORING).build();
+        final StandbyTask standbyTask3 = standbyTask(TASK_0_1, Set.of(TOPIC_PARTITION_A_1)).inState(State.RUNNING).build();
+        final StandbyTask standbyTask4 = standbyTask(TASK_1_1, Set.of(TOPIC_PARTITION_B_1)).inState(State.RUNNING).build();
         final Map<TaskId, Task> tasks1234 = mkMap(
             mkEntry(activeTask1.id(), activeTask1),
             mkEntry(activeTask2.id(), activeTask2),
@@ -1976,7 +1972,6 @@ class DefaultStateUpdaterTest {
         when(changelogReader.completedChangelogs()).thenReturn(Collections.emptySet());
         when(changelogReader.allChangelogsCompleted()).thenReturn(false);
         when(changelogReader.restore(tasks1234)).thenReturn(1L);
-        when(changelogReader.isRestoringActive()).thenReturn(true);
 
         stateUpdater.start();
         stateUpdater.add(activeTask1);
