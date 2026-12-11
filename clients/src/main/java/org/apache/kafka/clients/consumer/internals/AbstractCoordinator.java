@@ -153,6 +153,13 @@ public abstract class AbstractCoordinator implements Closeable {
     private BaseHeartbeatThread heartbeatThread = null;
     private RequestFuture<ByteBuffer> joinFuture = null;
     private RequestFuture<Void> findCoordinatorFuture = null;
+    // Number of discovered coordinators whose connection failed or dropped since the coordinator last returned a
+    // response. It persists across calls to ensureCoordinatorReady and is shared with the heartbeat thread, so that
+    // the backoff between lookups keeps growing while lookups find a coordinator that cannot be connected to.
+    private long failedCoordinatorConnections = 0;
+    // Earliest time at which ensureCoordinatorReady and the heartbeat thread may send the next coordinator lookup, or 0
+    // if it is not held back. Other callers of lookupCoordinator, such as async offset commits, are not held back.
+    private long coordinatorLookupNotBeforeMs = 0;
     private volatile RuntimeException fatalFindCoordinatorException = null;
     private Generation generation = Generation.NO_GENERATION;
     private long lastRebalanceStartMs = -1L;
@@ -294,6 +301,19 @@ public abstract class AbstractCoordinator implements Closeable {
                 fatalFindCoordinatorException = null;
                 throw fatalException;
             }
+
+            // Repeated failed connections to the coordinators that lookups found may hold back the next lookup. The
+            // network is polled while it is held back, so that a wakeup is raised and other responses are handled. A
+            // lookup that another caller already sent is still awaited and cleared, so that it is not reused later.
+            final long backoffRemainingMs = findCoordinatorFuture == null
+                ? coordinatorLookupBackoffRemainingMs(timer.currentTimeMs())
+                : 0;
+            if (backoffRemainingMs > 0) {
+                client.poll(time.timer(Math.min(backoffRemainingMs, timer.remainingMs())), null, disableWakeup);
+                timer.update();
+                continue;
+            }
+
             final RequestFuture<Void> future = lookupCoordinator();
             client.poll(future, timer, disableWakeup);
 
@@ -317,6 +337,7 @@ public abstract class AbstractCoordinator implements Closeable {
                 // we found the coordinator, but the connection has failed, so mark
                 // it dead and backoff before retrying discovery
                 markCoordinatorUnknown("coordinator unavailable");
+                onCoordinatorConnectionFailed(timer.currentTimeMs());
                 timer.sleep(retryBackoff.backoff(attempts++));
             }
 
@@ -344,6 +365,33 @@ public abstract class AbstractCoordinator implements Closeable {
 
     private synchronized void clearFindCoordinatorFuture() {
         findCoordinatorFuture = null;
+    }
+
+    /**
+     * Counts a failed or dropped connection to a coordinator that a lookup found. The first one since the coordinator
+     * last returned a response does not hold back the next lookup. Every further one holds it back by a backoff that
+     * starts at {@code retry.backoff.ms} and grows exponentially with jitter up to {@code retry.backoff.max.ms}, until
+     * the coordinator returns a response.
+     */
+    private synchronized void onCoordinatorConnectionFailed(final long currentTimeMs) {
+        if (failedCoordinatorConnections++ == 0)
+            return;
+        final long backoffMs = retryBackoff.backoff(failedCoordinatorConnections - 2);
+        coordinatorLookupNotBeforeMs = currentTimeMs + backoffMs;
+        log.debug("Will look up the group coordinator again in {} ms after {} consecutive failed coordinator " +
+            "connections", backoffMs, failedCoordinatorConnections);
+    }
+
+    /**
+     * @return how long {@link #onCoordinatorConnectionFailed(long)} still holds back the next coordinator lookup, or 0
+     */
+    private synchronized long coordinatorLookupBackoffRemainingMs(final long currentTimeMs) {
+        return Math.max(0, coordinatorLookupNotBeforeMs - currentTimeMs);
+    }
+
+    private synchronized void resetCoordinatorLookupBackoff() {
+        failedCoordinatorConnections = 0;
+        coordinatorLookupNotBeforeMs = 0;
     }
 
     /**
@@ -1019,6 +1067,8 @@ public abstract class AbstractCoordinator implements Closeable {
             }
 
             lastTimeOfConnectionMs = time.milliseconds();
+            if (isDisconnected)
+                onCoordinatorConnectionFailed(lastTimeOfConnectionMs);
         } else {
             long durationOfOngoingDisconnect = time.milliseconds() - lastTimeOfConnectionMs;
             if (durationOfOngoingDisconnect > rebalanceConfig.rebalanceTimeoutMs)
@@ -1311,6 +1361,8 @@ public abstract class AbstractCoordinator implements Closeable {
         @Override
         @SuppressWarnings("unchecked")
         public void onSuccess(ClientResponse clientResponse, RequestFuture<T> future) {
+            // Any response shows that the coordinator is reachable, even an error that leads to a new lookup
+            resetCoordinatorLookupBackoff();
             try {
                 this.response = clientResponse;
                 R responseObj = (R) clientResponse.responseBody();
@@ -1515,7 +1567,7 @@ public abstract class AbstractCoordinator implements Closeable {
                                 // clear the future so that after the backoff, if the hb still sees coordinator unknown in
                                 // the next iteration it will try to re-discover the coordinator in case the main thread cannot
                                 clearFindCoordinatorFuture();
-                            } else {
+                            } else if (coordinatorLookupBackoffRemainingMs(now) == 0) {
                                 lookupCoordinator();
                             }
                             // backoff properly
