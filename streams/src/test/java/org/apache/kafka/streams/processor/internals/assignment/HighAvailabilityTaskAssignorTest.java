@@ -25,7 +25,6 @@ import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.assignment.AssignmentConfigs;
 import org.apache.kafka.streams.processor.assignment.ProcessId;
 import org.apache.kafka.streams.processor.internals.InternalTopicManager;
-import org.apache.kafka.streams.processor.internals.TopologyMetadata.Subtopology;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -158,10 +157,10 @@ public class HighAvailabilityTaskAssignorTest {
             null,
             rackAwareStrategy
         );
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_0, TASK_1_1, TASK_1_2)),
-            mkEntry(new Subtopology(2), Set.of(TASK_2_0, TASK_2_1, TASK_2_2))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1, TASK_0_2)),
+            mkEntry(1, Set.of(TASK_1_0, TASK_1_1, TASK_1_2)),
+            mkEntry(2, Set.of(TASK_2_0, TASK_2_1, TASK_2_2))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -215,10 +214,10 @@ public class HighAvailabilityTaskAssignorTest {
             null,
             rackAwareStrategy
         );
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_0, TASK_1_1, TASK_1_2)),
-            mkEntry(new Subtopology(2), Set.of(TASK_2_0, TASK_2_1, TASK_2_2))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1, TASK_0_2)),
+            mkEntry(1, Set.of(TASK_1_0, TASK_1_1, TASK_1_2)),
+            mkEntry(2, Set.of(TASK_2_0, TASK_2_1, TASK_2_2))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -266,10 +265,10 @@ public class HighAvailabilityTaskAssignorTest {
             null,
             rackAwareStrategy
         );
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_0, TASK_1_1, TASK_1_2)),
-            mkEntry(new Subtopology(2), Set.of(TASK_2_0, TASK_2_1, TASK_2_2))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1, TASK_0_2)),
+            mkEntry(1, Set.of(TASK_1_0, TASK_1_1, TASK_1_2)),
+            mkEntry(2, Set.of(TASK_2_0, TASK_2_1, TASK_2_2))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -286,7 +285,7 @@ public class HighAvailabilityTaskAssignorTest {
         assertBalancedStatefulAssignment(allTaskIds, clientStates, new StringBuilder());
 
         if (!rackAwareStrategy.equals(StreamsConfig.RACK_AWARE_ASSIGNMENT_STRATEGY_MIN_TRAFFIC)) {
-            // Subtopology is not balanced with min_traffic rack aware assignment
+            // Integer is not balanced with min_traffic rack aware assignment
             assertBalancedTasks(clientStates, maxSkew);
         }
 
@@ -321,10 +320,10 @@ public class HighAvailabilityTaskAssignorTest {
             null,
             rackAwareStrategy
         );
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_0, TASK_1_1, TASK_1_2)),
-            mkEntry(new Subtopology(2), Set.of(TASK_2_0, TASK_2_1, TASK_2_2))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1, TASK_0_2)),
+            mkEntry(1, Set.of(TASK_1_0, TASK_1_1, TASK_1_2)),
+            mkEntry(2, Set.of(TASK_2_0, TASK_2_1, TASK_2_2))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -342,7 +341,7 @@ public class HighAvailabilityTaskAssignorTest {
         assertBalancedStatefulAssignment(allTaskIds, clientStates, new StringBuilder());
 
         if (!rackAwareStrategy.equals(StreamsConfig.RACK_AWARE_ASSIGNMENT_STRATEGY_MIN_TRAFFIC)) {
-            // Subtopology is not balanced with min_traffic rack aware assignment
+            // Integer is not balanced with min_traffic rack aware assignment
             assertBalancedTasks(clientStates, maxSkew);
         }
 
@@ -374,10 +373,10 @@ public class HighAvailabilityTaskAssignorTest {
             null,
             rackAwareStrategy
         );
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_0, TASK_1_1, TASK_1_2)),
-            mkEntry(new Subtopology(2), Set.of(TASK_2_0, TASK_2_1, TASK_2_2))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1, TASK_0_2)),
+            mkEntry(1, Set.of(TASK_1_0, TASK_1_1, TASK_1_2)),
+            mkEntry(2, Set.of(TASK_2_0, TASK_2_1, TASK_2_2))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -425,9 +424,9 @@ public class HighAvailabilityTaskAssignorTest {
             null,
             rackAwareStrategy
         );
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_0, TASK_1_1, TASK_1_2))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1, TASK_0_2)),
+            mkEntry(1, Set.of(TASK_1_0, TASK_1_1, TASK_1_2))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -483,8 +482,8 @@ public class HighAvailabilityTaskAssignorTest {
             null,
             rackAwareStrategy
         );
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -533,10 +532,10 @@ public class HighAvailabilityTaskAssignorTest {
             null,
             rackAwareStrategy
         );
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_0, TASK_1_1, TASK_1_2)),
-            mkEntry(new Subtopology(2), Set.of(TASK_2_0, TASK_2_1, TASK_2_2))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1, TASK_0_2)),
+            mkEntry(1, Set.of(TASK_1_0, TASK_1_1, TASK_1_2)),
+            mkEntry(2, Set.of(TASK_2_0, TASK_2_1, TASK_2_2))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -554,7 +553,7 @@ public class HighAvailabilityTaskAssignorTest {
         assertBalancedStatefulAssignment(allTaskIds, clientStates, new StringBuilder());
 
         if (!rackAwareStrategy.equals(StreamsConfig.RACK_AWARE_ASSIGNMENT_STRATEGY_MIN_TRAFFIC)) {
-            // Subtopology is not balanced with min_traffic rack aware assignment
+            // Integer is not balanced with min_traffic rack aware assignment
             assertBalancedTasks(clientStates, maxSkew);
         }
 
@@ -591,9 +590,9 @@ public class HighAvailabilityTaskAssignorTest {
             null,
             rackAwareStrategy
         );
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_0, TASK_1_1))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1)),
+            mkEntry(1, Set.of(TASK_1_0, TASK_1_1))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -656,9 +655,9 @@ public class HighAvailabilityTaskAssignorTest {
             null,
             rackAwareStrategy
         );
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_0, TASK_1_1))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1)),
+            mkEntry(1, Set.of(TASK_1_0, TASK_1_1))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -703,10 +702,10 @@ public class HighAvailabilityTaskAssignorTest {
             null,
             rackAwareStrategy
         );
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_0, TASK_1_1, TASK_1_2)),
-            mkEntry(new Subtopology(2), Set.of(TASK_2_0, TASK_2_1, TASK_2_2))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1, TASK_0_2)),
+            mkEntry(1, Set.of(TASK_1_0, TASK_1_1, TASK_1_2)),
+            mkEntry(2, Set.of(TASK_2_0, TASK_2_1, TASK_2_2))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -740,8 +739,8 @@ public class HighAvailabilityTaskAssignorTest {
         final Map<ProcessId, ClientState> clientStates = Map.of(PID_1, client1);
 
         final AssignmentConfigs configs = getConfigWithoutStandbys(rackAwareStrategy);
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -777,8 +776,8 @@ public class HighAvailabilityTaskAssignorTest {
         final Map<ProcessId, ClientState> clientStates = mkMap(mkEntry(PID_1, client1), mkEntry(PID_2, client2));
 
         final AssignmentConfigs configs = getConfigWithStandbys(rackAwareStrategy);
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -815,8 +814,8 @@ public class HighAvailabilityTaskAssignorTest {
         );
 
         final AssignmentConfigs configs = getConfigWithoutStandbys(rackAwareStrategy);
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -857,8 +856,8 @@ public class HighAvailabilityTaskAssignorTest {
         );
 
         final AssignmentConfigs configs = getConfigWithStandbys(rackAwareStrategy);
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -896,8 +895,8 @@ public class HighAvailabilityTaskAssignorTest {
         );
 
         final AssignmentConfigs configs = getConfigWithStandbys(rackAwareStrategy);
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -931,8 +930,8 @@ public class HighAvailabilityTaskAssignorTest {
         final Map<ProcessId, ClientState> clientStates = getClientStatesMap(client1, client2);
 
         final AssignmentConfigs configs = getConfigWithStandbys(rackAwareStrategy);
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -964,8 +963,8 @@ public class HighAvailabilityTaskAssignorTest {
         final Map<ProcessId, ClientState> clientStates = getClientStatesMap(client1, client2);
 
         final AssignmentConfigs configs = getConfigWithoutStandbys(rackAwareStrategy);
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -1008,8 +1007,8 @@ public class HighAvailabilityTaskAssignorTest {
             null,
             rackAwareStrategy
         );
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -1056,8 +1055,8 @@ public class HighAvailabilityTaskAssignorTest {
             null,
             rackAwareStrategy
         );
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -1091,8 +1090,8 @@ public class HighAvailabilityTaskAssignorTest {
         final Map<ProcessId, ClientState> clientStates = getClientStatesMap(client1);
 
         final AssignmentConfigs configs = getConfigWithStandbys(rackAwareStrategy);
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -1119,8 +1118,8 @@ public class HighAvailabilityTaskAssignorTest {
         final Map<ProcessId, ClientState> clientStates = getClientStatesMap(client1);
 
         final AssignmentConfigs configs = getConfigWithStandbys(rackAwareStrategy);
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -1152,8 +1151,8 @@ public class HighAvailabilityTaskAssignorTest {
         final Map<ProcessId, ClientState> clientStates = getClientStatesMap(client1, client2, client3);
 
         final AssignmentConfigs configs = getConfigWithStandbys(rackAwareStrategy);
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -1191,9 +1190,9 @@ public class HighAvailabilityTaskAssignorTest {
         final Map<ProcessId, ClientState> clientStates = getClientStatesMap(client1, client2);
 
         final AssignmentConfigs configs = getConfigWithStandbys(rackAwareStrategy);
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_0, TASK_1_1, TASK_1_2))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3)),
+            mkEntry(1, Set.of(TASK_1_0, TASK_1_1, TASK_1_2))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -1235,10 +1234,10 @@ public class HighAvailabilityTaskAssignorTest {
         final Map<ProcessId, ClientState> clientStates = getClientStatesMap(client1, client2, client3);
 
         final AssignmentConfigs configs = getConfigWithoutStandbys(rackAwareStrategy);
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_0, TASK_1_1, TASK_1_2, TASK_1_3)),
-            mkEntry(new Subtopology(2), Set.of(TASK_2_0))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3)),
+            mkEntry(1, Set.of(TASK_1_0, TASK_1_1, TASK_1_2, TASK_1_3)),
+            mkEntry(2, Set.of(TASK_2_0))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -1271,8 +1270,8 @@ public class HighAvailabilityTaskAssignorTest {
         final Map<ProcessId, ClientState> clientStates = getClientStatesMap(client1, client2);
 
         final AssignmentConfigs configs = getConfigWithoutStandbys(rackAwareStrategy);
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -1302,8 +1301,8 @@ public class HighAvailabilityTaskAssignorTest {
         final Map<ProcessId, ClientState> clientStates = getClientStatesMap(client1, client2);
 
         final AssignmentConfigs configs = getConfigWithoutStandbys(rackAwareStrategy);
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -1328,8 +1327,8 @@ public class HighAvailabilityTaskAssignorTest {
         );
 
         final AssignmentConfigs configs = getConfigWithoutStandbys(rackAwareStrategy);
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -1367,9 +1366,9 @@ public class HighAvailabilityTaskAssignorTest {
             null,
             rackAwareStrategy
         );
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_0, TASK_1_1, TASK_1_2))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3)),
+            mkEntry(1, Set.of(TASK_1_0, TASK_1_1, TASK_1_2))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -1419,9 +1418,9 @@ public class HighAvailabilityTaskAssignorTest {
             null,
             rackAwareStrategy
         );
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_0, TASK_1_1, TASK_1_2))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3)),
+            mkEntry(1, Set.of(TASK_1_0, TASK_1_1, TASK_1_2))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -1471,9 +1470,9 @@ public class HighAvailabilityTaskAssignorTest {
             null,
             rackAwareStrategy
         );
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_0, TASK_1_1, TASK_1_2))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3)),
+            mkEntry(1, Set.of(TASK_1_0, TASK_1_1, TASK_1_2))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -1523,9 +1522,9 @@ public class HighAvailabilityTaskAssignorTest {
             null,
             rackAwareStrategy
         );
-        final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3)),
-            mkEntry(new Subtopology(1), Set.of(TASK_1_0, TASK_1_1, TASK_1_2))
+        final Map<Integer, Set<TaskId>> tasksForTopicGroup = mkMap(
+            mkEntry(0, Set.of(TASK_0_0, TASK_0_1, TASK_0_2, TASK_0_3)),
+            mkEntry(1, Set.of(TASK_1_0, TASK_1_1, TASK_1_2))
         );
         final RackAwareTaskAssignor rackAwareTaskAssignor = getRackAwareTaskAssignor(configs, tasksForTopicGroup);
 
@@ -1622,7 +1621,7 @@ public class HighAvailabilityTaskAssignorTest {
             tpSize, partitionSize, false);
         final Cluster cluster = getRandomCluster(nodeSize, tpSize, partitionSize);
         final Map<TaskId, Set<TopicPartition>> taskChangelogTopicPartitionMap = getTaskTopicPartitionMap(tpSize, partitionSize, true);
-        final Map<Subtopology, Set<TaskId>> subtopologySetMap = getTasksForTopicGroup(tpSize, partitionSize);
+        final Map<Integer, Set<TaskId>> subtopologySetMap = getTasksForTopicGroup(tpSize, partitionSize);
         final Map<ProcessId, Map<String, Optional<String>>> processRackMap = getRandomProcessRacks(clientSize, nodeSize);
         final InternalTopicManager mockInternalTopicManager = mockInternalTopicManagerForRandomChangelog(nodeSize, tpSize, partitionSize);
 

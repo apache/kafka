@@ -657,8 +657,6 @@ public class StateDirectoryTest {
         }
     }
 
-    /* Named Topology Tests */
-
     @Test
     public void shouldPersistProcessIdAcrossRestart() {
         final UUID processId = directory.initializeProcessId();
@@ -949,7 +947,7 @@ public class StateDirectoryTest {
                 Collections.emptyMap()
         );
         Mockito.when(metadata.buildSubtopology(ArgumentMatchers.any())).thenReturn(processorTopology);
-        Mockito.when(metadata.taskConfig()).thenReturn(topologyConfig.getTaskConfig());
+        Mockito.when(metadata.topologyConfig()).thenReturn(topologyConfig);
 
         directory.initializeStartupStores(metadata, new LogContext("test"), null);
 

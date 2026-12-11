@@ -378,6 +378,9 @@ public class InternalStreamsBuilderTest {
 
         builder.stream(topicPattern, consumed);
         builder.buildAndOptimizeTopology();
+        builder.internalTopologyBuilder
+            .rewriteTopology(new StreamsConfig(StreamsTestUtils.getStreamsConfig(APP_ID)))
+            .buildTopology();
 
         assertNull(builder.internalTopologyBuilder.offsetResetStrategy(topic));
     }

@@ -17,7 +17,6 @@
 package org.apache.kafka.streams;
 
 import org.apache.kafka.common.annotation.InterfaceAudience;
-import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.streams.errors.TopologyException;
 import org.apache.kafka.streams.kstream.Consumed;
@@ -68,14 +67,12 @@ import java.util.regex.Pattern;
 public class StreamsBuilder {
 
     /** The actual topology that is constructed by this StreamsBuilder. */
-    protected final Topology topology;
+    private final Topology topology;
 
     /** The topology's internal builder. */
-    @SuppressKafkaInternalApiUsage("KIP-1265: protected field exposes internal InternalTopologyBuilder for subclass access — pending KIP review to promote the type or refactor")
-    protected final InternalTopologyBuilder internalTopologyBuilder;
+    final InternalTopologyBuilder internalTopologyBuilder;
 
-    @SuppressKafkaInternalApiUsage("KIP-1265: protected field exposes internal InternalStreamsBuilder for subclass access — pending KIP review to promote the type or refactor")
-    protected final InternalStreamsBuilder internalStreamsBuilder;
+    private final InternalStreamsBuilder internalStreamsBuilder;
 
     public StreamsBuilder() {
         topology = new Topology();
@@ -88,9 +85,8 @@ public class StreamsBuilder {
      *
      * @param topologyConfigs    the streams configs that apply at the topology level. Please refer to {@link TopologyConfig} for more detail
      */
-    @SuppressWarnings("this-escape")
     public StreamsBuilder(final TopologyConfig topologyConfigs) {
-        topology = newTopology(topologyConfigs);
+        topology = new Topology(topologyConfigs);
         internalTopologyBuilder = topology.internalTopologyBuilder;
         internalStreamsBuilder = new InternalStreamsBuilder(
             internalTopologyBuilder,
@@ -100,10 +96,6 @@ public class StreamsBuilder {
                 false
             )
         );
-    }
-
-    protected Topology newTopology(final TopologyConfig topologyConfigs) {
-        return new Topology(topologyConfigs);
     }
 
     /**

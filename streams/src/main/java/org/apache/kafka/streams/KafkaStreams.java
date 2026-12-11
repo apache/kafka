@@ -170,16 +170,15 @@ public class KafkaStreams implements AutoCloseable {
     // usage only and should not be exposed to users at all.
     private final Time time;
     private final Logger log;
-    protected final String clientId;
+    private final String clientId;
     private final Metrics metrics;
-    protected final StreamsConfig applicationConfigs;
+    private final StreamsConfig applicationConfigs;
     @SuppressKafkaInternalApiUsage("KIP-1265: protected field's generic signature exposes internal StreamThread for subclass access — pending KIP review to promote the type or refactor")
     protected final List<StreamThread> threads;
-    @SuppressKafkaInternalApiUsage("KIP-1265: protected field exposes internal StreamsMetadataState for subclass access — pending KIP review to promote the type or refactor")
-    protected final StreamsMetadataState streamsMetadataState;
+    private final StreamsMetadataState streamsMetadataState;
     private final ScheduledExecutorService stateDirCleaner;
     private final ScheduledExecutorService rocksDBMetricsRecordingService;
-    protected final Admin adminClient;
+    private final Admin adminClient;
     private final StreamsMetricsImpl streamsMetrics;
     private final long totalCacheSize;
     private final long inputBufferMaxBytes;
@@ -187,15 +186,13 @@ public class KafkaStreams implements AutoCloseable {
     private final DelegatingStateRestoreListener delegatingStateRestoreListener;
     private final UUID processId;
     private final KafkaClientSupplier clientSupplier;
-    @SuppressKafkaInternalApiUsage("KIP-1265: protected field exposes internal TopologyMetadata for subclass access — pending KIP review to promote the type or refactor")
-    protected final TopologyMetadata topologyMetadata;
+    private final TopologyMetadata topologyMetadata;
     private final QueryableStoreProvider queryableStoreProvider;
     private final DelegatingStandbyUpdateListener delegatingStandbyUpdateListener;
     private final LogContext logContext;
 
     GlobalStreamThread globalStreamThread;
-    @SuppressKafkaInternalApiUsage("KIP-1265: protected field exposes internal StateDirectory for subclass access — pending KIP review to promote the type or refactor")
-    protected StateDirectory stateDirectory = null;
+    private StateDirectory stateDirectory = null;
     private KafkaStreams.StateListener stateListener;
     private Consumer<Throwable> streamsUncaughtExceptionHandler;
     private final Object changeThreadCount = new Object();
@@ -399,19 +396,13 @@ public class KafkaStreams implements AutoCloseable {
         return state;
     }
 
-    protected boolean isRunningOrRebalancing() {
+    private boolean isRunningOrRebalancing() {
         synchronized (stateLock) {
             return state.isRunningOrRebalancing();
         }
     }
 
-    protected boolean hasStartedOrFinishedShuttingDown() {
-        synchronized (stateLock) {
-            return state.hasStartedOrFinishedShuttingDown();
-        }
-    }
-
-    protected void validateIsRunningOrRebalancing() {
+    private void validateIsRunningOrRebalancing() {
         synchronized (stateLock) {
             if (state.hasNotStarted()) {
                 throw new StreamsNotStartedException("KafkaStreams has not been started, you can retry after calling start()");
@@ -919,7 +910,7 @@ public class KafkaStreams implements AutoCloseable {
     public KafkaStreams(final Topology topology,
                         final StreamsConfig applicationConfigs,
                         final KafkaClientSupplier clientSupplier) {
-        this(new TopologyMetadata(topology.internalTopologyBuilder, applicationConfigs), applicationConfigs, clientSupplier);
+        this(new TopologyMetadata(topology.internalTopologyBuilder, applicationConfigs), applicationConfigs, clientSupplier, Time.SYSTEM);
     }
 
     /**
@@ -945,13 +936,6 @@ public class KafkaStreams implements AutoCloseable {
                          final KafkaClientSupplier clientSupplier,
                          final Time time) throws StreamsException {
         this(new TopologyMetadata(topology.internalTopologyBuilder, applicationConfigs), applicationConfigs, clientSupplier, time);
-    }
-
-    @SuppressKafkaInternalApiUsage("KIP-1265: protected ctor takes internal TopologyMetadata as a subclass extension point — pending KIP review to promote the type or refactor")
-    protected KafkaStreams(final TopologyMetadata topologyMetadata,
-                           final StreamsConfig applicationConfigs,
-                           final KafkaClientSupplier clientSupplier) throws StreamsException {
-        this(topologyMetadata, applicationConfigs, clientSupplier, Time.SYSTEM);
     }
 
     @SuppressWarnings("this-escape")
@@ -2018,8 +2002,7 @@ public class KafkaStreams implements AutoCloseable {
      * threads lock when looping threads.
      * @param consumer handler
      */
-    @SuppressKafkaInternalApiUsage("KIP-1265: protected method's signature exposes internal StreamThread for subclass access — pending KIP review to promote the type or refactor")
-    protected int processStreamThread(final Consumer<StreamThread> consumer) {
+    private int processStreamThread(final Consumer<StreamThread> consumer) {
         final List<StreamThread> copy = new ArrayList<>(threads);
         for (final StreamThread thread : copy) consumer.accept(thread);
 
@@ -2186,23 +2169,18 @@ public class KafkaStreams implements AutoCloseable {
      * @throws StreamsException if the admin client request throws exception
      */
     public Map<String, Map<Integer, LagInfo>> allLocalStorePartitionLags() {
-        final List<Task> allTasks = new ArrayList<>();
-        processStreamThread(thread -> allTasks.addAll(thread.readyOnlyAllTasks()));
-        return allLocalStorePartitionLags(allTasks);
-    }
-
-    @SuppressKafkaInternalApiUsage("KIP-1265: protected method's signature exposes internal Task for subclass access — pending KIP review to promote the type or refactor")
-    protected Map<String, Map<Integer, LagInfo>> allLocalStorePartitionLags(final List<Task> tasksToCollectLagFor) {
         final Map<String, Map<Integer, LagInfo>> localStorePartitionLags = new TreeMap<>();
         final Collection<TopicPartition> allPartitions = new LinkedList<>();
         final Map<TopicPartition, Long> allChangelogPositions = new HashMap<>();
 
         // Obtain the current positions, of all the active-restoring and standby tasks
-        for (final Task task : tasksToCollectLagFor) {
-            allPartitions.addAll(task.changelogPartitions());
-            // Note that not all changelog partitions, will have positions; since some may not have started
-            allChangelogPositions.putAll(task.changelogOffsets());
-        }
+        processStreamThread(thread -> {
+            for (final Task task : thread.readyOnlyAllTasks()) {
+                allPartitions.addAll(task.changelogPartitions());
+                // Note that not all changelog partitions, will have positions; since some may not have started
+                allChangelogPositions.putAll(task.changelogOffsets());
+            }
+        });
 
         log.debug("Current changelog positions: {}", allChangelogPositions);
         final Map<TopicPartition, ListOffsetsResultInfo> allEndOffsets;

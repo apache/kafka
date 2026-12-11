@@ -4495,7 +4495,7 @@ public class StreamThreadTest {
         final StreamsConfig config = new StreamsConfig(props);
         final InternalTopologyBuilder topologyBuilder = mock(InternalTopologyBuilder.class);
         when(topologyBuilder.subtopologyToTopicsInfo()).thenReturn(Map.of(
-            new TopologyMetadata.Subtopology(1),
+            1,
             new InternalTopologyBuilder.TopicsInfo(
                 Set.of("repartitionSource1"),
                 Set.of("source1"),
