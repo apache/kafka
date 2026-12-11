@@ -2545,7 +2545,19 @@ class ShareFetchAcknowledgeRequestTest(cluster: ClusterInstance) extends GroupCo
                                       batchSize: Int = 500,
                                       shareAcquireMode: ShareAcquireMode = ShareAcquireMode.BATCH_OPTIMIZED,
                                       isRenewAck: Boolean = false): ShareFetchRequest = {
-    ShareFetchRequest.Builder.forConsumer(groupId, metadata, maxWaitMs, minBytes, maxBytes, maxRecords, batchSize, shareAcquireMode.id, isRenewAck, send, forget, acknowledgementsMap)
+    val topics = new util.LinkedHashMap[Uuid, util.Map[Integer, ShareFetchRequestData.FetchPartition]]
+    def fetchPartition(tip: TopicIdPartition): ShareFetchRequestData.FetchPartition =
+      topics.computeIfAbsent(tip.topicId, _ => new util.LinkedHashMap[Integer, ShareFetchRequestData.FetchPartition])
+        .computeIfAbsent(tip.partition, index => new ShareFetchRequestData.FetchPartition().setPartitionIndex(index))
+    // A closing share session does not fetch, so it carries only the acknowledgements
+    if (metadata == null || !metadata.isFinalEpoch)
+      send.forEach(tip => fetchPartition(tip))
+    acknowledgementsMap.forEach((tip, batches) => fetchPartition(tip).setAcknowledgementBatches(batches))
+    val fetchTopics = new util.ArrayList[ShareFetchRequestData.FetchTopic]
+    topics.forEach((topicId, partitions) => fetchTopics.add(new ShareFetchRequestData.FetchTopic()
+      .setTopicId(topicId)
+      .setPartitions(new util.ArrayList(partitions.values))))
+    ShareFetchRequest.Builder.forConsumer(groupId, metadata, maxWaitMs, minBytes, maxBytes, maxRecords, batchSize, shareAcquireMode.id, isRenewAck, fetchTopics, forget)
       .build()
   }
 
