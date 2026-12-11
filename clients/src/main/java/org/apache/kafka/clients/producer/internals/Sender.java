@@ -470,6 +470,15 @@ public class Sender implements Runnable {
             accumulator.abortUndrainedBatches(new TransactionAbortedException());
         }
 
+        // A coordinator lookup that follows a failed coordinator connection has the highest priority, so every other
+        // transactional request waits for it. Produce data waits as well, as it does while a transactional request is
+        // in flight.
+        long lookupBackoffRemainingMs = transactionManager.coordinatorLookupBackoffRemainingMs(time.milliseconds());
+        if (lookupBackoffRemainingMs > 0) {
+            client.poll(lookupBackoffRemainingMs, time.milliseconds());
+            return true;
+        }
+
         TransactionManager.TxnRequestHandler nextRequestHandler = transactionManager.nextRequest(accumulator.hasIncomplete());
         if (nextRequestHandler == null)
             return false;
@@ -484,12 +493,12 @@ public class Sender implements Runnable {
             if (targetNode != null) {
                 if (!awaitNodeReady(targetNode, coordinatorType)) {
                     log.trace("Target node {} not ready within request timeout, will retry when node is ready.", targetNode);
-                    maybeFindCoordinatorAndRetry(nextRequestHandler);
+                    maybeFindCoordinatorAndRetry(nextRequestHandler, true);
                     return true;
                 }
             } else if (coordinatorType != null) {
                 log.trace("Coordinator not known for {}, will retry {} after finding coordinator.", coordinatorType, requestBuilder.apiKey());
-                maybeFindCoordinatorAndRetry(nextRequestHandler);
+                maybeFindCoordinatorAndRetry(nextRequestHandler, false);
                 return true;
             } else {
                 log.trace("No nodes available to send requests, will poll and retry when until a node is ready.");
@@ -520,15 +529,22 @@ public class Sender implements Runnable {
         } catch (IOException e) {
             log.debug("Disconnect from {} while trying to send request {}. Going " +
                     "to back off and retry.", targetNode, requestBuilder, e);
-            // We break here so that we pick up the FindCoordinator request immediately.
-            maybeFindCoordinatorAndRetry(nextRequestHandler);
+            maybeFindCoordinatorAndRetry(nextRequestHandler, true);
             return true;
         }
     }
 
-    private void maybeFindCoordinatorAndRetry(TransactionManager.TxnRequestHandler nextRequestHandler) {
+    /**
+     * @param connectionFailed whether the target node of {@code nextRequestHandler} could not be connected to or did
+     *                         not become ready. If the target is a coordinator, the lookup that follows is then
+     *                         backed off.
+     */
+    private void maybeFindCoordinatorAndRetry(TransactionManager.TxnRequestHandler nextRequestHandler, boolean connectionFailed) {
         if (nextRequestHandler.needsCoordinator()) {
-            transactionManager.lookupCoordinator(nextRequestHandler);
+            if (connectionFailed)
+                transactionManager.lookupCoordinatorAfterConnectionFailure(nextRequestHandler, time.milliseconds());
+            else
+                transactionManager.lookupCoordinator(nextRequestHandler);
         } else {
             // For non-coordinator requests, sleep here to prevent a tight loop when no node is available
             time.sleep(retryBackoffMs);

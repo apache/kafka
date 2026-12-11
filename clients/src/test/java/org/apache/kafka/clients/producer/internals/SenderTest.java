@@ -715,9 +715,16 @@ public class SenderTest {
         sender.runOnce();
         assertNotNull(transactionManager.coordinator(CoordinatorType.TRANSACTION), "Coordinator not found");
 
-        client.throttle(node, REQUEST_TIMEOUT + 20);
+        // The mock clock advances on every read, so the throttle outlasts the request timeout by a margin
+        client.throttle(node, REQUEST_TIMEOUT + 100);
         prepareFindCoordinatorResponse(Errors.NONE, "Coordinator not found");
         prepareInitProducerResponse(Errors.NONE, producerIdAndEpoch.producerId, producerIdAndEpoch.epoch);
+        // The coordinator does not become ready within the request timeout, so it is looked up again after the
+        // retry backoff of 100 ms with 20% jitter either way
+        sender.runOnce();
+        assertNull(transactionManager.coordinator(CoordinatorType.TRANSACTION));
+        assertTrue(transactionManager.coordinatorLookupBackoffRemainingMs(time.milliseconds()) > 0);
+        time.sleep(120);
         waitForProducerId(transactionManager, producerIdAndEpoch);
     }
 
