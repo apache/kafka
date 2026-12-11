@@ -245,13 +245,19 @@ public class KafkaRaftManager<T> implements RaftManager<T> {
 
     private static FileLock lockDataDir(File dataDir) throws IOException {
         FileLock lock = new FileLock(new File(dataDir, LogManager.LOCK_FILE_NAME));
-        if (!lock.tryLock()) {
-            throw new KafkaException(
-                "Failed to acquire lock on file .lock in " + lock.file().getParent() +
-                ". A Kafka instance in another process or thread is using this directory."
-            );
+        try {
+            if (!lock.tryLock()) {
+                throw new KafkaException(
+                    "Failed to acquire lock on file .lock in " + lock.file().getParent() +
+                    ". A Kafka instance in another process or thread is using this directory."
+                );
+            }
+            return lock;
+        } catch (Throwable t) {
+            // Only close the channel. The lock file must not be deleted as it may be held by another owner.
+            Utils.closeQuietly(lock::unlockAndClose, "metadata log dir lock");
+            throw t;
         }
-        return lock;
     }
 
     /**
