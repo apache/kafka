@@ -17,12 +17,18 @@
 package org.apache.kafka.streams.state.internals;
 
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.streams.processor.StateStoreContext;
 import org.apache.kafka.streams.processor.internals.ProcessorContextUtils;
+import org.apache.kafka.streams.state.KeyValueIterator;
 import org.apache.kafka.streams.state.internals.metrics.RocksDBMetricsRecorder;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * A {@link Segments} implementation which uses a single underlying RocksDB instance.
@@ -100,6 +106,41 @@ public class LogicalKeyValueSegments extends AbstractSegments<LogicalKeyValueSeg
         physicalStore.setTaskId(context.taskId());
         physicalStore.openDB(context.appConfigs(), context.stateDir());
         position.merge(physicalStore.getPosition());
+
+        for (final long segmentId : existingSegmentIds()) {
+            getOrCreateSegment(segmentId, context);
+        }
+
+        cleanupExpiredSegments(streamTime);
+    }
+
+    private List<Long> existingSegmentIds() {
+        final List<Long> existingIds = new ArrayList<>();
+        final Set<KeyValueIterator<Bytes, byte[]>> openIterators = new HashSet<>();
+        long nextSegmentId = 0L;
+
+        while (true) {
+            final Bytes from = LogicalKeyValueSegment.segmentPrefix(nextSegmentId);
+
+            try (final KeyValueIterator<Bytes, byte[]> iterator = physicalStore.range(from, null, openIterators)) {
+                if (!iterator.hasNext()) {
+                    break;
+                }
+
+                final long segmentId = LogicalKeyValueSegment.extractSegmentId(iterator.next().key.get());
+                if (segmentId < 0) {
+                    break;
+                }
+
+                existingIds.add(segmentId);
+                if (segmentId == Long.MAX_VALUE) {
+                    break;
+                }
+
+                nextSegmentId = segmentId + 1;
+            }
+        }
+        return existingIds;
     }
 
     @Override
