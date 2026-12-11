@@ -1075,7 +1075,7 @@ public class StreamThreadTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    public void shouldNotResumePartitionsWithoutActiveInitializedTaskWhenBytesDropBelowThreshold(final boolean stillAboveBound) {
+    public void shouldNotResumePartitionsWithoutActiveInitializedTask(final boolean stillAboveBound) {
         final Properties props = configProps(false, false);
         final StreamsConfig config = new StreamsConfig(props);
         when(mainConsumer.poll(Mockito.any())).thenReturn(ConsumerRecords.empty());

@@ -81,7 +81,7 @@ public class InputBufferPauseStallIntegrationTest {
         final long base = System.currentTimeMillis() - 3_600_000L;
         final Properties producerConfig = TestUtils.producerConfig(
             CLUSTER.bootstrapServers(), StringSerializer.class, StringSerializer.class);
-        try (KafkaProducer<String, String> producer = new KafkaProducer<>(producerConfig)) {
+        try (final KafkaProducer<String, String> producer = new KafkaProducer<>(producerConfig)) {
             for (int i = 0; i < RECORDS_PER_TOPIC; i++) {
                 producer.send(new ProducerRecord<>(small, 0, base + i, "s" + i, "v"));
                 producer.send(new ProducerRecord<>(large, 0, base + 100_000L + i, "l" + i, bigValue));
@@ -104,7 +104,7 @@ public class InputBufferPauseStallIntegrationTest {
             props.put(StreamsConfig.INPUT_BUFFER_MAX_BYTES_CONFIG, inputBufferMaxBytes);
         }
 
-        try (KafkaStreams streams = new KafkaStreams(builder.build(), props)) {
+        try (final KafkaStreams streams = new KafkaStreams(builder.build(), props)) {
             startApplicationAndWaitUntilRunning(streams);
             final List<KeyValue<String, String>> received = IntegrationTestUtils.waitUntilMinKeyValueRecordsReceived(
                 TestUtils.consumerConfig(CLUSTER.bootstrapServers(), StringDeserializer.class, StringDeserializer.class),
