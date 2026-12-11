@@ -53,7 +53,9 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReadWriteLock;
@@ -75,8 +77,12 @@ public class TopicBasedRemoteLogMetadataManager implements BrokerReadyCallback, 
     private final AtomicBoolean configured = new AtomicBoolean(false);
     private final AtomicBoolean closing = new AtomicBoolean(false);
     private final AtomicBoolean initialized = new AtomicBoolean(false);
+    private final CountDownLatch closingLatch = new CountDownLatch(1);
+    private final CountDownLatch initializationComplete = new CountDownLatch(1);
+    private final Object initializationLock = new Object();
 
-    private Thread initializationThread;
+    private boolean initializationStarted;
+    private volatile Thread initializationThread;
     private volatile ProducerManager producerManager;
     private volatile ConsumerManager consumerManager;
 
@@ -310,64 +316,72 @@ public class TopicBasedRemoteLogMetadataManager implements BrokerReadyCallback, 
 
     private void handleRetry(long retryIntervalMs) {
         log.info("Sleep for {} ms before retrying.", retryIntervalMs);
-        Utils.sleep(retryIntervalMs);
+        try {
+            closingLatch.await(retryIntervalMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private void initializeResources(TopicBasedRemoteLogMetadataManagerConfig rlmmConfig) {
-        log.info("Initializing topic-based RLMM resources");
-        int metadataTopicPartitionCount = rlmmConfig.metadataTopicPartitionsCount();
-        long retryIntervalMs = rlmmConfig.initializationRetryIntervalMs();
-        long retryMaxTimeoutMs = rlmmConfig.initializationRetryMaxTimeoutMs();
-        RemoteLogMetadataTopicPartitioner partitioner = partitionerFunction.apply(metadataTopicPartitionCount);
-        NewTopic newTopic = newRemoteLogMetadataTopic(rlmmConfig);
-        boolean isTopicCreated = false;
-        long startTimeMs = time.milliseconds();
         boolean initializationFailed = false;
-        try (Admin admin = Admin.create(rlmmConfig.adminProperties())) {
-            while (!(initialized.get() || closing.get() || initializationFailed)) {
-                if (time.milliseconds() - startTimeMs > retryMaxTimeoutMs) {
-                    log.error("Timed out to initialize the resources within {} ms.", retryMaxTimeoutMs);
-                    initializationFailed = true;
-                    break;
-                }
-                isTopicCreated = isTopicCreated || createTopic(admin, newTopic);
-                if (!isTopicCreated) {
-                    handleRetry(retryIntervalMs);
-                    continue;
-                }
-                try {
-                    if (!isPartitionsCountSameAsConfigured(admin, newTopic.name(), metadataTopicPartitionCount)) {
+        try {
+            log.info("Initializing topic-based RLMM resources");
+            int metadataTopicPartitionCount = rlmmConfig.metadataTopicPartitionsCount();
+            long retryIntervalMs = rlmmConfig.initializationRetryIntervalMs();
+            long retryMaxTimeoutMs = rlmmConfig.initializationRetryMaxTimeoutMs();
+            RemoteLogMetadataTopicPartitioner partitioner = partitionerFunction.apply(metadataTopicPartitionCount);
+            NewTopic newTopic = newRemoteLogMetadataTopic(rlmmConfig);
+            boolean isTopicCreated = false;
+            long startTimeMs = time.milliseconds();
+            try (Admin admin = Admin.create(rlmmConfig.adminProperties())) {
+                while (!(initialized.get() || closing.get() || initializationFailed)) {
+                    if (time.milliseconds() - startTimeMs > retryMaxTimeoutMs) {
+                        log.error("Timed out to initialize the resources within {} ms.", retryMaxTimeoutMs);
                         initializationFailed = true;
                         break;
                     }
-                } catch (Exception e) {
-                    handleRetry(retryIntervalMs);
-                    continue;
-                }
-                // Create producer and consumer managers.
-                lock.writeLock().lock();
-                try {
-                    producerManager = new ProducerManager(rlmmConfig, partitioner);
-                    consumerManager = new ConsumerManager(rlmmConfig, remotePartitionMetadataStore, partitioner, time);
-                    consumerManager.startConsumerThread();
-                    if (!pendingAssignPartitions.isEmpty()) {
-                        assignPartitions(pendingAssignPartitions);
-                        pendingAssignPartitions.clear();
+                    isTopicCreated = isTopicCreated || createTopic(admin, newTopic);
+                    if (!isTopicCreated) {
+                        handleRetry(retryIntervalMs);
+                        continue;
                     }
-                    initialized.set(true);
-                    log.info("Initialized topic-based RLMM resources successfully");
-                } catch (Exception e) {
-                    log.error("Encountered error while initializing producer/consumer", e);
-                    initializationFailed = true;
-                } finally {
-                    lock.writeLock().unlock();
+                    try {
+                        if (!isPartitionsCountSameAsConfigured(admin, newTopic.name(), metadataTopicPartitionCount)) {
+                            initializationFailed = true;
+                            break;
+                        }
+                    } catch (Exception e) {
+                        handleRetry(retryIntervalMs);
+                        continue;
+                    }
+                    // Create producer and consumer managers.
+                    lock.writeLock().lock();
+                    try {
+                        producerManager = new ProducerManager(rlmmConfig, partitioner);
+                        consumerManager = new ConsumerManager(rlmmConfig, remotePartitionMetadataStore, partitioner, time);
+                        consumerManager.startConsumerThread();
+                        if (!pendingAssignPartitions.isEmpty()) {
+                            assignPartitions(pendingAssignPartitions);
+                            pendingAssignPartitions.clear();
+                        }
+                        initialized.set(true);
+                        log.info("Initialized topic-based RLMM resources successfully");
+                    } catch (Exception e) {
+                        log.error("Encountered error while initializing producer/consumer", e);
+                        initializationFailed = true;
+                    } finally {
+                        lock.writeLock().unlock();
+                    }
                 }
+            } catch (KafkaException e) {
+                log.error("Encountered error while initializing topic-based RLMM resources", e);
+                initializationFailed = true;
             }
-        } catch (KafkaException e) {
-            log.error("Encountered error while initializing topic-based RLMM resources", e);
-            initializationFailed = true;
         } finally {
-            if (initializationFailed) {
+            // Release close() before Exit.exit(1) invokes the JVM shutdown hook, which calls close().
+            initializationComplete.countDown();
+            if (initializationFailed && !closing.get()) {
                 log.error("Stopping the server as it failed to initialize topic-based RLMM resources");
                 Exit.exit(1);
             }
@@ -390,7 +404,12 @@ public class TopicBasedRemoteLogMetadataManager implements BrokerReadyCallback, 
      */
     @Override
     public void onBrokerReady() {
-        initializationThread.start();
+        synchronized (initializationLock) {
+            if (!closing.get() && initializationThread != null && !initializationStarted) {
+                initializationThread.start();
+                initializationStarted = true;
+            }
+        }
     }
 
     boolean doesTopicExist(Admin admin, String topic) throws ExecutionException, InterruptedException {
@@ -480,6 +499,12 @@ public class TopicBasedRemoteLogMetadataManager implements BrokerReadyCallback, 
         return initialized.get();
     }
 
+    boolean isInitializationStarted() {
+        synchronized (initializationLock) {
+            return initializationStarted;
+        }
+    }
+
 
     private void ensureInitializedAndNotClosed() {
         if (closing.get() || !initialized.get()) {
@@ -492,19 +517,33 @@ public class TopicBasedRemoteLogMetadataManager implements BrokerReadyCallback, 
     public void close() throws IOException {
         // Close all the resources.
         log.info("Closing topic-based RLMM resources");
-        if (closing.compareAndSet(false, true)) {
-            if (initializationThread != null) {
-                try {
-                    initializationThread.join();
-                } catch (InterruptedException e) {
-                    log.error("Initialization thread was interrupted while waiting to join on close.", e);
-                }
+        boolean shouldAwaitInitialization;
+        synchronized (initializationLock) {
+            if (!closing.compareAndSet(false, true)) {
+                return;
             }
+            closingLatch.countDown();
+            shouldAwaitInitialization = initializationStarted;
+        }
+        boolean interrupted = false;
+        if (shouldAwaitInitialization) {
+            try {
+                initializationComplete.await();
+            } catch (InterruptedException e) {
+                log.error("Interrupted while waiting for RLMM initialization to complete on close.", e);
+                interrupted = true;
+            }
+        }
+        try {
             Utils.closeQuietly(producerManager, "ProducerTask");
             Utils.closeQuietly(consumerManager, "RLMMConsumerManager");
             Utils.closeQuietly(remotePartitionMetadataStore, "RemotePartitionMetadataStore");
-            log.info("Closed topic-based RLMM resources");
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
+        log.info("Closed topic-based RLMM resources");
     }
 
     private <T> T withReadLockAndEnsureInitialized(ThrowingSupplier<T, RemoteStorageException> action) throws RemoteStorageException {
