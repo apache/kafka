@@ -1220,9 +1220,9 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
    *
    * No generation has completed, so like a new group, the upgraded group starts with an empty target
    * assignment at epoch 1 and no member gets epoch 0, which is reserved for joining members. The
-   * classic group is rebalancing, so the upgraded group epoch is bumped to 2. Neither the join nor
-   * the resolution of the regex bumps the group epoch. No protocol has been selected yet, so the
-   * classic members take their subscriptions from their first protocol.
+   * classic group is rebalancing, so the upgraded group epoch is bumped to 2. The join does not bump
+   * the group epoch, but the first resolution of the regex does. No protocol has been selected yet,
+   * so the classic members take their subscriptions from their first protocol.
    *
    * @see testUpgradeFromClassicGroupAtGenerationZero
    * @see GroupMetadataManagerTest#testConsumerGroupHeartbeatWithClassicGroupAtGenerationZeroFromNewMemberWithEmptyResolvedRegex()
@@ -1279,18 +1279,17 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
     )
     assertEquals(if (isConsumerAssignorOffloadEnabled) 1 else 2, response.memberEpoch)
 
-    // When assignor offload is enabled, the initial assignment is available in a later heartbeat.
-    if (isConsumerAssignorOffloadEnabled) {
-      TestUtils.waitUntilTrue(() => {
-        response = consumerGroupHeartbeat(
-          groupId = groupId,
-          memberId = memberId2,
-          memberEpoch = response.memberEpoch,
-          expectedError = Errors.NONE
-        )
-        response.memberEpoch > 1
-      }, msg = s"Did not receive initial assignment. Last response $response.")
-    }
+    // Wait for the first regex resolution and reconcile to the new epoch, even when no topics match.
+    TestUtils.waitUntilTrue(() => {
+      response = consumerGroupHeartbeat(
+        groupId = groupId,
+        memberId = memberId2,
+        memberEpoch = response.memberEpoch,
+        topicPartitions = List.empty,
+        expectedError = Errors.NONE
+      )
+      response.memberEpoch == 3
+    }, msg = s"Could not reconcile after the initial regex resolution. Last response $response.")
 
     // The pending join request of the classic member is asked to rejoin.
     assertEquals(Errors.REBALANCE_IN_PROGRESS.code, Await.result(joinFuture1, Duration.Inf).errorCode)
