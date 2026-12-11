@@ -43,6 +43,7 @@ import org.rocksdb.RocksDB;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Properties;
@@ -136,40 +137,73 @@ abstract class AbstractSegmentsTest<S extends Segments> {
         assertThrows(TaskCorruptedException.class, () -> segments.openExisting(context, 0L));
     }
 
+    @Test
+    public void shouldCloseOpenedSegmentsIfLaterSegmentFailsToOpen() throws Exception {
+        context = getEOSProcessorContext();
+        segments = getSegments();
+        segments.openExisting(context, 0L);
+        segments.getOrCreateSegmentIfLive(0, context, 1L);
+        segments.getOrCreateSegmentIfLive(1, context, 1L);
+        segments.close();
+
+        // only the newest segment is left in the "open" state, so the older one opens successfully first
+        for (final File dbDir : Objects.requireNonNull(context.stateDir().listFiles())) {
+            final File[] storeDirs = Objects.requireNonNull(dbDir.listFiles());
+            Arrays.sort(storeDirs);
+            simulateUncleanShutdown(storeDirs[storeDirs.length - 1]);
+        }
+
+        final S failedSegments = getSegments();
+        try {
+            assertThrows(TaskCorruptedException.class, () -> failedSegments.openExisting(context, 0L));
+
+            // A new store instance (e.g. the one created when the task is initialized after the startup stores)
+            // must be able to open the older segment again, so the failed open must not leave it open and locked.
+            segments = getSegments();
+            assertThrows(TaskCorruptedException.class, () -> segments.openExisting(context, 0L));
+        } finally {
+            failedSegments.close();
+        }
+    }
+
     private void simulateUncleanShutdownForAllSegments() throws Exception {
         for (final File dbDir : Objects.requireNonNull(context.stateDir().listFiles())) {
             for (final File storeDir : Objects.requireNonNull(dbDir.listFiles())) {
-                final DBOptions dbOptions = new DBOptions();
-                final ColumnFamilyOptions columnFamilyOptions = new ColumnFamilyOptions();
-                final Long openState = 1L;
-                final String dbPath = storeDir.getAbsolutePath();
-                final List<ColumnFamilyDescriptor> existingColumnFamilies = RocksDB.listColumnFamilies(new Options(), dbPath).stream()
-                        .map(b -> new ColumnFamilyDescriptor(b, columnFamilyOptions))
-                        .collect(Collectors.toList());
-                final List<ColumnFamilyHandle> columnFamilies = new ArrayList<>(existingColumnFamilies.size());
-                RocksDB db = null;
-                ColumnFamilyHandle offsetsColumnFamily = null;
-                try {
-                    db = RocksDB.open(
-                            dbOptions,
-                            storeDir.getAbsolutePath(),
-                            existingColumnFamilies,
-                            columnFamilies);
-                    final byte[] statusKey = stringSerializer.serialize(null, "status");
-
-                    offsetsColumnFamily = columnFamilies.get(columnFamilies.size() - 1);
-                    db.put(offsetsColumnFamily, statusKey, longSerializer.serialize(null, openState));
-                } finally {
-                    if (db != null) {
-                        db.close();
-                    }
-                    for (final ColumnFamilyHandle columnFamily : columnFamilies) {
-                        columnFamily.close();
-                    }
-                    dbOptions.close();
-                    columnFamilyOptions.close();
-                }
+                simulateUncleanShutdown(storeDir);
             }
+        }
+    }
+
+    private void simulateUncleanShutdown(final File storeDir) throws Exception {
+        final DBOptions dbOptions = new DBOptions();
+        final ColumnFamilyOptions columnFamilyOptions = new ColumnFamilyOptions();
+        final Long openState = 1L;
+        final String dbPath = storeDir.getAbsolutePath();
+        final List<ColumnFamilyDescriptor> existingColumnFamilies = RocksDB.listColumnFamilies(new Options(), dbPath).stream()
+                .map(b -> new ColumnFamilyDescriptor(b, columnFamilyOptions))
+                .collect(Collectors.toList());
+        final List<ColumnFamilyHandle> columnFamilies = new ArrayList<>(existingColumnFamilies.size());
+        RocksDB db = null;
+        ColumnFamilyHandle offsetsColumnFamily = null;
+        try {
+            db = RocksDB.open(
+                    dbOptions,
+                    storeDir.getAbsolutePath(),
+                    existingColumnFamilies,
+                    columnFamilies);
+            final byte[] statusKey = stringSerializer.serialize(null, "status");
+
+            offsetsColumnFamily = columnFamilies.get(columnFamilies.size() - 1);
+            db.put(offsetsColumnFamily, statusKey, longSerializer.serialize(null, openState));
+        } finally {
+            if (db != null) {
+                db.close();
+            }
+            for (final ColumnFamilyHandle columnFamily : columnFamilies) {
+                columnFamily.close();
+            }
+            dbOptions.close();
+            columnFamilyOptions.close();
         }
     }
 
