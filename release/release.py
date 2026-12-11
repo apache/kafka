@@ -266,6 +266,10 @@ def command_release_blog():
     blog_path = os.path.join(kafka_site_repo_path, "content", "en", "blog", "releases", f"ak-{release_version_num}.md")
     if os.path.exists(blog_path):
         fail(f"The release blog post {blog_path} already exists. Remove it first to regenerate the skeleton.")
+    downloads_path = os.path.join(kafka_site_repo_path, "content", "en", "community", "downloads.md")
+    downloads = textfiles.read(downloads_path)
+    if re.search(f"^### {re.escape(release_version_num)}$", downloads, re.MULTILINE):
+        fail(f"The downloads page {downloads_path} already has a section for {release_version_num}. Remove it first to regenerate the section.")
     author = preferences.get('blog_author', lambda: prompt("Enter your name as it should appear as the blog author: "))
     today = datetime.date.today()
     release_date_str = prompt(f"Enter the release date (YYYY-MM-DD, blank for today {today}): ") or today.isoformat()
@@ -278,8 +282,6 @@ def command_release_blog():
     people, ais = contributors.of_release(previous_release_version_num, release_version_num, report=print)
 
     # prepare the update of downloads.md
-    downloads_path = os.path.join(kafka_site_repo_path, "content", "en", "community", "downloads.md")
-    downloads = textfiles.read(downloads_path)
     downloads_section = templates.downloads_section(release_version_num, previous_release_version_num, release_date) + "\n"
     supported_releases_heading = re.search("^## Supported releases\\n+", downloads, re.MULTILINE)
     if supported_releases_heading is None:
