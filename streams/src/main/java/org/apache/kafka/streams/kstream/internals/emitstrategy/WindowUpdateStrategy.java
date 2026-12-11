@@ -19,7 +19,7 @@ package org.apache.kafka.streams.kstream.internals.emitstrategy;
 import org.apache.kafka.streams.kstream.EmitStrategy;
 
 /**
- * An emit strategy which indicates output everytime when a window gets an update.
+ * An emit strategy which indicates output every time when a window gets an update.
  */
 public class WindowUpdateStrategy implements EmitStrategy {
 

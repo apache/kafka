@@ -19,6 +19,7 @@ package org.apache.kafka.server;
 import kafka.server.BrokerServer;
 
 import org.apache.kafka.common.message.AllocateProducerIdsRequestData;
+import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AllocateProducerIdsRequest;
 import org.apache.kafka.common.requests.AllocateProducerIdsResponse;
@@ -136,8 +137,7 @@ public class AllocateProducerIdsRequestTest {
         var previous = allocateProducerIds(controllerId, brokerId, oldBrokerEpoch);
         assertSuccessfulAllocation(previous);
 
-        cluster.restartBroker(brokerId, Map.of());
-        cluster.waitForReadyBrokers();
+        cluster.restartBroker(brokerId, Map.of()).get();
         var restartedBroker = (BrokerServer) cluster.brokers().get(brokerId);
         long newBrokerEpoch = restartedBroker.lifecycleManager().brokerEpoch();
         assertTrue(newBrokerEpoch > oldBrokerEpoch, "The restarted broker must have a new epoch");
@@ -164,7 +164,7 @@ public class AllocateProducerIdsRequestTest {
     private AllocateProducerIdsResponse allocateProducerIds(int controllerId, int brokerId, long brokerEpoch) throws IOException {
         var request = new AllocateProducerIdsRequest.Builder(new AllocateProducerIdsRequestData()
             .setBrokerId(brokerId)
-            .setBrokerEpoch(brokerEpoch)).build();
+            .setBrokerEpoch(brokerEpoch), ApiKeys.ALLOCATE_PRODUCER_IDS.requestHeaderVersion(ApiKeys.ALLOCATE_PRODUCER_IDS.latestVersion())).build();
         int port = cluster.controllers().get(controllerId).socketServer().boundPort(cluster.controllerListenerName());
         return IntegrationTestUtils.connectAndReceive(request, port);
     }

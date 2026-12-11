@@ -27,6 +27,7 @@ import org.apache.kafka.clients.consumer.internals.events.StreamsOnTasksRevokedC
 import org.apache.kafka.clients.consumer.internals.events.StreamsTasksAssignedEvent;
 import org.apache.kafka.clients.consumer.internals.metrics.ConsumerRebalanceMetricsManager;
 import org.apache.kafka.clients.consumer.internals.metrics.RebalanceMetricsManager;
+import org.apache.kafka.common.Cluster;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
@@ -42,6 +43,7 @@ import org.slf4j.Logger;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -83,7 +85,10 @@ public class StreamsMembershipManager implements RequestManager {
             Collections.emptyMap(),
             Collections.emptyMap(),
             Collections.emptyMap(),
-            false
+            false,
+            Collections.emptySortedSet(),
+            Collections.emptySortedSet(),
+            Collections.emptySortedSet()
         );
 
         public final long localEpoch;
@@ -92,20 +97,34 @@ public class StreamsMembershipManager implements RequestManager {
         public final Map<String, SortedSet<Integer>> warmupTasks;
         public final boolean isGroupReady;
 
+        // Input partitions for active, standby, and warmup tasks, computed from local metadata.
+        // All three sets are null before the target assignment is resolved.
+        // After resolution, a role's set is empty if it has no resolved input partitions.
+        public final SortedSet<TopicPartition> assignedActivePartitions;
+        public final SortedSet<TopicPartition> assignedStandbyPartitions;
+        public final SortedSet<TopicPartition> assignedWarmupPartitions;
+
         public LocalAssignment(final long localEpoch,
                                final Map<String, SortedSet<Integer>> activeTasks,
                                final Map<String, SortedSet<Integer>> standbyTasks,
                                final Map<String, SortedSet<Integer>> warmupTasks,
-                               final boolean isGroupReady) {
+                               final boolean isGroupReady,
+                               final SortedSet<TopicPartition> assignedActivePartitions,
+                               final SortedSet<TopicPartition> assignedStandbyPartitions,
+                               final SortedSet<TopicPartition> assignedWarmupPartitions
+        ) {
             this.localEpoch = localEpoch;
             this.activeTasks = activeTasks;
             this.standbyTasks = standbyTasks;
             this.warmupTasks = warmupTasks;
             this.isGroupReady = isGroupReady;
             if (localEpoch == NONE_EPOCH &&
-                    (!activeTasks.isEmpty() || !standbyTasks.isEmpty() || !warmupTasks.isEmpty())) {
+                (!activeTasks.isEmpty() || !standbyTasks.isEmpty() || !warmupTasks.isEmpty())) {
                 throw new IllegalArgumentException("Local epoch must be set if tasks are assigned.");
             }
+            this.assignedActivePartitions = assignedActivePartitions;
+            this.assignedStandbyPartitions = assignedStandbyPartitions;
+            this.assignedWarmupPartitions = assignedWarmupPartitions;
         }
 
         Optional<LocalAssignment> updateWith(final Map<String, SortedSet<Integer>> activeTasks,
@@ -122,7 +141,23 @@ public class StreamsMembershipManager implements RequestManager {
             }
 
             long nextLocalEpoch = localEpoch + 1;
-            return Optional.of(new LocalAssignment(nextLocalEpoch, activeTasks, standbyTasks, warmupTasks, isGroupReady));
+            return Optional.of(
+                new LocalAssignment(nextLocalEpoch, activeTasks, standbyTasks, warmupTasks, isGroupReady, null, null, null)
+            );
+        }
+
+        public boolean matchesResolvedAssignment(LocalAssignment resolvedAssignment) {
+            return !isNone() && equals(resolvedAssignment) && hasSameAssignedPartitions(resolvedAssignment);
+        }
+
+        public boolean hasSameAssignedPartitions(LocalAssignment other) {
+            return Objects.equals(this.assignedActivePartitions, other.assignedActivePartitions) &&
+                Objects.equals(this.assignedStandbyPartitions, other.assignedStandbyPartitions) &&
+                Objects.equals(this.assignedWarmupPartitions, other.assignedWarmupPartitions);
+        }
+
+        public boolean isNone() {
+            return localEpoch == NONE_EPOCH;
         }
 
         @Override
@@ -234,13 +269,6 @@ public class StreamsMembershipManager implements RequestManager {
     private CompletableFuture<Void> staleMemberAssignmentRelease;
 
     /**
-     * If there is a reconciliation running (callbacks).
-     * This will be true if {@link #maybeReconcile()} has been triggered
-     * after receiving a heartbeat response, or a metadata update.
-     */
-    private boolean reconciliationInProgress;
-
-    /**
      * True if a reconciliation is in progress and the member rejoined the group since the start
      * of the reconciliation. Used to know that the reconciliation in progress should be
      * interrupted and not be applied.
@@ -263,12 +291,18 @@ public class StreamsMembershipManager implements RequestManager {
     private LocalAssignment targetAssignment = LocalAssignment.NONE;
 
     /**
-     * Assignment that the member received from the server and successfully processed, together with
-     * its local epoch.
-     *
-     * This is equal to LocalAssignment.NONE when we are not in a group, or we haven't reconciled any assignment yet.
+     * Assignment that the member received from the server and successfully processed, including
+     * completing the required callbacks, together with its local epoch.
+     * May contain only the resolved portion of the target assignment during partial reconciliation.
      */
     private LocalAssignment currentAssignment = LocalAssignment.NONE;
+
+    /**
+     * Target assignment captured when reconciliation starts. Used throughout the attempt to ensure
+     * that reconciliation completes against the same target assignment, even if a heartbeat updates
+     * {@link #targetAssignment} while the attempt is in progress.
+     */
+    private LocalAssignment reconcilingAssignment = LocalAssignment.NONE;
 
     /**
      * AtomicBoolean to track whether the subscription is updated.
@@ -284,12 +318,23 @@ public class StreamsMembershipManager implements RequestManager {
     private final Time time;
 
     /**
+     * Consumer metadata used to resolve the input partitions of assigned active tasks.
+     */
+    private final ConsumerMetadata metadata;
+
+    /**
      * True if the poll timer has expired, signaled by a call to
      * {@link #transitionToSendingLeaveGroup(boolean)} with dueToExpiredPollTimer param true. This
      * will be used to determine that the member should transition to STALE after leaving the
      * group, to release its assignment and wait for the timer to be reset.
      */
     private boolean isPollTimerExpired;
+
+    /**
+     * Highest known partition count for each topic.
+     * Used when the current metadata snapshot is missing a topic or reports a lower partition count.
+     */
+    private final Map<String, Integer> topicPartitionsCache;
 
     /**
      * Constructs the Streams membership manager.
@@ -309,7 +354,8 @@ public class StreamsMembershipManager implements RequestManager {
                                     final BackgroundEventHandler backgroundEventHandler,
                                     final LogContext logContext,
                                     final Time time,
-                                    final Metrics metrics) {
+                                    final Metrics metrics,
+                                    final ConsumerMetadata metadata) {
         log = logContext.logger(StreamsMembershipManager.class);
         this.state = MemberState.UNSUBSCRIBED;
         this.groupId = groupId;
@@ -319,6 +365,8 @@ public class StreamsMembershipManager implements RequestManager {
         this.subscriptionState = subscriptionState;
         metricsManager = new ConsumerRebalanceMetricsManager(metrics, subscriptionState);
         this.time = time;
+        this.metadata = metadata;
+        this.topicPartitionsCache = new HashMap<>();
     }
 
     /**
@@ -438,7 +486,8 @@ public class StreamsMembershipManager implements RequestManager {
      * @param assignedPartitions The full assignment to apply
      * @param addedPartitions The newly added partitions
      */
-    public void applyAssignment(Set<TopicPartition> assignedPartitions, Set<TopicPartition> addedPartitions) {
+    public void applyAssignment(Set<TopicPartition> assignedPartitions,
+                                Set<TopicPartition> addedPartitions) {
         subscriptionState.assignFromSubscribedAwaitingCallback(assignedPartitions, addedPartitions);
         notifyAssignmentChange(assignedPartitions);
     }
@@ -455,7 +504,7 @@ public class StreamsMembershipManager implements RequestManager {
                 "the member is in FATAL state");
             return;
         }
-        if (reconciliationInProgress) {
+        if (isReconciliationInProgress()) {
             rejoinedWhileReconciliationInProgress = true;
         }
         leaveGroupOperation = CloseOptions.GroupMembershipOperation.DEFAULT;
@@ -652,6 +701,7 @@ public class StreamsMembershipManager implements RequestManager {
      */
     private void clearCurrentTaskAssignment() {
         currentAssignment = LocalAssignment.NONE;
+        topicPartitionsCache.clear();
     }
 
     /**
@@ -661,6 +711,7 @@ public class StreamsMembershipManager implements RequestManager {
         subscriptionState.assignFromSubscribed(Collections.emptySet());
         notifyAssignmentChange(Collections.emptySet());
         currentAssignment = LocalAssignment.NONE;
+        topicPartitionsCache.clear();
         targetAssignment = LocalAssignment.NONE;
     }
 
@@ -804,21 +855,35 @@ public class StreamsMembershipManager implements RequestManager {
         }
     }
 
+    /**
+     * Determines whether the group is ready from the statuses of a heartbeat response.
+     * <p>
+     * {@code ASSIGNMENT_DELAYED} only means that the coordinator deferred computing a new target assignment, so it
+     * keeps the previous readiness: a member that has not yet been ready (e.g., during the initial rebalance delay)
+     * stays not ready, while a ready member keeps processing the tasks it owns.
+     */
     private boolean isGroupReady(List<StreamsGroupHeartbeatResponseData.Status> statuses) {
+        boolean assignmentDelayed = false;
         if (statuses != null) {
             for (final StreamsGroupHeartbeatResponseData.Status status : statuses) {
                 switch (StreamsGroupHeartbeatResponse.Status.fromCode(status.statusCode())) {
                     case MISSING_SOURCE_TOPICS:
                     case MISSING_INTERNAL_TOPICS:
                     case INCORRECTLY_PARTITIONED_TOPICS:
-                    case ASSIGNMENT_DELAYED:
                         return false;
+                    case ASSIGNMENT_DELAYED:
+                        assignmentDelayed = true;
+                        break;
                     default:
                         // continue checking other statuses
                 }
             }
         }
-        return true;
+        if (assignmentDelayed) {
+            return targetAssignment.isGroupReady;
+        } else {
+            return true;
+        }
     }
 
     /**
@@ -953,6 +1018,17 @@ public class StreamsMembershipManager implements RequestManager {
     private static Map<String, SortedSet<Integer>> toTasksAssignment(final List<StreamsGroupHeartbeatResponseData.TaskIds> taskIds) {
         return taskIds.stream()
             .collect(Collectors.toMap(StreamsGroupHeartbeatResponseData.TaskIds::subtopologyId, taskId -> new TreeSet<>(taskId.partitions())));
+    }
+
+    private static Map<String, SortedSet<Integer>> toTasksAssignment(final Set<StreamsRebalanceData.TaskId> tasks) {
+        return tasks.stream()
+            .collect(Collectors.groupingBy(
+                StreamsRebalanceData.TaskId::subtopologyId,
+                Collectors.mapping(
+                    StreamsRebalanceData.TaskId::partitionId,
+                    Collectors.toCollection(TreeSet::new)
+                )
+            ));
     }
 
     private Set<String> unknownSubtopologies(final List<StreamsGroupHeartbeatResponseData.TaskIds> activeTasks,
@@ -1108,7 +1184,17 @@ public class StreamsMembershipManager implements RequestManager {
     }
 
     private boolean targetAssignmentReconciled() {
+        // A new member epoch may assign the same tasks after a partition-count change.
+        // With client-side metadata resolution, stale but known counts can produce
+        // incomplete input partitions while all tasks are considered resolved.
+        // This check may therefore report completion before the client observes
+        // the updated counts; a later metadata update alone does not reopen reconciliation.
         return currentAssignment.equals(targetAssignment);
+    }
+
+    // Visible For Testing.
+    boolean isPartialAssignmentReconciled() {
+        return !targetAssignmentReconciled() && currentAssignment.localEpoch == targetAssignment.localEpoch;
     }
 
     private void replaceTargetAssignmentWithNewAssignment(Map<String, SortedSet<Integer>> activeTasks,
@@ -1148,7 +1234,8 @@ public class StreamsMembershipManager implements RequestManager {
                 "current assignment.");
             return;
         }
-        if (reconciliationInProgress) {
+
+        if (isReconciliationInProgress()) {
             log.trace("Ignoring reconciliation attempt. Another reconciliation is already in progress. Assignment {}" +
                 " will be handled in the next reconciliation loop.", targetAssignment);
             return;
@@ -1156,70 +1243,87 @@ public class StreamsMembershipManager implements RequestManager {
 
         markReconciliationInProgress();
 
-        SortedSet<StreamsRebalanceData.TaskId> assignedActiveTasks = toTaskIdSet(targetAssignment.activeTasks);
-        SortedSet<StreamsRebalanceData.TaskId> ownedActiveTasks = toTaskIdSet(currentAssignment.activeTasks);
+        final LocalAssignment resolvedAssignmentToReconcile = findResolvableAssignmentAndTriggerMetadataUpdate();
+        final LocalAssignment currentTargetReconcilingAssignment = reconcilingAssignment;
+        final LocalAssignment previouslyAssignedAssignment = currentAssignment;
+
+        if (previouslyAssignedAssignment.matchesResolvedAssignment(resolvedAssignmentToReconcile)) {
+            markReconciliationCompleted();
+            return;
+        }
+
+        SortedSet<StreamsRebalanceData.TaskId> assignedActiveTasks = toTaskIdSet(resolvedAssignmentToReconcile.activeTasks);
+        SortedSet<StreamsRebalanceData.TaskId> ownedActiveTasks = toTaskIdSet(previouslyAssignedAssignment.activeTasks);
         SortedSet<StreamsRebalanceData.TaskId> activeTasksToRevoke = new TreeSet<>(ownedActiveTasks);
         activeTasksToRevoke.removeAll(assignedActiveTasks);
-        SortedSet<StreamsRebalanceData.TaskId> assignedStandbyTasks = toTaskIdSet(targetAssignment.standbyTasks);
-        SortedSet<StreamsRebalanceData.TaskId> ownedStandbyTasks = toTaskIdSet(currentAssignment.standbyTasks);
-        SortedSet<StreamsRebalanceData.TaskId> assignedWarmupTasks = toTaskIdSet(targetAssignment.warmupTasks);
-        SortedSet<StreamsRebalanceData.TaskId> ownedWarmupTasks = toTaskIdSet(currentAssignment.warmupTasks);
-        boolean isGroupReady = targetAssignment.isGroupReady;
+        boolean isGroupReady = resolvedAssignmentToReconcile.isGroupReady;
+        final boolean isAllTasksResolved =
+            toTaskIdSet(resolvedAssignmentToReconcile.activeTasks).equals(toTaskIdSet(currentTargetReconcilingAssignment.activeTasks))
+            && toTaskIdSet(resolvedAssignmentToReconcile.standbyTasks).equals(toTaskIdSet(currentTargetReconcilingAssignment.standbyTasks))
+            && toTaskIdSet(resolvedAssignmentToReconcile.warmupTasks).equals(toTaskIdSet(currentTargetReconcilingAssignment.warmupTasks));
 
         log.info("Assigned tasks with local epoch {} and group {}\n" +
-                "\tMember:                        {}\n" +
-                "\tAssigned active tasks:         {}\n" +
-                "\tOwned active tasks:            {}\n" +
-                "\tActive tasks to revoke:        {}\n" +
-                "\tAssigned standby tasks:        {}\n" +
-                "\tOwned standby tasks:           {}\n" +
-                "\tAssigned warm-up tasks:        {}\n" +
-                "\tOwned warm-up tasks:           {}\n",
+                "\tMember:                            {}\n" +
+                "\tAssigned active tasks:             {}\n" +
+                "\tAssigned active topic partitions:  {}\n" +
+                "\tOwned active tasks:                {}\n" +
+                "\tOwned active topic partitions:     {}\n" +
+                "\tActive tasks to revoke:            {}\n" +
+                "\tAssigned standby tasks:            {}\n" +
+                "\tAssigned standby topic partitions: {}\n" +
+                "\tOwned standby tasks:               {}\n" +
+                "\tOwned standby topic partitions:    {}\n" +
+                "\tAssigned warm-up tasks:            {}\n" +
+                "\tAssigned warm-up topic partitions: {}\n" +
+                "\tOwned warm-up tasks:               {}\n" +
+                "\tOwned warm-up topic partitions:    {}\n",
             targetAssignment.localEpoch,
             isGroupReady ? "is ready" : "is not ready",
             memberId,
             assignedActiveTasks,
+            resolvedAssignmentToReconcile.assignedActivePartitions,
             ownedActiveTasks,
+            previouslyAssignedAssignment.assignedActivePartitions,
             activeTasksToRevoke,
-            assignedStandbyTasks,
-            ownedStandbyTasks,
-            assignedWarmupTasks,
-            ownedWarmupTasks
+            toTaskIdSet(resolvedAssignmentToReconcile.standbyTasks),
+            resolvedAssignmentToReconcile.assignedStandbyPartitions,
+            toTaskIdSet(previouslyAssignedAssignment.standbyTasks),
+            previouslyAssignedAssignment.assignedStandbyPartitions,
+            toTaskIdSet(resolvedAssignmentToReconcile.warmupTasks),
+            resolvedAssignmentToReconcile.assignedWarmupPartitions,
+            toTaskIdSet(previouslyAssignedAssignment.warmupTasks),
+            previouslyAssignedAssignment.assignedWarmupPartitions
         );
 
         SortedSet<TopicPartition> ownedTopicPartitionsFromSubscriptionState = new TreeSet<>(TOPIC_PARTITION_COMPARATOR);
         ownedTopicPartitionsFromSubscriptionState.addAll(subscriptionState.assignedPartitions());
-        SortedSet<TopicPartition> ownedTopicPartitionsFromAssignedTasks =
-            topicPartitionsForActiveTasks(currentAssignment.activeTasks);
-        if (!ownedTopicPartitionsFromAssignedTasks.equals(ownedTopicPartitionsFromSubscriptionState)) {
+
+        if (!previouslyAssignedAssignment.assignedActivePartitions.equals(ownedTopicPartitionsFromSubscriptionState)) {
             throw new IllegalStateException("Owned partitions from subscription state and owned partitions from " +
                 "assigned active tasks are not equal. " +
                 "Owned partitions from subscription state: " + ownedTopicPartitionsFromSubscriptionState + ", " +
-                "Owned partitions from assigned active tasks: " + ownedTopicPartitionsFromAssignedTasks);
+                "Owned partitions from assigned active tasks: " + previouslyAssignedAssignment.assignedActivePartitions);
         }
-        SortedSet<TopicPartition> assignedTopicPartitions = topicPartitionsForActiveTasks(targetAssignment.activeTasks);
-        SortedSet<TopicPartition> partitionsToRevoke = new TreeSet<>(ownedTopicPartitionsFromSubscriptionState);
-        partitionsToRevoke.removeAll(assignedTopicPartitions);
 
         final CompletableFuture<Void> tasksRevoked = revokeActiveTasks(activeTasksToRevoke);
 
         final CompletableFuture<Void> tasksRevokedAndAssigned = tasksRevoked.thenCompose(__ -> {
             if (!maybeAbortReconciliation()) {
-                return assignTasks(assignedActiveTasks, ownedActiveTasks, assignedStandbyTasks, assignedWarmupTasks, isGroupReady);
+                return assignTasks(resolvedAssignmentToReconcile, previouslyAssignedAssignment, isGroupReady, isAllTasksResolved);
             }
             return CompletableFuture.completedFuture(null);
         });
 
         // The current target assignment is captured to ensure that acknowledging the current assignment is done with
         // the same target assignment that was used when this reconciliation was initiated.
-        LocalAssignment currentTargetAssignment = targetAssignment;
-        tasksRevokedAndAssigned.whenComplete((__, callbackError) -> {
+        LocalAssignment currentTargetAssignment = resolvedAssignmentToReconcile;
+        tasksRevokedAndAssigned.whenComplete((assignTasksResult, callbackError) -> {
             if (callbackError != null) {
                 log.error("Reconciliation failed for tasks {}",
                     currentTargetAssignment, callbackError);
                 markReconciliationCompleted();
             } else {
-                if (reconciliationInProgress && !maybeAbortReconciliation()) {
+                if (isReconciliationInProgress() && !maybeAbortReconciliation()) {
                     currentAssignment = currentTargetAssignment;
                     transitionTo(MemberState.ACKNOWLEDGING);
                     markReconciliationCompleted();
@@ -1237,7 +1341,8 @@ public class StreamsMembershipManager implements RequestManager {
             .map(StreamsRebalanceData.TaskId::toString)
             .collect(Collectors.joining(", ")));
 
-        final SortedSet<TopicPartition> partitionsToRevoke = topicPartitionsForActiveTasks(activeTasksToRevoke);
+        final SortedSet<TopicPartition> partitionsToRevoke = topicPartitionsForTasks(activeTasksToRevoke);
+        partitionsToRevoke.retainAll(currentAssignment.assignedActivePartitions);
         log.debug("Marking partitions pending for revocation: {}", partitionsToRevoke);
         subscriptionState.markPendingRevocation(partitionsToRevoke);
 
@@ -1255,11 +1360,15 @@ public class StreamsMembershipManager implements RequestManager {
         return tasksRevoked;
     }
 
-    private CompletableFuture<Void> assignTasks(final SortedSet<StreamsRebalanceData.TaskId> activeTasksToAssign,
-                                                final SortedSet<StreamsRebalanceData.TaskId> ownedActiveTasks,
-                                                final SortedSet<StreamsRebalanceData.TaskId> standbyTasksToAssign,
-                                                final SortedSet<StreamsRebalanceData.TaskId> warmupTasksToAssign,
-                                                final boolean isGroupReady) {
+    private CompletableFuture<Void> assignTasks(final LocalAssignment resolvedLocalAssignment,
+                                                final LocalAssignment previousAssignedAssignment,
+                                                final boolean isGroupReady,
+                                                final boolean isAllTasksResolved
+    ) {
+        final SortedSet<StreamsRebalanceData.TaskId> activeTasksToAssign = toTaskIdSet(resolvedLocalAssignment.activeTasks);
+        final SortedSet<StreamsRebalanceData.TaskId> standbyTasksToAssign = toTaskIdSet(resolvedLocalAssignment.standbyTasks);
+        final SortedSet<StreamsRebalanceData.TaskId> warmupTasksToAssign = toTaskIdSet(resolvedLocalAssignment.warmupTasks);
+
         log.info("Assigning active tasks {{}}, standby tasks {{}}, and warm-up tasks {{}} to the member.",
             activeTasksToAssign.stream()
                 .map(StreamsRebalanceData.TaskId::toString)
@@ -1272,26 +1381,33 @@ public class StreamsMembershipManager implements RequestManager {
                 .collect(Collectors.joining(", "))
         );
 
-        final SortedSet<TopicPartition> partitionsToAssign = topicPartitionsForActiveTasks(activeTasksToAssign);
-        final SortedSet<TopicPartition> partitionsToAssignNotPreviouslyOwned =
-            partitionsToAssignNotPreviouslyOwned(partitionsToAssign, topicPartitionsForActiveTasks(ownedActiveTasks));
+        final SortedSet<TopicPartition> partitionsToAssignNotPreviouslyOwned = partitionsToAssignNotPreviouslyOwned(
+            resolvedLocalAssignment.assignedActivePartitions,
+            previousAssignedAssignment.assignedActivePartitions
+        );
 
         // Enqueue event to app thread to apply assignment within poll() and invoke callback.
-        // The app thread will trigger ApplyAssignmentEvent to update subscription state on background thread.
+        // The app thread will trigger Apply to update subscription state on background thread.
         CompletableFuture<Void> partitionsAssignedAndCallbackExecuted =
             enqueueStreamsPartitionsAssignedEvent(
-                partitionsToAssign,
+                resolvedLocalAssignment.assignedActivePartitions,
                 partitionsToAssignNotPreviouslyOwned,
                 new StreamsRebalanceData.Assignment(
-                    activeTasksToAssign,
-                    standbyTasksToAssign,
-                    warmupTasksToAssign,
-                    isGroupReady
+                    toTaskIdSet(resolvedLocalAssignment.activeTasks),
+                    toTaskIdSet(resolvedLocalAssignment.standbyTasks),
+                    toTaskIdSet(resolvedLocalAssignment.warmupTasks),
+                    resolvedLocalAssignment.assignedActivePartitions,
+                    resolvedLocalAssignment.assignedStandbyPartitions,
+                    resolvedLocalAssignment.assignedWarmupPartitions,
+                    resolvedLocalAssignment.localEpoch,
+                    isGroupReady,
+                    isAllTasksResolved
                 )
             );
+
         partitionsAssignedAndCallbackExecuted.whenComplete((__, callbackError) -> {
             if (callbackError == null) {
-                subscriptionState.enablePartitionsAwaitingCallback(partitionsToAssign);
+                subscriptionState.enablePartitionsAwaitingCallback(resolvedLocalAssignment.assignedActivePartitions);
             } else {
                 if (!partitionsToAssignNotPreviouslyOwned.isEmpty() && subscriptionState.assignedPartitions().containsAll(partitionsToAssignNotPreviouslyOwned)) {
                     log.warn("Leaving newly assigned partitions {} marked as non-fetchable and not " +
@@ -1301,6 +1417,8 @@ public class StreamsMembershipManager implements RequestManager {
             }
         });
 
+        final Set<String> assignedTopics = assignedInputTopics(resolvedLocalAssignment);
+        topicPartitionsCache.keySet().retainAll(assignedTopics);
         return partitionsAssignedAndCallbackExecuted;
     }
 
@@ -1310,7 +1428,8 @@ public class StreamsMembershipManager implements RequestManager {
             .map(StreamsRebalanceData.TaskId::toString)
             .collect(Collectors.joining(", ")));
 
-        final SortedSet<TopicPartition> partitionsToRelease = topicPartitionsForActiveTasks(activeTasksToRelease);
+        final SortedSet<TopicPartition> partitionsToRelease = topicPartitionsForTasks(activeTasksToRelease);
+        partitionsToRelease.retainAll(currentAssignment.assignedActivePartitions);
         log.debug("Marking lost partitions pending for revocation: {}", partitionsToRelease);
         subscriptionState.markPendingRevocation(partitionsToRelease);
 
@@ -1325,24 +1444,92 @@ public class StreamsMembershipManager implements RequestManager {
         return assignedPartitionsNotPreviouslyOwned;
     }
 
-    private SortedSet<TopicPartition> topicPartitionsForActiveTasks(final Map<String, SortedSet<Integer>> activeTasks) {
+    private SortedSet<TopicPartition> topicPartitionsForTasks(
+        final SortedSet<StreamsRebalanceData.TaskId> tasks,
+        final Cluster metadataSnapshot
+    ) {
         final SortedSet<TopicPartition> topicPartitions = new TreeSet<>(TOPIC_PARTITION_COMPARATOR);
-        activeTasks.forEach((subtopologyId, partitionIds) ->
+
+        tasks.forEach(task ->
             Stream.concat(
-                streamsRebalanceData.subtopologies().get(subtopologyId).sourceTopics().stream(),
-                streamsRebalanceData.subtopologies().get(subtopologyId).repartitionSourceTopics().keySet().stream()
+                streamsRebalanceData.subtopologies().get(task.subtopologyId()).sourceTopics().stream(),
+                streamsRebalanceData.subtopologies().get(task.subtopologyId()).repartitionSourceTopics().keySet().stream()
             ).forEach(topic -> {
-                for (final int partitionId : partitionIds) {
-                    topicPartitions.add(new TopicPartition(topic, partitionId));
+                Optional<Integer> partitionSize = partitionCount(topic, metadataSnapshot);
+                // Counts are expected to be known because the tasks were filtered using the same snapshot.
+                if (partitionSize.isEmpty()) {
+                    return;
+                }
+                // Input topics may have different partition counts.
+                // For example, with A=1 and B=3, task 0_2 has only B-2 as an input partition.
+                if (task.partitionId() < partitionSize.get()) {
+                    topicPartitions.add(new TopicPartition(topic, task.partitionId()));
                 }
             })
         );
         return topicPartitions;
     }
 
-    private SortedSet<TopicPartition> topicPartitionsForActiveTasks(final SortedSet<StreamsRebalanceData.TaskId> activeTasks) {
+    private SortedSet<StreamsRebalanceData.TaskId> filterTasksResolvableFromLocalMetadata(
+        final SortedSet<StreamsRebalanceData.TaskId> tasks,
+        final Cluster metadataSnapshot
+    ) {
+        final SortedSet<StreamsRebalanceData.TaskId> resolvedTasks = new TreeSet<>();
+
+        for (final StreamsRebalanceData.TaskId taskId : tasks) {
+            final StreamsRebalanceData.Subtopology subtopology = streamsRebalanceData
+                .subtopologies()
+                .get(taskId.subtopologyId());
+
+            final boolean allCountsKnowns = subtopology.inputTopics().stream()
+                .allMatch(topic -> partitionCount(topic, metadataSnapshot).isPresent());
+
+            final boolean hasValidInputPartition = Stream.concat(
+                subtopology.sourceTopics().stream(),
+                subtopology.repartitionSourceTopics().keySet().stream()
+            ).anyMatch(topic -> {
+                Optional<Integer> maybePartitionCount = partitionCount(topic, metadataSnapshot);
+                if (maybePartitionCount.isEmpty()) {
+                    return false;
+                }
+                return taskId.partitionId() < maybePartitionCount.get();
+            });
+
+            // Resolve a task only if all input topic partition counts are known and at least one
+            // input topic contains the task's partition.
+            // Partition counts are assumed to only increase; deleting and recreating a topic with
+            // fewer partitions is not handled.
+            // Cached counts may lag behind partition increases, so this check prevents tasks with
+            // no valid input partitions but does not guarantee that all input partitions are known.
+            // For task 0_2, actual counts A=1, B=3, C=5 and cached counts A=1, B=3, C=1
+            // resolve to {B-2}, missing C-2. Detecting this requires additional broker information.
+            if (allCountsKnowns && hasValidInputPartition) {
+                resolvedTasks.add(taskId);
+            }
+        }
+        return resolvedTasks;
+    }
+
+    private Optional<Integer> partitionCount(final String topicName, final Cluster metadataSnapshot) {
+        final Integer partitionCount = metadataSnapshot.partitionCountForTopic(topicName);
+        if (partitionCount != null) {
+            final Integer maybePreviousPartition = topicPartitionsCache.get(topicName);
+            // The snapshot may contain older partition counts than those already cached.
+            // Retain the highest known count because partition counts are assumed to only increase.
+            if (maybePreviousPartition == null || partitionCount >= maybePreviousPartition) {
+                topicPartitionsCache.put(topicName, partitionCount);
+                return Optional.of(partitionCount);
+            }
+
+            return Optional.of(maybePreviousPartition);
+        } else {
+            return Optional.ofNullable(topicPartitionsCache.get(topicName));
+        }
+    }
+
+    private SortedSet<TopicPartition> topicPartitionsForTasks(final SortedSet<StreamsRebalanceData.TaskId> tasks) {
         final SortedSet<TopicPartition> topicPartitions = new TreeSet<>(TOPIC_PARTITION_COMPARATOR);
-        activeTasks.forEach(task ->
+        tasks.forEach(task ->
             Stream.concat(
                 streamsRebalanceData.subtopologies().get(task.subtopologyId()).sourceTopics().stream(),
                 streamsRebalanceData.subtopologies().get(task.subtopologyId()).repartitionSourceTopics().keySet().stream()
@@ -1354,8 +1541,8 @@ public class StreamsMembershipManager implements RequestManager {
     }
 
     private void markReconciliationCompleted() {
-        reconciliationInProgress = false;
         rejoinedWhileReconciliationInProgress = false;
+        reconcilingAssignment = LocalAssignment.NONE;
     }
 
     private boolean maybeAbortReconciliation() {
@@ -1371,7 +1558,7 @@ public class StreamsMembershipManager implements RequestManager {
     }
 
     private void markReconciliationInProgress() {
-        reconciliationInProgress = true;
+        reconcilingAssignment = targetAssignment;
         rejoinedWhileReconciliationInProgress = false;
     }
 
@@ -1474,8 +1661,61 @@ public class StreamsMembershipManager implements RequestManager {
         }
     }
 
+    private Set<String> assignedInputTopics(LocalAssignment currentAssignment) {
+        return Stream.of(currentAssignment.activeTasks, currentAssignment.standbyTasks, currentAssignment.warmupTasks)
+            .flatMap(tasks -> tasks.entrySet().stream())
+            .filter(entry -> !entry.getValue().isEmpty())
+            .map(Map.Entry::getKey)
+            .distinct()
+            .flatMap(subtopologyId ->
+                streamsRebalanceData.subtopologies().get(subtopologyId).inputTopics().stream())
+            .collect(Collectors.toSet());
+    }
+
+    private LocalAssignment findResolvableAssignmentAndTriggerMetadataUpdate() {
+        final Cluster metadataSnapshot = metadata.fetch();
+        final Map<String, SortedSet<Integer>> activeTasks = reconcilingAssignment.activeTasks;
+        final Map<String, SortedSet<Integer>> standbyTasks = reconcilingAssignment.standbyTasks;
+        final Map<String, SortedSet<Integer>> warmupTasks = reconcilingAssignment.warmupTasks;
+
+        final SortedSet<StreamsRebalanceData.TaskId> resolvedActiveTasksToAssign = filterTasksResolvableFromLocalMetadata(toTaskIdSet(activeTasks), metadataSnapshot);
+        final SortedSet<StreamsRebalanceData.TaskId> resolvedStandbyTasksToAssign = filterTasksResolvableFromLocalMetadata(toTaskIdSet(standbyTasks), metadataSnapshot);
+        final SortedSet<StreamsRebalanceData.TaskId> resolvedWarmupTasksToAssign = filterTasksResolvableFromLocalMetadata(toTaskIdSet(warmupTasks), metadataSnapshot);
+
+        final Map<String, SortedSet<Integer>> resolvedActiveTasks = toTasksAssignment(resolvedActiveTasksToAssign);
+        final Map<String, SortedSet<Integer>> resolvedStandbyTasks = toTasksAssignment(resolvedStandbyTasksToAssign);
+        final Map<String, SortedSet<Integer>> resolvedWarmupTasks = toTasksAssignment(resolvedWarmupTasksToAssign);
+
+        final SortedSet<TopicPartition> resolvedActivePartitionsToAssign = topicPartitionsForTasks(resolvedActiveTasksToAssign, metadataSnapshot);
+        final SortedSet<TopicPartition> resolvedStandbyPartitionsToAssign = topicPartitionsForTasks(resolvedStandbyTasksToAssign, metadataSnapshot);
+        final SortedSet<TopicPartition> resolvedWarmupPartitionsToAssign = topicPartitionsForTasks(resolvedWarmupTasksToAssign, metadataSnapshot);
+
+        if (!resolvedActiveTasks.equals(activeTasks) ||
+            !resolvedStandbyTasks.equals(standbyTasks) ||
+            !resolvedWarmupTasks.equals(warmupTasks)) {
+            metadata.requestUpdate(true);
+        }
+
+        return new LocalAssignment(
+            reconcilingAssignment.localEpoch,
+            resolvedActiveTasks,
+            resolvedStandbyTasks,
+            resolvedWarmupTasks,
+            reconcilingAssignment.isGroupReady,
+            resolvedActivePartitionsToAssign,
+            resolvedStandbyPartitionsToAssign,
+            resolvedWarmupPartitionsToAssign
+        );
+    }
+
     // visible for testing
     List<MemberStateListener> stateListeners() {
         return unmodifiableList(stateUpdatesListeners);
     }
+
+    // visible for testing
+    boolean isReconciliationInProgress() {
+        return this.reconcilingAssignment != LocalAssignment.NONE;
+    }
+
 }

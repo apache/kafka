@@ -1300,7 +1300,7 @@ public class TopologyTest {
 
         final TopologyDescription describe = topology.describe();
         assertEquals(
-            "Topology: my-topology:\n" +
+            "Topologies:\n" +
                 "   Sub-topology: 0\n" +
                 "    Source: KSTREAM-SOURCE-0000000000 (topics: [input-topic])\n" +
                 "      --> KSTREAM-AGGREGATE-0000000002\n" +
@@ -1426,7 +1426,7 @@ public class TopologyTest {
         final Topology topology = builder.build();
         final TopologyDescription describe = topology.describe();
         assertEquals(
-            "Topology: my-topology:\n" +
+            "Topologies:\n" +
                 "   Sub-topology: 0\n" +
                 "    Source: KSTREAM-SOURCE-0000000000 (topics: [input-topic])\n" +
                 "      --> KSTREAM-AGGREGATE-0000000002\n" +
@@ -1501,7 +1501,7 @@ public class TopologyTest {
         final Topology topology = builder.build();
         final TopologyDescription describe = topology.describe();
         assertEquals(
-            "Topology: my-topology:\n" +
+            "Topologies:\n" +
                 "   Sub-topology: 0\n" +
                 "    Source: KSTREAM-SOURCE-0000000000 (topics: [input-topic])\n" +
                 "      --> KSTREAM-AGGREGATE-0000000002\n" +
@@ -1589,7 +1589,7 @@ public class TopologyTest {
         final TopologyDescription describe = topology.describe();
 
         assertEquals(
-            "Topology: my-topology:\n" +
+            "Topologies:\n" +
                 "   Sub-topology: 0\n" +
                 "    Source: KSTREAM-SOURCE-0000000000 (topics: [input-topic])\n" +
                 "      --> COGROUPKSTREAM-AGGREGATE-0000000002\n" +
@@ -1679,7 +1679,7 @@ public class TopologyTest {
         final Topology topology = builder.build();
         final TopologyDescription describe = topology.describe();
         assertEquals(
-            "Topology: my-topology:\n" +
+            "Topologies:\n" +
                 "   Sub-topology: 0\n" +
                 "    Source: KSTREAM-SOURCE-0000000000 (topics: [input-topic])\n" +
                 "      --> COGROUPKSTREAM-AGGREGATE-0000000002\n" +
@@ -1769,7 +1769,7 @@ public class TopologyTest {
         final Topology topology = builder.build();
         final TopologyDescription describe = topology.describe();
         assertEquals(
-            "Topology: my-topology:\n" +
+            "Topologies:\n" +
                 "   Sub-topology: 0\n" +
                 "    Source: KSTREAM-SOURCE-0000000000 (topics: [input-topic])\n" +
                 "      --> COGROUPKSTREAM-AGGREGATE-0000000002\n" +
@@ -1899,7 +1899,7 @@ public class TopologyTest {
         final Topology topology = builder.build();
         final TopologyDescription describe = topology.describe();
         assertEquals(
-            "Topology: my-topology:\n" +
+            "Topologies:\n" +
                 "   Sub-topology: 0\n" +
                 "    Source: KSTREAM-SOURCE-0000000000 (topics: [input-topic])\n" +
                 "      --> KSTREAM-AGGREGATE-0000000002\n" +
@@ -2012,7 +2012,7 @@ public class TopologyTest {
         final Topology topology = builder.build();
         final TopologyDescription describe = topology.describe();
         assertEquals(
-            "Topology: my-topology:\n" +
+            "Topologies:\n" +
                 "   Sub-topology: 0\n" +
                 "    Source: KSTREAM-SOURCE-0000000001 (topics: [input-topic])\n" +
                 "      --> KTABLE-SOURCE-0000000002\n" +
@@ -2484,14 +2484,11 @@ public class TopologyTest {
 
     @SuppressWarnings("deprecation")
     private TopologyConfig overrideDefaultStore(final String defaultStore) {
-        final Properties topologyOverrides = new Properties();
+        final Properties props = StreamsTestUtils.getStreamsConfig();
         // change default store as in-memory
-        topologyOverrides.put(StreamsConfig.DEFAULT_DSL_STORE_CONFIG, defaultStore);
-        final StreamsConfig config = new StreamsConfig(StreamsTestUtils.getStreamsConfig());
+        props.put(StreamsConfig.DEFAULT_DSL_STORE_CONFIG, defaultStore);
+        final StreamsConfig config = new StreamsConfig(props);
 
-        return new TopologyConfig(
-            "my-topology",
-            config,
-            topologyOverrides);
+        return new TopologyConfig(config);
     }
 }
