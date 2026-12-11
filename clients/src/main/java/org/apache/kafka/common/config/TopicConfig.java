@@ -211,9 +211,17 @@ public class TopicConfig {
     public static final String UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG = "unclean.leader.election.enable";
     public static final String UNCLEAN_LEADER_ELECTION_ENABLE_DOC = "Indicates whether to enable replicas " +
         "not in the ISR set to be elected as leader as a last resort, even though doing so may result in data " +
-        "loss.<p>Note: In KRaft mode, when enabling this config dynamically, it needs to wait for the unclean leader election" +
+        "loss.</p><p>Note: In KRaft mode, when enabling this config dynamically, it needs to wait for the unclean leader election " +
         "thread to trigger election periodically (default is 5 minutes). Please run <code>kafka-leader-election.sh</code> with <code>unclean</code> option " +
-         "to trigger the unclean leader election immediately if needed.</p>";
+        "to trigger the unclean leader election immediately if needed.</p>" +
+        "<p>Note: In KRaft mode with isolated controllers and brokers (separate <code>process.roles=controller</code> and " +
+        "<code>process.roles=broker</code> nodes), the active controller resolves this config using dynamic topic, " +
+        "dynamic active-controller node, or dynamic cluster-wide default configs, and falls back to the active " +
+        "controller's own static configuration (or the default value <code>false</code>) rather than broker static or per-broker dynamic configurations. " +
+        "Setting the server default property statically only on brokers will not enable unclean leader election " +
+        "(even though <code>describeConfigs</code> queried against a broker may report it as <code>true</code> from " +
+        "<code>STATIC_BROKER_CONFIG</code>); configure it statically on all controllers as well, or configure it " +
+        "dynamically at the cluster-wide default or topic level.";
 
     public static final String MIRROR_UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG = "mirror.unclean.leader.election.enable";
     public static final String MIRROR_UNCLEAN_LEADER_ELECTION_ENABLE_DOC = "When enabled, this property allows the mirror to support " +

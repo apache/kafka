@@ -124,10 +124,18 @@ public class ReplicationConfigs {
     public static final String UNCLEAN_LEADER_ELECTION_INTERVAL_MS_DOC = "The frequency with which the controller checks if it should perform an unclean leader election for leaderless partitions.";
 
     public static final String UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG = ServerTopicConfigSynonyms.serverSynonym(TopicConfig.UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG);
-    public static final String UNCLEAN_LEADER_ELECTION_ENABLE_DOC = "Indicates whether to enable replicas not in the ISR set to be elected as leader as a last resort, even though doing so may result in data loss" +
-            "<p>Note: In KRaft mode, when enabling this config dynamically, it needs to wait for the unclean leader election " +
+    public static final String UNCLEAN_LEADER_ELECTION_ENABLE_DOC = "Indicates whether to enable replicas not in the ISR set to be elected as leader as a last resort, even though doing so may result in data loss." +
+            "</p><p>Note: In KRaft mode, when enabling this config dynamically, it needs to wait for the unclean leader election " +
             "thread to trigger election periodically (default is 5 minutes). Please run <code>kafka-leader-election.sh</code> with <code>unclean</code> option " +
-            "to trigger the unclean leader election immediately if needed.</p>";
+            "to trigger the unclean leader election immediately if needed.</p>" +
+            "<p>Note: In KRaft mode with isolated controllers and brokers (separate <code>process.roles=controller</code> and " +
+            "<code>process.roles=broker</code> nodes), the active controller resolves this config using dynamic topic, " +
+            "dynamic active-controller node, or dynamic cluster-wide default configs, and falls back to the active " +
+            "controller's own static configuration (or the default value <code>false</code>) rather than broker static or per-broker dynamic configurations. " +
+            "Setting this config statically only on brokers will not enable unclean leader election (even though " +
+            "<code>describeConfigs</code> queried against a broker may report it as <code>true</code> from " +
+            "<code>STATIC_BROKER_CONFIG</code>); configure it statically on all controllers as well, or configure it " +
+            "dynamically at the cluster-wide default or topic level.";
 
     public static final String INTER_BROKER_SECURITY_PROTOCOL_CONFIG = "security.inter.broker.protocol";
     public static final String INTER_BROKER_SECURITY_PROTOCOL_DEFAULT = SecurityProtocol.PLAINTEXT.toString();
