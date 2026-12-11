@@ -339,6 +339,7 @@ public class GlobalStateManagerImplTest {
         stateManager.initialize();
 
         assertEquals(2L, stateRestoreListener.numBatchRestored);
+        assertEquals(List.of(2L, 4L, 6L), stateRestoreListener.batchEndOffsets);
         assertEquals(1L, stateRestoreListener.restoreStartOffset);
         assertEquals(7L, stateRestoreListener.restoreEndOffset);
         assertEquals(6L, stateRestoreListener.totalNumRestored);
@@ -354,6 +355,7 @@ public class GlobalStateManagerImplTest {
         stateManager.initialize();
 
         assertEquals(2L, stateRestoreListener.numBatchRestored);
+        assertEquals(List.of(2L, 4L, 6L), stateRestoreListener.batchEndOffsets);
         assertEquals(1L, stateRestoreListener.restoreStartOffset);
         assertEquals(7L, stateRestoreListener.restoreEndOffset);
         assertEquals(6L, stateRestoreListener.totalNumRestored);
@@ -362,6 +364,73 @@ public class GlobalStateManagerImplTest {
         assertEquals(store1.name(), stateRestoreListener.storeNameCalledStates.get(RESTORE_START));
         assertEquals(store1.name(), stateRestoreListener.storeNameCalledStates.get(RESTORE_BATCH));
         assertEquals(store1.name(), stateRestoreListener.storeNameCalledStates.get(RESTORE_END));
+    }
+
+    @Test
+    public void shouldPassLastRecordOffsetAsBatchEndOffsetWhenPositionIsAheadOfLastRecord() {
+        initializeConsumer(0, 0, t2, t3, t4, t5);
+        // offset 3 is not a data record (e.g. a transaction commit marker), so after the second
+        // batch the consumer position (5) is past the batch's last record (4)
+        initializeConsumerWithRecordsAt(t1, 1L, 5L, 1L, 2L, 4L);
+        processorContext.setStateManger(stateManager);
+        consumer.setMaxPollRecords(2L);
+
+        stateManager.initialize();
+
+        assertEquals(List.of(2L, 4L), stateRestoreListener.batchEndOffsets);
+        assertEquals(3L, stateRestoreListener.totalNumRestored);
+    }
+
+    @Test
+    public void shouldPassLastRecordOffsetAsBatchEndOffsetWhenPositionIsAheadOfLastRecordWhenReprocessing() {
+        setUpReprocessing();
+        initializeConsumer(0, 0, t2, t3, t4, t5);
+        initializeConsumerWithRecordsAt(t1, 1L, 5L, 1L, 2L, 4L);
+        processorContext.setStateManger(stateManager);
+        consumer.setMaxPollRecords(2L);
+
+        stateManager.initialize();
+
+        assertEquals(List.of(2L, 4L), stateRestoreListener.batchEndOffsets);
+        assertEquals(3L, stateRestoreListener.totalNumRestored);
+    }
+
+    @Test
+    public void shouldNotCallOnBatchRestoredForEmptyPoll() {
+        initializeConsumer(0, 0, t2, t3, t4, t5);
+        initializeConsumerWithRecordsAt(t1, 1L, 3L);
+        // the first poll returns nothing; the records only become available for the second poll
+        consumer.scheduleNopPollTask();
+        consumer.schedulePollTask(() -> {
+            consumer.addRecord(new ConsumerRecord<>(t1.topic(), t1.partition(), 1L, "key".getBytes(), "value".getBytes()));
+            consumer.addRecord(new ConsumerRecord<>(t1.topic(), t1.partition(), 2L, "key".getBytes(), "value".getBytes()));
+        });
+        processorContext.setStateManger(stateManager);
+
+        stateManager.initialize();
+
+        assertEquals(List.of(2L), stateRestoreListener.batchEndOffsets);
+        assertEquals(2L, stateRestoreListener.numBatchRestored);
+        assertEquals(2L, stateRestoreListener.totalNumRestored);
+    }
+
+    @Test
+    public void shouldNotCallOnBatchRestoredForEmptyPollWhenReprocessing() {
+        setUpReprocessing();
+        initializeConsumer(0, 0, t2, t3, t4, t5);
+        initializeConsumerWithRecordsAt(t1, 1L, 3L);
+        consumer.scheduleNopPollTask();
+        consumer.schedulePollTask(() -> {
+            consumer.addRecord(new ConsumerRecord<>(t1.topic(), t1.partition(), 1L, "key".getBytes(), "value".getBytes()));
+            consumer.addRecord(new ConsumerRecord<>(t1.topic(), t1.partition(), 2L, "key".getBytes(), "value".getBytes()));
+        });
+        processorContext.setStateManger(stateManager);
+
+        stateManager.initialize();
+
+        assertEquals(List.of(2L), stateRestoreListener.batchEndOffsets);
+        assertEquals(2L, stateRestoreListener.numBatchRestored);
+        assertEquals(2L, stateRestoreListener.totalNumRestored);
     }
 
     @Test
@@ -1349,6 +1418,19 @@ public class GlobalStateManagerImplTest {
         }
         consumer.updateEndOffsets(endOffsets);
         consumer.updateBeginningOffsets(startOffsets);
+    }
+
+    private void initializeConsumerWithRecordsAt(final TopicPartition topicPartition,
+                                                 final long startOffset,
+                                                 final long endOffset,
+                                                 final long... recordOffsets) {
+        consumer.assign(Collections.singletonList(topicPartition));
+        consumer.updatePartitions(topicPartition.topic(), Collections.singletonList(new PartitionInfo(topicPartition.topic(), topicPartition.partition(), null, null, null)));
+        for (final long recordOffset : recordOffsets) {
+            consumer.addRecord(new ConsumerRecord<>(topicPartition.topic(), topicPartition.partition(), recordOffset, "key".getBytes(), "value".getBytes()));
+        }
+        consumer.updateEndOffsets(Collections.singletonMap(topicPartition, endOffset));
+        consumer.updateBeginningOffsets(Collections.singletonMap(topicPartition, startOffset));
     }
 
     private Map<TopicPartition, Long> writeCheckpoint() throws IOException {

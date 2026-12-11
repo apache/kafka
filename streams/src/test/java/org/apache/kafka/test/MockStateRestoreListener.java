@@ -20,7 +20,9 @@ package org.apache.kafka.test;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.streams.processor.StateRestoreListener;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 public class MockStateRestoreListener implements StateRestoreListener {
@@ -31,6 +33,7 @@ public class MockStateRestoreListener implements StateRestoreListener {
     public long restoreEndOffset;
     public long restoredBatchOffset;
     public long numBatchRestored;
+    public final List<Long> batchEndOffsets = new ArrayList<>();
     public long totalNumRestored;
     public TopicPartition restoreTopicPartition;
 
@@ -59,6 +62,7 @@ public class MockStateRestoreListener implements StateRestoreListener {
         storeNameCalledStates.put(RESTORE_BATCH, storeName);
         restoredBatchOffset = lastBatchOffset;
         numBatchRestored = numRestored;
+        batchEndOffsets.add(batchEndOffset);
     }
 
     @Override
