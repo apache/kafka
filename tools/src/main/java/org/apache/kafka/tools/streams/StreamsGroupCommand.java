@@ -25,6 +25,8 @@ import org.apache.kafka.clients.admin.DeleteStreamsGroupOffsetsResult;
 import org.apache.kafka.clients.admin.DeleteStreamsGroupsOptions;
 import org.apache.kafka.clients.admin.DeleteTopicsOptions;
 import org.apache.kafka.clients.admin.DeleteTopicsResult;
+import org.apache.kafka.clients.admin.DescribeConsumerGroupsOptions;
+import org.apache.kafka.clients.admin.DescribeShareGroupsOptions;
 import org.apache.kafka.clients.admin.DescribeStreamsGroupsOptions;
 import org.apache.kafka.clients.admin.DescribeStreamsGroupsResult;
 import org.apache.kafka.clients.admin.DescribeTopicsOptions;
@@ -141,6 +143,7 @@ public class StreamsGroupCommand {
                     System.out.println(exported);
                 } else
                     printOffsetsToReset(offsetsToReset);
+                return offsetsToReset.values().stream().allMatch(Map::isEmpty) ? 1 : 0;
             } else if (opts.options.has(opts.deleteOpt)) {
                 streamsGroupService.deleteGroups();
             } else if (opts.options.has(opts.deleteOffsetsOpt)) {
@@ -503,17 +506,6 @@ public class StreamsGroupCommand {
             return output;
         }
 
-        Map<TopicPartition, OffsetAndMetadata> getCommittedOffsets(String groupId) {
-            try {
-                return getCommittedOffsets(adminClient.describeStreamsGroups(
-                    List.of(groupId),
-                    withTimeoutMs(new DescribeStreamsGroupsOptions())
-                ).all().get().get(groupId));
-            } catch (InterruptedException | ExecutionException e) {
-                throw new RuntimeException(e);
-            }
-        }
-
         /**
          * Returns the group's committed offsets for the source and repartition source topics of its topology.
          */
@@ -540,39 +532,57 @@ public class StreamsGroupCommand {
 
         Map<TopicPartition, OffsetAndMetadata> getInputTopicOffsets(String groupId) {
             try {
-                var sourceTopics = adminClient.describeStreamsGroups(
+                return getInputTopicOffsets(adminClient.describeStreamsGroups(
                     List.of(groupId),
                     withTimeoutMs(new DescribeStreamsGroupsOptions())
-                ).all().get().get(groupId).subtopologies().stream()
-                    .flatMap(subtopology -> subtopology.sourceTopics().stream())
-                    .collect(Collectors.toSet());
-
-                var allTopicPartitions = adminClient.listStreamsGroupOffsets(
-                    Map.of(groupId, new ListStreamsGroupOffsetsSpec()),
-                    withTimeoutMs(new ListStreamsGroupOffsetsOptions())
-                ).partitionsToOffsetAndMetadata(groupId).get();
-
-                allTopicPartitions.keySet().removeIf(tp -> !sourceTopics.contains(tp.topic()));
-                return allTopicPartitions;
+                ).all().get().get(groupId));
             } catch (InterruptedException | ExecutionException e) {
                 throw new RuntimeException(e);
             }
         }
 
-        private List<TopicPartition> filterExistingGroupTopics(String groupId, List<TopicPartition> topicPartitions) {
+        private Map<TopicPartition, OffsetAndMetadata> getInputTopicOffsets(StreamsGroupDescription description)
+            throws InterruptedException, ExecutionException {
+            Set<String> sourceTopics = inputTopics(description);
+            String groupId = description.groupId();
+            var allTopicPartitions = adminClient.listStreamsGroupOffsets(
+                Map.of(groupId, new ListStreamsGroupOffsetsSpec()),
+                withTimeoutMs(new ListStreamsGroupOffsetsOptions())
+            ).partitionsToOffsetAndMetadata(groupId).get();
+
+            allTopicPartitions.keySet().removeIf(tp -> !sourceTopics.contains(tp.topic()));
+            return allTopicPartitions;
+        }
+
+        private static Set<String> inputTopics(StreamsGroupDescription description) {
+            return description.subtopologies().stream()
+                .flatMap(subtopology -> subtopology.sourceTopics().stream())
+                .collect(Collectors.toSet());
+        }
+
+        private boolean isNonStreamsGroup(String groupId) throws ExecutionException, InterruptedException {
             try {
-                var allTopicPartitions = adminClient.listStreamsGroupOffsets(
-                    Map.of(groupId, new ListStreamsGroupOffsetsSpec()),
-                    withTimeoutMs(new ListStreamsGroupOffsetsOptions())
-                ).partitionsToOffsetAndMetadata(groupId).get();
-                boolean allPresent = topicPartitions.stream().allMatch(allTopicPartitions::containsKey);
-                if (!allPresent) {
-                    printError("One or more topics are not part of the group '" + groupId + "'.", Optional.empty());
-                    return List.of();
+                adminClient.describeConsumerGroups(List.of(groupId), withTimeoutMs(new DescribeConsumerGroupsOptions()))
+                    .all().get();
+                return true;
+            } catch (ExecutionException e) {
+                // DescribeConsumerGroups rejects classic groups with a non-consumer protocol.
+                if (e.getCause() instanceof IllegalArgumentException) {
+                    return true;
                 }
-                return topicPartitions;
-            } catch (InterruptedException | ExecutionException e) {
-                throw new RuntimeException(e);
+                if (!(e.getCause() instanceof GroupIdNotFoundException)) {
+                    throw e;
+                }
+            }
+            try {
+                adminClient.describeShareGroups(List.of(groupId), withTimeoutMs(new DescribeShareGroupsOptions()))
+                    .all().get();
+                return true;
+            } catch (ExecutionException e) {
+                if (e.getCause() instanceof GroupIdNotFoundException || e.getCause() instanceof UnsupportedVersionException) {
+                    return false;
+                }
+                throw e;
             }
         }
 
@@ -592,14 +602,15 @@ public class StreamsGroupCommand {
 
                 streamsGroups.forEach((groupId, groupDescription) -> {
                     try {
-                        String state = groupDescription.get().groupState().toString();
+                        StreamsGroupDescription description = groupDescription.get();
+                        String state = description.groupState().toString();
                         switch (state) {
                             case "Empty":
                             case "Dead":
-                                // reset offsets in source topics
-                                result.put(groupId, resetOffsetsForInactiveGroup(groupId, dryRun));
-                                // delete internal topics
-                                if (!dryRun) {
+                                Map<TopicPartition, OffsetAndMetadata> offsets =
+                                    resetOffsetsForInactiveGroup(groupId, Optional.of(description), dryRun);
+                                result.put(groupId, offsets);
+                                if (!dryRun && !offsets.isEmpty()) {
                                     List<String> internalTopics = getInternalTopicsToBeDeleted(groupId);
                                     if (!internalTopics.isEmpty()) {
                                         try {
@@ -628,10 +639,14 @@ public class StreamsGroupCommand {
                     } catch (InterruptedException ie) {
                         throw new RuntimeException(ie);
                     } catch (ExecutionException ee) {
-                        if (ee.getCause() instanceof GroupIdNotFoundException) {
-                            result.put(groupId, resetOffsetsForInactiveGroup(groupId, dryRun));
-                        } else {
+                        if (!(ee.getCause() instanceof GroupIdNotFoundException)) {
                             throw new RuntimeException(ee);
+                        }
+                        if (opts.options.has(opts.groupOpt)) {
+                            result.put(groupId, resetOffsetsForInactiveGroup(groupId, Optional.empty(), dryRun));
+                        } else {
+                            System.err.println("Cannot reset offsets for group '" + groupId + "': " + ee.getCause().getMessage());
+                            result.put(groupId, Map.of());
                         }
                     }
                 });
@@ -977,11 +992,29 @@ public class StreamsGroupCommand {
             return groupToInternalTopics;
         }
 
-        private Map<TopicPartition, OffsetAndMetadata> resetOffsetsForInactiveGroup(String groupId, boolean dryRun) {
+        private Map<TopicPartition, OffsetAndMetadata> resetOffsetsForInactiveGroup(
+            String groupId,
+            Optional<StreamsGroupDescription> description,
+            boolean dryRun
+        ) {
             try {
-                Collection<TopicPartition> partitionsToReset = getPartitionsToReset(groupId);
-                Map<TopicPartition, OffsetAndMetadata> preparedOffsets = prepareOffsetsToReset(groupId, partitionsToReset);
-                if (!dryRun) {
+                if (description.isEmpty()) {
+                    if (isNonStreamsGroup(groupId)) {
+                        System.err.println("Group '" + groupId + "' is not a streams group. If you initialized offsets with --execute, "
+                            + "start and stop the application with group.protocol=streams before resetting again.");
+                        return Map.of();
+                    }
+                    if (opts.options.has(opts.deleteInternalTopicOpt) || opts.options.has(opts.deleteAllInternalTopicsOpt)) {
+                        System.err.println("Internal topics can only be deleted for an existing Streams group.");
+                        return Map.of();
+                    }
+                    if (opts.options.has(opts.allInputTopicsOpt)) {
+                        System.err.println("Cannot select all input topics for group '" + groupId + "' before its first start.");
+                        return Map.of();
+                    }
+                }
+                Map<TopicPartition, OffsetAndMetadata> preparedOffsets = prepareResetPlan(groupId, description);
+                if (!dryRun && !preparedOffsets.isEmpty()) {
                     adminClient.alterStreamsGroupOffsets(
                         groupId,
                         preparedOffsets,
@@ -1002,16 +1035,72 @@ public class StreamsGroupCommand {
             }
         }
 
-        private Collection<TopicPartition> getPartitionsToReset(String groupId) throws ExecutionException, InterruptedException {
+        private Map<TopicPartition, OffsetAndMetadata> prepareResetPlan(
+            String groupId,
+            Optional<StreamsGroupDescription> description
+        ) throws ExecutionException, InterruptedException {
+            if (opts.options.has(opts.allInputTopicsOpt) && opts.options.has(opts.resetToCurrentOpt)) {
+                // Select and reset from the same snapshot so a missing commit never falls back to the end of the log.
+                Map<TopicPartition, OffsetAndMetadata> committedInputs = getInputTopicOffsets(description.orElseThrow());
+                if (committedInputs.isEmpty()) {
+                    System.err.println("Cannot reset to current offsets for group '" + groupId
+                        + "': no input partitions have a committed offset.");
+                    return Map.of();
+                }
+                return groupOffsetsResetter.resetToCurrent(committedInputs.keySet(), committedInputs);
+            }
+
+            Collection<TopicPartition> partitionsToReset = getPartitionsToReset(groupId, description);
+            if (partitionsToReset.isEmpty() && (opts.options.has(opts.inputTopicOpt) || !opts.options.has(opts.resetFromFileOpt))) {
+                return Map.of();
+            }
+            return prepareOffsetsToReset(groupId, partitionsToReset, description);
+        }
+
+        private List<TopicPartition> existingInputPartitions(StreamsGroupDescription description) throws ExecutionException, InterruptedException {
+            var topics = adminClient.describeTopics(inputTopics(description), withTimeoutMs(new DescribeTopicsOptions())).topicNameValues();
+            List<TopicPartition> partitions = new ArrayList<>();
+            for (var topic : topics.entrySet()) {
+                try {
+                    topic.getValue().get().partitions().forEach(partition -> partitions.add(new TopicPartition(topic.getKey(), partition.partition())));
+                } catch (ExecutionException e) {
+                    if (!(e.getCause() instanceof UnknownTopicOrPartitionException)) {
+                        throw e;
+                    }
+                    System.err.println("Skipping input topic '" + topic.getKey() + "' because it was not found.");
+                }
+            }
+            return partitions;
+        }
+
+        private Collection<TopicPartition> getPartitionsToReset(
+            String groupId,
+            Optional<StreamsGroupDescription> description
+        ) throws ExecutionException, InterruptedException {
             if (opts.options.has(opts.allInputTopicsOpt)) {
-                return getInputTopicOffsets(groupId).keySet();
+                if (opts.options.has(opts.resetFromFileOpt)) {
+                    return List.of();
+                }
+                if (opts.options.has(opts.resetShiftByOpt)) {
+                    Set<TopicPartition> partitions = getInputTopicOffsets(description.orElseThrow()).keySet();
+                    if (partitions.isEmpty()) {
+                        System.err.println("Cannot shift offsets for group '" + groupId + "': no input partitions have a committed offset.");
+                    }
+                    return partitions;
+                }
+                return existingInputPartitions(description.orElseThrow());
             } else if (opts.options.has(opts.inputTopicOpt)) {
                 List<String> topics = opts.options.valuesOf(opts.inputTopicOpt);
 
                 List<TopicPartition> partitions = groupOffsetsResetter.parseTopicPartitionsToReset(topics);
                 groupOffsetsResetter.checkAllTopicPartitionsValid(partitions);
-                // if the user specified topics that do not belong to this group, we filter them out
-                partitions = filterExistingGroupTopics(groupId, partitions);
+                if (description.isPresent()) {
+                    Set<String> sourceTopics = inputTopics(description.get());
+                    if (partitions.stream().anyMatch(partition -> !sourceTopics.contains(partition.topic()))) {
+                        printError("One or more topics are not part of the group '" + groupId + "'.", Optional.empty());
+                        return List.of();
+                    }
+                }
                 return partitions;
             } else {
                 if (!opts.options.has(opts.resetFromFileOpt))
@@ -1021,7 +1110,11 @@ public class StreamsGroupCommand {
             }
         }
 
-        private Map<TopicPartition, OffsetAndMetadata> prepareOffsetsToReset(String groupId, Collection<TopicPartition> partitionsToReset) {
+        private Map<TopicPartition, OffsetAndMetadata> prepareOffsetsToReset(
+            String groupId,
+            Collection<TopicPartition> partitionsToReset,
+            Optional<StreamsGroupDescription> description
+        ) {
             if (opts.options.has(opts.resetToOffsetOpt)) {
                 return groupOffsetsResetter.resetToOffset(partitionsToReset);
             } else if (opts.options.has(opts.resetToEarliestOpt)) {
@@ -1029,8 +1122,18 @@ public class StreamsGroupCommand {
             } else if (opts.options.has(opts.resetToLatestOpt)) {
                 return groupOffsetsResetter.resetToLatest(partitionsToReset);
             } else if (opts.options.has(opts.resetShiftByOpt)) {
-                Map<TopicPartition, OffsetAndMetadata> currentCommittedOffsets = getCommittedOffsets(groupId);
-                return groupOffsetsResetter.resetByShiftBy(partitionsToReset, currentCommittedOffsets);
+                Map<TopicPartition, OffsetAndMetadata> currentCommittedOffsets = description
+                    .map(this::getCommittedOffsets).orElse(Map.of());
+                List<TopicPartition> committedPartitions = new ArrayList<>();
+                for (TopicPartition partition : partitionsToReset) {
+                    if (currentCommittedOffsets.get(partition) == null) {
+                        System.err.println("Skipping partition " + partition + " for group '" + groupId + "' because it has no current committed offset.");
+                    } else {
+                        committedPartitions.add(partition);
+                    }
+                }
+                return committedPartitions.isEmpty()
+                    ? Map.of() : groupOffsetsResetter.resetByShiftBy(committedPartitions, currentCommittedOffsets);
             } else if (opts.options.has(opts.resetToDatetimeOpt)) {
                 return groupOffsetsResetter.resetToDateTime(partitionsToReset);
             } else if (opts.options.has(opts.resetByDurationOpt)) {
@@ -1038,7 +1141,8 @@ public class StreamsGroupCommand {
             } else if (groupOffsetsResetter.resetPlanFromFile().isPresent()) {
                 return groupOffsetsResetter.resetFromFile(groupId);
             } else if (opts.options.has(opts.resetToCurrentOpt)) {
-                Map<TopicPartition, OffsetAndMetadata> currentCommittedOffsets = getCommittedOffsets(groupId);
+                Map<TopicPartition, OffsetAndMetadata> currentCommittedOffsets = description
+                    .map(this::getCommittedOffsets).orElse(Map.of());
                 return groupOffsetsResetter.resetToCurrent(partitionsToReset, currentCommittedOffsets);
             }
 

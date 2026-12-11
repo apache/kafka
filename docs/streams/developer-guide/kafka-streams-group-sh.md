@@ -171,11 +171,14 @@ Delete broker-side Streams metadata for a group and optionally remove internal t
   * `--reset-offsets`: Reset input-topic offsets (one group at a time; instances should be inactive). Choose exactly one specifier: 
     * `--to-earliest`, `--to-latest`, `--to-current`, `--to-offset <n>`
     * `--by-duration <PnDTnHnMnS>`, `--to-datetime <YYYY-MM-DDTHH:mm:SS.sss>`
-    * `--shift-by <n>` (±), `--from-file` (CSV)
+    * With `--all-input-topics --to-current`, the command resets only source partitions with committed offsets. With `--input-topic --to-current`, selected partitions without a committed offset use the log-end offset.
+    * `--shift-by <n>` (±) can only shift committed offsets. With `--input-topic`, the command warns for each selected partition it skips because no offset is committed. With `--all-input-topics`, it selects only source partitions with committed offsets and reports a failure if there are none.
+    * `--from-file` (CSV)
 Scope: 
     * `--all-input-topics` or one/more `--input-topic <name>`.
+    * Before first start, reserve an unused application ID for the application, specify it with `--group`, and select partitions with `--input-topic` or `--from-file`. Before the first start, offsets written by `--execute` belong to a simple classic group and expire after `offsets.retention.minutes` (seven days by default). If the initial offsets expire, the application uses the source's offset reset policy, or `auto.offset.reset` if the source does not specify one. After an initialization with `--execute`, start and stop the application before resetting again.
 Safety: 
-    * Requires `--dry-run` or `--execute`.
+    * Requires `--dry-run` or `--execute`. The command exits with status 1 if the reset plan is empty.
     * With `--execute`, optionally pass `--delete-internal-topic <name>` or `--delete-all-internal-topics` to delete internal topics.
   * `--delete-offsets`: Delete offsets for `--all-input-topics` or specific `--input-topic` names.
   * `--delete`: Delete Streams group metadata; optionally pass `--delete-all-internal-topics` to delete all internal topics.
