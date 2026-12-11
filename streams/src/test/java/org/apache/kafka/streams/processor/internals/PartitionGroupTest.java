@@ -828,6 +828,61 @@ public class PartitionGroupTest {
     }
 
     @Test
+    public void shouldReportOnlyEmptyPartitionsWithLagWhileOtherPartitionsHoldRecords() {
+        final HashMap<TopicPartition, OptionalLong> lags = new HashMap<>();
+        final PartitionGroup group = new PartitionGroup(
+            logContext,
+            mkMap(
+                mkEntry(partition1, queue1),
+                mkEntry(partition2, queue2)
+            ),
+            tp -> lags.getOrDefault(tp, OptionalLong.empty()),
+            getValueSensor(metrics, lastLatenessValue),
+            enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
+            0L
+        );
+
+        // nothing buffered: the task holds no bytes, so no partition is reported even with lag
+        lags.put(partition1, OptionalLong.of(3L));
+        lags.put(partition2, OptionalLong.of(3L));
+        group.updateLags();
+        assertEquals(Set.of(), group.emptyPartitionsBlockingProcessing());
+
+        group.addRawRecords(partition1, List.of(new ConsumerRecord<>("topic", 1, 1L, recordKey, recordValue)));
+        assertEquals(Set.of(partition2), group.emptyPartitionsBlockingProcessing());
+
+        // zero lag falls back to max.task.idle.ms, which has a deadline
+        lags.put(partition2, OptionalLong.of(0L));
+        group.updateLags();
+        assertEquals(Set.of(), group.emptyPartitionsBlockingProcessing());
+
+        // unknown lag also waits without a deadline
+        lags.put(partition2, OptionalLong.empty());
+        group.updateLags();
+        assertEquals(Set.of(partition2), group.emptyPartitionsBlockingProcessing());
+    }
+
+    @Test
+    public void shouldNotReportBlockingPartitionsWhenTaskIdlingIsDisabled() {
+        final PartitionGroup group = new PartitionGroup(
+            logContext,
+            mkMap(
+                mkEntry(partition1, queue1),
+                mkEntry(partition2, queue2)
+            ),
+            tp -> OptionalLong.of(3L),
+            getValueSensor(metrics, lastLatenessValue),
+            enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
+            StreamsConfig.MAX_TASK_IDLE_MS_DISABLED
+        );
+        group.updateLags();
+        group.addRawRecords(partition1, List.of(new ConsumerRecord<>("topic", 1, 1L, recordKey, recordValue)));
+        assertEquals(Set.of(), group.emptyPartitionsBlockingProcessing());
+    }
+
+    @Test
     public void shouldIdleAsSpecifiedWhenLagIsZero() {
         final PartitionGroup group = new PartitionGroup(
             logContext,

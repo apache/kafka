@@ -1258,18 +1258,22 @@ public class StreamThread extends Thread implements ProcessingThread {
         if (partitionsPausedForBufferOverflow.isEmpty()) {
             return;
         }
-        if (taskManager.getInputBufferSizeInBytes() <= maxBufferSizeInBytes.get()) {
-            // defensive copy — we clear the tracking set right after.
-            final Set<TopicPartition> toResume = new HashSet<>(partitionsPausedForBufferOverflow);
-            toResume.retainAll(mainConsumer.assignment());
-            // closeDirtyAndRevive keeps a corrupted task's partitions assigned but removes the task and pauses them
-            // for offset reset; resuming them would break the reset and poll records getActiveTask cannot route.
-            toResume.retainAll(taskManager.activeInitializedInputPartitions());
-            log.debug("Buffered records size is at or below {}. Resuming partitions paused by buffer overflow {}",
-                maxBufferSizeInBytes.get(), toResume);
-            mainConsumer.resume(toResume);
-            partitionsPausedForBufferOverflow.clear();
+        final Set<TopicPartition> toResume = new HashSet<>(partitionsPausedForBufferOverflow);
+        if (taskManager.getInputBufferSizeInBytes() > maxBufferSizeInBytes.get()) {
+            // Still above the bound: resume only a drained partition its task waits on (lag unknown or positive)
+            // while holding records of its other partitions. That task cannot process, so the buffer would never drop.
+            toResume.retainAll(taskManager.emptyPartitionsBlockingProcessing());
+            if (toResume.isEmpty()) {
+                return;
+            }
         }
+        partitionsPausedForBufferOverflow.removeAll(toResume);
+        toResume.retainAll(mainConsumer.assignment());
+        // closeDirtyAndRevive keeps a corrupted task's partitions assigned but removes the task and pauses them
+        // for offset reset; resuming them would break the reset and poll records getActiveTask cannot route.
+        toResume.retainAll(taskManager.activeInitializedInputPartitions());
+        log.debug("Resuming partitions paused by buffer overflow {} (buffer bound {})", toResume, maxBufferSizeInBytes.get());
+        mainConsumer.resume(toResume);
     }
 
     /**
