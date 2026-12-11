@@ -598,6 +598,27 @@ public class AbstractHerderTest {
     }
 
     @Test
+    public void testConfigValidationInvalidTopicsRegexWithDlq() {
+        final Class<? extends Connector> connectorClass = SampleSinkConnector.class;
+        AbstractHerder herder = createConfigValidationHerder(connectorClass, noneConnectorClientConfigOverridePolicy);
+
+        Map<String, String> config = new HashMap<>();
+        config.put(ConnectorConfig.CONNECTOR_CLASS_CONFIG, connectorClass.getName());
+        config.put(SinkConnectorConfig.TOPICS_REGEX_CONFIG, "topic[");
+        config.put(SinkConnectorConfig.DLQ_TOPIC_NAME_CONFIG, "topic1");
+
+        ConfigInfos validation = herder.validateConnectorConfig(config, s -> null, false);
+
+        ConfigInfo topicsRegexInfo = findInfo(validation, SinkConnectorConfig.TOPICS_REGEX_CONFIG);
+        assertNotNull(topicsRegexInfo);
+        List<String> errors = topicsRegexInfo.configValue().errors();
+        assertEquals(1, errors.size());
+        assertTrue(errors.get(0).contains("Invalid regex"), errors.get(0));
+
+        verifyValidationIsolation();
+    }
+
+    @Test
     @SuppressWarnings("rawtypes")
     public void testConfigValidationTransformsExtendResults() throws ClassNotFoundException {
         final Class<? extends Connector> connectorClass = SampleSourceConnector.class;
