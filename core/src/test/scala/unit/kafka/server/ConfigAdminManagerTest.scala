@@ -28,8 +28,6 @@ import org.apache.kafka.common.config.ConfigDef.ConfigKey
 import org.apache.kafka.common.errors.{InvalidConfigurationException, InvalidRequestException}
 import org.apache.kafka.common.message.{AlterConfigsRequestData, AlterConfigsResponseData, IncrementalAlterConfigsRequestData, IncrementalAlterConfigsResponseData}
 import org.apache.kafka.common.message.AlterConfigsRequestData.{AlterConfigsResource => LAlterConfigsResource}
-import org.apache.kafka.common.message.AlterConfigsRequestData.{AlterConfigsResourceCollection => LAlterConfigsResourceCollection}
-import org.apache.kafka.common.message.AlterConfigsRequestData.{AlterableConfigCollection => LAlterableConfigCollection}
 import org.apache.kafka.common.message.AlterConfigsResponseData.{AlterConfigsResourceResponse => LAlterConfigsResourceResponse}
 import org.apache.kafka.common.message.AlterConfigsRequestData.{AlterableConfig => LAlterableConfig}
 import org.apache.kafka.common.message.IncrementalAlterConfigsRequestData.{AlterConfigsResource => IAlterConfigsResource}
@@ -72,16 +70,14 @@ class ConfigAdminManagerTest {
   def broker0Legacy(): LAlterConfigsResource = new LAlterConfigsResource().
     setResourceName("0").
     setResourceType(BROKER.id()).
-    setConfigs(new LAlterableConfigCollection(
-      util.Arrays.asList(new LAlterableConfig().setName("foo").
-        setValue("bar"))))
+    setConfigs(util.Arrays.asList(new LAlterableConfig().setName("foo").
+      setValue("bar")))
 
   def topicALegacy(): LAlterConfigsResource = new LAlterConfigsResource().
     setResourceName("a").
     setResourceType(TOPIC.id()).
-    setConfigs(new LAlterableConfigCollection(
-      util.Arrays.asList(new LAlterableConfig().setName("foo").
-        setValue("bar"))))
+    setConfigs(util.Arrays.asList(new LAlterableConfig().setName("foo").
+      setValue("bar")))
 
   val invalidRequestError = new ApiError(INVALID_REQUEST)
 
@@ -115,18 +111,15 @@ class ConfigAdminManagerTest {
     val broker0 = broker0Legacy()
     val topicA = topicALegacy()
     val request = new AlterConfigsRequestData().setValidateOnly(true).
-      setResources(new LAlterConfigsResourceCollection(util.Arrays.asList(
-        broker0, topicA)))
+      setResources(util.Arrays.asList(broker0, topicA))
     val processed1 = new util.IdentityHashMap[LAlterConfigsResource, ApiError]()
     processed1.put(broker0, ApiError.NONE)
     assertEquals(new AlterConfigsRequestData().setValidateOnly(true).
-      setResources(new LAlterConfigsResourceCollection(util.Arrays.asList(
-        topicA.duplicate()))),
+      setResources(util.Arrays.asList(topicA.duplicate())),
       ConfigAdminManager.copyWithoutPreprocessed(request, processed1))
     val processed2 = new util.IdentityHashMap[LAlterConfigsResource, ApiError]()
     assertEquals(new AlterConfigsRequestData().setValidateOnly(true).
-      setResources(new LAlterConfigsResourceCollection(util.Arrays.asList(
-        broker0.duplicate(), topicA.duplicate()))),
+      setResources(util.Arrays.asList(broker0.duplicate(), topicA.duplicate())),
       ConfigAdminManager.copyWithoutPreprocessed(request, processed2))
     val processed3 = new util.IdentityHashMap[LAlterConfigsResource, ApiError]()
     processed3.put(broker0, ApiError.NONE)
@@ -194,8 +187,7 @@ class ConfigAdminManagerTest {
     val broker0 = broker0Legacy()
     val topicA = topicALegacy()
     val original = new AlterConfigsRequestData().
-      setResources(new LAlterConfigsResourceCollection(util.Arrays.asList(
-        broker0, topicA)))
+      setResources(util.Arrays.asList(broker0, topicA))
     val preprocessed1 = new util.IdentityHashMap[LAlterConfigsResource, ApiError]()
     preprocessed1.put(broker0, invalidRequestError)
     val persistentResponses1 = new AlterConfigsResponseData().setResponses(
@@ -328,16 +320,14 @@ class ConfigAdminManagerTest {
   def brokerLogger1Legacy(): LAlterConfigsResource = new LAlterConfigsResource().
     setResourceName("1").
     setResourceType(BROKER_LOGGER.id).
-    setConfigs(new LAlterableConfigCollection(
-      util.Arrays.asList(new LAlterableConfig().setName(logger.getName).
-        setValue("INFO"))))
+    setConfigs(util.Arrays.asList(new LAlterableConfig().setName(logger.getName).
+      setValue("INFO")))
 
   def broker2Legacy(): LAlterConfigsResource = new LAlterConfigsResource().
     setResourceName("2").
     setResourceType(BROKER.id).
-    setConfigs(new LAlterableConfigCollection(
-      util.Arrays.asList(new LAlterableConfig().setName(logger.getName).
-        setValue(null))))
+    setConfigs(util.Arrays.asList(new LAlterableConfig().setName(logger.getName).
+      setValue(null)))
 
   @Test
   def testPreprocessLegacyWithBrokerLoggerChanges(): Unit = {
@@ -346,8 +336,7 @@ class ConfigAdminManagerTest {
     assertEquals(Collections.singletonMap(brokerLogger1,
       new ApiError(INVALID_REQUEST, "Unknown resource type 8")),
       manager.preprocess(new AlterConfigsRequestData().
-        setResources(new LAlterConfigsResourceCollection(util.Arrays.asList(
-          brokerLogger1))),
+        setResources(util.Arrays.asList(brokerLogger1)),
         (_, _) => true))
   }
 
@@ -358,8 +347,7 @@ class ConfigAdminManagerTest {
     assertEquals(Collections.singletonMap(brokerLogger2,
       new ApiError(INVALID_REQUEST, s"Null value not supported for : ${logger.getName}")),
       manager.preprocess(new AlterConfigsRequestData().
-        setResources(new LAlterConfigsResourceCollection(util.Arrays.asList(
-          brokerLogger2))),
+        setResources(util.Arrays.asList(brokerLogger2)),
         (_, _) => true))
   }
 
@@ -369,8 +357,7 @@ class ConfigAdminManagerTest {
     val brokerLogger1a = brokerLogger1Legacy()
     val brokerLogger1b = brokerLogger1Legacy()
     val output = manager.preprocess(new AlterConfigsRequestData().
-      setResources(new LAlterConfigsResourceCollection(util.Arrays.asList(
-        brokerLogger1a, brokerLogger1b))),
+      setResources(util.Arrays.asList(brokerLogger1a, brokerLogger1b)),
       (_, _) => true)
     assertEquals(2, output.size())
     Seq(brokerLogger1a, brokerLogger1b).foreach(r =>
@@ -389,9 +376,8 @@ class ConfigAdminManagerTest {
   def unknownLegacy(): LAlterConfigsResource = new LAlterConfigsResource().
     setResourceName("unknown").
     setResourceType(UNKNOWN.id).
-    setConfigs(new LAlterableConfigCollection(
-      util.Arrays.asList(new LAlterableConfig().setName("foo").
-        setValue("bar"))))
+    setConfigs(util.Arrays.asList(new LAlterableConfig().setName("foo").
+      setValue("bar")))
 
   @Test
   def testPreprocessIncrementalWithUnknownResource(): Unit = {
@@ -412,8 +398,7 @@ class ConfigAdminManagerTest {
     assertEquals(Collections.singletonMap(unknown,
       new ApiError(INVALID_REQUEST, "Unknown resource type 0")),
       manager.preprocess(new AlterConfigsRequestData().
-        setResources(new LAlterConfigsResourceCollection(util.Arrays.asList(
-          unknown))),
+        setResources(util.Arrays.asList(unknown)),
         (_, _) => true))
   }
 

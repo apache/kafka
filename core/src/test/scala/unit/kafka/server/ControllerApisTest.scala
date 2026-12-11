@@ -26,7 +26,7 @@ import org.apache.kafka.common.config.{ConfigResource, TopicConfig}
 import org.apache.kafka.common.errors._
 import org.apache.kafka.common.internals.{Plugin, Topic}
 import org.apache.kafka.common.memory.MemoryPool
-import org.apache.kafka.common.message.AlterConfigsRequestData.{AlterConfigsResource => OldAlterConfigsResource, AlterConfigsResourceCollection => OldAlterConfigsResourceCollection, AlterableConfig => OldAlterableConfig, AlterableConfigCollection => OldAlterableConfigCollection}
+import org.apache.kafka.common.message.AlterConfigsRequestData.{AlterConfigsResource => OldAlterConfigsResource, AlterableConfig => OldAlterableConfig}
 import org.apache.kafka.common.message.AlterConfigsResponseData.{AlterConfigsResourceResponse => OldAlterConfigsResourceResponse}
 import org.apache.kafka.common.message.ApiMessageType.ListenerType
 import org.apache.kafka.common.message.CreatePartitionsRequestData.CreatePartitionsTopic
@@ -328,38 +328,38 @@ class ControllerApisTest {
   @Test
   def testHandleLegacyAlterConfigsErrors(): Unit = {
     val requestData = new AlterConfigsRequestData().setResources(
-      new OldAlterConfigsResourceCollection(util.Arrays.asList(
+      util.Arrays.asList(
         new OldAlterConfigsResource().
           setResourceName("1").
           setResourceType(ConfigResource.Type.BROKER.id()).
-          setConfigs(new OldAlterableConfigCollection(util.Arrays.asList(new OldAlterableConfig().
+          setConfigs(util.Arrays.asList(new OldAlterableConfig().
             setName(CleanerConfig.LOG_CLEANER_BACKOFF_MS_PROP).
-            setValue("100000")))),
+            setValue("100000"))),
         new OldAlterConfigsResource().
           setResourceName("2").
           setResourceType(ConfigResource.Type.BROKER.id()).
-          setConfigs(new OldAlterableConfigCollection(util.Arrays.asList(new OldAlterableConfig().
+          setConfigs(util.Arrays.asList(new OldAlterableConfig().
             setName(CleanerConfig.LOG_CLEANER_BACKOFF_MS_PROP).
-            setValue("100000")))),
+            setValue("100000"))),
         new OldAlterConfigsResource().
           setResourceName("2").
           setResourceType(ConfigResource.Type.BROKER.id()).
-          setConfigs(new OldAlterableConfigCollection(util.Arrays.asList(new OldAlterableConfig().
+          setConfigs(util.Arrays.asList(new OldAlterableConfig().
             setName(CleanerConfig.LOG_CLEANER_BACKOFF_MS_PROP).
-            setValue("100000")))),
+            setValue("100000"))),
         new OldAlterConfigsResource().
           setResourceName("baz").
           setResourceType(123.toByte).
-          setConfigs(new OldAlterableConfigCollection(util.Arrays.asList(new OldAlterableConfig().
+          setConfigs(util.Arrays.asList(new OldAlterableConfig().
             setName("foo").
-            setValue("bar")))),
+            setValue("bar"))),
         new OldAlterConfigsResource().
           setResourceName("mirror").
           setResourceType(ConfigResource.Type.CLUSTER_MIRROR.id()).
-          setConfigs(new OldAlterableConfigCollection(util.Arrays.asList(new OldAlterableConfig().
+          setConfigs(util.Arrays.asList(new OldAlterableConfig().
             setName("foo").
-            setValue("bar")))),
-        )))
+            setValue("bar"))),
+        ))
     val request = buildRequest(new AlterConfigsRequest(requestData, 0))
     controllerApis = createControllerApis(Some(createDenyAllAuthorizer()), new MockController.Builder().build())
     controllerApis.handleLegacyAlterConfigs(request)
