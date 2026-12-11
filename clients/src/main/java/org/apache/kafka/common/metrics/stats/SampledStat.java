@@ -40,6 +40,9 @@ public abstract class SampledStat implements MeasurableStat {
     private final double initialValue;
     private int current = 0;
     private long timeWindowMs = -1;
+    private Sample oldestSample;
+    // A lower bound: recording can move a sample's last event forward without updating this value.
+    private long oldestLastEventMs = Long.MIN_VALUE;
     protected List<Sample> samples;
 
     public SampledStat(double initialValue) {
@@ -56,21 +59,24 @@ public abstract class SampledStat implements MeasurableStat {
         update(sample, config, value, timeMs);
         sample.eventCount += 1;
         sample.lastEventMs = timeMs;
+        if (timeMs < oldestLastEventMs)
+            oldestLastEventMs = timeMs;
     }
 
     private Sample advance(MetricConfig config, long timeMs) {
         // keep one extra placeholder for "overlapping sample" (see purgeObsoleteSamples() logic)
         int maxSamples = config.samples() + 1;
         this.current = (this.current + 1) % maxSamples;
+        oldestSample = null;
+        Sample sample;
         if (this.current >= samples.size()) {
-            Sample sample = newSample(timeMs);
+            sample = newSample(timeMs);
             this.samples.add(sample);
-            return sample;
         } else {
-            Sample sample = current(timeMs);
+            sample = current(timeMs);
             sample.reset(timeMs);
-            return sample;
         }
+        return sample;
     }
 
     protected Sample newSample(long timeMs) {
@@ -84,21 +90,33 @@ public abstract class SampledStat implements MeasurableStat {
     }
 
     public Sample current(long timeMs) {
-        if (samples.isEmpty())
-            this.samples.add(newSample(timeMs));
+        if (samples.isEmpty()) {
+            Sample sample = newSample(timeMs);
+            this.samples.add(sample);
+            oldestSample = sample;
+            oldestLastEventMs = sample.lastEventMs;
+        }
         return this.samples.get(this.current);
     }
 
     public Sample oldest(long now) {
-        if (samples.isEmpty())
-            this.samples.add(newSample(now));
-        Sample oldest = this.samples.get(0);
-        for (int i = 1; i < this.samples.size(); i++) {
-            Sample curr = this.samples.get(i);
-            if (curr.startTimeMs < oldest.startTimeMs)
-                oldest = curr;
+        if (samples.isEmpty()) {
+            Sample sample = newSample(now);
+            this.samples.add(sample);
+            oldestSample = sample;
+            oldestLastEventMs = sample.lastEventMs;
         }
-        return oldest;
+        if (oldestSample == null) {
+            oldestSample = this.samples.get(0);
+            oldestLastEventMs = oldestSample.lastEventMs;
+            for (int i = 1; i < this.samples.size(); i++) {
+                Sample sample = this.samples.get(i);
+                if (sample.startTimeMs < oldestSample.startTimeMs)
+                    oldestSample = sample;
+                oldestLastEventMs = Math.min(oldestLastEventMs, sample.lastEventMs);
+            }
+        }
+        return oldestSample;
     }
 
     /**
@@ -128,12 +146,22 @@ public abstract class SampledStat implements MeasurableStat {
     protected void purgeObsoleteSamples(MetricConfig config, long now) {
         long windowMs = this.timeWindowMs > 0 ? this.timeWindowMs : config.timeWindowMs();
         long expireAge = config.samples() * windowMs;
+        // Use the current expiration interval so configuration changes take effect immediately.
+        // Nonnegative, ordered timestamps make the subtraction safe even near Long.MAX_VALUE.
+        if (oldestLastEventMs >= 0 && now >= oldestLastEventMs && now - oldestLastEventMs < expireAge)
+            return;
+
+        oldestSample = null;
+        oldestLastEventMs = Long.MAX_VALUE;
         for (Sample sample : samples) {
             // samples overlapping the monitored window are kept,
             // even if they started before it
             if (now - sample.lastEventMs >= expireAge) {
                 sample.reset(now);
             }
+            if (oldestSample == null || sample.startTimeMs < oldestSample.startTimeMs)
+                oldestSample = sample;
+            oldestLastEventMs = Math.min(oldestLastEventMs, sample.lastEventMs);
         }
     }
 
