@@ -119,6 +119,14 @@ class KafkaRaftManagerTest {
     private static KafkaRaftManager<String> createRaftManager(
         AbstractKafkaConfig config
     ) throws IOException {
+        return createRaftManager(config, Uuid.randomUuid(), new Metrics(Time.SYSTEM));
+    }
+
+    private static KafkaRaftManager<String> createRaftManager(
+        AbstractKafkaConfig config,
+        Uuid metadataLogDirUuid,
+        Metrics metrics
+    ) throws IOException {
         Endpoints endpoints = config.processRoles().contains(ProcessRole.ControllerRole)
             ? Endpoints.fromInetSocketAddresses(Map.of(
                 new ListenerName("SSL"), InetSocketAddress.createUnresolved("localhost", 9093)))
@@ -129,12 +137,12 @@ class KafkaRaftManagerTest {
         return new KafkaRaftManager<>(
             Uuid.randomUuid().toString(),
             config,
-            Uuid.randomUuid(),
+            metadataLogDirUuid,
             new StringSerde(),
             TOPIC_PARTITION,
             new Uuid(0L, 2L),
             Time.SYSTEM,
-            new Metrics(Time.SYSTEM),
+            metrics,
             ignored -> { },
             "kafka-raft",
             CompletableFuture.completedFuture(QuorumConfig.parseVoterConnections(quorumConfig.voters())),
@@ -282,6 +290,22 @@ class KafkaRaftManagerTest {
             };
             assertThrows(IllegalStateException.class, () -> createRaftManager(config));
             assertFalse(fileLocked(metadataDir.resolve(LogManager.LOCK_FILE_NAME)));
+        } finally {
+            Utils.delete(metadataDir.toFile());
+        }
+    }
+
+    @Test
+    void testConstructorReleasesResourcesWhenRaftClientCreationFails() throws Exception {
+        Path metadataDir = TestUtils.tempDirectory().toPath();
+        try (Metrics metrics = new Metrics(Time.SYSTEM)) {
+            AbstractKafkaConfig config = createConfig(Set.of(ProcessRole.ControllerRole), 1, List.of(), metadataDir);
+            // The zero uuid makes the KafkaRaftClient constructor fail, after the network channel,
+            // the expiration timer and the expiration service have been created
+            assertThrows(IllegalArgumentException.class, () -> createRaftManager(config, Uuid.ZERO_UUID, metrics));
+            assertFalse(fileLocked(metadataDir.resolve(LogManager.LOCK_FILE_NAME)));
+            assertTrue(metrics.metrics().keySet().stream().noneMatch(name -> name.group().startsWith("raft-channel")));
+            TestUtils.assertNoLeakedThreadsWithNameAndDaemonStatus("raft-expiration-reaper", false);
         } finally {
             Utils.delete(metadataDir.toFile());
         }
