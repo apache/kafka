@@ -15,22 +15,63 @@
 
 name: Pull Request
 on:
-  # CAUTION! The pull_request_target is generally consider UNSAFE. This is because it will
-  # run untrusted code on the GHA infra with access to secrets and elevated permissions. We must
-  # not run any code from the pull request here. Instead, this workflow is for things like adding
-  # comments or labels to the pull request.
-  #
-  # Read:
-  # * https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/events-that-trigger-workflows#pull_request_target
-  # * https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/
-  pull_request_target:
-    types: [opened, reopened, synchronize]
-    branches:
-      - trunk
+  # Both the labeler and the triage label run when the CI workflow of a PR is requested.
+  workflow_run:
+    workflows: [CI]
+    types: [requested]
+
+permissions: {}
 
 jobs:
+  find-pr:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pull-requests: read
+    outputs:
+      number: ${{ steps.pr.outputs.number }}
+      current-head: ${{ steps.pr.outputs.current-head }}
+      author-association: ${{ steps.pr.outputs.author-association }}
+    steps:
+    - name: Find the pull request
+      id: pr
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RUN_ID: ${{ github.event.workflow_run.id }}
+      shell: bash
+      run: |
+        run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+        head=$(jq -r '
+          select(.head_repository and .head_branch)
+          | "\(.head_repository.owner.login):\(.head_branch)"
+        ' <<< "$run")
+
+        if [[ -z "$head" ]]; then
+          exit 0
+        fi
+
+        pulls=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" \
+          -f state=open \
+          -f base=trunk \
+          -f "head=$head")
+
+        jq -r --argjson run "$run" '
+          map(select(.head.repo.id == $run.head_repository.id
+                     and .created_at <= $run.created_at))
+          | select(length == 1)
+          | .[0]
+          | "number=\(.number)",
+            "current-head=\(.head.sha == $run.head_sha)",
+            "author-association=\(.author_association // "")"
+        ' <<< "$pulls" >> "$GITHUB_OUTPUT"
+
   add-labeler-labels:
     name: Labeler
+    needs: find-pr
+    if: |
+      needs.find-pr.outputs.number != '' &&
+      needs.find-pr.outputs.current-head == 'true'
     permissions:
       contents: read
       pull-requests: write
@@ -38,33 +79,41 @@ jobs:
     steps:
     - name: Checkout code
       uses: actions/checkout@v5
+      with:
+        ref: ${{ github.sha }}
+        persist-credentials: false
     - uses: actions/labeler@v6
       with:
         configuration-path: .github/configs/labeler.yml
+        pr-number: ${{ needs.find-pr.outputs.number }}
     - name: check small label
       env:
         GH_TOKEN: ${{ github.token }}
-        PR_NUM: ${{github.event.number}}
+        PR_NUM: ${{ needs.find-pr.outputs.number }}
       run: |
         ./.github/scripts/label_small.sh
 
   add-triage-label:
-    if: github.event.action == 'opened' || github.event.action == 'reopened'
+    needs: find-pr
+    if: |
+      needs.find-pr.outputs.number != '' &&
+      needs.find-pr.outputs.author-association != '' &&
+      needs.find-pr.outputs.author-association != 'MEMBER' &&
+      needs.find-pr.outputs.author-association != 'OWNER'
     name: Add triage label
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
     steps:
-      - name: Env
-        run: printenv
-        env:
-          GITHUB_CONTEXT: ${{ toJson(github) }}
-        # If the PR is from a non-committer, add triage label
-      - if: |  
-          github.event.pull_request.author_association != 'MEMBER' && 
-          github.event.pull_request.author_association != 'OWNER'
-        env:
+      # If the PR is from a non-committer, add triage label only once. Skip it if it was
+      # ever added before, so it is not added back after pr-labels-cron.yml removes it.
+      - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          NUMBER: ${{ github.event.pull_request.number }}
-        run: gh pr edit "$NUMBER" --add-label triage
+          NUMBER: ${{ needs.find-pr.outputs.number }}
+        run: |
+          labeled=$(gh api --paginate "repos/$GH_REPO/issues/$NUMBER/events" \
+            --jq '.[] | select(.event == "labeled" and .label.name == "triage") | .id')
+          if [[ -z "$labeled" ]]; then
+            gh pr edit "$NUMBER" --add-label triage
+          fi

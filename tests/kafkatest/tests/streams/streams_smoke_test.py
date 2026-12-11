@@ -40,8 +40,8 @@ class StreamsSmokeTest(BaseStreamsTest):
             'dif' : { 'partitions': 5, 'replication-factor': 1 },
             'cnt' : { 'partitions': 5, 'replication-factor': 1 },
             'avg' : { 'partitions': 5, 'replication-factor': 1 },
-            'wcnt' : { 'partitions': 5, 'replication-factor': 1 },
-            'tagg' : { 'partitions': 5, 'replication-factor': 1 }
+            'tagg' : { 'partitions': 5, 'replication-factor': 1 },
+            'fk' : { 'partitions': 5, 'replication-factor': 1 }
         })
 
         self.test_context = test_context
@@ -52,20 +52,30 @@ class StreamsSmokeTest(BaseStreamsTest):
             crash=[True, False],
             metadata_quorum=[quorum.combined_kraft],
             group_protocol=["classic", "streams"],
-            enable_assignment_batching=[True])
+            enable_assignment_batching=[True],
+            enable_assignment_offload=[True])
+    # Pick a limited set of configurations to test with assignment batching and/or offloading disabled.
     @matrix(processing_guarantee=['exactly_once_v2'],
-            crash=[True, False],
+            crash=[False],
             metadata_quorum=[quorum.combined_kraft],
             group_protocol=["streams"],
-            enable_assignment_batching=[False, True])
+            enable_assignment_batching=[False],
+            enable_assignment_offload=[False, True])
+    @matrix(processing_guarantee=['exactly_once_v2'],
+            crash=[False],
+            metadata_quorum=[quorum.combined_kraft],
+            group_protocol=["streams"],
+            enable_assignment_batching=[True],
+            enable_assignment_offload=[False])
     # transactional state stores (KIP-892) are an EOS feature; exercise them under EOS + crash
     @matrix(processing_guarantee=['exactly_once_v2'],
             crash=[True, False],
             metadata_quorum=[quorum.combined_kraft],
             group_protocol=["streams"],
             enable_assignment_batching=[True],
+            enable_assignment_offload=[True],
             transactional=[True])
-    def test_streams(self, processing_guarantee, crash, metadata_quorum, group_protocol, enable_assignment_batching, transactional=False):
+    def test_streams(self, processing_guarantee, crash, metadata_quorum, group_protocol, enable_assignment_batching=True, enable_assignment_offload=True, transactional=False):
         processor1 = StreamsSmokeTestJobRunnerService(self.test_context, self.kafka, processing_guarantee, group_protocol, transactional=transactional)
         processor2 = StreamsSmokeTestJobRunnerService(self.test_context, self.kafka, processing_guarantee, group_protocol, transactional=transactional)
         processor3 = StreamsSmokeTestJobRunnerService(self.test_context, self.kafka, processing_guarantee, group_protocol, transactional=transactional)
@@ -79,7 +89,7 @@ class StreamsSmokeTest(BaseStreamsTest):
 
             self.driver.start()
 
-            monitor1.wait_until('processed',
+            monitor1.wait_until('processed [0-9]* records from topic=data',
                                 timeout_sec=30,
                                 err_msg="Didn't see any processing messages " + str(processor1.node.account)
                                 )
@@ -95,7 +105,7 @@ class StreamsSmokeTest(BaseStreamsTest):
                                 timeout_sec=120,
                                 err_msg="Never saw 'REBALANCING -> RUNNING' message " + str(processor2.node.account)
                                 )
-            monitor2.wait_until('processed',
+            monitor2.wait_until('processed [0-9]* records from topic=data',
                                 timeout_sec=30,
                                 err_msg="Didn't see any processing messages " + str(processor2.node.account)
                                 )
@@ -112,7 +122,7 @@ class StreamsSmokeTest(BaseStreamsTest):
                                 err_msg="Never saw 'REBALANCING -> RUNNING' message " + str(processor3.node.account)
                                 )
             # there should still be some data left for this processor to work on.
-            monitor3.wait_until('processed',
+            monitor3.wait_until('processed [0-9]* records from topic=data',
                                 timeout_sec=30,
                                 err_msg="Didn't see any processing messages " + str(processor3.node.account)
                                 )

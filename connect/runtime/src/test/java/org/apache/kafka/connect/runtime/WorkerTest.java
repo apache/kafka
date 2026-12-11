@@ -98,6 +98,7 @@ import org.apache.logging.log4j.Level;
 import org.apache.maven.artifact.versioning.VersionRange;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.AdditionalAnswers;
 import org.mockito.ArgumentCaptor;
@@ -662,42 +663,7 @@ public class WorkerTest {
     @ValueSource(booleans = {true, false})
     public void testAddRemoveSinkTask(boolean enableTopicCreation) {
         setup(enableTopicCreation);
-        // Most of the other cases use source tasks; we make sure to get code coverage for sink tasks here as well
-        SinkTask task = mock(TestSinkTask.class);
-        mockKafkaClusterId();
-        mockVersionedTaskIsolation(SampleSinkConnector.class, TestSinkTask.class, null, sinkConnector, task);
-        mockVersionedTaskConverterFromConnector(ConnectorConfig.KEY_CONVERTER_CLASS_CONFIG, ConnectorConfig.KEY_CONVERTER_VERSION_CONFIG, taskKeyConverter);
-        mockVersionedTaskConverterFromConnector(ConnectorConfig.VALUE_CONVERTER_CLASS_CONFIG, ConnectorConfig.VALUE_CONVERTER_VERSION_CONFIG, taskValueConverter);
-        mockVersionedTaskHeaderConverterFromConnector(taskHeaderConverter);
-        mockExecutorFakeSubmit(WorkerTask.class);
-
-        Map<String, String> origProps = Map.of(TaskConfig.TASK_CLASS_CONFIG, TestSinkTask.class.getName());
-
-        worker = new Worker(WORKER_ID, new MockTime(), plugins, config, offsetBackingStore, executorService,
-                noneConnectorClientConfigOverridePolicy, null);
-        worker.herder = herder;
-        worker.start();
-
-        assertStatistics(worker, 0, 0);
-        assertEquals(Set.of(), worker.taskIds());
-        Map<String, String> connectorConfigs = anyConnectorConfigMap();
-        connectorConfigs.put(TOPICS_CONFIG, "t1");
-        connectorConfigs.put(CONNECTOR_CLASS_CONFIG, SampleSinkConnector.class.getName());
-
-        ClusterConfigState configState = new ClusterConfigState(
-                0,
-                null,
-                Map.of(CONNECTOR_ID, 1),
-                Map.of(CONNECTOR_ID, connectorConfigs),
-                Map.of(CONNECTOR_ID, TargetState.STARTED),
-                Map.of(TASK_ID, origProps),
-                Map.of(),
-                Map.of(),
-                Map.of(CONNECTOR_ID, new AppliedConnectorConfig(connectorConfigs)),
-                Set.of(),
-                Set.of()
-        );
-        assertTrue(worker.startSinkTask(TASK_ID, configState, connectorConfigs, origProps, taskStatusListener, TargetState.STARTED));
+        SinkTask task = startTestSinkTask(Map.of(), noneConnectorClientConfigOverridePolicy);
         assertStatistics(worker, 0, 1);
         assertEquals(Set.of(TASK_ID), worker.taskIds());
         worker.stopAndAwaitTask(TASK_ID);
@@ -713,6 +679,80 @@ public class WorkerTest {
         verifyVersionedTaskConverterFromConnector(ConnectorConfig.VALUE_CONVERTER_CLASS_CONFIG, ConnectorConfig.VALUE_CONVERTER_VERSION_CONFIG);
         verifyVersionedTaskHeaderConverterFromConnector();
         verifyExecutorSubmit();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "true, consumer, , true",
+        "false, consumer, , true",
+        "true, classic, , false",
+        "false, classic, , false",
+        "true, classic, consumer, true",
+        "true, consumer, classic, false"
+    })
+    public void testWarnWhenStartingSinkTaskWithConsumerGroupProtocol(
+            boolean enableTopicCreation,
+            String workerGroupProtocol,
+            String connectorGroupProtocol,
+            boolean expectWarning) {
+        setup(enableTopicCreation);
+        workerProps.put("consumer." + ConsumerConfig.GROUP_PROTOCOL_CONFIG, workerGroupProtocol);
+        config = new StandaloneConfig(workerProps);
+        Map<String, String> connectorOverrides = connectorGroupProtocol == null ? Map.of() : Map.of(
+                ConnectorConfig.CONNECTOR_CLIENT_CONSUMER_OVERRIDES_PREFIX + ConsumerConfig.GROUP_PROTOCOL_CONFIG,
+                connectorGroupProtocol);
+        boolean warningLogged;
+        try (LogCaptureAppender appender = LogCaptureAppender.createAndRegister(Worker.class)) {
+            startTestSinkTask(connectorOverrides, allConnectorClientConfigOverridePolicy);
+            warningLogged = appender.getMessages(Level.WARN).stream().anyMatch(message -> message.contains("group.protocol=CONSUMER")
+                    && message.contains("not been fully tested for production")
+                    && message.contains(TASK_ID.toString()));
+        }
+        worker.stopAndAwaitTask(TASK_ID);
+        worker.stop();
+        assertEquals(expectWarning, warningLogged, "Production-readiness warning should only be logged for group.protocol=CONSUMER");
+    }
+
+    private SinkTask startTestSinkTask(
+            Map<String, String> connectorOverrides,
+            ConnectorClientConfigOverridePolicy overridePolicy) {
+        SinkTask task = mock(TestSinkTask.class);
+        mockKafkaClusterId();
+        mockVersionedTaskIsolation(SampleSinkConnector.class, TestSinkTask.class, null, sinkConnector, task);
+        mockVersionedTaskConverterFromConnector(ConnectorConfig.KEY_CONVERTER_CLASS_CONFIG, ConnectorConfig.KEY_CONVERTER_VERSION_CONFIG, taskKeyConverter);
+        mockVersionedTaskConverterFromConnector(ConnectorConfig.VALUE_CONVERTER_CLASS_CONFIG, ConnectorConfig.VALUE_CONVERTER_VERSION_CONFIG, taskValueConverter);
+        mockVersionedTaskHeaderConverterFromConnector(taskHeaderConverter);
+        mockExecutorFakeSubmit(WorkerTask.class);
+
+        Map<String, String> origProps = Map.of(TaskConfig.TASK_CLASS_CONFIG, TestSinkTask.class.getName());
+
+        worker = new Worker(WORKER_ID, new MockTime(), plugins, config, offsetBackingStore, executorService,
+                overridePolicy, null);
+        worker.herder = herder;
+        worker.start();
+
+        assertStatistics(worker, 0, 0);
+        assertEquals(Set.of(), worker.taskIds());
+        Map<String, String> connectorConfigs = anyConnectorConfigMap();
+        connectorConfigs.put(TOPICS_CONFIG, "t1");
+        connectorConfigs.put(CONNECTOR_CLASS_CONFIG, SampleSinkConnector.class.getName());
+        connectorConfigs.putAll(connectorOverrides);
+
+        ClusterConfigState configState = new ClusterConfigState(
+                0,
+                null,
+                Map.of(CONNECTOR_ID, 1),
+                Map.of(CONNECTOR_ID, connectorConfigs),
+                Map.of(CONNECTOR_ID, TargetState.STARTED),
+                Map.of(TASK_ID, origProps),
+                Map.of(),
+                Map.of(),
+                Map.of(CONNECTOR_ID, new AppliedConnectorConfig(connectorConfigs)),
+                Set.of(),
+                Set.of()
+        );
+        assertTrue(worker.startSinkTask(TASK_ID, configState, connectorConfigs, origProps, taskStatusListener, TargetState.STARTED));
+        return task;
     }
 
     @ParameterizedTest

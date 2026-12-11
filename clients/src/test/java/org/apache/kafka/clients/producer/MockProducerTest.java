@@ -36,6 +36,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 
@@ -737,6 +738,29 @@ public class MockProducerTest {
 
         ExecutionException err = assertThrows(ExecutionException.class, metadata::get);
         assertEquals(e, err.getCause());
+    }
+
+    @Test
+    public void testSendWithDefaultConstructor() {
+        // KAFKA-12861: the default constructor passes null serializers
+        try (var producer = new MockProducer<String, String>()) {
+            var record = new ProducerRecord<>("topic", "key", "value");
+            producer.send(record);
+            assertEquals(List.of(record), producer.history());
+        }
+    }
+
+    @Test
+    public void testSendToKnownTopicWithNullSerializers() throws Exception {
+        // KAFKA-12861: partition() is only reached when the topic has partitions
+        var cluster = new Cluster(null, List.of(),
+                List.of(new PartitionInfo("topic", 0, null, null, null)), Set.of(), Set.of());
+        try (var producer = new MockProducer<String, String>(cluster, true, null, null, null)) {
+            var record = new ProducerRecord<>("topic", "key", "value");
+            var metadata = producer.send(record).get();
+            assertEquals(0, metadata.partition());
+            assertEquals(List.of(record), producer.history());
+        }
     }
 
     private boolean isError(Future<?> future) {
