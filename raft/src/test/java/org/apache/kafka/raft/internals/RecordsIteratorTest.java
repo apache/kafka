@@ -145,6 +145,22 @@ public final class RecordsIteratorTest {
 
     @ParameterizedTest
     @EnumSource(CompressionType.class)
+    void testRecordsSpanningDecompressionChunks(CompressionType compressionType) {
+        Random random = new Random(1);
+        List<String> records = new ArrayList<>();
+        for (int i = 0; i < 500; i++) {
+            StringBuilder record = new StringBuilder();
+            while (record.length() < 1000) {
+                record.append("partition-").append(random.nextInt(100)).append('-');
+            }
+            records.add(record.toString());
+        }
+        TestBatch<String> batch = new TestBatch<>(0, 1, 0, records);
+        testIterator(List.of(batch), buildBatch(compressionType, batch), true);
+    }
+
+    @ParameterizedTest
+    @EnumSource(CompressionType.class)
     void testRecordLargerThanMaxRecordSize(CompressionType compressionType) {
         int maxRecordSize = 1024;
         TestBatch<String> batch = new TestBatch<>(0, 1, 0, List.of("a".repeat(maxRecordSize + 1)));

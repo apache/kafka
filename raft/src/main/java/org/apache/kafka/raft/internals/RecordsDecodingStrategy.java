@@ -181,19 +181,22 @@ public final class RecordsDecodingStrategy<T> {
                     "which is " + maxRecordSize);
         }
         ByteBuffer buf = bufferSupplier.get(size);
-
-        // The last byte of the buffer is reserved for a varint set to the number of record headers, which
-        // must be 0. Therefore, we set the ByteBuffer limit to size - 1.
-        buf.limit(size - 1);
+        buf.limit(size);
 
         try {
-            int bytesRead = stream.read(buf.array(), 0, size);
+            // A decompressing stream can return fewer bytes than requested before the end of the batch
+            int bytesRead = Utils.readFully(stream, buf);
             if (bytesRead != size) {
                 throw new RuntimeException("Unable to read " + size + " bytes, only read " + bytesRead);
             }
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to read record bytes", e);
         }
+
+        // The last byte of the buffer is reserved for a varint set to the number of record headers, which
+        // must be 0. Therefore, we set the ByteBuffer limit to size - 1.
+        buf.flip();
+        buf.limit(size - 1);
         try {
             ByteBufferAccessor input = new ByteBufferAccessor(buf);
 
