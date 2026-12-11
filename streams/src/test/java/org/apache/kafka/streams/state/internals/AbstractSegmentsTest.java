@@ -139,6 +139,7 @@ abstract class AbstractSegmentsTest<S extends Segments> {
 
     @Test
     public void shouldCloseOpenedSegmentsIfLaterSegmentFailsToOpen() throws Exception {
+        segments.close();
         context = getEOSProcessorContext();
         segments = getSegments();
         segments.openExisting(context, 0L);
