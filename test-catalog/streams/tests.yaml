@@ -1922,9 +1922,7 @@ org.apache.kafka.streams.processor.internals.DefaultStateUpdaterTest:
 - shouldNotTransitToStandbyAgainAfterStandbyTaskFailed
 - shouldPassSuspendReasonToChangelogReaderOnRemove
 - shouldPauseActiveStatefulTask
-- shouldPauseActiveTaskAndTransitToUpdateStandby
 - shouldPauseStandbyTask
-- shouldPauseStandbyTaskAndNotTransitToRestoreActiveIfAnotherStandbyIsUpdating
 - shouldPublishEmptyTaskEndOffsetSumSnapshotBeforeStart
 - shouldPublishTaskEndOffsetSumSnapshotForMultipleRestoringTasks
 - shouldPublishTaskEndOffsetSumSnapshotForRestoringTask
@@ -3418,7 +3416,6 @@ org.apache.kafka.streams.processor.internals.TaskManagerTest:
 - shouldKeepReassignedActiveTaskInStateUpdater
 - shouldKeepReassignedStandbyTaskInStateUpdater
 - shouldKeepWaitingForRemovalIfStateUpdaterDoesNotCompleteItWithinLogInterval
-- shouldListNotPausedTasks
 - shouldLockActiveOnHandleAssignmentWithProcessingThreads
 - shouldLockAffectedTasksOnHandleRevocation
 - shouldLockAllTasksOnCorruptionWithProcessingThreads
@@ -3628,7 +3625,6 @@ org.apache.kafka.streams.processor.internals.assignment.ClientStateTest:
 - shouldAddTasksInOffsetSumsMapToPrevStandbyTasks
 - shouldAddTasksWithLatestOffsetToPrevActiveTasks
 - shouldComputeTaskLags
-- shouldFilterOutUnrecognizedPartitionsAndInitializePrevTasksWhenUsingNamedTopologies
 - shouldHaveAssignedTaskIfActiveTaskAssigned
 - shouldHaveAssignedTaskIfStandbyTaskAssigned
 - shouldHaveMoreAvailableCapacityWhenCapacityHigherAndSameAssignedTaskCount

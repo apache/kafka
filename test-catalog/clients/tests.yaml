@@ -5738,8 +5738,11 @@ org.apache.kafka.common.security.scram.internals.ScramSaslServerTest:
 - validateNonceExchange
 org.apache.kafka.common.security.ssl.CommonNameLoggingSslEngineFactoryTest:
 - testCarriageReturnLineFeed
+- testKeyFactoriesResolvedWhenLoadingKey
+- testKeyFactoriesSorted
 - testLeadingNewLines
 - testPemKeyStoreConfigNoPassword
+- testPemKeyStoreConfigNoPasswordEcKey
 - testPemKeyStoreConfigWithKeyPassword
 - testPemKeyStoreFileNoKeyPassword
 - testPemKeyStoreFileWithKeyPassword
@@ -5763,8 +5766,11 @@ org.apache.kafka.common.security.ssl.CommonNameLoggingTrustManagerFactoryWrapper
 - testSortChainWithMultipleEndCertificate
 org.apache.kafka.common.security.ssl.DefaultSslEngineFactoryTest:
 - testCarriageReturnLineFeed
+- testKeyFactoriesResolvedWhenLoadingKey
+- testKeyFactoriesSorted
 - testLeadingNewLines
 - testPemKeyStoreConfigNoPassword
+- testPemKeyStoreConfigNoPasswordEcKey
 - testPemKeyStoreConfigWithKeyPassword
 - testPemKeyStoreFileNoKeyPassword
 - testPemKeyStoreFileWithKeyPassword
