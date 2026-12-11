@@ -201,9 +201,9 @@ public final class RefreshingHttpsJwks implements OAuthBearerConfigurable {
                     TimeUnit.MILLISECONDS);
 
             log.info("JWKS validation key refresh thread started with a refresh interval of {} ms", refreshMs);
-        } finally {
-            isInitialized = true;
 
+            isInitialized = true;
+        } finally {
             log.debug("init completed");
         }
     }
