@@ -398,7 +398,8 @@ public class RequestManagers implements Closeable {
                         shareAcknowledgementEventHandler,
                         shareFetchMetricsManager,
                         retryBackoffMs,
-                        retryBackoffMaxMs);
+                        retryBackoffMaxMs,
+                        Optional.of(coordinator));
                 shareMembershipManager.registerStateListener(shareConsumeRequestManager);
 
                 return new RequestManagers(
