@@ -51,7 +51,6 @@ public @interface ClusterTest {
     int brokers() default 0;
     int controllers() default 0;
     int disksPerBroker() default 0;
-    AutoStart autoStart() default AutoStart.DEFAULT;
     // The broker/controller listener name and SecurityProtocol configurations must
     // be kept in sync with the default values in TestKitNodes, as many tests
     // directly use TestKitNodes without relying on the ClusterTest annotation.

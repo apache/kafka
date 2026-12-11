@@ -18,7 +18,6 @@
 package org.apache.kafka.common.test.junit;
 
 import org.apache.kafka.common.test.ClusterInstance;
-import org.apache.kafka.common.test.api.AutoStart;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.metadata.BrokerState;
 
@@ -37,20 +36,11 @@ public class ClusterTestBeforeEachTest {
     @BeforeEach
     void before() {
         assertNotNull(clusterInstance);
-        if (!clusterInstance.started()) {
-            clusterInstance.start();
-        }
         assertTrue(clusterInstance.brokers().values().stream().allMatch(broker -> broker.brokerState() == BrokerState.RUNNING));
     }
 
     @ClusterTest
     public void testDefault() {
-        assertTrue(true);
-        assertNotNull(clusterInstance);
-    }
-
-    @ClusterTest(autoStart = AutoStart.NO)
-    public void testNoAutoStart() {
         assertTrue(true);
         assertNotNull(clusterInstance);
     }
