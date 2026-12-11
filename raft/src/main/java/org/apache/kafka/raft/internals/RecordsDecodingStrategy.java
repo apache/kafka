@@ -93,29 +93,30 @@ public final class RecordsDecodingStrategy<T> {
      *
      * @param batch the batch to decode
      * @param bufferSupplier supplier used to allocate buffers while decoding the records
+     * @param maxRecordSize the maximum size of a record; a larger record is rejected before its buffer is allocated
      * @return the decoded batch
      */
-    public Batch<T> readBatch(DefaultRecordBatch batch, BufferSupplier bufferSupplier) {
+    public Batch<T> readBatch(DefaultRecordBatch batch, BufferSupplier bufferSupplier, int maxRecordSize) {
         Integer numRecords = batch.countOrNull();
         if (numRecords == null) {
             throw new IllegalStateException("Expected a record count for the records batch");
         }
 
         if (batch.isControlBatch()) {
-            return decodeControlRecords ? readControlBatch(batch, bufferSupplier, numRecords) : skippedBatch(batch, numRecords);
+            return decodeControlRecords ? readControlBatch(batch, bufferSupplier, maxRecordSize, numRecords) : skippedBatch(batch, numRecords);
         } else {
             return serde
-                .map(value -> readDataBatch(batch, value, bufferSupplier, numRecords))
+                .map(value -> readDataBatch(batch, value, bufferSupplier, maxRecordSize, numRecords))
                 .orElseGet(() -> skippedBatch(batch, numRecords));
         }
     }
 
-    private static <T> Batch<T> readControlBatch(DefaultRecordBatch batch, BufferSupplier bufferSupplier, int numRecords) {
+    private static <T> Batch<T> readControlBatch(DefaultRecordBatch batch, BufferSupplier bufferSupplier, int maxRecordSize, int numRecords) {
         InputStream input = batch.recordInputStream(bufferSupplier);
         try {
             List<ControlRecord> records = new ArrayList<>(numRecords);
             for (int i = 0; i < numRecords; i++) {
-                records.add(readRecord(input, batch.sizeInBytes(), bufferSupplier, RecordsDecodingStrategy::decodeControlRecord));
+                records.add(readRecord(input, maxRecordSize, bufferSupplier, RecordsDecodingStrategy::decodeControlRecord));
             }
             return Batch.control(
                 batch.baseOffset(),
@@ -129,12 +130,12 @@ public final class RecordsDecodingStrategy<T> {
         }
     }
 
-    private static <T> Batch<T> readDataBatch(DefaultRecordBatch batch, RecordSerde<T> serde, BufferSupplier bufferSupplier, int numRecords) {
+    private static <T> Batch<T> readDataBatch(DefaultRecordBatch batch, RecordSerde<T> serde, BufferSupplier bufferSupplier, int maxRecordSize, int numRecords) {
         InputStream input = batch.recordInputStream(bufferSupplier);
         try {
             List<T> records = new ArrayList<>(numRecords);
             for (int i = 0; i < numRecords; i++) {
-                records.add(readRecord(input, batch.sizeInBytes(), bufferSupplier, (key, value) -> decodeDataRecord(key, value, serde)));
+                records.add(readRecord(input, maxRecordSize, bufferSupplier, (key, value) -> decodeDataRecord(key, value, serde)));
             }
             return Batch.data(
                 batch.baseOffset(),
@@ -161,7 +162,7 @@ public final class RecordsDecodingStrategy<T> {
     @SuppressWarnings("NPathComplexity")
     private static <U> U readRecord(
         InputStream stream,
-        int totalBatchSize,
+        int maxRecordSize,
         BufferSupplier bufferSupplier,
         BiFunction<Optional<ByteBuffer>, Optional<ByteBuffer>, U> decoder
     ) {
@@ -175,9 +176,9 @@ public final class RecordsDecodingStrategy<T> {
         if (size <= 0) {
             throw new RuntimeException("Invalid non-positive frame size: " + size);
         }
-        if (size > totalBatchSize) {
-            throw new RuntimeException("Specified frame size, " + size + ", is larger than the entire size of the " +
-                    "batch, which is " + totalBatchSize);
+        if (size > maxRecordSize) {
+            throw new RuntimeException("Specified frame size, " + size + ", is larger than the maximum record size, " +
+                    "which is " + maxRecordSize);
         }
         ByteBuffer buf = bufferSupplier.get(size);
 
