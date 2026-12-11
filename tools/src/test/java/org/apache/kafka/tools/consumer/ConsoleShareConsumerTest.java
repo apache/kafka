@@ -30,10 +30,15 @@ import org.apache.kafka.server.util.MockTime;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -91,6 +96,28 @@ public class ConsoleShareConsumerTest {
         verify(formatter, times(messageLimit)).writeTo(any(), any());
 
         consumer.cleanup();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 0, 58})
+    public void shouldPreserveLeaderEpoch(int leaderEpoch) {
+        ConsoleShareConsumer.ConsumerWrapper consumer = mock(ConsoleShareConsumer.ConsumerWrapper.class);
+        Optional<Integer> epoch = leaderEpoch == -1 ? Optional.empty() : Optional.of(leaderEpoch);
+        ConsumerRecord<byte[], byte[]> record = new ConsumerRecord<>(
+            "test-topic", 0, 0, 123L, TimestampType.CREATE_TIME, 0, 5,
+            new byte[0], "value".getBytes(StandardCharsets.UTF_8), new RecordHeaders(),
+            epoch, Optional.of((short) 3)
+        );
+        when(consumer.receive()).thenReturn(record);
+        DefaultMessageFormatter formatter = new DefaultMessageFormatter();
+        formatter.configure(Map.of("print.epoch", "true", "print.delivery", "true"));
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+
+        ConsoleShareConsumer.process(1, formatter, consumer, new PrintStream(output), false, AcknowledgeType.ACCEPT);
+
+        assertEquals("Delivery:3\tEpoch:" + epoch.map(String::valueOf).orElse("NOT_PRESENT") + "\tvalue\n",
+            output.toString(StandardCharsets.UTF_8));
+        verify(consumer).acknowledge(record, AcknowledgeType.ACCEPT);
     }
 
     @Test
