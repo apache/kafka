@@ -857,4 +857,39 @@ public class ConfigDefTest {
         List<String> expectedList = List.of("a", "b", "c");
         assertEquals(expectedList, parsed.get("list"));
     }
+
+    @Test
+    public void testRangeInclusiveBoundsOutsideDoubleMantissa() {
+        // 2^53 is the last integer that every long around it survives a cast to double.
+        // The next longs collapse onto the same double, so a double comparison treats
+        // distinct inclusive bounds as equal.
+        long aboveExact = 1L << 53;
+        long min = aboveExact + 1;
+        assertThrows(ConfigException.class, () -> Range.atLeast(min).ensureValid("k", aboveExact));
+        assertDoesNotThrow(() -> Range.atLeast(min).ensureValid("k", min));
+
+        long max = aboveExact + 3;
+        long aboveMax = aboveExact + 4;
+        assertThrows(ConfigException.class, () -> Range.between(0L, max).ensureValid("k", aboveMax));
+        assertDoesNotThrow(() -> Range.between(0L, max).ensureValid("k", max));
+
+        // -2^53 is exact in double, but -2^53-1 collapses onto it, so the long below the bound
+        // compares equal and is accepted.
+        assertThrows(ConfigException.class, () -> Range.atLeast(-aboveExact).ensureValid("k", -aboveExact - 1));
+        assertDoesNotThrow(() -> Range.atLeast(-aboveExact).ensureValid("k", -aboveExact));
+        assertThrows(ConfigException.class, () -> Range.between(Long.MIN_VALUE, -aboveExact - 1).ensureValid("k", -aboveExact));
+
+        assertDoesNotThrow(() -> Range.between(0.0, 1.0).ensureValid("k", 0.5));
+        assertDoesNotThrow(() -> Range.between(0.0, 1.0).ensureValid("k", 1.0));
+        assertThrows(ConfigException.class, () -> Range.between(0.0, 1.0).ensureValid("k", 1.5));
+        assertDoesNotThrow(() -> Range.between(0, 10).ensureValid("k", 10));
+        assertThrows(ConfigException.class, () -> Range.between(0, 10).ensureValid("k", 11));
+        assertThrows(ConfigException.class, () -> Range.between(0, 10).ensureValid("k", 10.5));
+
+        ConfigDef def = new ConfigDef().define("k", Type.LONG, ConfigDef.NO_DEFAULT_VALUE,
+            Range.atLeast(min), Importance.HIGH, "docs");
+        Properties props = new Properties();
+        props.put("k", Long.toString(aboveExact));
+        assertThrows(ConfigException.class, () -> def.parse(props));
+    }
 }
