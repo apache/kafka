@@ -112,6 +112,7 @@ public class ConsumerTaskTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     public void testCloseBeforeAssignmentDoesNotPollConsumer() {
         final Consumer<byte[], byte[]> mockConsumer = mock(Consumer.class);
         final ConsumerTask task = new ConsumerTask(handler, partitioner, mockConsumer, 10L, 300_000L, Time.SYSTEM);
