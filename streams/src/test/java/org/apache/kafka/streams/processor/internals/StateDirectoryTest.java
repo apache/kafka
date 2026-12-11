@@ -72,7 +72,6 @@ import static org.apache.kafka.common.utils.Utils.mkMap;
 import static org.apache.kafka.streams.processor.internals.StateDirectory.LOCK_FILE_NAME;
 import static org.apache.kafka.streams.processor.internals.StateDirectory.PROCESS_FILE_NAME;
 import static org.apache.kafka.streams.processor.internals.StateManagerUtil.CHECKPOINT_FILE_NAME;
-import static org.apache.kafka.streams.processor.internals.StateManagerUtil.toTaskDirString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -185,7 +184,7 @@ public class StateDirectoryTest {
     }
 
     @Test
-    public void shouldParseUnnamedTaskId() {
+    public void shouldParseTaskId() {
         final TaskId task = new TaskId(1, 0);
         assertEquals(task, TaskId.parse(task.toString()));
     }
@@ -275,7 +274,7 @@ public class StateDirectoryTest {
         final TaskId taskId = new TaskId(0, 0);
 
         // Replace taskDir to a regular file
-        final File taskDir = new File(appDir, toTaskDirString(taskId));
+        final File taskDir = new File(appDir, taskId.toString());
         Utils.delete(taskDir);
         Files.createFile(taskDir.toPath());
 
@@ -315,9 +314,9 @@ public class StateDirectoryTest {
             directory.lock(task0);
             directory.lock(task1);
 
-            final TaskDirectory dir0 = new TaskDirectory(new File(appDir, toTaskDirString(task0)));
-            final TaskDirectory dir1 = new TaskDirectory(new File(appDir, toTaskDirString(task1)));
-            final TaskDirectory dir2 = new TaskDirectory(new File(appDir, toTaskDirString(task2)));
+            final TaskDirectory dir0 = new TaskDirectory(new File(appDir, task0.toString()));
+            final TaskDirectory dir1 = new TaskDirectory(new File(appDir, task1.toString()));
+            final TaskDirectory dir2 = new TaskDirectory(new File(appDir, task2.toString()));
 
             List<TaskDirectory> files = directory.listAllTaskDirectories();
             assertEquals(Set.of(dir0, dir1, dir2), new HashSet<>(files));
@@ -780,11 +779,11 @@ public class StateDirectoryTest {
         assertTrue(new File(directory.getOrCreateDirectoryForTask(task1), "store").mkdir());
         assertTrue(new File(directory.getOrCreateDirectoryForTask(task2), "store").mkdir());
 
-        final File dir0File = new File(appDir, toTaskDirString(task0));
+        final File dir0File = new File(appDir, task0.toString());
         dir0File.setLastModified(outdatedModifiedTime);
-        final File dir1File = new File(appDir, toTaskDirString(task1));
+        final File dir1File = new File(appDir, task1.toString());
         dir1File.setLastModified(outdatedModifiedTime);
-        final File dir2File = new File(appDir, toTaskDirString(task2));
+        final File dir2File = new File(appDir, task2.toString());
 
         final TaskDirectory dir0 = new TaskDirectory(dir0File);
         final TaskDirectory dir1 = new TaskDirectory(dir1File);

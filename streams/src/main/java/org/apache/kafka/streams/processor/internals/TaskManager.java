@@ -74,7 +74,6 @@ import java.util.stream.Stream;
 import static org.apache.kafka.common.utils.Utils.intersection;
 import static org.apache.kafka.common.utils.Utils.union;
 import static org.apache.kafka.streams.internals.StreamsConfigUtils.ProcessingMode.EXACTLY_ONCE_V2;
-import static org.apache.kafka.streams.processor.internals.StateManagerUtil.parseTaskDirectoryName;
 
 public class TaskManager {
 
@@ -1383,7 +1382,7 @@ public class TaskManager {
         for (final StateDirectory.TaskDirectory taskDir : stateDirectory.listNonEmptyTaskDirectories()) {
             final File dir = taskDir.file();
             try {
-                final TaskId id = parseTaskDirectoryName(dir.getName());
+                final TaskId id = TaskId.parse(dir.getName());
                 if (stateDirectory.lock(id)) {
                     // Check again in case the cleaner thread ran and emptied the directory
                     if (stateDirectory.directoryForTaskIsEmpty(id)) {
