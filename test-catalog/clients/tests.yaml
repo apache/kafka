@@ -1469,6 +1469,7 @@ org.apache.kafka.clients.consumer.internals.ConsumerHeartbeatRequestManagerTest:
 - testPollOnCloseGeneratesRequestIfNeeded
 - testPollOnLeaving
 - testPollTimerExpiration
+- testPollTimerExpirationShouldCompleteCloseWithRemainInGroup
 - testPollTimerExpirationShouldNotMarkMemberStaleIfMemberAlreadyLeaving
 - testRackIdInHeartbeatLifecycle
 - testRegexInHeartbeatLifecycle

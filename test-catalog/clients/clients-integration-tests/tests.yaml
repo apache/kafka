@@ -261,8 +261,10 @@ org.apache.kafka.clients.consumer.PlaintextConsumerCallbackTest:
 - testOnPartitionsAssignedCalledWithNewPartitionsOnlyForClassicEager
 org.apache.kafka.clients.consumer.PlaintextConsumerCloseTest:
 - testAsyncConsumerCloseWithDefaultTakesAtLeastFetchMaxWaitMs
+- testAsyncConsumerCloseWithRemainInGroup
 - testAsyncConsumerCloseWithTimeoutIgnoresFetchMaxWaitMs
 - testClassicConsumerCloseWithDefaultTakesAtLeastFetchMaxWaitMs
+- testClassicConsumerCloseWithRemainInGroup
 - testClassicConsumerCloseWithTimeoutIgnoresFetchMaxWaitMs
 org.apache.kafka.clients.consumer.PlaintextConsumerCommitTest:
 - testAsyncConsumerAsyncCommit
