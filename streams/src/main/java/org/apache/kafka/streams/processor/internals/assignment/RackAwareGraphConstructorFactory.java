@@ -19,7 +19,6 @@ package org.apache.kafka.streams.processor.internals.assignment;
 import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.assignment.AssignmentConfigs;
-import org.apache.kafka.streams.processor.internals.TopologyMetadata.Subtopology;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -32,7 +31,7 @@ import java.util.TreeMap;
 public class RackAwareGraphConstructorFactory {
 
     static <T> RackAwareGraphConstructor<T> create(final AssignmentConfigs assignmentConfigs,
-                                                   final Map<Subtopology, Set<TaskId>> tasksForTopicGroup) {
+                                                   final Map<Integer, Set<TaskId>> tasksForTopicGroup) {
         return create(assignmentConfigs.rackAwareAssignmentStrategy(), new ArrayList<>(new TreeMap<>(tasksForTopicGroup).values()));
     }
 

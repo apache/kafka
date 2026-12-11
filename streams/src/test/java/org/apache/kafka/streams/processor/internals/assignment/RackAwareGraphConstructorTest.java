@@ -19,7 +19,6 @@ package org.apache.kafka.streams.processor.internals.assignment;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.assignment.ProcessId;
-import org.apache.kafka.streams.processor.internals.TopologyMetadata.Subtopology;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -62,7 +61,7 @@ public class RackAwareGraphConstructorTest {
     private final List<ProcessId> clientList = new ArrayList<>(clientStateMap.keySet());
     private final Map<TaskId, ProcessId> taskClientMap = new HashMap<>();
     private final Map<ProcessId, Integer> originalAssignedTaskNumber = new HashMap<>();
-    private final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = getTasksForTopicGroup(TP_SIZE,
+    private final Map<Integer, Set<TaskId>> tasksForTopicGroup = getTasksForTopicGroup(TP_SIZE,
         PARTITION_SIZE);
     private RackAwareGraphConstructor<ClientState> constructor;
 

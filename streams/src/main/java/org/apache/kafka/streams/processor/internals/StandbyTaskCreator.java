@@ -154,7 +154,7 @@ class StandbyTaskCreator {
             taskId,
             inputPartitions,
             topology,
-            topologyMetadata.taskConfig(),
+            topologyMetadata.topologyConfig(),
             streamsMetrics,
             stateManager,
             stateDirectory,
