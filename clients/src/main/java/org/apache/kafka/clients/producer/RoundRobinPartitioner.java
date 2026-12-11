@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * to distribute the writes to all partitions equally. This
  * is the behaviour regardless of record key hash. 
  *
- * Each partitioner instance starts from a random partition, so producers that
+ * The counter for each topic starts from a random value, so producers that
  * start at the same time do not send to the same partitions in lockstep.
  */
 @InterfaceAudience.Public
