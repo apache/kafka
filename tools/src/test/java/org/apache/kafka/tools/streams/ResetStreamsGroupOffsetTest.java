@@ -406,8 +406,11 @@ public class ResetStreamsGroupOffsetTest {
             assertEquals(Map.of(partition, 1L), committedOffsets(admin, List.of(topic), appId));
             assertEquals(GroupType.CLASSIC, admin.describeConsumerGroups(List.of(appId))
                 .all().get().get(appId).type());
-            assertEquals(1, StreamsGroupCommand.execute(addTo(args, "--to-earliest", "--dry-run")));
-            assertEquals(1, StreamsGroupCommand.execute(addTo(args, "--to-earliest", "--execute")));
+            for (String mode : List.of("--dry-run", "--execute")) {
+                Map.Entry<String, String> output = ToolsTestUtils.grabConsoleOutputAndError(() ->
+                    assertEquals(1, StreamsGroupCommand.execute(addTo(args, "--to-earliest", mode))));
+                assertTrue(output.getValue().contains("If you initialized offsets with --execute, start and stop the application with group.protocol=streams before resetting again."));
+            }
             assertEquals(Map.of(partition, 1L), committedOffsets(admin, List.of(topic), appId));
 
             StreamsBuilder builder = new StreamsBuilder();
@@ -421,6 +424,12 @@ public class ResetStreamsGroupOffsetTest {
                 assertEquals(KafkaStreams.State.RUNNING, streams.state());
                 assertEquals(List.of("after"), processed);
             }
+            TestUtils.waitForCondition(
+                () -> admin.describeStreamsGroups(List.of(appId)).describedGroups().get(appId).get().groupState() == GroupState.EMPTY,
+                "Expected the Streams group to be empty after shutdown");
+            assertTrue(committedOffsets(admin, List.of(topic), appId).get(partition) > 0);
+            assertEquals(0, StreamsGroupCommand.execute(addTo(args, "--to-earliest", "--execute")));
+            assertEquals(Map.of(partition, 0L), committedOffsets(admin, List.of(topic), appId));
         }
     }
 
@@ -437,6 +446,27 @@ public class ResetStreamsGroupOffsetTest {
     @ClusterTest
     public void testShiftInputTopicBeforeGroupStarts(ClusterInstance cluster) throws Exception {
         assertResetBeforeGroupStarts(cluster, new String[]{"--shift-by", "1"}, 1, null);
+    }
+
+    @ClusterTest
+    public void testImportOffsetsBeforeGroupStarts(ClusterInstance cluster) throws Exception {
+        String appId = generateRandomAppId();
+        String topic = generateRandomTopic();
+        cluster.createTopic(topic, 1, (short) 1);
+        StreamsGroupCommandTestUtils.produce(cluster, topic, Optional.of(0),
+            List.of(new KeyValueTimestamp<>("key", "first", 0), new KeyValueTimestamp<>("key", "second", 1)));
+        File plan = TestUtils.tempFile();
+        writeContentToFile(plan, topic + ",0,1\n");
+        String[] args = {"--bootstrap-server", cluster.bootstrapServers(), "--reset-offsets", "--group", appId,
+            "--from-file", plan.getCanonicalPath()};
+        try (Admin admin = cluster.admin()) {
+            String planned = ToolsTestUtils.captureStandardOut(() ->
+                assertEquals(0, StreamsGroupCommand.execute(addTo(args, "--dry-run", "--export"))));
+            assertEquals(topic + ",0,1", planned.strip());
+            assertEquals(Map.of(), committedOffsets(admin, List.of(topic), appId));
+            assertEquals(0, StreamsGroupCommand.execute(addTo(args, "--execute")));
+            assertEquals(Map.of(new TopicPartition(topic, 0), 1L), committedOffsets(admin, List.of(topic), appId));
+        }
     }
 
     private void assertResetBeforeGroupStarts(ClusterInstance cluster, String[] resetOption, int exitCode, Long expectedOffset) throws Exception {

@@ -506,17 +506,6 @@ public class StreamsGroupCommand {
             return output;
         }
 
-        Map<TopicPartition, OffsetAndMetadata> getCommittedOffsets(String groupId) {
-            try {
-                return getCommittedOffsets(adminClient.describeStreamsGroups(
-                    List.of(groupId),
-                    withTimeoutMs(new DescribeStreamsGroupsOptions())
-                ).all().get().get(groupId));
-            } catch (InterruptedException | ExecutionException e) {
-                throw new RuntimeException(e);
-            }
-        }
-
         /**
          * Returns the group's committed offsets for the source and repartition source topics of its topology.
          */
@@ -1011,7 +1000,8 @@ public class StreamsGroupCommand {
             try {
                 if (description.isEmpty()) {
                     if (isNonStreamsGroup(groupId)) {
-                        System.err.println("Group '" + groupId + "' is not a streams group.");
+                        System.err.println("Group '" + groupId + "' is not a streams group. If you initialized offsets with --execute, "
+                            + "start and stop the application with group.protocol=streams before resetting again.");
                         return Map.of();
                     }
                     if (opts.options.has(opts.deleteInternalTopicOpt) || opts.options.has(opts.deleteAllInternalTopicsOpt)) {
@@ -1064,7 +1054,7 @@ public class StreamsGroupCommand {
             if (partitionsToReset.isEmpty() && (opts.options.has(opts.inputTopicOpt) || !opts.options.has(opts.resetFromFileOpt))) {
                 return Map.of();
             }
-            return prepareOffsetsToReset(groupId, partitionsToReset, description.isPresent());
+            return prepareOffsetsToReset(groupId, partitionsToReset, description);
         }
 
         private List<TopicPartition> existingInputPartitions(StreamsGroupDescription description) throws ExecutionException, InterruptedException {
@@ -1088,10 +1078,12 @@ public class StreamsGroupCommand {
             Optional<StreamsGroupDescription> description
         ) throws ExecutionException, InterruptedException {
             if (opts.options.has(opts.allInputTopicsOpt)) {
-                if (opts.options.has(opts.resetShiftByOpt) || opts.options.has(opts.resetFromFileOpt)) {
-                    // Preserve the offset lookup for shifts and CSV imports.
+                if (opts.options.has(opts.resetFromFileOpt)) {
+                    return List.of();
+                }
+                if (opts.options.has(opts.resetShiftByOpt)) {
                     Set<TopicPartition> partitions = getInputTopicOffsets(description.orElseThrow()).keySet();
-                    if (partitions.isEmpty() && opts.options.has(opts.resetShiftByOpt)) {
+                    if (partitions.isEmpty()) {
                         System.err.println("Cannot shift offsets for group '" + groupId + "': no input partitions have a committed offset.");
                     }
                     return partitions;
@@ -1121,7 +1113,7 @@ public class StreamsGroupCommand {
         private Map<TopicPartition, OffsetAndMetadata> prepareOffsetsToReset(
             String groupId,
             Collection<TopicPartition> partitionsToReset,
-            boolean hasStreamsGroupDescription
+            Optional<StreamsGroupDescription> description
         ) {
             if (opts.options.has(opts.resetToOffsetOpt)) {
                 return groupOffsetsResetter.resetToOffset(partitionsToReset);
@@ -1130,7 +1122,8 @@ public class StreamsGroupCommand {
             } else if (opts.options.has(opts.resetToLatestOpt)) {
                 return groupOffsetsResetter.resetToLatest(partitionsToReset);
             } else if (opts.options.has(opts.resetShiftByOpt)) {
-                Map<TopicPartition, OffsetAndMetadata> currentCommittedOffsets = hasStreamsGroupDescription ? getCommittedOffsets(groupId) : Map.of();
+                Map<TopicPartition, OffsetAndMetadata> currentCommittedOffsets = description
+                    .map(this::getCommittedOffsets).orElse(Map.of());
                 List<TopicPartition> committedPartitions = new ArrayList<>();
                 for (TopicPartition partition : partitionsToReset) {
                     if (currentCommittedOffsets.get(partition) == null) {
@@ -1148,7 +1141,8 @@ public class StreamsGroupCommand {
             } else if (groupOffsetsResetter.resetPlanFromFile().isPresent()) {
                 return groupOffsetsResetter.resetFromFile(groupId);
             } else if (opts.options.has(opts.resetToCurrentOpt)) {
-                Map<TopicPartition, OffsetAndMetadata> currentCommittedOffsets = hasStreamsGroupDescription ? getCommittedOffsets(groupId) : Map.of();
+                Map<TopicPartition, OffsetAndMetadata> currentCommittedOffsets = description
+                    .map(this::getCommittedOffsets).orElse(Map.of());
                 return groupOffsetsResetter.resetToCurrent(partitionsToReset, currentCommittedOffsets);
             }
 
