@@ -1696,6 +1696,18 @@ public class UnifiedLog implements AutoCloseable {
      *         </ul>
      */
     public OffsetResultHolder fetchOffsetByTimestamp(long targetTimestamp, Optional<AsyncOffsetReader> remoteOffsetReader) {
+        return fetchOffsetByTimestamp(targetTimestamp, remoteOffsetReader, Long.MAX_VALUE);
+    }
+
+    /**
+     * Same as {@link #fetchOffsetByTimestamp(long, Optional)} but, for {@link ListOffsetsRequest#MAX_TIMESTAMP} and
+     * for a timestamp search in the local log, ignores offsets at or after {@code lastFetchableOffset}. The other
+     * special timestamps (earliest, latest, ...) do not depend on it.
+     * That bound is the high watermark, the last stable offset, or the log end. It is always a batch boundary.
+     * Pass {@link Long#MAX_VALUE} to search the whole log.
+     */
+    public OffsetResultHolder fetchOffsetByTimestamp(long targetTimestamp, Optional<AsyncOffsetReader> remoteOffsetReader,
+                                                     long lastFetchableOffset) {
         return maybeHandleIOException(
                 () -> "Error while fetching offset by timestamp for " + topicPartition() + " in dir " + dir().getParent(),
                 () -> {
@@ -1740,29 +1752,9 @@ public class UnifiedLog implements AutoCloseable {
                     } else if (targetTimestamp == ListOffsetsRequest.EARLIEST_PENDING_UPLOAD_TIMESTAMP) {
                         return fetchEarliestPendingUploadOffset(remoteOffsetReader);
                     } else if (targetTimestamp == ListOffsetsRequest.MAX_TIMESTAMP) {
-                        // Cache to avoid race conditions.
-                        List<LogSegment> segments = logSegments();
-                        LogSegment latestTimestampSegment = null;
-                        for (LogSegment segment : segments) {
-                            if (latestTimestampSegment == null) {
-                                latestTimestampSegment = segment;
-                            } else if (segment.maxTimestampSoFar() > latestTimestampSegment.maxTimestampSoFar()) {
-                                latestTimestampSegment = segment;
-                            }
-                        }
-                        // cache the timestamp and offset
-                        TimestampOffset maxTimestampSoFar = latestTimestampSegment.readMaxTimestampAndOffsetSoFar();
-                        // lookup the position of batch to avoid extra I/O
-                        OffsetPosition position = latestTimestampSegment.offsetIndex().lookup(maxTimestampSoFar.offset());
-                        Optional<FileRecords.TimestampAndOffset> timestampAndOffsetOpt = findFirst(
-                                latestTimestampSegment.log().batchesFrom(position.position()),
-                                item -> item.maxTimestamp() == maxTimestampSoFar.timestamp())
-                                    .flatMap(batch -> batch.offsetOfMaxTimestamp(config().maxDecompressedMessageBytes())
-                                        .map(offset -> new FileRecords.TimestampAndOffset(
-                                            batch.maxTimestamp(),
-                                            offset,
-                                            Optional.of(batch.partitionLeaderEpoch()).filter(epoch -> epoch >= 0))));
-                        return new OffsetResultHolder(timestampAndOffsetOpt);
+                        // Only offsets below lastFetchableOffset are visible, so the global max timestamp may not be
+                        // returned if it sits at or after that bound. See KAFKA-21204.
+                        return new OffsetResultHolder(maxTimestampBelow(lastFetchableOffset));
                     } else {
                         // We need to search the first segment whose largest timestamp is >= the target timestamp if there is one.
                         if (remoteLogEnabled() && !isEmpty()) {
@@ -1772,10 +1764,10 @@ public class UnifiedLog implements AutoCloseable {
 
                             AsyncOffsetReadFutureHolder<OffsetResultHolder.FileRecordsOrError> asyncOffsetReadFutureHolder =
                                     remoteOffsetReader.get().asyncOffsetRead(topicPartition(), targetTimestamp,
-                                    logStartOffset, leaderEpochCache, () -> searchOffsetInLocalLog(targetTimestamp, localLogStartOffset()));
+                                    logStartOffset, leaderEpochCache, () -> searchOffsetInLocalLog(targetTimestamp, localLogStartOffset(), lastFetchableOffset));
                             return new OffsetResultHolder(Optional.empty(), Optional.of(asyncOffsetReadFutureHolder));
                         } else {
-                            return new OffsetResultHolder(searchOffsetInLocalLog(targetTimestamp, logStartOffset));
+                            return new OffsetResultHolder(searchOffsetInLocalLog(targetTimestamp, logStartOffset, lastFetchableOffset));
                         }
                     }
                 });
@@ -1815,11 +1807,52 @@ public class UnifiedLog implements AutoCloseable {
     }
 
     /**
-     * Find the first local record at or after startOffset whose timestamp is at least targetTimestamp.
+     * Largest timestamp among records with offset strictly less than {@code exclusiveEndOffset}. Pass
+     * {@link Long#MAX_VALUE} to consider the whole log.
+     * <p>
+     * Segments that end before the bound are compared using their cached max timestamp, which needs no I/O. Only the
+     * winning one of those, and the segment that contains the bound, are read. The segment that contains the bound
+     * contributes only the prefix below it, so a later uncommitted timestamp cannot hide an earlier one.
+     * On a tie, the earliest offset wins.
      */
-    private Optional<FileRecords.TimestampAndOffset> searchOffsetInLocalLog(long targetTimestamp, long startOffset) throws IOException {
+    private Optional<FileRecords.TimestampAndOffset> maxTimestampBelow(long exclusiveEndOffset) throws IOException {
+        int maxRecordBodySize = config().maxDecompressedMessageBytes();
+        LogSegment winner = null;
+        TimestampOffset winnerMax = null;
+        Optional<FileRecords.TimestampAndOffset> boundCandidate = Optional.empty();
         // Cache to avoid race conditions.
-        return searchOffsetInLocalLog(logSegments(), targetTimestamp, startOffset);
+        for (LogSegment segment : logSegments()) {
+            if (segment.baseOffset() >= exclusiveEndOffset)
+                break;
+            TimestampOffset segmentMax = segment.readMaxTimestampAndOffsetSoFar();
+            if (segmentMax.offset() < exclusiveEndOffset) {
+                if (winner == null || segmentMax.timestamp() > winnerMax.timestamp()) {
+                    winner = segment;
+                    winnerMax = segmentMax;
+                }
+            } else {
+                // Only the segment that contains the bound gets here.
+                boundCandidate = segment.maxTimestampBelow(exclusiveEndOffset, maxRecordBodySize);
+            }
+        }
+
+        Optional<FileRecords.TimestampAndOffset> winnerCandidate = winner == null
+                ? Optional.empty()
+                : winner.maxTimestampBelow(exclusiveEndOffset, maxRecordBodySize);
+        if (winnerCandidate.isEmpty())
+            return boundCandidate;
+        if (boundCandidate.isPresent() && boundCandidate.get().timestamp > winnerCandidate.get().timestamp)
+            return boundCandidate;
+        return winnerCandidate;
+    }
+
+    /**
+     * Find the first local record at or after startOffset whose timestamp is at least targetTimestamp, with offset
+     * strictly less than exclusiveEndOffset.
+     */
+    private Optional<FileRecords.TimestampAndOffset> searchOffsetInLocalLog(long targetTimestamp, long startOffset,
+                                                                           long exclusiveEndOffset) throws IOException {
+        return doSearchOffsetInLocalLog(logSegments(), targetTimestamp, startOffset, exclusiveEndOffset);
     }
 
     /**
@@ -1829,15 +1862,37 @@ public class UnifiedLog implements AutoCloseable {
      */
     public Optional<FileRecords.TimestampAndOffset> searchOffsetInLocalLog(List<LogSegment> segments, long targetTimestamp,
                                                                           long startOffset) throws IOException {
+        // Call the private helper directly so Mockito stubs of this overload with thenCallRealMethod() still run the
+        // search when a fetchable-bound overload also exists.
+        return doSearchOffsetInLocalLog(segments, targetTimestamp, startOffset, Long.MAX_VALUE);
+    }
+
+    /**
+     * Same as {@link #searchOffsetInLocalLog(List, long, long)} but ignores offsets at or after
+     * {@code exclusiveEndOffset}.
+     */
+    public Optional<FileRecords.TimestampAndOffset> searchOffsetInLocalLog(List<LogSegment> segments, long targetTimestamp,
+                                                                          long startOffset, long exclusiveEndOffset) throws IOException {
+        return doSearchOffsetInLocalLog(segments, targetTimestamp, startOffset, exclusiveEndOffset);
+    }
+
+    private Optional<FileRecords.TimestampAndOffset> doSearchOffsetInLocalLog(List<LogSegment> segments, long targetTimestamp,
+                                                                              long startOffset, long exclusiveEndOffset) throws IOException {
         // Use base offsets to skip segments before the one containing startOffset without reading their tails.
         int firstSegmentIndex = 0;
         for (int i = 1; i < segments.size() && segments.get(i).baseOffset() <= startOffset; i++) {
             firstSegmentIndex = i;
         }
         for (LogSegment segment : segments.subList(firstSegmentIndex, segments.size())) {
+            if (segment.baseOffset() >= exclusiveEndOffset)
+                break;
             if (segment.largestTimestamp() >= targetTimestamp) {
-                Optional<FileRecords.TimestampAndOffset> timestampAndOffset =
-                        segment.findOffsetByTimestamp(targetTimestamp, startOffset, config().maxDecompressedMessageBytes());
+                int maxRecordBodySize = config().maxDecompressedMessageBytes();
+                // Prefer the unbounded overload when there is no fetchable bound so existing callers (and tests)
+                // that stub findOffsetByTimestamp(timestamp, startOffset, maxRecordBodySize) keep working.
+                Optional<FileRecords.TimestampAndOffset> timestampAndOffset = exclusiveEndOffset == Long.MAX_VALUE
+                        ? segment.findOffsetByTimestamp(targetTimestamp, startOffset, maxRecordBodySize)
+                        : segment.findOffsetByTimestamp(targetTimestamp, startOffset, exclusiveEndOffset, maxRecordBodySize);
                 if (timestampAndOffset.isPresent()) {
                     return timestampAndOffset;
                 }
