@@ -32,6 +32,8 @@ import org.apache.kafka.test.StreamsTestUtils;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Arrays;
 import java.util.List;
@@ -42,6 +44,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.spy;
 
 public class CompositeReadOnlySessionStoreTest {
 
@@ -97,6 +101,19 @@ public class CompositeReadOnlySessionStoreTest {
 
         assertEquals(singletonList(KeyValue.pair(keyOne, 0L)), keyOneResults);
         assertEquals(singletonList(KeyValue.pair(keyTwo, 10L)), keyTwoResults);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 0, 1})
+    public void shouldFetchSessionAcrossStores(final int matchingStoreIndex) {
+        final ReadOnlySessionStoreStub<String, Long> firstStore = spy(underlyingSessionStore);
+        final ReadOnlySessionStoreStub<String, Long> secondStore = spy(new ReadOnlySessionStoreStub<String, Long>());
+        stubProviderOne.addStore(storeName, firstStore);
+        stubProviderTwo.addStore(storeName, secondStore);
+        doReturn(matchingStoreIndex == 0 ? 10L : null).when(firstStore).fetchSession("key", 10L, 20L);
+        doReturn(matchingStoreIndex == 1 ? 10L : null).when(secondStore).fetchSession("key", 10L, 20L);
+
+        assertEquals(matchingStoreIndex == -1 ? null : 10L, sessionStore.fetchSession("key", 10L, 20L));
     }
 
     @Test
