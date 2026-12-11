@@ -108,7 +108,7 @@ public class MeteredTimestampedKeyValueStoreWithHeadersTest {
     private static final byte[] NEGATIVE_TIMESTAMP_VALUE_TIMESTAMP_HEADERS_BYTES =
         serializeValueTimestampHeaders(ValueTimestampHeaders.make("value", -1L, HEADERS));
     private final String threadId = Thread.currentThread().getName();
-    private final TaskId taskId = new TaskId(0, 0, "My-Topology");
+    private final TaskId taskId = new TaskId(0, 0);
     @Mock
     private KeyValueStore<Bytes, byte[]> inner;
     @Mock

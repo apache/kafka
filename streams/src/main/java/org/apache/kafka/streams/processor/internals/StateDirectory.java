@@ -78,7 +78,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
-import static org.apache.kafka.streams.processor.internals.StateManagerUtil.parseTaskDirectoryName;
 
 /**
  * Manages the directories where the state of Tasks owned by a {@link StreamThread} are
@@ -235,7 +234,7 @@ public class StateDirectory implements AutoCloseable {
             // discover all non-empty task directories in StateDirectory
             for (final TaskDirectory taskDirectory : nonEmptyTaskDirectories) {
                 final String dirName = taskDirectory.file().getName();
-                final TaskId task = parseTaskDirectoryName(dirName);
+                final TaskId task = TaskId.parse(dirName);
                 final ProcessorTopology subTopology = topologyMetadata.buildSubtopology(task);
 
                 // we still check if the task's sub-topology is stateful, even though we know its directory contains state,
@@ -389,7 +388,7 @@ public class StateDirectory implements AutoCloseable {
      * @throws ProcessorStateException if the task directory does not exist and could not be created
      */
     public File getOrCreateDirectoryForTask(final TaskId taskId) {
-        final File taskDir = new File(stateDir, StateManagerUtil.toTaskDirString(taskId));
+        final File taskDir = new File(stateDir, taskId.toString());
         if (hasPersistentStores) {
             if (!taskDir.exists()) {
                 synchronized (taskDirCreationLock) {
@@ -630,7 +629,7 @@ public class StateDirectory implements AutoCloseable {
     private void cleanRemovedTasksCalledByCleanerThread(final long cleanupDelayMs) {
         for (final TaskDirectory taskDir : listAllTaskDirectories()) {
             final String dirName = taskDir.file().getName();
-            final TaskId id = parseTaskDirectoryName(dirName);
+            final TaskId id = TaskId.parse(dirName);
             if (!lockedTasksToOwner.containsKey(id)) {
                 try {
                     if (lock(id)) {
@@ -706,7 +705,7 @@ public class StateDirectory implements AutoCloseable {
         final AtomicReference<Exception> firstException = new AtomicReference<>();
         for (final TaskDirectory taskDir : listAllTaskDirectories()) {
             final String dirName = taskDir.file().getName();
-            final TaskId id = parseTaskDirectoryName(dirName);
+            final TaskId id = TaskId.parse(dirName);
             try {
                 log.info("{} Deleting task directory {} for {} as user calling cleanup.",
                     logPrefix(), dirName, id);

@@ -95,7 +95,7 @@ import static org.mockito.Mockito.when;
 public class ProcessorStateManagerTest {
 
     private final String applicationId = "test-application";
-    private final TaskId taskId = new TaskId(0, 1, "My-Topology");
+    private final TaskId taskId = new TaskId(0, 1);
     private final String persistentStoreName = "persistentStore";
     private final String persistentStoreTwoName = "persistentStore2";
     private final String nonPersistentStoreName = "nonPersistentStore";

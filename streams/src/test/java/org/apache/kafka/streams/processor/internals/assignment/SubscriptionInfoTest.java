@@ -16,7 +16,10 @@
  */
 package org.apache.kafka.streams.processor.internals.assignment;
 
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.MessageUtil;
 import org.apache.kafka.streams.errors.TaskAssignmentException;
+import org.apache.kafka.streams.internals.generated.SubscriptionInfoData;
 import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.internals.Task;
 
@@ -29,14 +32,6 @@ import java.util.Set;
 import static org.apache.kafka.common.utils.Utils.mkEntry;
 import static org.apache.kafka.common.utils.Utils.mkMap;
 import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.EMPTY_CLIENT_TAGS;
-import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.NAMED_TASK_T0_0_0;
-import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.NAMED_TASK_T0_0_1;
-import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.NAMED_TASK_T0_1_0;
-import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.NAMED_TASK_T0_1_1;
-import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.NAMED_TASK_T1_0_0;
-import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.NAMED_TASK_T1_0_1;
-import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.NAMED_TASK_T2_0_0;
-import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.NAMED_TASK_T2_2_0;
 import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.PID_1;
 import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.TASK_0_0;
 import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.TASK_0_1;
@@ -69,16 +64,6 @@ public class SubscriptionInfoTest {
         mkEntry(TASK_2_0, 10L)
     );
 
-    private static final Map<TaskId, Long> NAMED_TASK_OFFSET_SUMS = mkMap(
-        mkEntry(NAMED_TASK_T0_0_0, Task.LATEST_OFFSET),
-        mkEntry(NAMED_TASK_T0_0_1, Task.LATEST_OFFSET),
-        mkEntry(NAMED_TASK_T0_1_0, 5L),
-        mkEntry(NAMED_TASK_T0_1_1, 10_000L),
-        mkEntry(NAMED_TASK_T1_0_0, Task.LATEST_OFFSET),
-        mkEntry(NAMED_TASK_T1_0_1, 0L),
-        mkEntry(NAMED_TASK_T2_0_0, 10L),
-        mkEntry(NAMED_TASK_T2_2_0, 5L)
-        );
     private static final Map<String, String> CLIENT_TAGS = mkMap(mkEntry("t1", "v1"), mkEntry("t2", "v2"));
 
     private static final String IGNORED_USER_ENDPOINT = "ignoredUserEndpoint:80";
@@ -434,20 +419,27 @@ public class SubscriptionInfoTest {
     }
 
     @Test
-    public void shouldEncodeAndDecodeVersion10WithNamedTopologies() {
-        final SubscriptionInfo info =
-            new SubscriptionInfo(10, LATEST_SUPPORTED_VERSION,
-                PID_1, "localhost:80", NAMED_TASK_OFFSET_SUMS, IGNORED_UNIQUE_FIELD, IGNORED_ERROR_CODE, EMPTY_CLIENT_TAGS);
-        assertEquals(SubscriptionInfo.decode(info.encode()), info);
+    public void shouldEncodeNullNamedTopology() {
+        final ByteBuffer encoded =
+            new SubscriptionInfo(MIN_NAMED_TOPOLOGY_VERSION, LATEST_SUPPORTED_VERSION,
+                PID_1, "localhost:80", TASK_OFFSET_SUMS, IGNORED_UNIQUE_FIELD, IGNORED_ERROR_CODE, EMPTY_CLIENT_TAGS).encode();
+        final SubscriptionInfoData data = new SubscriptionInfoData(new ByteBufferAccessor(encoded), (short) MIN_NAMED_TOPOLOGY_VERSION);
+        for (final SubscriptionInfoData.TaskOffsetSum taskOffsetSum : data.taskOffsetSums()) {
+            assertNull(taskOffsetSum.namedTopology());
+        }
     }
 
     @Test
-    public void shouldThrowIfAttemptingToUseNamedTopologiesWithOlderVersion() {
-        assertThrows(
-            TaskAssignmentException.class,
-            () -> new SubscriptionInfo(MIN_NAMED_TOPOLOGY_VERSION - 1, LATEST_SUPPORTED_VERSION,
-                PID_1, "localhost:80", NAMED_TASK_OFFSET_SUMS, IGNORED_UNIQUE_FIELD, IGNORED_ERROR_CODE, EMPTY_CLIENT_TAGS)
-        );
+    public void shouldThrowOnDecodingNamedTopologyTask() {
+        final ByteBuffer encoded =
+            new SubscriptionInfo(MIN_NAMED_TOPOLOGY_VERSION, LATEST_SUPPORTED_VERSION,
+                PID_1, "localhost:80", TASK_OFFSET_SUMS, IGNORED_UNIQUE_FIELD, IGNORED_ERROR_CODE, EMPTY_CLIENT_TAGS).encode();
+        final SubscriptionInfoData data = new SubscriptionInfoData(new ByteBufferAccessor(encoded), (short) MIN_NAMED_TOPOLOGY_VERSION);
+        data.taskOffsetSums().get(0).setNamedTopology("topology0");
+        final SubscriptionInfo info =
+            SubscriptionInfo.decode(MessageUtil.toByteBufferAccessor(data, (short) MIN_NAMED_TOPOLOGY_VERSION).buffer());
+        final TaskAssignmentException exception = assertThrows(TaskAssignmentException.class, info::taskOffsetSums);
+        assertEquals("Named topologies are not supported", exception.getMessage());
     }
 
     @Test

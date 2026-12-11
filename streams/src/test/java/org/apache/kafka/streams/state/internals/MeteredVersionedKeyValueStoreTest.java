@@ -86,7 +86,7 @@ public class MeteredVersionedKeyValueStoreTest {
     private static final String METRICS_SCOPE = "scope";
     private static final String STORE_LEVEL_GROUP = "stream-state-metrics";
     private static final String APPLICATION_ID = "test-app";
-    private static final TaskId TASK_ID = new TaskId(0, 0, "My-Topology");
+    private static final TaskId TASK_ID = new TaskId(0, 0);
 
     private static final String KEY = "k";
     private static final String VALUE = "v";

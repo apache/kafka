@@ -56,7 +56,7 @@ public class DefaultTaskManagerTest {
     private static final long VERIFICATION_TIMEOUT = 15000;
 
     private final Time time = new MockTime(1L);
-    private final TaskId taskId = new TaskId(0, 0, "A");
+    private final TaskId taskId = new TaskId(0, 0);
     private final StreamTask task = TaskBuilder.statelessTask(taskId).build();
     private final TasksRegistry tasks = mock(TasksRegistry.class);
     private final TaskExecutor taskExecutor = mock(TaskExecutor.class);

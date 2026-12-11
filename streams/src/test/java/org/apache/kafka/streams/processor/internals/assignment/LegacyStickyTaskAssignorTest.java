@@ -1045,32 +1045,32 @@ public class LegacyStickyTaskAssignorTest {
         assertFalse(probingRebalanceNeeded);
 
         if (rackAwareStrategy.equals(StreamsConfig.RACK_AWARE_ASSIGNMENT_STRATEGY_MIN_TRAFFIC)) {
-            // Total cost for active stateful: 3
+            // Total cost for active stateful: 2
             // Total cost for active stateless: 0
-            // Total cost for standby: 20
-            assertEquals(Set.of(TASK_0_3, TASK_1_0, TASK_1_2), c1.activeTasks());
-            assertEquals(Set.of(TASK_0_0, TASK_0_1), c1.standbyTasks());
-            assertEquals(Set.of(TASK_0_0, TASK_0_2, TASK_1_1), c2.activeTasks());
-            assertTrue(c2.standbyTasks().isEmpty());
-            assertEquals(Set.of(TASK_0_1, TASK_1_3), c3.activeTasks());
-            assertEquals(Set.of(TASK_1_0, TASK_1_1), c3.standbyTasks());
+            // Total cost for standby: 10
+            assertEquals(Set.of(TASK_0_0, TASK_0_3, TASK_1_0), c1.activeTasks());
+            assertEquals(Set.of(TASK_1_1), c1.standbyTasks());
+            assertEquals(Set.of(TASK_0_1, TASK_1_1, TASK_1_2), c2.activeTasks());
+            assertEquals(Set.of(TASK_0_0), c2.standbyTasks());
+            assertEquals(Set.of(TASK_0_2, TASK_1_3), c3.activeTasks());
+            assertEquals(Set.of(TASK_0_1, TASK_1_0), c3.standbyTasks());
         } else if (rackAwareStrategy.equals(StreamsConfig.RACK_AWARE_ASSIGNMENT_STRATEGY_BALANCE_SUBTOPOLOGY)) {
-            assertEquals(Set.of(TASK_0_0, TASK_0_3, TASK_1_2), c1.activeTasks());
-            assertEquals(Set.of(TASK_1_0), c1.standbyTasks());
+            assertEquals(Set.of(TASK_0_0, TASK_1_0, TASK_1_2), c1.activeTasks());
+            assertEquals(Set.of(TASK_1_1), c1.standbyTasks());
             assertEquals(Set.of(TASK_0_1, TASK_0_2, TASK_1_1), c2.activeTasks());
             assertEquals(Set.of(TASK_0_0), c2.standbyTasks());
-            assertEquals(Set.of(TASK_1_0, TASK_1_3), c3.activeTasks());
-            assertEquals(Set.of(TASK_0_1, TASK_1_1), c3.standbyTasks());
+            assertEquals(Set.of(TASK_0_3, TASK_1_3), c3.activeTasks());
+            assertEquals(Set.of(TASK_0_1, TASK_1_0), c3.standbyTasks());
         } else {
-            // Total cost for active stateful: 30
-            // Total cost for active stateless: 40
+            // Total cost for active stateful: 20
+            // Total cost for active stateless: 30
             // Total cost for standby: 10
-            assertEquals(Set.of(TASK_0_1, TASK_0_2, TASK_1_3), c1.activeTasks());
-            assertEquals(Set.of(TASK_0_0), c1.standbyTasks());
+            assertEquals(Set.of(TASK_0_0, TASK_0_1, TASK_1_3), c1.activeTasks());
+            assertEquals(Set.of(TASK_1_1), c1.standbyTasks());
             assertEquals(Set.of(TASK_0_3, TASK_1_0, TASK_1_1), c2.activeTasks());
-            assertEquals(Set.of(TASK_0_1), c2.standbyTasks());
-            assertEquals(Set.of(TASK_0_0, TASK_1_2), c3.activeTasks());
-            assertEquals(Set.of(TASK_1_0, TASK_1_1), c3.standbyTasks());
+            assertEquals(Set.of(TASK_0_0), c2.standbyTasks());
+            assertEquals(Set.of(TASK_0_2, TASK_1_2), c3.activeTasks());
+            assertEquals(Set.of(TASK_0_1, TASK_1_0), c3.standbyTasks());
         }
 
     }
