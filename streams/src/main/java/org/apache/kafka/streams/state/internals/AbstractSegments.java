@@ -134,15 +134,18 @@ public abstract class AbstractSegments<S extends Segment> implements Segments<S>
                         .filter(segmentId -> segmentId >= 0)
                         .sorted() // open segments in the id order
                         .forEach(segmentId -> getOrCreateSegment(segmentId, context));
-            } catch (final RuntimeException fatal) {
+            } catch (final RuntimeException openException) {
                 // The store is not registered yet, so nobody else would close the segments opened so far,
                 // and their RocksDB locks would prevent the next store instance from opening them.
-                try {
-                    close();
-                } catch (final RuntimeException closeException) {
-                    fatal.addSuppressed(closeException);
+                for (final S segment : segments.values()) {
+                    try {
+                        segment.close();
+                    } catch (final RuntimeException closeException) {
+                        openException.addSuppressed(closeException);
+                    }
                 }
-                throw fatal;
+                segments.clear();
+                throw openException;
             }
         } else {
             if (!dir.mkdir()) {
