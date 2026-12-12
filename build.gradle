@@ -2328,6 +2328,7 @@ project(':clients:clients-integration-tests') {
     testImplementation libs.apachedsLdifPartition
     testImplementation libs.apachedsJdbmPartition
     testImplementation libs.junitJupiter
+    testImplementation libs.mockOAuth2Server
 
     testRuntimeOnly runtimeTestLibs
   }
