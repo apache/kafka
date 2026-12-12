@@ -73,6 +73,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
@@ -83,6 +84,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @SuppressWarnings({"ClassDataAbstractionCoupling", "ClassFanOutComplexity"})
@@ -129,10 +131,10 @@ public class ApplicationEventProcessorTest {
             new LogContext(),
             offsetsRequestManager,
             mock(TopicMetadataRequestManager.class),
-            mock(FetchRequestManager.class),
+            fetchRequestManager,
             withGroupId ? Optional.of(mock(CoordinatorRequestManager.class)) : Optional.empty(),
             withGroupId ? Optional.of(commitRequestManager) : Optional.empty(),
-            withGroupId ? Optional.of(heartbeatRequestManager) : Optional.empty(),
+            Optional.empty(), // a Streams consumer has no consumer heartbeat manager
             Optional.empty(),
             withGroupId ? Optional.of(streamsGroupHeartbeatRequestManager) : Optional.empty(),
             withGroupId ? Optional.of(streamsGroupTopologyDescriptionRequestManager) : Optional.empty(),
@@ -303,6 +305,40 @@ public class ApplicationEventProcessorTest {
         verify(heartbeatRequestManager).resetPollTimer(event.pollTimeMs());
         verify(offsetsRequestManager).updateFetchPositions(event.deadlineMs());
         verify(fetchRequestManager).createFetchRequests();
+    }
+
+    @Test
+    public void testResetPollTimerEvent() {
+        ResetPollTimerEvent event = new ResetPollTimerEvent(12345);
+
+        setupProcessor(true);
+        processor.process(event);
+        verify(heartbeatRequestManager).resetPollTimer(event.pollTimeMs());
+        // Only the poll timer is reset, the rest of the AsyncPollEvent processing is not run.
+        verify(commitRequestManager, never()).updateTimerAndMaybeCommit(anyLong());
+        verify(membershipManager, never()).onConsumerPoll();
+        verify(membershipManager, never()).maybeReconcile(anyBoolean());
+        verify(offsetsRequestManager, never()).updateFetchPositions(anyLong());
+        verify(fetchRequestManager, never()).createFetchRequests();
+    }
+
+    @Test
+    public void testResetPollTimerEventForStreams() {
+        ResetPollTimerEvent event = new ResetPollTimerEvent(12345);
+
+        setupStreamProcessor(true);
+        processor.process(event);
+        verify(streamsGroupHeartbeatRequestManager).resetPollTimer(event.pollTimeMs());
+        // Only the poll timer is reset here as well, no per-poll work of the AsyncPollEvent is run.
+        verifyNoInteractions(commitRequestManager, streamsMembershipManager, offsetsRequestManager, fetchRequestManager);
+    }
+
+    @Test
+    public void testResetPollTimerEventWithoutGroupId() {
+        setupProcessor(false);
+        assertDoesNotThrow(() -> processor.process(new ResetPollTimerEvent(12345)));
+        verifyNoInteractions(heartbeatRequestManager, commitRequestManager, membershipManager,
+            offsetsRequestManager, fetchRequestManager);
     }
 
     @Test
