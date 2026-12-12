@@ -2083,7 +2083,7 @@ class ReplicaManager(val config: KafkaConfig,
       // Partition#truncateTo / LogManager#truncateTo path, which coordinates with the log cleaner and
       // checkpoints the recovery point. The resolved offset never reaches into the committed prefix
       // (below the high watermark restored from the checkpoint) or below the log start offset, and it is
-      // aligned to a batch boundary so that the later truncation cannot split a batch.
+      // chosen so that the later truncation, which removes whole batches, cannot discard retained records.
       if (log.unverifiedRecoveryStartOffset.isPresent)
         log.resolveUnverifiedRecoveryFetchOffset(log.logStartOffset)
       else

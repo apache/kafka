@@ -25,6 +25,7 @@ import org.apache.kafka.common.compress.Compression
 import org.apache.kafka.common.config.TopicConfig
 import org.apache.kafka.common.{DirectoryId, TopicIdPartition, TopicPartition, Uuid}
 import org.apache.kafka.common.message.FetchResponseData
+import org.apache.kafka.common.message.ListOffsetsResponseData.ListOffsetsPartitionResponse
 import org.apache.kafka.common.message.OffsetForLeaderEpochRequestData.OffsetForLeaderPartition
 import org.apache.kafka.common.message.OffsetForLeaderEpochResponseData.EpochEndOffset
 import org.apache.kafka.common.protocol.{ApiKeys, Errors}
@@ -1289,21 +1290,73 @@ class ReplicaFetcherThreadTest {
   @Test
   def testRecoveryAwareFetchOffsetKeepsRetainedPartOfTailAfterLeaderLogStartAdvance(): Unit = {
     // Local batches [62, 63], [64] and [65]; nothing is committed beyond 62.
-    val fixture = buildLoadedRecoveryFixture(
-      logConfig = new LogConfig(new Properties()),
-      recoveryPoint = 62L,
-      restoredHighWatermark = 62L) { log =>
-      log.appendAsLeader(MemoryRecords.withRecords(Compression.NONE,
-        new SimpleRecord("stale-62".getBytes(StandardCharsets.UTF_8)),
-        new SimpleRecord("stale-63".getBytes(StandardCharsets.UTF_8))), 7, AppendOrigin.CLIENT)
-      appendSingleRecordBatches(log, Seq("stale-64", "stale-65"), epoch = 7)
-    }
+    val fixture = buildFixtureWithStaleBatch62To63(restoredHighWatermark = 62L)
     import fixture._
     try {
       assertEquals(66L, log.logEndOffset)
+      startFetching()
+      assertEquals(62L, thread.fetchState(tp).get.fetchOffset)
 
-      // An out-of-range reset after the leader's log start moved to 63: offset 62 is gone from the leader,
-      // and the batch holding 63 cannot be re-fetched without it, so re-fetching starts at the next batch.
+      // The leader has expired 62 (its log start is now 63) but still has 63, so fetching from 62 is out of
+      // range. After the reset, 63 must stay eligible for re-fetch: the part of the local batch below it (62)
+      // is unverified and gone from the leader, so it may be dropped together with the rest of that batch.
+      leaderRespondsOutOfRange(leaderLogStartOffset = 63L, leaderLogEndOffset = 66L)
+
+      assertEquals(63L, thread.fetchState(tp).get.fetchOffset)
+      assertEquals(63L, log.unverifiedRecoveryStartOffset.getAsLong)
+      assertEquals(66L, log.logEndOffset, "Resetting the fetch offset must not truncate")
+      assertEquals(62L, log.highWatermark)
+      assertTrue(ReplicaFetcherThread.isValidFetchOffset(log, 63L))
+      assertFalse(ReplicaFetcherThread.isValidFetchOffset(log, 62L))
+
+      // The leader has a different record at 63, and its next batch starts at 64.
+      leaderResponds(leaderRecords(63L, Seq("leader-63")), leaderHighWatermark = 66L, leaderLogStartOffset = 63L)
+
+      assertFalse(failedPartitions.contains(tp), "The partition must not be marked as failed")
+      assertEquals("leader-63", valueAt(log, 63L))
+      assertEquals(64L, log.logEndOffset)
+      assertEquals(63L, log.logStartOffset)
+      assertFalse(log.unverifiedRecoveryStartOffset.isPresent)
+      assertEquals(64L, log.highWatermark)
+      assertEquals(64L, thread.fetchState(tp).get.fetchOffset)
+
+      leaderResponds(leaderRecords(64L, Seq("leader-64", "leader-65")), leaderHighWatermark = 66L, leaderLogStartOffset = 63L)
+
+      (63 until 66).foreach(i => assertEquals(s"leader-$i", valueAt(log, i.toLong)))
+      assertEquals(66L, log.logEndOffset)
+      assertEquals(66L, log.highWatermark)
+    } finally shutdown()
+  }
+
+  @Test
+  def testRecoveryRefetchAcceptsLeaderBatchStartingBelowLeaderLogStartOffset(): Unit = {
+    // As above, but the leader's log start (63) was moved inside its batch [62, 63] (e.g. by DeleteRecords),
+    // so the leader answers the fetch from 63 with that whole batch, which starts below the marker.
+    val fixture = buildFixtureWithStaleBatch62To63(restoredHighWatermark = 62L)
+    import fixture._
+    try {
+      startFetching()
+      leaderRespondsOutOfRange(leaderLogStartOffset = 63L, leaderLogEndOffset = 66L)
+      assertEquals(63L, thread.fetchState(tp).get.fetchOffset)
+
+      leaderResponds(leaderRecords(62L, Seq("leader-62", "leader-63")), leaderHighWatermark = 66L, leaderLogStartOffset = 63L)
+
+      assertFalse(failedPartitions.contains(tp), "The partition must not be marked as failed")
+      assertEquals("leader-63", valueAt(log, 63L))
+      assertEquals(64L, log.logEndOffset)
+      assertEquals(63L, log.logStartOffset)
+      assertFalse(log.unverifiedRecoveryStartOffset.isPresent)
+      assertEquals(64L, thread.fetchState(tp).get.fetchOffset)
+    } finally shutdown()
+  }
+
+  @Test
+  def testRecoveryAwareFetchOffsetSkipsBatchHoldingCommittedRecordsAfterLeaderLogStartAdvance(): Unit = {
+    // Same local batches, but 62 is committed (high watermark 63). The batch [62, 63] cannot be re-fetched
+    // without discarding 62, so re-fetching starts at the next batch.
+    val fixture = buildFixtureWithStaleBatch62To63(restoredHighWatermark = 63L)
+    import fixture._
+    try {
       assertEquals(64L, ReplicaFetcherThread.recoveryAwareFetchOffset(log, 66L, 63L))
       assertEquals(64L, log.unverifiedRecoveryStartOffset.getAsLong)
       assertEquals(66L, log.logEndOffset, "Resolving the fetch offset must not truncate")
@@ -1317,6 +1370,19 @@ class ReplicaFetcherThreadTest {
       assertFalse(log.unverifiedRecoveryStartOffset.isPresent)
       assertFalse(ReplicaFetcherThread.isValidFetchOffset(log, 64L))
     } finally shutdown()
+  }
+
+  // Local batches [62, 63], [64] and [65] in epoch 7, recovered from offset 62.
+  private def buildFixtureWithStaleBatch62To63(restoredHighWatermark: Long): LoadedRecoveryFixture = {
+    buildLoadedRecoveryFixture(
+      logConfig = new LogConfig(new Properties()),
+      recoveryPoint = 62L,
+      restoredHighWatermark = restoredHighWatermark) { log =>
+      log.appendAsLeader(MemoryRecords.withRecords(Compression.NONE,
+        new SimpleRecord("stale-62".getBytes(StandardCharsets.UTF_8)),
+        new SimpleRecord("stale-63".getBytes(StandardCharsets.UTF_8))), 7, AppendOrigin.CLIENT)
+      appendSingleRecordBatches(log, Seq("stale-64", "stale-65"), epoch = 7)
+    }
   }
 
   private class LoadedRecoveryFixture(val tp: TopicPartition,
@@ -1345,6 +1411,23 @@ class ReplicaFetcherThreadTest {
         .setHighWatermark(leaderHighWatermark)
         .setLastStableOffset(leaderHighWatermark)
         .setLogStartOffset(leaderLogStartOffset)))
+      mockNetwork.setIdsForNextResponse(Map(tp.topic -> topicId))
+      thread.doWork()
+    }
+
+    // Answers the next fetch with OFFSET_OUT_OF_RANGE, then the latest and earliest offset lookups made by
+    // the fetcher's out-of-range reset.
+    def leaderRespondsOutOfRange(leaderLogStartOffset: Long, leaderLogEndOffset: Long): Unit = {
+      mockNetwork.enqueueListOffsetsResponses(
+        Map(tp -> new ListOffsetsPartitionResponse().setPartitionIndex(tp.partition)
+          .setLeaderEpoch(epoch).setOffset(leaderLogEndOffset)),
+        Map(tp -> new ListOffsetsPartitionResponse().setPartitionIndex(tp.partition)
+          .setLeaderEpoch(epoch).setOffset(leaderLogStartOffset)))
+      mockNetwork.setFetchPartitionDataForNextResponse(Map(tp -> new FetchResponseData.PartitionData()
+        .setPartitionIndex(tp.partition)
+        .setErrorCode(Errors.OFFSET_OUT_OF_RANGE.code)
+        .setHighWatermark(-1L)
+        .setLogStartOffset(-1L)))
       mockNetwork.setIdsForNextResponse(Map(tp.topic -> topicId))
       thread.doWork()
     }

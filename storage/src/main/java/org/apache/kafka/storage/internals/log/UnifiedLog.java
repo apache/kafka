@@ -461,9 +461,15 @@ public class UnifiedLog implements AutoCloseable {
      * <p>The recovery-point checkpoint the marker is derived from only tracks local flushes, so it can lag
      * offsets this replica already treats as committed or can no longer re-fetch. The returned offset is
      * therefore never below the high watermark (the committed prefix is never re-fetched or discarded), the
-     * local log start offset, the local-tier log start offset, or the leader's log start offset. It is then
-     * moved forward to a record batch boundary: truncation removes whole batches, so starting inside a batch
-     * would discard the part of that batch below the chosen offset.
+     * local log start offset, the local-tier log start offset, or the leader's log start offset.
+     *
+     * <p>Truncation removes whole batches, so if that offset falls inside a local batch, the later truncation
+     * would also discard the part of the batch below it. That is only allowed when that part is itself
+     * unverified and below the leader's log start offset: the leader has already expired it, so it cannot be
+     * verified and would be removed by the next log start offset increment anyway, and the leader still
+     * holds the rest of the batch, which must be re-fetched rather than kept. If the part below the offset
+     * holds records this replica must retain (below the high watermark, the log start offsets, or the
+     * marker), the offset is instead moved forward to the next batch boundary.
      *
      * <p>As a side effect, the marker is narrowed to the returned offset, so the high-watermark cap and the
      * repair guard in {@code Partition} use the same boundary. If nothing of the tail is left to re-fetch,
@@ -473,7 +479,8 @@ public class UnifiedLog implements AutoCloseable {
      * @param leaderLogStartOffset the leader's log start offset if known, or any value not above this log's
      *                             own log start offset otherwise
      * @return the offset to fetch from: the log end offset if there is no unverified tail to re-fetch,
-     *         otherwise a batch-aligned offset strictly below the log end offset
+     *         otherwise an offset strictly below the log end offset that is either a batch boundary or the
+     *         leader's log start offset
      */
     public long resolveUnverifiedRecoveryFetchOffset(long leaderLogStartOffset) {
         return maybeHandleIOException(
@@ -485,9 +492,15 @@ public class UnifiedLog implements AutoCloseable {
                             return logEndOffset;
 
                         long marker = unverifiedRecoveryStartOffset.getAsLong();
-                        long candidate = Math.max(Math.max(marker, highWatermark()),
-                                Math.max(Math.max(logStartOffset(), localLogStartOffset()), leaderLogStartOffset));
-                        long boundary = candidate >= logEndOffset ? logEndOffset : firstBatchBoundaryAtOrAfter(candidate, logEndOffset);
+                        // Everything below retainedFloor must survive the later truncation; the part of the tail
+                        // between retainedFloor and the leader's log start offset is unverified and already
+                        // expired on the leader, so it may be dropped together with the rest of its batch.
+                        long retainedFloor = Math.max(Math.max(marker, highWatermark()),
+                                Math.max(logStartOffset(), localLogStartOffset()));
+                        long candidate = Math.max(retainedFloor, leaderLogStartOffset);
+                        long boundary = candidate >= logEndOffset
+                                ? logEndOffset
+                                : refetchStartAtOrAfter(candidate, retainedFloor, logEndOffset);
 
                         if (boundary >= logEndOffset) {
                             logger.info("Clearing the unverified recovery tail marker at offset {}: no part of the tail can be " +
@@ -499,7 +512,7 @@ public class UnifiedLog implements AutoCloseable {
                         }
 
                         if (boundary != marker) {
-                            logger.info("Narrowing the unverified recovery tail marker from offset {} to batch boundary {} " +
+                            logger.info("Narrowing the unverified recovery tail marker from offset {} to offset {} " +
                                     "(high watermark {}, log start offset {}, leader log start offset {}, log end offset {})",
                                     marker, boundary, highWatermark(), logStartOffset(), leaderLogStartOffset, logEndOffset);
                             unverifiedRecoveryStartOffset = OptionalLong.of(boundary);
@@ -510,18 +523,26 @@ public class UnifiedLog implements AutoCloseable {
     }
 
     /**
-     * Returns the base offset of the first local record batch that starts at or after {@code offset}, or
-     * {@code logEndOffset} if there is none. If {@code offset} falls inside a batch, the next batch's base
-     * offset is returned. Compaction may leave gaps between batches, in which case the next batch's base
-     * offset may be above {@code offset}.
+     * Returns the offset re-fetching should start from given that it must not be below {@code offset}, or
+     * {@code logEndOffset} if there is no local batch at or after {@code offset}. Compaction may leave gaps
+     * between batches, in which case the next batch's base offset may be above {@code offset}.
+     *
+     * <p>If {@code offset} falls inside a batch, the later truncation will remove that whole batch. If the
+     * batch starts at or above {@code retainedFloor}, the part below {@code offset} holds nothing that must be
+     * retained, so {@code offset} itself is returned and the rest of the batch stays eligible for re-fetch.
+     * Otherwise the batch holds records that must be retained, and the next batch's base offset is returned.
      */
-    private long firstBatchBoundaryAtOrAfter(long offset, long logEndOffset) throws IOException {
+    private long refetchStartAtOrAfter(long offset, long retainedFloor, long logEndOffset) throws IOException {
         FetchDataInfo fetchDataInfo = localLog.read(offset, 1, true, localLog.logEndOffsetMetadata(), false);
         Iterator<? extends RecordBatch> batches = fetchDataInfo.records.batches().iterator();
         if (!batches.hasNext())
             return logEndOffset;
         RecordBatch batch = batches.next();
-        return batch.baseOffset() >= offset ? batch.baseOffset() : Math.min(batch.lastOffset() + 1, logEndOffset);
+        if (batch.baseOffset() >= offset)
+            return batch.baseOffset();
+        if (batch.baseOffset() >= retainedFloor)
+            return offset;
+        return Math.min(batch.lastOffset() + 1, logEndOffset);
     }
 
     /**

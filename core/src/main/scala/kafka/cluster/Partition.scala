@@ -1215,7 +1215,7 @@ class Partition(val topicPartition: TopicPartition,
           truncateFullyAndStartAt(e.firstOffset, isFuture)
           doAppendRecordsToFollowerOrFutureReplica(records, isFuture, partitionLeaderEpoch)
         } else if (log.unverifiedRecoveryStartOffset.isPresent &&
-                   e.firstOffset >= log.unverifiedRecoveryStartOffset.getAsLong &&
+                   e.lastOffset >= log.unverifiedRecoveryStartOffset.getAsLong &&
                    e.firstOffset >= log.highWatermark &&
                    e.firstOffset < logEndOffset) {
           // This log was recovered from an unclean shutdown, and the leader-epoch-based
@@ -1228,11 +1228,16 @@ class Partition(val topicPartition: TopicPartition,
           // ever applies to the first follower append attempt after this log was loaded.
           //
           // This is also where the fetcher's deliberate re-fetch of the tail lands: ReplicaManager#initialFetchOffset
-          // starts fetching at the (batch-aligned) start of the tail without truncating anything, so the local
+          // starts fetching at the start of the tail without truncating anything, so the local
           // copy is only discarded here, once the leader's replacement records are in hand. truncateTo()
           // below goes through LogManager#truncateTo, which pauses and resumes log cleaning when the
           // truncation reaches below the active segment, adjusts the cleaner checkpoint, and checkpoints
           // the recovery point.
+          //
+          // The leader's first batch only has to reach into the tail (e.lastOffset >= marker), not start
+          // inside it: when the leader's log start offset falls inside a batch, the re-fetch starts at that
+          // log start offset (see UnifiedLog#resolveUnverifiedRecoveryFetchOffset) and the leader returns the
+          // whole batch containing it, which may begin below the marker.
           //
           // The recovery-point checkpoint this marker is derived from tracks local flush position and
           // can lag the replica's own high watermark, so e.firstOffset >= log.highWatermark is required
