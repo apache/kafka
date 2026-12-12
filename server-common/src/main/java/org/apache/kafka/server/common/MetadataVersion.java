@@ -33,17 +33,12 @@ import java.util.stream.Collectors;
  * between brokers, controllers, and clients.
  * Metadata versions also determine which API versions brokers advertise to clients.
  * <br>
- * Note that the order of the versions in this enum is important.
- * Versions are compared by their position in the enum rather than lexicographically.
+ * Versions are compared by their position in this enum, not lexicographically.
  * <br>
- * Since the API protocol may change multiple times during the development of a single release, we use internal versions to
- * represent each protocol change.
- * For example, when the first protocol change is introduced during the development of 3.5, we add the config value {@code 3.5-IV0}
- * and the corresponding enum constant {@code IBP_3_5_IV0}.
- * If the protocol changes again during the development of 3.5, we add {@code 3.5-IV1} and {@code IBP_3_5_IV1}.
- * This way, users deploying builds from trunk can use {@code 3.5-IV0}, {@code 3.5-IV1}, and later internal versions to upgrade incrementally.
- * Once 3.5 becomes production-ready, the release version {@code 3.5} maps to the latest production internal version for that release.
- * For most people who just want to use released versions, they can simply specify {@code 3.5} when upgrading to the 3.5 release.
+ * The protocol may change several times while a release is in development, so each change
+ * gets an internal version, e.g. {@code 3.5-IV0} ({@code IBP_3_5_IV0}), then {@code 3.5-IV1}.
+ * Users deploying from trunk can upgrade one internal version at a time. Others specify the
+ * release version {@code 3.5}, which maps to its latest production internal version.
  */
 public enum MetadataVersion {
 
@@ -136,17 +131,13 @@ public enum MetadataVersion {
 
     //
     // NOTE: MetadataVersions after this point are unstable and may be changed.
-    // The latest unstable version serves as the development and testing version.
-    // Attempts to use an unstable MetadataVersion will fail unless
-    // unstable.feature.versions.enable=true.
+    // Using them requires unstable.feature.versions.enable=true.
     //
-    // NOTES when updating MetadataVersion:
-    // 1. Keep the default MetadataVersion in @ClusterTest aligned with
-    //    MetadataVersion.latestTesting().
-    // 2. Keep at least one unstable MetadataVersion after LATEST_PRODUCTION.
-    // 3. When updating LATEST_PRODUCTION, keep LATEST_STABLE_METADATA_VERSION in
-    //    tests/kafkatest/version.py aligned with it and move this entire comment
-    //    block below the MetadataVersion that LATEST_PRODUCTION points to.
+    // At least one unstable version must always follow LATEST_PRODUCTION, even on
+    // release branches: latestTesting() returns it, and tests use it to develop and
+    // test features for the next release.
+    //
+    // When updating LATEST_PRODUCTION, move this comment block below the new value.
     //
 
     // Add support for request header v3 (KIP-1313)
