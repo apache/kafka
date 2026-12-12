@@ -78,7 +78,7 @@ public class ForwardingManagerTest {
     private final MockTime time = new MockTime();
     private final DefaultKafkaPrincipalBuilder principalBuilder = new DefaultKafkaPrincipalBuilder(null, null);
     @SuppressWarnings("unchecked")
-    private final Supplier<ControllerInformation> controllerNodeProvider = Mockito.mock(Supplier.class);
+    private final Supplier<Optional<Node>> controllerNodeProvider = Mockito.mock(Supplier.class);
     private final int requestCorrelationId = 27;
     private final KafkaPrincipal clientPrincipal = new KafkaPrincipal(KafkaPrincipal.USER_TYPE, "client");
     private final HeaderAndBuffer headerAndBuffer = buildRequest(testAlterConfigRequest(), requestCorrelationId);
@@ -205,7 +205,7 @@ public class ForwardingManagerTest {
     public void testFailedAuthentication() {
         Mockito.when(controllerNodeProvider.get()).thenReturn(controllerInfo());
 
-        client.createPendingAuthenticationError(controllerInfo().node().get(), 50);
+        client.createPendingAuthenticationError(controllerInfo().get(), 50);
 
         AtomicReference<AbstractResponse> response = new AtomicReference<>();
         forwardingManager.forwardRequest(request, res -> res.ifPresent(response::set));
@@ -341,12 +341,12 @@ public class ForwardingManagerTest {
         return NodeApiVersions.create(List.of(envelopeApiVersion));
     }
 
-    private ControllerInformation controllerInfo() {
-        return new ControllerInformation(Optional.of(new Node(0, "host", 1234)), new ListenerName(""), SecurityProtocol.PLAINTEXT, "");
+    private Optional<Node> controllerInfo() {
+        return Optional.of(new Node(0, "host", 1234));
     }
 
-    private ControllerInformation emptyControllerInfo() {
-        return new ControllerInformation(Optional.empty(), new ListenerName(""), SecurityProtocol.PLAINTEXT, "");
+    private Optional<Node> emptyControllerInfo() {
+        return Optional.empty();
     }
 
 }
