@@ -201,11 +201,16 @@ public class AdminApiDriver<K, V> {
      * would simply remap the keys straight back to the same fulfillment broker without making any
      * progress. In that case this returns {@code false} and the request is left untouched, so the
      * caller can leave it pending rather than retrying in a loop and exhausting the retry budget.
+     * It is also a no-op for a request without any lookup key (see {@link AdminApiFuture#lookupKeys()}),
+     * such as the broker keys of {@link AllBrokersStrategy}: they are discovered by looking up its
+     * single sentinel key, and only that key is valid in a lookup request. Otherwise, the request
+     * is moved back as a whole if at least one of its keys is a lookup key without a fixed destination.
      *
      * @return true if the keys were moved back to the Lookup stage, false if no lookup is possible
      */
     public boolean maybeRetryLookup(long currentTimeMs, RequestSpec<K> spec) {
         boolean canLookup = spec.keys.stream()
+            .filter(future.lookupKeys()::contains)
             .anyMatch(key -> handler.lookupStrategy().lookupScope(key).destinationBrokerId().isEmpty());
         if (!canLookup) {
             return false;
