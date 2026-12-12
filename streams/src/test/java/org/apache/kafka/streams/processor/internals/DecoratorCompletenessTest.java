@@ -19,9 +19,11 @@ package org.apache.kafka.streams.processor.internals;
 import org.apache.kafka.streams.processor.StateStore;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.KeyValueStoreReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.SessionStoreReadOnlyDecorator;
+import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.SessionStoreWithHeadersReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.TimestampedKeyValueStoreReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.TimestampedKeyValueStoreReadOnlyDecoratorWithHeaders;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.TimestampedWindowStoreReadOnlyDecorator;
+import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.TimestampedWindowStoreWithHeadersReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.VersionedKeyValueStoreReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.WindowStoreReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadWriteDecorator.KeyValueStoreReadWriteDecorator;
@@ -109,7 +111,9 @@ public class DecoratorCompletenessTest {
             Arguments.of(VersionedKeyValueStoreReadOnlyDecorator.class, VersionedKeyValueStore.class, readOnly),
             Arguments.of(WindowStoreReadOnlyDecorator.class, WindowStore.class, readOnlyWindow),
             Arguments.of(TimestampedWindowStoreReadOnlyDecorator.class, TimestampedWindowStore.class, readOnlyWindow),
-            Arguments.of(SessionStoreReadOnlyDecorator.class, SessionStore.class, readOnly)
+            Arguments.of(TimestampedWindowStoreWithHeadersReadOnlyDecorator.class, TimestampedWindowStoreWithHeaders.class, readOnlyWindow),
+            Arguments.of(SessionStoreReadOnlyDecorator.class, SessionStore.class, readOnly),
+            Arguments.of(SessionStoreWithHeadersReadOnlyDecorator.class, SessionStoreWithHeaders.class, readOnly)
         );
     }
 

@@ -66,7 +66,7 @@ class RegistrationTestContext(
   val clusterId = "x4AJGXQSRnephtTZzujw4w"
   val advertisedListeners = new ListenerCollection()
   val controllerEpoch = new AtomicInteger(123)
-  config.effectiveAdvertisedBrokerListeners.foreach { ep =>
+  config.effectiveAdvertisedBrokerListeners.asScala.foreach { ep =>
     advertisedListeners.add(new Listener().setHost(ep.host).
       setName(ep.listener).
       setPort(ep.port.shortValue()).
