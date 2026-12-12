@@ -86,3 +86,14 @@ class CompressionTest(ProduceConsumeValidateTest):
             timeout_sec=120, backoff_sec=1,
             err_msg="Producer did not produce all messages in reasonable amount of time"))
 
+    def validate(self):
+        super(CompressionTest, self).validate()
+        # Every send should succeed. Otherwise a compression type that always
+        # fails, e.g. zstd in native mode, would go unnoticed.
+        num_not_acked = self.producer.num_not_acked
+        if num_not_acked > 0:
+            for s in self.test_context.services:
+                self.mark_for_collect(s)
+        assert num_not_acked == 0, \
+            "%d sends failed, but every send should succeed" % num_not_acked
+
