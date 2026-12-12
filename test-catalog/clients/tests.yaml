@@ -6126,7 +6126,6 @@ org.apache.kafka.common.utils.UtilsTest:
 - testFlushPathWithExistingFile
 - testFlushPathWithNullIsNoOp
 - testFormatAddress
-- testFormatBytes
 - testGetHostInvalid
 - testGetHostValid
 - testGetPort

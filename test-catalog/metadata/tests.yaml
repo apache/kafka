@@ -920,6 +920,7 @@ org.apache.kafka.metadata.authorizer.StandardAuthorizerTest:
 - testAllowEveryoneIfNoAclFoundConfigDisabled
 - testAllowEveryoneIfNoAclFoundConfigEnabled
 - testAuthorizationPriorToCompleteInitialLoad
+- testAuthorizationRateMetrics
 - testAuthorizationWithManyAcls
 - testAuthorizeByResourceTypeWithCidrHost
 - testAuthorizerMetrics
