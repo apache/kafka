@@ -92,7 +92,7 @@ public class NodeToControllerChannelManagerImpl implements NodeToControllerChann
     }
 
     private KafkaClient buildNetworkClient() {
-        ListenerName listenerName = new ListenerName(config.controllerListenerNames().get(0));
+        ListenerName listenerName = config.controllerListenerName();
         SecurityProtocol securityProtocol = Optional.ofNullable(config.effectiveListenerSecurityProtocolMap().get(listenerName))
             .orElseGet(() -> SecurityProtocol.forName(listenerName.value()));
         String saslMechanism = config.getString(KRaftConfigs.SASL_MECHANISM_CONTROLLER_PROTOCOL_CONFIG);
