@@ -472,6 +472,57 @@ public class KafkaRaftClientReconfigTest {
         assertFalse(context.client.quorum().isVoter(observer));
     }
 
+    @Test
+    public void testAddVoterWithoutDirectoryIdRequiresRegisteredEndpoints() throws Exception {
+        ReplicaKey local = replicaKey(randomReplicaId(), true);
+        ReplicaKey follower = replicaKey(local.id() + 1, true);
+        VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower));
+        // A node that fetches as an observer but never registered endpoints, e.g. a broker
+        ReplicaKey observer = replicaKey(local.id() + 2, true);
+        Endpoints observerListeners = Endpoints.fromInetSocketAddresses(
+            Map.of(
+                MockNetworkChannel.LISTENER_NAME,
+                InetSocketAddress.createUnresolved("localhost", 9990 + observer.id())
+            )
+        );
+
+        RaftClientTestContext context = new RaftClientTestContext.Builder(
+            local.id(),
+            local.directoryId().get()
+        )
+            .withRaftProtocol(RaftProtocol.KIP_1141_PROTOCOL)
+            .withBootstrapSnapshot(Optional.of(voters))
+            .withUnknownLeader(3)
+            .build();
+
+        context.unattachedToLeader();
+        int epoch = context.currentEpoch();
+
+        prepareLeaderToReceiveAddVoter(context, epoch, local, follower, observer);
+
+        // The request includes the endpoints, but the directory ID is only derived for nodes
+        // with registered endpoints
+        context.deliverRequest(
+            context.addVoterRequest(
+                Integer.MAX_VALUE,
+                ReplicaKey.of(observer.id(), Uuid.ZERO_UUID),
+                observerListeners
+            )
+        );
+
+        context.pollUntilResponse();
+        assertEquals(
+            String.format(
+                "Could not derive the directory ID of node %d because it has no registered " +
+                    "endpoints. Only registered nodes can be added without an explicit " +
+                    "directory ID.",
+                observer.id()
+            ),
+            context.assertSentAddVoterResponse(Errors.INVALID_REQUEST).errorMessage()
+        );
+        assertFalse(context.client.quorum().isVoter(observer));
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     public void testAddVoterFailsToDeriveDefaultListenerEndpoint(

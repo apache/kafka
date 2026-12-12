@@ -595,6 +595,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         this.addVoterHandler = new AddVoterHandler(
             partitionState,
             requestSender,
+            nodeEndpointProvider,
             time,
             logContext
         );

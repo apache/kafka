@@ -25,6 +25,7 @@ import org.apache.kafka.clients.admin.RaftVoterEndpoint;
 import org.apache.kafka.clients.admin.RemoveRaftVoterOptions;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.InconsistentClusterIdException;
+import org.apache.kafka.common.errors.InvalidRequestException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.KafkaClusterTestKit;
@@ -405,16 +406,50 @@ public class ReconfigurableQuorumIntegrationTest {
             QuorumInfo.ReplicaState observer = waitForControllerObserver(clusterInstance, admin);
             // The directory ID is derived, but the given endpoint must be used as-is rather than
             // replaced by the registered one. The leader sends API_VERSIONS to the unreachable
-            // endpoint, so the add voter operation fails.
+            // endpoint, so the add voter operation fails with BROKER_NOT_AVAILABLE.
+            //
+            // Retry because the directory ID is only derived for nodes with registered endpoints,
+            // and the observer may be visible before the leader has seen its controller
+            // registration. Until then the request fails with INVALID_REQUEST ("Could not derive
+            // the directory ID of node ..."), regardless of the given endpoint.
             RaftVoterEndpoint wrongEndpoint = new RaftVoterEndpoint("CONTROLLER", "bar", 8000);
-            assertFutureThrowsWithMessageContaining(
-                TimeoutException.class,
-                admin.addRaftVoter(
-                    observer.replicaId(),
-                    new AddRaftVoterOptions().setEndpoints(Set.of(wrongEndpoint))
-                ).all(),
-                "API_VERSIONS returned an error BROKER_NOT_AVAILABLE"
+            retryOnExceptionWithTimeout(30_000, 1_000, () ->
+                assertFutureThrowsWithMessageContaining(
+                    TimeoutException.class,
+                    admin.addRaftVoter(
+                        observer.replicaId(),
+                        new AddRaftVoterOptions().setEndpoints(Set.of(wrongEndpoint))
+                    ).all(),
+                    "API_VERSIONS returned an error BROKER_NOT_AVAILABLE"
+                )
             );
+        }
+    }
+
+    @ClusterTest(types = {Type.KRAFT}, brokers = 1, controllers = 1, standalone = true)
+    public void testAddBrokerAsVoterWithoutDirectoryId(ClusterInstance clusterInstance)
+        throws Exception {
+        int brokerId = clusterInstance.brokerIds().iterator().next();
+        try (Admin admin = clusterInstance.admin(Map.of(), true)) {
+            // The broker replicates the metadata log as an observer, with its directory ID
+            retryOnExceptionWithTimeout(30_000, () -> assertTrue(
+                admin.describeMetadataQuorum().quorumInfo().get().observers().stream()
+                    .anyMatch(replicaState -> replicaState.replicaId() == brokerId),
+                "Broker " + brokerId + " is not an observer yet"));
+
+            // The broker never registers as a controller, so its directory ID isn't derived,
+            // even though the request includes the endpoints
+            RaftVoterEndpoint endpoint = new RaftVoterEndpoint("CONTROLLER", "localhost", 8000);
+            assertFutureThrowsWithMessageContaining(
+                InvalidRequestException.class,
+                admin.addRaftVoter(
+                    brokerId,
+                    new AddRaftVoterOptions().setEndpoints(Set.of(endpoint))
+                ).all(),
+                "Could not derive the directory ID of node " + brokerId
+            );
+            assertFalse(voterIds(admin.describeMetadataQuorum().quorumInfo().get())
+                .contains(brokerId));
         }
     }
 
