@@ -541,4 +541,86 @@ final class KRaftControlRecordStateMachineTest {
         assertFalse(suppliers.isEmpty());
         suppliers.forEach(supplier -> Mockito.verify(supplier).close());
     }
+
+    @Test
+    void testVotersRecordAppendedInTruncatedRangeIsRead() {
+        Metrics metrics = new Metrics();
+        KafkaRaftMetrics raftMetrics = new KafkaRaftMetrics(metrics, "raft");
+        ExternalKRaftMetrics externalMetrics = Mockito.mock(ExternalKRaftMetrics.class);
+        MockLog log = buildLog();
+        VoterSet staticVoterSet = VoterSetTest.voterSet(VoterSetTest.voterMap(IntStream.of(1, 2, 3), true));
+        BufferSupplier bufferSupplier = BufferSupplier.NO_CACHING;
+        int oldEpoch = 1;
+        int newEpoch = 2;
+
+        KRaftControlRecordStateMachine partitionState = buildPartitionListener(log, staticVoterSet, raftMetrics, externalMetrics);
+
+        // Old leader (epoch 1): kraft.version and a first voter set
+        KRaftVersion kraftVersion = KRaftVersion.KRAFT_VERSION_1;
+        log.appendAsLeader(
+            MemoryRecords.withKRaftVersionRecord(
+                log.endOffset().offset(),
+                0,
+                oldEpoch,
+                bufferSupplier.get(300),
+                new KRaftVersionRecord().setKRaftVersion(kraftVersion.featureLevel())
+            ),
+            oldEpoch
+        );
+        VoterSet firstVoterSet = VoterSetTest.voterSet(VoterSetTest.voterMap(IntStream.of(4, 5, 6), true));
+        log.appendAsLeader(
+            MemoryRecords.withVotersRecord(
+                log.endOffset().offset(),
+                0,
+                oldEpoch,
+                bufferSupplier.get(300),
+                firstVoterSet.toVotersRecord((short) 0)
+            ),
+            oldEpoch
+        );
+
+        // Old leader appends an uncommitted voter change that will later diverge
+        long divergenceOffset = log.endOffset().offset();
+        VoterSet divergedVoterSet = firstVoterSet.addVoter(VoterSetTest.voterNode(7, true)).get();
+        log.appendAsLeader(
+            MemoryRecords.withVotersRecord(
+                divergenceOffset,
+                0,
+                oldEpoch,
+                bufferSupplier.get(300),
+                divergedVoterSet.toVotersRecord((short) 0)
+            ),
+            oldEpoch
+        );
+
+        // The listener reads everything, so its cursor is now past divergenceOffset
+        partitionState.updateState();
+        assertEquals(divergedVoterSet, partitionState.lastVoterSet());
+        assertEquals(kraftVersion, partitionState.lastKraftVersion());
+
+        // Diverging-epoch truncation, as done by KafkaRaftClient on a FETCH response
+        log.truncateTo(divergenceOffset);
+        partitionState.truncateNewEntries(divergenceOffset);
+        assertEquals(firstVoterSet, partitionState.lastVoterSet());
+
+        // New leader (epoch 2): a different voter set lands exactly in the truncated range
+        VoterSet newVoterSet = firstVoterSet.addVoter(VoterSetTest.voterNode(8, true)).get();
+        log.appendAsLeader(
+            MemoryRecords.withVotersRecord(
+                divergenceOffset,
+                0,
+                newEpoch,
+                bufferSupplier.get(300),
+                newVoterSet.toVotersRecord((short) 0)
+            ),
+            newEpoch
+        );
+
+        partitionState.updateState();
+
+        // The VotersRecord appended by the new leader at divergenceOffset must be read
+        assertEquals(newVoterSet, partitionState.lastVoterSet());
+        assertEquals(Optional.of(newVoterSet), partitionState.voterSetAtOffset(divergenceOffset));
+        assertEquals(kraftVersion, partitionState.lastKraftVersion());
+    }
 }

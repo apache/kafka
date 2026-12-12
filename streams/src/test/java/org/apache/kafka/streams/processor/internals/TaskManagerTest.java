@@ -96,7 +96,6 @@ import static org.apache.kafka.common.utils.Utils.intersection;
 import static org.apache.kafka.common.utils.Utils.mkEntry;
 import static org.apache.kafka.common.utils.Utils.mkMap;
 import static org.apache.kafka.common.utils.Utils.union;
-import static org.apache.kafka.streams.processor.internals.TopologyMetadata.UNNAMED_TOPOLOGY;
 import static org.apache.kafka.test.StreamsTestUtils.TaskBuilder.standbyTask;
 import static org.apache.kafka.test.StreamsTestUtils.TaskBuilder.statefulTask;
 import static org.apache.kafka.test.StreamsTestUtils.TaskBuilder.statelessTask;
@@ -5565,34 +5564,6 @@ public class TaskManagerTest {
         verify(standbyTaskCreator).createTasks(Collections.emptyMap());
         verify(activeTaskCreator).createActiveTaskFromStandby(standbyTaskToRecycle, taskId00Partitions, consumer);
         verify(tasks).addPendingTasksToInit(Collections.singleton(recycledActiveTask));
-    }
-
-    @Test
-    public void shouldListNotPausedTasks() {
-        final StreamTask task00 = statefulTask(taskId00, taskId00ChangelogPartitions)
-            .withInputPartitions(taskId00Partitions)
-            .inState(State.RUNNING)
-            .build();
-
-        final StreamTask task01 = statefulTask(taskId01, taskId01ChangelogPartitions)
-            .withInputPartitions(taskId01Partitions)
-            .inState(State.RUNNING)
-            .build();
-
-        final TasksRegistry tasks = mock(TasksRegistry.class);
-        when(tasks.allInitializedTasks()).thenReturn(Set.of(task00, task01));
-
-        final TaskManager taskManager = setUpTaskManager(ProcessingMode.AT_LEAST_ONCE, tasks);
-
-        when(stateUpdater.tasks()).thenReturn(Collections.emptySet());
-
-        assertEquals(2, taskManager.notPausedTasks().size());
-        assertTrue(taskManager.notPausedTasks().containsKey(taskId00));
-        assertTrue(taskManager.notPausedTasks().containsKey(taskId01));
-
-        topologyMetadata.pauseTopology(UNNAMED_TOPOLOGY);
-
-        assertEquals(0, taskManager.notPausedTasks().size());
     }
 
     @Test

@@ -21,10 +21,7 @@ import org.apache.kafka.common.Node;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.utils.internals.LogContext;
-import org.apache.kafka.streams.errors.MissingSourceTopicException;
-import org.apache.kafka.streams.errors.StreamsException;
 import org.apache.kafka.streams.errors.TaskAssignmentException;
-import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.internals.InternalTopologyBuilder.TopicsInfo;
 import org.apache.kafka.streams.processor.internals.TopologyMetadata.Subtopology;
 import org.apache.kafka.streams.processor.internals.assignment.CopartitionedTopicsEnforcer;
@@ -35,10 +32,8 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedList;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Queue;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -106,19 +101,6 @@ public class RepartitionTopics {
                 .map(entry -> entry.getValue())
                 .flatMap(missingTopicSet -> missingTopicSet.stream())
                 .collect(Collectors.toSet());
-    }
-
-    public Queue<StreamsException> missingSourceTopicExceptions() {
-        return missingInputTopicsBySubtopology.entrySet().stream().map(entry -> {
-            final Set<String> missingSourceTopics = entry.getValue();
-            final int subtopologyId = entry.getKey().nodeGroupId;
-
-            return new StreamsException(
-                new MissingSourceTopicException(String.format(
-                    "Missing source topics %s for subtopology %d",
-                    missingSourceTopics, subtopologyId)),
-                new TaskId(subtopologyId, 0));
-        }).collect(Collectors.toCollection(LinkedList::new));
     }
 
     public Map<TopicPartition, PartitionInfo> topicPartitionsInfo() {

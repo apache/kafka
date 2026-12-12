@@ -93,7 +93,7 @@ class SocketServerTest {
   private val kafkaLogger = LogManager.getLogger("kafka")
   private var logLevelToRestore: Level = _
   def endpoint: Endpoint = {
-    KafkaConfig.fromProps(props, doLog = false).dataPlaneListeners.head
+    KafkaConfig.fromProps(props, doLog = false).dataPlaneListeners.get(0)
   }
   def listener: String = endpoint.listener
   val uncaughtExceptions = new AtomicInteger(0)
@@ -2139,7 +2139,7 @@ class SocketServerTest {
       testableAcceptor.processors(0).asInstanceOf[TestableProcessor]
 
     def testableAcceptor: TestableAcceptor = {
-      val endpoint = this.config.dataPlaneListeners.head
+      val endpoint = this.config.dataPlaneListeners.get(0)
       dataPlaneAcceptors.get(endpoint).asInstanceOf[TestableAcceptor]
     }
 
