@@ -1838,6 +1838,52 @@ public class StickyTaskAssignorTest {
         assertEquals(Set.of("m2"), standbyHolders(result, "s", 0));
     }
 
+    @Test
+    public void shouldPlaceRackAwareStandbyOnPreviousStandbyMemberLighterOnBothLoads() {
+        // Each process is in a rack of its own and every member has room for two tasks. Task 0's previous standby
+        // members are m1, the most caught-up, and m2. m1 keeps task 1 as active, so m2 is lighter on both the process
+        // load and the member load and the standby goes back to m2.
+        final Map<String, MemberMetadataAndStateImpl> members = mkMap(
+            mkEntry("a0", createTaggedMemberMetadata("P0", Map.of("rack", "A"), Map.of("s", Set.of(0)), Map.of())),
+            mkEntry("m1", createTaggedMemberMetadataWithOffsets("P1", Map.of("rack", "B"), Map.of("s", Set.of(1)), Map.of("s", Set.of(0)), Map.of("s", Map.of(0, 9000L)))),
+            mkEntry("m2", createTaggedMemberMetadataWithOffsets("P2", Map.of("rack", "C"), Map.of(), Map.of("s", Set.of(0)), Map.of("s", Map.of(0, 100L))))
+        );
+
+        final GroupAssignment result = assignor.assign(
+            new GroupSpecImpl(members, AssignmentConfigsImpl.DEFAULT.withNumStandbyReplicas(1).withRackAwareAssignmentTags(List.of("rack"))),
+            new TopologyDescriberImpl(2, true, List.of("s"))
+        );
+
+        assertEquals(Set.of(1), getActiveTasks(result, "s", "m1"));
+        assertEquals(Set.of("m2"), standbyHolders(result, "s", 0));
+    }
+
+    @Test
+    public void shouldIgnorePreviousStandbyMemberInTheActiveRackWhenPlacingRackAwareStandby() {
+        // Every member has room for two tasks. Task 0's previous standby members are m1, m2 and m3, most caught-up
+        // first. m1's process is in the rack of task 0's active, so only m2 and m3 can take the standby. m3 is lighter
+        // than m1 on both the process load and the member load, but as loaded as m2 on the process load, so the
+        // standby goes back to m2.
+        final Map<String, MemberMetadataAndStateImpl> members = mkMap(
+            mkEntry("a0", createTaggedMemberMetadata("P0", Map.of("rack", "A"), Map.of("s", Set.of(0)), Map.of())),
+            mkEntry("m1", createTaggedMemberMetadataWithOffsets("P1", Map.of("rack", "A"), Map.of("s", Set.of(1)), Map.of("s", Set.of(0)), Map.of("s", Map.of(0, 9000L)))),
+            mkEntry("m2", createTaggedMemberMetadataWithOffsets("P2", Map.of("rack", "B"), Map.of("s", Set.of(2)), Map.of("s", Set.of(0)), Map.of("s", Map.of(0, 5000L)))),
+            mkEntry("m2b", createMemberMetadata("P2", Map.of("rack", "B"))),
+            mkEntry("m3", createTaggedMemberMetadataWithOffsets("P3", Map.of("rack", "C"), Map.of(), Map.of("s", Set.of(0)), Map.of("s", Map.of(0, 100L)))),
+            mkEntry("m3b", createTaggedMemberMetadata("P3", Map.of("rack", "C"), Map.of("s", Set.of(3)), Map.of()))
+        );
+
+        final GroupAssignment result = assignor.assign(
+            new GroupSpecImpl(members, AssignmentConfigsImpl.DEFAULT.withNumStandbyReplicas(1).withRackAwareAssignmentTags(List.of("rack"))),
+            new TopologyDescriberImpl(4, true, List.of("s"))
+        );
+
+        assertEquals(Set.of(1), getActiveTasks(result, "s", "m1"));
+        assertEquals(Set.of(2), getActiveTasks(result, "s", "m2"));
+        assertEquals(Set.of(3), getActiveTasks(result, "s", "m3b"));
+        assertEquals(Set.of("m2"), standbyHolders(result, "s", 0));
+    }
+
     private int activeTaskCount(GroupAssignment result, String memberId, String subtopologyId) {
         return getAllActiveTasks(result, memberId).getOrDefault(subtopologyId, Set.of()).size();
     }

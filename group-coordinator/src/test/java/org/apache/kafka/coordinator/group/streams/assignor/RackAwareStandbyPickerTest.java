@@ -17,12 +17,11 @@
 package org.apache.kafka.coordinator.group.streams.assignor;
 
 import org.apache.kafka.coordinator.group.streams.assignor.RackAwareStandbyPicker.Pick;
-import org.apache.kafka.coordinator.group.streams.assignor.RackAwareStandbyPicker.QueuedProcess;
-import org.apache.kafka.coordinator.group.streams.assignor.RackAwareStandbyPicker.TagKey;
 
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -37,6 +36,7 @@ public class RackAwareStandbyPickerTest {
 
     private final Map<String, Double> loads = new HashMap<>();
     private final Set<String> processesWithoutRoom = new HashSet<>();
+    private int roomLimit;
     private List<String> processes;
     private RackAwareStandbyPicker<String> picker;
     // The last pick by candidates(), null when nothing is picked.
@@ -54,10 +54,8 @@ public class RackAwareStandbyPickerTest {
             "W", Map.of("cluster", "c1", "zone", "z2"),
             "X", Map.of("cluster", "c2", "zone", "z1")
         ));
-        picker.markUsed("H");
 
-        assertEquals(Set.of("X"), candidates());
-        assertEquals(List.of("cluster"), conditionNames());
+        assertEquals(Set.of("X"), candidates(List.of("H")));
     }
 
     @Test
@@ -71,10 +69,8 @@ public class RackAwareStandbyPickerTest {
             "X", Map.of("cluster", "c2", "zone", "z2", "rack", "r1"),
             "Z", Map.of("cluster", "c3", "zone", "z2", "rack", "r1")
         ));
-        picker.markUsed("H");
 
-        assertEquals(Set.of("X", "Z"), candidates());
-        assertEquals(List.of("cluster", "zone"), conditionNames());
+        assertEquals(Set.of("X", "Z"), candidates(List.of("H")));
         assertEquals("Z", pick.leastLoaded());
     }
 
@@ -88,10 +84,8 @@ public class RackAwareStandbyPickerTest {
             "Y", Map.of("cluster", "c1", "zone", "z2", "rack", "r2"),
             "Z", Map.of("cluster", "c2", "zone", "z1", "rack", "r1")
         ));
-        picker.markUsed("H");
 
-        assertEquals(Set.of("X"), candidates());
-        assertEquals(List.of("cluster", "rack"), conditionNames());
+        assertEquals(Set.of("X"), candidates(List.of("H")));
     }
 
     @Test
@@ -102,25 +96,17 @@ public class RackAwareStandbyPickerTest {
             "W", Map.of("cluster", "c1", "zone", "z3"),
             "X", Map.of("cluster", "c2", "zone", "z1")
         ));
-        picker.markUsed("H");
-        assertEquals(Set.of("X"), candidates());
-        assertEquals(List.of("cluster"), conditionNames());
+        assertEquals(Set.of("X"), candidates(List.of("H")));
 
         // Every cluster is used: zone becomes the priority and N and W are back. There is no lower key to order
         // them by.
-        picker.markUsed("X");
-        assertEquals(Set.of("N", "W"), candidates());
-        assertEquals(List.of("zone"), conditionNames());
+        assertEquals(Set.of("N", "W"), candidates(List.of("H", "X")));
 
         // N has no cluster to record; its zone is used now.
-        picker.markUsed("N");
-        assertEquals(Set.of("W"), candidates());
-        assertEquals(List.of("zone"), conditionNames());
+        assertEquals(Set.of("W"), candidates(List.of("H", "X", "N")));
 
         // Every zone is used too, so no process makes the task more diverse.
-        picker.markUsed("W");
-        assertEquals(Set.of(), candidates());
-        assertEquals(List.of(), conditionNames());
+        assertEquals(Set.of(), candidates(List.of("H", "X", "N", "W")));
     }
 
     @Test
@@ -131,23 +117,17 @@ public class RackAwareStandbyPickerTest {
             "C", Map.of("cluster", "c1", "zone", "z3"),
             "D", Map.of("cluster", "c2", "zone", "z1")
         ));
-        picker.markUsed("A");
-        assertEquals(Set.of("B"), candidates());
-        assertEquals(List.of("cluster", "zone"), conditionNames());
-        picker.markUsed("B");
-        assertEquals(Set.of("C"), candidates());
-        assertEquals(List.of("zone"), conditionNames());
+        assertEquals(Set.of("B"), candidates(List.of("A")));
+        assertEquals(Set.of("C"), candidates(List.of("A", "B")));
 
-        // The previous task gave up cluster and left C as the only candidate. The picks of this one start from cluster
-        // again, over every process and with no value used.
-        picker.startTask(List.of("C"));
-        assertEquals(Set.of("B", "D"), candidates());
-        assertEquals(List.of("cluster", "zone"), conditionNames());
+        // The previous pick gave up cluster and left C as the only candidate. A pick for another task starts from
+        // cluster again, over every process and with only the values of its own holders used.
+        assertEquals(Set.of("B", "D"), candidates(List.of("C")));
     }
 
     @Test
     public void shouldMatchAScanOverAllProcesses() {
-        // Random trees and holders, with loads and room that change in both directions between picks. Every query is
+        // Random trees and holders, with loads and room that change in both directions between picks. Every pick is
         // checked against a scan over all processes in their order.
         final Random random = new Random(42);
         for (int round = 0; round < 300; round++) {
@@ -163,20 +143,18 @@ public class RackAwareStandbyPickerTest {
                 for (int holder = 0, numHolders = 1 + random.nextInt(2); holder < numHolders; holder++) {
                     holders.add(processes.get(random.nextInt(processes.size())));
                 }
-                picker.startTask(holders);
-
                 for (int check = 0; check < 3; check++) {
-                    assertQueriesMatchScan(tagKeys, clientTags, holders, "round " + round + ", task " + task + ", check " + check);
+                    assertPickMatchesScan(tagKeys, clientTags, holders, "round " + round + ", task " + task + ", check " + check);
 
-                    // Before the next check, one change reported with updated, or up to three with updatedAll.
+                    // Before the next check, one change reported with updated, sometimes after up to two unreported
+                    // ones under a new room limit.
                     if (random.nextInt(4) == 0) {
-                        for (int change = 0, numChanges = 1 + random.nextInt(3); change < numChanges; change++) {
+                        for (int change = 0, numChanges = random.nextInt(3); change < numChanges; change++) {
                             changeLoadAndRoom(random);
                         }
-                        picker.updatedAll();
-                    } else {
-                        picker.updated(changeLoadAndRoom(random));
+                        roomLimit++;
                     }
+                    picker.updated(changeLoadAndRoom(random));
                 }
             }
         }
@@ -190,7 +168,8 @@ public class RackAwareStandbyPickerTest {
             processes,
             clientTagsByProcess::get,
             process -> loads.getOrDefault(process, 0.0),
-            process -> !processesWithoutRoom.contains(process)
+            process -> !processesWithoutRoom.contains(process),
+            () -> roomLimit
         );
     }
 
@@ -204,29 +183,18 @@ public class RackAwareStandbyPickerTest {
         return process;
     }
 
-    /** The candidate processes of a new pick, empty when nothing is picked. */
-    private Set<String> candidates() {
-        pick = picker.pick();
+    /** The candidate processes of a new pick for a task held by {@code holders}, empty when nothing is picked. */
+    private Set<String> candidates(final Collection<String> holders) {
+        pick = picker.pick(holders);
         final Set<String> candidates = new HashSet<>();
         if (pick != null) {
             for (final String process : processes) {
-                if (picker.isCandidate(process, pick.conditions())) {
+                if (pick.isMostRackDiverse(process)) {
                     candidates.add(process);
                 }
             }
         }
         return candidates;
-    }
-
-    /** The names of the tag keys in the conditions of the last pick by candidates(). */
-    private List<String> conditionNames() {
-        final List<String> names = new ArrayList<>();
-        if (pick != null) {
-            for (final TagKey tagKey : pick.conditions()) {
-                names.add(tagKey.toString());
-            }
-        }
-        return names;
     }
 
     /** The client tags of up to 12 processes with random loads, each key taking one of three values or none. */
@@ -249,69 +217,36 @@ public class RackAwareStandbyPickerTest {
         return clientTags;
     }
 
-    /** Checks every query, for every set of conditions, against a scan over all processes. */
-    private void assertQueriesMatchScan(
+    /** Checks the candidates of a new pick and its least-loaded one against a scan over all processes. */
+    private void assertPickMatchesScan(
         final List<String> tagKeys,
         final Map<String, Map<String, String>> clientTags,
         final Set<String> holders,
         final String context
     ) {
+        // The tag keys in order, each kept if a process with room meets it together with those kept so far.
+        List<String> conditions = new ArrayList<>();
         for (final String tagKey : tagKeys) {
-            assertEquals(scanHasUnusedValue(clientTags, holders, tagKey), picker.hasUnusedValue(key(tagKey)), context);
+            final List<String> withTagKey = new ArrayList<>(conditions);
+            withTagKey.add(tagKey);
+            if (scanLeastLoadedMeeting(clientTags, holders, withTagKey) != null) {
+                conditions = withTagKey;
+            }
         }
-        for (int subset = 0; subset < 1 << tagKeys.size(); subset++) {
-            final List<String> conditions = new ArrayList<>();
-            for (int keyIndex = 0; keyIndex < tagKeys.size(); keyIndex++) {
-                if ((subset & 1 << keyIndex) != 0) {
-                    conditions.add(tagKeys.get(keyIndex));
+        // With no tag key kept, no process makes the task more diverse and nothing is picked.
+        final Set<String> expectedCandidates = new HashSet<>();
+        String expectedLeastLoaded = null;
+        if (!conditions.isEmpty()) {
+            for (final String process : processes) {
+                if (!processesWithoutRoom.contains(process) && scanMeets(clientTags, holders, process, conditions)) {
+                    expectedCandidates.add(process);
                 }
             }
-            final String conditionsContext = context + ", conditions " + conditions;
-            for (final String process : processes) {
-                assertEquals(
-                    scanMeets(clientTags, holders, process, conditions),
-                    picker.meets(process, keys(conditions)),
-                    conditionsContext + ", process " + process
-                );
-            }
-            final QueuedProcess<String> leastLoaded = picker.leastLoadedProcessMeeting(keys(conditions));
-            assertEquals(
-                scanLeastLoadedMeeting(clientTags, holders, conditions),
-                leastLoaded == null ? null : leastLoaded.process,
-                conditionsContext
-            );
+            expectedLeastLoaded = scanLeastLoadedMeeting(clientTags, holders, conditions);
         }
-    }
 
-    private TagKey key(final String name) {
-        for (final TagKey tagKey : picker.tagKeys()) {
-            if (tagKey.toString().equals(name)) {
-                return tagKey;
-            }
-        }
-        throw new IllegalArgumentException("No tag key " + name);
-    }
-
-    private List<TagKey> keys(final List<String> names) {
-        final List<TagKey> keys = new ArrayList<>();
-        for (final String name : names) {
-            keys.add(key(name));
-        }
-        return keys;
-    }
-
-    private static boolean scanHasUnusedValue(
-        final Map<String, Map<String, String>> clientTags,
-        final Set<String> holders,
-        final String tagKey
-    ) {
-        for (final Map<String, String> tags : clientTags.values()) {
-            final String value = tags.get(tagKey);
-            if (value != null && !heldValue(clientTags, holders, tagKey, value)) {
-                return true;
-            }
-        }
-        return false;
+        assertEquals(expectedCandidates, candidates(holders), context);
+        assertEquals(expectedLeastLoaded, pick == null ? null : pick.leastLoaded(), context);
     }
 
     private static boolean scanMeets(
