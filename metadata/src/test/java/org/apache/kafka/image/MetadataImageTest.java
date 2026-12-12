@@ -19,7 +19,10 @@ package org.apache.kafka.image;
 
 import org.apache.kafka.common.DirectoryId;
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.metadata.ConfigRecord;
 import org.apache.kafka.common.metadata.MirrorTopicStateChangeRecord;
+import org.apache.kafka.common.metadata.RemoveTopicRecord;
+import org.apache.kafka.common.metadata.TopicRecord;
 import org.apache.kafka.image.writer.ImageWriterOptions;
 import org.apache.kafka.image.writer.RecordListWriter;
 import org.apache.kafka.metadata.LeaderRecoveryState;
@@ -37,6 +40,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.apache.kafka.common.config.ConfigResource.Type.TOPIC;
+import static org.apache.kafka.common.metadata.MetadataRecordType.CONFIG_RECORD;
+import static org.apache.kafka.common.metadata.MetadataRecordType.REMOVE_TOPIC_RECORD;
+import static org.apache.kafka.common.metadata.MetadataRecordType.TOPIC_RECORD;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 
@@ -94,6 +101,23 @@ public class MetadataImageTest {
     @Test
     public void testImage2RoundTrip() {
         testToImage(IMAGE2);
+    }
+
+    @Test
+    public void testReplayConfigAndRemoveTopicRecords() {
+        List<ApiMessageAndVersion> records = List.of(
+            new ApiMessageAndVersion(new TopicRecord().setName("foo").setTopicId(TopicsImageFixtures.FOO_UUID),
+                TOPIC_RECORD.highestSupportedVersion()),
+            new ApiMessageAndVersion(new ConfigRecord().setResourceType(TOPIC.id())
+                .setResourceName("foo").setName("retention.ms").setValue("1000"),
+                CONFIG_RECORD.highestSupportedVersion()),
+            new ApiMessageAndVersion(new ConfigRecord().setResourceType(TOPIC.id())
+                .setResourceName("foo").setName("cleanup.policy").setValue("compact"),
+                CONFIG_RECORD.highestSupportedVersion()),
+            new ApiMessageAndVersion(new RemoveTopicRecord().setTopicId(TopicsImageFixtures.FOO_UUID),
+                REMOVE_TOPIC_RECORD.highestSupportedVersion()));
+        // Two ConfigRecords so that one batch split has configs both in the image and pending in the delta
+        testToImage(MetadataImage.EMPTY, records);
     }
 
     /**
