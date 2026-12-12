@@ -25,9 +25,13 @@ import org.apache.kafka.clients.admin.RaftVoterEndpoint;
 import org.apache.kafka.clients.admin.RemoveRaftVoterOptions;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.InconsistentClusterIdException;
+import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.KafkaClusterTestKit;
 import org.apache.kafka.common.test.TestKitNodes;
+import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.TestKitDefaults;
+import org.apache.kafka.common.test.api.Type;
 import org.apache.kafka.raft.QuorumConfig;
 import org.apache.kafka.server.common.KRaftVersion;
 
@@ -35,12 +39,16 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import static org.apache.kafka.test.TestUtils.assertFutureThrows;
+import static org.apache.kafka.test.TestUtils.assertFutureThrowsWithMessageContaining;
 import static org.apache.kafka.test.TestUtils.retryOnExceptionWithTimeout;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -137,8 +145,11 @@ public class ReconfigurableQuorumIntegrationTest {
                         assertNotEquals(Uuid.ZERO_UUID, voters.get(replicaId));
                     }
                 });
-                admin.removeRaftVoter(3000, cluster.nodes().
-                    controllerNodes().get(3000).metadataDirectoryId()).all().get();
+                Uuid dirId = cluster.nodes().controllerNodes().get(3000).metadataDirectoryId();
+                admin.removeRaftVoter(
+                    3000,
+                    new RemoveRaftVoterOptions().setVoterDirectoryId(Optional.of(dirId))
+                ).all().get();
             }
         }
     }
@@ -174,7 +185,10 @@ public class ReconfigurableQuorumIntegrationTest {
                 });
                 Uuid dirId = cluster.nodes().controllerNodes().get(3000).metadataDirectoryId();
                 int port = port(admin, 3000);
-                admin.removeRaftVoter(3000, dirId).all().get();
+                admin.removeRaftVoter(
+                    3000,
+                    new RemoveRaftVoterOptions().setVoterDirectoryId(Optional.of(dirId))
+                ).all().get();
                 retryOnExceptionWithTimeout(30_000, 10, () -> {
                     Map<Integer, Uuid> voters = findVoterDirs(admin);
                     assertEquals(Set.of(3001, 3002, 3003), voters.keySet());
@@ -184,7 +198,14 @@ public class ReconfigurableQuorumIntegrationTest {
                 });
 
                 retryOnExceptionWithTimeout(30_000, 1_000, () ->
-                    admin.addRaftVoter(3000, dirId, Set.of(new RaftVoterEndpoint("CONTROLLER", "localhost", port))).all().get());
+                    admin.addRaftVoter(
+                        3000,
+                        new AddRaftVoterOptions()
+                            .setVoterDirectoryId(Optional.of(dirId))
+                            .setEndpoints(Set.of(
+                                new RaftVoterEndpoint("CONTROLLER", "localhost", port)
+                            ))
+                    ).all().get());
             }
         }
     }
@@ -284,8 +305,9 @@ public class ReconfigurableQuorumIntegrationTest {
                 int port = port(admin, 3000);
                 admin.removeRaftVoter(
                     3000,
-                    dirId,
-                    new RemoveRaftVoterOptions().setClusterId(Optional.of("test-cluster"))
+                    new RemoveRaftVoterOptions()
+                        .setVoterDirectoryId(Optional.of(dirId))
+                        .setClusterId(Optional.of("test-cluster"))
                 ).all().get();
                 retryOnExceptionWithTimeout(30_000, 10, () -> {
                     Map<Integer, Uuid> voters = findVoterDirs(admin);
@@ -296,8 +318,15 @@ public class ReconfigurableQuorumIntegrationTest {
                 });
 
                 retryOnExceptionWithTimeout(30_000, 1_000, () ->
-                    admin.addRaftVoter(3000, dirId, Set.of(new RaftVoterEndpoint("CONTROLLER", "localhost", port)),
-                        new AddRaftVoterOptions().setClusterId(Optional.of("test-cluster"))).all().get());
+                    admin.addRaftVoter(
+                        3000,
+                        new AddRaftVoterOptions()
+                            .setVoterDirectoryId(Optional.of(dirId))
+                            .setEndpoints(Set.of(
+                                new RaftVoterEndpoint("CONTROLLER", "localhost", port)
+                            ))
+                            .setClusterId(Optional.of("test-cluster"))
+                    ).all().get());
             }
         }
     }
@@ -325,20 +354,89 @@ public class ReconfigurableQuorumIntegrationTest {
                 Uuid dirId = cluster.nodes().controllerNodes().get(3000).metadataDirectoryId();
                 var removeFuture = admin.removeRaftVoter(
                     3000,
-                    dirId,
-                    new RemoveRaftVoterOptions().setClusterId(Optional.of("inconsistent"))
+                    new RemoveRaftVoterOptions()
+                        .setVoterDirectoryId(Optional.of(dirId))
+                        .setClusterId(Optional.of("inconsistent"))
                 ).all();
                 assertFutureThrows(InconsistentClusterIdException.class, removeFuture);
 
                 var addFuture = admin.addRaftVoter(
                     3000,
-                    dirId,
-                    Set.of(new RaftVoterEndpoint("CONTROLLER", "localhost", port(admin, 3000))),
-                    new AddRaftVoterOptions().setClusterId(Optional.of("inconsistent"))
+                    new AddRaftVoterOptions()
+                        .setVoterDirectoryId(Optional.of(dirId))
+                        .setEndpoints(Set.of(
+                            new RaftVoterEndpoint("CONTROLLER", "localhost", port(admin, 3000))
+                        ))
+                        .setClusterId(Optional.of("inconsistent"))
                 ).all();
                 assertFutureThrows(InconsistentClusterIdException.class, addFuture);
             }
         }
+    }
+
+    @ClusterTest(types = {Type.KRAFT}, controllers = 3, standalone = true)
+    public void testAddAndRemoveVoterById(ClusterInstance clusterInstance) throws Exception {
+        try (Admin admin = clusterInstance.admin(Map.of(), true)) {
+            Set<Integer> initialVoters = voterIds(admin.describeMetadataQuorum().quorumInfo().get());
+            int voterId = waitForControllerObserver(clusterInstance, admin).replicaId();
+
+            Set<Integer> votersAfterAdd = new HashSet<>(initialVoters);
+            votersAfterAdd.add(voterId);
+            // Retry until the leader has seen the controller's registration, from which it
+            // derives the endpoints.
+            retryOnExceptionWithTimeout(30_000, 1_000, () ->
+                admin.addRaftVoter(voterId).all().get());
+            retryOnExceptionWithTimeout(30_000, () -> assertEquals(votersAfterAdd,
+                voterIds(admin.describeMetadataQuorum().quorumInfo().get())));
+
+            admin.removeRaftVoter(voterId).all().get();
+            retryOnExceptionWithTimeout(30_000, () -> {
+                QuorumInfo quorumInfo = admin.describeMetadataQuorum().quorumInfo().get();
+                assertEquals(initialVoters, voterIds(quorumInfo));
+                assertTrue(quorumInfo.observers().stream().anyMatch(o -> o.replicaId() == voterId),
+                    "Controller " + voterId + " has not yet transitioned back to observer state");
+            });
+        }
+    }
+
+    @ClusterTest(types = {Type.KRAFT}, controllers = 2, standalone = true)
+    public void testAddVoterWithIncorrectEndpoint(ClusterInstance clusterInstance) throws Exception {
+        try (Admin admin = clusterInstance.admin(Map.of(), true)) {
+            QuorumInfo.ReplicaState observer = waitForControllerObserver(clusterInstance, admin);
+            // The directory ID is derived, but the given endpoint must be used as-is rather than
+            // replaced by the registered one. The leader sends API_VERSIONS to the unreachable
+            // endpoint, so the add voter operation fails.
+            RaftVoterEndpoint wrongEndpoint = new RaftVoterEndpoint("CONTROLLER", "bar", 8000);
+            assertFutureThrowsWithMessageContaining(
+                TimeoutException.class,
+                admin.addRaftVoter(
+                    observer.replicaId(),
+                    new AddRaftVoterOptions().setEndpoints(Set.of(wrongEndpoint))
+                ).all(),
+                "API_VERSIONS returned an error BROKER_NOT_AVAILABLE"
+            );
+        }
+    }
+
+    private static QuorumInfo.ReplicaState waitForControllerObserver(
+        ClusterInstance clusterInstance,
+        Admin admin
+    ) throws Exception {
+        AtomicReference<QuorumInfo.ReplicaState> observer = new AtomicReference<>();
+        retryOnExceptionWithTimeout(30_000, () -> {
+            QuorumInfo quorumInfo = admin.describeMetadataQuorum().quorumInfo().get();
+            observer.set(quorumInfo.observers().stream()
+                .filter(replicaState -> clusterInstance.controllerIds().contains(replicaState.replicaId()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Expected at least one controller observer in quorum info " + quorumInfo)));
+        });
+        return observer.get();
+    }
+
+    private static Set<Integer> voterIds(QuorumInfo quorumInfo) {
+        return quorumInfo.voters().stream()
+            .map(QuorumInfo.ReplicaState::replicaId)
+            .collect(Collectors.toSet());
     }
 
     private static int port(Admin admin, int nodeId) throws Exception {

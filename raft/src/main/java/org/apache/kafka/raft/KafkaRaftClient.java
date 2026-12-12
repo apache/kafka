@@ -183,6 +183,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
     private final boolean canBecomeVoter;
     private final String clusterId;
     private final Endpoints localListeners;
+    private final NodeEndpointProvider nodeEndpointProvider;
     private final SupportedVersionRange localSupportedKRaftVersion;
     private final NetworkChannel channel;
     private final RaftLog log;
@@ -244,6 +245,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         String clusterId,
         Collection<InetSocketAddress> bootstrapServers,
         Endpoints localListeners,
+        NodeEndpointProvider nodeEndpointProvider,
         SupportedVersionRange localSupportedKRaftVersion,
         QuorumConfig quorumConfig
     ) {
@@ -262,6 +264,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             clusterId,
             bootstrapServers,
             localListeners,
+            nodeEndpointProvider,
             localSupportedKRaftVersion,
             logContext,
             new Random(),
@@ -284,6 +287,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         String clusterId,
         Collection<InetSocketAddress> bootstrapServers,
         Endpoints localListeners,
+        NodeEndpointProvider nodeEndpointProvider,
         SupportedVersionRange localSupportedKRaftVersion,
         LogContext logContext,
         Random random,
@@ -306,6 +310,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         this.time = time;
         this.clusterId = clusterId;
         this.localListeners = localListeners;
+        this.nodeEndpointProvider = Objects.requireNonNull(nodeEndpointProvider);
         this.localSupportedKRaftVersion = localSupportedKRaftVersion;
         this.fetchMaxWaitMs = fetchMaxWaitMs;
         this.canBecomeVoter = canBecomeVoter;
@@ -2278,33 +2283,81 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             );
         }
 
-        Optional<ReplicaKey> newVoter = RaftUtil.addVoterRequestVoterKey(data);
-        if (newVoter.isEmpty() || newVoter.get().directoryId().isEmpty()) {
-            return completedFuture(
-                new AddRaftVoterResponseData()
-                    .setErrorCode(Errors.INVALID_REQUEST.code())
-                    .setErrorMessage("Add voter request didn't include a valid voter")
-            );
+        // Values included in the request are validated here, as before KIP-1141. Missing
+        // endpoints are derived here from the controller registration. A missing directory id
+        // is derived by the AddVoterHandler after its own checks, so that errors such as an
+        // unsupported kraft.version take precedence.
+        short apiVersion = requestMetadata.apiVersion();
+        final Optional<Uuid> newVoterDirectoryId;
+        if (apiVersion < 2 || !data.voterDirectoryId().equals(Uuid.ZERO_UUID)) {
+            Optional<ReplicaKey> newVoter = RaftUtil.addVoterRequestVoterKey(data)
+                .filter(voterKey -> voterKey.directoryId().isPresent());
+            if (newVoter.isEmpty()) {
+                return completedFuture(
+                    RaftUtil.addVoterResponse(
+                        Errors.INVALID_REQUEST,
+                        "Add voter request didn't include a valid voter"
+                    )
+                );
+            }
+            newVoterDirectoryId = newVoter.get().directoryId();
+        } else {
+            newVoterDirectoryId = Optional.empty();
         }
 
-        Endpoints newVoterEndpoints = Endpoints.fromAddVoterRequest(data.listeners());
-        if (newVoterEndpoints.address(channel.listenerName()).isEmpty()) {
-            return completedFuture(
-                new AddRaftVoterResponseData()
-                    .setErrorCode(Errors.INVALID_REQUEST.code())
-                    .setErrorMessage(
+        final Endpoints newVoterEndpoints;
+        if (apiVersion < 2 || !data.listeners().isEmpty()) {
+            newVoterEndpoints = Endpoints.fromAddVoterRequest(data.listeners());
+            if (newVoterEndpoints.address(channel.listenerName()).isEmpty()) {
+                return completedFuture(
+                    RaftUtil.addVoterResponse(
+                        Errors.INVALID_REQUEST,
                         String.format(
-                            "Add voter request didn't include the endpoint (%s) for the default listener %s",
+                            "Add voter request didn't include the endpoint (%s) for the " +
+                                "default listener %s",
                             newVoterEndpoints,
                             channel.listenerName()
                         )
                     )
-            );
+                );
+            }
+        } else {
+            newVoterEndpoints = nodeEndpointProvider.endpointsOf(data.voterId());
+            if (newVoterEndpoints.isEmpty()) {
+                // The controller has not registered yet, or the metadata image is lagging
+                return completedFuture(
+                    RaftUtil.addVoterResponse(
+                        Errors.INVALID_REQUEST,
+                        String.format(
+                            "Could not find any registered endpoints for voter %d. Ensure " +
+                                "the controller is running and has registered, then retry.",
+                            data.voterId()
+                        )
+                    )
+                );
+            }
+            if (newVoterEndpoints.address(channel.listenerName()).isEmpty()) {
+                // The controller registered, but not with the listener used by the quorum
+                return completedFuture(
+                    RaftUtil.addVoterResponse(
+                        Errors.INVALID_REQUEST,
+                        String.format(
+                            "Voter %d is registered with %s, but has no endpoint for the " +
+                                "default listener %s. Check the listener configuration of " +
+                                "the controller.",
+                            data.voterId(),
+                            newVoterEndpoints,
+                            channel.listenerName()
+                        )
+                    )
+                );
+            }
         }
 
         return addVoterHandler.handleAddVoterRequest(
             quorum.leaderStateOrThrow(),
-            newVoter.get(),
+            data.voterId(),
+            newVoterDirectoryId,
             newVoterEndpoints,
             data.ackWhenCommitted(),
             currentTimeMs
@@ -2435,18 +2488,30 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             );
         }
 
-        Optional<ReplicaKey> oldVoter = RaftUtil.removeVoterRequestVoterKey(data);
-        if (oldVoter.isEmpty() || oldVoter.get().directoryId().isEmpty()) {
-            return completedFuture(
-                new RemoveRaftVoterResponseData()
-                    .setErrorCode(Errors.INVALID_REQUEST.code())
-                    .setErrorMessage("Remove voter request didn't include a valid voter")
-            );
+        // A directory id included in the request is validated here, as before KIP-1141. A
+        // missing directory id is derived by the RemoveVoterHandler after its own checks, so
+        // that errors such as an unsupported kraft.version take precedence.
+        final Optional<Uuid> oldVoterDirectoryId;
+        if (requestMetadata.apiVersion() < 1 || !data.voterDirectoryId().equals(Uuid.ZERO_UUID)) {
+            Optional<ReplicaKey> oldVoter = RaftUtil.removeVoterRequestVoterKey(data)
+                .filter(voterKey -> voterKey.directoryId().isPresent());
+            if (oldVoter.isEmpty()) {
+                return completedFuture(
+                    RaftUtil.removeVoterResponse(
+                        Errors.INVALID_REQUEST,
+                        "Remove voter request didn't include a valid voter"
+                    )
+                );
+            }
+            oldVoterDirectoryId = oldVoter.get().directoryId();
+        } else {
+            oldVoterDirectoryId = Optional.empty();
         }
 
         return removeVoterHandler.handleRemoveVoterRequest(
             quorum.leaderStateOrThrow(),
-            oldVoter.get(),
+            data.voterId(),
+            oldVoterDirectoryId,
             currentTimeMs
         );
     }

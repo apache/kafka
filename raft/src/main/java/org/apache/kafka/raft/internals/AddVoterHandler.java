@@ -17,6 +17,8 @@
 package org.apache.kafka.raft.internals;
 
 import org.apache.kafka.common.Node;
+import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.errors.InvalidRequestException;
 import org.apache.kafka.common.feature.SupportedVersionRange;
 import org.apache.kafka.common.message.AddRaftVoterResponseData;
 import org.apache.kafka.common.message.ApiVersionsRequestData;
@@ -35,10 +37,12 @@ import org.apache.kafka.server.common.KRaftVersion;
 
 import org.slf4j.Logger;
 
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.stream.Collectors;
 
 /**
  * This type implements the protocol for adding a voter to a KRaft partition.
@@ -51,6 +55,8 @@ import java.util.concurrent.CompletionStage;
  * 3. Check that there are no uncommitted voter changes, otherwise return the REQUEST_TIMED_OUT error.
  * 4. Check that the new voter's id is not part of the existing voter set, otherwise return the
  *    DUPLICATE_VOTER error.
+ * 4a. If the request didn't include the voter's directory id, derive it from the observer with the
+ *    same node id, otherwise return the INVALID_REQUEST error.
  * 5. Send an API_VERSIONS RPC to the first (default) listener to discover the supported
  *    kraft.version of the new voter, and record the operation as pending, returning the
  *    REQUEST_TIMED_OUT error if the request cannot be sent.
@@ -113,7 +119,9 @@ public final class AddVoterHandler {
      * {@link #handleApiVersionsResponse} perform together.
      *
      * @param leaderState the leader state
-     * @param voterKey the id and directory id of the voter to add
+     * @param voterId the id of the voter to add
+     * @param voterDirectoryId the directory id of the voter to add, or empty to derive it from
+     *        the observer with the same node id
      * @param voterEndpoints the endpoints of the voter to add
      * @param ackWhenCommitted if true, the response is withheld until the voter change commits;
      *        if false, the response is sent as soon as the change is appended to the log
@@ -124,7 +132,8 @@ public final class AddVoterHandler {
      */
     public CompletionStage<AddRaftVoterResponseData> handleAddVoterRequest(
         LeaderState<?> leaderState,
-        ReplicaKey voterKey,
+        int voterId,
+        Optional<Uuid> voterDirectoryId,
         Endpoints voterEndpoints,
         boolean ackWhenCommitted,
         long currentTimeMs
@@ -188,16 +197,28 @@ public final class AddVoterHandler {
 
         // Check that the new voter id is not part of the current voter set
         VoterSet voters = votersEntry.get().value();
-        if (voters.voterIds().contains(voterKey.id())) {
+        if (voters.voterIds().contains(voterId)) {
             return CompletableFuture.completedFuture(
                 RaftUtil.addVoterResponse(
                     Errors.DUPLICATE_VOTER,
                     String.format(
                         "The voter id for %s is already part of the set of voters %s.",
-                        voterKey,
+                        voterDirectoryId
+                            .map(directoryId -> ReplicaKey.of(voterId, directoryId))
+                            .orElseGet(() -> voters.voterKey(voterId).get()),
                         voters.voterKeys()
                     )
                 )
+            );
+        }
+
+        // Derive the directory id if the request didn't include it
+        final ReplicaKey voterKey;
+        try {
+            voterKey = resolveVoterKey(leaderState, voterId, voterDirectoryId, currentTimeMs);
+        } catch (InvalidRequestException e) {
+            return CompletableFuture.completedFuture(
+                RaftUtil.addVoterResponse(Errors.INVALID_REQUEST, e.getMessage())
             );
         }
 
@@ -240,6 +261,58 @@ public final class AddVoterHandler {
         );
 
         return state.future();
+    }
+
+    private ReplicaKey resolveVoterKey(
+        LeaderState<?> leaderState,
+        int voterId,
+        Optional<Uuid> voterDirectoryId,
+        long currentTimeMs
+    ) {
+        if (voterDirectoryId.isPresent()) {
+            return ReplicaKey.of(voterId, voterDirectoryId.get());
+        }
+
+        Map<ReplicaKey, Long> observers = leaderState.observerSessionsRemainingMs(
+            voterId,
+            currentTimeMs
+        );
+        if (observers.size() > 1) {
+            throw new InvalidRequestException(duplicateObserversMessage(voterId, observers));
+        }
+        return observers.keySet()
+            .stream()
+            .filter(replicaKey -> replicaKey.directoryId().isPresent())
+            .findFirst()
+            .orElseThrow(() -> new InvalidRequestException(
+                String.format(
+                    "Could not find an observer with node ID %d to derive its " +
+                        "directory ID. Ensure the node is running and fetching before " +
+                        "adding it as a voter.",
+                    voterId
+                )
+            ));
+    }
+
+    private static String duplicateObserversMessage(int voterId, Map<ReplicaKey, Long> observers) {
+        String observerSessions = observers.entrySet()
+            .stream()
+            .map(entry -> String.format(
+                "%s (observer session expires in %d ms)",
+                entry.getKey(),
+                entry.getValue()
+            ))
+            .collect(Collectors.joining(", ", "[", "]"));
+        return String.format(
+            "Multiple observers with node ID %d were found: %s. " +
+                "This can happen if the node restarted with a new log directory " +
+                "while a previous observer remained active. An observer entry is " +
+                "removed once its session expires or the leader changes. Retry " +
+                "after the stale observer session expires, or specify the voter " +
+                "directory ID explicitly.",
+            voterId,
+            observerSessions
+        );
     }
 
     /**

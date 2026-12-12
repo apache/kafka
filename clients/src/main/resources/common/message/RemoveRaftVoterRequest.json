@@ -18,7 +18,9 @@
   "type": "request",
   "listeners": ["controller", "broker"],
   "name": "RemoveRaftVoterRequest",
-  "validVersions": "0",
+  // Version 1 allows VoterDirectoryId to be ZERO_UUID, in which case the server will
+  // derive the directory id from the current voter set.
+  "validVersions": "0-1",
   "flexibleVersions": "0+",
   "headerVersions": {
     "0+": "2"
@@ -29,6 +31,6 @@
     { "name": "VoterId", "type": "int32", "versions": "0+",
       "about": "The replica id of the voter getting removed from the topic partition." },
     { "name": "VoterDirectoryId", "type": "uuid", "versions": "0+",
-      "about": "The directory id of the voter getting removed from the topic partition." }
+      "about": "The directory id of the voter getting removed from the topic partition. Starting with version 1, ZERO_UUID means the leader derives it from the current voter set." }
   ]
 }

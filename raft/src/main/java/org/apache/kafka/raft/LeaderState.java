@@ -642,6 +642,29 @@ public final class LeaderState<T> implements EpochState {
         return observerStates;
     }
 
+    /**
+     * Returns the active observers with the given node id, each mapped to the remaining time in
+     * milliseconds until its observer session expires.
+     *
+     * @param nodeId the node id of the observers
+     * @param currentTimeMs the current time in milliseconds
+     */
+    public Map<ReplicaKey, Long> observerSessionsRemainingMs(int nodeId, long currentTimeMs) {
+        Map<ReplicaKey, Long> sessions = new HashMap<>();
+        observerStates(currentTimeMs).forEach((replicaKey, state) -> {
+            if (replicaKey.id() == nodeId) {
+                sessions.put(
+                    replicaKey,
+                    Math.max(
+                        0,
+                        OBSERVER_SESSION_TIMEOUT_MS - (currentTimeMs - state.lastFetchTimestamp())
+                    )
+                );
+            }
+        });
+        return sessions;
+    }
+
     public Set<Integer> grantingVoters() {
         return this.grantingVoters;
     }

@@ -462,11 +462,25 @@ public class TestingMetricsInterceptingAdminClient extends AdminClient {
     }
 
     @Override
+    public AddRaftVoterResult addRaftVoter(final int voterId, final AddRaftVoterOptions options) {
+        return adminDelegate.addRaftVoter(voterId, options);
+    }
+
+    @Override
+    @SuppressWarnings("removal")
+    @Deprecated(since = "4.5", forRemoval = true)
     public AddRaftVoterResult addRaftVoter(final int voterId, final Uuid voterDirectoryId, final Set<RaftVoterEndpoint> endpoints, final AddRaftVoterOptions options) {
         return adminDelegate.addRaftVoter(voterId, voterDirectoryId, endpoints, options);
     }
 
     @Override
+    public RemoveRaftVoterResult removeRaftVoter(final int voterId, final RemoveRaftVoterOptions options) {
+        return adminDelegate.removeRaftVoter(voterId, options);
+    }
+
+    @Override
+    @SuppressWarnings("removal")
+    @Deprecated(since = "4.5", forRemoval = true)
     public RemoveRaftVoterResult removeRaftVoter(final int voterId, final Uuid voterDirectoryId, final RemoveRaftVoterOptions options) {
         return adminDelegate.removeRaftVoter(voterId, voterDirectoryId, options);
     }
