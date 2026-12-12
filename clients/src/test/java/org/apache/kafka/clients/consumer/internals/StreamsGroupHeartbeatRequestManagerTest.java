@@ -22,9 +22,9 @@ import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.internals.events.BackgroundEvent;
 import org.apache.kafka.clients.consumer.internals.events.BackgroundEventHandler;
 import org.apache.kafka.clients.consumer.internals.events.ErrorEvent;
-import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.clients.consumer.internals.events.StreamsOnTasksRevokedCallbackNeededEvent;
 import org.apache.kafka.clients.consumer.internals.events.StreamsTasksAssignedEvent;
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.DisconnectException;
@@ -46,6 +46,7 @@ import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Timer;
 import org.apache.kafka.common.utils.internals.LogContext;
+import org.apache.kafka.test.TestUtils;
 
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.BeforeEach;
@@ -289,7 +290,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
 
         ConsumerConfig testConfig =
             new ConsumerConfig(config.originals(Map.of(ConsumerConfig.REQUEST_TIMEOUT_MS_CONFIG, requestTimeoutMs)));
-        StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager(testConfig);
+        StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager(testConfig, membershipManager);
 
         assertEquals(0, heartbeatRequestManager.maximumTimeToWait(time.milliseconds()));
         NetworkClientDelegate.PollResult result = heartbeatRequestManager.poll(time.milliseconds());
@@ -389,14 +390,16 @@ class StreamsGroupHeartbeatRequestManagerTest {
     class RemainInGroupClose {
         private StreamsMembershipManager membershipManager;
         private StreamsGroupHeartbeatRequestManager heartbeatManager;
-        private SubscriptionState subscriptions;
+        private ConsumerSubscriptionState subscriptions;
 
         @BeforeEach
         void setup() {
-            subscriptions = mock(SubscriptionState.class);
+            subscriptions = mock(ConsumerSubscriptionState.class);
+            final ConsumerMetadata metadata = mock(ConsumerMetadata.class);
+            when(metadata.fetch()).thenReturn(TestUtils.clusterWith(1, Map.of(SOURCE_TOPIC_3, 1)));
             membershipManager = new StreamsMembershipManager(
                 GROUP_ID, Optional.empty(), streamsRebalanceData, subscriptions,
-                backgroundEventHandler, LOG_CONTEXT, time, metrics);
+                backgroundEventHandler, LOG_CONTEXT, time, metrics, metadata);
             membershipManager.onSubscriptionUpdated();
             membershipManager.onConsumerPoll();
             membershipManager.onHeartbeatSuccess(new StreamsGroupHeartbeatResponse(
@@ -404,7 +407,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
                     .setMemberId(membershipManager.memberId())
                     .setMemberEpoch(MEMBER_EPOCH)
                     .setActiveTasks(List.of(new StreamsGroupHeartbeatResponseData.TaskIds()
-                        .setSubtopologyId(SUBTOPOLOGY_NAME_1).setPartitions(List.of(0))))
+                        .setSubtopologyId(SUBTOPOLOGY_NAME_2).setPartitions(List.of(0))))
                     .setStandbyTasks(List.of())
                     .setWarmupTasks(List.of())));
             membershipManager.poll(time.milliseconds());
@@ -418,7 +421,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             membershipManager.onHeartbeatRequestGenerated();
             assertEquals(MemberState.STABLE, membershipManager.state());
 
-            heartbeatManager = createStreamsGroupHeartbeatRequestManager(membershipManager);
+            heartbeatManager = createStreamsGroupHeartbeatRequestManager(config, membershipManager);
             when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
         }
 
@@ -455,7 +458,10 @@ class StreamsGroupHeartbeatRequestManagerTest {
             verify(backgroundEventHandler).add(revokedEventCaptor.capture());
             assertSame(leaveFuture, membershipManager.leaveGroupOnClose(CloseOptions.GroupMembershipOperation.REMAIN_IN_GROUP));
             assertEquals(MemberState.PREPARE_LEAVING, membershipManager.state());
-            time.sleep(DEFAULT_MAX_POLL_INTERVAL_MS + 1);
+
+            // Make a regular heartbeat due after the poll timeout while revocation is pending.
+            final int initialHeartbeatIntervalMs = config.getInt(ConsumerConfig.REQUEST_TIMEOUT_MS_CONFIG);
+            time.sleep(Math.max(DEFAULT_MAX_POLL_INTERVAL_MS, initialHeartbeatIntervalMs) + 1L);
 
             final NetworkClientDelegate.PollResult result = heartbeatManager.poll(time.milliseconds());
             assertEquals(1, result.unsentRequests.size());
@@ -3327,14 +3333,11 @@ class StreamsGroupHeartbeatRequestManagerTest {
     }
 
     private StreamsGroupHeartbeatRequestManager createStreamsGroupHeartbeatRequestManager() {
-        return createStreamsGroupHeartbeatRequestManager(config);
-    }
-
-    private StreamsGroupHeartbeatRequestManager createStreamsGroupHeartbeatRequestManager(ConsumerConfig config) {
-        return createStreamsGroupHeartbeatRequestManager(membershipManager);
+        return createStreamsGroupHeartbeatRequestManager(config, membershipManager);
     }
 
     private StreamsGroupHeartbeatRequestManager createStreamsGroupHeartbeatRequestManager(
+        final ConsumerConfig config,
         final StreamsMembershipManager membershipManager
     ) {
         return new StreamsGroupHeartbeatRequestManager(
