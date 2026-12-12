@@ -541,6 +541,9 @@ public class StreamThread extends Thread implements ProcessingThread {
 
         taskManager.setMainConsumer(mainConsumerSetup.mainConsumer);
         referenceContainer.mainConsumer = mainConsumerSetup.mainConsumer;
+        mainConsumerSetup.streamsRebalanceData.ifPresent(
+            streamsRebalanceData -> changelogReader.setTaskOffsetIntervalMs(streamsRebalanceData::taskOffsetIntervalMs)
+        );
 
         final StreamsThreadMetricsDelegatingReporter metricsReporter = new StreamsThreadMetricsDelegatingReporter(mainConsumerSetup.mainConsumer, threadId, Optional.of(stateUpdaterId));
         streamsMetrics.metricsRegistry().addReporter(metricsReporter);

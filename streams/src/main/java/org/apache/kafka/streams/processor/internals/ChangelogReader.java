@@ -31,7 +31,7 @@ public interface ChangelogReader extends ChangelogRegister {
      *
      * @return the total number of records restored in this call
      */
-    long restore(final Map<TaskId, Task> tasks);
+    long restore(final Map<TaskId, Task> tasks, final long now);
 
     /**
      * Transit to restore active changelogs mode

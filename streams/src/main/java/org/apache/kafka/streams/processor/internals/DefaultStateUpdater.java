@@ -272,7 +272,7 @@ public class DefaultStateUpdater implements StateUpdater {
 
         private void restoreTasks(final long now) {
             try {
-                final long restored = changelogReader.restore(updatingTasks);
+                final long restored = changelogReader.restore(updatingTasks, now);
                 updaterMetrics.restoreSensor.record(restored, now);
             } catch (final TaskCorruptedException taskCorruptedException) {
                 handleTaskCorruptedException(taskCorruptedException);
