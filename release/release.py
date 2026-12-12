@@ -333,6 +333,13 @@ except ValueError:
     fail(f"Invalid release candidate number: {rc}")
 rc_tag = release_version + '-rc' + rc
 
+# Validate Jira and prepare the notes before creating or changing release refs.
+print("Checking Jira issues and preparing release notes")
+try:
+    release_notes_html = notes.generate(release_version)
+except Exception as e:
+    fail(f"Failed to generate release notes: {e}")
+
 starting_branch = git.current_branch()
 def delete_gitrefs():
     try:
@@ -372,13 +379,11 @@ current_year = datetime.datetime.now().year
 cmd("Verifying the correct year in NOTICE", f"grep {current_year} NOTICE", cwd=kafka_dir)
 svn.checkout_svn_dev(work_dir)
 
-print("Generating release notes")
+release_notes_path = os.path.join(artifacts_dir, "RELEASE_NOTES.html")
 try:
-    html = notes.generate(release_version)
-    release_notes_path = os.path.join(artifacts_dir, "RELEASE_NOTES.html")
-    textfiles.write(release_notes_path, html)
+    textfiles.write(release_notes_path, release_notes_html)
 except Exception as e:
-    fail(f"Failed to generate release notes: {e}")
+    fail(f"Failed to write release notes: {e}")
 
 
 git.targz(rc_tag, f"kafka-{release_version}-src/", f"{artifacts_dir}/kafka-{release_version}-src.tgz")
