@@ -561,12 +561,21 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
      * <p>Similarly, we may have to unblock the application thread to send a {@link AsyncPollEvent} to make sure
      * our poll timer will not expire while we are polling.
      *
-     * <p>In the event that heartbeats are currently being skipped, this still returns the next heartbeat
-     * delay rather than {@code Long.MAX_VALUE} so that the application thread remains responsive.
+     * <p>When the member is {@link MemberState#UNSUBSCRIBED} or {@link MemberState#FATAL}, no heartbeat can be
+     * sent, so this returns {@code Long.MAX_VALUE} to let the application thread block for the full
+     * user-specified poll timeout. In the other states where heartbeats are skipped, this returns the retry
+     * backoff so that the application thread remains responsive without busy-spinning.
      */
     @Override
     public long maximumTimeToWait(long currentTimeMs) {
         pollTimer.update(currentTimeMs);
+        MemberState state = membershipManager.state();
+        // No heartbeat can be sent in these states: UNSUBSCRIBED has nothing to heartbeat for,
+        // and FATAL is terminal. The fatal error has already been propagated to the
+        // application thread, so there is no need to wake it before its poll timeout expires.
+        if (state == MemberState.UNSUBSCRIBED || state == MemberState.FATAL) {
+            return Long.MAX_VALUE;
+        }
         if (pollTimer.isExpired()) {
             return 0L;
         }
