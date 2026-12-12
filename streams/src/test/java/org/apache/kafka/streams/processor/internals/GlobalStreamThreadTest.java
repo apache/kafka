@@ -320,7 +320,7 @@ public class GlobalStreamThreadTest {
             builder.rewriteTopology(config).buildGlobalStateTopology(),
             config,
             wakeupOnPartitionsFor,
-            new StateDirectory(config, time, true, false),
+            new StateDirectory(config, time, true),
             0,
             -1L,
             new StreamsMetricsImpl(new Metrics(), "test-client", time),
