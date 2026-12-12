@@ -69,12 +69,8 @@ public class RoundRobinPartitioner implements Partitioner {
     }
 
     private int nextValue(String topic) {
-        AtomicInteger counter = topicCounterMap.computeIfAbsent(topic, k -> new AtomicInteger(initialCounterValue()));
+        AtomicInteger counter = topicCounterMap.computeIfAbsent(topic, k -> new AtomicInteger(ThreadLocalRandom.current().nextInt()));
         return counter.getAndIncrement();
-    }
-
-    int initialCounterValue() {
-        return ThreadLocalRandom.current().nextInt();
     }
 
     @Override
