@@ -96,6 +96,7 @@
 
         <subpackage name="mirror">
             <allow pkg="org.apache.kafka.common.mirror" />
+            <allow pkg="org.apache.kafka.server.mirror" />
         </subpackage>
 
         <subpackage name="network">
