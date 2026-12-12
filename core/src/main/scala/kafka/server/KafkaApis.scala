@@ -925,8 +925,13 @@ class KafkaApis(val requestChannel: RequestChannel,
       metadataCache.getAllTopics.asScala
     else if (useTopicId)
       knownTopicNames
-    else
-      metadataRequest.topics.asScala.toSet
+    else {
+      // No topic ID is specified, so the topics are looked up by name and every topic must have one.
+      val topicNames = metadataRequest.topics.asScala.toSet
+      if (topicNames.contains(null))
+        throw new InvalidRequestException("Neither topic name nor topic ID is specified")
+      topicNames
+    }
 
     val authorizedForDescribeTopics = authHelper.filterByAuthorized(request.context, DESCRIBE, TOPIC,
       topics.asJava, true, !metadataRequest.isAllTopics, (t: String) => t)

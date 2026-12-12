@@ -1104,6 +1104,50 @@ class KafkaApisTest extends Logging {
   }
 
   @ParameterizedTest
+  @ApiKeyVersionsSource(apiKey = ApiKeys.METADATA, fromVersion = 12)
+  def testMetadataRequestWithNullNameAndZeroTopicIdReturnsError(version: Short): Unit = {
+    def unidentifiedTopic = new MetadataRequestData.MetadataRequestTopic().setName(null).setTopicId(Uuid.ZERO_UUID)
+
+    def handle(topics: util.List[MetadataRequestData.MetadataRequestTopic]): MetadataResponse = {
+      val metadataRequestData = new MetadataRequestData().setTopics(topics)
+      val request = buildRequest(new MetadataRequest(metadataRequestData, version))
+      val kafkaApis = createKafkaApis()
+      try {
+        val capturedResponse: ArgumentCaptor[AbstractResponse] = ArgumentCaptor.forClass(classOf[AbstractResponse])
+        kafkaApis.handle(request, RequestLocal.withThreadConfinedCaching)
+        verify(requestChannel).sendResponse(
+          ArgumentMatchers.eq(request),
+          capturedResponse.capture()
+        )
+        reset(requestChannel)
+        capturedResponse.getValue.asInstanceOf[MetadataResponse]
+      } finally {
+        kafkaApis.close()
+      }
+    }
+
+    // When the topics are looked up by name, the unidentified topic should be rejected
+    // whether it is alone or mixed with named topics.
+    List(
+      util.List.of(unidentifiedTopic),
+      util.List.of(new MetadataRequestData.MetadataRequestTopic().setName("topic1"), unidentifiedTopic)
+    ).foreach { topics =>
+      val response = handle(topics)
+      assertEquals(topics.size, response.topicMetadata.size)
+      response.data.topics.forEach(topic => assertEquals(Errors.INVALID_REQUEST.code, topic.errorCode))
+    }
+
+    // When the topics are looked up by topic ID, the topics without a topic ID are still ignored.
+    val unknownTopicId = Uuid.randomUuid()
+    val response = handle(util.List.of(
+      new MetadataRequestData.MetadataRequestTopic().setName(null).setTopicId(unknownTopicId), unidentifiedTopic))
+    assertEquals(1, response.data.topics.size)
+    val topic = response.data.topics.iterator.next()
+    assertEquals(unknownTopicId, topic.topicId)
+    assertEquals(Errors.UNKNOWN_TOPIC_ID.code, topic.errorCode)
+  }
+
+  @ParameterizedTest
   @ApiKeyVersionsSource(apiKey = ApiKeys.OFFSET_COMMIT)
   def testHandleOffsetCommitRequest(version: Short): Unit = {
     val topicName = "foo"
