@@ -35,9 +35,6 @@ import static org.mockito.Mockito.mock;
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.STRICT_STUBS)
 public class TopologyMetadataTest {
-    static final String TOPOLOGY1 = "topology1";
-    static final String TOPOLOGY2 = "topology2";
-
     @Test
     public void testPauseResume() {
         final InternalTopologyBuilder internalTopologyBuilder = mock(InternalTopologyBuilder.class);
@@ -46,39 +43,24 @@ public class TopologyMetadataTest {
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder,
             config);
 
-        assertFalse(topologyMetadata.isPaused(TOPOLOGY1));
-        assertFalse(topologyMetadata.isPaused(TOPOLOGY2));
+        assertFalse(topologyMetadata.isPaused());
 
-        topologyMetadata.pauseTopology(TOPOLOGY1);
-        assertTrue(topologyMetadata.isPaused(TOPOLOGY1));
-        assertFalse(topologyMetadata.isPaused(TOPOLOGY2));
+        topologyMetadata.pause();
+        assertTrue(topologyMetadata.isPaused());
 
-        topologyMetadata.resumeTopology(TOPOLOGY1);
-        assertFalse(topologyMetadata.isPaused(TOPOLOGY1));
-        assertFalse(topologyMetadata.isPaused(TOPOLOGY2));
+        topologyMetadata.resume();
+        assertFalse(topologyMetadata.isPaused());
     }
 
     @Test
     public void testSubtopologyCompare() {
-        Subtopology subtopology1 = new Subtopology(0, "1");
-        Subtopology subtopology2 = new Subtopology(1, "1");
+        Subtopology subtopology1 = new Subtopology(0);
+        Subtopology subtopology2 = new Subtopology(1);
 
         assertTrue(subtopology1.compareTo(subtopology2) < 0);
 
-        subtopology1 = new Subtopology(0, null);
-        subtopology2 = new Subtopology(0, null);
+        subtopology1 = new Subtopology(0);
+        subtopology2 = new Subtopology(0);
         assertEquals(0, subtopology1.compareTo(subtopology2));
-
-        subtopology1 = new Subtopology(0, null);
-        subtopology2 = new Subtopology(0, "1");
-        assertTrue(subtopology1.compareTo(subtopology2) < 0);
-
-        subtopology1 = new Subtopology(0, "1");
-        subtopology2 = new Subtopology(0, null);
-        assertTrue(subtopology1.compareTo(subtopology2) > 0);
-
-        subtopology1 = new Subtopology(0, "1");
-        subtopology2 = new Subtopology(0, "2");
-        assertTrue(subtopology1.compareTo(subtopology2) < 0);
     }
 }

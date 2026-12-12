@@ -265,7 +265,8 @@ class BrokerServer(
         60000
       )
       clientToControllerChannelManager.start()
-      forwardingManager = new ForwardingManagerImpl(clientToControllerChannelManager, metrics)
+      forwardingManager = new ForwardingManagerImpl(clientToControllerChannelManager, metrics,
+        () => requestHeaderVersion(_.envelopeRequestHeaderVersion))
       clientMetricsManager = new ClientMetricsManager(clientTelemetryExporterPlugin, config.clientTelemetryMaxBytes, time, metrics)
 
       val apiVersionManager = new DefaultApiVersionManager(
@@ -298,7 +299,7 @@ class BrokerServer(
         connectionDisconnectListeners)
 
       val listenerInfo = ListenerInfo.create(Optional.of(config.interBrokerListenerName.value()),
-          config.effectiveAdvertisedBrokerListeners.asJava).
+          config.effectiveAdvertisedBrokerListeners).
             withWildcardHostnamesResolved().
             withEphemeralPortsCorrected(name => socketServer.boundPort(new ListenerName(name)))
 
@@ -430,7 +431,8 @@ class BrokerServer(
         () => groupCoordinator.groupMetadataTopicConfigs,
         () => transactionCoordinator.transactionStateTopicConfigs,
         () => shareCoordinator.shareGroupStateTopicConfigs,
-        new KRaftTopicCreator(clientToControllerChannelManager),
+        new KRaftTopicCreator(clientToControllerChannelManager,
+          () => requestHeaderVersion(_.envelopeRequestHeaderVersion)),
         time,
       )
 

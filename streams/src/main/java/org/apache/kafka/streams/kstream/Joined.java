@@ -122,7 +122,7 @@ public class Joined<K, VLeft, VRight> implements NamedOperation<Joined<K, VLeft,
      *        stream buffer time
      *
      * @param <K> key type
-     * @param <VLeft> value value type
+     * @param <VLeft> left value type
      * @param <VRight> right value type
      *
      * @return new {@code Joined} instance with the provided serdes
@@ -136,14 +136,14 @@ public class Joined<K, VLeft, VRight> implements NamedOperation<Joined<K, VLeft,
     }
 
     /**
-     * Create an instance of {@code Joined} with  a key {@link Serde}.
+     * Create an instance of {@code Joined} with a key {@link Serde}.
      * {@code null} values are accepted and will be replaced by the default key serde as defined in config.
      *
      * @param keySerde
      *        the key serde to use. If {@code null} the default key serde from config will be used
      *
      * @param <K> key type
-     * @param <VLeft> value value type
+     * @param <VLeft> left value type
      * @param <VRight> right value type
      *
      * @return new {@code Joined} instance configured with the keySerde

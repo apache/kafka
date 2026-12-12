@@ -100,11 +100,11 @@ public class ProcessorStateManagerTest {
     private final String persistentStoreTwoName = "persistentStore2";
     private final String nonPersistentStoreName = "nonPersistentStore";
     private final String persistentStoreTopicName =
-        ProcessorStateManager.storeChangelogTopic(applicationId, persistentStoreName, taskId.topologyName());
+        ProcessorStateManager.storeChangelogTopic(applicationId, persistentStoreName);
     private final String persistentStoreTwoTopicName =
-        ProcessorStateManager.storeChangelogTopic(applicationId, persistentStoreTwoName, taskId.topologyName());
+        ProcessorStateManager.storeChangelogTopic(applicationId, persistentStoreTwoName);
     private final String nonPersistentStoreTopicName =
-        ProcessorStateManager.storeChangelogTopic(applicationId, nonPersistentStoreName, taskId.topologyName());
+        ProcessorStateManager.storeChangelogTopic(applicationId, nonPersistentStoreName);
     private final MockKeyValueStore persistentStore = new MockKeyValueStore(persistentStoreName, true);
     private final MockKeyValueStore persistentStoreTwo = new MockKeyValueStore(persistentStoreTwoName, true);
     private final MockKeyValueStore nonPersistentStore = new MockKeyValueStore(nonPersistentStoreName, false);
@@ -142,7 +142,7 @@ public class ProcessorStateManagerTest {
                 put(StreamsConfig.BOOTSTRAP_SERVERS_CONFIG, "dummy:1234");
                 put(StreamsConfig.STATE_DIR_CONFIG, baseDir.getPath());
             }
-        }), time, true, true);
+        }), time, true);
         checkpointFile = new File(stateDirectory.getOrCreateDirectoryForTask(taskId), CHECKPOINT_FILE_NAME);
         checkpoint = new OffsetCheckpoint(checkpointFile);
     }
@@ -157,18 +157,7 @@ public class ProcessorStateManagerTest {
         final String applicationId = "appId";
         final String storeName = "store";
 
-        assertEquals(applicationId + "-" + storeName + "-changelog", ProcessorStateManager.storeChangelogTopic(applicationId, storeName, null));
-    }
-
-    @Test
-    public void shouldReturnDefaultChangelogTopicNameWithNamedTopology() {
-        final String applicationId = "appId";
-        final String namedTopology = "namedTopology";
-        final String storeName = "store";
-
-        assertEquals(
-            applicationId + "-" + namedTopology + "-" + storeName + "-changelog",
-            ProcessorStateManager.storeChangelogTopic(applicationId, storeName, namedTopology));
+        assertEquals(applicationId + "-" + storeName + "-changelog", ProcessorStateManager.storeChangelogTopic(applicationId, storeName));
     }
 
     @Test
@@ -1344,7 +1333,7 @@ public class ProcessorStateManagerTest {
 
         assertTrue(processorStateException.getMessage().contains(
             "process-state-manager-test Exception caught while trying to checkpoint store,"
-                + " changelog partition test-application-My-Topology-persistentStore-changelog-1"));
+                + " changelog partition test-application-persistentStore-changelog-1"));
         assertEquals(ioException, processorStateException.getCause());
     }
 

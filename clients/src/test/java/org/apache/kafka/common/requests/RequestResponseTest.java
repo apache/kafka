@@ -303,10 +303,8 @@ import static java.util.Arrays.asList;
 import static java.util.Collections.emptyList;
 import static java.util.Collections.singletonList;
 import static org.apache.kafka.common.protocol.ApiKeys.API_VERSIONS;
-import static org.apache.kafka.common.protocol.ApiKeys.CREATE_DELEGATION_TOKEN;
 import static org.apache.kafka.common.protocol.ApiKeys.CREATE_PARTITIONS;
 import static org.apache.kafka.common.protocol.ApiKeys.CREATE_TOPICS;
-import static org.apache.kafka.common.protocol.ApiKeys.DELETE_ACLS;
 import static org.apache.kafka.common.protocol.ApiKeys.DELETE_TOPICS;
 import static org.apache.kafka.common.protocol.ApiKeys.DESCRIBE_CONFIGS;
 import static org.apache.kafka.common.protocol.ApiKeys.DESCRIBE_DELEGATION_TOKEN;
@@ -717,12 +715,6 @@ public class RequestResponseTest {
     }
 
     @Test
-    public void testCreateTopicRequestV0FailsIfValidateOnly() {
-        assertThrows(UnsupportedVersionException.class,
-            () -> createCreateTopicRequest((short) 0, true));
-    }
-
-    @Test
     public void testCreateTopicRequestV3FailsIfNoPartitionsOrReplicas() {
         final UnsupportedProtocolFieldException exception = assertThrows(
             UnsupportedProtocolFieldException.class, () -> {
@@ -897,6 +889,49 @@ public class RequestResponseTest {
     }
 
     @Test
+    public void testInvalidApiVersionsClientFrameworkInformationRequest() {
+        testInvalidClientFrameworkInformationCase("java@apache_kafka", "0.0.0-SNAPSHOT", "0.0.0");
+        testInvalidClientFrameworkInformationCase("apache-kafka-java", "0.0.0@java", "0.0.0");
+        testInvalidClientFrameworkInformationCase("-apache-kafka-java", "0.0.0", "0.0.0");
+        testInvalidClientFrameworkInformationCase("apache-kafka-java.", "0.0.0", "0.0.0");
+        testInvalidClientFrameworkInformationCase("apache-kafka-java", "0.0.0", "id@host");
+    }
+
+    private void testInvalidClientFrameworkInformationCase(String name, String version, String id) {
+        ApiVersionsRequest request = new ApiVersionsRequest(new ApiVersionsRequestData()
+            .setClientFrameworkName(name)
+            .setClientFrameworkVersion(version)
+            .setClientFrameworkId(id),
+            API_VERSIONS.latestVersion()
+        );
+        assertFalse(request.isValid());
+    }
+
+    @Test
+    public void testApiVersionsRequestWithClientFrameworkInformation() {
+        final String frameworkName = "A";
+        final String frameworkVersion = "B";
+        for (short version : API_VERSIONS.allVersions()) {
+            ApiVersionsRequestData data = new ApiVersionsRequestData()
+                .setClientFrameworkName(frameworkName)
+                .setClientFrameworkVersion(frameworkVersion);
+            ApiVersionsRequest request = new ApiVersionsRequest.Builder(data, version, version).build(version);
+            ByteBufferAccessor readable = request.serialize();
+            ApiVersionsRequest deserialized = ApiVersionsRequest.parse(readable, version);
+            // Client framework information fields are tagged v6+ and ignorable so are dropped on older versions
+            if (version >= 6) {
+                assertEquals(frameworkName, deserialized.data().clientFrameworkName());
+                assertEquals(frameworkVersion, deserialized.data().clientFrameworkVersion());
+                assertNull(deserialized.data().clientFrameworkId());
+            } else {
+                assertNull(deserialized.data().clientFrameworkName());
+                assertNull(deserialized.data().clientFrameworkVersion());
+                assertNull(deserialized.data().clientFrameworkId());
+            }
+        }
+    }
+
+    @Test
     public void testApiVersionResponseWithUnsupportedError() {
         for (short version : API_VERSIONS.allVersions()) {
             ApiVersionsRequest request = new ApiVersionsRequest.Builder().build(version);
@@ -1027,7 +1062,7 @@ public class RequestResponseTest {
         assertEquals(1, createCreatePartitionsResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createCreateTokenResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createCreateTopicResponse().errorCounts().get(Errors.NONE));
-        assertEquals(1, createDeleteAclsResponse(DELETE_ACLS.latestVersion()).errorCounts().get(Errors.NONE));
+        assertEquals(1, createDeleteAclsResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createDeleteGroupsResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createDeleteTopicsResponse().errorCounts().get(Errors.NONE));
         assertEquals(1, createDescribeAclsResponse().errorCounts().get(Errors.NONE));
@@ -1193,7 +1228,7 @@ public class RequestResponseTest {
             case TXN_OFFSET_COMMIT: return createTxnOffsetCommitResponse();
             case DESCRIBE_ACLS: return createDescribeAclsResponse();
             case CREATE_ACLS: return createCreateAclsResponse();
-            case DELETE_ACLS: return createDeleteAclsResponse(version);
+            case DELETE_ACLS: return createDeleteAclsResponse();
             case DESCRIBE_CONFIGS: return createDescribeConfigsResponse(version);
             case ALTER_CONFIGS: return createAlterConfigsResponse();
             case ALTER_REPLICA_LOG_DIRS: return createAlterReplicaLogDirsResponse();
@@ -1564,14 +1599,14 @@ public class RequestResponseTest {
     private ShareAcknowledgeRequest createShareAcknowledgeRequest(short version) {
         ShareAcknowledgeRequestData data = new ShareAcknowledgeRequestData()
                 .setMemberId(Uuid.randomUuid().toString())
-                .setTopics(new ShareAcknowledgeRequestData.AcknowledgeTopicCollection(List.of(new ShareAcknowledgeRequestData.AcknowledgeTopic()
+                .setTopics(List.of(new ShareAcknowledgeRequestData.AcknowledgeTopic()
                         .setTopicId(Uuid.randomUuid())
-                        .setPartitions(new ShareAcknowledgeRequestData.AcknowledgePartitionCollection(List.of(new ShareAcknowledgeRequestData.AcknowledgePartition()
+                        .setPartitions(List.of(new ShareAcknowledgeRequestData.AcknowledgePartition()
                                 .setPartitionIndex(0)
                                 .setAcknowledgementBatches(singletonList(new ShareAcknowledgeRequestData.AcknowledgementBatch()
                                         .setFirstOffset(0)
                                         .setLastOffset(0)
-                                        .setAcknowledgeTypes(Collections.singletonList((byte) 0))))))))));
+                                        .setAcknowledgeTypes(Collections.singletonList((byte) 0))))))));
         return new ShareAcknowledgeRequest.Builder(data).build(version);
     }
 
@@ -1661,7 +1696,8 @@ public class RequestResponseTest {
         return new EnvelopeRequest.Builder(
                 ByteBuffer.wrap("data".getBytes(StandardCharsets.UTF_8)),
                 "principal".getBytes(StandardCharsets.UTF_8),
-                "address".getBytes(StandardCharsets.UTF_8))
+                "address".getBytes(StandardCharsets.UTF_8),
+                ApiKeys.ENVELOPE.requestHeaderVersion(version))
                 .build(version);
     }
 
@@ -2456,7 +2492,7 @@ public class RequestResponseTest {
                             .setTimestamp(1000000L)
                             .setCurrentLeaderEpoch(5)));
             return ListOffsetsRequest.Builder
-                    .forConsumer(true, IsolationLevel.READ_UNCOMMITTED)
+                    .forConsumer(IsolationLevel.READ_UNCOMMITTED)
                     .setTargetTimes(singletonList(topic))
                     .build(version);
         } else if (version >= 2 && version <= LIST_OFFSETS.latestVersion()) {
@@ -2469,7 +2505,7 @@ public class RequestResponseTest {
                     .setName("test")
                     .setPartitions(singletonList(partition));
             return ListOffsetsRequest.Builder
-                    .forConsumer(true, IsolationLevel.READ_COMMITTED)
+                    .forConsumer(IsolationLevel.READ_COMMITTED)
                     .setTargetTimes(singletonList(topic))
                     .build(version);
         } else {
@@ -2758,13 +2794,9 @@ public class RequestResponseTest {
     }
 
     private CreateTopicsRequest createCreateTopicRequest(short version) {
-        return createCreateTopicRequest(version, version >= 1);
-    }
-
-    private CreateTopicsRequest createCreateTopicRequest(short version, boolean validateOnly) {
         CreateTopicsRequestData data = new CreateTopicsRequestData()
             .setTimeoutMs(123)
-            .setValidateOnly(validateOnly);
+            .setValidateOnly(true);
         data.topics().add(new CreatableTopic()
             .setNumPartitions(3)
             .setReplicationFactor((short) 5));
@@ -3108,7 +3140,7 @@ public class RequestResponseTest {
         return new DeleteAclsRequest.Builder(data).build(version);
     }
 
-    private DeleteAclsResponse createDeleteAclsResponse(short version) {
+    private DeleteAclsResponse createDeleteAclsResponse() {
         List<DeleteAclsResponseData.DeleteAclsFilterResult> filterResults = new ArrayList<>();
         filterResults.add(new DeleteAclsResponseData.DeleteAclsFilterResult().setMatchingAcls(asList(
                 new DeleteAclsResponseData.DeleteAclsMatchingAcl()
@@ -3132,7 +3164,7 @@ public class RequestResponseTest {
             .setErrorMessage("No security"));
         return new DeleteAclsResponse(new DeleteAclsResponseData()
             .setThrottleTimeMs(0)
-            .setFilterResults(filterResults), version);
+            .setFilterResults(filterResults));
     }
 
     private DescribeConfigsRequest createDescribeConfigsRequest(short version) {

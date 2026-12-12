@@ -210,6 +210,7 @@ class GroupCoordinatorBaseRequestTest(cluster: ClusterInstance) {
     topicId: Uuid,
     partition: Int,
     offset: Long,
+    metadata: String = "",
     expectedError: Errors,
     version: Short = ApiKeys.OFFSET_COMMIT.latestVersion(isUnstableApiEnabled)
   ): Unit = {
@@ -230,6 +231,7 @@ class GroupCoordinatorBaseRequestTest(cluster: ClusterInstance) {
               new OffsetCommitRequestData.OffsetCommitRequestPartition()
                 .setPartitionIndex(partition)
                 .setCommittedOffset(offset)
+                .setCommittedMetadata(metadata)
             ).asJava)
         ).asJava)
     ).build(version)
@@ -261,6 +263,7 @@ class GroupCoordinatorBaseRequestTest(cluster: ClusterInstance) {
      topicId: Uuid,
      partition: Int,
      offset: Long,
+     metadata: String = "",
      expectedError: Errors,
      version: Short = ApiKeys.TXN_OFFSET_COMMIT.latestVersion()
   ): Unit = {
@@ -280,6 +283,7 @@ class GroupCoordinatorBaseRequestTest(cluster: ClusterInstance) {
               new TxnOffsetCommitRequestData.TxnOffsetCommitRequestPartition()
                 .setPartitionIndex(partition)
                 .setCommittedOffset(offset)
+                .setCommittedMetadata(metadata)
             ).asJava)
         ).asJava),
       true
@@ -847,6 +851,7 @@ class GroupCoordinatorBaseRequestTest(cluster: ClusterInstance) {
     rebalanceTimeoutMs: Int = -1,
     serverAssignor: String = null,
     subscribedTopicNames: List[String] = null,
+    subscribedTopicRegex: String = null,
     topicPartitions: List[ConsumerGroupHeartbeatRequestData.TopicPartitions] = null,
     expectedError: Errors = Errors.NONE,
     version: Short = ApiKeys.CONSUMER_GROUP_HEARTBEAT.latestVersion(isUnstableApiEnabled)
@@ -860,6 +865,7 @@ class GroupCoordinatorBaseRequestTest(cluster: ClusterInstance) {
         .setRackId(rackId)
         .setRebalanceTimeoutMs(rebalanceTimeoutMs)
         .setSubscribedTopicNames(subscribedTopicNames.asJava)
+        .setSubscribedTopicRegex(subscribedTopicRegex)
         .setServerAssignor(serverAssignor)
         .setTopicPartitions(topicPartitions.asJava)
     ).build(version)

@@ -523,8 +523,8 @@ public class RackAwareTaskAssignorTest {
     public void shouldOptimizeActiveTasks(final boolean stateful, final String assignmentStrategy) {
         setUp(stateful);
         final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0, null), Set.of(TASK_0_0, TASK_0_1)),
-            mkEntry(new Subtopology(1, null), Set.of(TASK_1_0, TASK_1_1))
+            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1)),
+            mkEntry(new Subtopology(1), Set.of(TASK_1_0, TASK_1_1))
         );
         final RackAwareTaskAssignor assignor = new RackAwareTaskAssignor(
             getClusterForAllTopics(),
@@ -665,8 +665,8 @@ public class RackAwareTaskAssignorTest {
     public void shouldOptimizeActiveTasksWithMoreClients(final boolean stateful, final String assignmentStrategy) {
         setUp(stateful);
         final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0, null), Set.of(TASK_0_0)),
-            mkEntry(new Subtopology(1, null), Set.of(TASK_1_0))
+            mkEntry(new Subtopology(0), Set.of(TASK_0_0)),
+            mkEntry(new Subtopology(1), Set.of(TASK_1_0))
         );
         final RackAwareTaskAssignor assignor = new RackAwareTaskAssignor(
             getClusterForAllTopics(),
@@ -717,8 +717,8 @@ public class RackAwareTaskAssignorTest {
     public void shouldOptimizeActiveTasksWithMoreClientsWithMoreThanOneTask(final boolean stateful, final String assignmentStrategy) {
         setUp(stateful);
         final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0, null), Set.of(TASK_0_0, TASK_0_1)),
-            mkEntry(new Subtopology(1, null), Set.of(TASK_1_0))
+            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1)),
+            mkEntry(new Subtopology(1), Set.of(TASK_1_0))
         );
         final RackAwareTaskAssignor assignor = new RackAwareTaskAssignor(
             getClusterForAllTopics(),
@@ -769,8 +769,8 @@ public class RackAwareTaskAssignorTest {
     public void shouldBalanceAssignmentWithMoreCost(final boolean stateful, final String assignmentStrategy) {
         setUp(stateful);
         final Map<Subtopology, Set<TaskId>> tasksForTopicGroup = mkMap(
-            mkEntry(new Subtopology(0, null), Set.of(TASK_0_0, TASK_0_1)),
-            mkEntry(new Subtopology(1, null), Set.of(TASK_1_1))
+            mkEntry(new Subtopology(0), Set.of(TASK_0_0, TASK_0_1)),
+            mkEntry(new Subtopology(1), Set.of(TASK_1_1))
         );
         final RackAwareTaskAssignor assignor = new RackAwareTaskAssignor(
             getClusterForAllTopics(),

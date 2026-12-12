@@ -30,7 +30,6 @@ import org.apache.kafka.streams.processor.internals.ProcessorStateManager;
 import org.apache.kafka.streams.processor.internals.StandbyTask;
 import org.apache.kafka.streams.processor.internals.StreamTask;
 import org.apache.kafka.streams.processor.internals.Task;
-import org.apache.kafka.streams.processor.internals.TopologyMetadata;
 import org.apache.kafka.streams.state.KeyValueIterator;
 
 import org.mockito.quality.Strictness;
@@ -327,24 +326,6 @@ public final class StreamsTestUtils {
     public static void maybeSetDslStoreFormatHeaders(final Properties streamsConfig, final boolean withHeaders) {
         if (withHeaders) {
             streamsConfig.put(StreamsConfig.DSL_STORE_FORMAT_CONFIG, StreamsConfig.DSL_STORE_FORMAT_HEADERS);
-        }
-    }
-
-    public static class TopologyMetadataBuilder {
-        private final TopologyMetadata topologyMetadata;
-
-        private TopologyMetadataBuilder(final TopologyMetadata topologyMetadata) {
-            this.topologyMetadata = topologyMetadata;
-        }
-
-        public static TopologyMetadataBuilder unnamedTopology() {
-            final TopologyMetadata topologyMetadata = mock(TopologyMetadata.class);
-            when(topologyMetadata.isPaused(null)).thenReturn(false);
-            return new TopologyMetadataBuilder(topologyMetadata);
-        }
-
-        public TopologyMetadata build() {
-            return topologyMetadata;
         }
     }
 }
