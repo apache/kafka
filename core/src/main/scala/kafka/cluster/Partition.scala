@@ -1214,6 +1214,45 @@ class Partition(val topicPartition: TopicPartition,
                s" Since this is the first record to be appended to the $replicaName's log, will start the log from offset ${e.firstOffset}.")
           truncateFullyAndStartAt(e.firstOffset, isFuture)
           doAppendRecordsToFollowerOrFutureReplica(records, isFuture, partitionLeaderEpoch)
+        } else if (log.unverifiedRecoveryStartOffset.isPresent &&
+                   e.lastOffset >= log.unverifiedRecoveryStartOffset.getAsLong &&
+                   e.firstOffset >= log.highWatermark &&
+                   e.firstOffset < logEndOffset) {
+          // This log was recovered from an unclean shutdown, and the leader-epoch-based
+          // truncation protocol (which only compares epoch/offset metadata) cannot detect divergence
+          // that occurs *within* a leader epoch rather than at an epoch boundary. The conflicting tail
+          // at and after e.firstOffset was only structurally validated (e.g. record CRCs) during local
+          // recovery, never confirmed by any leader, so it carries no more authority than the leader's
+          // data for the same offset. Discard it and resync from the leader instead of failing the
+          // partition. This is a one-shot allowance: clearUnverifiedRecoveryTail() ensures it only
+          // ever applies to the first follower append attempt after this log was loaded.
+          //
+          // This is also where the fetcher's deliberate re-fetch of the tail lands: ReplicaManager#initialFetchOffset
+          // starts fetching at the start of the tail without truncating anything, so the local
+          // copy is only discarded here, once the leader's replacement records are in hand. truncateTo()
+          // below goes through LogManager#truncateTo, which pauses and resumes log cleaning when the
+          // truncation reaches below the active segment, adjusts the cleaner checkpoint, and checkpoints
+          // the recovery point.
+          //
+          // The leader's first batch only has to reach into the tail (e.lastOffset >= marker), not start
+          // inside it: when the leader's log start offset falls inside a batch, the re-fetch starts at that
+          // log start offset (see UnifiedLog#resolveUnverifiedRecoveryFetchOffset) and the leader returns the
+          // whole batch containing it, which may begin below the marker.
+          //
+          // The recovery-point checkpoint this marker is derived from tracks local flush position and
+          // can lag the replica's own high watermark, so e.firstOffset >= log.highWatermark is required
+          // as well: truncating below the high watermark would discard records this replica (and its
+          // consumers) already treat as committed. If the conflict reaches into that committed prefix,
+          // this is a more serious anomaly than a leftover recovery artifact, so it falls through to the
+          // fatal path below instead of being silently repaired.
+          val replicaName = if (isFuture) "future replica" else "follower"
+          warn(s"Unexpected offset in append to $topicPartition. First offset ${e.firstOffset} is less than the " +
+               s"$replicaName's log end offset $logEndOffset, but the conflicting tail was recovered from an " +
+               s"unclean shutdown and has not been verified against the leader. Discarding the unverified local " +
+               s"tail at and after offset ${e.firstOffset} and resyncing from the leader.")
+          log.clearUnverifiedRecoveryTail()
+          truncateTo(e.firstOffset, isFuture)
+          doAppendRecordsToFollowerOrFutureReplica(records, isFuture, partitionLeaderEpoch)
         } else
           throw e
     }

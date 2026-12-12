@@ -20,7 +20,7 @@ package kafka.server
 import org.apache.kafka.common.TopicPartition
 import org.apache.kafka.common.requests.FetchResponse
 import org.apache.kafka.server.common.OffsetAndEpoch
-import org.apache.kafka.storage.internals.log.{LogAppendInfo, LogStartOffsetIncrementReason}
+import org.apache.kafka.storage.internals.log.{LogAppendInfo, LogStartOffsetIncrementReason, UnifiedLog}
 import org.apache.kafka.server.LeaderEndPoint
 import org.apache.kafka.server.quota.ReplicaQuota
 
@@ -62,6 +62,14 @@ class ReplicaFetcherThread(name: String,
 
   override protected def endOffsetForEpoch(topicPartition: TopicPartition, epoch: Int): Optional[OffsetAndEpoch] = {
     replicaMgr.localLogOrException(topicPartition).endOffsetForEpoch(epoch)
+  }
+
+  override protected def recoveryAwareFetchOffset(topicPartition: TopicPartition, fetchOffset: Long, leaderLogStartOffset: Long): Long = {
+    ReplicaFetcherThread.recoveryAwareFetchOffset(replicaMgr.localLogOrException(topicPartition), fetchOffset, leaderLogStartOffset)
+  }
+
+  override protected def lastFetchedEpochBefore(topicPartition: TopicPartition, fetchOffset: Long): Optional[Integer] = {
+    ReplicaFetcherThread.lastFetchedEpochBefore(replicaMgr.localLogOrException(topicPartition), fetchOffset)
   }
 
   override protected[server] def shouldFetchFromLastTieredOffset(topicPartition: TopicPartition, leaderEndOffset: Long, replicaEndOffset: Long): Boolean = {
@@ -121,7 +129,7 @@ class ReplicaFetcherThread(name: String,
     val log = partition.localLogOrException
     val records = toMemoryRecords(FetchResponse.recordsOrFail(partitionData))
 
-    if (fetchOffset != log.logEndOffset)
+    if (!ReplicaFetcherThread.isValidFetchOffset(log, fetchOffset))
       throw new IllegalStateException("Offset mismatch for partition %s: fetched offset = %d, log end offset = %d.".format(
         topicPartition, fetchOffset, log.logEndOffset))
 
@@ -140,7 +148,7 @@ class ReplicaFetcherThread(name: String,
     // For the follower replica, we do not need to keep its segment base offset and physical position.
     // These values will be computed upon becoming leader or handling a preferred read replica fetch.
     var maybeUpdateHighWatermarkMessage = s"but did not update replica high watermark"
-    log.maybeUpdateHighWatermark(partitionData.highWatermark).ifPresent { newHighWatermark =>
+    log.maybeUpdateHighWatermark(partitionData.highWatermark, leaderLogStartOffset).ifPresent { newHighWatermark =>
       maybeUpdateHighWatermarkMessage = s"and updated replica high watermark to $newHighWatermark"
       partitionsWithNewHighWatermark += topicPartition
     }
@@ -182,5 +190,42 @@ class ReplicaFetcherThread(name: String,
   override protected def truncateFullyAndStartAt(topicPartition: TopicPartition, offset: Long): Unit = {
     val partition = replicaMgr.getPartitionOrException(topicPartition)
     partition.truncateFullyAndStartAt(offset, isFuture = false)
+  }
+}
+
+object ReplicaFetcherThread {
+
+  /**
+   * A follower (or future replica) normally fetches from its log end offset. While a recovered tail that
+   * has not been verified against the leader is being re-fetched, it fetches from the start of that tail
+   * instead, below the log end offset, and the local copy is only replaced once the leader's records arrive
+   * (see `Partition#appendRecordsToFollowerOrFutureReplica`).
+   */
+  private[server] def isValidFetchOffset(log: UnifiedLog, fetchOffset: Long): Boolean = {
+    val logEndOffset = log.logEndOffset
+    fetchOffset == logEndOffset || {
+      val unverifiedRecoveryStartOffset = log.unverifiedRecoveryStartOffset
+      unverifiedRecoveryStartOffset.isPresent &&
+        fetchOffset >= unverifiedRecoveryStartOffset.getAsLong &&
+        fetchOffset < logEndOffset
+    }
+  }
+
+  /**
+   * After the fetch position is reset to `fetchOffset`, returns the earlier start of the unverified recovery
+   * tail if part of that tail is still on disk, so that it is re-fetched rather than skipped.
+   */
+  private[server] def recoveryAwareFetchOffset(log: UnifiedLog, fetchOffset: Long, leaderLogStartOffset: Long): Long = {
+    if (log.unverifiedRecoveryStartOffset.isPresent)
+      Math.min(fetchOffset, log.resolveUnverifiedRecoveryFetchOffset(leaderLogStartOffset))
+    else
+      fetchOffset
+  }
+
+  private[server] def lastFetchedEpochBefore(log: UnifiedLog, fetchOffset: Long): Optional[Integer] = {
+    if (log.unverifiedRecoveryStartOffset.isPresent && fetchOffset < log.logEndOffset)
+      log.lastFetchedEpochBefore(fetchOffset)
+    else
+      log.latestEpoch
   }
 }

@@ -71,6 +71,14 @@ class ReplicaAlterLogDirsThread(name: String,
 
   override protected def shouldFetchFromLastTieredOffset(topicPartition: TopicPartition, leaderEndOffset: Long, replicaEndOffset: Long): Boolean = false
 
+  override protected def recoveryAwareFetchOffset(topicPartition: TopicPartition, fetchOffset: Long, leaderLogStartOffset: Long): Long = {
+    ReplicaFetcherThread.recoveryAwareFetchOffset(replicaMgr.futureLocalLogOrException(topicPartition), fetchOffset, leaderLogStartOffset)
+  }
+
+  override protected def lastFetchedEpochBefore(topicPartition: TopicPartition, fetchOffset: Long): Optional[Integer] = {
+    ReplicaFetcherThread.lastFetchedEpochBefore(replicaMgr.futureLocalLogOrException(topicPartition), fetchOffset)
+  }
+
   // process fetched data
   override def processPartitionData(
     topicPartition: TopicPartition,
@@ -82,7 +90,7 @@ class ReplicaAlterLogDirsThread(name: String,
     val futureLog = partition.futureLocalLogOrException
     val records = toMemoryRecords(FetchResponse.recordsOrFail(partitionData))
 
-    if (fetchOffset != futureLog.logEndOffset)
+    if (!ReplicaFetcherThread.isValidFetchOffset(futureLog, fetchOffset))
       throw new IllegalStateException("Offset mismatch for the future replica %s: fetched offset = %d, log end offset = %d.".format(
         topicPartition, fetchOffset, futureLog.logEndOffset))
 
@@ -91,7 +99,14 @@ class ReplicaAlterLogDirsThread(name: String,
     else
       None
 
-    futureLog.updateHighWatermark(partitionData.highWatermark)
+    if (futureLog.unverifiedRecoveryStartOffset.isPresent) {
+      // While an unverified recovery tail is being re-fetched, the high watermark must not move into it
+      // without data from the current replica, otherwise the repair in
+      // Partition#appendRecordsToFollowerOrFutureReplica would treat the tail as committed and refuse it.
+      futureLog.maybeUpdateHighWatermark(partitionData.highWatermark, partitionData.logStartOffset)
+    } else {
+      futureLog.updateHighWatermark(partitionData.highWatermark)
+    }
     futureLog.maybeIncrementLogStartOffset(partitionData.logStartOffset, LogStartOffsetIncrementReason.LeaderOffsetIncremented)
 
     directoryEventHandler match {
