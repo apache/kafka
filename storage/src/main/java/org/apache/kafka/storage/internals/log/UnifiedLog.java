@@ -37,7 +37,6 @@ import org.apache.kafka.common.record.internal.CompressionType;
 import org.apache.kafka.common.record.internal.FileRecords;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.MutableRecordBatch;
-import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.record.internal.RecordVersion;
 import org.apache.kafka.common.record.internal.Records;
@@ -79,6 +78,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
+import java.util.StringJoiner;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ScheduledFuture;
@@ -87,7 +87,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
-import java.util.stream.StreamSupport;
 
 import static org.apache.kafka.common.requests.OffsetsForLeaderEpochResponse.UNDEFINED_EPOCH_OFFSET;
 
@@ -1210,9 +1209,10 @@ public class UnifiedLog implements AutoCloseable {
 
                                     String firstOrLast = hasFirstOffset ? "First offset" : "Last offset of the first batch";
                                     List<String> offsets = new ArrayList<>();
-                                    for (Record record : records.records()) {
-                                        offsets.add(String.valueOf(record.offset()));
-                                        if (offsets.size() == 10) break;
+                                    try (var iterator = records.records()) {
+                                        while (offsets.size() < 10 && iterator.hasNext()) {
+                                            offsets.add(String.valueOf(iterator.next().offset()));
+                                        }
                                     }
                                     throw new UnexpectedAppendOffsetException(
                                             "Unexpected offset in append to " + topicPartition() + ". " + firstOrLast + " " +
@@ -1589,11 +1589,13 @@ public class UnifiedLog implements AutoCloseable {
             }
 
             if (requireOffsetsMonotonic && !monotonic) {
-                throw new OffsetsOutOfOrderException("Out of order offsets found in append to " + topicPartition() + ": " +
-                        StreamSupport.stream(records.records().spliterator(), false)
-                            .map(Record::offset)
-                            .map(String::valueOf)
-                            .collect(Collectors.joining(",")));
+                StringJoiner offsets = new StringJoiner(",");
+                try (var iterator = records.records()) {
+                    while (iterator.hasNext()) {
+                        offsets.add(String.valueOf(iterator.next().offset()));
+                    }
+                }
+                throw new OffsetsOutOfOrderException("Out of order offsets found in append to " + topicPartition() + ": " + offsets);
             }
         }
         Optional<Integer> lastLeaderEpochOpt = (lastLeaderEpoch != RecordBatch.NO_PARTITION_LEADER_EPOCH)
@@ -1674,7 +1676,7 @@ public class UnifiedLog implements AutoCloseable {
     }
 
     public List<AbortedTxn> collectAbortedTransactions(long startOffset, long upperBoundOffset) {
-        return localLog.collectAbortedTransactions(logStartOffset, startOffset, upperBoundOffset);
+        return localLog.collectAbortedTransactions(startOffset, upperBoundOffset);
     }
 
     /**
@@ -1812,12 +1814,33 @@ public class UnifiedLog implements AutoCloseable {
         return logStartOffset == logEndOffset();
     }
 
+    /**
+     * Find the first local record at or after startOffset whose timestamp is at least targetTimestamp.
+     */
     private Optional<FileRecords.TimestampAndOffset> searchOffsetInLocalLog(long targetTimestamp, long startOffset) throws IOException {
         // Cache to avoid race conditions.
-        List<LogSegment> segments = logSegments();
-        for (LogSegment segment : segments) {
+        return searchOffsetInLocalLog(logSegments(), targetTimestamp, startOffset);
+    }
+
+    /**
+     * Find the first record at or after startOffset in the given snapshot of local segments whose timestamp is at
+     * least targetTimestamp. The segments must be sorted by base offset in ascending order.
+     * The starting offset may be below the first segment.
+     */
+    public Optional<FileRecords.TimestampAndOffset> searchOffsetInLocalLog(List<LogSegment> segments, long targetTimestamp,
+                                                                          long startOffset) throws IOException {
+        // Use base offsets to skip segments before the one containing startOffset without reading their tails.
+        int firstSegmentIndex = 0;
+        for (int i = 1; i < segments.size() && segments.get(i).baseOffset() <= startOffset; i++) {
+            firstSegmentIndex = i;
+        }
+        for (LogSegment segment : segments.subList(firstSegmentIndex, segments.size())) {
             if (segment.largestTimestamp() >= targetTimestamp) {
-                return segment.findOffsetByTimestamp(targetTimestamp, startOffset, config().maxDecompressedMessageBytes());
+                Optional<FileRecords.TimestampAndOffset> timestampAndOffset =
+                        segment.findOffsetByTimestamp(targetTimestamp, startOffset, config().maxDecompressedMessageBytes());
+                if (timestampAndOffset.isPresent()) {
+                    return timestampAndOffset;
+                }
             }
         }
         return Optional.empty();

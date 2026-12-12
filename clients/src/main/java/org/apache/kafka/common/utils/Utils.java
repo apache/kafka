@@ -109,8 +109,8 @@ public final class Utils {
     private static final Pattern VALID_HOST_CHARACTERS = Pattern.compile("([0-9a-zA-Z\\-%._:]*)");
 
     // Prints up to 2 decimal digits. Used for human-readable printing
-    private static final DecimalFormat TWO_DIGIT_FORMAT = new DecimalFormat("0.##",
-        DecimalFormatSymbols.getInstance(Locale.ENGLISH));
+    private static final ThreadLocal<DecimalFormat> TWO_DIGIT_FORMAT = ThreadLocal.withInitial(
+        () -> new DecimalFormat("0.##", DecimalFormatSymbols.getInstance(Locale.ENGLISH)));
 
     private static final String[] BYTE_SCALE_SUFFIXES = new String[] {"B", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"};
 
@@ -602,7 +602,7 @@ public final class Utils {
         int ordinal = (int) Math.floor(Math.log(asDouble) / Math.log(1024.0));
         double scale = Math.pow(1024.0, ordinal);
         double scaled = asDouble / scale;
-        String formatted = TWO_DIGIT_FORMAT.format(scaled);
+        String formatted = TWO_DIGIT_FORMAT.get().format(scaled);
         try {
             return formatted + " " + BYTE_SCALE_SUFFIXES[ordinal];
         } catch (IndexOutOfBoundsException e) {
@@ -1018,15 +1018,15 @@ public final class Utils {
     }
 
     public static void swallow(final SwallowAction code) {
-        swallow(log, Level.WARN, "Exception while execution the action", code, null);
+        swallow(log, Level.WARN, "Exception while executing the action", code, null);
     }
 
     public static void swallow(final Logger log, final SwallowAction code) {
-        swallow(log, Level.WARN, "Exception while execution the action", code, null);
+        swallow(log, Level.WARN, "Exception while executing the action", code, null);
     }
 
     public static void swallow(final Logger log, final Level level, final SwallowAction code) {
-        swallow(log, level, "Exception while execution the action", code, null);
+        swallow(log, level, "Exception while executing the action", code, null);
     }
 
     public static void swallow(final Logger log, final Level level, final String errorMessage, final SwallowAction code) {

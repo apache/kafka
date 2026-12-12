@@ -56,6 +56,18 @@ public class ApiVersionsRequest extends AbstractRequest {
             this.data = data.duplicate();
         }
 
+        public void setClientFrameworkName(String clientFrameworkName) {
+            this.data.setClientFrameworkName(clientFrameworkName);
+        }
+
+        public void setClientFrameworkVersion(String clientFrameworkVersion) {
+            this.data.setClientFrameworkVersion(clientFrameworkVersion);
+        }
+
+        public void setClientFrameworkId(String clientFrameworkId) {
+            this.data.setClientFrameworkId(clientFrameworkId);
+        }
+
         public void setClusterId(String clusterId) {
             this.data.setClusterId(clusterId);
         }
@@ -76,18 +88,32 @@ public class ApiVersionsRequest extends AbstractRequest {
     }
 
     private static final Pattern SOFTWARE_NAME_VERSION_PATTERN = Pattern.compile("[a-zA-Z0-9](?:[a-zA-Z0-9\\-.]*[a-zA-Z0-9])?");
+    private static final Pattern FRAMEWORK_NAME_VERSION_ID_PATTERN = SOFTWARE_NAME_VERSION_PATTERN;
 
     private final Short unsupportedRequestVersion;
+
+    private final boolean enableUnstableLastVersion;
 
     private final ApiVersionsRequestData data;
 
     public ApiVersionsRequest(ApiVersionsRequestData data, short version) {
-        this(data, version, null);
+        this(data, version, null, true);
     }
 
-    public ApiVersionsRequest(ApiVersionsRequestData data, short version, Short unsupportedRequestVersion) {
+    /**
+     * @param data                      the request data
+     * @param version                   the version of the request, which is 0 if the version sent by the client
+     *                                  is not supported
+     * @param unsupportedRequestVersion the unsupported version sent by the client, or null if the version sent
+     *                                  by the client is supported
+     * @param enableUnstableLastVersion whether an unstable last version is included in the range of supported
+     *                                  versions returned in an UNSUPPORTED_VERSION error response
+     */
+    public ApiVersionsRequest(ApiVersionsRequestData data, short version, Short unsupportedRequestVersion,
+                              boolean enableUnstableLastVersion) {
         super(ApiKeys.API_VERSIONS, version);
         this.data = data;
+        this.enableUnstableLastVersion = enableUnstableLastVersion;
 
         // Unlike other request types, the broker handles ApiVersion requests with higher versions than
         // supported. It does so by treating the request as if it were v0 and returns a response using
@@ -102,6 +128,19 @@ public class ApiVersionsRequest extends AbstractRequest {
     }
 
     public boolean isValid() {
+        if (version() >= 6) {
+            // All the client framework information is optional, but if specified, it must match the pattern.
+            if (data.clientFrameworkName() != null && !FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(data.clientFrameworkName()).matches()) {
+                return false;
+            }
+            if (data.clientFrameworkVersion() != null && !FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(data.clientFrameworkVersion()).matches()) {
+                return false;
+            }
+            if (data.clientFrameworkId() != null && !FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(data.clientFrameworkId()).matches()) {
+                return false;
+            }
+        }
+
         if (version() >= 5) {
             // Either cluster ID and node ID are both specified, or neither is.
             if ((data.clusterId() == null && data.nodeId() != -1) || (data.clusterId() != null && data.nodeId() == -1)) {
@@ -135,7 +174,7 @@ public class ApiVersionsRequest extends AbstractRequest {
         // versions of the ApiVersionsRequest when an UNSUPPORTED_VERSION error is returned.
         if (Errors.forException(e) == Errors.UNSUPPORTED_VERSION) {
             ApiVersionCollection apiKeys = new ApiVersionCollection();
-            apiKeys.add(ApiVersionsResponse.toApiVersion(ApiKeys.API_VERSIONS));
+            ApiKeys.API_VERSIONS.toApiVersion(enableUnstableLastVersion).ifPresent(apiKeys::add);
             data.setApiKeys(apiKeys);
         }
 
@@ -145,5 +184,4 @@ public class ApiVersionsRequest extends AbstractRequest {
     public static ApiVersionsRequest parse(Readable readable, short version) {
         return new ApiVersionsRequest(new ApiVersionsRequestData(readable, version), version);
     }
-
 }

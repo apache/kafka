@@ -231,12 +231,6 @@ For a detailed description of spotbugs bug categories, see https://spotbugs.read
     </Match>
 
     <Match>
-        <Class name="org.apache.kafka.streams.processor.internals.TopologyMetadata"/>
-        <Method name="offsetResetStrategy"/>
-        <Bug pattern="NP_OPTIONAL_RETURN_NULL"/>
-    </Match>
-
-    <Match>
         <!-- null means "not staged, fall back to base store"; Optional.empty() means staged tombstone -->
         <Class name="org.apache.kafka.streams.state.internals.AbstractTransactionBuffer"/>
         <Method name="get"/>
@@ -701,10 +695,6 @@ For a detailed description of spotbugs bug categories, see https://spotbugs.read
             <Class name="kafka.server.addPartition"/>
             <Class name="kafka.server.defaultError"/>
             <Class name="kafka.server.genericErrorSupported"/>
-            <Class name="kafka.server.metadata.DefaultClientIdEntity"/>
-            <Class name="kafka.server.metadata.DefaultIpEntity"/>
-            <Class name="kafka.server.metadata.DefaultUserDefaultClientIdEntity"/>
-            <Class name="kafka.server.metadata.DefaultUserEntity"/>
             <Class name="org.apache.kafka.connect.runtime.SinkConnectorConfig"/>
             <Class name="org.apache.kafka.connect.runtime.SourceConnectorConfig"/>
         </Or>

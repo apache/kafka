@@ -81,8 +81,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-import scala.jdk.javaapi.CollectionConverters;
-
 import static org.apache.kafka.clients.consumer.ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG;
 import static org.apache.kafka.clients.consumer.ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG;
 import static org.apache.kafka.clients.consumer.GroupProtocol.CLASSIC;
@@ -278,8 +276,6 @@ public class ClusterTestExtensionsTest {
 
     @ClusterTest(types = {Type.CO_KRAFT, Type.KRAFT}, brokers = 4)
     public void testClusterAliveBrokers(ClusterInstance clusterInstance) throws Exception {
-        clusterInstance.waitForReadyBrokers();
-
         // Remove broker id 0
         clusterInstance.shutdownBroker(0);
         Assertions.assertFalse(clusterInstance.aliveBrokers().containsKey(0));
@@ -540,7 +536,7 @@ public class ClusterTestExtensionsTest {
 
     private static void assertSecurityProtocol(ClusterInstance clusterInstance, SecurityProtocol saslPlaintext, String message) {
         clusterInstance.aliveBrokers().values().forEach(broker -> {
-            List<Endpoint> endpoints = CollectionConverters.asJava(broker.config().dataPlaneListeners());
+            List<Endpoint> endpoints = broker.config().dataPlaneListeners();
             assertTrue(
                     endpoints.stream().anyMatch(ep -> ep.securityProtocol() == saslPlaintext),
                     message

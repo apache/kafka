@@ -23,13 +23,12 @@ import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.config.SslConfigs;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
-import org.apache.kafka.coordinator.mirror.ClusterMirrorConfigs;
+import org.apache.kafka.coordinator.mirror.ClusterMirrorBrokerConfig;
 import org.apache.kafka.coordinator.share.ShareCoordinatorConfig;
 import org.apache.kafka.coordinator.transaction.TransactionLogConfig;
 import org.apache.kafka.network.SocketServer;
 import org.apache.kafka.network.SocketServerConfigs;
 import org.apache.kafka.server.DynamicThreadPool;
-import org.apache.kafka.server.log.remote.storage.RemoteLogManagerConfig;
 import org.apache.kafka.server.metrics.MetricConfigs;
 import org.apache.kafka.storage.internals.log.LogCleaner;
 
@@ -267,27 +266,14 @@ public class DynamicBrokerConfig {
                 SocketServerConfigs.NUM_NETWORK_THREADS_CONFIG);
     }
 
-    public static class DynamicRemoteLogConfig {
-        public static final Set<String> RECONFIGURABLE_CONFIGS = Set.of(
-                RemoteLogManagerConfig.REMOTE_LOG_INDEX_FILE_CACHE_TOTAL_SIZE_BYTES_PROP,
-                RemoteLogManagerConfig.REMOTE_FETCH_MAX_WAIT_MS_PROP,
-                RemoteLogManagerConfig.REMOTE_LOG_MANAGER_COPY_MAX_BYTES_PER_SECOND_PROP,
-                RemoteLogManagerConfig.REMOTE_LOG_MANAGER_FETCH_MAX_BYTES_PER_SECOND_PROP,
-                RemoteLogManagerConfig.REMOTE_LIST_OFFSETS_REQUEST_TIMEOUT_MS_PROP,
-                RemoteLogManagerConfig.REMOTE_LOG_MANAGER_COPIER_THREAD_POOL_SIZE_PROP,
-                RemoteLogManagerConfig.REMOTE_LOG_MANAGER_EXPIRATION_THREAD_POOL_SIZE_PROP,
-                RemoteLogManagerConfig.REMOTE_LOG_MANAGER_FOLLOWER_THREAD_POOL_SIZE_PROP,
-                RemoteLogManagerConfig.REMOTE_LOG_READER_THREADS_PROP);
-    }
-
     public static class DynamicQuotaConfig {
         public static final Set<String> RECONFIGURABLE_CONFIGS = QuotaConfig.BROKER_QUOTA_CONFIGS;
     }
 
     public static class DynamicClusterMirrorConfig implements BrokerReconfigurable {
         public static final Set<String> RECONFIGURABLE_CONFIGS = Set.of(
-                ClusterMirrorConfigs.MIRROR_NUM_REPLICA_FETCHERS_CONFIG,
-                ClusterMirrorConfigs.MIRROR_METADATA_REFRESH_INTERVAL_MS_CONFIG);
+                ClusterMirrorBrokerConfig.MIRROR_NUM_REPLICA_FETCHERS_CONFIG,
+                ClusterMirrorBrokerConfig.MIRROR_METADATA_REFRESH_INTERVAL_MS_CONFIG);
 
         private final Supplier<AbstractKafkaConfig> currentConfig;
 
@@ -302,11 +288,11 @@ public class DynamicBrokerConfig {
 
         @Override
         public void validateReconfiguration(AbstractKafkaConfig newConfig) {
-            int newFetchers = newConfig.getInt(ClusterMirrorConfigs.MIRROR_NUM_REPLICA_FETCHERS_CONFIG);
-            int oldFetchers = currentConfig.get().getInt(ClusterMirrorConfigs.MIRROR_NUM_REPLICA_FETCHERS_CONFIG);
+            int newFetchers = newConfig.getInt(ClusterMirrorBrokerConfig.MIRROR_NUM_REPLICA_FETCHERS_CONFIG);
+            int oldFetchers = currentConfig.get().getInt(ClusterMirrorBrokerConfig.MIRROR_NUM_REPLICA_FETCHERS_CONFIG);
             if (newFetchers != oldFetchers) {
                 String errorMsg = "Dynamic thread count update validation failed for "
-                        + ClusterMirrorConfigs.MIRROR_NUM_REPLICA_FETCHERS_CONFIG + "=" + newFetchers;
+                        + ClusterMirrorBrokerConfig.MIRROR_NUM_REPLICA_FETCHERS_CONFIG + "=" + newFetchers;
                 if (newFetchers < oldFetchers / 2)
                     throw new ConfigException(errorMsg + ", Value should be at least half the current value " + oldFetchers);
                 if (newFetchers > oldFetchers * 2)

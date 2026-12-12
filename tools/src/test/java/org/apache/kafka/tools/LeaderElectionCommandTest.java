@@ -18,11 +18,11 @@ package org.apache.kafka.tools;
 
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.clients.admin.AdminClientTestUtils;
 import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
-import org.apache.kafka.common.test.AdminUtils;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
@@ -45,6 +45,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -83,7 +84,6 @@ public class LeaderElectionCommandTest {
             allTopicPartitionsTopicPartition
         );
 
-        cluster.waitForReadyBrokers();
         try (Admin client = cluster.admin()) {
             cluster.createTopicWithAssignment(topicPartitionTopic, Map.of(partition, assignment));
             cluster.createTopicWithAssignment(jsonFileTopic, Map.of(partition, assignment));
@@ -201,7 +201,6 @@ public class LeaderElectionCommandTest {
         int partition = 0;
         List<Integer> assignment = List.of(broker2, broker3);
 
-        cluster.waitForReadyBrokers();
         try (Admin client = cluster.admin()) {
             Map<Integer, List<Integer>> partitionAssignment = new HashMap<>();
             partitionAssignment.put(partition, assignment);
@@ -248,7 +247,6 @@ public class LeaderElectionCommandTest {
         List<Integer> assignment0 = List.of(broker2, broker3);
         List<Integer> assignment1 = List.of(broker3, broker2);
 
-        cluster.waitForReadyBrokers();
         TopicPartition topicPartition0;
         TopicPartition topicPartition1;
         try (Admin client = cluster.admin()) {
@@ -381,22 +379,16 @@ public class LeaderElectionCommandTest {
         );
     }
 
-    private void assertLeader(Admin client, TopicPartition topicPartition, int expectedLeader) throws Exception {
-        int leader = AdminUtils.fetchOrWaitForLeader(client, topicPartition.topic(), topicPartition.partition(), 30000);
-        assertEquals(expectedLeader, leader);
+    private void assertLeader(Admin client, TopicPartition topicPartition, int expectedLeader) throws InterruptedException {
+        TestUtils.waitForCondition(
+                () -> AdminClientTestUtils.currentLeader(client, topicPartition).equals(Optional.of(expectedLeader)),
+                "Timed out waiting for leader " + expectedLeader + " of " + topicPartition
+        );
     }
 
     private void assertNoLeader(Admin client, TopicPartition topicPartition) throws InterruptedException {
         TestUtils.waitForCondition(
-                () -> {
-                    TopicDescription desc = client.describeTopics(List.of(topicPartition.topic()))
-                            .allTopicNames().get().get(topicPartition.topic());
-                    return desc.partitions().stream()
-                            .filter(p -> p.partition() == topicPartition.partition())
-                            .findFirst()
-                            .map(p -> p.leader() == null || p.leader().id() == Node.noNode().id())
-                            .orElse(false);
-                },
+                () -> AdminClientTestUtils.currentLeader(client, topicPartition).isEmpty(),
                 "Timed out waiting for no leader for " + topicPartition
         );
     }

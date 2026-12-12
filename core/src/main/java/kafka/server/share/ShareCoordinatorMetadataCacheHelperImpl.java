@@ -191,13 +191,22 @@ public class ShareCoordinatorMetadataCacheHelperImpl implements ShareCoordinator
     }
 
     @Override
-    public boolean isRequestHeaderV3Supported() {
+    public short requestHeaderVersion() {
         try {
-            MetadataVersion metadataVersion = metadataCache.metadataVersion();
-            return metadataVersion != null && metadataVersion.isRequestHeaderV3Supported();
+            return metadataCache.metadataVersion().shareGroupStateRequestHeaderVersion();
         } catch (IllegalStateException e) {
             // The metadata version is unknown until the first metadata image is loaded.
-            return false;
+            return MetadataVersion.MINIMUM_VERSION.shareGroupStateRequestHeaderVersion();
+        }
+    }
+
+    @Override
+    public short produceRequestHeaderVersion() {
+        try {
+            return metadataCache.metadataVersion().produceRequestHeaderVersion();
+        } catch (IllegalStateException e) {
+            // The metadata version is unknown until the first metadata image is loaded.
+            return MetadataVersion.MINIMUM_VERSION.produceRequestHeaderVersion();
         }
     }
 

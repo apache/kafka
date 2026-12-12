@@ -67,6 +67,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class KafkaNetworkChannelTest {
@@ -182,6 +183,31 @@ public class KafkaNetworkChannelTest {
             // reset to clear backoff time
             client.reset();
         }
+    }
+
+    @Test
+    public void testOutboundRequestRequiresDestination() {
+        assertThrows(
+            NullPointerException.class,
+            () -> new RaftRequest.Outbound(
+                channel.newCorrelationId(),
+                buildTestRequest(ApiKeys.FETCH),
+                null,
+                time.milliseconds()
+            )
+        );
+    }
+
+    @Test
+    public void testInboundResponseRequiresSource() {
+        assertThrows(
+            NullPointerException.class,
+            () -> new RaftResponse.Inbound(
+                channel.newCorrelationId(),
+                buildTestErrorResponse(ApiKeys.FETCH, Errors.NONE),
+                null
+            )
+        );
     }
 
     private void assertBrokerNotAvailable(Node destination) throws ExecutionException, InterruptedException {

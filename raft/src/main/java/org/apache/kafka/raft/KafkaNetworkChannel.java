@@ -18,7 +18,6 @@ package org.apache.kafka.raft;
 
 import org.apache.kafka.clients.ClientResponse;
 import org.apache.kafka.clients.KafkaClient;
-import org.apache.kafka.common.Node;
 import org.apache.kafka.common.message.AddRaftVoterRequestData;
 import org.apache.kafka.common.message.ApiVersionsRequestData;
 import org.apache.kafka.common.message.BeginQuorumEpochRequestData;
@@ -119,34 +118,19 @@ public class KafkaNetworkChannel implements NetworkChannel {
 
     @Override
     public CompletionStage<RaftResponse.Inbound> send(RaftRequest.Outbound request) {
-        Node node = request.destination();
-        if (node != null) {
-            var future = new CompletableFuture<RaftResponse.Inbound>();
-            requestThread.sendRequest(
-                new RequestAndCompletionHandler(
-                    request.createdTimeMs(),
-                    node,
-                    buildRequest(request.data()),
-                    response -> sendOnCompleted(request, response, future)
-                )
-            );
-            return future;
-        } else {
-            return CompletableFuture.completedFuture(
-                new RaftResponse.Inbound(
-                    request.correlationId(),
-                    errorResponse(request.data(), Errors.BROKER_NOT_AVAILABLE),
-                    request.destination()
-                )
-            );
-        }
+        var future = new CompletableFuture<RaftResponse.Inbound>();
+        requestThread.sendRequest(
+            new RequestAndCompletionHandler(
+                request.createdTimeMs(),
+                request.destination(),
+                buildRequest(request.data()),
+                response -> future.complete(toInboundResponse(request, response))
+            )
+        );
+        return future;
     }
 
-    private void sendOnCompleted(
-        RaftRequest.Outbound request,
-        ClientResponse clientResponse,
-        CompletableFuture<RaftResponse.Inbound> future
-    ) {
+    private RaftResponse.Inbound toInboundResponse(RaftRequest.Outbound request, ClientResponse clientResponse) {
         ApiMessage response;
         if (clientResponse.versionMismatch() != null) {
             log.error("Request {} failed due to unsupported version error", request, clientResponse.versionMismatch());
@@ -164,13 +148,7 @@ public class KafkaNetworkChannel implements NetworkChannel {
             response = clientResponse.responseBody().data();
         }
 
-        future.complete(
-            new RaftResponse.Inbound(
-                request.correlationId(),
-                response,
-                request.destination()
-            )
-        );
+        return new RaftResponse.Inbound(request.correlationId(), response, request.destination());
     }
 
     private ApiMessage errorResponse(ApiMessage request, Errors error) {
