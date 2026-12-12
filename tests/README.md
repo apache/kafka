@@ -72,7 +72,7 @@ REBUILD="t" bash tests/docker/run_tests.sh
 By default, the test scripts will auto-detect the available container runtime (prioritizing docker over podman). 
 You can explicitly set it to `docker` or `podman` using this environment variable.
 * Run tests with Kafka in `native` mode
-  - To run tests with Kafka in `native` mode, pass `{"kafka_mode": "native"}` to the ducktape globals. This will bring up ducker nodes with the native Kafka binary inside them and use it to start Kafka while running the tests.
+  - To run tests with Kafka in `native` mode, pass `{"kafka_mode": "native"}` to the ducktape globals. This will bring up ducker nodes with the native Kafka binary inside them and use it to start Kafka while running the tests. Only the dev version runs the native binary. Released versions, as in upgrade and compatibility tests, still run on the JVM.
     ```
     _DUCKTAPE_OPTIONS="--globals '{\"kafka_mode\":\"native\"}'" TC_PATHS="tests/kafkatest/tests/"  bash tests/docker/run_tests.sh
     ```
