@@ -3079,6 +3079,31 @@ public class StreamsMembershipManagerTest {
         verifyInStateStable(membershipManager);
     }
 
+    @Test
+    public void testAssignmentDelayedWithTasksMakesNotReadyMemberReady() {
+        setupStreamsRebalanceDataWithOneSubtopologyOneSourceTopic(SUBTOPOLOGY_ID_0, TOPIC_0);
+        when(metadata.fetch()).thenReturn(
+            TestUtils.clusterWith(1, Map.of(TOPIC_0, 1))
+        );
+        final Set<StreamsRebalanceData.TaskId> activeTasks =
+            Set.of(new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_0));
+        joining();
+
+        reconcile(makeHeartbeatResponse(
+            List.of(taskIds(SUBTOPOLOGY_ID_0, List.of(PARTITION_0))),
+            List.of(),
+            List.of(),
+            MEMBER_EPOCH,
+            List.of(assignmentDelayedStatus())
+        ));
+
+        acknowledging(verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+            activeTasks, Set.of(), Set.of(),
+            Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
+            0L, true, true
+        ));
+    }
+
     private static StreamsGroupHeartbeatResponseData.Status assignmentDelayedStatus() {
         return new StreamsGroupHeartbeatResponseData.Status()
             .setStatusCode(StreamsGroupHeartbeatResponse.Status.ASSIGNMENT_DELAYED.code())

@@ -818,7 +818,10 @@ public class StreamsMembershipManager implements RequestManager {
         final List<StreamsGroupHeartbeatResponseData.TaskIds> activeTasks = responseData.activeTasks();
         final List<StreamsGroupHeartbeatResponseData.TaskIds> standbyTasks = responseData.standbyTasks();
         final List<StreamsGroupHeartbeatResponseData.TaskIds> warmupTasks = responseData.warmupTasks();
-        final boolean isGroupReady = isGroupReady(responseData.status());
+        final boolean isGroupReady = isGroupReady(
+            responseData.status(),
+            hasTasksInResponse(activeTasks, standbyTasks, warmupTasks)
+        );
 
         if (activeTasks != null && standbyTasks != null && warmupTasks != null) {
             if (!state.canHandleNewAssignment()) {
@@ -855,14 +858,26 @@ public class StreamsMembershipManager implements RequestManager {
         }
     }
 
+    private boolean hasTasksInResponse(final List<StreamsGroupHeartbeatResponseData.TaskIds> activeTasks,
+                                       final List<StreamsGroupHeartbeatResponseData.TaskIds> standbyTasks,
+                                       final List<StreamsGroupHeartbeatResponseData.TaskIds> warmupTasks) {
+        if (activeTasks == null || standbyTasks == null || warmupTasks == null) {
+            // No assignment in the response means the assignment is unchanged, so there is nothing new to start.
+            return false;
+        }
+        return !activeTasks.isEmpty() || !standbyTasks.isEmpty() || !warmupTasks.isEmpty();
+    }
+
     /**
      * Determines whether the group is ready from the statuses of a heartbeat response.
      * <p>
-     * {@code ASSIGNMENT_DELAYED} only means that the coordinator deferred computing a new target assignment, so it
-     * keeps the previous readiness: a member that has not yet been ready (e.g., during the initial rebalance delay)
-     * stays not ready, while a ready member keeps processing the tasks it owns.
+     * {@code ASSIGNMENT_DELAYED} only means that the coordinator deferred computing a new target assignment, so a
+     * member that was ready stays ready and keeps processing the tasks it owns, even if it owns none. A member that
+     * was not ready becomes ready only if the response hands it tasks to process (e.g., a rejoining static member that
+     * receives its tasks together with the status). A member that was not ready and receives no task (e.g., during
+     * the initial rebalance delay) stays not ready instead of entering RUNNING with an empty assignment.
      */
-    private boolean isGroupReady(List<StreamsGroupHeartbeatResponseData.Status> statuses) {
+    private boolean isGroupReady(List<StreamsGroupHeartbeatResponseData.Status> statuses, boolean hasTasksInResponse) {
         boolean assignmentDelayed = false;
         if (statuses != null) {
             for (final StreamsGroupHeartbeatResponseData.Status status : statuses) {
@@ -880,7 +895,7 @@ public class StreamsMembershipManager implements RequestManager {
             }
         }
         if (assignmentDelayed) {
-            return targetAssignment.isGroupReady;
+            return targetAssignment.isGroupReady || hasTasksInResponse;
         } else {
             return true;
         }
