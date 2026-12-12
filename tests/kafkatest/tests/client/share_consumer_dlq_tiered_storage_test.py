@@ -68,6 +68,13 @@ class ShareConsumerDLQTieredStorageTest(VerifiableShareConsumerTest):
                                    server_prop_overrides=list(self.SERVER_PROP_OVERRIDES))
 
     def setUp(self):
+        # The native broker can't load classes from an external classpath at runtime, so it can't load
+        # LocalTieredStorage. ducktape can't skip a test at runtime, so the tests return early instead.
+        self.skip_native = self.kafka.runs_native(self.kafka.nodes[0])
+        if self.skip_native:
+            self.logger.info("Skipping the tiered storage tests in native mode")
+            return
+
         # LocalTieredStorage is only on core's test classpath (dependant-testlibs/), not the broker's
         # main runtime classpath, so it's loaded via remote.log.storage.manager.class.path instead.
         # That must point at the single test-fixtures jar, not the whole directory -- pointing at the
@@ -162,6 +169,8 @@ class ShareConsumerDLQTieredStorageTest(VerifiableShareConsumerTest):
         """Every record is offloaded to remote storage and deleted locally before being REJECTed; with
         record copy enabled, the DLQ record's value can only match the original if the DLQ fetcher
         pulled it back from remote storage."""
+        if self.skip_native:
+            return
         dlq_topic = "dlq.tiered-reject"
         source_topic = "dlq-tiered-source"
         self.create_dlq_topic(dlq_topic)
@@ -198,6 +207,8 @@ class ShareConsumerDLQTieredStorageTest(VerifiableShareConsumerTest):
         """First batch is tiered and deleted locally, second batch stays local; both are REJECTed and
         must be copied to the DLQ correctly regardless of whether the source record was fetched from
         remote or local storage."""
+        if self.skip_native:
+            return
         dlq_topic = "dlq.mixed-tiered-reject"
         source_topic = "dlq-mixed-tiered-source"
         self.create_dlq_topic(dlq_topic)
