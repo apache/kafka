@@ -962,6 +962,11 @@ class ControllerApis(
     val ownerPrincipalType = createTokenRequest.data.ownerPrincipalType
     val owner = if (ownerPrincipalName == null || ownerPrincipalName.isEmpty) {
       request.context.principal
+    } else if (ownerPrincipalType == null) {
+      requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
+        CreateDelegationTokenResponse.prepareResponse(createTokenRequest.version, requestThrottleMs,
+          Errors.INVALID_PRINCIPAL_TYPE, KafkaPrincipal.ANONYMOUS, requester))
+      return CompletableFuture.completedFuture[Unit](())
     } else {
       new KafkaPrincipal(ownerPrincipalType, ownerPrincipalName)
     }
