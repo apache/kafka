@@ -48,6 +48,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import static org.apache.kafka.clients.ClientsTestUtils.TestClusterResourceListenerDeserializer.UPDATE_CONSUMER_COUNT;
@@ -361,19 +362,27 @@ public class ClientsTestUtils {
         assertEquals(initialRevokeCalls, rebalanceListener.callsToRevoked);
     }
 
-
-    public static void waitForPollThrowException(
+    public static <T extends Exception> T waitForPollThrowException(
         Consumer<byte[], byte[]> consumer,
-        Class<? extends Exception> exceptedException
+        Class<T> expectedException
     ) throws InterruptedException {
+        var exception = new AtomicReference<T>();
+        List<ConsumerRecord<byte[], byte[]>> records = new ArrayList<>();
         TestUtils.waitForCondition(() -> {
             try {
-                consumer.poll(Duration.ZERO);
-                return false;
+                consumer.poll(Duration.ZERO).forEach(records::add);
+                return !records.isEmpty();
             } catch (Exception e) {
-                return exceptedException.isInstance(e);
+                if (expectedException.isInstance(e)) {
+                    exception.set(expectedException.cast(e));
+                    return true;
+                }
+                return false;
             }
-        }, "Continuous poll not fail");
+        }, "Consumer poll did not throw " + expectedException.getSimpleName());
+        assertTrue(records.isEmpty(),
+            "Consumer poll returned records before throwing " + expectedException.getSimpleName() + ": " + records);
+        return exception.get();
     }
 
     public static Header transactionStatusHeader(boolean willBeCommitted) {
