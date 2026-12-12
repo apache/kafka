@@ -99,6 +99,7 @@ import org.mockito.{ArgumentCaptor, ArgumentMatchers, Mockito}
 
 import java.io.{ByteArrayInputStream, File}
 import java.net.InetAddress
+import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Paths}
 import java.util
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong, AtomicReference}
@@ -6246,54 +6247,77 @@ class ReplicaManagerTest {
   }
 
   @Test
-  def testInitialFetchOffsetTruncatesUnverifiedRecoveryTail(): Unit = {
+  def testInitialFetchOffsetRewindsToUnverifiedRecoveryTailWithoutTruncating(): Unit = {
     // Simulates a follower whose local recovery (after an unclean shutdown) left a tail that was only
     // structurally validated (e.g. record CRCs), never confirmed against any leader. Kafka's epoch-based
     // truncation protocol can only catch divergence at epoch boundaries, not corruption within the same
-    // epoch - exactly what this tail might be. The only way to reconcile it without depending on a new
-    // producer write is to let the leader resend it, which requires truncating the follower's log end
-    // offset back down to the marker first so the regular fetch-and-append path can repopulate - and
-    // thereby verify - it.
-    val timer = new MockTimer(time)
-    val replicaManager = setupReplicaManagerWithMockedPurgatories(timer)
-    try {
-      val epoch = 7
-      val tp = new TopicPartition(topic, 0)
-      val logConfig = new LogConfig(new Properties())
-      val logDir = new File(TestUtils.tempDir(), s"${tp.topic}-${tp.partition}")
-      val producerStateManagerConfig = new ProducerStateManagerConfig(TransactionLogConfig.PRODUCER_ID_EXPIRATION_MS_DEFAULT, false)
+    // epoch - exactly what this tail might be. The fetch must start at the beginning of that tail so the
+    // leader resends it, but the local copy must stay on disk until the leader's records actually arrive.
+    withReplicaManagerAndRecoveredLog(batches = Seq(Seq("stale-62")), recoveryPoint = 62L) { (replicaManager, recoveredLog) =>
+      assertEquals(63L, recoveredLog.logEndOffset())
+      assertEquals(62L, recoveredLog.unverifiedRecoveryStartOffset.getAsLong)
 
-      val preCrashLog = UnifiedLog.create(
-        logDir, logConfig, 62L, 62L, time.scheduler, new BrokerTopicStats, time,
-        5 * 60 * 1000, producerStateManagerConfig, TransactionLogConfig.PRODUCER_ID_EXPIRATION_CHECK_INTERVAL_MS_DEFAULT,
-        new LogDirFailureChannel(1), true, Optional.empty[Uuid]())
-      preCrashLog.appendAsLeader(
-        MemoryRecords.withRecords(Compression.NONE, new SimpleRecord("stale-62".getBytes())),
-        epoch, AppendOrigin.CLIENT)
-      preCrashLog.close()
+      assertEquals(62L, replicaManager.initialFetchOffset(recoveredLog),
+        "The initial fetch offset must be the start of the unverified tail so the leader resends it")
+      assertEquals(63L, recoveredLog.logEndOffset(),
+        "Nothing may be truncated before the leader's replacement records arrive")
+      assertEquals("stale-62", valueAt(recoveredLog, 62L))
+      assertEquals(62L, recoveredLog.unverifiedRecoveryStartOffset.getAsLong)
+    }
+  }
 
-      val recoveredLog = UnifiedLog.create(
-        logDir, logConfig, 62L, 62L, time.scheduler, new BrokerTopicStats, time,
-        5 * 60 * 1000, producerStateManagerConfig, TransactionLogConfig.PRODUCER_ID_EXPIRATION_CHECK_INTERVAL_MS_DEFAULT,
-        new LogDirFailureChannel(1), false, Optional.empty[Uuid]())
-      try {
-        assertEquals(63L, recoveredLog.logEndOffset())
-        assertTrue(recoveredLog.unverifiedRecoveryStartOffset.isPresent)
-        assertEquals(62L, recoveredLog.unverifiedRecoveryStartOffset.getAsLong)
+  @Test
+  def testInitialFetchOffsetDoesNotRewindIntoRestoredHighWatermark(): Unit = {
+    // Offsets 62 and 63 were recovered (log end 64) from a recovery point of 62, but the high watermark
+    // restored from the checkpoint is 63, so offset 62 is already committed. Only offset 63 may be re-fetched.
+    withReplicaManagerAndRecoveredLog(batches = Seq(Seq("stale-62"), Seq("stale-63")), recoveryPoint = 62L) { (replicaManager, recoveredLog) =>
+      recoveredLog.updateHighWatermark(63L)
 
-        val fetchOffset = replicaManager.initialFetchOffset(recoveredLog)
+      assertEquals(63L, replicaManager.initialFetchOffset(recoveredLog),
+        "The fetch must not rewind below the restored high watermark")
+      assertEquals(63L, recoveredLog.unverifiedRecoveryStartOffset.getAsLong,
+        "The marker must be narrowed to the committed boundary")
+      assertEquals(64L, recoveredLog.logEndOffset())
+      assertEquals(63L, recoveredLog.highWatermark())
+      assertEquals("stale-62", valueAt(recoveredLog, 62L), "The committed record must stay intact")
+    }
+  }
 
-        assertEquals(62L, fetchOffset,
-          "The initial fetch offset must be the start of the unverified tail, not the log end offset, " +
-            "so the leader resends it for verification")
-        assertEquals(62L, recoveredLog.logEndOffset(),
-          "The log must be truncated back to the unverified tail so the fetch offset invariant " +
-            "(fetchOffset == log end offset) holds once fetching resumes")
-      } finally {
-        recoveredLog.close()
-      }
-    } finally {
-      replicaManager.shutdown(checkpointHW = false)
+  @Test
+  def testInitialFetchOffsetMovesToNextBatchBoundaryWhenHighWatermarkIsInsideBatch(): Unit = {
+    // A single batch holds offsets 62 and 63, followed by a batch holding offset 64. The restored high
+    // watermark (63) falls inside the first batch; truncating there would discard the committed offset 62
+    // along with it, so the re-fetch has to start at the next batch boundary (64).
+    withReplicaManagerAndRecoveredLog(batches = Seq(Seq("stale-62", "stale-63"), Seq("stale-64")), recoveryPoint = 62L) { (replicaManager, recoveredLog) =>
+      recoveredLog.updateHighWatermark(63L)
+
+      assertEquals(64L, replicaManager.initialFetchOffset(recoveredLog))
+      assertEquals(64L, recoveredLog.unverifiedRecoveryStartOffset.getAsLong)
+      assertEquals(65L, recoveredLog.logEndOffset())
+      assertEquals("stale-62", valueAt(recoveredLog, 62L))
+    }
+  }
+
+  @Test
+  def testInitialFetchOffsetClearsMarkerWhenNoPartOfTailCanBeRefetched(): Unit = {
+    // The high watermark falls inside the last batch: what is left of the tail shares a batch with committed
+    // data, so it cannot be re-fetched without discarding committed records. The marker is cleared and the
+    // fetch resumes from the log end offset.
+    withReplicaManagerAndRecoveredLog(batches = Seq(Seq("stale-62", "stale-63")), recoveryPoint = 62L) { (replicaManager, recoveredLog) =>
+      recoveredLog.updateHighWatermark(63L)
+
+      assertEquals(64L, replicaManager.initialFetchOffset(recoveredLog))
+      assertFalse(recoveredLog.unverifiedRecoveryStartOffset.isPresent)
+      assertEquals(64L, recoveredLog.logEndOffset())
+    }
+
+    // The whole tail is already committed.
+    withReplicaManagerAndRecoveredLog(batches = Seq(Seq("stale-62"), Seq("stale-63")), recoveryPoint = 62L) { (replicaManager, recoveredLog) =>
+      recoveredLog.updateHighWatermark(64L)
+
+      assertEquals(64L, replicaManager.initialFetchOffset(recoveredLog))
+      assertFalse(recoveredLog.unverifiedRecoveryStartOffset.isPresent)
+      assertEquals(64L, recoveredLog.logEndOffset())
     }
   }
 
@@ -6326,6 +6350,53 @@ class ReplicaManagerTest {
     } finally {
       replicaManager.shutdown(checkpointHW = false)
     }
+  }
+
+  // Writes `batches` (one record batch per inner Seq) starting at offset 62, then reloads the log as if the
+  // broker had crashed with the given recovery-point checkpoint, and passes the recovered log to `testFn`.
+  private def withReplicaManagerAndRecoveredLog(batches: Seq[Seq[String]], recoveryPoint: Long)
+                                               (testFn: (ReplicaManager, UnifiedLog) => Unit): Unit = {
+    val timer = new MockTimer(time)
+    val replicaManager = setupReplicaManagerWithMockedPurgatories(timer)
+    try {
+      val epoch = 7
+      val logStartOffset = 62L
+      val tp = new TopicPartition(topic, 0)
+      val logConfig = new LogConfig(new Properties())
+      val logDir = new File(TestUtils.tempDir(), s"${tp.topic}-${tp.partition}")
+      val producerStateManagerConfig = new ProducerStateManagerConfig(TransactionLogConfig.PRODUCER_ID_EXPIRATION_MS_DEFAULT, false)
+
+      val preCrashLog = UnifiedLog.create(
+        logDir, logConfig, logStartOffset, logStartOffset, time.scheduler, new BrokerTopicStats, time,
+        5 * 60 * 1000, producerStateManagerConfig, TransactionLogConfig.PRODUCER_ID_EXPIRATION_CHECK_INTERVAL_MS_DEFAULT,
+        new LogDirFailureChannel(1), true, Optional.empty[Uuid]())
+      batches.foreach { values =>
+        preCrashLog.appendAsLeader(
+          MemoryRecords.withRecords(Compression.NONE, values.map(v => new SimpleRecord(v.getBytes(StandardCharsets.UTF_8))).toSeq: _*),
+          epoch, AppendOrigin.CLIENT)
+      }
+      preCrashLog.close()
+
+      val recoveredLog = UnifiedLog.create(
+        logDir, logConfig, logStartOffset, recoveryPoint, time.scheduler, new BrokerTopicStats, time,
+        5 * 60 * 1000, producerStateManagerConfig, TransactionLogConfig.PRODUCER_ID_EXPIRATION_CHECK_INTERVAL_MS_DEFAULT,
+        new LogDirFailureChannel(1), false, Optional.empty[Uuid]())
+      try {
+        assertTrue(recoveredLog.unverifiedRecoveryStartOffset.isPresent)
+        testFn(replicaManager, recoveredLog)
+      } finally {
+        recoveredLog.close()
+      }
+    } finally {
+      replicaManager.shutdown(checkpointHW = false)
+    }
+  }
+
+  private def valueAt(log: UnifiedLog, offset: Long): String = {
+    val records = log.read(offset, Int.MaxValue, FetchIsolation.LOG_END, true).records
+    val record = records.records.asScala.find(_.offset == offset)
+      .getOrElse(throw new AssertionError(s"No record at offset $offset"))
+    Utils.utf8(record.value)
   }
 
   private def clearYammerMetricsExcept(names: Set[String]): Unit = {

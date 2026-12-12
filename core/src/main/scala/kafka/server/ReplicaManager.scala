@@ -2075,12 +2075,19 @@ class ReplicaManager(val config: KafkaConfig,
       // epoch, which is exactly the case this marker guards against. A caught-up follower that never
       // receives another append (e.g. no further producer writes) would otherwise keep capping its high
       // watermark short of this tail forever, even if the tail is byte-for-byte identical to the
-      // leader's data. Truncating back to the start of that tail here, before fetching resumes, forces
-      // the normal follower-append path to repopulate - and thereby verify - it against the leader.
-      if (log.unverifiedRecoveryStartOffset.isPresent) {
-        log.truncateTo(log.unverifiedRecoveryStartOffset.getAsLong)
-      }
-      log.logEndOffset
+      // leader's data.
+      //
+      // So start fetching from the beginning of that tail, which makes the leader resend it. Nothing is
+      // truncated here: the local copy stays on disk until the leader's replacement records arrive, and
+      // is only then discarded by Partition#appendRecordsToFollowerOrFutureReplica through the shared
+      // Partition#truncateTo / LogManager#truncateTo path, which coordinates with the log cleaner and
+      // checkpoints the recovery point. The resolved offset never reaches into the committed prefix
+      // (below the high watermark restored from the checkpoint) or below the log start offset, and it is
+      // aligned to a batch boundary so that the later truncation cannot split a batch.
+      if (log.unverifiedRecoveryStartOffset.isPresent)
+        log.resolveUnverifiedRecoveryFetchOffset(log.logStartOffset)
+      else
+        log.logEndOffset
     } else
       log.highWatermark
   }

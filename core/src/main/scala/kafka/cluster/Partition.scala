@@ -1227,6 +1227,13 @@ class Partition(val topicPartition: TopicPartition,
           // partition. This is a one-shot allowance: clearUnverifiedRecoveryTail() ensures it only
           // ever applies to the first follower append attempt after this log was loaded.
           //
+          // This is also where the fetcher's deliberate re-fetch of the tail lands: ReplicaManager#initialFetchOffset
+          // starts fetching at the (batch-aligned) start of the tail without truncating anything, so the local
+          // copy is only discarded here, once the leader's replacement records are in hand. truncateTo()
+          // below goes through LogManager#truncateTo, which pauses and resumes log cleaning when the
+          // truncation reaches below the active segment, adjusts the cleaner checkpoint, and checkpoints
+          // the recovery point.
+          //
           // The recovery-point checkpoint this marker is derived from tracks local flush position and
           // can lag the replica's own high watermark, so e.firstOffset >= log.highWatermark is required
           // as well: truncating below the high watermark would discard records this replica (and its
