@@ -287,6 +287,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
         when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
         when(membershipManager.state()).thenReturn(MemberState.JOINING);
         when(membershipManager.shouldNotWaitForHeartbeatInterval()).thenReturn(true);
+        when(membershipManager.shouldHeartbeatNow()).thenCallRealMethod();
 
         ConsumerConfig testConfig =
             new ConsumerConfig(config.originals(Map.of(ConsumerConfig.REQUEST_TIMEOUT_MS_CONFIG, requestTimeoutMs)));
@@ -487,6 +488,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
         when(membershipManager.state()).thenReturn(MemberState.LEAVING);
         when(membershipManager.leaveGroupOperation()).thenReturn(CloseOptions.GroupMembershipOperation.REMAIN_IN_GROUP);
         when(membershipManager.groupInstanceId()).thenReturn(Optional.empty());
+        when(membershipManager.shouldSkipLeaveHeartbeat()).thenCallRealMethod();
 
         final NetworkClientDelegate.PollResult result = heartbeatRequestManager.poll(time.milliseconds());
 
@@ -514,6 +516,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             when(membershipManager.state()).thenReturn(MemberState.LEAVING);
             when(membershipManager.leaveGroupOperation()).thenReturn(operation);
             when(membershipManager.groupInstanceId()).thenReturn(Optional.of(INSTANCE_ID));
+            when(membershipManager.shouldSkipLeaveHeartbeat()).thenCallRealMethod();
             when(membershipManager.memberEpoch()).thenReturn(LEAVE_GROUP_STATIC_MEMBER_EPOCH);
             when(membershipManager.groupId()).thenReturn(GROUP_ID);
             when(membershipManager.memberId()).thenReturn(MEMBER_ID);
@@ -546,6 +549,8 @@ class StreamsGroupHeartbeatRequestManagerTest {
             final Timer pollTimer = pollTimerMockedConstruction.constructed().get(0);
             when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
             when(membershipManager.state()).thenReturn(memberState);
+            when(membershipManager.shouldHeartbeatNow()).thenCallRealMethod();
+            when(membershipManager.shouldNotWaitForHeartbeatInterval()).thenCallRealMethod();
 
             final NetworkClientDelegate.PollResult result = heartbeatRequestManager.poll(time.milliseconds());
 
@@ -3068,8 +3073,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
         final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
         when(membershipManager.isLeavingGroup()).thenReturn(true);
         when(membershipManager.leaveGroupOperation()).thenReturn(operation);
-        when(membershipManager.groupInstanceId()).thenReturn(Optional.of(INSTANCE_ID));
         when(membershipManager.groupId()).thenReturn(GROUP_ID);
+        when(membershipManager.groupInstanceId()).thenReturn(Optional.of(INSTANCE_ID));
+        when(membershipManager.shouldSkipLeaveHeartbeat()).thenCallRealMethod();
         when(membershipManager.memberId()).thenReturn(MEMBER_ID);
         when(membershipManager.memberEpoch()).thenReturn(LEAVE_GROUP_STATIC_MEMBER_EPOCH);
 
