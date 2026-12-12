@@ -3367,6 +3367,7 @@ org.apache.kafka.clients.producer.RecordSendTest:
 org.apache.kafka.clients.producer.RoundRobinPartitionerTest:
 - testRoundRobinWithKeyBytes
 - testRoundRobinWithUnavailablePartitions
+- testStartPartitionIsRandom
 org.apache.kafka.clients.producer.internals.BufferPoolChunkAllocationTest:
 - testAllocateMultipleChunks
 - testAllocateOneChunk
