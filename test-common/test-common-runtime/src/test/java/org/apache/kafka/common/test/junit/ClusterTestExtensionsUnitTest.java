@@ -17,18 +17,27 @@
 
 package org.apache.kafka.common.test.junit;
 
+import org.apache.kafka.common.test.KafkaClusterTestKit;
 import org.apache.kafka.common.test.api.ClusterConfig;
 import org.apache.kafka.common.test.api.ClusterTemplate;
-
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.AfterEachCallback;
+import org.junit.jupiter.api.extension.BeforeEachCallback;
+import org.junit.jupiter.api.extension.Extension;
 import org.junit.jupiter.api.extension.ExtensionContext;
+import org.mockito.MockedConstruction;
 
 import java.lang.reflect.Method;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+
 
 public class ClusterTestExtensionsUnitTest {
 
@@ -56,7 +65,7 @@ public class ClusterTestExtensionsUnitTest {
 
         Assertions.assertEquals(
             "ClusterTemplate value can't be empty string.",
-            Assertions.assertThrows(IllegalStateException.class, () ->
+            assertThrows(IllegalStateException.class, () ->
                 ext.processClusterTemplate(context, annot)
             ).getMessage()
         );
@@ -64,16 +73,33 @@ public class ClusterTestExtensionsUnitTest {
 
         Assertions.assertEquals(
             "ClusterTemplate value can't be empty string.",
-            Assertions.assertThrows(IllegalStateException.class, () ->
+            assertThrows(IllegalStateException.class, () ->
                 ext.processClusterTemplate(context, annot)
             ).getMessage()
         );
 
         Assertions.assertEquals(
             "ClusterConfig generator method should provide at least one config",
-            Assertions.assertThrows(IllegalStateException.class, () ->
+            assertThrows(IllegalStateException.class, () ->
                 ext.processClusterTemplate(context, annot)
             ).getMessage()
         );
+    }
+
+    @Test
+    void testClusterIsClosedWhenStartFails() throws Exception {
+        KafkaClusterTestKit clusterTestKit = mock(KafkaClusterTestKit.class);
+        doThrow(new RuntimeException()).when(clusterTestKit).startup();
+        List<Extension> extensions = new RaftClusterInvocationContext("test", ClusterConfig.defaultBuilder().build(), false)
+                .getAdditionalExtensions();
+        ExtensionContext context = mock(ExtensionContext.class);
+
+        try (MockedConstruction<KafkaClusterTestKit.Builder> ignored = mockConstruction(KafkaClusterTestKit.Builder.class,
+                (builder, ctx) -> when(builder.build()).thenReturn(clusterTestKit))) {
+            assertThrows(RuntimeException.class, () -> ((BeforeEachCallback) extensions.get(0)).beforeEach(context));
+        }
+        ((AfterEachCallback) extensions.get(1)).afterEach(context);
+
+        verify(clusterTestKit).close();
     }
 }
