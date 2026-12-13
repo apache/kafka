@@ -95,6 +95,14 @@ class TestReleasePreflight(unittest.TestCase):
     def test_jira_lookup_error_stops_before_creating_refs(self):
         self._assert_rejected_before_staging(OSError("Jira unavailable"))
 
+    def test_write_error_is_distinct_from_jira_failure(self):
+        self.ops.textfiles.write.side_effect = OSError("disk full")
+        with self.assertRaises(SystemExit):
+            exec(_load_staging(), self.ns)
+        self.ops.notes.generate.assert_called_once_with("4.3.0")
+        self.ops.textfiles.write.assert_called_once()
+        self.ops.fail.assert_called_once_with("Failed to write release notes: disk full")
+
     def test_successful_validation_allows_staging_and_reuses_notes(self):
         exec(_load_staging(), self.ns)
         self.ops.fail.assert_not_called()
