@@ -453,6 +453,7 @@ org.apache.kafka.storage.internals.log.LogCleanerTest:
 - testCleanWithTransactionsSpanningSegments
 - testCleanedSegmentOffsetOverflow
 - testCleanedSegmentSizeOverflow
+- testCleanedSegmentSizeOverflowWithAbortedTransaction
 - testCleaningBeyondMissingOffsetsMultipleSegments
 - testCleaningBeyondMissingOffsetsSingleSegment
 - testCleaningWithDeletes
@@ -482,6 +483,7 @@ org.apache.kafka.storage.internals.log.LogCleanerTest:
 - testMessageLargerThanMaxMessageSizeWithCorruptHeader
 - testMetricsActiveAfterReconfiguration
 - testMultiPassSegmentCleaningWithAbortedTransactions
+- testOverflowedSegmentBaseOffsetIsFirstRetainedBatch
 - testPartialSegmentClean
 - testReconfigureLogCleanerIoMaxBytesPerSecond
 - testRecoveryAfterCrash
