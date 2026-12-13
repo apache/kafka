@@ -205,7 +205,7 @@ class KafkaRaftManager[T](
   }
 
   private def buildNetworkClient(): (ListenerName, NetworkClient) = {
-    val controllerListenerName = config.controllerListenerName()
+    val controllerListenerName = config.controllerListenerName
     val controllerSecurityProtocol = config.controllerSecurityProtocol
     val channelBuilder = ChannelBuilders.clientChannelBuilder(
       controllerSecurityProtocol,

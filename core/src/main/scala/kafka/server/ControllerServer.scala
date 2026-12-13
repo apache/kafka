@@ -412,7 +412,7 @@ class ControllerServer(
       /**
        * Start the KIP-919 controller registration manager.
        */
-      val controllerListenerName = config.controllerListenerName()
+      val controllerListenerName = config.controllerListenerName
       val controllerNodeProvider: Supplier[Optional[Node]] = () => raftManager.client.leaderNode(controllerListenerName)
       val registrationChannelManager = new NodeToControllerChannelManagerImpl(
         controllerNodeProvider,

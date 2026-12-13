@@ -254,7 +254,7 @@ class BrokerServer(
         "controller quorum voters future",
         sharedServer.controllerQuorumVotersFuture,
         startupDeadline, time)
-      val controllerListenerName = config.controllerListenerName()
+      val controllerListenerName = config.controllerListenerName
       val controllerNodeProvider: Supplier[Optional[Node]] = () => raftManager.client.leaderNode(controllerListenerName)
 
       clientToControllerChannelManager = new NodeToControllerChannelManagerImpl(
