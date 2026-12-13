@@ -116,7 +116,7 @@ public class ForwardingManagerTest {
         ByteBuffer responseBuffer = RequestTestUtils.serializeResponseWithHeader(responseBody, headerAndBuffer.header.apiVersion(),
                 requestCorrelationId + 1);
 
-        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerInfo());
+        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerNode());
         MockClient.RequestMatcher isEnvelopeRequest = req -> req instanceof EnvelopeRequest;
         client.prepareResponse(isEnvelopeRequest, new EnvelopeResponse(responseBuffer, Errors.NONE));
 
@@ -135,7 +135,7 @@ public class ForwardingManagerTest {
         ByteBuffer responseBuffer = RequestTestUtils.serializeResponseWithHeader(responseBody,
                 headerAndBuffer.header.apiVersion(), requestCorrelationId);
 
-        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerInfo());
+        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerNode());
         MockClient.RequestMatcher isEnvelopeRequest = req -> req instanceof EnvelopeRequest;
         client.prepareResponse(isEnvelopeRequest, new EnvelopeResponse(responseBuffer, Errors.UNSUPPORTED_VERSION));
 
@@ -147,7 +147,7 @@ public class ForwardingManagerTest {
 
     @Test
     public void testForwardingTimeoutWaitingForControllerDiscovery() {
-        Mockito.when(controllerNodeProvider.get()).thenReturn(emptyControllerInfo());
+        Mockito.when(controllerNodeProvider.get()).thenReturn(Optional.empty());
 
         AtomicReference<AbstractResponse> response = new AtomicReference<>();
         forwardingManager.forwardRequest(request, res -> res.ifPresent(response::set));
@@ -166,7 +166,7 @@ public class ForwardingManagerTest {
 
     @Test
     public void testForwardingTimeoutAfterRetry() {
-        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerInfo());
+        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerNode());
 
         AtomicReference<AbstractResponse> response = new AtomicReference<>();
         forwardingManager.forwardRequest(request, res -> res.ifPresent(response::set));
@@ -187,7 +187,7 @@ public class ForwardingManagerTest {
 
     @Test
     public void testUnsupportedVersionFromNetworkClient() {
-        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerInfo());
+        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerNode());
 
         MockClient.RequestMatcher isEnvelopeRequest = req -> req instanceof EnvelopeRequest;
         client.prepareUnsupportedVersionResponse(isEnvelopeRequest);
@@ -203,9 +203,9 @@ public class ForwardingManagerTest {
 
     @Test
     public void testFailedAuthentication() {
-        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerInfo());
+        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerNode());
 
-        client.createPendingAuthenticationError(controllerInfo().get(), 50);
+        client.createPendingAuthenticationError(controllerNode().get(), 50);
 
         AtomicReference<AbstractResponse> response = new AtomicReference<>();
         forwardingManager.forwardRequest(request, res -> res.ifPresent(response::set));
@@ -222,7 +222,7 @@ public class ForwardingManagerTest {
         ByteBuffer responseBuffer = RequestTestUtils.serializeResponseWithHeader(responseBody,
                 headerAndBuffer.header.apiVersion(), requestCorrelationId);
 
-        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerInfo());
+        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerNode());
         MockClient.RequestMatcher isEnvelopeRequest = req -> req instanceof EnvelopeRequest;
         client.prepareResponse(isEnvelopeRequest, new EnvelopeResponse(responseBuffer, Errors.UNSUPPORTED_VERSION));
 
@@ -239,7 +239,7 @@ public class ForwardingManagerTest {
 
     @Test
     public void testForwardingManagerMetricsOnTimeout() {
-        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerInfo());
+        Mockito.when(controllerNodeProvider.get()).thenReturn(controllerNode());
 
         AtomicReference<AbstractResponse> response = new AtomicReference<>();
         forwardingManager.forwardRequest(request, res -> res.ifPresent(response::set));
@@ -258,7 +258,7 @@ public class ForwardingManagerTest {
         try (Metrics gatedMetrics = new Metrics()) {
             ForwardingManagerImpl gatedForwardingManager =
                 new ForwardingManagerImpl(brokerToController, gatedMetrics, () -> (short) requestHeaderVersion.get());
-            Mockito.when(controllerNodeProvider.get()).thenReturn(controllerInfo());
+            Mockito.when(controllerNodeProvider.get()).thenReturn(controllerNode());
 
             assertRequestVersion(forwardAndCaptureEnvelope(gatedForwardingManager).version(), OLDEST_REQUEST_HEADER_VERSION);
 
@@ -341,12 +341,8 @@ public class ForwardingManagerTest {
         return NodeApiVersions.create(List.of(envelopeApiVersion));
     }
 
-    private Optional<Node> controllerInfo() {
+    private Optional<Node> controllerNode() {
         return Optional.of(new Node(0, "host", 1234));
-    }
-
-    private Optional<Node> emptyControllerInfo() {
-        return Optional.empty();
     }
 
 }

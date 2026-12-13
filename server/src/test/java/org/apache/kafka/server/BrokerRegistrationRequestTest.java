@@ -45,7 +45,6 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -138,7 +137,11 @@ class BrokerRegistrationRequestTest {
                 .orElseThrow();
 
         return new NodeToControllerChannelManagerImpl(
-                new TestControllerNodeProvider(clusterInstance),
+                () -> Optional.of(new Node(
+                    clusterInstance.controllers().keySet().iterator().next(),
+                    "127.0.0.1",
+                    clusterInstance.controllerBoundPorts().get(0)
+                )),
                 Time.SYSTEM,
                 metrics,
                 controllerSocketServer.config(),
@@ -206,18 +209,5 @@ class BrokerRegistrationRequestTest {
                 new BrokerRegistrationRequest.Builder(req)
         );
         return Errors.forCode(resp.data().errorCode());
-    }
-
-    record TestControllerNodeProvider(ClusterInstance clusterInstance)
-            implements Supplier<Optional<Node>> {
-
-        @Override
-        public Optional<Node> get() {
-            return Optional.of(new Node(
-                    clusterInstance.controllers().keySet().iterator().next(),
-                    "127.0.0.1",
-                    clusterInstance.controllerBoundPorts().get(0)
-            ));
-        }
     }
 }

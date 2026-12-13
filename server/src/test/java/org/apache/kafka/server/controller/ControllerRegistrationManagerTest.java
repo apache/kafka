@@ -68,7 +68,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Timeout(60)
 public class ControllerRegistrationManagerTest {
     private static final Node CONTROLLER = new Node(1, "localhost", 7000);
-    private static final Optional<Node> CONTROLLER_INFO = Optional.of(CONTROLLER);
 
     private final MockTime time = new MockTime(1, 1);
     private final MockClient mockClient = new MockClient(time);
@@ -79,7 +78,7 @@ public class ControllerRegistrationManagerTest {
         ApiKeys.CONTROLLER_REGISTRATION.latestVersion());
 
     private final MockNodeToControllerChannelManager mockChannelManager = new MockNodeToControllerChannelManager(
-        mockClient, time, () -> CONTROLLER_INFO, nodeApiVersions);
+        mockClient, time, () -> Optional.of(CONTROLLER), nodeApiVersions);
 
     private final ControllerRegistrationManager manager = new ControllerRegistrationManager(
         CONTROLLER.id(), time, "controller-registration-manager-test-",

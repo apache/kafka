@@ -36,7 +36,6 @@ import org.apache.kafka.common.protocol.ApiMessage
 import org.apache.kafka.common.requests.RequestContext
 import org.apache.kafka.common.requests.RequestHeader
 import org.apache.kafka.common.security.JaasContext
-import org.apache.kafka.common.security.auth.SecurityProtocol
 import org.apache.kafka.common.utils.{Time, Utils}
 import org.apache.kafka.common.utils.internals.LogContext
 import org.apache.kafka.raft.internals.KafkaRaftLog
@@ -207,8 +206,7 @@ class KafkaRaftManager[T](
 
   private def buildNetworkClient(): (ListenerName, NetworkClient) = {
     val controllerListenerName = config.controllerListenerName()
-    val controllerSecurityProtocol = Option(config.effectiveListenerSecurityProtocolMap.get(controllerListenerName))
-      .getOrElse(SecurityProtocol.forName(controllerListenerName.value()))
+    val controllerSecurityProtocol = config.controllerSecurityProtocol
     val channelBuilder = ChannelBuilders.clientChannelBuilder(
       controllerSecurityProtocol,
       JaasContext.Type.SERVER,

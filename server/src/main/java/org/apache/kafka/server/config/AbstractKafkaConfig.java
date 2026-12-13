@@ -222,6 +222,12 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
         return new ListenerName(controllerListenerNames().get(0));
     }
 
+    public SecurityProtocol controllerSecurityProtocol() {
+        ListenerName listenerName = controllerListenerName();
+        return Optional.ofNullable(effectiveListenerSecurityProtocolMap().get(listenerName))
+            .orElseGet(() -> SecurityProtocol.forName(listenerName.value()));
+    }
+
     public SecurityProtocol interBrokerSecurityProtocol() {
         return interBrokerListenerNameAndSecurityProtocol().getValue();
     }
@@ -992,6 +998,10 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
 
     public String saslMechanismInterBrokerProtocol() {
         return getString(BrokerSecurityConfigs.SASL_MECHANISM_INTER_BROKER_PROTOCOL_CONFIG);
+    }
+
+    public String saslMechanismControllerProtocol() {
+        return getString(KRaftConfigs.SASL_MECHANISM_CONTROLLER_PROTOCOL_CONFIG);
     }
 
     public String saslMechanismMirrorAdminProtocol() {
