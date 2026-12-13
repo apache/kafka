@@ -20,7 +20,6 @@ org.apache.kafka.common.test.TestKitNodeTest:
 - testSecurityProtocol
 org.apache.kafka.common.test.junit.ClusterTestBeforeEachTest:
 - testDefault
-- testNoAutoStart
 org.apache.kafka.common.test.junit.ClusterTestExtensionsTest:
 - testBrokerRestart
 - testClusterAliveBrokers
@@ -35,7 +34,6 @@ org.apache.kafka.common.test.junit.ClusterTestExtensionsTest:
 - testCreateTopic
 - testDefaults
 - testDeleteTopic
-- testNoAutoStart
 - testNotSupportedNewGroupProtocols
 - testSaslPlaintext
 - testSaslPlaintextWithController
