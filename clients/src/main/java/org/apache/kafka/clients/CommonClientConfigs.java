@@ -265,11 +265,26 @@ public class CommonClientConfigs {
             "metadata for this interval, client repeats the bootstrap process using <code>bootstrap.servers</code> configuration.";
     public static final long DEFAULT_METADATA_RECOVERY_REBOOTSTRAP_TRIGGER_MS = 300 * 1000;
 
+    public static final String SOURCE_CLUSTER_ID_CONFIG = "source.cluster.id";
+    public static final String SOURCE_CLUSTER_ID_DOC = "The source cluster ID. Automatically recovered from the source cluster if not present.";
+
     public static final String METADATA_CLUSTER_CHECK_ENABLE_CONFIG = "metadata.cluster.check.enable";
     public static final String METADATA_CLUSTER_CHECK_ENABLE_DOC = "Whether the client should send cluster and node information " +
             "when connecting to a broker to enable it to check for a misrouted connection. This configuration is ignored if " +
             "rebootstrapping is disabled by setting the configuration <code>metadata.recovery.strategy=none</code>. If the client " +
             "is connecting to a broker older than Apache Kafka 4.4, no checking is performed and this configuration has no effect.";
+
+    public static final String CLIENT_FRAMEWORK_NAME_CONFIG = "client.framework.name";
+    public static final String CLIENT_FRAMEWORK_NAME_DOC = "For a client embedded in a framework, the name of the framework. User applications should " +
+            "not set this configuration directly.";
+
+    public static final String CLIENT_FRAMEWORK_VERSION_CONFIG = "client.framework.version";
+    public static final String CLIENT_FRAMEWORK_VERSION_DOC = "For a client embedded in a framework, the version of the framework. User applications should " +
+            "not set this configuration directly.";
+
+    public static final String CLIENT_FRAMEWORK_ID_CONFIG = "client.framework.id";
+    public static final String CLIENT_FRAMEWORK_ID_DOC = "For a client embedded in a framework, an optional framework-specific ID. User applications should " +
+            "not set this configuration directly.";
 
     /**
      * Postprocess the configuration so that exponential backoff is disabled when reconnect backoff

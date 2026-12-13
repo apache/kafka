@@ -130,7 +130,7 @@ public class Utils {
      * Decrements value by 1; returns null when reaching zero. This helper is
      * meant to be used with Map#compute.
      */
-    public static Integer decValue(String key, Integer value) {
+    public static Integer decValue(Object key, Integer value) {
         if (value == null) return null;
         return value == 1 ? null : value - 1;
     }
@@ -138,7 +138,7 @@ public class Utils {
     /**
      * Increments value by 1; This helper is meant to be used with Map#compute.
      */
-    public static Integer incValue(String key, Integer value) {
+    public static Integer incValue(Object key, Integer value) {
         return value == null ? 1 : value + 1;
     }
 
@@ -187,26 +187,6 @@ public class Utils {
         });
         return new ConsumerProtocolAssignment()
             .setAssignedPartitions(collection);
-    }
-
-    /**
-     * Converts a ConsumerProtocolAssignment to a map of topic id and partition set.
-     *
-     * @param consumerProtocolAssignment The ConsumerProtocolAssignment.
-     * @param metadataImage              The Metadata image.
-     * @return The converted map.
-     */
-    public static Map<Uuid, Set<Integer>> toTopicPartitionMap(
-        ConsumerProtocolAssignment consumerProtocolAssignment,
-        CoordinatorMetadataImage metadataImage
-    ) {
-        Map<Uuid, Set<Integer>> topicPartitionMap = new HashMap<>();
-        consumerProtocolAssignment.assignedPartitions().forEach(topicPartition -> {
-            metadataImage.topicMetadata(topicPartition.topic()).ifPresent(topicMetadata -> {
-                topicPartitionMap.put(topicMetadata.id(), new HashSet<>(topicPartition.partitions()));
-            });
-        });
-        return topicPartitionMap;
     }
 
     /**

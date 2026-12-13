@@ -35,7 +35,9 @@ import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
 import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.mockito.InOrder;
 
 import java.time.Duration;
@@ -67,7 +69,6 @@ import static org.apache.kafka.streams.StreamsConfig.producerPrefix;
 import static org.apache.kafka.test.StreamsTestUtils.TaskBuilder.standbyTask;
 import static org.apache.kafka.test.StreamsTestUtils.TaskBuilder.statefulTask;
 import static org.apache.kafka.test.StreamsTestUtils.TaskBuilder.statelessTask;
-import static org.apache.kafka.test.StreamsTestUtils.TopologyMetadataBuilder.unnamedTopology;
 import static org.apache.kafka.test.TestUtils.waitForCondition;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -115,9 +116,26 @@ class DefaultStateUpdaterTest {
     private final StreamsMetricsImpl metrics = new StreamsMetricsImpl(new Metrics(time), "", time);
     private final StreamsConfig config = new StreamsConfig(configProps(COMMIT_INTERVAL));
     private final ChangelogReader changelogReader = mock(ChangelogReader.class);
-    private final TopologyMetadata topologyMetadata = unnamedTopology().build();
+    private final TopologyMetadata topologyMetadata = mock(TopologyMetadata.class);
     private final DefaultStateUpdater stateUpdater =
         new DefaultStateUpdater("test-state-updater", metrics, config, null, changelogReader, topologyMetadata, time);
+    private final AtomicBoolean restoringActive = new AtomicBoolean(true);
+
+    @BeforeEach
+    public void setUp() {
+        restoringActive.set(true);
+        when(changelogReader.isRestoringActive()).thenAnswer(invocation -> restoringActive.get());
+        doAnswer(invocation -> {
+            restoringActive.set(true);
+            return null;
+        }).when(changelogReader).enforceRestoreActive();
+        doAnswer(invocation -> {
+            if (!restoringActive.compareAndSet(true, false)) {
+                throw new IllegalStateException("Changelog reader is already updating standbys");
+            }
+            return null;
+        }).when(changelogReader).transitToUpdateStandby();
+    }
 
     @AfterEach
     public void tearDown() {
@@ -169,7 +187,7 @@ class DefaultStateUpdaterTest {
     public void shouldShutdownStateUpdaterWithPausedTasks() throws Exception {
         final StreamTask statefulTask = statefulTask(TASK_1_0, Set.of(TOPIC_PARTITION_B_0)).inState(State.RESTORING).build();
         final StandbyTask standbyTask = standbyTask(TASK_0_2, Set.of(TOPIC_PARTITION_C_0)).inState(State.RUNNING).build();
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
         stateUpdater.add(statefulTask);
         stateUpdater.add(standbyTask);
         stateUpdater.start();
@@ -493,7 +511,7 @@ class DefaultStateUpdaterTest {
         stateUpdater.start();
         stateUpdater.add(task);
         verifyUpdatingTasks(task);
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
         verifyRestoredActiveTasks();
         verifyUpdatingTasks();
         verifyExceptionsAndFailedTasks();
@@ -797,6 +815,38 @@ class DefaultStateUpdaterTest {
     }
 
     @Test
+    public void shouldRestoreActiveModeAfterLastStandbyTaskFailed() throws Exception {
+        final StandbyTask task = standbyTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RUNNING).build();
+        final TaskCorruptedException taskCorruptedException = new TaskCorruptedException(Set.of(task.id()));
+        final Map<TaskId, Task> updatingTasks = Map.of(task.id(), task);
+        when(changelogReader.allChangelogsCompleted()).thenReturn(false);
+        doThrow(taskCorruptedException).when(changelogReader).restore(updatingTasks);
+
+        stateUpdater.start();
+        stateUpdater.add(task);
+
+        verifyExceptionsAndFailedTasks(new ExceptionAndTask(taskCorruptedException, task));
+        verify(changelogReader).enforceRestoreActive();
+    }
+
+    @Test
+    public void shouldRestoreActiveModeAfterLastStandbyTaskRemoved() throws Exception {
+        final StandbyTask task = standbyTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RUNNING).build();
+        when(changelogReader.completedChangelogs()).thenReturn(Collections.emptySet());
+        when(changelogReader.allChangelogsCompleted()).thenReturn(false);
+
+        stateUpdater.start();
+        stateUpdater.add(task);
+        verifyUpdatingTasks(task);
+
+        final StateUpdater.RemovedTaskResult removedTask =
+            stateUpdater.remove(task.id(), StandbyUpdateListener.SuspendReason.MIGRATED).get();
+
+        assertEquals(new StateUpdater.RemovedTaskResult(task), removedTask);
+        verify(changelogReader).enforceRestoreActive();
+    }
+
+    @Test
     public void shouldUpdateStandbyTaskAfterAllActiveStatefulTasksRemoved() throws Exception {
         final StreamTask activeTask1 = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
         final StreamTask activeTask2 = statefulTask(TASK_0_1, Set.of(TOPIC_PARTITION_B_0)).inState(State.RESTORING).build();
@@ -1085,7 +1135,7 @@ class DefaultStateUpdaterTest {
         stateUpdater.add(statefulTask);
         stateUpdater.add(standbyTask);
         verifyUpdatingTasks(statefulTask, standbyTask);
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
         verifyPausedTasks(statefulTask, standbyTask);
         verifyUpdatingTasks();
 
@@ -1111,7 +1161,7 @@ class DefaultStateUpdaterTest {
         stateUpdater.start();
         stateUpdater.add(statefulTask);
         verifyUpdatingTasks(statefulTask);
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
         verifyPausedTasks(statefulTask);
         verifyUpdatingTasks();
 
@@ -1244,51 +1294,12 @@ class DefaultStateUpdaterTest {
         verify(changelogReader, times(1)).transitToUpdateStandby();
     }
 
-    @Test
-    public void shouldPauseActiveTaskAndTransitToUpdateStandby() throws Exception {
-        final StreamTask task1 = statefulTask(TASK_A_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
-        final StandbyTask task2 = standbyTask(TASK_B_0_0, Set.of(TOPIC_PARTITION_B_0)).inState(State.RUNNING).build();
-
-        when(topologyMetadata.isPaused(task1.id().topologyName())).thenReturn(false).thenReturn(true);
-
-        stateUpdater.start();
-        stateUpdater.add(task1);
-        stateUpdater.add(task2);
-
-        verifyPausedTasks(task1);
-        verifyCheckpointTasks(task1);
-        verifyRestoredActiveTasks();
-        verifyUpdatingTasks(task2);
-        verifyExceptionsAndFailedTasks();
-        // shutdown ensures that the test does not end before changelog reader methods verified below are called
-        stateUpdater.shutdown(Duration.ofMinutes(1));
-        verify(changelogReader, times(1)).enforceRestoreActive();
-        verify(changelogReader, times(1)).transitToUpdateStandby();
-    }
-
-    @Test
-    public void shouldPauseStandbyTaskAndNotTransitToRestoreActive() throws Exception {
-        final StandbyTask task1 = standbyTask(TASK_A_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RUNNING).build();
-        final StandbyTask task2 = standbyTask(TASK_B_0_0, Set.of(TOPIC_PARTITION_B_0)).inState(State.RUNNING).build();
-
-        when(topologyMetadata.isPaused(task1.id().topologyName())).thenReturn(false).thenReturn(true);
-
-        stateUpdater.start();
-        stateUpdater.add(task1);
-        stateUpdater.add(task2);
-
-        verifyPausedTasks(task1);
-        verifyUpdatingTasks(task2);
-        verifyCheckpointTasks(task1);
-        verify(changelogReader, never()).enforceRestoreActive();
-    }
-
     private void shouldPauseStatefulTask(final Task task) throws Exception {
         stateUpdater.start();
         stateUpdater.add(task);
         verifyUpdatingTasks(task);
 
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
 
         verifyPausedTasks(task);
         verifyCheckpointTasks(task);
@@ -1300,7 +1311,7 @@ class DefaultStateUpdaterTest {
     @Test
     public void shouldNotPausingNonExistTasks() throws Exception {
         stateUpdater.start();
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
 
         verifyPausedTasks();
         verifyRestoredActiveTasks();
@@ -1321,7 +1332,7 @@ class DefaultStateUpdaterTest {
         verifyRestoredActiveTasks(task);
         verifyUpdatingTasks(controlTask);
 
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
 
         verifyPausedTasks(controlTask);
         verifyRestoredActiveTasks(task);
@@ -1362,7 +1373,7 @@ class DefaultStateUpdaterTest {
         verifyExceptionsAndFailedTasks(expectedExceptionAndTasks);
         verifyUpdatingTasks(controlTask);
 
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
 
         verifyPausedTasks(controlTask);
         verifyExceptionsAndFailedTasks(expectedExceptionAndTasks);
@@ -1383,12 +1394,12 @@ class DefaultStateUpdaterTest {
         stateUpdater.start();
         stateUpdater.add(task);
 
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
 
         verifyPausedTasks(task);
         verifyIdle();
 
-        when(topologyMetadata.isPaused(null)).thenReturn(false);
+        when(topologyMetadata.isPaused()).thenReturn(false);
         stateUpdater.signalResume();
 
         verifyPausedTasks();
@@ -1399,9 +1410,12 @@ class DefaultStateUpdaterTest {
     public void shouldResumeStandbyTask() throws Exception {
         final StandbyTask task = standbyTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RUNNING).build();
         shouldResumeStatefulTask(task);
-        // shutdown ensures that the test does not end before changelog reader methods verified below are called
+        // Shutdown waits for the resumed standby transition and contributes the second enforceRestoreActive call
+        // during cleanup.
         stateUpdater.shutdown(Duration.ofMinutes(1));
+        assertEquals(Optional.empty(), stateUpdater.fatalException());
         verify(changelogReader, times(2)).transitToUpdateStandby();
+        verify(changelogReader, times(2)).enforceRestoreActive();
     }
 
     private void shouldResumeStatefulTask(final Task task) throws Exception {
@@ -1409,12 +1423,12 @@ class DefaultStateUpdaterTest {
         stateUpdater.add(task);
         verifyUpdatingTasks(task);
 
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
 
         verifyPausedTasks(task);
         verifyUpdatingTasks();
 
-        when(topologyMetadata.isPaused(null)).thenReturn(false);
+        when(topologyMetadata.isPaused()).thenReturn(false);
         stateUpdater.signalResume();
 
         verifyPausedTasks();
@@ -1487,7 +1501,7 @@ class DefaultStateUpdaterTest {
 
     @Test
     public void shouldAddFailedTasksToQueueWhenRestoreThrowsStreamsExceptionWithoutTask() throws Exception {
-        final StreamTask task1 = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
+        final StandbyTask task1 = standbyTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RUNNING).build();
         final StandbyTask task2 = standbyTask(TASK_0_2, Set.of(TOPIC_PARTITION_B_0)).inState(State.RUNNING).build();
         final String exceptionMessage = "The Streams were crossed!";
         final StreamsException streamsException = new StreamsException(exceptionMessage);
@@ -1507,6 +1521,7 @@ class DefaultStateUpdaterTest {
         verifyPausedTasks();
         verifyUpdatingTasks();
         verifyRestoredActiveTasks();
+        verify(changelogReader).enforceRestoreActive();
         assertTrue(stateUpdater.isRunning());
     }
 
@@ -1673,6 +1688,37 @@ class DefaultStateUpdaterTest {
 
         verifyExceptionsAndFailedTasks();
         verifyCheckpointTasks(task1, task2, task3, task4);
+    }
+
+    @Test
+    @Timeout(30)
+    public void shouldWaitForStateUpdaterThreadToStopWhenTheCallingThreadIsInterrupted() throws Exception {
+        final StreamTask statefulTask = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0))
+            .inState(State.RESTORING).build();
+        // make the updater thread take a moment to finish its shutdown, so that giving up on the
+        // join would leave it running
+        doAnswer(invocation -> {
+            Thread.sleep(500L);
+            return null;
+        }).when(changelogReader).clear();
+
+        stateUpdater.add(statefulTask);
+        stateUpdater.start();
+        verifyUpdatingTasks(statefulTask);
+
+        final boolean interruptStatusRestored;
+        try {
+            Thread.currentThread().interrupt();
+            stateUpdater.shutdown(Duration.ofMinutes(1));
+            interruptStatusRestored = Thread.currentThread().isInterrupted();
+        } finally {
+            Thread.interrupted();
+        }
+
+        assertTrue(interruptStatusRestored, "shutdown should restore the interrupt status for the caller");
+        // the updater thread must have run to completion before shutdown() returned, otherwise the
+        // caller would close the tasks it left behind while it is still running
+        assertThrows(IllegalStateException.class, stateUpdater::start);
     }
 
     @Test
@@ -1907,7 +1953,7 @@ class DefaultStateUpdaterTest {
         stateUpdater.add(standbyTask);
         verifyUpdatingTasks(activeTask, standbyTask);
 
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
 
         verifyPausedTasks(activeTask, standbyTask);
 
@@ -1926,17 +1972,10 @@ class DefaultStateUpdaterTest {
             mkEntry(standbyTask3.id(), standbyTask3),
             mkEntry(standbyTask4.id(), standbyTask4)
         );
-        final Map<TaskId, Task> tasks13 = mkMap(
-            mkEntry(activeTask1.id(), activeTask1),
-            mkEntry(standbyTask3.id(), standbyTask3)
-        );
 
-        when(topologyMetadata.isPaused(activeTask2.id().topologyName())).thenReturn(true);
-        when(topologyMetadata.isPaused(standbyTask4.id().topologyName())).thenReturn(true);
         when(changelogReader.completedChangelogs()).thenReturn(Collections.emptySet());
         when(changelogReader.allChangelogsCompleted()).thenReturn(false);
         when(changelogReader.restore(tasks1234)).thenReturn(1L);
-        when(changelogReader.restore(tasks13)).thenReturn(1L);
         when(changelogReader.isRestoringActive()).thenReturn(true);
 
         stateUpdater.start();
@@ -1945,37 +1984,44 @@ class DefaultStateUpdaterTest {
         stateUpdater.add(standbyTask3);
         stateUpdater.add(standbyTask4);
 
-        verifyPausedTasks(activeTask2, standbyTask4);
+        verifyUpdatingTasks(activeTask1, activeTask2, standbyTask3, standbyTask4);
         assertEquals(11, metrics.metrics().size());
 
         final Map<String, String> tagMap = new LinkedHashMap<>();
         tagMap.put("thread-id", "test-state-updater");
 
-        MetricName metricName = new MetricName("active-restoring-tasks",
+        final MetricName activeRestoringTasks = new MetricName("active-restoring-tasks",
             "stream-state-updater-metrics",
             "The number of active tasks currently undergoing restoration",
             tagMap);
-        verifyMetric(metrics, metricName, value -> assertEquals(1.0, value));
-
-        metricName = new MetricName("standby-updating-tasks",
+        final MetricName standbyUpdatingTasks = new MetricName("standby-updating-tasks",
             "stream-state-updater-metrics",
             "The number of standby tasks currently undergoing state update",
             tagMap);
-        verifyMetric(metrics, metricName, value -> assertEquals(1.0, value));
-
-        metricName = new MetricName("active-paused-tasks",
+        final MetricName activePausedTasks = new MetricName("active-paused-tasks",
             "stream-state-updater-metrics",
             "The number of active tasks paused restoring",
             tagMap);
-        verifyMetric(metrics, metricName, value -> assertEquals(1.0, value));
-
-        metricName = new MetricName("standby-paused-tasks",
+        final MetricName standbyPausedTasks = new MetricName("standby-paused-tasks",
             "stream-state-updater-metrics",
             "The number of standby tasks paused state update",
             tagMap);
-        verifyMetric(metrics, metricName, value -> assertEquals(1.0, value));
+        verifyMetric(metrics, activeRestoringTasks, value -> assertEquals(2.0, value));
+        verifyMetric(metrics, standbyUpdatingTasks, value -> assertEquals(2.0, value));
+        verifyMetric(metrics, activePausedTasks, value -> assertEquals(0.0, value));
+        verifyMetric(metrics, standbyPausedTasks, value -> assertEquals(0.0, value));
+        verify(changelogReader, timeout(VERIFICATION_TIMEOUT).atLeast(1)).restore(tasks1234);
 
-        metricName = new MetricName("idle-ratio",
+        when(topologyMetadata.isPaused()).thenReturn(true);
+
+        verifyPausedTasks(activeTask1, activeTask2, standbyTask3, standbyTask4);
+        verifyUpdatingTasks();
+        verifyMetric(metrics, activeRestoringTasks, value -> assertEquals(0.0, value));
+        verifyMetric(metrics, standbyUpdatingTasks, value -> assertEquals(0.0, value));
+        verifyMetric(metrics, activePausedTasks, value -> assertEquals(2.0, value));
+        verifyMetric(metrics, standbyPausedTasks, value -> assertEquals(2.0, value));
+
+        MetricName metricName = new MetricName("idle-ratio",
             "stream-state-updater-metrics",
             "The ratio, over a rolling measurement window, of the time this thread spent being idle",
             tagMap);
@@ -2128,7 +2174,7 @@ class DefaultStateUpdaterTest {
         final StreamTask failedStatefulTask = statefulTask(TASK_0_2, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
         final ProcessorStateException processorStateException = new ProcessorStateException("flush");
         doThrow(processorStateException).when(failedStatefulTask).maybeCheckpoint();
-        when(topologyMetadata.isPaused(null)).thenReturn(false).thenReturn(false).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(false).thenReturn(false).thenReturn(true);
 
         stateUpdater.add(failedStatefulTask);
         stateUpdater.add(activeTask1);
@@ -2169,14 +2215,14 @@ class DefaultStateUpdaterTest {
         // pauseTask() moves the task from the updating tasks to the paused tasks
         shouldNotListTheSameTaskTwiceWhileMovingIt(
             "updatingTasks",
-            () -> when(topologyMetadata.isPaused(null)).thenReturn(true)
+            () -> when(topologyMetadata.isPaused()).thenReturn(true)
         );
     }
 
     @Test
     public void shouldNotListTheSameTaskTwiceWhileResumingAStandbyTask() throws Exception {
         final StandbyTask task = standbyTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RUNNING).build();
-        when(topologyMetadata.isPaused(null)).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(true);
         stateUpdater.start();
         stateUpdater.add(task);
         verifyPausedTasks(task);
@@ -2185,7 +2231,7 @@ class DefaultStateUpdaterTest {
         shouldNotListTheSameTaskTwiceWhileMovingIt(
             "pausedTasks",
             () -> {
-                when(topologyMetadata.isPaused(null)).thenReturn(false);
+                when(topologyMetadata.isPaused()).thenReturn(false);
                 stateUpdater.signalResume();
             }
         );

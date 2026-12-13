@@ -29,12 +29,11 @@ import org.apache.kafka.common.test.ClusterInstance
 import org.apache.kafka.server.common.Feature
 import org.apache.kafka.server.IntegrationTestUtils
 import org.junit.jupiter.api.Assertions.{assertEquals, assertTrue}
-import org.junit.jupiter.api.{AfterEach, Timeout}
+import org.junit.jupiter.api.AfterEach
 
 import java.net.Socket
 import java.util
 
-@Timeout(1200)
 @ClusterTestDefaults(types = Array(Type.KRAFT), brokers = 1, serverProperties = Array(
   new ClusterConfigProperty(key = "group.share.persister.class.name", value = "")
 ))
@@ -2554,7 +2553,16 @@ class ShareFetchAcknowledgeRequestTest(cluster: ClusterInstance) extends GroupCo
                                             metadata: ShareRequestMetadata,
                                             acknowledgementsMap: util.Map[TopicIdPartition, util.List[ShareAcknowledgeRequestData.AcknowledgementBatch]],
                                             isRenewAck: Boolean = false): ShareAcknowledgeRequest = {
-    ShareAcknowledgeRequest.Builder.forConsumer(groupId, metadata, isRenewAck, acknowledgementsMap)
+    val acknowledgeTopics = new util.LinkedHashMap[Uuid, ShareAcknowledgeRequestData.AcknowledgeTopic]()
+    acknowledgementsMap.forEach { (tip, batches) =>
+      acknowledgeTopics.computeIfAbsent(tip.topicId, topicId => new ShareAcknowledgeRequestData.AcknowledgeTopic()
+        .setTopicId(topicId)
+        .setPartitions(new util.ArrayList[ShareAcknowledgeRequestData.AcknowledgePartition]()))
+        .partitions.add(new ShareAcknowledgeRequestData.AcknowledgePartition()
+          .setPartitionIndex(tip.partition)
+          .setAcknowledgementBatches(batches))
+    }
+    ShareAcknowledgeRequest.Builder.forConsumer(groupId, metadata, isRenewAck, new util.ArrayList(acknowledgeTopics.values))
       .build()
   }
 }

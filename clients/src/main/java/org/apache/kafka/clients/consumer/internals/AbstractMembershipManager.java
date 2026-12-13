@@ -675,6 +675,7 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
     private void clearAssignmentAndLeaveGroup() {
         subscriptions.unsubscribe();
         clearAssignment();
+        notifyAssignmentChange(Collections.emptySet());
 
         // Transition to ensure that a heartbeat request is sent out to effectively leave the
         // group (even in the case where the member had no assignment to release or when the
@@ -683,9 +684,9 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
     }
 
     /**
-     * Reset member epoch to the value required for the leave the group heartbeat request, and
-     * transition to the {@link MemberState#LEAVING} state so that a heartbeat request is sent
-     * out with it.
+     * Reset the member epoch to the value required for the leave-group heartbeat and transition to
+     * {@link MemberState#LEAVING} so the next heartbeat notifies the coordinator that the member
+     * is leaving the group.
      *
      * @param dueToExpiredPollTimer True if the leave group is due to an expired poll timer. This
      *                              will indicate that the member must remain STALE after leaving,
@@ -780,9 +781,11 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
      */
     public void onHeartbeatRequestSkipped() {
         if (state == MemberState.LEAVING) {
-            log.warn("Heartbeat to leave group cannot be sent (most probably due to coordinator " +
-                    "not known/available). Member {} with epoch {} will transition to {}.",
-                memberId, memberEpoch, MemberState.UNSUBSCRIBED);
+            if (!shouldSkipLeaveHeartbeat()) {
+                log.warn("Heartbeat to leave group cannot be sent (most probably due to coordinator " +
+                        "not known/available). Member {} with epoch {} will transition to {}.",
+                    memberId, memberEpoch, MemberState.UNSUBSCRIBED);
+            }
             transitionTo(MemberState.UNSUBSCRIBED);
             maybeCompleteLeaveInProgress();
         }
@@ -805,6 +808,13 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
             state == MemberState.FATAL ||
             state == MemberState.STALE ||
             state == MemberState.FENCED;
+    }
+
+    /**
+     * @return true if the member should not send the leave heartbeat
+     */
+    protected boolean shouldSkipLeaveHeartbeat() {
+        return false;
     }
 
     /**
@@ -1464,6 +1474,7 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
      * @param currentTimeMs The current system time at which the method was called; useful for determining if
      *                      time-sensitive operations should be performed
      */
+    @Override
     public NetworkClientDelegate.PollResult poll(final long currentTimeMs) {
         maybeReconcile(false);
         return NetworkClientDelegate.PollResult.EMPTY;
@@ -1507,6 +1518,7 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
             this.partitions = topicIdPartitions.toTopicIdPartitionMap();
         }
 
+        @Override
         public String toString() {
             return "LocalAssignment{" +
                     "localEpoch=" + localEpoch +
@@ -1514,6 +1526,7 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
                     '}';
         }
 
+        @Override
         public boolean equals(final Object o) {
             if (this == o) {
                 return true;
@@ -1525,6 +1538,7 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
             return localEpoch == that.localEpoch && Objects.equals(partitions, that.partitions);
         }
 
+        @Override
         public int hashCode() {
             return Objects.hash(localEpoch, partitions);
         }

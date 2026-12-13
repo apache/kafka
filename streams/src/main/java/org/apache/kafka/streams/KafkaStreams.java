@@ -72,7 +72,6 @@ import org.apache.kafka.streams.processor.internals.Task;
 import org.apache.kafka.streams.processor.internals.ThreadStateTransitionValidator;
 import org.apache.kafka.streams.processor.internals.TopologyMetadata;
 import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
-import org.apache.kafka.streams.processor.internals.namedtopology.NamedTopology;
 import org.apache.kafka.streams.query.FailureReason;
 import org.apache.kafka.streams.query.PositionBound;
 import org.apache.kafka.streams.query.QueryConfig;
@@ -109,7 +108,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -118,9 +116,9 @@ import static org.apache.kafka.streams.StreamsConfig.METRICS_RECORDING_LEVEL_CON
 import static org.apache.kafka.streams.errors.StreamsUncaughtExceptionHandler.StreamThreadExceptionResponse.SHUTDOWN_CLIENT;
 import static org.apache.kafka.streams.internals.ApiUtils.prepareMillisCheckFailMsgPrefix;
 import static org.apache.kafka.streams.internals.ApiUtils.validateMillisecondDuration;
+import static org.apache.kafka.streams.internals.StreamsConfigUtils.getInputBufferMaxBytes;
 import static org.apache.kafka.streams.internals.StreamsConfigUtils.totalCacheSize;
 import static org.apache.kafka.streams.processor.internals.ClientUtils.fetchEndOffsets;
-import static org.apache.kafka.streams.processor.internals.TopologyMetadata.UNNAMED_TOPOLOGY;
 
 /**
  * A Kafka client that allows for performing continuous computation on input coming from one or more input topics and
@@ -184,6 +182,7 @@ public class KafkaStreams implements AutoCloseable {
     protected final Admin adminClient;
     private final StreamsMetricsImpl streamsMetrics;
     private final long totalCacheSize;
+    private final long inputBufferMaxBytes;
     private final StreamStateListener streamStateListener;
     private final DelegatingStateRestoreListener delegatingStateRestoreListener;
     private final UUID processId;
@@ -198,7 +197,7 @@ public class KafkaStreams implements AutoCloseable {
     @SuppressKafkaInternalApiUsage("KIP-1265: protected field exposes internal StateDirectory for subclass access — pending KIP review to promote the type or refactor")
     protected StateDirectory stateDirectory = null;
     private KafkaStreams.StateListener stateListener;
-    private BiConsumer<Throwable, Boolean> streamsUncaughtExceptionHandler;
+    private Consumer<Throwable> streamsUncaughtExceptionHandler;
     private final Object changeThreadCount = new Object();
 
     // container states
@@ -474,12 +473,11 @@ public class KafkaStreams implements AutoCloseable {
             if (state.hasNotStarted()) {
                 Objects.requireNonNull(userStreamsUncaughtExceptionHandler);
                 streamsUncaughtExceptionHandler =
-                    (exception, skipThreadReplacement) ->
-                        handleStreamsUncaughtException(exception, userStreamsUncaughtExceptionHandler, skipThreadReplacement);
+                    exception -> handleStreamsUncaughtException(exception, userStreamsUncaughtExceptionHandler);
                 processStreamThread(thread -> thread.setStreamsUncaughtExceptionHandler(streamsUncaughtExceptionHandler));
                 if (globalStreamThread != null) {
                     globalStreamThread.setUncaughtExceptionHandler(
-                        exception -> handleStreamsUncaughtException(exception, userStreamsUncaughtExceptionHandler, false)
+                        exception -> handleStreamsUncaughtException(exception, userStreamsUncaughtExceptionHandler)
                     );
                 }
                 processStreamThread(thread -> thread.setUncaughtExceptionHandler((t, e) -> { }
@@ -524,18 +522,13 @@ public class KafkaStreams implements AutoCloseable {
     }
 
     private void handleStreamsUncaughtException(final Throwable throwable,
-                                                final StreamsUncaughtExceptionHandler streamsUncaughtExceptionHandler,
-                                                final boolean skipThreadReplacement) {
+                                                final StreamsUncaughtExceptionHandler streamsUncaughtExceptionHandler) {
         final StreamsUncaughtExceptionHandler.StreamThreadExceptionResponse action = streamsUncaughtExceptionHandler.handle(throwable);
 
         switch (action) {
             case REPLACE_THREAD:
-                if (!skipThreadReplacement) {
-                    log.error("Replacing thread in the streams uncaught exception handler", throwable);
-                    replaceStreamThread(throwable);
-                } else {
-                    log.debug("Skipping thread replacement for recoverable error");
-                }
+                log.error("Replacing thread in the streams uncaught exception handler", throwable);
+                replaceStreamThread(throwable);
                 break;
             case SHUTDOWN_CLIENT:
                 log.error(
@@ -737,11 +730,11 @@ public class KafkaStreams implements AutoCloseable {
         @Override
         public void onBatchRestored(final TopicPartition topicPartition,
                                     final String storeName,
-                                    final long batchEndOffset,
+                                    final long lastBatchOffset,
                                     final long numRestored) {
             if (userStateRestoreListener != null) {
                 try {
-                    userStateRestoreListener.onBatchRestored(topicPartition, storeName, batchEndOffset, numRestored);
+                    userStateRestoreListener.onBatchRestored(topicPartition, storeName, lastBatchOffset, numRestored);
                 } catch (final Exception fatalUserException) {
                     throwOnFatalException(fatalUserException, topicPartition, storeName);
                 }
@@ -798,10 +791,10 @@ public class KafkaStreams implements AutoCloseable {
         }
 
         @Override
-        public void onBatchLoaded(final TopicPartition topicPartition, final String storeName, final TaskId taskId, final long batchEndOffset, final long batchSize, final long currentEndOffset) {
+        public void onBatchLoaded(final TopicPartition topicPartition, final String storeName, final TaskId taskId, final long lastBatchOffset, final long batchSize, final long lastChangelogOffset) {
             if (userStandbyListener != null) {
                 try {
-                    userStandbyListener.onBatchLoaded(topicPartition, storeName, taskId, batchEndOffset, batchSize, currentEndOffset);
+                    userStandbyListener.onBatchLoaded(topicPartition, storeName, taskId, lastBatchOffset, batchSize, lastChangelogOffset);
                 } catch (final Exception fatalUserException) {
                     throwOnFatalException(fatalUserException, topicPartition, storeName);
                 }
@@ -809,10 +802,10 @@ public class KafkaStreams implements AutoCloseable {
         }
 
         @Override
-        public void onUpdateSuspended(final TopicPartition topicPartition, final String storeName, final long storeOffset, final long currentEndOffset, final SuspendReason reason) {
+        public void onUpdateSuspended(final TopicPartition topicPartition, final String storeName, final long storeOffset, final long lastChangelogOffset, final SuspendReason reason) {
             if (userStandbyListener != null) {
                 try {
-                    userStandbyListener.onUpdateSuspended(topicPartition, storeName, storeOffset, currentEndOffset, reason);
+                    userStandbyListener.onUpdateSuspended(topicPartition, storeName, storeOffset, lastChangelogOffset, reason);
                 } catch (final Exception fatalUserException) {
                     throwOnFatalException(fatalUserException, topicPartition, storeName);
                 }
@@ -975,7 +968,7 @@ public class KafkaStreams implements AutoCloseable {
         final boolean hasGlobalTopology = topologyMetadata.hasGlobalTopology();
 
         try {
-            stateDirectory = new StateDirectory(applicationConfigs, time, topologyMetadata.hasPersistentStores(), topologyMetadata.hasNamedTopologies());
+            stateDirectory = new StateDirectory(applicationConfigs, time, topologyMetadata.hasPersistentStores());
             processId = stateDirectory.initializeProcessId();
         } catch (final ProcessorStateException fatal) {
             Utils.closeQuietly(stateDirectory, "streams state directory");
@@ -1029,14 +1022,16 @@ public class KafkaStreams implements AutoCloseable {
             parseHostInfo(applicationConfigs.getString(StreamsConfig.APPLICATION_SERVER_CONFIG)),
             logContext
         );
-        streamsUncaughtExceptionHandler = (throwable, skipThreadReplacement) -> handleStreamsUncaughtException(throwable, t -> SHUTDOWN_CLIENT, skipThreadReplacement);
+        streamsUncaughtExceptionHandler = throwable -> handleStreamsUncaughtException(throwable, t -> SHUTDOWN_CLIENT);
         delegatingStateRestoreListener = new DelegatingStateRestoreListener();
         delegatingStandbyUpdateListener = new DelegatingStandbyUpdateListener();
 
         totalCacheSize = totalCacheSize(applicationConfigs);
+        inputBufferMaxBytes = getInputBufferMaxBytes(applicationConfigs);
         final int numStreamThreads = topologyMetadata.numStreamThreads(applicationConfigs);
         final long cacheSizePerThread = cacheSizePerThread(numStreamThreads);
         final long maxUncommittedBytesPerThread = maxUncommittedBytesPerThread(numStreamThreads);
+        final long bufferSizePerThread = bufferSizePerThread(numStreamThreads);
 
         GlobalStreamThread.State globalThreadState = null;
         if (hasGlobalTopology) {
@@ -1052,7 +1047,7 @@ public class KafkaStreams implements AutoCloseable {
                 time,
                 globalThreadId,
                 delegatingStateRestoreListener,
-                exception -> handleStreamsUncaughtException(exception, t -> SHUTDOWN_CLIENT, false)
+                exception -> handleStreamsUncaughtException(exception, t -> SHUTDOWN_CLIENT)
             );
             globalThreadState = globalStreamThread.state();
         }
@@ -1069,7 +1064,7 @@ public class KafkaStreams implements AutoCloseable {
             globalStateStoreProvider,
             applicationConfigs::defaultInteractiveQueryIsolationLevel);
         for (int i = 1; i <= numStreamThreads; i++) {
-            createAndAddStreamThread(cacheSizePerThread, maxUncommittedBytesPerThread, i);
+            createAndAddStreamThread(cacheSizePerThread, maxUncommittedBytesPerThread, bufferSizePerThread, i);
         }
 
         stateDirCleaner = setupStateDirCleaner();
@@ -1079,9 +1074,6 @@ public class KafkaStreams implements AutoCloseable {
     private void throwIfUnsupportedFeatureIsUsedWithStreamsRebalanceProtocol() {
         if (applicationConfigs.isStreamsProtocolEnabled()) {
             log.info("Streams rebalance protocol enabled");
-            if (topologyMetadata.hasNamedTopologies()) {
-                throw new UnsupportedOperationException("Named topologies are not supported with the STREAMS protocol.");
-            }
             if (topologyMetadata.usesPatternSubscription()) {
                 throw new UnsupportedOperationException("Pattern subscriptions are not supported with the STREAMS protocol.");
             }
@@ -1094,6 +1086,7 @@ public class KafkaStreams implements AutoCloseable {
 
     private StreamThread createAndAddStreamThread(final long cacheSizePerThread,
                                                   final long maxUncommittedBytesPerThread,
+                                                  final long bufferSizePerThread,
                                                   final int threadIdx) {
         final StreamThread streamThread = StreamThread.create(
             topologyMetadata,
@@ -1107,6 +1100,7 @@ public class KafkaStreams implements AutoCloseable {
             streamsMetadataState,
             cacheSizePerThread,
             maxUncommittedBytesPerThread,
+            bufferSizePerThread,
             stateDirectory,
             delegatingStateRestoreListener,
             delegatingStandbyUpdateListener,
@@ -1154,13 +1148,14 @@ public class KafkaStreams implements AutoCloseable {
                 final int numLiveThreads = numLiveStreamThreads();
                 final long cacheSizePerThread = cacheSizePerThread(numLiveThreads + 1);
                 final long maxUncommittedBytesPerThread = maxUncommittedBytesPerThread(numLiveThreads + 1);
-                log.info("Adding StreamThread-{}, there will now be {} live threads and the new cache size per thread is {}",
-                         threadIdx, numLiveThreads + 1, cacheSizePerThread);
-                resizeThreadCache(cacheSizePerThread);
+                final long bufferSizePerThread = bufferSizePerThread(numLiveThreads + 1);
+                log.info("Adding StreamThread-{}, there will now be {} live threads and the new cache size/max buffer size per thread is {}/{}",
+                         threadIdx, numLiveThreads + 1, cacheSizePerThread, bufferSizePerThread);
+                resizeThreadCacheAndBufferMemory(cacheSizePerThread, bufferSizePerThread);
                 resizeMaxUncommittedBytes(maxUncommittedBytesPerThread);
                 // Creating thread should hold the lock in order to avoid duplicate thread index.
                 // If the duplicate index happen, the metadata of thread may be duplicate too.
-                streamThread = createAndAddStreamThread(cacheSizePerThread, maxUncommittedBytesPerThread, threadIdx);
+                streamThread = createAndAddStreamThread(cacheSizePerThread, maxUncommittedBytesPerThread, bufferSizePerThread, threadIdx);
             }
 
             synchronized (stateLock) {
@@ -1175,8 +1170,10 @@ public class KafkaStreams implements AutoCloseable {
                     streamThread.shutdown(GroupMembershipOperation.LEAVE_GROUP);
                     threads.remove(streamThread);
                     final long cacheSizePerThread = cacheSizePerThread(numLiveStreamThreads());
-                    log.info("Resizing thread cache due to terminating added thread, new cache size per thread is {}", cacheSizePerThread);
-                    resizeThreadCache(cacheSizePerThread);
+                    final long bufferSizePerThread = bufferSizePerThread(numLiveStreamThreads());
+                    log.info("Resizing thread cache/max buffer size due to terminating added thread, new cache size/max buffer size per thread is {}/{}",
+                        cacheSizePerThread, bufferSizePerThread);
+                    resizeThreadCacheAndBufferMemory(cacheSizePerThread, bufferSizePerThread);
                     resizeMaxUncommittedBytes(maxUncommittedBytesPerThread(numLiveStreamThreads()));
                     return Optional.empty();
                 }
@@ -1350,8 +1347,10 @@ public class KafkaStreams implements AutoCloseable {
                 }
             }
             final long cacheSizePerThread = cacheSizePerThread(numLiveStreamThreads());
-            log.info("Resizing thread cache due to thread removal, new cache size per thread is {}", cacheSizePerThread);
-            resizeThreadCache(cacheSizePerThread);
+            final long bufferSizePerThread = bufferSizePerThread(numLiveStreamThreads());
+            log.info("Resizing thread cache/max buffer size due to thread removal, new cache size/max buffer size per thread is {}/{}",
+                cacheSizePerThread, bufferSizePerThread);
+            resizeThreadCacheAndBufferMemory(cacheSizePerThread, bufferSizePerThread);
             resizeMaxUncommittedBytes(maxUncommittedBytesPerThread(numLiveStreamThreads()));
         }
 
@@ -1456,8 +1455,15 @@ public class KafkaStreams implements AutoCloseable {
         return divisor == 0 ? totalMax : totalMax / divisor;
     }
 
-    private void resizeThreadCache(final long cacheSizePerThread) {
-        processStreamThread(thread -> thread.resizeCache(cacheSizePerThread));
+    private long bufferSizePerThread(final int numStreamThreads) {
+        if (numStreamThreads == 0) {
+            return inputBufferMaxBytes;
+        }
+        return inputBufferMaxBytes / numStreamThreads;
+    }
+
+    private void resizeThreadCacheAndBufferMemory(final long cacheSizePerThread, final long bufferSizePerThread) {
+        processStreamThread(thread -> thread.resizeCacheAndBufferMemory(cacheSizePerThread, bufferSizePerThread));
         if (globalStreamThread != null) {
             globalStreamThread.resize(cacheSizePerThread);
         }
@@ -1637,8 +1643,6 @@ public class KafkaStreams implements AutoCloseable {
             );
 
             log.info("Shutting down {} stream threads", numStreamThreads);
-
-            topologyMetadata.wakeupThreads();
 
             numStreamThreads = processStreamThread(thread -> {
                 try {
@@ -1988,43 +1992,22 @@ public class KafkaStreams implements AutoCloseable {
      *  Note that pause() can be called before start() in order to start a KafkaStreams instance
      *  in a manner where the processing is paused as described, but the consumers are started up.
      */
-    @SuppressWarnings("deprecation")
     public void pause() {
-        if (topologyMetadata.hasNamedTopologies()) {
-            for (final NamedTopology namedTopology : topologyMetadata.allNamedTopologies()) {
-                topologyMetadata.pauseTopology(namedTopology.name());
-            }
-        } else {
-            topologyMetadata.pauseTopology(UNNAMED_TOPOLOGY);
-        }
+        topologyMetadata.pause();
     }
 
     /**
      * @return true when the KafkaStreams instance has its processing paused.
      */
-    @SuppressWarnings("deprecation")
     public boolean isPaused() {
-        if (topologyMetadata.hasNamedTopologies()) {
-            return topologyMetadata.allNamedTopologies().stream()
-                .map(NamedTopology::name)
-                .allMatch(topologyMetadata::isPaused);
-        } else {
-            return topologyMetadata.isPaused(UNNAMED_TOPOLOGY);
-        }
+        return topologyMetadata.isPaused();
     }
 
     /**
      * This method resumes processing for the KafkaStreams instance.
      */
-    @SuppressWarnings("deprecation")
     public void resume() {
-        if (topologyMetadata.hasNamedTopologies()) {
-            for (final NamedTopology namedTopology : topologyMetadata.allNamedTopologies()) {
-                topologyMetadata.resumeTopology(namedTopology.name());
-            }
-        } else {
-            topologyMetadata.resumeTopology(UNNAMED_TOPOLOGY);
-        }
+        topologyMetadata.resume();
         threads.forEach(StreamThread::signalResume);
     }
 
