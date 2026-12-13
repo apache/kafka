@@ -5306,7 +5306,7 @@ input-buffer-bytes-total
 </td>  
 <td>
 
-The total number of bytes accumulated by this task,
+The total size in bytes of this task's input buffer.
 </td>  
 <td>
 
@@ -5319,7 +5319,7 @@ cache-size-bytes-total
 </td>  
 <td>
 
-The cache size in bytes accumulated by this task.
+The total size in bytes of this task's cache.
 </td>  
 <td>
 

@@ -320,48 +320,12 @@ public class ShareGroupDLQRecordFetcher {
     }
 
     private long collectFromBatch(RecordBatch batch, long readFrom) {
-        if (!batch.isCompressed()) {
-            // No decompression risk to bound: the on-wire size already bounds what's in memory, so no
-            // cap applies (unlike the compressed cases below, capping this would reject legitimately
-            // large uncompressed records for no safety benefit).
-            return collectUncompressed(batch, readFrom);
-        }
-        if (batch.magic() >= RecordBatch.MAGIC_VALUE_V2) {
+        if (batch.isCompressed() && batch.magic() >= RecordBatch.MAGIC_VALUE_V2) {
             return collectFromCompressedBatch(asDefaultRecordBatch(batch), readFrom);
         }
-        // Legacy magic v0/v1 compressed batch, effectively unseen in practice: no bounded-buffer path
-        // available for that format, so fall back to the cumulative cap.
+        // Uncompressed batches need no decompression bound: the on-wire size already bounds what's in memory.
+        // Legacy magic v0/v1 compressed batches have no bounded-buffer path. Both use the cumulative collection cap.
         return collectWithCumulativeCap(batch, readFrom);
-    }
-
-    private long collectUncompressed(RecordBatch batch, long readFrom) {
-        long nextOffset = readFrom;
-        for (Record record : batch) {
-            // A fetch can return a batch whose base offset is below the requested offset, so skip
-            // any record at or before the read position to avoid re-processing and dragging
-            // nextOffset backwards.
-            if (record.offset() < readFrom) continue;
-            if (record.offset() > endOffset) return nextOffset;
-            long recordSize = record.sizeInBytes();
-            if (recordSize > maxDecompressedBytes) {
-                // This one record can never fit within maxDecompressedBytes, in this fetch or any other -
-                // exclude it permanently rather than leaving it for a retry that could never succeed.
-                nextOffset = Math.max(nextOffset, record.offset() + 1);
-                lastResolvedOffset = Math.max(lastResolvedOffset, record.offset());
-                continue;
-            }
-            if (collectedBytes + recordSize > maxDecompressedBytes) {
-                // Fits on its own, but not alongside what's already been collected this fetch - stop here
-                // and leave this record, and everything after it, untouched for a fresh fetch to attempt.
-                deferredRemainder = true;
-                return nextOffset;
-            }
-            recordMap.put(record.offset(), record);
-            collectedBytes += recordSize;
-            nextOffset = Math.max(nextOffset, record.offset() + 1); // never moves backwards
-            lastResolvedOffset = Math.max(lastResolvedOffset, record.offset());
-        }
-        return nextOffset;
     }
 
     /**
@@ -468,41 +432,48 @@ public class ShareGroupDLQRecordFetcher {
     }
 
     /**
-     * Fallback used only for legacy magic v0/v1 compressed batches (no bounded-buffer path available for
-     * that format - see {@link #asDefaultRecordBatch}): iterates records one at a time via {@link
-     * RecordBatch#streamingIterator}. Unlike {@link #collectFromCompressedBatch}, this does not prevent a
+     * Collects uncompressed batches and legacy magic v0/v1 compressed batches via {@link
+     * RecordBatch#streamingIterator}, applying a cumulative collection cap. For legacy compressed batches,
+     * no bounded-buffer path is available (see {@link #asDefaultRecordBatch}). Unlike
+     * {@link #collectFromCompressedBatch}, this does not prevent a
      * single oversized record's initial allocation before its size is known - it only decides, once a
      * record has already been decompressed, whether to keep it or discard it.
      */
     private long collectWithCumulativeCap(RecordBatch batch, long readFrom) {
+        try (var iterator = batch.streamingIterator(bufferSupplier)) {
+            return collectWithCumulativeCap(iterator, readFrom);
+        }
+    }
+
+    // The caller owns and closes the iterator.
+    private long collectWithCumulativeCap(CloseableIterator<Record> iterator, long readFrom) {
         long nextOffset = readFrom;
-        try (CloseableIterator<Record> iterator = batch.streamingIterator(bufferSupplier)) {
-            while (iterator.hasNext()) {
-                Record record = iterator.next();
-                if (record.offset() < readFrom) continue;
-                if (record.offset() > endOffset) return nextOffset;
+        while (iterator.hasNext()) {
+            Record record = iterator.next();
+            // A fetch can return a batch whose base offset is below the requested offset, so skip
+            // any record before the read position to avoid re-processing and dragging nextOffset backwards.
+            if (record.offset() < readFrom) continue;
+            if (record.offset() > endOffset) return nextOffset;
 
-                long recordSize = record.sizeInBytes();
-                if (recordSize > maxDecompressedBytes) {
-                    // This one record can never fit within maxDecompressedBytes, in this fetch or any
-                    // other - exclude it permanently rather than leaving it for a retry that could never
-                    // succeed.
-                    nextOffset = Math.max(nextOffset, record.offset() + 1);
-                    lastResolvedOffset = Math.max(lastResolvedOffset, record.offset());
-                    continue;
-                }
-                if (collectedBytes + recordSize > maxDecompressedBytes) {
-                    // Fits on its own, but not alongside what's already been collected this fetch - stop
-                    // here and leave it, and everything after it, untouched for a fresh fetch to attempt.
-                    deferredRemainder = true;
-                    return nextOffset;
-                }
-
-                recordMap.put(record.offset(), record);
-                collectedBytes += recordSize;
+            long recordSize = record.sizeInBytes();
+            if (recordSize > maxDecompressedBytes) {
+                // This one record can never fit within maxDecompressedBytes, in this fetch or any other -
+                // exclude it permanently rather than leaving it for a retry that could never succeed.
                 nextOffset = Math.max(nextOffset, record.offset() + 1);
                 lastResolvedOffset = Math.max(lastResolvedOffset, record.offset());
+                continue;
             }
+            if (collectedBytes + recordSize > maxDecompressedBytes) {
+                // Fits on its own, but not alongside what's already been collected this fetch - stop here
+                // and leave this record, and everything after it, untouched for a fresh fetch to attempt.
+                deferredRemainder = true;
+                return nextOffset;
+            }
+
+            recordMap.put(record.offset(), record);
+            collectedBytes += recordSize;
+            nextOffset = Math.max(nextOffset, record.offset() + 1); // never moves backwards
+            lastResolvedOffset = Math.max(lastResolvedOffset, record.offset());
         }
         return nextOffset;
     }

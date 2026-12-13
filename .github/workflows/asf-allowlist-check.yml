@@ -12,16 +12,32 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-# see kafka.consumer.ConsumerConfig for more details
 
-bootstrap.servers={{ source.bootstrap_servers(security_config.security_protocol) }}
+name: 'ASF Allowlist Check'
 
-{% if source_auto_offset_reset is defined and source_auto_offset_reset is not none %}
-auto.offset.reset={{ source_auto_offset_reset|default('latest') }}
-{% endif %}
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/**'
+  push:
+    branches:
+      - 'trunk'
 
-group.id={{ group_id|default('test-consumer-group') }}
+permissions:
+  contents: read
 
-{% if partition_assignment_strategy is defined and partition_assignment_strategy is not none %}
-partition.assignment.strategy={{ partition_assignment_strategy }}
-{% endif %}
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
+
+jobs:
+  asf-allowlist-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: 'false'
+      - uses: apache/infrastructure-actions/allowlist-check@main
+        with:
+          expiry-warning-days: '60'    # start warning two months ahead

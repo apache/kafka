@@ -14,11 +14,23 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+package org.apache.kafka.server.common;
 
-package org.apache.kafka.common.test.api;
+public final class MinInSyncReplicas {
 
-public enum AutoStart {
-    YES,
-    NO,
-    DEFAULT
+    private MinInSyncReplicas() {
+    }
+
+    /**
+     * min.insync.replicas has no upper bound, so it can be larger than the replica count. The broker, the controller
+     * and TopicCommand all use this effective value; keeping the rule in one place stops them from disagreeing on
+     * whether a partition is under or at min ISR.
+     *
+     * @param minInSyncReplicas the configured min.insync.replicas
+     * @param replicaCount      the number of replicas of the partition
+     * @return the lesser of the two
+     */
+    public static int effectiveMinIsr(int minInSyncReplicas, int replicaCount) {
+        return Math.min(minInSyncReplicas, replicaCount);
+    }
 }

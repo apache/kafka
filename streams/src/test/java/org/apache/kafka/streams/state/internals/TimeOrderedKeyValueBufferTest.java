@@ -73,9 +73,11 @@ import static org.apache.kafka.streams.state.internals.InMemoryTimeOrderedKeyVal
 import static org.apache.kafka.streams.state.internals.Utils.rawValueTimestampHeaders;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 public class TimeOrderedKeyValueBufferTest<B extends TimeOrderedKeyValueBuffer<String, String, Change<String>>> {
@@ -1739,5 +1741,19 @@ public class TimeOrderedKeyValueBufferTest<B extends TimeOrderedKeyValueBuffer<S
                 + Character.digit(hexString.charAt(i + 1), 16));
         }
         return data;
+    }
+
+    @ParameterizedTest
+    @MethodSource("parameters")
+    public void shouldRegisterStoreBeforeMarkingItOpen(final String testName, final Function<String, B> bufferSupplier) {
+        setup(testName, bufferSupplier);
+        final TimeOrderedKeyValueBuffer<String, String, Change<String>> buffer = bufferSupplier.apply(testName);
+        final MockInternalProcessorContext<?, ?> context = makeContext();
+        try {
+            assertFalse(StateStoreInitTestUtils.isOpenWhenRegistered(buffer, context));
+            assertTrue(buffer.isOpen());
+        } finally {
+            cleanup(context, buffer);
+        }
     }
 }
