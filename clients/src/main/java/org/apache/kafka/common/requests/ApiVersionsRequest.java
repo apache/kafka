@@ -103,6 +103,7 @@ public class ApiVersionsRequest extends AbstractRequest {
 
     private static final Pattern SOFTWARE_NAME_VERSION_PATTERN = Pattern.compile("[a-zA-Z0-9](?:[a-zA-Z0-9\\-.]*[a-zA-Z0-9])?");
     private static final Pattern FRAMEWORK_NAME_VERSION_ID_PATTERN = SOFTWARE_NAME_VERSION_PATTERN;
+    private static final int MAX_FRAMEWORK_NAME_VERSION_ID_LENGTH = 249;
 
     private final Short unsupportedRequestVersion;
 
@@ -143,14 +144,20 @@ public class ApiVersionsRequest extends AbstractRequest {
 
     public boolean isValid() {
         if (version() >= 6) {
-            // All the client framework information is optional, but if specified, it must match the pattern.
-            if (data.clientFrameworkName() != null && !FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(data.clientFrameworkName()).matches()) {
+            // All the client framework information is optional, but if specified, it must match the pattern and not exceed 249 characters.
+            if (data.clientFrameworkName() != null &&
+                (data.clientFrameworkName().length() > MAX_FRAMEWORK_NAME_VERSION_ID_LENGTH ||
+                    !FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(data.clientFrameworkName()).matches())) {
                 return false;
             }
-            if (data.clientFrameworkVersion() != null && !FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(data.clientFrameworkVersion()).matches()) {
+            if (data.clientFrameworkVersion() != null &&
+                (data.clientFrameworkVersion().length() > MAX_FRAMEWORK_NAME_VERSION_ID_LENGTH ||
+                    !FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(data.clientFrameworkVersion()).matches())) {
                 return false;
             }
-            if (data.clientFrameworkId() != null && !FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(data.clientFrameworkId()).matches()) {
+            if (data.clientFrameworkId() != null &&
+                (data.clientFrameworkId().length() > MAX_FRAMEWORK_NAME_VERSION_ID_LENGTH ||
+                    !FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(data.clientFrameworkId()).matches())) {
                 return false;
             }
         }

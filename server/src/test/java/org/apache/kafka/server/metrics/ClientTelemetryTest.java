@@ -38,7 +38,7 @@ public class ClientTelemetryTest {
 
     @BeforeEach
     public void setUp() {
-        clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin();
+        clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin(0);
     }
 
     @Test

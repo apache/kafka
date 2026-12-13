@@ -989,7 +989,7 @@ class DynamicBrokerConfigTest {
     val origProps = TestUtils.createBrokerConfig(brokerId, port = 8181)
     val config = KafkaConfig(origProps)
     val metrics = mock(classOf[Metrics])
-    val telemetryPlugin = new ClientTelemetryExporterPlugin()
+    val telemetryPlugin = new ClientTelemetryExporterPlugin(brokerId)
 
     config.dynamicConfig.initialize(Some(telemetryPlugin))
     val m = new DynamicMetricsReporters(brokerId, config, metrics, "clusterId")

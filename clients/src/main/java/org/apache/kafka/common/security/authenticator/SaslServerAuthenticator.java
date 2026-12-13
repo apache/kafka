@@ -596,7 +596,10 @@ public class SaslServerAuthenticator implements Authenticator {
             sendKafkaResponse(context, apiVersionsRequest.getErrorResponse(0, Errors.INVALID_REQUEST.exception()));
         else {
             metadataRegistry.registerClientInformation(new ClientInformation(apiVersionsRequest.data().clientSoftwareName(),
-                apiVersionsRequest.data().clientSoftwareVersion()));
+                apiVersionsRequest.data().clientSoftwareVersion(),
+                Optional.ofNullable(apiVersionsRequest.data().clientFrameworkName()),
+                Optional.ofNullable(apiVersionsRequest.data().clientFrameworkVersion()),
+                Optional.ofNullable(apiVersionsRequest.data().clientFrameworkId())));
             sendKafkaResponse(context, apiVersionSupplier.apply(apiVersionsRequest.version()));
             setSaslState(SaslState.HANDSHAKE_REQUEST);
         }

@@ -17,8 +17,11 @@
 
 package org.apache.kafka.server.telemetry;
 
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.annotation.InterfaceAudience;
 import org.apache.kafka.server.authorizer.AuthorizableRequestContext;
+
+import java.util.Optional;
 
 /**
  * {@code ClientTelemetryContext} provides context information for client telemetry requests,
@@ -48,4 +51,74 @@ public interface ClientTelemetryContext {
      * @return the client request context for the corresponding {@code PushTelemetryRequest} API call
      */
     AuthorizableRequestContext authorizableRequestContext();
+
+    /**
+     * Returns the client ID for the client request.
+     *
+     * @return the client ID for the corresponding {@code PushTelemetryRequest} API call
+     */
+    String clientId();
+
+    /**
+     * Returns the client instance ID for the client request.
+     *
+     * @return the client instance ID for the corresponding {@code PushTelemetryRequest} API call
+     */
+    Uuid clientInstanceId();
+
+    /**
+     * Returns the client software name for the client request, or "unknown" if not known.
+     *
+     * @return the client software name for the corresponding {@code PushTelemetryRequest} API call
+     */
+    String clientSoftwareName();
+
+    /**
+     * Returns the client software version for the client request, or "unknown" if not known.
+     *
+     * @return the client software version for the corresponding {@code PushTelemetryRequest} API call
+     */
+    String clientSoftwareVersion();
+
+    /**
+     * Returns the client framework name for the client request, if known.
+     *
+     * @return the client framework name for the corresponding {@code PushTelemetryRequest} API call
+     */
+    Optional<String> clientFrameworkName();
+
+    /**
+     * Returns the client framework version for the client request, if known.
+     *
+     * @return the client framework version for the corresponding {@code PushTelemetryRequest} API call
+     */
+    Optional<String> clientFrameworkVersion();
+
+    /**
+     * Returns the client framework ID for the client request, if known.
+     *
+     * @return the client framework ID for the corresponding {@code PushTelemetryRequest} API call
+     */
+    Optional<String> clientFrameworkId();
+
+    /**
+     * Returns the client connection's source address for the client request.
+     *
+     * @return the client connection's source address for the corresponding {@code PushTelemetryRequest} API call
+     */
+    String clientSourceAddress();
+
+    /**
+     * Returns the client connection's source port for the client request.
+     *
+     * @return the client connection's source port for the corresponding {@code PushTelemetryRequest} API call
+     */
+    int clientSourcePort();
+
+    /**
+     * Returns the receiving broker's node ID for the client request.
+     *
+     * @return the receiving broker's node ID for the corresponding {@code PushTelemetryRequest} API call
+     */
+    int nodeId();
 }

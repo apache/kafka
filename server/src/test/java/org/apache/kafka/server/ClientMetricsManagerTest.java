@@ -96,7 +96,7 @@ public class ClientMetricsManagerTest {
     public void setUp() {
         time = new MockTime();
         kafkaMetrics = new Metrics();
-        clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin();
+        clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin(0);
         clientMetricsManager = new ClientMetricsManager(clientTelemetryExporterPlugin, 100, time, 100, kafkaMetrics);
     }
 

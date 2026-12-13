@@ -33,10 +33,12 @@ import java.util.concurrent.ConcurrentHashMap;
 @SuppressWarnings({"deprecation", "overloads", "removal"})
 public class ClientTelemetryExporterPlugin {
 
+    private final int nodeId;
     private final Map<String, ClientTelemetryReceiver> receivers;
     private final Map<String, ClientTelemetryExporter> exporters;
 
-    public ClientTelemetryExporterPlugin() {
+    public ClientTelemetryExporterPlugin(int nodeId) {
+        this.nodeId = nodeId;
         this.receivers = new ConcurrentHashMap<>();
         this.exporters = new ConcurrentHashMap<>();
     }
@@ -58,12 +60,12 @@ public class ClientTelemetryExporterPlugin {
         exporters.remove(name);
     }
 
-    public DefaultClientTelemetryPayload getPayLoad(PushTelemetryRequest request, Uuid clientInstanceId, int maxDecompressedBytes) {
+    public DefaultClientTelemetryPayload getPayload(PushTelemetryRequest request, Uuid clientInstanceId, int maxDecompressedBytes) {
         return new DefaultClientTelemetryPayload(request, clientInstanceId, maxDecompressedBytes);
     }
 
     public void exportMetrics(RequestContext context, PushTelemetryRequest request, Uuid clientInstanceId, int pushIntervalMs, int maxDecompressedBytes) {
-        DefaultClientTelemetryPayload payload = getPayLoad(request, clientInstanceId, maxDecompressedBytes);
+        DefaultClientTelemetryPayload payload = getPayload(request, clientInstanceId, maxDecompressedBytes);
 
         // Export to deprecated receivers
         for (ClientTelemetryReceiver receiver : receivers.values()) {
@@ -72,7 +74,19 @@ public class ClientTelemetryExporterPlugin {
 
         // Export to new exporters with push interval context
         if (!exporters.isEmpty()) {
-            DefaultClientTelemetryContext telemetryContext = new DefaultClientTelemetryContext(pushIntervalMs, context);
+            DefaultClientTelemetryContext telemetryContext = new DefaultClientTelemetryContext(pushIntervalMs,
+                context,
+                context.clientId(),
+                clientInstanceId,
+                context.clientInformation.softwareName(),
+                context.clientInformation.softwareVersion(),
+                context.clientInformation.frameworkName(),
+                context.clientInformation.frameworkVersion(),
+                context.clientInformation.frameworkId(),
+                context.clientAddress.getHostAddress(),
+                context.clientPort.orElse(0),
+                nodeId
+                );
             for (ClientTelemetryExporter exporter : exporters.values()) {
                 exporter.exportMetrics(telemetryContext, payload);
             }

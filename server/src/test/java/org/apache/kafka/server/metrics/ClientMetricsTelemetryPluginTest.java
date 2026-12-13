@@ -44,7 +44,7 @@ public class ClientMetricsTelemetryPluginTest {
     public void setUp() {
         telemetryReceiver = new TestClientMetricsReceiver();
         telemetryExporter = new TestClientTelemetryExporter();
-        clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin();
+        clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin(0);
     }
 
     @Test
