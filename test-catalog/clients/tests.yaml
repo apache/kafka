@@ -4902,6 +4902,7 @@ org.apache.kafka.common.requests.ApiVersionsResponseTest:
 - shouldReturnAllKeysWhenThrottleMsIsDefaultThrottle
 - testAlterV0Features
 - testBrokerApisAreEnabled
+- testFallbackVersionIsSupported
 - testIntersect
 org.apache.kafka.common.requests.BrokerRegistrationRequestTest:
 - testAlterFeaturesWithMinVersion0BeforeV4
