@@ -54,6 +54,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Properties;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -340,6 +341,92 @@ public class CogroupedKStreamImplTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    public void shouldInsertRepartitionsTopicForEachUpstreamKeyModification(final boolean withHeaders) {
+        setup(withHeaders);
+        final StreamsBuilder builder = new StreamsBuilder();
+
+        final KStream<String, String> stream1 = builder.stream("one", stringConsumed);
+        final KStream<String, String> stream2 = builder.stream("two", stringConsumed);
+        final KStream<String, String> stream3 = builder.stream("three", stringConsumed);
+
+        final KGroupedStream<String, String> groupedOne = stream1.map((k, v) -> new KeyValue<>(v, k)).groupByKey();
+        final KGroupedStream<String, String> groupedTwo = stream2.map((k, v) -> new KeyValue<>(v, k)).groupByKey(Grouped.as("repartition-test"));
+        final KGroupedStream<String, String> groupedThree = stream3.map((k, v) -> new KeyValue<>(v, k)).groupByKey();
+
+        final KTable<String, String> customers = groupedOne
+                .cogroup(STRING_AGGREGATOR)
+                .cogroup(groupedTwo, STRING_AGGREGATOR)
+                .cogroup(groupedThree, STRING_AGGREGATOR)
+                .aggregate(STRING_INITIALIZER);
+
+        customers.toStream().to(OUTPUT);
+
+        final String topologyDescription = builder.build().describe().toString();
+
+        assertEquals(
+                "Topologies:\n" +
+                        "   Sub-topology: 0\n" +
+                        "    Source: KSTREAM-SOURCE-0000000000 (topics: [one])\n" +
+                        "      --> KSTREAM-MAP-0000000003\n" +
+                        "    Processor: KSTREAM-MAP-0000000003 (stores: [])\n" +
+                        "      --> COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006-repartition-filter\n" +
+                        "      <-- KSTREAM-SOURCE-0000000000\n" +
+                        "    Processor: COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006-repartition-filter (stores: [])\n" +
+                        "      --> COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006-repartition-sink\n" +
+                        "      <-- KSTREAM-MAP-0000000003\n" +
+                        "    Sink: COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006-repartition-sink (topic: COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006-repartition)\n" +
+                        "      <-- COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006-repartition-filter\n\n" +
+                        "  Sub-topology: 1\n" +
+                        "    Source: KSTREAM-SOURCE-0000000001 (topics: [two])\n" +
+                        "      --> KSTREAM-MAP-0000000004\n" +
+                        "    Processor: KSTREAM-MAP-0000000004 (stores: [])\n" +
+                        "      --> repartition-test-repartition-filter\n" +
+                        "      <-- KSTREAM-SOURCE-0000000001\n" +
+                        "    Processor: repartition-test-repartition-filter (stores: [])\n" +
+                        "      --> repartition-test-repartition-sink\n" +
+                        "      <-- KSTREAM-MAP-0000000004\n" +
+                        "    Sink: repartition-test-repartition-sink (topic: repartition-test-repartition)\n" +
+                        "      <-- repartition-test-repartition-filter\n\n" +
+                        "  Sub-topology: 2\n" +
+                        "    Source: KSTREAM-SOURCE-0000000002 (topics: [three])\n" +
+                        "      --> KSTREAM-MAP-0000000005\n" +
+                        "    Processor: KSTREAM-MAP-0000000005 (stores: [])\n" +
+                        "      --> COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006-1-repartition-filter\n" +
+                        "      <-- KSTREAM-SOURCE-0000000002\n" +
+                        "    Processor: COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006-1-repartition-filter (stores: [])\n" +
+                        "      --> COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006-1-repartition-sink\n" +
+                        "      <-- KSTREAM-MAP-0000000005\n" +
+                        "    Sink: COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006-1-repartition-sink (topic: COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006-1-repartition)\n" +
+                        "      <-- COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006-1-repartition-filter\n\n" +
+                        "  Sub-topology: 3\n" +
+                        "    Source: COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006-1-repartition-source (topics: [COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006-1-repartition])\n" +
+                        "      --> COGROUPKSTREAM-AGGREGATE-0000000018\n" +
+                        "    Source: COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006-repartition-source (topics: [COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006-repartition])\n" +
+                        "      --> COGROUPKSTREAM-AGGREGATE-0000000016\n" +
+                        "    Source: repartition-test-repartition-source (topics: [repartition-test-repartition])\n" +
+                        "      --> COGROUPKSTREAM-AGGREGATE-0000000017\n" +
+                        "    Processor: COGROUPKSTREAM-AGGREGATE-0000000016 (stores: [COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006])\n" +
+                        "      --> COGROUPKSTREAM-MERGE-0000000019\n" +
+                        "      <-- COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006-repartition-source\n" +
+                        "    Processor: COGROUPKSTREAM-AGGREGATE-0000000017 (stores: [COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006])\n" +
+                        "      --> COGROUPKSTREAM-MERGE-0000000019\n" +
+                        "      <-- repartition-test-repartition-source\n" +
+                        "    Processor: COGROUPKSTREAM-AGGREGATE-0000000018 (stores: [COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006])\n" +
+                        "      --> COGROUPKSTREAM-MERGE-0000000019\n" +
+                        "      <-- COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000006-1-repartition-source\n" +
+                        "    Processor: COGROUPKSTREAM-MERGE-0000000019 (stores: [])\n" +
+                        "      --> KTABLE-TOSTREAM-0000000020\n" +
+                        "      <-- COGROUPKSTREAM-AGGREGATE-0000000016, COGROUPKSTREAM-AGGREGATE-0000000017, COGROUPKSTREAM-AGGREGATE-0000000018\n" +
+                        "    Processor: KTABLE-TOSTREAM-0000000020 (stores: [])\n" +
+                        "      --> KSTREAM-SINK-0000000021\n" +
+                        "      <-- COGROUPKSTREAM-MERGE-0000000019\n" +
+                        "    Sink: KSTREAM-SINK-0000000021 (topic: output)\n" +
+                        "      <-- KTABLE-TOSTREAM-0000000020\n\n",
+                topologyDescription);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     public void shouldInsertRepartitionsTopicForUpstreamKeyModificationWithGroupedReusedInSameCogroups(final boolean withHeaders) {
         setup(withHeaders);
         final StreamsBuilder builder = new StreamsBuilder();
@@ -495,6 +582,60 @@ public class CogroupedKStreamImplTest {
                         "      <-- KTABLE-TOSTREAM-0000000017\n" +
                         "    Sink: KSTREAM-SINK-0000000020 (topic: OUTPUT2)\n" +
                         "      <-- KTABLE-TOSTREAM-0000000019\n\n",
+                topologyDescription);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void shouldInsertRepartitionsTopicForUpstreamKeyModificationGroupedTwiceInSameCogroupWithOptimization(final boolean withHeaders) {
+        setup(withHeaders);
+        props.setProperty(StreamsConfig.TOPOLOGY_OPTIMIZATION_CONFIG, StreamsConfig.OPTIMIZE);
+        final StreamsBuilder builder = new StreamsBuilder();
+
+        final KStream<String, String> mapped = builder.stream("one", stringConsumed).map((k, v) -> new KeyValue<>(v, k));
+
+        final KGroupedStream<String, String> groupedOne = mapped.groupByKey();
+        final KGroupedStream<String, String> groupedTwo = mapped.groupByKey();
+
+        final KTable<String, String> customers = groupedOne
+                .cogroup(STRING_AGGREGATOR)
+                .cogroup(groupedTwo, STRING_AGGREGATOR)
+                .aggregate(STRING_INITIALIZER, Materialized.as("store"));
+
+        customers.toStream().to(OUTPUT);
+
+        final String topologyDescription = builder.build(props).describe().toString();
+
+        assertEquals(
+                "Topologies:\n" +
+                        "   Sub-topology: 0\n" +
+                        "    Source: KSTREAM-SOURCE-0000000000 (topics: [one])\n" +
+                        "      --> KSTREAM-MAP-0000000001\n" +
+                        "    Processor: KSTREAM-MAP-0000000001 (stores: [])\n" +
+                        "      --> store-repartition-filter\n" +
+                        "      <-- KSTREAM-SOURCE-0000000000\n" +
+                        "    Processor: store-repartition-filter (stores: [])\n" +
+                        "      --> store-repartition-sink\n" +
+                        "      <-- KSTREAM-MAP-0000000001\n" +
+                        "    Sink: store-repartition-sink (topic: store-repartition)\n" +
+                        "      <-- store-repartition-filter\n\n" +
+                        "  Sub-topology: 1\n" +
+                        "    Source: store-repartition-source (topics: [store-repartition])\n" +
+                        "      --> COGROUPKSTREAM-AGGREGATE-0000000008, COGROUPKSTREAM-AGGREGATE-0000000009\n" +
+                        "    Processor: COGROUPKSTREAM-AGGREGATE-0000000008 (stores: [store])\n" +
+                        "      --> COGROUPKSTREAM-MERGE-0000000010\n" +
+                        "      <-- store-repartition-source\n" +
+                        "    Processor: COGROUPKSTREAM-AGGREGATE-0000000009 (stores: [store])\n" +
+                        "      --> COGROUPKSTREAM-MERGE-0000000010\n" +
+                        "      <-- store-repartition-source\n" +
+                        "    Processor: COGROUPKSTREAM-MERGE-0000000010 (stores: [])\n" +
+                        "      --> KTABLE-TOSTREAM-0000000011\n" +
+                        "      <-- COGROUPKSTREAM-AGGREGATE-0000000008, COGROUPKSTREAM-AGGREGATE-0000000009\n" +
+                        "    Processor: KTABLE-TOSTREAM-0000000011 (stores: [])\n" +
+                        "      --> KSTREAM-SINK-0000000012\n" +
+                        "      <-- COGROUPKSTREAM-MERGE-0000000010\n" +
+                        "    Sink: KSTREAM-SINK-0000000012 (topic: output)\n" +
+                        "      <-- KTABLE-TOSTREAM-0000000011\n\n",
                 topologyDescription);
     }
 
@@ -889,6 +1030,71 @@ public class CogroupedKStreamImplTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    public void shouldInsertRepartitionsTopicForCogroupExtendedAfterAggregate(final boolean withHeaders) {
+        setup(withHeaders);
+        final StreamsBuilder builder = new StreamsBuilder();
+
+        final KStream<String, String> stream1 = builder.stream("one", stringConsumed);
+        final KStream<String, String> stream2 = builder.stream("two", stringConsumed);
+
+        final KGroupedStream<String, String> groupedOne = stream1.map((k, v) -> new KeyValue<>(v, k)).groupByKey();
+        final KGroupedStream<String, String> groupedTwo = stream2.map((k, v) -> new KeyValue<>(v, k)).groupByKey();
+
+        final CogroupedKStream<String, String> cogrouped = groupedOne.cogroup(STRING_AGGREGATOR);
+        cogrouped.aggregate(STRING_INITIALIZER, Materialized.as("store-one"));
+        cogrouped.cogroup(groupedTwo, STRING_AGGREGATOR).aggregate(STRING_INITIALIZER, Materialized.as("store-two"));
+
+        final String topologyDescription = builder.build().describe().toString();
+
+        assertEquals(
+                "Topologies:\n" +
+                        "   Sub-topology: 0\n" +
+                        "    Source: KSTREAM-SOURCE-0000000000 (topics: [one])\n" +
+                        "      --> KSTREAM-MAP-0000000002\n" +
+                        "    Processor: KSTREAM-MAP-0000000002 (stores: [])\n" +
+                        "      --> store-one-repartition-filter\n" +
+                        "      <-- KSTREAM-SOURCE-0000000000\n" +
+                        "    Processor: store-one-repartition-filter (stores: [])\n" +
+                        "      --> store-one-repartition-sink\n" +
+                        "      <-- KSTREAM-MAP-0000000002\n" +
+                        "    Sink: store-one-repartition-sink (topic: store-one-repartition)\n" +
+                        "      <-- store-one-repartition-filter\n\n" +
+                        "  Sub-topology: 1\n" +
+                        "    Source: KSTREAM-SOURCE-0000000001 (topics: [two])\n" +
+                        "      --> KSTREAM-MAP-0000000003\n" +
+                        "    Processor: KSTREAM-MAP-0000000003 (stores: [])\n" +
+                        "      --> store-two-repartition-filter\n" +
+                        "      <-- KSTREAM-SOURCE-0000000001\n" +
+                        "    Processor: store-two-repartition-filter (stores: [])\n" +
+                        "      --> store-two-repartition-sink\n" +
+                        "      <-- KSTREAM-MAP-0000000003\n" +
+                        "    Sink: store-two-repartition-sink (topic: store-two-repartition)\n" +
+                        "      <-- store-two-repartition-filter\n\n" +
+                        "  Sub-topology: 2\n" +
+                        "    Source: store-one-repartition-source (topics: [store-one-repartition])\n" +
+                        "      --> COGROUPKSTREAM-AGGREGATE-0000000007, COGROUPKSTREAM-AGGREGATE-0000000015\n" +
+                        "    Source: store-two-repartition-source (topics: [store-two-repartition])\n" +
+                        "      --> COGROUPKSTREAM-AGGREGATE-0000000016\n" +
+                        "    Processor: COGROUPKSTREAM-AGGREGATE-0000000007 (stores: [store-one])\n" +
+                        "      --> COGROUPKSTREAM-MERGE-0000000008\n" +
+                        "      <-- store-one-repartition-source\n" +
+                        "    Processor: COGROUPKSTREAM-AGGREGATE-0000000015 (stores: [store-two])\n" +
+                        "      --> COGROUPKSTREAM-MERGE-0000000017\n" +
+                        "      <-- store-one-repartition-source\n" +
+                        "    Processor: COGROUPKSTREAM-AGGREGATE-0000000016 (stores: [store-two])\n" +
+                        "      --> COGROUPKSTREAM-MERGE-0000000017\n" +
+                        "      <-- store-two-repartition-source\n" +
+                        "    Processor: COGROUPKSTREAM-MERGE-0000000008 (stores: [])\n" +
+                        "      --> none\n" +
+                        "      <-- COGROUPKSTREAM-AGGREGATE-0000000007\n" +
+                        "    Processor: COGROUPKSTREAM-MERGE-0000000017 (stores: [])\n" +
+                        "      --> none\n" +
+                        "      <-- COGROUPKSTREAM-AGGREGATE-0000000015, COGROUPKSTREAM-AGGREGATE-0000000016\n\n",
+                topologyDescription);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     public void shouldCogroupAndAggregateSingleKStreams(final boolean withHeaders) {
         setup(withHeaders);
         final StreamsBuilder builder = new StreamsBuilder();
@@ -1049,6 +1255,55 @@ public class CogroupedKStreamImplTest {
             assertOutputKeyValueTimestamp(testOutputTopic, "k2", "AABBB", 500);
             assertOutputKeyValueTimestamp(testOutputTopic, "k1", "AABB", 500);
             assertOutputKeyValueTimestamp(testOutputTopic, "k2", "AABBBB", 500);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void shouldCogroupAndAggregateTwoRepartitionedKStreamsWithOptimization(final boolean withHeaders) {
+        setup(withHeaders);
+        props.setProperty(StreamsConfig.TOPOLOGY_OPTIMIZATION_CONFIG, StreamsConfig.OPTIMIZE);
+        final StreamsBuilder builder = new StreamsBuilder();
+        final KStream<String, String> stream1 = builder.stream("one", stringConsumed);
+        final KStream<String, String> stream2 = builder.stream("two", stringConsumed);
+
+        final KGroupedStream<String, String> grouped1 = stream1.map((k, v) -> new KeyValue<>(v, k)).groupByKey();
+        final KGroupedStream<String, String> grouped2 = stream2.map((k, v) -> new KeyValue<>(v, k)).groupByKey();
+
+        final KTable<String, String> customers = grouped1
+            .cogroup(STRING_AGGREGATOR)
+            .cogroup(grouped2, STRING_AGGREGATOR)
+            .aggregate(STRING_INITIALIZER, Materialized.as("store"));
+
+        customers.toStream().to(OUTPUT);
+
+        try (final TopologyTestDriver driver = new TopologyTestDriverBuilder(builder.build(props)).withConfig(props).build()) {
+            final TestInputTopic<String, String> testInputTopic =
+                driver.createInputTopic("one", new StringSerializer(), new StringSerializer());
+            final TestInputTopic<String, String> testInputTopic2 =
+                driver.createInputTopic("two", new StringSerializer(), new StringSerializer());
+            final TestOutputTopic<String, String> testOutputTopic =
+                driver.createOutputTopic(OUTPUT, new StringDeserializer(), new StringDeserializer());
+
+            testInputTopic.pipeInput("A", "k1", 0L);
+            testInputTopic2.pipeInput("B", "k1", 1L);
+            testInputTopic.pipeInput("A", "k2", 2L);
+            testInputTopic2.pipeInput("B", "k2", 3L);
+
+            assertOutputKeyValueTimestamp(testOutputTopic, "k1", "A", 0);
+            assertOutputKeyValueTimestamp(testOutputTopic, "k1", "AB", 1);
+            assertOutputKeyValueTimestamp(testOutputTopic, "k2", "A", 2);
+            assertOutputKeyValueTimestamp(testOutputTopic, "k2", "AB", 3);
+            assertTrue(testOutputTopic.isEmpty());
+
+            final String applicationId = props.getProperty(StreamsConfig.APPLICATION_ID_CONFIG);
+            assertEquals(
+                Set.of(
+                    OUTPUT,
+                    applicationId + "-store-changelog",
+                    applicationId + "-store-repartition",
+                    applicationId + "-store-1-repartition"),
+                driver.producedTopicNames());
         }
     }
 

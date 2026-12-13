@@ -208,19 +208,30 @@ class CogroupedStreamAggregateBuilder<K, VOut> {
     private void processRepartitions(final Map<KGroupedStreamImpl<K, ?>, Aggregator<? super K, ? super Object, VOut>> groupPatterns,
                                      final String storeName,
                                      final String queryableName) {
+        int repartitionsNamedAfterStore = 0;
         for (final KGroupedStreamImpl<K, ?> repartitionReqs : groupPatterns.keySet()) {
 
             if (repartitionReqs.repartitionRequired) {
 
                 final OptimizableRepartitionNodeBuilder<K, ?> repartitionNodeBuilder = optimizableRepartitionNodeBuilder();
+                final boolean isNewRepartition = !parentNodes.containsKey(repartitionReqs);
 
-                final String repartitionNamePrefix = repartitionReqs.userProvidedRepartitionTopicName != null ?
-                    repartitionReqs.userProvidedRepartitionTopicName : storeName;
+                final String repartitionNamePrefix;
+                if (repartitionReqs.userProvidedRepartitionTopicName != null) {
+                    repartitionNamePrefix = repartitionReqs.userProvidedRepartitionTopicName;
+                } else {
+                    // inputs without a Grouped name are named after the store; the first keeps the bare
+                    // store name, so existing topic names do not change
+                    repartitionNamePrefix = repartitionsNamedAfterStore == 0 ? storeName : storeName + "-" + repartitionsNamedAfterStore;
+                    if (isNewRepartition) {
+                        repartitionsNamedAfterStore++;
+                    }
+                }
 
                 final boolean isRepartitionTopicNameProvidedByUser = repartitionReqs.userProvidedRepartitionTopicName != null || queryableName != null;
 
                 createRepartitionSource(repartitionNamePrefix, repartitionNodeBuilder, repartitionReqs.keySerde, repartitionReqs.valueSerde, isRepartitionTopicNameProvidedByUser);
-                if (!parentNodes.containsKey(repartitionReqs)) {
+                if (isNewRepartition) {
                     final GraphNode repartitionNode = repartitionNodeBuilder.build();
                     builder.addGraphNode(repartitionReqs.graphNode, repartitionNode);
                     parentNodes.put(repartitionReqs, repartitionNode);
