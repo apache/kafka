@@ -130,13 +130,11 @@ JUnit runs `@BeforeAll` methods once before the first test in the class and
 For each generated test invocation we have the following lifecycle:
 
 * Test class is instantiated
-* Kafka Cluster is started (if auto-start is enabled)
+* Kafka Cluster is started
 * Non-static `@BeforeEach` methods are called
 * Test method is invoked
 * Kafka Cluster is stopped
 * Non-static `@AfterEach` methods are called
-
-Auto-start is enabled by default. For `@ClusterTest`, `AutoStart.YES` enables it, `AutoStart.NO` disables it, and `AutoStart.DEFAULT` uses `@ClusterTestDefaults` (`autoStart = true` by default).
 
 `@BeforeEach` methods give an opportunity to set up additional test dependencies 
 after the cluster has started but before the test method is run.

@@ -835,12 +835,15 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
             s += "%s=%s\n" % (k, str(configs[k]))
         return s
 
+    def runs_native(self, node):
+        return self.context.globals.get("kafka_mode", "") == "native" and get_version(node) == DEV_BRANCH
+
     def start_cmd(self, node):
         """
         To bring up kafka using native image, pass following in ducktape options
         --globals '{"kafka_mode": "native"}'
         """
-        kafka_mode = self.context.globals.get("kafka_mode", "")
+        kafka_mode = "native" if self.runs_native(node) else "jvm"
         cmd = f"export KAFKA_MODE={kafka_mode}; "
         cmd += "export JMX_PORT=%d; " % self.jmx_port
         cmd += "export KAFKA_LOG4J_OPTS=\"%s%s\"; " % (get_log4j_config_param(node), os.path.join(self.PERSISTENT_ROOT, get_log4j_config(node)))
@@ -992,8 +995,7 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
     def pids(self, node):
         """Return process ids associated with running processes on the given node."""
         try:
-            kafka_mode = self.context.globals.get("kafka_mode", "")
-            if kafka_mode == "native":
+            if self.runs_native(node):
                 return [int(pid) for pid in node.account.ssh_capture(f"pgrep {self.java_class_name()}", allow_fail=True)]
             return node.account.java_pids(self.java_class_name())
         except (RemoteCommandError, ValueError) as e:
