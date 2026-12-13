@@ -283,12 +283,15 @@ def command_release_blog():
 
     # prepare the update of downloads.md
     downloads_section = templates.downloads_section(release_version_num, previous_release_version_num, release_date) + "\n"
-    supported_releases_heading = re.search("^## Supported releases\\n+", downloads, re.MULTILINE)
-    if supported_releases_heading is None:
+    # the supported releases section ends at the next "## " heading or at the end of the file
+    supported_releases = re.search("^## Supported releases\\n+(.*?)(?=^## |\\Z)", downloads, re.MULTILINE | re.DOTALL)
+    if supported_releases is None:
         fail(f"Could not find the 'Supported releases' heading in {downloads_path}")
-    insert_at = supported_releases_heading.end()
-    for heading in re.finditer("^### ([0-9]+\\.[0-9]+\\.[0-9]+)$", downloads, re.MULTILINE):
-        if heading.start() >= supported_releases_heading.end() and version_key(heading.group(1)) < version_key(release_version_num):
+    section_start, section_end = supported_releases.span(1)
+    # insert before the first release with a lower version in the section, or at the end of the section
+    insert_at = section_end
+    for heading in re.compile("^### ([0-9]+\\.[0-9]+\\.[0-9]+)$", re.MULTILINE).finditer(downloads, section_start, section_end):
+        if version_key(heading.group(1)) < version_key(release_version_num):
             insert_at = heading.start()
             break
     downloads = downloads[:insert_at] + downloads_section + downloads[insert_at:]
