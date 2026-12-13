@@ -231,6 +231,24 @@ class DockerSanityTest(unittest.TestCase):
 
         return errors
 
+    def compression_flow(self):
+        errors = []
+        bootstrap_config = ["--bootstrap-server", "localhost:9092"]
+        for codec in constants.COMPRESSION_TYPES:
+            print(f"Running {constants.COMPRESSION_TESTS} for {codec}")
+            topic = f"{constants.COMPRESSION_TOPIC}-{codec}"
+            value = f"message-{codec}"
+            try:
+                self.assertTrue(self.create_topic(topic, bootstrap_config))
+                producer_config = bootstrap_config + ["--compression-codec", codec]
+                self.produce_message(topic, producer_config, "key", value)
+                message = self.consume_message(topic, bootstrap_config)
+                self.assertEqual(message, f"key:{value}")
+            except (AssertionError, subprocess.CalledProcessError) as e:
+                errors.append(f"{constants.COMPRESSION_ERROR_PREFIX} [{codec}] {e}")
+
+        return errors
+
     def broker_restart_flow(self):
         print(f"Running {constants.BROKER_RESTART_TESTS}")
         errors = []
@@ -289,6 +307,11 @@ class DockerSanityTest(unittest.TestCase):
             total_errors.extend(self.secure_flow('localhost:9095', constants.SASL_CLIENT_CONFIG, constants.SASL_FLOW_TESTS, constants.SASL_ERROR_PREFIX, constants.SASL_TOPIC))
         except Exception as e:
             print(constants.SASL_ERROR_PREFIX, str(e))
+            total_errors.append(str(e))
+        try:
+            total_errors.extend(self.compression_flow())
+        except Exception as e:
+            print(constants.COMPRESSION_ERROR_PREFIX, str(e))
             total_errors.append(str(e))
         try:
             total_errors.extend(self.broker_restart_flow())
