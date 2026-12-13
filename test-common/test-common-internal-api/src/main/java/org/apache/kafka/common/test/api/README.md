@@ -126,7 +126,7 @@ For each generated test invocation we have the following lifecycle:
 
 * Static `@BeforeAll` methods are called
 * Test class is instantiated
-* Kafka Cluster is started (if autoStart=true)
+* Kafka Cluster is started
 * Non-static `@BeforeEach` methods are called
 * Test method is invoked
 * Kafka Cluster is stopped

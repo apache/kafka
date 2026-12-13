@@ -62,7 +62,6 @@ public class ClusterConfigTest {
                 .setBrokers(3)
                 .setControllers(2)
                 .setDisksPerBroker(1)
-                .setAutoStart(true)
                 .setTags(List.of("name", "Generated Test"))
                 .setBrokerSecurityProtocol(SecurityProtocol.PLAINTEXT)
                 .setBrokerListenerName(ListenerName.normalised("EXTERNAL"))
