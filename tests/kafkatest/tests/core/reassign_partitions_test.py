@@ -137,10 +137,17 @@ class ReassignPartitionsTest(ProduceConsumeValidateTest):
         # latter is more robust.
         time.sleep(12)
 
+    @cluster(num_nodes=7)
+    @matrix(
+        bounce_brokers=[True, False],
+        reassign_from_offset_zero=[True],
+        metadata_quorum=[quorum.isolated_kraft],
+        group_protocol=consumer_group.all_group_protocols
+    )
     @cluster(num_nodes=8)
     @matrix(
         bounce_brokers=[True, False],
-        reassign_from_offset_zero=[True, False],
+        reassign_from_offset_zero=[False],
         metadata_quorum=[quorum.isolated_kraft],
         group_protocol=consumer_group.all_group_protocols
     )

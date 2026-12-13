@@ -44,7 +44,7 @@ class StreamsBrokerDownResilience(BaseStreamsTest):
         # do not start kafka
         pass
 
-    @cluster(num_nodes=7)
+    @cluster(num_nodes=6)
     @matrix(metadata_quorum=[quorum.combined_kraft],
             group_protocol=["classic", "streams"])
     def test_streams_resilient_to_broker_down(self, metadata_quorum, group_protocol):
@@ -82,7 +82,7 @@ class StreamsBrokerDownResilience(BaseStreamsTest):
 
         self.kafka.stop()
 
-    @cluster(num_nodes=7)
+    @cluster(num_nodes=6)
     @matrix(metadata_quorum=[quorum.combined_kraft],
             group_protocol=["classic", "streams"])
     def test_streams_runs_with_broker_down_initially(self, metadata_quorum, group_protocol):
@@ -153,7 +153,7 @@ class StreamsBrokerDownResilience(BaseStreamsTest):
 
         self.kafka.stop()
 
-    @cluster(num_nodes=9)
+    @cluster(num_nodes=8)
     @matrix(metadata_quorum=[quorum.combined_kraft],
             group_protocol=["classic", "streams"])
     def test_streams_should_scale_in_while_brokers_down(self, metadata_quorum, group_protocol):
@@ -234,7 +234,7 @@ class StreamsBrokerDownResilience(BaseStreamsTest):
 
         self.kafka.stop()
 
-    @cluster(num_nodes=9)
+    @cluster(num_nodes=8)
     @matrix(metadata_quorum=[quorum.combined_kraft],
             group_protocol=["classic", "streams"])
     def test_streams_should_failover_while_brokers_down(self, metadata_quorum, group_protocol):

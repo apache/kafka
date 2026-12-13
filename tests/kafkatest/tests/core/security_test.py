@@ -57,13 +57,14 @@ class SecurityTest(EndToEndTest):
 
         return True
 
-    @cluster(num_nodes=6)
+    @cluster(num_nodes=4)
     @matrix(
         security_protocol=['PLAINTEXT'],
         interbroker_security_protocol=['SSL'],
         metadata_quorum=[quorum.isolated_kraft],
         group_protocol=consumer_group.all_group_protocols
     )
+    @cluster(num_nodes=6)
     @matrix(
         security_protocol=['SSL'],
         interbroker_security_protocol=['PLAINTEXT'],
