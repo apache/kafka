@@ -31,7 +31,6 @@ import org.mockito.MockedConstruction;
 import java.lang.reflect.Method;
 import java.util.List;
 
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
@@ -65,7 +64,7 @@ public class ClusterTestExtensionsUnitTest {
 
         Assertions.assertEquals(
             "ClusterTemplate value can't be empty string.",
-            assertThrows(IllegalStateException.class, () ->
+            Assertions.assertThrows(IllegalStateException.class, () ->
                 ext.processClusterTemplate(context, annot)
             ).getMessage()
         );
@@ -73,14 +72,14 @@ public class ClusterTestExtensionsUnitTest {
 
         Assertions.assertEquals(
             "ClusterTemplate value can't be empty string.",
-            assertThrows(IllegalStateException.class, () ->
+            Assertions.assertThrows(IllegalStateException.class, () ->
                 ext.processClusterTemplate(context, annot)
             ).getMessage()
         );
 
         Assertions.assertEquals(
             "ClusterConfig generator method should provide at least one config",
-            assertThrows(IllegalStateException.class, () ->
+            Assertions.assertThrows(IllegalStateException.class, () ->
                 ext.processClusterTemplate(context, annot)
             ).getMessage()
         );
@@ -96,7 +95,7 @@ public class ClusterTestExtensionsUnitTest {
 
         try (MockedConstruction<KafkaClusterTestKit.Builder> ignored = mockConstruction(KafkaClusterTestKit.Builder.class,
                 (builder, ctx) -> when(builder.build()).thenReturn(clusterTestKit))) {
-            assertThrows(RuntimeException.class, () -> ((BeforeEachCallback) extensions.get(0)).beforeEach(context));
+            Assertions.assertThrows(RuntimeException.class, () -> ((BeforeEachCallback) extensions.get(0)).beforeEach(context));
         }
         ((AfterEachCallback) extensions.get(1)).afterEach(context);
 
