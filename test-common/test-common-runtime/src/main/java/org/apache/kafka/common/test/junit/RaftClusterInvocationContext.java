@@ -40,6 +40,7 @@ import org.apache.kafka.server.common.FeatureVersion;
 import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.fault.FaultHandlerException;
 
+import org.junit.jupiter.api.extension.AfterEachCallback;
 import org.junit.jupiter.api.extension.AfterTestExecutionCallback;
 import org.junit.jupiter.api.extension.BeforeEachCallback;
 import org.junit.jupiter.api.extension.Extension;
@@ -127,15 +128,18 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
     public List<Extension> getAdditionalExtensions() {
         RaftClusterInstance clusterInstance = new RaftClusterInstance(clusterConfig, isCombined);
         return List.of(
-                (BeforeEachCallback) context -> clusterInstance.start(),
+                (BeforeEachCallback) context -> clusterInstance.start(
+                    ClusterLifecycleHooks.beforeClusterStart(context.getRequiredTestClass(), context.getRequiredTestInstance())),
                 (AfterTestExecutionCallback) context -> clusterInstance.stop(),
+                (AfterEachCallback) context ->
+                    ClusterLifecycleHooks.afterClusterStop(context.getRequiredTestClass(), context.getRequiredTestInstance()),
                 new ClusterInstanceParameterResolver(clusterInstance)
         );
     }
 
     private static class RaftClusterInstance implements ClusterInstance {
 
-        private final ClusterConfig clusterConfig;
+        private ClusterConfig clusterConfig;
         private KafkaClusterTestKit clusterTestKit;
         private final boolean isCombined;
         private final ListenerName listenerName;
@@ -291,7 +295,13 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
             }
         }
 
-        public void start() throws Exception {
+        public void start(Map<String, String> extraServerProperties) throws Exception {
+            if (!extraServerProperties.isEmpty()) {
+                Map<String, String> serverProperties = new HashMap<>(clusterConfig.serverProperties());
+                serverProperties.putAll(extraServerProperties);
+                clusterConfig = ClusterConfig.builder(clusterConfig).setServerProperties(serverProperties).build();
+            }
+
             Map<String, Feature> nameToSupportedFeature = new TreeMap<>();
             Feature.PRODUCTION_FEATURES.forEach(feature -> nameToSupportedFeature.put(feature.featureName(), feature));
             Map<String, Short> newFeatureLevels = new TreeMap<>();
