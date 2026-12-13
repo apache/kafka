@@ -87,15 +87,8 @@ class ReassignPartitionsTest(ProduceConsumeValidateTest):
             partition_info["partitions"][i]["partition"] = shuffled_list[i]
         self.logger.debug("Jumbled partitions: " + str(partition_info))
 
-        def check_all_partitions():
-            acked_partitions = self.producer.acked_by_partition
-            for i in range(self.num_partitions):
-                if TopicPartition(self.topic, i) not in acked_partitions:
-                    return False
-            return True
-
         # ensure all partitions have data so we don't hit OutOfOrderExceptions due to broker restarts
-        wait_until(check_all_partitions,
+        wait_until(lambda: self.all_partitions_acked(self.producer),
                    timeout_sec=60,
                    err_msg="Failed to produce to all partitions in 60s")
 
@@ -116,8 +109,7 @@ class ReassignPartitionsTest(ProduceConsumeValidateTest):
                                       throughput=-1, enable_idempotence=True,
                                       repeating_keys=100)
         producer.start()
-        wait_until(lambda: all(TopicPartition(self.topic, partition) in producer.acked_by_partition
-                               for partition in range(self.num_partitions)),
+        wait_until(lambda: self.all_partitions_acked(producer),
                    timeout_sec=30,
                    err_msg="Failed to produce to all partitions in 30s")
         producer.stop()
@@ -126,6 +118,10 @@ class ReassignPartitionsTest(ProduceConsumeValidateTest):
         for partition in range(self.num_partitions):
             assert low_watermarks.get((self.topic, partition), 0) > 0, \
                 "Log start offset of partition %d did not move: %s" % (partition, low_watermarks)
+
+    def all_partitions_acked(self, producer):
+        return all(TopicPartition(self.topic, partition) in producer.acked_by_partition
+                   for partition in range(self.num_partitions))
 
     @cluster(num_nodes=8)
     @matrix(
