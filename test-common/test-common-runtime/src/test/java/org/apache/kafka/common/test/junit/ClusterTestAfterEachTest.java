@@ -19,13 +19,12 @@ package org.apache.kafka.common.test.junit;
 
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.api.ClusterTest;
+import org.apache.kafka.metadata.BrokerState;
 
 import org.junit.jupiter.api.AfterEach;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 
 public class ClusterTestAfterEachTest {
     private final ClusterInstance clusterInstance;
@@ -37,13 +36,12 @@ public class ClusterTestAfterEachTest {
     @AfterEach
     void after() {
         assertNotNull(clusterInstance);
-        assertFalse(clusterInstance.stopped());
-        assertDoesNotThrow(clusterInstance::waitForReadyBrokers);
+        assertTrue(clusterInstance.brokers().values().stream()
+                .allMatch(broker -> broker.brokerState() == BrokerState.RUNNING));
     }
 
     @ClusterTest
     public void testDefault() {
-        assertTrue(true);
         assertNotNull(clusterInstance);
     }
 }
