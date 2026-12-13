@@ -533,16 +533,83 @@ public class UnifiedLog implements AutoCloseable {
      * Otherwise the batch holds records that must be retained, and the next batch's base offset is returned.
      */
     private long refetchStartAtOrAfter(long offset, long retainedFloor, long logEndOffset) throws IOException {
-        FetchDataInfo fetchDataInfo = localLog.read(offset, 1, true, localLog.logEndOffsetMetadata(), false);
-        Iterator<? extends RecordBatch> batches = fetchDataInfo.records.batches().iterator();
-        if (!batches.hasNext())
+        Optional<RecordBatch> batchOpt = firstLocalBatchEndingAtOrAfter(offset);
+        if (batchOpt.isEmpty())
             return logEndOffset;
-        RecordBatch batch = batches.next();
+        RecordBatch batch = batchOpt.get();
         if (batch.baseOffset() >= offset)
             return batch.baseOffset();
         if (batch.baseOffset() >= retainedFloor)
             return offset;
         return Math.min(batch.lastOffset() + 1, logEndOffset);
+    }
+
+    /**
+     * Returns whether a follower append that conflicts with this log, and whose first batch spans
+     * {@code firstOffset} to {@code lastOffset}, may be repaired by truncating this log to {@code firstOffset}
+     * and appending the leader's records in place of the local ones.
+     *
+     * <p>Truncation removes whole batches, so truncating to {@code firstOffset} removes the local batch that
+     * holds it as well, including any part of that batch below {@code firstOffset}. The check therefore looks
+     * at what truncation actually removes, not just at {@code firstOffset}. The repair is only allowed if every
+     * removed record that this log still retains (at or above its log start offsets) is:
+     * <ul>
+     *     <li>at or above the high watermark, so no committed record that this replica still serves is
+     *     discarded, and</li>
+     *     <li>inside the unverified recovery tail. The tail starts at the local batch holding the marker: the
+     *     marker only falls inside a batch when {@link #resolveUnverifiedRecoveryFetchOffset(long)} moved it
+     *     to a leader log start offset inside a batch that is wholly unverified, or when the recovery point
+     *     itself fell inside a batch that was never fully flushed.</li>
+     * </ul>
+     * Removed records below the log start offset have already expired, so they do not need to be kept. The
+     * leader's batch must also reach the tail ({@code lastOffset} at or above the marker) and must conflict
+     * with local data ({@code firstOffset} below the log end offset).
+     *
+     * @param firstOffset the first offset of the leader's first batch
+     * @param lastOffset the last offset of the leader's first batch
+     * @return true if truncating to {@code firstOffset} only discards unverified, uncommitted records
+     */
+    public boolean canRepairUnverifiedRecoveryTail(long firstOffset, long lastOffset) {
+        return maybeHandleIOException(
+                () -> "Error while checking the unverified recovery tail of " + topicPartition() + " in dir " + dir().getParent(),
+                () -> {
+                    synchronized (lock) {
+                        if (unverifiedRecoveryStartOffset.isEmpty())
+                            return false;
+                        long marker = unverifiedRecoveryStartOffset.getAsLong();
+                        if (lastOffset < marker || firstOffset >= logEndOffset())
+                            return false;
+
+                        long removedFrom = baseOffsetOfLocalBatchContaining(firstOffset);
+                        long retainedRemovedFrom = Math.max(removedFrom, Math.max(logStartOffset(), localLogStartOffset()));
+                        return retainedRemovedFrom >= highWatermark() &&
+                                retainedRemovedFrom >= baseOffsetOfLocalBatchContaining(marker);
+                    }
+                });
+    }
+
+    /**
+     * Returns the base offset of the local batch holding {@code offset}, which is where a truncation to
+     * {@code offset} actually starts removing records. Returns {@code offset} itself if it is a batch
+     * boundary, falls in a gap between batches, or is outside the local log.
+     */
+    private long baseOffsetOfLocalBatchContaining(long offset) throws IOException {
+        OptionalLong firstSegmentBaseOffset = localLog.segments().firstSegmentBaseOffset();
+        if (offset >= logEndOffset() || firstSegmentBaseOffset.isEmpty() || offset < firstSegmentBaseOffset.getAsLong())
+            return offset;
+        return firstLocalBatchEndingAtOrAfter(offset)
+                .map(batch -> Math.min(batch.baseOffset(), offset))
+                .orElse(offset);
+    }
+
+    /**
+     * Returns the first local batch whose last offset is at or after {@code offset}, i.e. the batch holding
+     * {@code offset}, or the next batch if {@code offset} falls in a gap, or empty if there is none.
+     */
+    private Optional<RecordBatch> firstLocalBatchEndingAtOrAfter(long offset) throws IOException {
+        FetchDataInfo fetchDataInfo = localLog.read(offset, 1, true, localLog.logEndOffsetMetadata(), false);
+        Iterator<? extends RecordBatch> batches = fetchDataInfo.records.batches().iterator();
+        return batches.hasNext() ? Optional.of(batches.next()) : Optional.empty();
     }
 
     /**

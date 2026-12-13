@@ -1328,8 +1328,9 @@ class ReplicaFetcherThreadTest {
     } finally shutdown()
   }
 
-  @Test
-  def testRecoveryRefetchAcceptsLeaderBatchStartingBelowLeaderLogStartOffset(): Unit = {
+  @ParameterizedTest
+  @ValueSource(booleans = Array(false, true))
+  def testRecoveryRefetchAcceptsLeaderBatchStartingBelowLeaderLogStartOffset(emptyFetchBeforeData: Boolean): Unit = {
     // As above, but the leader's log start (63) was moved inside its batch [62, 63] (e.g. by DeleteRecords),
     // so the leader answers the fetch from 63 with that whole batch, which starts below the marker.
     val fixture = buildFixtureWithStaleBatch62To63(restoredHighWatermark = 62L)
@@ -1339,12 +1340,27 @@ class ReplicaFetcherThreadTest {
       leaderRespondsOutOfRange(leaderLogStartOffset = 63L, leaderLogEndOffset = 66L)
       assertEquals(63L, thread.fetchState(tp).get.fetchOffset)
 
+      if (emptyFetchBeforeData) {
+        // The leader reports its offsets before sending any data (e.g. because replication is throttled). The
+        // follower's high watermark and log start offset catch up with the marker at 63, which leaves 62 below
+        // both, so the leader's batch [62, 63] below now starts under the follower's own high watermark.
+        leaderResponds(MemoryRecords.EMPTY, leaderHighWatermark = 66L, leaderLogStartOffset = 63L)
+
+        assertFalse(failedPartitions.contains(tp), "The partition must not be marked as failed")
+        assertEquals(63L, thread.fetchState(tp).get.fetchOffset)
+        assertEquals(63L, log.unverifiedRecoveryStartOffset.getAsLong)
+        assertEquals(63L, log.highWatermark)
+        assertEquals(63L, log.logStartOffset)
+        assertEquals(66L, log.logEndOffset, "An empty fetch must not truncate")
+      }
+
       leaderResponds(leaderRecords(62L, Seq("leader-62", "leader-63")), leaderHighWatermark = 66L, leaderLogStartOffset = 63L)
 
       assertFalse(failedPartitions.contains(tp), "The partition must not be marked as failed")
       assertEquals("leader-63", valueAt(log, 63L))
       assertEquals(64L, log.logEndOffset)
       assertEquals(63L, log.logStartOffset)
+      assertEquals(64L, log.highWatermark)
       assertFalse(log.unverifiedRecoveryStartOffset.isPresent)
       assertEquals(64L, thread.fetchState(tp).get.fetchOffset)
     } finally shutdown()
@@ -1353,7 +1369,7 @@ class ReplicaFetcherThreadTest {
   @Test
   def testRecoveryAwareFetchOffsetSkipsBatchHoldingCommittedRecordsAfterLeaderLogStartAdvance(): Unit = {
     // Same local batches, but 62 is committed (high watermark 63). The batch [62, 63] cannot be re-fetched
-    // without discarding 62, so re-fetching starts at the next batch.
+    // without discarding 62, so re-fetching starts at the next batch, and the repair must not remove it either.
     val fixture = buildFixtureWithStaleBatch62To63(restoredHighWatermark = 63L)
     import fixture._
     try {
@@ -1364,6 +1380,21 @@ class ReplicaFetcherThreadTest {
       assertTrue(ReplicaFetcherThread.isValidFetchOffset(log, 66L))
       assertFalse(ReplicaFetcherThread.isValidFetchOffset(log, 63L))
       assertFalse(ReplicaFetcherThread.isValidFetchOffset(log, 67L))
+
+      startFetching()
+      assertEquals(64L, thread.fetchState(tp).get.fetchOffset)
+
+      // The leader still retains 62 but batched 63 together with 64, so it answers the fetch from 64 with
+      // [63, 64]. The batch reaches the marker and starts at the high watermark, but truncating to 63 would
+      // remove the whole local batch [62, 63], including the committed record at 62, so it must be refused.
+      leaderResponds(leaderRecords(63L, Seq("leader-63", "leader-64")), leaderHighWatermark = 66L, leaderLogStartOffset = 62L)
+
+      assertTrue(failedPartitions.contains(tp), "The conflict reaches committed records, so it must not be repaired")
+      assertEquals("stale-62", valueAt(log, 62L), "The committed record at 62 must be kept")
+      assertEquals("stale-63", valueAt(log, 63L))
+      assertEquals(66L, log.logEndOffset, "The refused repair must not truncate")
+      assertEquals(63L, log.highWatermark)
+      assertEquals(64L, log.unverifiedRecoveryStartOffset.getAsLong)
 
       // Once the leader's log start reaches the log end, nothing of the tail is left to verify.
       assertEquals(66L, ReplicaFetcherThread.recoveryAwareFetchOffset(log, 66L, 66L))
