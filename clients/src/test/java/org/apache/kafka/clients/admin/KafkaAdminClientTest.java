@@ -122,6 +122,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -269,6 +270,32 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
         assertEquals(admin.getClientId(), mockMetricsReporter.clientId);
         assertEquals(1, admin.metrics.reporters().size());
         admin.close();
+    }
+
+    @Test
+    public void testMetricsReporterClosedOnceOnClose() {
+        Properties props = new Properties();
+        props.setProperty(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9999");
+        props.setProperty(AdminClientConfig.METRIC_REPORTER_CLASSES_CONFIG, CloseCountingMetricsReporter.class.getName());
+        KafkaAdminClient admin = (KafkaAdminClient) AdminClient.create(props);
+        CloseCountingMetricsReporter reporter = (CloseCountingMetricsReporter) admin.metrics.reporters().get(0);
+
+        // close() returns after the admin client thread has exited, so both threads are done with the reporter.
+        admin.close();
+        assertEquals(1, reporter.closeCount.get());
+
+        admin.close();
+        assertEquals(1, reporter.closeCount.get());
+    }
+
+    public static class CloseCountingMetricsReporter extends MockMetricsReporter {
+        private final AtomicInteger closeCount = new AtomicInteger();
+
+        @Override
+        public void close() {
+            closeCount.incrementAndGet();
+            super.close();
+        }
     }
 
     @Test
