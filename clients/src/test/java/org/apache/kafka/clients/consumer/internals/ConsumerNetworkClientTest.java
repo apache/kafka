@@ -45,7 +45,6 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.Collections;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -272,25 +271,24 @@ public class ConsumerNetworkClientTest {
         final RequestFuture<ClientResponse> future = consumerClient.send(node, heartbeat());
         consumerClient.pollNoWakeup(); // dequeue and send the request
 
-        CountDownLatch bothThreadsReady = new CountDownLatch(2);
-
         client.enableBlockingUntilWakeup(2);
 
         Thread t1 = new Thread(() -> {
-            bothThreadsReady.countDown();
             consumerClient.pollNoWakeup();
         });
 
         Thread t2 = new Thread(() -> {
-            bothThreadsReady.countDown();
             consumerClient.poll(future);
         });
 
         t1.start();
         t2.start();
 
-        // Wait until both threads are blocked in poll
-        bothThreadsReady.await();
+        // Wait until one thread is blocked in MockClient.poll() waiting for a wakeup (the other waits for the lock).
+        // A wakeup sent before that is consumed without unblocking anyone, and both polls then time out.
+        TestUtils.waitForCondition(
+            () -> t1.getState() == Thread.State.TIMED_WAITING || t2.getState() == Thread.State.TIMED_WAITING,
+            "Neither thread started waiting for a wakeup");
         client.respond(heartbeatResponse(Errors.NONE));
         client.wakeup();
 
