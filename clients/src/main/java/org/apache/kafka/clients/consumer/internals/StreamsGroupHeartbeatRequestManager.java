@@ -167,7 +167,7 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
                 lastTaskOffsetIntervalTs = time.milliseconds();
             } else {
                 final StreamsRebalanceData.Assignment reconciledAssignment = streamsRebalanceData.reconciledAssignment();
-                final boolean assignmentChanged = !reconciledAssignment.equals(lastSentFields.assignment);
+                final boolean assignmentChanged = !reconciledAssignment.hasSameTaskAssignment(lastSentFields.assignment);
 
                 if (assignmentChanged) {
                     data.setActiveTasks(fromStreamsToHeartbeatRequest(reconciledAssignment.activeTasks()));

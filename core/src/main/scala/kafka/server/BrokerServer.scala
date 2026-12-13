@@ -299,7 +299,7 @@ class BrokerServer(
         connectionDisconnectListeners)
 
       val listenerInfo = ListenerInfo.create(Optional.of(config.interBrokerListenerName.value()),
-          config.effectiveAdvertisedBrokerListeners.asJava).
+          config.effectiveAdvertisedBrokerListeners).
             withWildcardHostnamesResolved().
             withEphemeralPortsCorrected(name => socketServer.boundPort(new ListenerName(name)))
 
