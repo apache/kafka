@@ -40,8 +40,8 @@ class StreamsSmokeTest(BaseStreamsTest):
             'dif' : { 'partitions': 5, 'replication-factor': 1 },
             'cnt' : { 'partitions': 5, 'replication-factor': 1 },
             'avg' : { 'partitions': 5, 'replication-factor': 1 },
-            'wcnt' : { 'partitions': 5, 'replication-factor': 1 },
-            'tagg' : { 'partitions': 5, 'replication-factor': 1 }
+            'tagg' : { 'partitions': 5, 'replication-factor': 1 },
+            'fk' : { 'partitions': 5, 'replication-factor': 1 }
         })
 
         self.test_context = test_context

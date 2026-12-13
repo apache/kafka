@@ -17,6 +17,7 @@
 
 package org.apache.kafka.server;
 
+import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopic;
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopicConfig;
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopicConfigCollection;
@@ -403,6 +404,45 @@ public class DefaultAutoTopicCreationManagerTest {
     }
 
     @Test
+    public void testTopicCreationErrorCachingUsesDefaultErrorMessageWhenMissing() throws UnknownHostException {
+        autoTopicCreationManager = new DefaultAutoTopicCreationManager(
+                config,
+                Map::of,
+                Map::of,
+                Map::of,
+                topicCreator,
+                mockTime,
+                testCacheCapacity);
+
+        var topics = Map.of(
+                "null-message-topic",
+                new CreatableTopic().setName("null-message-topic").setNumPartitions(1).setReplicationFactor((short) 1),
+                "empty-message-topic",
+                new CreatableTopic().setName("empty-message-topic").setNumPartitions(1).setReplicationFactor((short) 1));
+        var requestContext = initializeRequestContextWithUserPrincipal();
+
+        var createTopicsResponseData = new CreateTopicsResponseData();
+        createTopicsResponseData.topics().add(new CreatableTopicResult()
+                .setName("null-message-topic")
+                .setErrorCode(Errors.INVALID_TOPIC_EXCEPTION.code())
+                .setErrorMessage(null));
+        createTopicsResponseData.topics().add(new CreatableTopicResult()
+                .setName("empty-message-topic")
+                .setErrorCode(Errors.TOPIC_ALREADY_EXISTS.code())
+                .setErrorMessage(""));
+        topicCreator.setResponseForWithPrincipal(new CreateTopicsResponse(createTopicsResponseData));
+
+        autoTopicCreationManager.createStreamsInternalTopics(topics, requestContext,
+                new GroupCoordinatorConfig(config).streamsGroupHeartbeatIntervalMs() * 2L);
+
+        var cachedErrors = autoTopicCreationManager.getStreamsInternalTopicCreationErrors(
+                Set.of("null-message-topic", "empty-message-topic"), mockTime.milliseconds());
+        assertEquals(Map.of(
+                "null-message-topic", Errors.INVALID_TOPIC_EXCEPTION.message(),
+                "empty-message-topic", Errors.TOPIC_ALREADY_EXISTS.message()), cachedErrors);
+    }
+
+    @Test
     public void testErrorCacheTTL() throws UnknownHostException {
         autoTopicCreationManager = new DefaultAutoTopicCreationManager(
                 config,
@@ -579,6 +619,56 @@ public class DefaultAutoTopicCreationManagerTest {
         // Verify a second request was sent (retry allowed after back-off expires)
         assertEquals(2, topicCreator.withPrincipalCallCount(),
                 "Should have called createTopicWithPrincipal twice");
+    }
+
+    @Test
+    public void testTopicCreationErrorCachingOnRequestFailure() throws UnknownHostException {
+        autoTopicCreationManager = new DefaultAutoTopicCreationManager(
+                config,
+                Map::of,
+                Map::of,
+                Map::of,
+                topicCreator,
+                mockTime,
+                testCacheCapacity);
+
+        var topics = Map.of(
+                "topic-1", new CreatableTopic().setName("topic-1").setNumPartitions(1).setReplicationFactor((short) 1),
+                "topic-2", new CreatableTopic().setName("topic-2").setNumPartitions(1).setReplicationFactor((short) 1));
+        var requestContext = initializeRequestContextWithUserPrincipal();
+        topicCreator.setFutureForWithPrincipal(
+                CompletableFuture.failedFuture(new TimeoutException("Request timed out")));
+
+        autoTopicCreationManager.createStreamsInternalTopics(topics, requestContext, 5000L);
+
+        // Every requested topic is cached with the exception message
+        var cachedErrors = autoTopicCreationManager.getStreamsInternalTopicCreationErrors(
+                Set.of("topic-1", "topic-2"), mockTime.milliseconds());
+        assertEquals(Map.of("topic-1", "Request timed out", "topic-2", "Request timed out"), cachedErrors);
+    }
+
+    @Test
+    public void testTopicCreationErrorCachingOnNullResponse() throws UnknownHostException {
+        autoTopicCreationManager = new DefaultAutoTopicCreationManager(
+                config,
+                Map::of,
+                Map::of,
+                Map::of,
+                topicCreator,
+                mockTime,
+                testCacheCapacity);
+
+        var topics = Map.of(
+                "topic-1", new CreatableTopic().setName("topic-1").setNumPartitions(1).setReplicationFactor((short) 1));
+        var requestContext = initializeRequestContextWithUserPrincipal();
+        topicCreator.setFutureForWithPrincipal(CompletableFuture.completedFuture(null));
+
+        autoTopicCreationManager.createStreamsInternalTopics(topics, requestContext, 5000L);
+
+        var cachedErrors = autoTopicCreationManager.getStreamsInternalTopicCreationErrors(
+                Set.of("topic-1"), mockTime.milliseconds());
+        assertEquals(Map.of("topic-1", "CreateTopicsResponse future completed with null response and no exception"),
+                cachedErrors);
     }
 
     @Test

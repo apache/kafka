@@ -559,7 +559,7 @@ public class TaskManager {
     private void handleReassignedActiveTask(final StreamTask task,
                                             final Set<TopicPartition> inputPartitions) {
         if (tasks.updateActiveTaskInputPartitions(task, inputPartitions)) {
-            task.updateInputPartitions(inputPartitions, topologyMetadata.nodeToSourceTopics(task.id()));
+            task.updateInputPartitions(inputPartitions, topologyMetadata.nodeToSourceTopics());
         }
         if (task.state() == State.SUSPENDED) {
             tasks.removeTask(task);
@@ -654,7 +654,7 @@ public class TaskManager {
         getNonFailedTasks(futures, failedTasks).forEach(task -> {
             task.updateInputPartitions(
                 newInputPartitions.get(task.id()),
-                topologyMetadata.nodeToSourceTopics(task.id())
+                topologyMetadata.nodeToSourceTopics()
             );
             stateUpdater.add(task);
         });
@@ -1853,13 +1853,6 @@ public class TaskManager {
         final HashSet<Task> ret = new HashSet<>(stateUpdater.tasks());
         ret.addAll(tasks.allInitializedTasks());
         return Collections.unmodifiableSet(ret);
-    }
-
-    Map<TaskId, Task> notPausedTasks() {
-        return Collections.unmodifiableMap(tasks.allInitializedTasks()
-            .stream()
-            .filter(t -> !topologyMetadata.isPaused(t.id().topologyName()))
-            .collect(Collectors.toMap(Task::id, v -> v)));
     }
 
     Map<TaskId, Task> activeTaskMap() {
