@@ -19,6 +19,7 @@ package org.apache.kafka.common.test.api;
 
 import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
+import org.apache.kafka.server.common.Feature;
 import org.apache.kafka.server.common.MetadataVersion;
 
 import org.junit.jupiter.api.Assertions;
@@ -71,10 +72,12 @@ public class ClusterConfigTest {
                 .setMetadataVersion(MetadataVersion.MINIMUM_VERSION)
                 .setServerProperties(Map.of("broker", "broker_value"))
                 .setPerServerProperties(Map.of(0, Map.of("broker_0", "broker_0_value")))
+                .setFeatures(Map.of(Feature.TRANSACTION_VERSION, (short) 1))
+                .setStandalone(true)
                 .build();
 
         Map<String, Object> clusterConfigFields = fields(clusterConfig);
-        Map<String, Object> copyFields = fields(clusterConfig);
+        Map<String, Object> copyFields = fields(ClusterConfig.builder(clusterConfig).build());
         Assertions.assertEquals(clusterConfigFields, copyFields);
     }
 
