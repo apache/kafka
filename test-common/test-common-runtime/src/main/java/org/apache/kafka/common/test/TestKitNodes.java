@@ -165,9 +165,8 @@ public class TestKitNodes {
             if ((brokerSecurityProtocol == SecurityProtocol.SSL) != (controllerSecurityProtocol == SecurityProtocol.SSL)) {
                 throw new IllegalArgumentException("Mixed broker and controller SSL security protocol configurations are not yet supported");
             }
-            if (baseDirectory == null) {
-                this.baseDirectory = TestUtils.tempDirectory().toPath();
-            }
+            var customBaseDirectory = baseDirectory != null;
+            var baseDirectoryPath = (customBaseDirectory ? baseDirectory.toFile() : TestUtils.tempDirectory()).getAbsolutePath();
             if (clusterId == null) {
                 clusterId = Uuid.randomUuid().toString();
             }
@@ -198,7 +197,7 @@ public class TestKitNodes {
             for (int id : controllerNodeIds) {
                 TestKitNode controllerNode = TestKitNodes.buildControllerNode(
                     id,
-                    baseDirectory.toFile().getAbsolutePath(),
+                    baseDirectoryPath,
                     clusterId,
                     brokerNodeIds.contains(id),
                     perServerProperties.getOrDefault(id, Map.of()),
@@ -211,7 +210,7 @@ public class TestKitNodes {
             for (int id : brokerNodeIds) {
                 TestKitNode brokerNode = TestKitNodes.buildBrokerNode(
                     id,
-                    baseDirectory.toFile().getAbsolutePath(),
+                    baseDirectoryPath,
                     clusterId,
                     controllerNodeIds.contains(id),
                     perServerProperties.getOrDefault(id, Map.of()),
@@ -220,12 +219,13 @@ public class TestKitNodes {
                 brokerNodes.put(id, brokerNode);
             }
 
-            return new TestKitNodes(baseDirectory.toFile().getAbsolutePath(), clusterId, bootstrapMetadata, disabledFeatures, controllerNodes,
+            return new TestKitNodes(baseDirectoryPath, customBaseDirectory, clusterId, bootstrapMetadata, disabledFeatures, controllerNodes,
                 brokerNodes, brokerListenerName, brokerSecurityProtocol, controllerListenerName, controllerSecurityProtocol);
         }
     }
 
     private final String baseDirectory;
+    private final boolean customBaseDirectory;
     private final String clusterId;
     private final BootstrapMetadata bootstrapMetadata;
     private final Set<String> disabledFeatures;
@@ -238,6 +238,7 @@ public class TestKitNodes {
 
     private TestKitNodes(
         String baseDirectory,
+        boolean customBaseDirectory,
         String clusterId,
         BootstrapMetadata bootstrapMetadata,
         Set<String> disabledFeatures,
@@ -249,6 +250,7 @@ public class TestKitNodes {
         SecurityProtocol controllerSecurityProtocol
     ) {
         this.baseDirectory = Objects.requireNonNull(baseDirectory);
+        this.customBaseDirectory = customBaseDirectory;
         this.clusterId = Objects.requireNonNull(clusterId);
         this.bootstrapMetadata = Objects.requireNonNull(bootstrapMetadata);
         this.disabledFeatures = Objects.requireNonNull(disabledFeatures);
@@ -266,6 +268,10 @@ public class TestKitNodes {
 
     public String baseDirectory() {
         return baseDirectory;
+    }
+
+    boolean hasCustomBaseDirectory() {
+        return customBaseDirectory;
     }
 
     public String clusterId() {

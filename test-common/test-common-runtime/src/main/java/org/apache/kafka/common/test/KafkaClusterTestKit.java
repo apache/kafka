@@ -131,7 +131,6 @@ public class KafkaClusterTestKit implements AutoCloseable {
         private final String controllerSecurityProtocol;
         private boolean standalone;
         private Optional<Map<Integer, Uuid>> initialVoterSet = Optional.empty();
-        private boolean deleteOnClose;
 
         public Builder(TestKitNodes nodes) {
             this.nodes = nodes;
@@ -139,7 +138,6 @@ public class KafkaClusterTestKit implements AutoCloseable {
             this.controllerListenerName = nodes.controllerListenerName().value();
             this.brokerSecurityProtocol = nodes.brokerListenerProtocol().name;
             this.controllerSecurityProtocol = nodes.controllerListenerProtocol().name;
-            this.deleteOnClose = true;
         }
 
         public Builder setConfigProp(String key, Object value) {
@@ -304,11 +302,6 @@ public class KafkaClusterTestKit implements AutoCloseable {
             return Optional.empty();
         }
 
-        public Builder setDeleteOnClose(boolean deleteOnClose) {
-            this.deleteOnClose = deleteOnClose;
-            return this;
-        }
-
         public KafkaClusterTestKit build() throws Exception {
             Map<Integer, ControllerServer> controllers = new HashMap<>();
             Map<Integer, BrokerServer> brokers = new HashMap<>();
@@ -385,7 +378,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
                 for (ControllerServer controller : controllers.values()) {
                     controller.shutdown();
                 }
-                if (baseDirectory != null) {
+                if (!nodes.hasCustomBaseDirectory()) {
                     Utils.delete(baseDirectory);
                 }
                 socketFactoryManager.close();
@@ -401,8 +394,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
                     jaasFile,
                     sslManager,
                     standalone,
-                    initialVoterSet,
-                    deleteOnClose);
+                    initialVoterSet);
         }
 
         private String listeners(int node) {
@@ -450,7 +442,6 @@ public class KafkaClusterTestKit implements AutoCloseable {
     private final SslManager sslManager;
     private final boolean standalone;
     private final Optional<Map<Integer, Uuid>> initialVoterSet;
-    private final boolean deleteOnClose;
 
     private KafkaClusterTestKit(
         TestKitNodes nodes,
@@ -462,8 +453,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
         Optional<File> jaasFile,
         SslManager sslManager,
         boolean standalone,
-        Optional<Map<Integer, Uuid>> initialVoterSet,
-        boolean deleteOnClose
+        Optional<Map<Integer, Uuid>> initialVoterSet
     ) {
         /*
           Number of threads = Total number of brokers + Total number of controllers + Total number of Raft Managers
@@ -483,7 +473,6 @@ public class KafkaClusterTestKit implements AutoCloseable {
         this.sslManager = sslManager;
         this.standalone = standalone;
         this.initialVoterSet = initialVoterSet;
-        this.deleteOnClose = deleteOnClose;
     }
 
     public void format() throws Exception {
@@ -915,13 +904,13 @@ public class KafkaClusterTestKit implements AutoCloseable {
             }
             waitForAllFutures(futureEntries);
             futureEntries.clear();
-            if (deleteOnClose) {
+            if (!nodes.hasCustomBaseDirectory()) {
                 Utils.delete(baseDirectory);
-                if (jaasFile.isPresent()) {
-                    Utils.delete(jaasFile.get());
-                }
-                sslManager.close();
             }
+            if (jaasFile.isPresent()) {
+                Utils.delete(jaasFile.get());
+            }
+            sslManager.close();
         } catch (Exception e) {
             for (Entry<String, Future<?>> entry : futureEntries) {
                 entry.getValue().cancel(true);
