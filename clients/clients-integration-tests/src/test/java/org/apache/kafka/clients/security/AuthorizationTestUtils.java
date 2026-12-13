@@ -16,10 +16,10 @@
  */
 package org.apache.kafka.clients.security;
 
-import org.apache.kafka.clients.ClientsTestUtils;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.GroupProtocol;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerConfig;
@@ -193,7 +193,7 @@ public final class AuthorizationTestUtils {
         }
     }
 
-    private static void consumeRecords(Consumer<byte[], byte[]> consumer) throws InterruptedException {
+    private static void consumeRecords(Consumer<byte[], byte[]> consumer) {
         consumeRecords(consumer, NUM_RECORDS, 0, TP, 10_000);
     }
 
@@ -203,14 +203,44 @@ public final class AuthorizationTestUtils {
         int startingOffset,
         TopicPartition tp,
         long timeoutMs
-    ) throws InterruptedException {
-        var records = ClientsTestUtils.consumeRecords(consumer, numRecords, Integer.MAX_VALUE, timeoutMs);
-        assertEquals(numRecords, records.size(), "Timed out waiting for records");
+    ) {
+        List<ConsumerRecord<byte[], byte[]>> records = new ArrayList<>();
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        do {
+            consumer.poll(Duration.ofMillis(100)).forEach(records::add);
+        } while (records.size() < numRecords && System.nanoTime() < deadline);
+        assertEquals(numRecords, records.size(), "Unexpected number of records consumed within " + timeoutMs + " ms");
         for (int i = 0; i < numRecords; i++) {
             var record = records.get(i);
             assertEquals(tp.topic(), record.topic());
             assertEquals(tp.partition(), record.partition());
             assertEquals((long) startingOffset + i, record.offset());
+        }
+    }
+
+    private static void consumeRecordsIgnoreOneAuthorizationException(
+        Consumer<byte[], byte[]> consumer,
+        int startingOffset,
+        TopicPartition tp
+    ) {
+        try {
+            consumeRecords(consumer, NUM_RECORDS, startingOffset, tp, 10_000);
+        } catch (TopicAuthorizationException e) {
+            consumeRecords(consumer, NUM_RECORDS, startingOffset, tp, 10_000);
+        }
+    }
+
+    private static void consumeRecordsIgnoreAuthorizationExceptions(Consumer<byte[], byte[]> consumer) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TestUtils.DEFAULT_MAX_WAIT_MS);
+        while (true) {
+            try {
+                consumeRecords(consumer);
+                return;
+            } catch (TopicAuthorizationException e) {
+                if (System.nanoTime() >= deadline) {
+                    throw e;
+                }
+            }
         }
     }
 
@@ -368,10 +398,10 @@ public final class AuthorizationTestUtils {
             // Grant access to the original topic and verify that all clients recover.
             setReadAndWriteAcls(context, TP);
             if (!topic2RecordConsumed.get()) {
-                consumeRecords(consumer, NUM_RECORDS, 1, tp2, 10_000);
+                consumeRecordsIgnoreOneAuthorizationException(consumer, 1, tp2);
             }
             sendRecords(producer, NUM_RECORDS, TP);
-            consumeRecords(consumer);
+            consumeRecordsIgnoreOneAuthorizationException(consumer, 0, TP);
             var recoveredResults = admin.describeTopics(Set.of(TOPIC_NAME, tp2.topic())).topicNameValues();
             assertEquals(1, recoveredResults.get(TOPIC_NAME).get().partitions().size());
             assertEquals(1, recoveredResults.get(tp2.topic()).get().partitions().size());
@@ -411,9 +441,15 @@ public final class AuthorizationTestUtils {
                 consumer.subscribe(List.of(TOPIC_NAME, "topic2"));
                 waitForPollThrowException(consumer, TopicAuthorizationException.class);
 
-                // Removing the unauthorized topic from the subscription allows consumption to resume.
+                // Removing the unauthorized topic from the subscription allows consumption to resume. The
+                // classic consumer reports at most one authorization error left over from the previous
+                // subscription, while the async consumer may report several.
                 consumer.subscribe(List.of(TOPIC_NAME));
-                consumeRecords(consumer);
+                if (groupProtocol == GroupProtocol.CLASSIC) {
+                    consumeRecordsIgnoreOneAuthorizationException(consumer, 0, TP);
+                } else {
+                    consumeRecordsIgnoreAuthorizationExceptions(consumer);
+                }
             }
         }
 

@@ -59,6 +59,7 @@ import static org.apache.kafka.clients.producer.ProducerConfig.KEY_SERIALIZER_CL
 import static org.apache.kafka.clients.producer.ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -362,27 +363,28 @@ public class ClientsTestUtils {
         assertEquals(initialRevokeCalls, rebalanceListener.callsToRevoked);
     }
 
+    /**
+     * Polls until the consumer throws, then verifies that the first exception thrown is of the expected type
+     * and that no records were returned before it.
+     */
     public static <T extends Exception> T waitForPollThrowException(
         Consumer<byte[], byte[]> consumer,
         Class<T> expectedException
     ) throws InterruptedException {
-        var exception = new AtomicReference<T>();
+        var thrown = new AtomicReference<Exception>();
         List<ConsumerRecord<byte[], byte[]>> records = new ArrayList<>();
         TestUtils.waitForCondition(() -> {
             try {
                 consumer.poll(Duration.ZERO).forEach(records::add);
                 return !records.isEmpty();
             } catch (Exception e) {
-                if (expectedException.isInstance(e)) {
-                    exception.set(expectedException.cast(e));
-                    return true;
-                }
-                return false;
+                thrown.set(e);
+                return true;
             }
         }, "Consumer poll did not throw " + expectedException.getSimpleName());
         assertTrue(records.isEmpty(),
-            "Consumer poll returned records before throwing " + expectedException.getSimpleName() + ": " + records);
-        return exception.get();
+            "Consumer poll returned records instead of throwing " + expectedException.getSimpleName() + ": " + records);
+        return assertInstanceOf(expectedException, thrown.get());
     }
 
     public static Header transactionStatusHeader(boolean willBeCommitted) {
