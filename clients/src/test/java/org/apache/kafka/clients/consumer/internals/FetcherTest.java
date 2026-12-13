@@ -1616,8 +1616,49 @@ public class FetcherTest {
                 Arguments.of(Errors.FETCH_SESSION_TOPIC_ID_ERROR, -1L, true, true),
                 Arguments.of(Errors.INCONSISTENT_TOPIC_ID, -1L, false, true),
                 Arguments.of(Errors.FENCED_LEADER_EPOCH, 100L, false, true),
-                Arguments.of(Errors.UNKNOWN_LEADER_EPOCH, 100L, false, false)
+                Arguments.of(Errors.UNKNOWN_LEADER_EPOCH, 100L, false, false),
+                Arguments.of(Errors.REQUEST_TIMED_OUT, -1L, false, false)
         );
+    }
+
+    @Test
+    public void testFetchContinuesWhenAnotherPartitionTimesOut() {
+        buildFetcher();
+        assignFromUser(Set.of(tp0, tp1));
+        subscriptions.seek(tp0, 1);
+        subscriptions.seek(tp1, 1);
+
+        // Put the successful partition first so a subsequent exception would lose already collected records.
+        LinkedHashMap<TopicIdPartition, FetchResponseData.PartitionData> partitions = new LinkedHashMap<>();
+        partitions.put(tidp0, new FetchResponseData.PartitionData()
+                .setPartitionIndex(tp0.partition())
+                .setHighWatermark(100)
+                .setRecords(records));
+        partitions.put(tidp1, new FetchResponseData.PartitionData()
+                .setPartitionIndex(tp1.partition())
+                .setErrorCode(Errors.REQUEST_TIMED_OUT.code())
+                .setRecords(MemoryRecords.EMPTY));
+        assertEquals(1, sendFetches());
+        client.prepareResponse(FetchResponse.of(Errors.NONE, 0, INVALID_SESSION_ID, partitions, List.of()));
+        consumerClient.poll(time.timer(0));
+
+        Map<TopicPartition, List<ConsumerRecord<byte[], byte[]>>> fetched = fetchRecords();
+        assertEquals(Set.of(tp0), fetched.keySet());
+        assertEquals(List.of(1L, 2L, 3L), collectRecordOffsets(fetched.get(tp0)));
+        assertEquals(4L, subscriptions.position(tp0).offset);
+        assertEquals(1L, subscriptions.position(tp1).offset);
+
+        // Verify that the next request retries the timed-out partition at the original offset.
+        subscriptions.pause(tp0);
+        assertEquals(1, sendFetches());
+        client.prepareResponse(matchesOffset(tidp1, 1),
+                fullFetchResponse(tidp1, records, Errors.NONE, 100L, 0));
+        consumerClient.poll(time.timer(0));
+
+        fetched = fetchRecords();
+        assertEquals(Set.of(tp1), fetched.keySet());
+        assertEquals(List.of(1L, 2L, 3L), collectRecordOffsets(fetched.get(tp1)));
+        assertEquals(4L, subscriptions.position(tp1).offset);
     }
 
     @Test
