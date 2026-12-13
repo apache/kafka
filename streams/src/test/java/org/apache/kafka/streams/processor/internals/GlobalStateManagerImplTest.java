@@ -339,9 +339,49 @@ public class GlobalStateManagerImplTest {
         stateManager.initialize();
 
         assertEquals(2L, stateRestoreListener.numBatchRestored);
+        assertEquals(6L, stateRestoreListener.restoredBatchOffset);
         assertEquals(1L, stateRestoreListener.restoreStartOffset);
         assertEquals(7L, stateRestoreListener.restoreEndOffset);
         assertEquals(6L, stateRestoreListener.totalNumRestored);
+    }
+
+    @Test
+    public void shouldNotCallOnBatchRestoredForEmptyBatchWhenReprocessing() {
+        setUpReprocessing();
+        processorContext.setStateManger(stateManager);
+        initializeConsumerWithTrailingNullKeyRecord();
+
+        stateManager.initialize();
+
+        // the last poll only returns a null-key record, which must not trigger onBatchRestored
+        assertEquals(2L, stateRestoreListener.numBatchRestored);
+        assertEquals(2L, stateRestoreListener.restoredBatchOffset);
+        assertEquals(2L, stateRestoreListener.totalNumRestored);
+    }
+
+    @Test
+    public void shouldNotCallOnBatchRestoredForEmptyBatch() {
+        processorContext.setStateManger(stateManager);
+        initializeConsumerWithTrailingNullKeyRecord();
+
+        stateManager.initialize();
+
+        // the last poll only returns a null-key record, which must not trigger onBatchRestored
+        assertEquals(2L, stateRestoreListener.numBatchRestored);
+        assertEquals(2L, stateRestoreListener.restoredBatchOffset);
+        assertEquals(2L, stateRestoreListener.totalNumRestored);
+    }
+
+    private void initializeConsumerWithTrailingNullKeyRecord() {
+        initializeConsumer(0, 0, t2, t3, t4, t5);
+        consumer.updatePartitions(t1.topic(), Collections.singletonList(new PartitionInfo(t1.topic(), t1.partition(), null, null, null)));
+        consumer.assign(Collections.singletonList(t1));
+        consumer.updateBeginningOffsets(Collections.singletonMap(t1, 1L));
+        consumer.updateEndOffsets(Collections.singletonMap(t1, 4L));
+        consumer.addRecord(new ConsumerRecord<>(t1.topic(), t1.partition(), 1, "key".getBytes(), "value".getBytes()));
+        consumer.addRecord(new ConsumerRecord<>(t1.topic(), t1.partition(), 2, "key".getBytes(), "value".getBytes()));
+        consumer.addRecord(new ConsumerRecord<>(t1.topic(), t1.partition(), 3, null, "value".getBytes()));
+        consumer.setMaxPollRecords(2L);
     }
 
     @Test
@@ -354,6 +394,7 @@ public class GlobalStateManagerImplTest {
         stateManager.initialize();
 
         assertEquals(2L, stateRestoreListener.numBatchRestored);
+        assertEquals(6L, stateRestoreListener.restoredBatchOffset);
         assertEquals(1L, stateRestoreListener.restoreStartOffset);
         assertEquals(7L, stateRestoreListener.restoreEndOffset);
         assertEquals(6L, stateRestoreListener.totalNumRestored);
