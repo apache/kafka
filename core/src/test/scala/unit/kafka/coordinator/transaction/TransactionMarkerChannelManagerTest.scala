@@ -45,7 +45,7 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.{EnumSource, ValueSource}
 import org.mockito.ArgumentMatchers.any
 import org.mockito.{ArgumentCaptor, ArgumentMatchers}
-import org.mockito.Mockito.{clearInvocations, mock, mockConstruction, times, verify, verifyNoMoreInteractions, when}
+import org.mockito.Mockito.{clearInvocations, mock, mockConstruction, never, times, verify, verifyNoMoreInteractions, when}
 
 import scala.jdk.CollectionConverters._
 import scala.util.Try
@@ -98,8 +98,8 @@ class TransactionMarkerChannelManagerTest {
       .thenReturn(Right(Some(new CoordinatorEpochAndTxnMetadata(coordinatorEpoch, txnMetadata1))))
     when(txnStateManager.getTransactionState(ArgumentMatchers.eq(transactionalId2)))
       .thenReturn(Right(Some(new CoordinatorEpochAndTxnMetadata(coordinatorEpoch, txnMetadata2))))
-    when(metadataCache.metadataVersion())
-      .thenReturn(MetadataVersion.latestProduction())
+    when(metadataCache.maybeMetadataVersion())
+      .thenReturn(Optional.of(MetadataVersion.latestProduction()))
   }
 
   @Test
@@ -278,9 +278,8 @@ class TransactionMarkerChannelManagerTest {
 
   @Test
   def shouldGenerateEmptyMapWhenNoRequestsOutstanding(): Unit = {
-    when(metadataCache.metadataVersion())
-      .thenReturn(MetadataVersion.latestProduction())
     assertTrue(channelManager.generateRequests().isEmpty)
+    verify(metadataCache, never()).maybeMetadataVersion()
   }
 
   @Test
@@ -335,11 +334,11 @@ class TransactionMarkerChannelManagerTest {
   def testRequestVersionFollowsMetadataVersionChange(): Unit = {
     mockCache()
     when(metadataCache.getPartitionLeaderEndpoint(any(), any(), any())).thenReturn(Optional.of(broker1))
-    when(metadataCache.metadataVersion()).thenReturn(MetadataVersion.IBP_4_4_IV2)
+    when(metadataCache.maybeMetadataVersion()).thenReturn(Optional.of(MetadataVersion.IBP_4_4_IV2))
     channelManager.addTxnMarkersToSend(coordinatorEpoch, txnResult, txnMetadata1, txnMetadata1.prepareComplete(time.milliseconds()))
     assertRequestVersion(channelManager.generateRequests().asScala.head.request.latestAllowedVersion, oldestRequestHeaderVersion)
 
-    when(metadataCache.metadataVersion()).thenReturn(MetadataVersion.IBP_4_5_IV0)
+    when(metadataCache.maybeMetadataVersion()).thenReturn(Optional.of(MetadataVersion.IBP_4_5_IV0))
     channelManager.addTxnMarkersToSend(coordinatorEpoch, txnResult, txnMetadata2, txnMetadata2.prepareComplete(time.milliseconds()))
     assertRequestVersion(channelManager.generateRequests().asScala.head.request.latestAllowedVersion, latestRequestHeaderVersion)
   }
@@ -348,7 +347,7 @@ class TransactionMarkerChannelManagerTest {
   def testRequestVersionFallsBackToMinimumMetadataVersion(): Unit = {
     mockCache()
     when(metadataCache.getPartitionLeaderEndpoint(any(), any(), any())).thenReturn(Optional.of(broker1))
-    when(metadataCache.metadataVersion()).thenThrow(new IllegalStateException("Unknown metadata version"))
+    when(metadataCache.maybeMetadataVersion()).thenReturn(Optional.empty())
     channelManager.addTxnMarkersToSend(coordinatorEpoch, txnResult, txnMetadata1, txnMetadata1.prepareComplete(time.milliseconds()))
     assertRequestVersion(channelManager.generateRequests().asScala.head.request.latestAllowedVersion,
       MetadataVersion.MINIMUM_VERSION.writeTxnMarkersRequestHeaderVersion)
@@ -635,8 +634,6 @@ class TransactionMarkerChannelManagerTest {
       producerEpoch, lastProducerEpoch, RecordBatch.NO_PRODUCER_EPOCH, txnTimeoutMs, prepareState, util.Set.of, 0L, 0L, TransactionVersion.TV_2)
     when(txnStateManager.getTransactionState(ArgumentMatchers.eq(transactionalId1)))
       .thenReturn(Right(Some(new CoordinatorEpochAndTxnMetadata(coordinatorEpoch, txnMetadata))))
-    when(metadataCache.metadataVersion())
-      .thenReturn(MetadataVersion.latestProduction())
 
     val txnTransitionMetadata = txnMetadata.prepareComplete(time.milliseconds())
 

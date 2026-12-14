@@ -65,7 +65,7 @@ public class WriteTxnMarkersRequestTest {
         );
 
         // Build with request version 1.
-        WriteTxnMarkersRequest.Builder builder = new WriteTxnMarkersRequest.Builder(markersWithVersion, ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion()));
+        WriteTxnMarkersRequest.Builder builder = new WriteTxnMarkersRequest.Builder(markersWithVersion, ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion((short) 1));
         WriteTxnMarkersRequest request = builder.build((short) 1);
         assertEquals(1, request.data().markers().size());
         WriteTxnMarkersRequestData.WritableTxnMarker dataMarker = request.data().markers().get(0);
@@ -80,7 +80,7 @@ public class WriteTxnMarkersRequestTest {
         assertEquals((byte) 2, dataMarker.transactionVersion());
 
         // Build with request version 2
-        WriteTxnMarkersRequest.Builder builderWithVersions = new WriteTxnMarkersRequest.Builder(markersWithVersion, ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion()));
+        WriteTxnMarkersRequest.Builder builderWithVersions = new WriteTxnMarkersRequest.Builder(markersWithVersion, ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion((short) 2));
         WriteTxnMarkersRequest requestWithVersion = builderWithVersions.build((short) 2);
         assertEquals(1, requestWithVersion.data().markers().size());
         WriteTxnMarkersRequestData.WritableTxnMarker dataMarkerWithVersion = requestWithVersion.data().markers().get(0);
@@ -192,7 +192,7 @@ public class WriteTxnMarkersRequestTest {
                 RESULT, Collections.singletonList(topicPartition2), (short) 2)  // tv2
         );
 
-        WriteTxnMarkersRequest.Builder builder = new WriteTxnMarkersRequest.Builder(markersWithDifferentVersions, ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion()));
+        WriteTxnMarkersRequest.Builder builder = new WriteTxnMarkersRequest.Builder(markersWithDifferentVersions, ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion((short) 2));
         WriteTxnMarkersRequest request = builder.build((short) 2);
 
         assertNotNull(request);
