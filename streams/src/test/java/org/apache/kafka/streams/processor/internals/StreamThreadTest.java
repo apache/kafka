@@ -5418,7 +5418,7 @@ public class StreamThreadTest {
         when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
         when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
         final TaskManager taskManager = mockTaskManager();
-        // one multi-input task: `drained` empties first and its lag keeps the task waiting, `holding` keeps its bytes
+        // one multi-input task: `drained` empties first and the task waits on it, `holding` keeps its bytes
         final TopicPartition drained = new TopicPartition("left", 0);
         final TopicPartition holding = new TopicPartition("right", 0);
         final AtomicReference<Set<TopicPartition>> nonEmpty = new AtomicReference<>(Set.of(drained, holding));

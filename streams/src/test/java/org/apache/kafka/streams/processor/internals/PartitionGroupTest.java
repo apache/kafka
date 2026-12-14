@@ -828,7 +828,7 @@ public class PartitionGroupTest {
     }
 
     @Test
-    public void shouldReportOnlyEmptyPartitionsWithLagWhileOtherPartitionsHoldRecords() {
+    public void shouldReportEmptyPartitionsWhileOtherPartitionsHoldRecords() {
         final HashMap<TopicPartition, OptionalLong> lags = new HashMap<>();
         final PartitionGroup group = new PartitionGroup(
             logContext,
@@ -852,15 +852,18 @@ public class PartitionGroupTest {
         group.addRawRecords(partition1, List.of(new ConsumerRecord<>("topic", 1, 1L, recordKey, recordValue)));
         assertEquals(Set.of(partition2), group.emptyPartitionsBlockingProcessing());
 
-        // zero lag falls back to max.task.idle.ms, which has a deadline
+        // a paused partition is not fetched, so a zero lag may be stale: it is reported as well
         lags.put(partition2, OptionalLong.of(0L));
         group.updateLags();
-        assertEquals(Set.of(), group.emptyPartitionsBlockingProcessing());
+        assertEquals(Set.of(partition2), group.emptyPartitionsBlockingProcessing());
 
-        // unknown lag also waits without a deadline
         lags.put(partition2, OptionalLong.empty());
         group.updateLags();
         assertEquals(Set.of(partition2), group.emptyPartitionsBlockingProcessing());
+
+        // once every partition holds records, nothing is reported
+        group.addRawRecords(partition2, List.of(new ConsumerRecord<>("topic", 2, 1L, recordKey, recordValue)));
+        assertEquals(Set.of(), group.emptyPartitionsBlockingProcessing());
     }
 
     @Test
@@ -909,15 +912,11 @@ public class PartitionGroupTest {
         );
 
         lags.put(partition1, OptionalLong.of(3L));
+        lags.put(partition2, OptionalLong.of(0L));
         group.updateLags();
         group.addRawRecords(partition3, List.of(new ConsumerRecord<>("topic", 3, 1L, recordKey, recordValue)));
         // readyToProcess() stops at the first blocking partition; both must be reported
         assertEquals(Set.of(partition1, partition2), group.emptyPartitionsBlockingProcessing());
-
-        // readyToProcess() only waits without a deadline for lag -1 or > 0
-        lags.put(partition2, OptionalLong.of(-2L));
-        group.updateLags();
-        assertEquals(Set.of(partition1), group.emptyPartitionsBlockingProcessing());
     }
 
     @Test

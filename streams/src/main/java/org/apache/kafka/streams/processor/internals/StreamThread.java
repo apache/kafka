@@ -1247,14 +1247,21 @@ public class StreamThread extends Thread implements ProcessingThread {
         if (partitionsPausedForBufferOverflow.isEmpty()) {
             return;
         }
-        final Set<TopicPartition> toResume = new HashSet<>(partitionsPausedForBufferOverflow);
+        final Set<TopicPartition> toResume;
         if (taskManager.getInputBufferSizeInBytes() > maxBufferSizeInBytes.get()) {
-            // Still above the bound: resume only a drained partition its task waits on (lag unknown or positive)
-            // while holding records of its other partitions. That task cannot process, so the buffer would never drop.
-            toResume.retainAll(taskManager.emptyPartitionsBlockingProcessing());
+            // Still above the bound: resume only a drained partition of a task that still holds records of its other
+            // partitions. That task waits on the drained partition, so the buffer might never drop.
+            final Set<TopicPartition> blocking = taskManager.emptyPartitionsBlockingProcessing();
+            if (blocking.isEmpty()) {
+                return;
+            }
+            toResume = new HashSet<>(blocking);
+            toResume.retainAll(partitionsPausedForBufferOverflow);
             if (toResume.isEmpty()) {
                 return;
             }
+        } else {
+            toResume = new HashSet<>(partitionsPausedForBufferOverflow);
         }
         partitionsPausedForBufferOverflow.removeAll(toResume);
         toResume.retainAll(mainConsumer.assignment());

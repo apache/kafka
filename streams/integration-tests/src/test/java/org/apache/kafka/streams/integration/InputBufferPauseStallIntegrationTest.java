@@ -33,6 +33,7 @@ import org.apache.kafka.test.TestUtils;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -119,6 +120,78 @@ public class InputBufferPauseStallIntegrationTest {
                 expectedKeys.add("l" + i);
             }
             assertEquals(expectedKeys, received.stream().map(kv -> kv.key).collect(Collectors.toList()));
+        }
+    }
+
+    // A paused partition is not fetched, so its lag stays 0 after it drains even when new records arrive.
+    // The drained partition must still be resumed above the bound; otherwise max.task.idle.ms expires and the
+    // task processes the other partition ahead of earlier-timestamped records that arrived in the meantime.
+    @Test
+    public void shouldFetchNewRecordsOfDrainedPartitionPausedAtZeroLag() throws Exception {
+        final String small = "small-idle";
+        final String large = "large-idle";
+        final String output = "out-idle";
+        CLUSTER.createTopic(small, 1, 1);
+        CLUSTER.createTopic(large, 1, 1);
+        CLUSTER.createTopic(output, 1, 1);
+
+        final int initialSmall = 5;
+        final int lateSmall = 5;
+        final long base = System.currentTimeMillis() - 3_600_000L;
+        final Properties producerConfig = TestUtils.producerConfig(
+            CLUSTER.bootstrapServers(), StringSerializer.class, StringSerializer.class);
+        try (final KafkaProducer<String, String> producer = new KafkaProducer<>(producerConfig)) {
+            final String bigValue = "x".repeat(1024);
+            for (int i = 0; i < initialSmall; i++) {
+                producer.send(new ProducerRecord<>(small, 0, base + i, "s" + i, "v"));
+            }
+            for (int i = 0; i < RECORDS_PER_TOPIC; i++) {
+                producer.send(new ProducerRecord<>(large, 0, base + 100_000L + i, "l" + i, bigValue));
+            }
+            producer.flush();
+
+            final StreamsBuilder builder = new StreamsBuilder();
+            builder.<String, String>stream(List.of(small, large)).to(output);
+
+            final Properties props = new Properties();
+            props.put(StreamsConfig.APPLICATION_ID_CONFIG, "input-buffer-stall-idle");
+            props.put(StreamsConfig.BOOTSTRAP_SERVERS_CONFIG, CLUSTER.bootstrapServers());
+            props.put(StreamsConfig.STATE_DIR_CONFIG, TestUtils.tempDirectory().getPath());
+            props.put(StreamsConfig.DEFAULT_KEY_SERDE_CLASS_CONFIG, Serdes.StringSerde.class);
+            props.put(StreamsConfig.DEFAULT_VALUE_SERDE_CLASS_CONFIG, Serdes.StringSerde.class);
+            props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+            props.put(StreamsConfig.mainConsumerPrefix(ConsumerConfig.MAX_POLL_RECORDS_CONFIG), 100);
+            props.put(StreamsConfig.INPUT_BUFFER_MAX_BYTES_CONFIG, 65536L);
+            props.put(StreamsConfig.MAX_TASK_IDLE_MS_CONFIG, 10_000L);
+
+            try (final KafkaStreams streams = new KafkaStreams(builder.build(), props)) {
+                startApplicationAndWaitUntilRunning(streams);
+                // the small partition is now drained and the task idles on it
+                IntegrationTestUtils.waitUntilMinKeyValueRecordsReceived(
+                    TestUtils.consumerConfig(CLUSTER.bootstrapServers(), StringDeserializer.class, StringDeserializer.class),
+                    output,
+                    initialSmall,
+                    60_000L);
+                for (int i = initialSmall; i < initialSmall + lateSmall; i++) {
+                    producer.send(new ProducerRecord<>(small, 0, base + 50_000L + i, "s" + i, "v"));
+                }
+                producer.flush();
+
+                final List<KeyValue<String, String>> received = IntegrationTestUtils.waitUntilMinKeyValueRecordsReceived(
+                    // a fresh group reads the output from the start
+                    TestUtils.consumerConfig(CLUSTER.bootstrapServers(), StringDeserializer.class, StringDeserializer.class),
+                    output,
+                    initialSmall + lateSmall + RECORDS_PER_TOPIC,
+                    120_000L);
+                final List<String> expectedKeys = new ArrayList<>();
+                for (int i = 0; i < initialSmall + lateSmall; i++) {
+                    expectedKeys.add("s" + i);
+                }
+                for (int i = 0; i < RECORDS_PER_TOPIC; i++) {
+                    expectedKeys.add("l" + i);
+                }
+                assertEquals(expectedKeys, received.stream().map(kv -> kv.key).collect(Collectors.toList()));
+            }
         }
     }
 }
