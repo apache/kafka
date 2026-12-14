@@ -343,6 +343,7 @@ org.apache.kafka.clients.consumer.PlaintextConsumerSubscriptionTest:
 - testAsyncConsumerRe2JPatternExpandSubscription
 - testAsyncConsumerRe2JPatternSubscription
 - testAsyncConsumerRe2JPatternSubscriptionFetch
+- testAsyncConsumerRe2JPatternSwitchToNonMatchingRegexReassignsPartitions
 - testAsyncConsumerShrinkingTopicSubscriptions
 - testAsyncConsumerSubscribeInvalidTopicCanClose
 - testAsyncConsumerSubscribeInvalidTopicCanUnsubscribe
