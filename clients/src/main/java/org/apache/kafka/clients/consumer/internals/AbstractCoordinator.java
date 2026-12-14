@@ -375,10 +375,13 @@ public abstract class AbstractCoordinator implements Closeable {
      * the coordinator returns a response.
      */
     private synchronized void onCoordinatorConnectionFailed(final long currentTimeMs) {
-        if (failedCoordinatorConnections++ == 0)
+        failedCoordinatorConnections++;
+        if (failedCoordinatorConnections == 1) {
             return;
+        }
         final long backoffMs = retryBackoff.backoff(failedCoordinatorConnections - 2);
-        coordinatorLookupNotBeforeMs = currentTimeMs + backoffMs;
+        // With jitter, a further failure while the lookup is held back could otherwise end the backoff earlier
+        coordinatorLookupNotBeforeMs = Math.max(coordinatorLookupNotBeforeMs, currentTimeMs + backoffMs);
         log.debug("Will look up the group coordinator again in {} ms after {} consecutive failed coordinator " +
             "connections", backoffMs, failedCoordinatorConnections);
     }
