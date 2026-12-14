@@ -220,6 +220,7 @@ class PartitionGroup extends AbstractPartitionGroup {
                 // if partition is removed should delete its queue
                 totalBuffered -= queueEntry.getValue().size();
                 totalBytesBuffered -= queueEntry.getValue().getTotalBytesBuffered();
+                totalInputBufferBytesSensor.record(totalBytesBuffered);
                 queuesIterator.remove();
                 removedPartitions.add(topicPartition);
             }
@@ -406,6 +407,7 @@ class PartitionGroup extends AbstractPartitionGroup {
         nonEmptyQueuesByTime.clear();
         totalBuffered = 0;
         totalBytesBuffered = 0L;
+        totalInputBufferBytesSensor.record(totalBytesBuffered);
         streamTime = RecordQueue.UNKNOWN;
         fetchedLags.clear();
     }

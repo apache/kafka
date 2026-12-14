@@ -99,6 +99,20 @@ public class PartitionGroupTest {
         return lastRecordedValue;
     }
 
+    /**
+     * Checks the byte counter and the {@code input-buffer-bytes-total} metric together. The metric only changes when
+     * its sensor is recorded, so asserting on {@link PartitionGroup#totalBytesBuffered()} alone would not notice a
+     * sensor that is never recorded, or recorded with a stale value (KAFKA-14040).
+     */
+    private void assertTotalBytesBuffered(final long expected, final PartitionGroup group) {
+        assertEquals(expected, group.totalBytesBuffered());
+        assertEquals((double) expected, metrics.metric(totalBytesValue).metricValue());
+    }
+
+    private static long sizeInBytes(final List<ConsumerRecord<byte[], byte[]>> records) {
+        return records.stream().mapToLong(ClientUtils::consumerRecordSizeInBytes).sum();
+    }
+
     @Test
     public void testTimeTracking() {
         final PartitionGroup group = getBasicGroup();
@@ -499,11 +513,12 @@ public class PartitionGroupTest {
         group.nextRecord(new RecordInfo(), time.milliseconds());
         group.nextRecord(new RecordInfo(), time.milliseconds());
         group.updateLags();
-
+        assertTotalBytesBuffered(consumerRecordSizeInBytes(list.get(2)), group);
 
         group.clear();
 
         assertEquals(0, group.numBuffered());
+        assertTotalBytesBuffered(0L, group);
         assertEquals(RecordQueue.UNKNOWN, group.streamTime());
         assertNull(group.nextRecord(new RecordInfo(), time.milliseconds()));
         assertEquals(RecordQueue.UNKNOWN, group.partitionTimestamp(partition1));
@@ -528,6 +543,7 @@ public class PartitionGroupTest {
         assertEquals(list1.size() + list2.size(), group.numBuffered());
         assertTrue(group.allPartitionsBufferedLocally());
         group.nextRecord(new RecordInfo(), time.milliseconds());
+        assertTotalBytesBuffered(consumerRecordSizeInBytes(list1.get(1)) + sizeInBytes(list2), group);
 
         // shrink list of queues
         group.updatePartitions(Set.of(createPartition2()), p -> {
@@ -537,6 +553,7 @@ public class PartitionGroupTest {
 
         assertTrue(group.allPartitionsBufferedLocally());  // because didn't add any new partitions
         assertEquals(list2.size(), group.numBuffered());
+        assertTotalBytesBuffered(sizeInBytes(list2), group);
         assertEquals(1, group.streamTime());
         assertThrows(IllegalStateException.class, () -> group.partitionTimestamp(partition1));
         assertNotNull(group.nextRecord(new RecordInfo(), time.milliseconds()));  // can access buffered records
@@ -595,6 +612,7 @@ public class PartitionGroupTest {
         assertEquals(list1.size(), group.numBuffered());
         assertTrue(group.allPartitionsBufferedLocally());
         group.nextRecord(new RecordInfo(), time.milliseconds());
+        assertTotalBytesBuffered(consumerRecordSizeInBytes(list1.get(1)), group);
 
         // expand and shrink list of queues
         group.updatePartitions(Set.of(createPartition2()), p -> {
@@ -604,6 +622,7 @@ public class PartitionGroupTest {
 
         assertFalse(group.allPartitionsBufferedLocally());  // because added new partition
         assertEquals(0, group.numBuffered());
+        assertTotalBytesBuffered(0L, group);
         assertEquals(1, group.streamTime());
         assertThrows(IllegalStateException.class, () -> group.partitionTimestamp(partition1));
         assertEquals(RecordQueue.UNKNOWN, group.partitionTimestamp(partition2));
@@ -681,16 +700,20 @@ public class PartitionGroupTest {
 
         group.addRawRecords(partition1, list1);
         assertEquals(7, group.numBuffered());
+        assertTotalBytesBuffered(sizeInBytes(list1), group);
 
         group.nextRecord(new RecordInfo(), time.milliseconds());
         assertEquals(6, group.numBuffered());
+        assertTotalBytesBuffered(sizeInBytes(list1.subList(1, 7)), group);
 
-        // drain corrupted records
+        // drain corrupted records: their bytes are released together with the record that is polled before them
         group.nextRecord(new RecordInfo(), time.milliseconds());
         assertEquals(1, group.numBuffered());
+        assertTotalBytesBuffered(consumerRecordSizeInBytes(list1.get(6)), group);
 
         group.nextRecord(new RecordInfo(), time.milliseconds());
         assertEquals(0, group.numBuffered());
+        assertTotalBytesBuffered(0L, group);
     }
 
     @Test
@@ -1012,16 +1035,20 @@ public class PartitionGroupTest {
         final ConsumerRecord<byte[], byte[]> r1 = new ConsumerRecord<>("topic", 1, 1, 1L, TimestampType.CREATE_TIME, 0, 0, recordKey, recordValue, new RecordHeaders(), Optional.empty());
         final ConsumerRecord<byte[], byte[]> r2 = new ConsumerRecord<>("topic", 2, 1, 2L, TimestampType.CREATE_TIME, 0, 0, recordKey, recordValue, new RecordHeaders(), Optional.empty());
 
-        assertEquals(0L, group.totalBytesBuffered());
+        assertTotalBytesBuffered(0L, group);
 
         group.addRawRecords(partition1, List.of(r1));
+        assertTotalBytesBuffered(consumerRecordSizeInBytes(r1), group);
         group.addRawRecords(partition2, List.of(r2));
-        assertEquals(consumerRecordSizeInBytes(r1) + consumerRecordSizeInBytes(r2), group.totalBytesBuffered());
+        assertTotalBytesBuffered(consumerRecordSizeInBytes(r1) + consumerRecordSizeInBytes(r2), group);
 
         final RecordInfo info = new RecordInfo();
         group.nextRecord(info, 0L);
         // one record drained — total should drop by that record's size
-        assertEquals(consumerRecordSizeInBytes(r2), group.totalBytesBuffered());
+        assertTotalBytesBuffered(consumerRecordSizeInBytes(r2), group);
+
+        group.nextRecord(info, 0L);
+        assertTotalBytesBuffered(0L, group);
     }
 
     @Test
