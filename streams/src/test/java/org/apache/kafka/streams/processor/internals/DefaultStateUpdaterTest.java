@@ -761,7 +761,7 @@ class DefaultStateUpdaterTest {
     public void shouldPublishTheOffsetSumOfAPausedTask() throws Exception {
         final StandbyTask task = standbyTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RUNNING).build();
         when(task.changelogOffsets()).thenReturn(Map.of(TOPIC_PARTITION_A_0, 42L));
-        when(topologyMetadata.isPaused(task.id().topologyName())).thenReturn(false).thenReturn(true);
+        when(topologyMetadata.isPaused()).thenReturn(false).thenReturn(true);
         stateUpdater.add(task);
         stateUpdater.start();
 

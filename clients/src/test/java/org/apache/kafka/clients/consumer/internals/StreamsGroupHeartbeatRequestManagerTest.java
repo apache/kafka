@@ -1381,6 +1381,11 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Set.of(),
             Set.of(),
             Set.of(warmupTask),
+            Set.of(),
+            Set.of(),
+            Set.of(new TopicPartition(SOURCE_TOPIC_1, warmupTask.partitionId())),
+            1L,
+            true,
             true
         ));
         rebalanceData.setTaskOffsetIntervalMs(1000);
