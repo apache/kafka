@@ -232,11 +232,11 @@ public class ClientMetricsManager implements AutoCloseable {
             try {
                 long exportTimeStartMs = time.hiResClockMs();
                 int failedExports = clientTelemetryExporterPlugin.exportMetrics(requestContext, request, clientInstanceId, clientInstance.pushIntervalMs(), clientTelemetryMaxBytes);
-                // plugin-export counts the requests pushed to the plugins, and plugin-export-time is the time spent 
-                // in invoking them, whether they failed.
+                // plugin-export counts the requests pushed to the plugins, and plugin-export-time is the time spent
+                // in invoking them, whether they failed or not.
                 clientMetricsStats.recordPluginExport(clientInstanceId, time.hiResClockMs() - exportTimeStartMs);
-                // plugin-error counts the exceptions raised by the plugins. The payload is valid, so such a failure is 
-                // a broker side one, already logged by the plugin, and it is not reported to the client: INVALID_RECORD 
+                // plugin-error counts the exceptions raised by the plugins. The payload is valid, so such a failure is
+                // a broker side one, already logged by the plugin, and it is not reported to the client: INVALID_RECORD
                 // would tell the client to stop pushing telemetry entirely.
                 if (failedExports > 0) {
                     clientMetricsStats.recordPluginErrorCount(clientInstanceId, failedExports);
