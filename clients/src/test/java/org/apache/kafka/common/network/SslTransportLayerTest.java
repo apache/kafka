@@ -44,6 +44,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.ArgumentsProvider;
 import org.junit.jupiter.params.provider.ArgumentsSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.support.ParameterDeclarations;
 
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
@@ -165,20 +166,20 @@ public class SslTransportLayerTest {
     private static class SslTransportLayerArgumentsProvider implements ArgumentsProvider {
 
         @Override
-        public Stream<? extends Arguments> provideArguments(ExtensionContext context) throws Exception {
-            List<Arguments> parameters = new ArrayList<>();
-            parameters.add(Arguments.of(new Args("TLSv1.2", false)));
-            parameters.add(Arguments.of(new Args("TLSv1.2", true)));
-            parameters.add(Arguments.of(new Args("TLSv1.3", false)));
-            return parameters.stream();
+        public Stream<? extends Arguments> provideArguments(ParameterDeclarations parameters, ExtensionContext context) throws Exception {
+            List<Arguments> arguments = new ArrayList<>();
+            arguments.add(Arguments.of(new Args("TLSv1.2", false)));
+            arguments.add(Arguments.of(new Args("TLSv1.2", true)));
+            arguments.add(Arguments.of(new Args("TLSv1.3", false)));
+            return arguments.stream();
         }
     }
 
     private static class SslTransportLayerArgumentsForTLS2Provider extends SslTransportLayerArgumentsProvider {
 
         @Override
-        public Stream<? extends Arguments> provideArguments(ExtensionContext context) throws Exception {
-            return super.provideArguments(context).filter(arg -> ((Args) arg.get()[0]).tlsProtocol.equals("TLSv1.2"));
+        public Stream<? extends Arguments> provideArguments(ParameterDeclarations parameters, ExtensionContext context) throws Exception {
+            return super.provideArguments(parameters, context).filter(arg -> ((Args) arg.get()[0]).tlsProtocol.equals("TLSv1.2"));
         }
     }
 

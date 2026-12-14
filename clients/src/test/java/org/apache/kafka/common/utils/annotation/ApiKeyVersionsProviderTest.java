@@ -20,6 +20,7 @@ import org.apache.kafka.common.protocol.ApiKeys;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtensionContext;
+import org.junit.jupiter.params.support.ParameterDeclarations;
 
 import java.util.List;
 import java.util.stream.Collectors;
@@ -43,7 +44,7 @@ public class ApiKeyVersionsProviderTest {
 
         provider.accept(mockSource);
 
-        List<Short> versions = provider.provideArguments(mock(ExtensionContext.class))
+        List<Short> versions = provider.provideArguments(mock(ParameterDeclarations.class), mock(ExtensionContext.class))
             .map(arg -> (Short) arg.get()[0])
             .collect(Collectors.toList());
 
@@ -65,7 +66,7 @@ public class ApiKeyVersionsProviderTest {
         short oldest = ApiKeys.METADATA.oldestVersion();
         short latest = ApiKeys.METADATA.latestVersion(false);
 
-        List<Short> versions = provider.provideArguments(mock(ExtensionContext.class))
+        List<Short> versions = provider.provideArguments(mock(ParameterDeclarations.class), mock(ExtensionContext.class))
             .map(arg -> (Short) arg.get()[0])
             .collect(Collectors.toList());
 
