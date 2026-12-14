@@ -1291,9 +1291,8 @@ public class TaskManager {
         if (stateUpdaterOffsetSums.isEmpty()) {
             offsetSums = streamThreadOffsetSums;
         } else {
-            final Map<StreamsRebalanceData.TaskId, Long> mergedOffsetSums = new HashMap<>(streamThreadOffsetSums);
-            mergedOffsetSums.putAll(stateUpdaterOffsetSums);
-            offsetSums = Collections.unmodifiableMap(mergedOffsetSums);
+            offsetSums = new HashMap<>(streamThreadOffsetSums);
+            offsetSums.putAll(stateUpdaterOffsetSums);
         }
         return new StreamsRebalanceData.TaskOffsetSums(offsetSums, stateUpdaterSnapshot.taskEndOffsetSum());
     }

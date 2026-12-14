@@ -47,7 +47,6 @@ import org.slf4j.Logger;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -500,10 +499,7 @@ public class DefaultStateUpdater implements StateUpdater {
                 putOffsetSum(offsetSnapshot, task);
             }
 
-            taskOffsetSumsSnapshot.set(new StreamsRebalanceData.TaskOffsetSums(
-                Collections.unmodifiableMap(offsetSnapshot),
-                Collections.unmodifiableMap(endOffsetSnapshot)
-            ));
+            taskOffsetSumsSnapshot.set(new StreamsRebalanceData.TaskOffsetSums(offsetSnapshot, endOffsetSnapshot));
         }
 
         private void putOffsetSum(final Map<StreamsRebalanceData.TaskId, Long> offsetSnapshot, final Task task) {

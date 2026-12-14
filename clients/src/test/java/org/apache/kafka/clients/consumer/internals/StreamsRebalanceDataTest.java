@@ -93,6 +93,16 @@ public class StreamsRebalanceDataTest {
     }
 
     @Test
+    public void taskOffsetSumsShouldNotBeModifiable() {
+        final StreamsRebalanceData.TaskId task = new StreamsRebalanceData.TaskId("subtopologyId1", 1);
+        final StreamsRebalanceData.TaskOffsetSums taskOffsetSums =
+            new StreamsRebalanceData.TaskOffsetSums(new HashMap<>(Map.of(task, 1L)), new HashMap<>(Map.of(task, 2L)));
+
+        assertThrows(UnsupportedOperationException.class, () -> taskOffsetSums.taskOffsetSum().put(task, 3L));
+        assertThrows(UnsupportedOperationException.class, () -> taskOffsetSums.taskEndOffsetSum().put(task, 3L));
+    }
+
+    @Test
     public void assignmentShouldNotBeModifiable() {
         final StreamsRebalanceData.Assignment assignment = new StreamsRebalanceData.Assignment(
             Set.of(new StreamsRebalanceData.TaskId("subtopologyId1", 1)),

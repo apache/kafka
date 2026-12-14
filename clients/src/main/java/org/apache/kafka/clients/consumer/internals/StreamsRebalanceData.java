@@ -181,10 +181,13 @@ public class StreamsRebalanceData {
         private final Map<TaskId, Long> taskOffsetSum;
         private final Map<TaskId, Long> taskEndOffsetSum;
 
+        /**
+         * Wraps the given maps in unmodifiable views without copying them, so the maps must not be modified afterwards.
+         */
         public TaskOffsetSums(final Map<TaskId, Long> taskOffsetSum,
                               final Map<TaskId, Long> taskEndOffsetSum) {
-            this.taskOffsetSum = Objects.requireNonNull(taskOffsetSum, "Task offset sum cannot be null");
-            this.taskEndOffsetSum = Objects.requireNonNull(taskEndOffsetSum, "Task end offset sum cannot be null");
+            this.taskOffsetSum = Collections.unmodifiableMap(Objects.requireNonNull(taskOffsetSum, "Task offset sum cannot be null"));
+            this.taskEndOffsetSum = Collections.unmodifiableMap(Objects.requireNonNull(taskEndOffsetSum, "Task end offset sum cannot be null"));
         }
 
         public Map<TaskId, Long> taskOffsetSum() {
