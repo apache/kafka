@@ -133,12 +133,12 @@ public enum MetadataVersion {
     // NOTE: MetadataVersions after this point are unstable and may be changed.
     // Using them requires unstable.feature.versions.enable=true.
     //
-    // Always keep at least one unstable version after LATEST_PRODUCTION, even on
-    // release branches. Features under development are gated behind it, so
-    // production clusters cannot enable them before they are ready.
-    // latestTesting() returns it so tests can still exercise those features.
+    // Keep at least one unstable version after LATEST_PRODUCTION, even on release
+    // branches. Features that are not production ready are gated behind unstable
+    // versions, and the last version, latestTesting(), lets tests enable them.
     //
-    // When updating LATEST_PRODUCTION, move this comment block below the new value.
+    // When updating LATEST_PRODUCTION, move this comment block below the
+    // MetadataVersion that LATEST_PRODUCTION points to.
     //
 
     // Add support for request header v3 (KIP-1313)
