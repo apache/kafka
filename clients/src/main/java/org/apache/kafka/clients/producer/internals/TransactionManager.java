@@ -1073,6 +1073,7 @@ public class TransactionManager {
         if (!isTransactional())
             return 0;
         synchronized (this) {
+            // Coordinator lookups have the highest priority, so a pending one is always at the head of the queue
             if (coordinatorLookupNotBeforeMs == 0 || !(pendingRequests.peek() instanceof FindCoordinatorHandler))
                 return 0;
             return Math.max(0, coordinatorLookupNotBeforeMs - currentTimeMs);
