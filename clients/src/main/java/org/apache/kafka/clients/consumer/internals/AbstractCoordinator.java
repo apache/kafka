@@ -304,8 +304,12 @@ public abstract class AbstractCoordinator implements Closeable {
             }
 
             // Repeated failed connections to the coordinators that lookups found may hold back the next lookup. The
-            // network is polled while it is held back, so that a wakeup is raised and other responses are handled.
-            final long backoffRemainingMs = coordinatorLookupBackoffRemainingMs(timer.currentTimeMs());
+            // network is polled while it is held back, so that a wakeup is raised and other responses are handled. A
+            // lookup that another caller already sent is still awaited and cleared, also once it has completed, so that
+            // its result is handled and it is not reused later.
+            final long backoffRemainingMs = findCoordinatorFuture == null
+                ? coordinatorLookupBackoffRemainingMs(timer.currentTimeMs())
+                : 0;
             if (backoffRemainingMs > 0) {
                 client.poll(time.timer(Math.min(backoffRemainingMs, timer.remainingMs())), null, disableWakeup);
                 timer.update();
@@ -383,11 +387,11 @@ public abstract class AbstractCoordinator implements Closeable {
     /**
      * @return how long repeated failed connections to the coordinators that lookups found still hold back the next
      *         coordinator lookup of {@link #ensureCoordinatorReady(Timer)}, the heartbeat thread and the periodic
-     *         auto-commit of a consumer, or 0. It is 0 while a lookup that another caller sent is in flight, because
-     *         awaiting that lookup sends no new one, and clears it, so that a completed lookup is not reused later.
+     *         auto-commit of a consumer, or 0. It is 0 while the current coordinator lookup is pending.
      */
     protected synchronized long coordinatorLookupBackoffRemainingMs(final long currentTimeMs) {
-        if (findCoordinatorFuture != null)
+        // Joining a lookup that is in flight sends no new one
+        if (findCoordinatorFuture != null && !findCoordinatorFuture.isDone())
             return 0;
         return Math.max(0, coordinatorLookupNotBeforeMs - currentTimeMs);
     }

@@ -2685,6 +2685,34 @@ public abstract class ConsumerCoordinatorTest {
     }
 
     @Test
+    public void testAutoCommitManualAssignmentWaitsAfterCompletedLookupWhileCoordinatorLookupIsHeldBack() {
+        try (ConsumerCoordinator coordinator = buildCoordinator(rebalanceConfig, new Metrics(), assignors, true, subscriptions)) {
+            subscriptions.assignFromUser(singleton(t1p));
+            subscriptions.seek(t1p, 100);
+            time.sleep(autoCommitIntervalMs);
+
+            // The connection to the coordinator drops twice without a response from it in between, which holds back
+            // the next coordinator lookup
+            for (int i = 0; i < 2; i++) {
+                client.prepareResponse(groupCoordinatorResponse(node, Errors.NONE));
+                assertTrue(coordinator.ensureCoordinatorReady(time.timer(0)));
+                coordinator.markCoordinatorUnknown(true, "connection dropped");
+            }
+
+            // A lookup that is not held back finds the coordinator again, and its connection drops too. Nothing has
+            // cleared the completed lookup yet.
+            client.prepareResponse(groupCoordinatorResponse(node, Errors.NONE));
+            assertTrue(consumerClient.poll(coordinator.lookupCoordinator(), time.timer(0)));
+            coordinator.markCoordinatorUnknown(true, "connection dropped");
+            assertTrue(coordinator.coordinatorLookupBackoffRemainingMs(time.milliseconds()) > 0);
+
+            // The auto-commit that is due does not send a lookup of its own while the lookup is held back
+            coordinator.poll(time.timer(0));
+            assertFalse(client.hasInFlightRequests());
+        }
+    }
+
+    @Test
     public void testAutoCommitBeforeAssignmentChangeIsNotHeldBack() {
         try (ConsumerCoordinator coordinator = buildCoordinator(rebalanceConfig, new Metrics(), assignors, true, subscriptions)) {
             subscriptions.assignFromUser(singleton(t1p));
@@ -2699,8 +2727,10 @@ public abstract class ConsumerCoordinatorTest {
                 coordinator.markCoordinatorUnknown(true, "connection dropped");
             }
 
-            // The auto-commit that the consumer runs before it changes its manual assignment commits the offsets of
-            // the partitions it drops right away, so it looks up the coordinator despite the backoff
+            assertTrue(coordinator.coordinatorLookupBackoffRemainingMs(time.milliseconds()) > 0);
+
+            // The due auto-commit that the consumer runs before it changes its manual assignment commits the offsets
+            // of the partitions it drops, so it looks up the coordinator despite the backoff
             coordinator.maybeAutoCommitOffsetsAsync(time.milliseconds());
             assertTrue(client.hasInFlightRequests());
         }
