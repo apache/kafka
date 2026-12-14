@@ -1645,6 +1645,28 @@ public class TransactionManagerTest {
     }
 
     @Test
+    public void testCoordinatorLookupBacksOffWhileCoordinatorDropsRequests() {
+        Node coordinatorNode = new Node(1, "localhost", 2212);
+        AtomicInteger findCoordinatorRequests = new AtomicInteger();
+        TransactionalRequestResult initPidResult = transactionManager.initializeTransactions(false);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        runUntil(() -> findCoordinatorRequests.get() == 1);
+
+        // The coordinator accepts connections but drops every InitProducerId request before responding. The first
+        // dropped request is followed by a lookup at once, and the second one holds the next lookup back.
+        prepareInitPidResponse(Errors.NONE, true, producerId, epoch);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        assertCoordinatorLookupNotHeldBack(findCoordinatorRequests, 1);
+        prepareInitPidResponse(Errors.NONE, true, producerId, epoch);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        assertCoordinatorLookupHeldBack(100, findCoordinatorRequests, 2);
+
+        prepareInitPidResponse(Errors.NONE, false, producerId, epoch);
+        runUntil(initPidResult::isCompleted);
+        assertTrue(transactionManager.hasProducerId());
+    }
+
+    @Test
     public void testSenderWaitsForHeldBackCoordinatorLookupWhileBatchWaitsForPartitionToBeAdded() throws InterruptedException {
         // The coordinator is a different node than the leader of tp0, which stays reachable
         Node coordinatorNode = new Node(1, "localhost", 2212);

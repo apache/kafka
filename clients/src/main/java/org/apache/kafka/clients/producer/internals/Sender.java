@@ -536,8 +536,8 @@ public class Sender implements Runnable {
 
     /**
      * @param connectionFailed whether the target node of {@code nextRequestHandler} could not be connected to or did
-     *                         not become ready. If the target is a coordinator, the lookup that follows is then
-     *                         backed off.
+     *                         not become ready. If the target is a coordinator, this counts as a failed coordinator
+     *                         connection, see {@link TransactionManager#lookupCoordinatorAfterConnectionFailure}.
      */
     private void maybeFindCoordinatorAndRetry(TransactionManager.TxnRequestHandler nextRequestHandler, boolean connectionFailed) {
         if (nextRequestHandler.needsCoordinator()) {

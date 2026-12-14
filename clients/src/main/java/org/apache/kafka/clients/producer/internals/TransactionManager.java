@@ -1065,8 +1065,8 @@ public class TransactionManager {
     }
 
     /**
-     * Returns how long the next request must still wait before it is sent, if it is a coordinator lookup that follows
-     * a failed coordinator connection since a coordinator last returned a response, or 0 otherwise.
+     * Returns how long the next request must still wait before it is sent if it is a coordinator lookup, until the
+     * backoff that followed the last failed coordinator connection has passed, or 0 otherwise.
      */
     long coordinatorLookupBackoffRemainingMs(long currentTimeMs) {
         // Only a transactional producer looks up coordinators, so an idempotent producer does not take the lock
