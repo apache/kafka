@@ -31,7 +31,7 @@
       "about": "The cluster mirror name." },
     { "name": "Topics", "type": "[]TopicMetadata", "versions": "0+", "nullableVersions": "0+",
       "about": "The topics to stop. Null when only TopicPatterns is provided.", "fields": [
-        { "name": "TopicName", "type": "string", "versions": "0+", "mapKey": true, "entityType": "topicName",
+        { "name": "TopicName", "type": "string", "versions": "0+", "entityType": "topicName",
           "about": "The topic name." }
       ]},
     { "name": "TopicPatterns", "type": "[]string", "versions": "0+", "nullableVersions": "0+",
