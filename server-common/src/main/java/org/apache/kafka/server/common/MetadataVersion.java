@@ -133,9 +133,10 @@ public enum MetadataVersion {
     // NOTE: MetadataVersions after this point are unstable and may be changed.
     // Using them requires unstable.feature.versions.enable=true.
     //
-    // At least one unstable version must always follow LATEST_PRODUCTION, even on
-    // release branches: latestTesting() returns it, and tests use it to develop and
-    // test features for the next release.
+    // Always keep at least one unstable version after LATEST_PRODUCTION, even on
+    // release branches. Features under development are gated behind it, so
+    // production clusters cannot enable them before they are ready.
+    // latestTesting() returns it so tests can still exercise those features.
     //
     // When updating LATEST_PRODUCTION, move this comment block below the new value.
     //
