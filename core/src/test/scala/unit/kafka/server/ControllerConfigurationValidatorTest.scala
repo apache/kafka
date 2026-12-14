@@ -23,6 +23,7 @@ import org.apache.kafka.common.config.ConfigResource.Type.{BROKER, BROKER_LOGGER
 import org.apache.kafka.common.config.TopicConfig.{REMOTE_LOG_STORAGE_ENABLE_CONFIG, SEGMENT_BYTES_CONFIG, SEGMENT_JITTER_MS_CONFIG, SEGMENT_MS_CONFIG}
 import org.apache.kafka.common.errors.{InvalidConfigurationException, InvalidRequestException, InvalidTopicException}
 import org.apache.kafka.coordinator.group.GroupConfig
+import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfig
 import org.apache.kafka.server.metrics.ClientMetricsConfigs
 import org.junit.jupiter.api.Assertions.{assertEquals, assertThrows}
 import org.junit.jupiter.api.Test
@@ -31,6 +32,7 @@ import org.junit.jupiter.params.provider.ValueSource
 
 import java.util
 import java.util.Collections.emptyMap
+import java.util.Properties
 
 class ControllerConfigurationValidatorTest {
   val config = new KafkaConfig(TestUtils.createDummyBrokerConfig())
@@ -220,5 +222,31 @@ class ControllerConfigurationValidatorTest {
     assertEquals("Unknown group config name: foobar",
       assertThrows(classOf[InvalidConfigurationException], () => validator.validate(
         new ConfigResource(GROUP, "group"), config, emptyMap())).getMessage)
+  }
+
+  @Test
+  def testGroupReleaseBackoffValidatedAgainstDynamicMaximum(): Unit = {
+    // The controller's config is kept up to date with the cluster-wide dynamic broker configs.
+    val controllerConfig = new KafkaConfig(TestUtils.createDummyBrokerConfig())
+    controllerConfig.dynamicConfig.initialize(None)
+    val validator = new ControllerConfigurationValidator(config, controllerConfig.shareGroupConfig)
+    val groupResource = new ConfigResource(GROUP, "group")
+    val groupConfig = new util.TreeMap[String, String]()
+    groupConfig.put(GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "fixed")
+    groupConfig.put(GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, "30000")
+    validator.validate(groupResource, groupConfig, emptyMap())
+
+    // Once the maximum is lowered, a greater value is rejected when it is set.
+    val props = new Properties()
+    props.put(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, "10000")
+    controllerConfig.dynamicConfig.updateDefaultConfig(props)
+    assertEquals("share.release.backoff.ms must be less than or equal to group.share.max.release.backoff.ms, which is 10000",
+      assertThrows(classOf[InvalidConfigurationException], () => validator.validate(
+        groupResource, groupConfig, emptyMap())).getMessage)
+
+    // A value which is not changed is not validated against the lowered maximum, so that other configs can be altered.
+    val modeOff = new util.TreeMap[String, String](groupConfig)
+    modeOff.put(GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "off")
+    validator.validate(groupResource, modeOff, groupConfig)
   }
 }

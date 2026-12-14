@@ -24,6 +24,7 @@ import org.apache.kafka.controller.ConfigurationValidator
 import org.apache.kafka.common.errors.{InvalidConfigurationException, InvalidRequestException}
 import org.apache.kafka.common.internals.Topic
 import org.apache.kafka.coordinator.group.GroupConfig
+import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfig
 import org.apache.kafka.server.metrics.ClientMetricsConfigs
 import org.apache.kafka.storage.internals.log.LogConfig
 
@@ -43,7 +44,15 @@ import scala.collection.mutable
  * in the same RPC, BROKER_LOGGER is not really a dynamic configuration in the same sense
  * as the others. It is not persisted to the metadata log.
  */
-class ControllerConfigurationValidator(kafkaConfig: KafkaConfig) extends ConfigurationValidator {
+class ControllerConfigurationValidator(
+  kafkaConfig: KafkaConfig,
+  // The share group config of the controller. It is kept up to date with the cluster-wide dynamic broker
+  // configs, hence group configs are validated against the current group.share.max.release.backoff.ms.
+  shareGroupConfig: ShareGroupConfig
+) extends ConfigurationValidator {
+
+  def this(kafkaConfig: KafkaConfig) = this(kafkaConfig, kafkaConfig.shareGroupConfig)
+
   private def validateTopicName(
     name: String
   ): Unit = {
@@ -135,7 +144,7 @@ class ControllerConfigurationValidator(kafkaConfig: KafkaConfig) extends Configu
       case GROUP =>
         validateGroupName(resource.name())
         val filteredConfigs = filterAndValidateNullConfigs(newConfigs, "group")
-        GroupConfig.validate(filteredConfigs, kafkaConfig.groupCoordinatorConfig, kafkaConfig.shareGroupConfig)
+        GroupConfig.validate(filteredConfigs, oldConfigs, kafkaConfig.groupCoordinatorConfig, shareGroupConfig)
       case _ => throwExceptionForUnknownResourceType(resource)
     }
   }

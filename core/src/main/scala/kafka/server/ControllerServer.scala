@@ -250,7 +250,9 @@ class ControllerServer(
           setMetrics(quorumControllerMetrics).
           setCreateTopicPolicy(createTopicPolicy.toJava).
           setAlterConfigPolicy(alterConfigPolicy.toJava).
-          setConfigurationValidator(new ControllerConfigurationValidator(sharedServer.brokerConfig)).
+          // The dynamic broker configs are applied to the controller's config, hence group configs are validated
+          // against the current value of the dynamic group.share.max.release.backoff.ms.
+          setConfigurationValidator(new ControllerConfigurationValidator(sharedServer.brokerConfig, config.shareGroupConfig)).
           setSupportedConfigChecker(sharedServer.supportedConfigChecker).
           setStaticConfig(config.originals).
           setBootstrapMetadata(bootstrapMetadata).
