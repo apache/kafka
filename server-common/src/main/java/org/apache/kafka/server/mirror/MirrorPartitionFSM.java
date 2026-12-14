@@ -172,9 +172,10 @@ public final class MirrorPartitionFSM {
                 }
                 yield Optional.empty();
             }
-            // Unlike the STOPPED case, the source sets below also encode park policy, not just graph
-            // validity: the edge is returned only when no running task (transient state, shutdown or
-            // FAILED recovery) owns the next transition, so delegating to isValidTransition would race it.
+            // The transitions below are not just a validity check: they also encode when it is safe to follow
+            // a transition. A target state is returned only if no running task (a transient state, shutdown,
+            // or FAILED recovery) can still take the partition's next transition, so simply delegating to
+            // isValidTransition would race with that task.
             case PAUSED -> currentState == MirrorPartitionState.MIRRORING
                     ? Optional.of(MirrorPartitionState.PAUSING) : Optional.empty();
             case MIRRORING -> switch (currentState) {
