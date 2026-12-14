@@ -139,10 +139,7 @@ public class ClientMetricsTestUtils {
             clientInstanceIds.add(payload.clientInstanceId());
         }
     }
-
-    /**
-     * Receiver which always fails, to mimic a failure inside the plugin itself.
-     */
+    
     @SuppressWarnings("removal")
     public static class FailingClientMetricsReceiver implements ClientTelemetryReceiver {
         public int exportMetricsInvokedCount = 0;
@@ -154,9 +151,6 @@ public class ClientMetricsTestUtils {
         }
     }
 
-    /**
-     * Exporter which always fails, to mimic a failure inside the plugin itself.
-     */
     public static class FailingClientTelemetryExporter implements ClientTelemetryExporter {
         public int exportMetricsInvokedCount = 0;
 

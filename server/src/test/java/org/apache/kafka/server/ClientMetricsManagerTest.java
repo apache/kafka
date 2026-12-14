@@ -1209,9 +1209,6 @@ public class ClientMetricsManagerTest {
 
     @Test
     public void testPushTelemetryExporterFailureIsIsolated() throws Exception {
-        // A failure inside a receiver/exporter is not a problem with the client's payload, hence the remaining
-        // receivers/exporters must still get the metrics and the client must not get INVALID_RECORD (which
-        // tells the client to stop pushing telemetry entirely).
         ClientMetricsTestUtils.FailingClientMetricsReceiver failingReceiver = new ClientMetricsTestUtils.FailingClientMetricsReceiver();
         ClientMetricsTestUtils.FailingClientTelemetryExporter failingExporter = new ClientMetricsTestUtils.FailingClientTelemetryExporter();
         ClientMetricsTestUtils.TestClientTelemetryExporter healthyExporter = new ClientMetricsTestUtils.TestClientTelemetryExporter();
@@ -1260,8 +1257,6 @@ public class ClientMetricsManagerTest {
 
     @Test
     public void testPushTelemetryAllExportersFail() throws Exception {
-        // The request is pushed to the plugins even if every receiver/exporter fails, hence the export is still
-        // recorded along with the errors. The client still must not get INVALID_RECORD as its payload is valid.
         ClientMetricsTestUtils.FailingClientMetricsReceiver failingReceiver = new ClientMetricsTestUtils.FailingClientMetricsReceiver();
         ClientMetricsTestUtils.FailingClientTelemetryExporter failingExporter = new ClientMetricsTestUtils.FailingClientTelemetryExporter();
         clientTelemetryExporterPlugin.add("failing-receiver", failingReceiver);
