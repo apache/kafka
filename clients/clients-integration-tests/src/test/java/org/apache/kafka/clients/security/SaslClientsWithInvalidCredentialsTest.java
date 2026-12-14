@@ -53,7 +53,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -142,42 +141,57 @@ public class SaslClientsWithInvalidCredentialsTest {
     }
 
     @ClusterTest(brokerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT)
-    public void testConsumerWithAuthenticationFailure() throws InterruptedException {
-        for (GroupProtocol groupProtocol : cluster.supportedGroupProtocols()) {
-            String protocol = groupProtocol.name().toLowerCase(Locale.ROOT);
-            String user = CLIENT_USER + "-" + protocol;
-            try (Consumer<byte[], byte[]> consumer = createConsumer(user, protocol, true)) {
-                consumer.subscribe(List.of(TOPIC));
-                verifyConsumerAuthenticationFailure(consumer);
-                verifyConsumerRecovery(consumer, user);
-            }
+    public void testClassicConsumerWithAuthenticationFailure() throws InterruptedException {
+        testConsumerWithAuthenticationFailure(GroupProtocol.CLASSIC);
+    }
+
+    @ClusterTest(brokerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT)
+    public void testAsyncConsumerWithAuthenticationFailure() throws InterruptedException {
+        testConsumerWithAuthenticationFailure(GroupProtocol.CONSUMER);
+    }
+
+    private void testConsumerWithAuthenticationFailure(GroupProtocol groupProtocol) throws InterruptedException {
+        try (Consumer<byte[], byte[]> consumer = createConsumer(groupProtocol, true)) {
+            consumer.subscribe(List.of(TOPIC));
+            verifyConsumerAuthenticationFailure(consumer);
+            verifyConsumerRecovery(consumer);
         }
     }
 
     @ClusterTest(brokerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT)
-    public void testManualAssignmentConsumerWithAuthenticationFailure() throws InterruptedException {
-        for (GroupProtocol groupProtocol : cluster.supportedGroupProtocols()) {
-            String protocol = groupProtocol.name().toLowerCase(Locale.ROOT);
-            String user = CLIENT_USER + "-" + protocol;
-            try (Consumer<byte[], byte[]> consumer = createConsumer(user, protocol, true)) {
-                consumer.assign(List.of(TP));
-                verifyConsumerAuthenticationFailure(consumer);
-                verifyConsumerRecovery(consumer, user);
-            }
+    public void testManualAssignmentClassicConsumerWithAuthenticationFailure() throws InterruptedException {
+        testManualAssignmentConsumerWithAuthenticationFailure(GroupProtocol.CLASSIC);
+    }
+
+    @ClusterTest(brokerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT)
+    public void testManualAssignmentAsyncConsumerWithAuthenticationFailure() throws InterruptedException {
+        testManualAssignmentConsumerWithAuthenticationFailure(GroupProtocol.CONSUMER);
+    }
+
+    private void testManualAssignmentConsumerWithAuthenticationFailure(GroupProtocol groupProtocol) throws InterruptedException {
+        try (Consumer<byte[], byte[]> consumer = createConsumer(groupProtocol, true)) {
+            consumer.assign(List.of(TP));
+            verifyConsumerAuthenticationFailure(consumer);
+            verifyConsumerRecovery(consumer);
         }
     }
 
     @ClusterTest(brokerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT)
-    public void testManualAssignmentConsumerWithAutoCommitDisabledWithAuthenticationFailure() throws InterruptedException {
-        for (GroupProtocol groupProtocol : cluster.supportedGroupProtocols()) {
-            String protocol = groupProtocol.name().toLowerCase(Locale.ROOT);
-            String user = CLIENT_USER + "-" + protocol;
-            try (Consumer<byte[], byte[]> consumer = createConsumer(user, protocol, false)) {
-                consumer.assign(List.of(TP));
-                consumer.seek(TP, 0);
-                verifyConsumerAuthenticationFailure(consumer);
-                verifyConsumerRecovery(consumer, user);
-            }
+    public void testManualAssignmentClassicConsumerWithAutoCommitDisabledWithAuthenticationFailure() throws InterruptedException {
+        testManualAssignmentConsumerWithAutoCommitDisabledWithAuthenticationFailure(GroupProtocol.CLASSIC);
+    }
+
+    @ClusterTest(brokerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT)
+    public void testManualAssignmentAsyncConsumerWithAutoCommitDisabledWithAuthenticationFailure() throws InterruptedException {
+        testManualAssignmentConsumerWithAutoCommitDisabledWithAuthenticationFailure(GroupProtocol.CONSUMER);
+    }
+
+    private void testManualAssignmentConsumerWithAutoCommitDisabledWithAuthenticationFailure(GroupProtocol groupProtocol) throws InterruptedException {
+        try (Consumer<byte[], byte[]> consumer = createConsumer(groupProtocol, false)) {
+            consumer.assign(List.of(TP));
+            consumer.seek(TP, 0);
+            verifyConsumerAuthenticationFailure(consumer);
+            verifyConsumerRecovery(consumer);
         }
     }
 
@@ -192,10 +206,10 @@ public class SaslClientsWithInvalidCredentialsTest {
         verifyAuthenticationException(() -> consumer.partitionsFor(TOPIC));
     }
 
-    private void verifyConsumerRecovery(Consumer<byte[], byte[]> consumer, String user) throws InterruptedException {
-        createScramCredential(user);
-        try (Producer<byte[], byte[]> producer = cluster.producer(clientConfig(user, Map.of()))) {
-            TestUtils.retryOnExceptionWithTimeout(() -> sendOneRecord(producer, 15000));
+    private void verifyConsumerRecovery(Consumer<byte[], byte[]> consumer) throws InterruptedException {
+        createScramCredential(CLIENT_USER);
+        try (Producer<byte[], byte[]> producer = cluster.producer()) {
+            assertDoesNotThrow(() -> sendOneRecord(producer, 15000));
         }
         TestUtils.waitForCondition(
             () -> {
@@ -241,9 +255,9 @@ public class SaslClientsWithInvalidCredentialsTest {
         }
     }
 
-    private Consumer<byte[], byte[]> createConsumer(String user, String protocol, boolean enableAutoCommit) {
-        return cluster.consumer(clientConfig(user, Map.of(
-            ConsumerConfig.GROUP_PROTOCOL_CONFIG, protocol,
+    private Consumer<byte[], byte[]> createConsumer(GroupProtocol groupProtocol, boolean enableAutoCommit) {
+        return cluster.consumer(clientConfig(CLIENT_USER, Map.of(
+            ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name(),
             ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, enableAutoCommit,
             ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest"
         )));
