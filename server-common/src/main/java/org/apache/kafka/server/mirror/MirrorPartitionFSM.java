@@ -58,7 +58,7 @@ import java.util.Optional;
  * <p>Any state except {@code UNKNOWN} can transition to {@code FAILED}, which can only be left for:
  * <pre>{@code
  * FAILED ---> previous state  (automatic retry or manual recovery)
- * FAILED ---> STOPPING        (previous state MIRRORING or PAUSED)
+ * FAILED ---> STOPPING        (previous state MIRRORING, PAUSED or EPOCH_FENCING)
  * FAILED ---> STOPPED         (previous state LOG_ALIGNMENT)
  * }</pre>
  *
@@ -110,9 +110,11 @@ public final class MirrorPartitionFSM {
                 return true;
             }
             return switch (targetState) {
-                // Stop without recovering to a state that may fail again (e.g. the source is unreachable)
+                // Stop without recovering to a state that may fail again (e.g. the source is unreachable);
+                // the epoch fence of EPOCH_FENCING is subsumed by the stop task
                 case STOPPING -> previousState == MirrorPartitionState.MIRRORING
-                        || previousState == MirrorPartitionState.PAUSED;
+                        || previousState == MirrorPartitionState.PAUSED
+                        || previousState == MirrorPartitionState.EPOCH_FENCING;
                 // Abandon the alignment, which has nothing to clean up
                 case STOPPED -> previousState == MirrorPartitionState.LOG_ALIGNMENT;
                 default -> false;

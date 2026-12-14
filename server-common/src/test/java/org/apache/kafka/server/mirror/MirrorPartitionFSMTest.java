@@ -146,8 +146,8 @@ class MirrorPartitionFSMTest {
                 Arguments.of(LOG_ALIGNMENT, FAILED, STOPPED, Optional.of(STOPPED)),
                 // Failed while stopping: recovery resumes the interrupted stop, so the cleanup completes
                 Arguments.of(STOPPING, FAILED, STOPPED, Optional.of(STOPPING)),
-                // Failed during epoch fencing: cannot stop from fencing recovery, park until MIRRORING
-                Arguments.of(EPOCH_FENCING, FAILED, STOPPED, Optional.empty()),
+                // Failed during epoch fencing: the stop fences the epoch itself, so recovery is not needed
+                Arguments.of(EPOCH_FENCING, FAILED, STOPPED, Optional.of(STOPPING)),
                 // Failed with no previous state recorded: nowhere to go, park until manual recovery
                 Arguments.of(UNKNOWN, FAILED, STOPPED, Optional.empty()),
                 // Stop during epoch fencing: park until the fencing recovery reaches MIRRORING
@@ -246,14 +246,14 @@ class MirrorPartitionFSMTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = MirrorPartitionState.class, names = {"MIRRORING", "PAUSED", "STOPPING"})
+    @EnumSource(value = MirrorPartitionState.class, names = {"MIRRORING", "PAUSED", "EPOCH_FENCING", "STOPPING"})
     void testFailedCanTransitionToStopping(MirrorPartitionState previousState) {
         assertTrue(MirrorPartitionFSM.isValidTransition(previousState, FAILED, STOPPING));
     }
 
     @ParameterizedTest
     @EnumSource(value = MirrorPartitionState.class,
-            names = {"LOG_ALIGNMENT", "EPOCH_FENCING", "ULE_RECOVERY", "PAUSING", "STOPPED"})
+            names = {"LOG_ALIGNMENT", "ULE_RECOVERY", "PAUSING", "STOPPED"})
     void testFailedCannotTransitionToStoppingFromOtherStates(MirrorPartitionState previousState) {
         assertFalse(MirrorPartitionFSM.isValidTransition(previousState, FAILED, STOPPING));
     }
