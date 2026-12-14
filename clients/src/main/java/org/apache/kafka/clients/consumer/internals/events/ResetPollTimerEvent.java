@@ -22,7 +22,8 @@ import java.time.Duration;
 
 /**
  * Notifies the background thread of a {@link Consumer#poll(Duration)} iteration that retained a completed
- * {@link AsyncPollEvent}, so it can reset the poll timer ({@code max.poll.interval.ms}).
+ * {@link AsyncPollEvent}, so it can reset the poll timer ({@code max.poll.interval.ms}) and run the auto-commit
+ * check that the {@link AsyncPollEvent} would have run.
  */
 public class ResetPollTimerEvent extends ApplicationEvent {
 

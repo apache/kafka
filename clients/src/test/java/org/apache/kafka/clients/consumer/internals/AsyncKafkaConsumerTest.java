@@ -760,12 +760,13 @@ public class AsyncKafkaConsumerTest {
             membershipManager, mock(BackgroundEventHandler.class), metrics);
         final OffsetsRequestManager offsetsRequestManager = mock(OffsetsRequestManager.class);
         final FetchRequestManager fetchRequestManager = mock(FetchRequestManager.class);
+        final CommitRequestManager commitRequestManager = mock(CommitRequestManager.class);
         doReturn(CompletableFuture.completedFuture(null)).when(offsetsRequestManager).updateFetchPositions(anyLong());
         doReturn(CompletableFuture.completedFuture(null)).when(fetchRequestManager).createFetchRequests();
         final ApplicationEventProcessor processor = new ApplicationEventProcessor(
             new LogContext(),
             new RequestManagers(new LogContext(), offsetsRequestManager, mock(TopicMetadataRequestManager.class),
-                fetchRequestManager, Optional.of(coordinatorRequestManager), Optional.of(mock(CommitRequestManager.class)),
+                fetchRequestManager, Optional.of(coordinatorRequestManager), Optional.of(commitRequestManager),
                 Optional.of(heartbeatRequestManager), Optional.of(membershipManager), Optional.empty(),
                 Optional.empty(), Optional.empty()),
             metadata,
@@ -798,6 +799,8 @@ public class AsyncKafkaConsumerTest {
         assertEquals(1, submittedEvents.size());
         assertInstanceOf(ResetPollTimerEvent.class, submittedEvents.get(0));
         runBackgroundThread.run();
+        // The second poll also runs the auto-commit check, so a due auto-commit is not delayed either.
+        verify(commitRequestManager).updateTimerAndMaybeCommit(time.milliseconds());
 
         // t=11s: the application last polled 4 s ago, so the poll timer must not have expired (it did at 10 s without
         // the reset on the second poll).

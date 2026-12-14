@@ -314,8 +314,8 @@ public class ApplicationEventProcessorTest {
         setupProcessor(true);
         processor.process(event);
         verify(heartbeatRequestManager).resetPollTimer(event.pollTimeMs());
-        // Only the poll timer is reset, the rest of the AsyncPollEvent processing is not run.
-        verify(commitRequestManager, never()).updateTimerAndMaybeCommit(anyLong());
+        verify(commitRequestManager).updateTimerAndMaybeCommit(event.pollTimeMs());
+        // Only the poll timer reset and the auto-commit check run, the rest of the AsyncPollEvent processing does not.
         verify(membershipManager, never()).onConsumerPoll();
         verify(membershipManager, never()).maybeReconcile(anyBoolean());
         verify(offsetsRequestManager, never()).updateFetchPositions(anyLong());
@@ -329,8 +329,9 @@ public class ApplicationEventProcessorTest {
         setupStreamProcessor(true);
         processor.process(event);
         verify(streamsGroupHeartbeatRequestManager).resetPollTimer(event.pollTimeMs());
-        // Only the poll timer is reset here as well, no per-poll work of the AsyncPollEvent is run.
-        verifyNoInteractions(commitRequestManager, streamsMembershipManager, offsetsRequestManager, fetchRequestManager);
+        verify(commitRequestManager).updateTimerAndMaybeCommit(event.pollTimeMs());
+        // Same as for the consumer protocol, no other per-poll work of the AsyncPollEvent is run.
+        verifyNoInteractions(streamsMembershipManager, offsetsRequestManager, fetchRequestManager);
     }
 
     @Test

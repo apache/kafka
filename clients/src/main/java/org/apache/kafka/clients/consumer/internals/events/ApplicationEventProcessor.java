@@ -816,6 +816,7 @@ public class ApplicationEventProcessor implements EventProcessor<ApplicationEven
     }
 
     private void process(final ResetPollTimerEvent event) {
+        requestManagers.commitRequestManager.ifPresent(manager -> manager.updateTimerAndMaybeCommit(event.pollTimeMs()));
         requestManagers.consumerHeartbeatRequestManager.ifPresent(hrm -> hrm.resetPollTimer(event.pollTimeMs()));
         requestManagers.streamsGroupHeartbeatRequestManager.ifPresent(hrm -> hrm.resetPollTimer(event.pollTimeMs()));
     }
