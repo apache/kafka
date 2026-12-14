@@ -1,0 +1,48 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file distributed with
+// this work for additional information regarding copyright ownership.
+// The ASF licenses this file to You under the Apache License, Version 2.0
+// (the "License"); you may not use this file except in compliance with
+// the License.  You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+{
+  "apiKey": 95,
+  "type": "request",
+  "listeners": ["broker", "controller"],
+  "name": "StartMirrorTopicsRequest",
+  // Version 0 is the initial version.
+  "validVersions": "0",
+  // This API is added as part of KIP-1279 and is still under development.
+  // Hence, the API is not exposed by default by brokers unless explicitly enabled.
+  "latestVersionUnstable": true,
+  "flexibleVersions": "0+",
+  "headerVersions": {
+    "0+": "2"
+  },
+  "fields": [
+    { "name": "MirrorName", "type": "string", "versions": "0+", "entityType": "mirrorName",
+      "about": "The cluster mirror name." },
+    { "name": "Topics", "type": "[]TopicMetadata", "versions": "0+", "nullableVersions": "0+",
+      "about": "The topics to mirror. Null when only TopicPatterns is provided.", "fields": [
+        { "name": "TopicId", "type": "uuid", "versions": "0+", "about": "The unique topic ID."},
+        { "name": "TopicName", "type": "string", "versions": "0+", "entityType": "topicName",
+          "about": "The topic name." },
+        { "name": "NumPartitions", "type": "int32", "versions": "0+",
+          "about": "The number of partitions for the topic. Must match the source topic." }
+      ]},
+    { "name": "TopicPatterns", "type": "[]string", "versions": "0+", "nullableVersions": "0+",
+      "about": "Regex patterns to match topic names." },
+    { "name": "StateOffset", "type": "int64", "versions": "0+", "default": "-1",
+      "about": "Cluster metadata log offset used for validating partition state preconditions. -1 to skip validation." },
+    { "name": "TimeoutMs", "type": "int32", "versions": "0+",
+      "about": "How long to wait in milliseconds before timing out the request." }
+  ]
+}

@@ -67,7 +67,7 @@ import org.apache.kafka.network.Request
 import org.apache.kafka.security.DelegationTokenManager
 import org.apache.kafka.server.{ApiVersionManager, AuthHelper, AutoTopicCreationManager, ClientMetricsManager, FetchManager, ForwardingManager, ProcessRole}
 import org.apache.kafka.server.authorizer._
-import org.apache.kafka.server.common.{GroupVersion, RequestLocal, ShareVersion, StreamsVersion, TransactionVersion}
+import org.apache.kafka.server.common.{GroupVersion, MirrorVersion, RequestLocal, ShareVersion, StreamsVersion, TransactionVersion}
 import org.apache.kafka.server.quota.{ReplicaQuota, ReplicationQuotaManager}
 import org.apache.kafka.server.share.context.ShareFetchContext
 import org.apache.kafka.server.share.{ErroneousAndValidPartitionData, SharePartitionKey}
@@ -227,6 +227,7 @@ class KafkaApis(val requestChannel: RequestChannel,
         case ApiKeys.DESCRIBE_CLUSTER => handleDescribeCluster(request)
         case ApiKeys.DESCRIBE_PRODUCERS => handleDescribeProducersRequest(request)
         case ApiKeys.UNREGISTER_BROKER => forwardToController(request)
+        case ApiKeys.START_MIRROR_TOPICS => handleStartMirrorTopics(request)
         case ApiKeys.UNREGISTER_CONTROLLER => forwardToController(request)
         case ApiKeys.DESCRIBE_TRANSACTIONS => handleDescribeTransactionsRequest(request)
         case ApiKeys.LIST_TRANSACTIONS => handleListTransactionsRequest(request)
@@ -2620,6 +2621,18 @@ class KafkaApis(val requestChannel: RequestChannel,
     } catch {
       case e: Throwable => Some(ApiError.fromThrowable(e))
     }
+  }
+
+  def handleStartMirrorTopics(request: Request): Unit = {
+    if (!MirrorVersion.isEnabled(metadataCache.features.finalizedFeatures)) {
+      warn("Cluster Mirroring is disabled (mirror.version=0), ignoring start mirror topics request")
+      requestHelper.sendMaybeThrottle(request, new StartMirrorTopicsResponse(
+        new StartMirrorTopicsResponseData()
+          .setErrorCode(Errors.UNSUPPORTED_VERSION.code)
+          .setErrorMessage("Cluster Mirroring requires mirror.version >= 1.")))
+      return
+    }
+    forwardToController(request)
   }
 
   def handleDescribeTransactionsRequest(request: Request): Unit = {
