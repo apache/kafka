@@ -230,6 +230,8 @@ import org.apache.kafka.common.message.ShareGroupDescribeRequestData;
 import org.apache.kafka.common.message.ShareGroupDescribeResponseData;
 import org.apache.kafka.common.message.ShareGroupHeartbeatRequestData;
 import org.apache.kafka.common.message.ShareGroupHeartbeatResponseData;
+import org.apache.kafka.common.message.StartMirrorTopicsRequestData;
+import org.apache.kafka.common.message.StartMirrorTopicsResponseData;
 import org.apache.kafka.common.message.StreamsGroupDescribeRequestData;
 import org.apache.kafka.common.message.StreamsGroupDescribeResponseData;
 import org.apache.kafka.common.message.StreamsGroupHeartbeatRequestData;
@@ -1206,6 +1208,7 @@ public class RequestResponseTest {
             case ALTER_SHARE_GROUP_OFFSETS: return createAlterShareGroupOffsetsRequest(version);
             case DELETE_SHARE_GROUP_OFFSETS: return createDeleteShareGroupOffsetsRequest(version);
             case STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE: return createStreamsGroupTopologyDescriptionUpdateRequest(version);
+            case START_MIRROR_TOPICS: return createStartMirrorTopicsRequest(version);
             case UNREGISTER_CONTROLLER: return createUnregisterControllerRequest(version);
             default: throw new IllegalArgumentException("Unknown API key " + apikey);
         }
@@ -1303,6 +1306,7 @@ public class RequestResponseTest {
             case ALTER_SHARE_GROUP_OFFSETS: return createAlterShareGroupOffsetsResponse();
             case DELETE_SHARE_GROUP_OFFSETS: return createDeleteShareGroupOffsetsResponse();
             case STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE: return createStreamsGroupTopologyDescriptionUpdateResponse();
+            case START_MIRROR_TOPICS: return createStartMirrorTopicsResponse();
             case UNREGISTER_CONTROLLER: return createUnregisterControllerResponse();
             default: throw new IllegalArgumentException("Unknown API key " + apikey);
         }
@@ -3751,6 +3755,23 @@ public class RequestResponseTest {
 
     private UnregisterBrokerResponse createUnregisterBrokerResponse() {
         return new UnregisterBrokerResponse(new UnregisterBrokerResponseData());
+    }
+
+    private StartMirrorTopicsRequest createStartMirrorTopicsRequest(short version) {
+        StartMirrorTopicsRequestData data = new StartMirrorTopicsRequestData()
+            .setMirrorName("mirror-a")
+            .setStateOffset(42)
+            .setTopicPatterns(List.of("test-topic-.*"))
+            .setTimeoutMs(30_000);
+        return new StartMirrorTopicsRequest.Builder(data, true).build(version);
+    }
+
+    private StartMirrorTopicsResponse createStartMirrorTopicsResponse() {
+        StartMirrorTopicsResponseData data = new StartMirrorTopicsResponseData()
+            .setErrorCode(Errors.NONE.code());
+        data.topics().add(new StartMirrorTopicsResponseData.TopicResult()
+            .setTopicName("test-topic-a"));
+        return new StartMirrorTopicsResponse(data);
     }
 
     private UnregisterControllerRequest createUnregisterControllerRequest(short version) {
