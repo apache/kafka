@@ -4027,6 +4027,11 @@ public class GroupMetadataManager {
                     newResolvedRegularExpression.topics().forEach(topicName ->
                         subscribedTopicNames.compute(topicName, SubscriptionCount::incRegexCount)
                     );
+                } else if (group.resolvedRegularExpression(regex).isEmpty()) {
+                    // The heartbeat does not bump the group epoch when a member subscribes to a
+                    // regex that is not resolved yet, so the first resolution bumps it even when
+                    // the regex matches no topic.
+                    bumpGroupEpoch = true;
                 }
 
                 // Add the record to persist the change.
