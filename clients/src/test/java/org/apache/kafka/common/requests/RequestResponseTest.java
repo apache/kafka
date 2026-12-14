@@ -1295,7 +1295,7 @@ public class RequestResponseTest {
             case DELETE_SHARE_GROUP_OFFSETS: return createDeleteShareGroupOffsetsResponse();
             case STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE: return createStreamsGroupTopologyDescriptionUpdateResponse();
             case UNREGISTER_CONTROLLER: return createUnregisterControllerResponse();
-            case STOP_MIRROR_TOPICS: return new StopMirrorTopicsResponse(new StopMirrorTopicsResponseData());
+            case STOP_MIRROR_TOPICS: return createStopMirrorTopicsResponse();
             default: throw new IllegalArgumentException("Unknown API key " + apikey);
         }
     }
@@ -3754,6 +3754,10 @@ public class RequestResponseTest {
             .setTimeoutMs(30_000);
         data.topics().add(new StopMirrorTopicsRequestData.TopicMetadata().setTopicName("topic-a"));
         return new StopMirrorTopicsRequest.Builder(data, true).build(version);
+    }
+
+    private StopMirrorTopicsResponse createStopMirrorTopicsResponse() {
+        return new StopMirrorTopicsResponse(new StopMirrorTopicsResponseData());
     }
 
     private UnregisterControllerRequest createUnregisterControllerRequest(short version) {
