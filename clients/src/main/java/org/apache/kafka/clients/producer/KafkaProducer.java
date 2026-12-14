@@ -604,6 +604,7 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
                 transactionalId,
                 transactionTimeoutMs,
                 retryBackoffMs,
+                config.getLong(ProducerConfig.RETRY_BACKOFF_MAX_MS_CONFIG),
                 apiVersions,
                 enable2PC
             );

@@ -17,6 +17,8 @@
 package org.apache.kafka.clients.producer.internals;
 
 import org.apache.kafka.clients.ApiVersions;
+import org.apache.kafka.clients.ClientResponse;
+import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.MetadataSnapshot;
 import org.apache.kafka.clients.MockClient;
 import org.apache.kafka.clients.NodeApiVersions;
@@ -150,7 +152,14 @@ public class TransactionManagerTest {
     private final MockTime time = new MockTime();
     private final ProducerMetadata metadata = new ProducerMetadata(0, 0, Long.MAX_VALUE, Long.MAX_VALUE,
             logContext, new ClusterResourceListeners(), time);
-    private final MockClient client = new MockClient(time, metadata);
+    private long lastPollTimeoutMs = -1;
+    private final MockClient client = new MockClient(time, metadata) {
+        @Override
+        public List<ClientResponse> poll(long timeoutMs, long now) {
+            lastPollTimeoutMs = timeoutMs;
+            return super.poll(timeoutMs, now);
+        }
+    };
     private final ApiVersions apiVersions = new ApiVersions();
 
     private RecordAccumulator accumulator = null;
@@ -1318,6 +1327,217 @@ public class TransactionManagerTest {
         assertTrue(transactionManager.hasProducerId());
         assertEquals(producerId, transactionManager.producerIdAndEpoch().producerId);
         assertEquals(epoch, transactionManager.producerIdAndEpoch().epoch);
+    }
+
+    @Test
+    public void testCoordinatorLookupBacksOffExponentiallyWhileCoordinatorConnectionFails() {
+        Node coordinatorNode = new Node(1, "localhost", 2212);
+        AtomicInteger findCoordinatorRequests = new AtomicInteger();
+        TransactionalRequestResult initPidResult = transactionManager.initializeTransactions(false);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        failConnectionsTo(coordinatorNode);
+
+        // The first lookup is sent at once. The InitProducerId request then fails to connect to the coordinator,
+        // which is looked up again at once in case it moved. Every further failed connection delays the lookup that
+        // follows, starting at the retry backoff and doubling up to the maximum.
+        runUntil(() -> findCoordinatorRequests.get() == 1);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        assertCoordinatorLookupNotHeldBack(findCoordinatorRequests, 1);
+        long[] expectedBackoffsMs = {100, 200, 400, 800, 1000, 1000};
+        for (int i = 0; i < expectedBackoffsMs.length; i++) {
+            prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+            assertCoordinatorLookupHeldBack(expectedBackoffsMs[i], findCoordinatorRequests, i + 2);
+        }
+        assertFalse(initPidResult.isCompleted());
+    }
+
+    @Test
+    public void testCoordinatorLookupBackoffResetsWhenCoordinatorResponds() {
+        Node coordinatorNode = new Node(1, "localhost", 2212);
+        AtomicInteger findCoordinatorRequests = new AtomicInteger();
+        TransactionalRequestResult initPidResult = transactionManager.initializeTransactions(false);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        failConnectionsTo(coordinatorNode);
+        runUntil(() -> findCoordinatorRequests.get() == 1);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        assertCoordinatorLookupNotHeldBack(findCoordinatorRequests, 1);
+        for (int i = 0; i < 3; i++) {
+            prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+            assertCoordinatorLookupHeldBack(100L << i, findCoordinatorRequests, i + 2);
+        }
+
+        // Once the coordinator answers, even with an error, the earlier failures no longer count: the next failure
+        // is again followed by a lookup at once, and the one after that by the initial backoff.
+        client.backoff(coordinatorNode, 0);
+        prepareInitPidResponse(Errors.COORDINATOR_NOT_AVAILABLE, false, producerId, epoch);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        runUntil(() -> findCoordinatorRequests.get() == 6);
+
+        failConnectionsTo(coordinatorNode);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        assertCoordinatorLookupNotHeldBack(findCoordinatorRequests, 6);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        assertCoordinatorLookupHeldBack(100, findCoordinatorRequests, 7);
+
+        client.backoff(coordinatorNode, 0);
+        prepareInitPidResponse(Errors.NONE, false, producerId, epoch);
+        runUntil(initPidResult::isCompleted);
+        assertTrue(transactionManager.hasProducerId());
+    }
+
+    @Test
+    public void testCoordinatorLookupBacksOffWhileCoordinatorDropsRequests() {
+        Node coordinatorNode = new Node(1, "localhost", 2212);
+        AtomicInteger findCoordinatorRequests = new AtomicInteger();
+        TransactionalRequestResult initPidResult = transactionManager.initializeTransactions(false);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        runUntil(() -> findCoordinatorRequests.get() == 1);
+
+        // The coordinator accepts connections but drops every InitProducerId request before responding. The first
+        // dropped request is followed by a lookup at once, and the second one holds the next lookup back.
+        prepareInitPidResponse(Errors.NONE, true, producerId, epoch);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        assertCoordinatorLookupNotHeldBack(findCoordinatorRequests, 1);
+        prepareInitPidResponse(Errors.NONE, true, producerId, epoch);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        assertCoordinatorLookupHeldBack(100, findCoordinatorRequests, 2);
+
+        prepareInitPidResponse(Errors.NONE, false, producerId, epoch);
+        runUntil(initPidResult::isCompleted);
+        assertTrue(transactionManager.hasProducerId());
+    }
+
+    @Test
+    public void testSenderWaitsForHeldBackCoordinatorLookupWhileBatchWaitsForPartitionToBeAdded() throws InterruptedException {
+        // The coordinator is a different node than the leader of tp0, which stays reachable
+        Node coordinatorNode = new Node(1, "localhost", 2212);
+        AtomicInteger findCoordinatorRequests = new AtomicInteger();
+        TransactionalRequestResult initPidResult = transactionManager.initializeTransactions(false);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        prepareInitPidResponse(Errors.NONE, false, producerId, epoch);
+        runUntil(initPidResult::isCompleted);
+        transactionManager.maybeUpdateTransactionV2Enabled(true);
+        initPidResult.await(Long.MAX_VALUE, TimeUnit.MILLISECONDS);
+        assertFalse(transactionManager.isTransactionV2Enabled());
+
+        transactionManager.beginTransaction();
+        transactionManager.maybeAddPartition(tp0);
+        Future<RecordMetadata> responseFuture = appendToAccumulator(tp0);
+        // The first failed connection is followed by a lookup at once, and the second one holds the next lookup back
+        failConnectionsTo(coordinatorNode);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
+        runUntil(() -> transactionManager.coordinatorLookupBackoffRemainingMs(time.milliseconds()) > 0);
+
+        // The batch for tp0 is ready, but the sender holds back produce data while the lookup is held back, so it
+        // waits for the lookup instead of polling again at once
+        long remainingMs = transactionManager.coordinatorLookupBackoffRemainingMs(time.milliseconds());
+        sender.runOnce();
+        assertEquals(remainingMs, lastPollTimeoutMs, "The sender should poll until the lookup is due");
+        assertFalse(responseFuture.isDone());
+        assertEquals(2, findCoordinatorRequests.get());
+    }
+
+    @Test
+    public void testGroupCoordinatorLookupBacksOffWhileGroupCoordinatorConnectionFails() {
+        Node groupCoordinatorNode = new Node(2, "localhost", 2213);
+        AtomicInteger findCoordinatorRequests = new AtomicInteger();
+        doInitTransactions();
+        transactionManager.beginTransaction();
+        TransactionalRequestResult sendOffsetsResult = transactionManager.sendOffsetsToTransaction(
+            singletonMap(tp1, new OffsetAndMetadata(1)), new ConsumerGroupMetadata(consumerGroupId));
+        prepareAddOffsetsToTxnResponse(Errors.NONE, consumerGroupId, producerId, epoch);
+        prepareFindCoordinatorResponse(groupCoordinatorNode, consumerGroupId, findCoordinatorRequests);
+        failConnectionsTo(groupCoordinatorNode);
+
+        // The first lookup of the group coordinator is sent at once, and so is the one after the first failed
+        // TxnOffsetCommit connection. Every further failed connection doubles the delay of the lookup that follows.
+        runUntil(() -> findCoordinatorRequests.get() == 1);
+        prepareFindCoordinatorResponse(groupCoordinatorNode, consumerGroupId, findCoordinatorRequests);
+        assertCoordinatorLookupNotHeldBack(findCoordinatorRequests, 1);
+        for (int i = 0; i < 3; i++) {
+            prepareFindCoordinatorResponse(groupCoordinatorNode, consumerGroupId, findCoordinatorRequests);
+            assertCoordinatorLookupHeldBack(100L << i, findCoordinatorRequests, i + 2);
+        }
+
+        // Once the group coordinator answers, even with a retriable error, the earlier failures no longer count
+        client.backoff(groupCoordinatorNode, 0);
+        prepareTxnOffsetCommitResponse(consumerGroupId, producerId, epoch,
+            singletonMap(tp1, Errors.COORDINATOR_LOAD_IN_PROGRESS));
+        runUntil(() -> !client.hasPendingResponses());
+        failConnectionsTo(groupCoordinatorNode);
+        prepareFindCoordinatorResponse(groupCoordinatorNode, consumerGroupId, findCoordinatorRequests);
+        assertCoordinatorLookupNotHeldBack(findCoordinatorRequests, 5);
+        prepareFindCoordinatorResponse(groupCoordinatorNode, consumerGroupId, findCoordinatorRequests);
+        assertCoordinatorLookupHeldBack(100, findCoordinatorRequests, 6);
+
+        client.backoff(groupCoordinatorNode, 0);
+        prepareTxnOffsetCommitResponse(consumerGroupId, producerId, epoch, singletonMap(tp1, Errors.NONE));
+        runUntil(sendOffsetsResult::isCompleted);
+        assertTrue(sendOffsetsResult.isSuccessful());
+    }
+
+    /**
+     * Asserts that, after {@code previousLookups} lookups, the next coordinator lookup is sent without being held back.
+     */
+    private void assertCoordinatorLookupNotHeldBack(AtomicInteger findCoordinatorRequests, int previousLookups) {
+        runUntil(() -> {
+            assertEquals(0, transactionManager.coordinatorLookupBackoffRemainingMs(time.milliseconds()),
+                "The lookup should not be held back");
+            return findCoordinatorRequests.get() == previousLookups + 1;
+        });
+    }
+
+    /**
+     * Asserts that, after {@code previousLookups} lookups, the next coordinator lookup is held back for
+     * {@code expectedBackoffMs} with the default jitter of 20%, and that the sender thread does not sleep meanwhile
+     * and does not poll for longer than the lookup still waits.
+     */
+    private void assertCoordinatorLookupHeldBack(long expectedBackoffMs, AtomicInteger findCoordinatorRequests,
+                                                 int previousLookups) {
+        long minBackoffMs = (long) (expectedBackoffMs * (1 - CommonClientConfigs.RETRY_BACKOFF_JITTER));
+        long maxBackoffMs = Math.min((long) Math.ceil(expectedBackoffMs * (1 + CommonClientConfigs.RETRY_BACKOFF_JITTER)),
+            CommonClientConfigs.DEFAULT_RETRY_BACKOFF_MAX_MS);
+        // Run until the coordinator connection has failed again and the next lookup is held back
+        runUntil(() -> transactionManager.coordinatorLookupBackoffRemainingMs(time.milliseconds()) > 0);
+        long failedAtMs = time.milliseconds();
+        long remainingMs = transactionManager.coordinatorLookupBackoffRemainingMs(failedAtMs);
+        for (int i = 0; i < 10; i++) {
+            sender.runOnce();
+            assertEquals(remainingMs, lastPollTimeoutMs, "The sender should poll until the lookup is due");
+        }
+        assertEquals(failedAtMs, time.milliseconds(), "The sender should not sleep while the lookup is held back");
+        assertEquals(previousLookups, findCoordinatorRequests.get());
+
+        time.sleep(minBackoffMs - 1);
+        sender.runOnce();
+        assertEquals(previousLookups, findCoordinatorRequests.get(),
+            "The lookup should be held back for at least " + minBackoffMs + " ms");
+        assertEquals(remainingMs - minBackoffMs + 1, lastPollTimeoutMs, "The sender should poll until the lookup is due");
+
+        time.sleep(maxBackoffMs - minBackoffMs + 1);
+        sender.runOnce();
+        assertEquals(previousLookups + 1, findCoordinatorRequests.get(),
+            "The lookup should be held back for at most " + maxBackoffMs + " ms");
+    }
+
+    private void prepareFindCoordinatorResponse(Node coordinatorNode, AtomicInteger findCoordinatorRequests) {
+        prepareFindCoordinatorResponse(coordinatorNode, transactionalId, findCoordinatorRequests);
+    }
+
+    private void prepareFindCoordinatorResponse(Node coordinatorNode, String coordinatorKey,
+                                                AtomicInteger findCoordinatorRequests) {
+        client.prepareResponse(body -> {
+            if (!(body instanceof FindCoordinatorRequest))
+                return false;
+            findCoordinatorRequests.incrementAndGet();
+            return true;
+        }, FindCoordinatorResponse.prepareResponse(Errors.NONE, coordinatorKey, coordinatorNode));
+    }
+
+    private void failConnectionsTo(Node node) {
+        client.disconnect(node.idString());
+        client.backoff(node, Long.MAX_VALUE / 2);
     }
 
     @Test
