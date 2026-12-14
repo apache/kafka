@@ -133,7 +133,7 @@ public class JaasContext {
         if (disallowedLoginModuleList.contains(loginModuleName)) {
             throw new IllegalArgumentException(loginModuleName + " is not allowed. "
                 + "The system property '" + DISALLOWED_LOGIN_MODULES_CONFIG + "' is deprecated. "
-                + "Use the " + ALLOWED_LOGIN_MODULES_CONFIG + " to allow this module. e.g.,"
+                + "Use the " + ALLOWED_LOGIN_MODULES_CONFIG + " to allow this module. e.g., "
                 + "-D" + ALLOWED_LOGIN_MODULES_CONFIG + "=" + loginModuleName);
         }
     }
