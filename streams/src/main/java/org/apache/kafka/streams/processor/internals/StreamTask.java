@@ -1602,6 +1602,10 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
         return partitionGroup.getNonEmptyTopicPartitions();
     }
 
+    public Set<TopicPartition> emptyPartitionsBlockingProcessing() {
+        return partitionGroup.emptyPartitionsBlockingProcessing();
+    }
+
     private class RecordQueueCreator {
         private final LogContext logContext;
         private final TimestampExtractor defaultTimestampExtractor;

@@ -655,7 +655,9 @@ public class StreamsConfig extends AbstractConfig {
     public static final String INPUT_BUFFER_MAX_BYTES_CONFIG = "input.buffer.max.bytes";
     private static final String INPUT_BUFFER_MAX_BYTES_DOC = "Maximum bytes of records to buffer across all stream threads of a Kafka Streams instance, " +
         "split evenly across threads. This is a soft limit: when a thread exceeds its share, its non-empty input partitions " +
-        "are paused until the buffered bytes drop back to or below the share.";
+        "are paused until the buffered bytes drop back to or below the share. An empty input partition of a task that still holds " +
+        "records of other input partitions is resumed even above the share, so the limit cannot stall such a task. This does not apply when " +
+        "<code>max.task.idle.ms</code> is -1.";
 
     /** {@code log.summary.interval.ms} */
     public static final String LOG_SUMMARY_INTERVAL_MS_CONFIG = "log.summary.interval.ms";

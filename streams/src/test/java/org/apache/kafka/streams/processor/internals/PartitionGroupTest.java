@@ -851,6 +851,98 @@ public class PartitionGroupTest {
     }
 
     @Test
+    public void shouldReportEmptyPartitionsWhileOtherPartitionsHoldRecords() {
+        final HashMap<TopicPartition, OptionalLong> lags = new HashMap<>();
+        final PartitionGroup group = new PartitionGroup(
+            logContext,
+            mkMap(
+                mkEntry(partition1, queue1),
+                mkEntry(partition2, queue2)
+            ),
+            tp -> lags.getOrDefault(tp, OptionalLong.empty()),
+            getValueSensor(metrics, lastLatenessValue),
+            enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
+            0L
+        );
+
+        // nothing buffered: the task holds no bytes, so no partition is reported even with lag
+        lags.put(partition1, OptionalLong.of(3L));
+        lags.put(partition2, OptionalLong.of(3L));
+        group.updateLags();
+        assertEquals(Set.of(), group.emptyPartitionsBlockingProcessing());
+
+        group.addRawRecords(partition1, List.of(new ConsumerRecord<>("topic", 1, 1L, recordKey, recordValue)));
+        assertEquals(Set.of(partition2), group.emptyPartitionsBlockingProcessing());
+
+        // a paused partition is not fetched, so a zero lag may be stale: it is reported as well
+        lags.put(partition2, OptionalLong.of(0L));
+        group.updateLags();
+        assertEquals(Set.of(partition2), group.emptyPartitionsBlockingProcessing());
+
+        lags.put(partition2, OptionalLong.empty());
+        group.updateLags();
+        assertEquals(Set.of(partition2), group.emptyPartitionsBlockingProcessing());
+
+        // once every partition holds records, nothing is reported
+        group.addRawRecords(partition2, List.of(new ConsumerRecord<>("topic", 2, 1L, recordKey, recordValue)));
+        assertEquals(Set.of(), group.emptyPartitionsBlockingProcessing());
+    }
+
+    @Test
+    public void shouldNotReportBlockingPartitionsWhenTaskIdlingIsDisabled() {
+        final PartitionGroup group = new PartitionGroup(
+            logContext,
+            mkMap(
+                mkEntry(partition1, queue1),
+                mkEntry(partition2, queue2)
+            ),
+            tp -> OptionalLong.of(3L),
+            getValueSensor(metrics, lastLatenessValue),
+            enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
+            StreamsConfig.MAX_TASK_IDLE_MS_DISABLED
+        );
+        group.updateLags();
+        group.addRawRecords(partition1, List.of(new ConsumerRecord<>("topic", 1, 1L, recordKey, recordValue)));
+        assertEquals(Set.of(), group.emptyPartitionsBlockingProcessing());
+    }
+
+    @Test
+    public void shouldReportEveryEmptyPartitionBlockingProcessing() {
+        final TopicPartition partition3 = new TopicPartition(topics[0], 3);
+        final RecordQueue queue3 = new RecordQueue(
+            partition3,
+            new MockSourceNode<>(intDeserializer, intDeserializer),
+            timestampExtractor,
+            new LogAndContinueExceptionHandler(),
+            new InternalMockProcessorContext(),
+            logContext
+        );
+        final HashMap<TopicPartition, OptionalLong> lags = new HashMap<>();
+        final PartitionGroup group = new PartitionGroup(
+            logContext,
+            mkMap(
+                mkEntry(partition1, queue1),
+                mkEntry(partition2, queue2),
+                mkEntry(partition3, queue3)
+            ),
+            tp -> lags.getOrDefault(tp, OptionalLong.empty()),
+            getValueSensor(metrics, lastLatenessValue),
+            enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
+            0L
+        );
+
+        lags.put(partition1, OptionalLong.of(3L));
+        lags.put(partition2, OptionalLong.of(0L));
+        group.updateLags();
+        group.addRawRecords(partition3, List.of(new ConsumerRecord<>("topic", 3, 1L, recordKey, recordValue)));
+        // readyToProcess() stops at the first blocking partition; both must be reported
+        assertEquals(Set.of(partition1, partition2), group.emptyPartitionsBlockingProcessing());
+    }
+
+    @Test
     public void shouldIdleAsSpecifiedWhenLagIsZero() {
         final PartitionGroup group = new PartitionGroup(
             logContext,
