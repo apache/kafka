@@ -1082,14 +1082,37 @@ class ControllerApis(
   }
 
   def handleStopMirrorTopics(request: Request): CompletableFuture[Unit] = {
-    if (!MirrorVersion.isEnabled(apiVersionManager.features.finalizedFeatures)) {
-      throw new UnsupportedVersionException("Cluster mirroring is disabled (mirror.version=0).")
-    }
     val data = request.body(classOf[StopMirrorTopicsRequest]).data
     if (!authHelper.authorize(request.context, ALTER, CLUSTER_MIRROR, data.mirrorName)) {
       throw new ClusterMirrorAuthorizationException(s"Not authorized to alter cluster mirror ${data.mirrorName}.")
     }
-    throw new UnsupportedVersionException("StopMirrorTopics is not implemented yet.")
+    if (!MirrorVersion.isEnabled(apiVersionManager.features.finalizedFeatures)) {
+      throw new UnsupportedVersionException("Cluster mirroring is disabled (mirror.version=0).")
+    }
+    if (!request.isForwarded) {
+      throw new InvalidRequestException("This request must be sent to a broker, not directly to the controller.")
+    }
+    val notImplemented = new ApiError(UNSUPPORTED_VERSION, "StopMirrorTopics is not implemented yet.")
+    val responseData = new StopMirrorTopicsResponseData()
+    Option(data.topics).foreach { topics =>
+      topics.forEach { topic =>
+        val error = if (authHelper.authorize(request.context, ALTER_CONFIGS, TOPIC, topic.topicName)) {
+          notImplemented
+        } else {
+          new ApiError(TOPIC_AUTHORIZATION_FAILED)
+        }
+        responseData.topics.add(new StopMirrorTopicsResponseData.TopicResult()
+          .setTopicName(topic.topicName)
+          .setErrorCode(error.error.code)
+          .setErrorMessage(error.message))
+      }
+    }
+    if (responseData.topics.isEmpty) {
+      throw notImplemented.exception
+    }
+    requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
+      new StopMirrorTopicsResponse(responseData.setThrottleTimeMs(requestThrottleMs)))
+    CompletableFuture.completedFuture[Unit](())
   }
 
   def handleUpdateFeatures(request: Request): CompletableFuture[Unit] = {
