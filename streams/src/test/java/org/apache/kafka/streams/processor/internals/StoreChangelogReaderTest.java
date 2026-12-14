@@ -161,7 +161,7 @@ public class StoreChangelogReaderTest {
     private final MockConsumer<byte[], byte[]> consumer = new MockConsumer<>(AutoOffsetResetStrategy.EARLIEST.name());
     private final MockAdminClient adminClient = new MockAdminClient();
     private final StoreChangelogReader changelogReader =
-        new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+        new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
     private void setupStateManagerMock(final Task.TaskType type) {
         when(stateManager.storeMetadata(tp)).thenReturn(storeMetadata);
@@ -215,7 +215,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 100L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
 
@@ -257,7 +257,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 100L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
 
@@ -313,7 +313,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
 
@@ -372,7 +372,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateConsumerGroupOffsets(Collections.singletonMap(tp, 10L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
         changelogReader.transitToUpdateStandby();
@@ -402,7 +402,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
 
         final StoreChangelogReader changelogReader =
-                new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+                new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
         changelogReader.restore(mockTasks, time.milliseconds());
@@ -459,7 +459,7 @@ public class StoreChangelogReaderTest {
             consumer.updateBeginningOffsets(Collections.singletonMap(tp, 5L));
 
             final StoreChangelogReader changelogReader =
-                new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+                new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
             changelogReader.register(tp, stateManager);
             changelogReader.restore(mockTasks, time.milliseconds());
@@ -484,7 +484,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 11L));
 
         final StoreChangelogReader changelogReader =
-                new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+                new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
 
@@ -514,7 +514,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
 
@@ -591,7 +591,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 11L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
 
@@ -667,7 +667,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 0L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, activeStateManager);
         changelogReader.restore(mockTasks, time.milliseconds());
@@ -728,7 +728,7 @@ public class StoreChangelogReaderTest {
             adminClient.updateEndOffsets(Collections.singletonMap(tp, changelogEndOffset));
 
             final StoreChangelogReader reader =
-                new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+                new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
             reader.register(tp, realStateManager);
             if (type == STANDBY) {
                 reader.transitToUpdateStandby();
@@ -858,7 +858,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, activeStateManager);
         changelogReader.restore(Collections.singletonMap(taskId, mockTask), time.milliseconds());
@@ -899,7 +899,7 @@ public class StoreChangelogReaderTest {
         };
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
         changelogReader.register(tp, activeStateManager);
         changelogReader.restore(Collections.singletonMap(taskId, mockTask), time.milliseconds());
         Mockito.verify(mockTask).maybeInitTaskTimeoutOrThrow(anyLong(), any());
@@ -930,7 +930,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, activeStateManager);
 
@@ -978,7 +978,7 @@ public class StoreChangelogReaderTest {
         };
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, activeStateManager);
         changelogReader.restore(Collections.singletonMap(taskId, mockTask), time.milliseconds());
@@ -1017,7 +1017,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 0L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, activeStateManager);
 
@@ -1063,7 +1063,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateConsumerGroupOffsets(Collections.singletonMap(tp, 10L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
         changelogReader.restore(Collections.singletonMap(taskId, mockTask), time.milliseconds());
@@ -1111,7 +1111,7 @@ public class StoreChangelogReaderTest {
         // the admin client leaves out a partition with a partition-level error, such as UNSTABLE_OFFSET_COMMIT,
         // and the lookup still succeeds; the mock admin client leaves out a partition without a committed offset
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
         changelogReader.restore(tasks, time.milliseconds());
@@ -1148,7 +1148,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
 
@@ -1168,7 +1168,7 @@ public class StoreChangelogReaderTest {
             }
         };
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         final StreamsException thrown = assertThrows(StreamsException.class, changelogReader::clear);
         assertEquals(kaboom, thrown.getCause());
@@ -1241,7 +1241,7 @@ public class StoreChangelogReaderTest {
         final Properties properties = new Properties();
         properties.put(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, 100L);
         final StreamsConfig config = new StreamsConfig(StreamsTestUtils.getStreamsConfig("test-reader", properties));
-        final StoreChangelogReader changelogReader = new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+        final StoreChangelogReader changelogReader = new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
         changelogReader.transitToUpdateStandby();
 
         consumer.updateBeginningOffsets(Collections.singletonMap(tp, 0L));
@@ -1351,7 +1351,7 @@ public class StoreChangelogReaderTest {
         properties.put(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, 100L);
         final StreamsConfig config = new StreamsConfig(StreamsTestUtils.getStreamsConfig("test-reader", properties));
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
         changelogReader.transitToUpdateStandby();
 
         final long now = time.milliseconds();
@@ -1471,7 +1471,7 @@ public class StoreChangelogReaderTest {
         final Properties properties = new Properties();
         properties.put(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, 100L);
         final StreamsConfig config = new StreamsConfig(StreamsTestUtils.getStreamsConfig("test-reader", properties));
-        final StoreChangelogReader changelogReader = new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+        final StoreChangelogReader changelogReader = new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
         changelogReader.transitToUpdateStandby();
 
         consumer.updateBeginningOffsets(Collections.singletonMap(tp, 0L));
@@ -1524,7 +1524,7 @@ public class StoreChangelogReaderTest {
         final Properties properties = new Properties();
         properties.put(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, 100L);
         final StreamsConfig config = new StreamsConfig(StreamsTestUtils.getStreamsConfig("test-reader", properties));
-        final StoreChangelogReader changelogReader = new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+        final StoreChangelogReader changelogReader = new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
         changelogReader.transitToUpdateStandby();
 
         consumer.updateBeginningOffsets(Collections.singletonMap(tp, 0L));
@@ -1700,7 +1700,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
         adminClient.updateEndOffsets(Collections.singletonMap(tp1, 10L));
         adminClient.updateEndOffsets(Collections.singletonMap(tp2, 10L));
-        final StoreChangelogReader changelogReader = new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+        final StoreChangelogReader changelogReader = new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
         assertEquals(ACTIVE_RESTORING, changelogReader.state());
 
         changelogReader.register(tp, activeStateManager);
@@ -1802,7 +1802,7 @@ public class StoreChangelogReaderTest {
     @Test
     public void shouldTransitStateBackToActiveRestoringAfterRemovingLastTask() {
         when(standbyStateManager.taskType()).thenReturn(STANDBY);
-        final StoreChangelogReader changelogReader = new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+        final StoreChangelogReader changelogReader = new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
         when(standbyStateManager.storeMetadata(tp1)).thenReturn(storeMetadataOne);
         changelogReader.register(tp1, standbyStateManager);
         changelogReader.transitToUpdateStandby();
@@ -1825,7 +1825,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, exceptionCallback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), exceptionCallback, standbyListener);
 
         changelogReader.register(tp, activeStateManager);
 
@@ -2000,7 +2000,7 @@ public class StoreChangelogReaderTest {
         }
 
         final StoreChangelogReader probeReader = new StoreChangelogReader(
-            time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
 
         for (int i = 0; i < numPartitions; i++) {
             final StateStoreMetadata meta = mock(StateStoreMetadata.class);
@@ -2089,7 +2089,7 @@ public class StoreChangelogReaderTest {
         }
 
         final StoreChangelogReader probeReader = new StoreChangelogReader(
-            time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
 
         for (int i = 0; i < numPartitions; i++) {
             final StateStoreMetadata meta = mock(StateStoreMetadata.class);
@@ -2178,7 +2178,7 @@ public class StoreChangelogReaderTest {
         }
 
         final StoreChangelogReader probeReader = new StoreChangelogReader(
-            time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
 
         for (int i = 0; i < numPartitions; i++) {
             final StateStoreMetadata meta = mock(StateStoreMetadata.class);
@@ -2273,7 +2273,7 @@ public class StoreChangelogReaderTest {
         }
 
         final StoreChangelogReader probeReader = new StoreChangelogReader(
-            time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
 
         for (int i = 0; i < numPartitions; i++) {
             final StateStoreMetadata meta = mock(StateStoreMetadata.class);
@@ -2326,7 +2326,7 @@ public class StoreChangelogReaderTest {
         // no records are ever scheduled, so no window can answer and every probe falls back
 
         final StoreChangelogReader probeReader = new StoreChangelogReader(
-            time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
 
         final TaskId probeTaskId = new TaskId(0, 0);
         final Map<TaskId, Task> probeTasks = Collections.singletonMap(probeTaskId, mock(Task.class));
@@ -2389,7 +2389,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, endOffset));
 
         final StoreChangelogReader probeReader = new StoreChangelogReader(
-            time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
 
         final TaskId probeTaskId = new TaskId(0, 0);
         final Map<TaskId, Task> probeTasks = Collections.singletonMap(probeTaskId, mock(Task.class));
@@ -2444,7 +2444,7 @@ public class StoreChangelogReaderTest {
         }
 
         final StoreChangelogReader probeReader = new StoreChangelogReader(
-            time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
 
         final TaskId probeTaskId = new TaskId(0, 0);
         final Map<TaskId, Task> probeTasks = Collections.singletonMap(probeTaskId, mock(Task.class));
@@ -2500,7 +2500,7 @@ public class StoreChangelogReaderTest {
         }
 
         final StoreChangelogReader probeReader = new StoreChangelogReader(
-            time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
 
         final TaskId probeTaskId = new TaskId(0, 0);
         final StateStoreMetadata meta = mock(StateStoreMetadata.class);
@@ -2565,7 +2565,7 @@ public class StoreChangelogReaderTest {
             new RecordHeaders(), Optional.empty())));
 
         final StoreChangelogReader reader =
-            new StoreChangelogReader(time, config, logContext, adminClient, timestampConsumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, timestampConsumer, Map.of(), callback, standbyListener);
 
         reader.register(tp, windowStateManager);
         reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
@@ -2614,7 +2614,7 @@ public class StoreChangelogReaderTest {
             new RecordHeaders(), Optional.empty())));
 
         final StoreChangelogReader reader =
-            new StoreChangelogReader(time, config, logContext, adminClient, timestampConsumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, timestampConsumer, Map.of(), callback, standbyListener);
 
         reader.register(tp, windowStateManager);
         reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
@@ -2642,7 +2642,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 100L));
 
         final StoreChangelogReader reader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         reader.register(tp, kvStateManager);
         reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
@@ -2704,7 +2704,7 @@ public class StoreChangelogReaderTest {
         final ProcessorStateManager manager = windowedActiveManager(meta, tp, taskId, retentionMs);
 
         final StoreChangelogReader reader =
-            new StoreChangelogReader(time, config, logContext, adminClient, timestampConsumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, timestampConsumer, Map.of(), callback, standbyListener);
         reader.register(tp, manager);
         reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
 
@@ -2761,7 +2761,7 @@ public class StoreChangelogReaderTest {
 
         final Task task = mock(Task.class);
         final StoreChangelogReader reader =
-            new StoreChangelogReader(time, config, logContext, adminClient, timestampConsumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, timestampConsumer, Map.of(), callback, standbyListener);
         reader.register(tp, manager);
         reader.restore(Collections.singletonMap(taskId, task), time.milliseconds());
 
@@ -2818,7 +2818,7 @@ public class StoreChangelogReaderTest {
         final ProcessorStateManager manager = windowedActiveManager(meta, tp, taskId, retentionMs);
 
         final StoreChangelogReader reader =
-            new StoreChangelogReader(time, config, logContext, adminClient, timestampConsumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, timestampConsumer, Map.of(), callback, standbyListener);
         reader.register(tp, manager);
         reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
 
@@ -2856,7 +2856,7 @@ public class StoreChangelogReaderTest {
         probeConsumer.schedulePollTask(() -> probeConsumer.addRecord(changelogRecord(tp, endOffset - 1, 10_000_000L)));
 
         final StoreChangelogReader reader =
-            new StoreChangelogReader(time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
         final TaskId taskId = new TaskId(0, 0);
 
         final StateStoreMetadata meta = mock(StateStoreMetadata.class);
@@ -2915,7 +2915,7 @@ public class StoreChangelogReaderTest {
         final ProcessorStateManager manager = windowedActiveManager(meta, tp, taskId, retentionMs);
 
         final StoreChangelogReader reader =
-            new StoreChangelogReader(time, config, logContext, adminClient, noProbeConsumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, noProbeConsumer, Map.of(), callback, standbyListener);
         reader.register(tp, manager);
         reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
 
@@ -2946,7 +2946,7 @@ public class StoreChangelogReaderTest {
         // no records are scheduled, so the probe never answers and must fall back
 
         final StoreChangelogReader reader =
-            new StoreChangelogReader(time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
         final TaskId taskId = new TaskId(0, 0);
 
         final StateStoreMetadata meta = mock(StateStoreMetadata.class);
@@ -3001,7 +3001,7 @@ public class StoreChangelogReaderTest {
         when(meta1.offset()).thenReturn(storedOffset);
 
         final StoreChangelogReader reader =
-            new StoreChangelogReader(time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
         reader.register(tp, windowedActiveManager(meta0, tp, taskId0, retentionMs));
         reader.register(tp1, windowedActiveManager(meta1, tp1, taskId1, retentionMs));
 
@@ -3041,7 +3041,7 @@ public class StoreChangelogReaderTest {
         final ProcessorStateManager manager = windowedActiveManager(meta, tp, taskId, retentionMs);
 
         final StoreChangelogReader reader =
-            new StoreChangelogReader(time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
         reader.register(tp, manager);
 
         assertThrows(TaskCorruptedException.class,
@@ -3088,7 +3088,7 @@ public class StoreChangelogReaderTest {
         when(manager.changelogAsSource(tp)).thenReturn(false);
 
         final StoreChangelogReader reader =
-            new StoreChangelogReader(time, config, logContext, adminClient, noProbeConsumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, noProbeConsumer, Map.of(), callback, standbyListener);
         reader.register(tp, manager);
         reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
 
@@ -3151,7 +3151,7 @@ public class StoreChangelogReaderTest {
         when(fallbackMeta.offset()).thenReturn(fallbackStoredOffset);
 
         final StoreChangelogReader reader =
-            new StoreChangelogReader(time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
         reader.register(tp, windowedActiveManager(skipMeta, tp, skipTaskId, retentionMs));
         reader.register(tp1, windowedActiveManager(truncatedMeta, tp1, truncatedTaskId, retentionMs));
         reader.register(tp2, windowedActiveManager(fallbackMeta, tp2, fallbackTaskId, retentionMs));
@@ -3208,7 +3208,7 @@ public class StoreChangelogReaderTest {
         final ProcessorStateManager manager = windowedActiveManager(meta, tp, taskId, Long.MAX_VALUE);
 
         final StoreChangelogReader reader =
-            new StoreChangelogReader(time, config, logContext, adminClient, noProbeConsumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, noProbeConsumer, Map.of(), callback, standbyListener);
         reader.register(tp, manager);
         reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
 
@@ -3246,7 +3246,7 @@ public class StoreChangelogReaderTest {
         final ProcessorStateManager manager = windowedActiveManager(meta, tp, taskId, retentionMs);
 
         final StoreChangelogReader reader =
-            new StoreChangelogReader(time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
         reader.register(tp, manager);
         reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
 

@@ -454,6 +454,7 @@ public class StreamThread extends Thread implements ProcessingThread {
             restorationLogContext,
             adminClient,
             restoreConsumer,
+            restoreConsumerConfigs,
             userStateRestoreListener,
             userStandbyUpdateListener
         );
