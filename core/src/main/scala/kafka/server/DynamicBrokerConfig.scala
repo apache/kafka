@@ -728,9 +728,9 @@ class DynamicListenerConfig(server: KafkaBroker) extends BrokerReconfigurable wi
   override def validateReconfiguration(newAbstractConfig: AbstractKafkaConfig): Unit = {
     val newConfig = newAbstractConfig.asInstanceOf[KafkaConfig]
     val oldConfig = server.config
-    val newListeners = newConfig.listeners.map(l => ListenerName.normalised(l.listener)).toSet
-    val oldAdvertisedListeners = oldConfig.effectiveAdvertisedBrokerListeners.map(l => ListenerName.normalised(l.listener)).toSet
-    val oldListeners = oldConfig.listeners.map(l => ListenerName.normalised(l.listener)).toSet
+    val newListeners = newConfig.listeners.asScala.map(l => ListenerName.normalised(l.listener)).toSet
+    val oldAdvertisedListeners = oldConfig.effectiveAdvertisedBrokerListeners.asScala.map(l => ListenerName.normalised(l.listener)).toSet
+    val oldListeners = oldConfig.listeners.asScala.map(l => ListenerName.normalised(l.listener)).toSet
     if (!oldAdvertisedListeners.subsetOf(newListeners))
       throw new ConfigException(s"Advertised listeners '$oldAdvertisedListeners' must be a subset of listeners '$newListeners'")
     if (!newListeners.subsetOf(newConfig.effectiveListenerSecurityProtocolMap.keySet.asScala))
@@ -753,9 +753,9 @@ class DynamicListenerConfig(server: KafkaBroker) extends BrokerReconfigurable wi
   override def reconfigure(oldAbstractConfig: AbstractKafkaConfig, newAbstractConfig: AbstractKafkaConfig): Unit = {
     val oldConfig = oldAbstractConfig.asInstanceOf[KafkaConfig]
     val newConfig = newAbstractConfig.asInstanceOf[KafkaConfig]
-    val newListeners = newConfig.listeners
+    val newListeners = newConfig.listeners.asScala
     val newListenerMap = listenersToMap(newListeners)
-    val oldListeners = oldConfig.listeners
+    val oldListeners = oldConfig.listeners.asScala
     val oldListenerMap = listenersToMap(oldListeners)
     val listenersRemoved = oldListeners.filterNot(e => newListenerMap.contains(ListenerName.normalised(e.listener)))
     val listenersAdded = newListeners.filterNot(e => oldListenerMap.contains(ListenerName.normalised(e.listener)))

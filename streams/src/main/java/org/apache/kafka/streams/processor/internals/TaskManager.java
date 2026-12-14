@@ -1855,13 +1855,6 @@ public class TaskManager {
         return Collections.unmodifiableSet(ret);
     }
 
-    Map<TaskId, Task> notPausedTasks() {
-        return Collections.unmodifiableMap(tasks.allInitializedTasks()
-            .stream()
-            .filter(t -> !topologyMetadata.isPaused(t.id().topologyName()))
-            .collect(Collectors.toMap(Task::id, v -> v)));
-    }
-
     Map<TaskId, Task> activeTaskMap() {
         return activeTaskStream().collect(Collectors.toMap(Task::id, t -> t));
     }
@@ -1925,6 +1918,14 @@ public class TaskManager {
         final Set<TopicPartition> result = new HashSet<>();
         for (final StreamTask t : tasks.activeInitializedTasks()) {
             result.addAll(t.getNonEmptyTopicPartitions());
+        }
+        return result;
+    }
+
+    public Set<TopicPartition> emptyPartitionsBlockingProcessing() {
+        final Set<TopicPartition> result = new HashSet<>();
+        for (final StreamTask t : tasks.activeInitializedTasks()) {
+            result.addAll(t.emptyPartitionsBlockingProcessing());
         }
         return result;
     }
