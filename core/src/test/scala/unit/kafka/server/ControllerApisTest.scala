@@ -495,16 +495,6 @@ class ControllerApisTest {
   }
 
   @Test
-  def testStopMirrorTopicsNotImplemented(): Unit = {
-    controllerApis = createControllerApis(None, new MockController.Builder().build(),
-      featureVersions = Map(MirrorVersion.FEATURE_NAME -> Short.box(MirrorVersion.MV_1.featureLevel())))
-    val request = buildRequest(new StopMirrorTopicsRequest.Builder(
-      new StopMirrorTopicsRequestData().setMirrorName("mirror-a"), true).build())
-    val error = assertThrows(classOf[UnsupportedVersionException], () => controllerApis.handleStopMirrorTopics(request))
-    assertEquals("StopMirrorTopics is not implemented yet.", error.getMessage)
-  }
-
-  @Test
   def testUnauthorizedHandleUnregisterController(): Unit = {
     assertThrows(classOf[ClusterAuthorizationException], () => {
       controllerApis = createControllerApis(Some(createDenyAllAuthorizer()), new MockController.Builder().build())

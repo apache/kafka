@@ -96,5 +96,7 @@ class StopMirrorTopicsRequestTest {
         assertEquals(data, parsed.data());
         assertEquals(Errors.TOPIC_NOT_IN_CLUSTER_MIRROR.code(),
             parsed.data().topics().find("topic-a").errorCode());
+        assertEquals(Errors.TOPIC_NOT_IN_CLUSTER_MIRROR.code(),
+            parsed.data().topics().find("topic-b").errorCode());
     }
 }
