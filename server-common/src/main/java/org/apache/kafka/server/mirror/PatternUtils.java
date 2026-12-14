@@ -22,7 +22,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * Helpers to compile regex patterns and match topics against them.
+ * Utility class to compile regex patterns used by Cluster Mirroring, such as topic filters.
  */
 public final class PatternUtils {
     private PatternUtils() {}
