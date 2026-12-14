@@ -1051,12 +1051,14 @@ public class TransactionManager {
      * exponentially with jitter up to {@code retry.backoff.max.ms}, until a coordinator returns a response.
      */
     synchronized void lookupCoordinatorAfterConnectionFailure(TxnRequestHandler request, long currentTimeMs) {
-        if (coordinatorConnectionFailures++ == 0) {
+        coordinatorConnectionFailures++;
+        if (coordinatorConnectionFailures == 1) {
             log.debug("Connection to the {} coordinator {} failed, will look it up again",
                 request.coordinatorType(), coordinator(request.coordinatorType()));
             lookupCoordinator(request);
             return;
         }
+        // The second failure is the first one that is backed off, so it uses the initial backoff
         long backoffMs = coordinatorLookupBackoff.backoff(coordinatorConnectionFailures - 2);
         coordinatorLookupNotBeforeMs = currentTimeMs + backoffMs;
         log.debug("Connection to the {} coordinator {} failed, will look it up again in {} ms",

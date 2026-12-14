@@ -470,9 +470,8 @@ public class Sender implements Runnable {
             accumulator.abortUndrainedBatches(new TransactionAbortedException());
         }
 
-        // A coordinator lookup that follows a failed coordinator connection has the highest priority, so every other
-        // transactional request waits for it. Produce data waits as well, as it does while a transactional request is
-        // in flight.
+        // A held-back coordinator lookup has the highest priority, so every other transactional request waits for it.
+        // Produce data waits as well, as it does while a transactional request is in flight.
         long nowMs = time.milliseconds();
         long lookupBackoffRemainingMs = transactionManager.coordinatorLookupBackoffRemainingMs(nowMs);
         if (lookupBackoffRemainingMs > 0) {
