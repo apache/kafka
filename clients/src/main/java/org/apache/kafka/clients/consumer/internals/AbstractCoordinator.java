@@ -157,8 +157,9 @@ public abstract class AbstractCoordinator implements Closeable {
     // response. It persists across calls to ensureCoordinatorReady and is shared with the heartbeat thread, so that
     // the backoff between lookups keeps growing while lookups find a coordinator that cannot be connected to.
     private long failedCoordinatorConnections = 0;
-    // Earliest time at which ensureCoordinatorReady and the heartbeat thread may send the next coordinator lookup, or 0
-    // if it is not held back. Other callers of lookupCoordinator, such as async offset commits, are not held back.
+    // Earliest time at which ensureCoordinatorReady, the heartbeat thread and the periodic auto-commit may send the next
+    // coordinator lookup. Other callers of lookupCoordinator, such as a commitAsync from the application, are not held
+    // back.
     private long coordinatorLookupNotBeforeMs = 0;
     private volatile RuntimeException fatalFindCoordinatorException = null;
     private Generation generation = Generation.NO_GENERATION;
@@ -303,11 +304,8 @@ public abstract class AbstractCoordinator implements Closeable {
             }
 
             // Repeated failed connections to the coordinators that lookups found may hold back the next lookup. The
-            // network is polled while it is held back, so that a wakeup is raised and other responses are handled. A
-            // lookup that another caller already sent is still awaited and cleared, so that it is not reused later.
-            final long backoffRemainingMs = findCoordinatorFuture == null
-                ? coordinatorLookupBackoffRemainingMs(timer.currentTimeMs())
-                : 0;
+            // network is polled while it is held back, so that a wakeup is raised and other responses are handled.
+            final long backoffRemainingMs = coordinatorLookupBackoffRemainingMs(timer.currentTimeMs());
             if (backoffRemainingMs > 0) {
                 client.poll(time.timer(Math.min(backoffRemainingMs, timer.remainingMs())), null, disableWakeup);
                 timer.update();
@@ -384,9 +382,13 @@ public abstract class AbstractCoordinator implements Closeable {
 
     /**
      * @return how long repeated failed connections to the coordinators that lookups found still hold back the next
-     *         coordinator lookup of {@link #ensureCoordinatorReady(Timer)} and the heartbeat thread, or 0
+     *         coordinator lookup of {@link #ensureCoordinatorReady(Timer)}, the heartbeat thread and the periodic
+     *         auto-commit of a consumer, or 0. It is 0 while a lookup that another caller sent is in flight, because
+     *         awaiting that lookup sends no new one, and clears it, so that a completed lookup is not reused later.
      */
     protected synchronized long coordinatorLookupBackoffRemainingMs(final long currentTimeMs) {
+        if (findCoordinatorFuture != null)
+            return 0;
         return Math.max(0, coordinatorLookupNotBeforeMs - currentTimeMs);
     }
 

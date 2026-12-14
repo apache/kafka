@@ -574,7 +574,9 @@ public final class ConsumerCoordinator extends AbstractCoordinator {
             client.pollNoWakeup();
         }
 
-        maybeAutoCommitOffsetsAsync(timer.currentTimeMs());
+        // The periodic auto-commit can wait until the coordinator lookup may be sent again, because a later poll
+        // commits the consumed offsets once the backoff ends
+        maybeAutoCommitOffsetsAsync(timer.currentTimeMs(), true);
         return true;
     }
 
@@ -1201,12 +1203,21 @@ public final class ConsumerCoordinator extends AbstractCoordinator {
     }
 
     public void maybeAutoCommitOffsetsAsync(long now) {
+        maybeAutoCommitOffsetsAsync(now, false);
+    }
+
+    /**
+     * @param waitForCoordinatorLookupBackoff if the coordinator is unknown and its lookup is held back, reschedule a due
+     *                                        auto-commit for when the lookup may be sent again instead of letting the
+     *                                        commit send a lookup of its own
+     */
+    private void maybeAutoCommitOffsetsAsync(long now, boolean waitForCoordinatorLookupBackoff) {
         if (autoCommitEnabled) {
             nextAutoCommitTimer.update(now);
             if (nextAutoCommitTimer.isExpired()) {
-                // While the coordinator lookup is held back, an auto-commit to an unknown coordinator would send a
-                // lookup of its own, so the auto-commit waits until the lookup may be sent again
-                final long lookupBackoffRemainingMs = coordinatorUnknown() ? coordinatorLookupBackoffRemainingMs(now) : 0;
+                final long lookupBackoffRemainingMs = waitForCoordinatorLookupBackoff && coordinatorUnknown()
+                    ? coordinatorLookupBackoffRemainingMs(now)
+                    : 0;
                 if (lookupBackoffRemainingMs > 0) {
                     nextAutoCommitTimer.reset(lookupBackoffRemainingMs);
                     return;

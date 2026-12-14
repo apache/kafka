@@ -422,6 +422,36 @@ public class AbstractCoordinatorTest {
     }
 
     @Test
+    public void testEnsureCoordinatorReadyWaitsOutLookupBackoff() {
+        setupCoordinator();
+        holdBackCoordinatorLookup();
+        final long start = mockTime.milliseconds();
+        final long backoffRemainingMs = coordinator.coordinatorLookupBackoffRemainingMs(start);
+        assertTrue(backoffRemainingMs > 0);
+        final List<Long> lookupTimes = prepareFindCoordinatorResponses(1, Errors.NONE);
+        mockClient.advanceTimeDuringPoll(true);
+
+        // With a timer longer than the backoff, the same call waits out the backoff and then looks up the coordinator
+        assertTrue(coordinator.ensureCoordinatorReady(mockTime.timer(2L * RETRY_BACKOFF_MAX_MS)));
+        assertEquals(List.of(start + backoffRemainingMs), lookupTimes);
+    }
+
+    @Test
+    public void testEnsureCoordinatorReadyTimesOutWithinLookupBackoff() {
+        setupCoordinator();
+        holdBackCoordinatorLookup();
+        final long start = mockTime.milliseconds();
+        final long backoffRemainingMs = coordinator.coordinatorLookupBackoffRemainingMs(start);
+        assertTrue(backoffRemainingMs > 1);
+        mockClient.advanceTimeDuringPoll(true);
+
+        // With a timer shorter than the backoff, the call spends the whole timer waiting and sends no lookup
+        assertFalse(coordinator.ensureCoordinatorReady(mockTime.timer(backoffRemainingMs / 2)));
+        assertEquals(start + backoffRemainingMs / 2, mockTime.milliseconds());
+        assertFalse(mockClient.hasInFlightRequests());
+    }
+
+    @Test
     public void testLookupCoordinatorIsNotHeldBack() {
         setupCoordinator();
         holdBackCoordinatorLookup();

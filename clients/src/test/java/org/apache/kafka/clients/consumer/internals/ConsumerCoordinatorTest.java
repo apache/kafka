@@ -2685,6 +2685,28 @@ public abstract class ConsumerCoordinatorTest {
     }
 
     @Test
+    public void testAutoCommitBeforeAssignmentChangeIsNotHeldBack() {
+        try (ConsumerCoordinator coordinator = buildCoordinator(rebalanceConfig, new Metrics(), assignors, true, subscriptions)) {
+            subscriptions.assignFromUser(singleton(t1p));
+            subscriptions.seek(t1p, 100);
+            time.sleep(autoCommitIntervalMs);
+
+            // The connection to the coordinator drops twice without a response from it in between, which holds back
+            // the next coordinator lookup
+            for (int i = 0; i < 2; i++) {
+                client.prepareResponse(groupCoordinatorResponse(node, Errors.NONE));
+                assertTrue(coordinator.ensureCoordinatorReady(time.timer(0)));
+                coordinator.markCoordinatorUnknown(true, "connection dropped");
+            }
+
+            // The auto-commit that the consumer runs before it changes its manual assignment commits the offsets of
+            // the partitions it drops right away, so it looks up the coordinator despite the backoff
+            coordinator.maybeAutoCommitOffsetsAsync(time.milliseconds());
+            assertTrue(client.hasInFlightRequests());
+        }
+    }
+
+    @Test
     public void testAutoCommitManualAssignmentCoordinatorUnknown() {
         try (ConsumerCoordinator coordinator = buildCoordinator(rebalanceConfig, new Metrics(), assignors, true, subscriptions)) {
             subscriptions.assignFromUser(singleton(t1p));
