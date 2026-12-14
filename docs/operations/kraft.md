@@ -228,7 +228,7 @@ In this case `--command-config` is only needed for configs passed to the Admin C
 
   * The new controller must be running, fetching from the active controller, and registered with the cluster before it is added.
   * Adding a controller by ID is not idempotent: the directory ID is derived from the current state of the active controller, so running the same command again may add a different replica with the same node ID, e.g. after the controller restarted with a new log directory.
-  * If the controller restarted with a new log directory, the active controller may briefly see more than one observer with the same node ID, and the command fails. Retry once the stale observer session expires, or use `--command-config` to specify the directory ID explicitly.
+  * If the controller restarted with a new log directory, the active controller may briefly see more than one observer with the same node ID, and the command fails. Retry once the stale observer stops fetching (within `controller.quorum.fetch.timeout.ms`), or use `--command-config` to specify the directory ID explicitly.
   * The brokers or controllers the command connects to must be running Kafka 4.5 or later. Otherwise the command fails and asks you to retry without `--controller-id`, passing the new controller's configuration file with `--command-config`.
 
 ### Remove Controller

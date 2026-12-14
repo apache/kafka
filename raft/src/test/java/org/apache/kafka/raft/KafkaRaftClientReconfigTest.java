@@ -589,7 +589,7 @@ public class KafkaRaftClientReconfigTest {
     }
 
     @Test
-    public void testAddVoterRejectsDuplicateObserverIdUntilStaleObserverExpires()
+    public void testAddVoterRejectsDuplicateObserverIdUntilStaleObserverStopsFetching()
         throws Exception {
         ReplicaKey local = replicaKey(randomReplicaId(), true);
         ReplicaKey follower = replicaKey(local.id() + 1, true);
@@ -641,31 +641,25 @@ public class KafkaRaftClientReconfigTest {
         String errorMsg = context.assertSentAddVoterResponse(Errors.INVALID_REQUEST)
             .errorMessage();
         assertTrue(errorMsg.startsWith(
-            String.format("Multiple observers with node ID %d were found:", observerId)
+            String.format("Multiple observers with node ID %d are fetching:", observerId)
         ), errorMsg);
-        assertTrue(errorMsg.contains(String.format("%s (observer session expires in %d ms)",
+        assertTrue(errorMsg.contains(String.format("%s (last fetched %d ms ago)",
             oldIncarnation,
-            LeaderState.OBSERVER_SESSION_TIMEOUT_MS - elapsedMs
+            elapsedMs
         )), errorMsg);
-        assertTrue(errorMsg.contains(String.format("%s (observer session expires in %d ms)",
+        assertTrue(errorMsg.contains(String.format("%s (last fetched %d ms ago)",
             newIncarnation,
-            LeaderState.OBSERVER_SESSION_TIMEOUT_MS
+            0
         )), errorMsg);
         assertTrue(errorMsg.endsWith(
-            "Retry after the stale observer session expires, " +
+            "Retry once the stale observer stops fetching, " +
                 "or specify the voter directory ID explicitly."
         ), errorMsg);
 
-        // Advance time until the old incarnation's observer session expires. The new
-        // incarnation fetched elapsedMs later than the old one, so its session is still active.
-        // The follower keeps fetching so that the leader doesn't resign due to check quorum
-        long remainingMs = LeaderState.OBSERVER_SESSION_TIMEOUT_MS - elapsedMs;
-        while (remainingMs > 0) {
-            long sleepMs = Math.min(remainingMs, context.fetchTimeoutMs);
-            context.time.sleep(sleepMs);
-            deliverCaughtUpFetch(context, epoch, local, follower);
-            remainingMs -= sleepMs;
-        }
+        // Advance time until the old incarnation hasn't fetched within the fetch timeout. The
+        // new incarnation fetched elapsedMs later than the old one, so it still counts as
+        // fetching, even though the old incarnation's observer session hasn't expired yet
+        context.time.sleep(context.fetchTimeoutMs - elapsedMs);
 
         // Deriving the directory ID now resolves to the new incarnation
         context.deliverRequest(
@@ -683,12 +677,68 @@ public class KafkaRaftClientReconfigTest {
         // Append new VotersRecord to log
         context.client.poll();
 
-        commitNewVoterSetForAddVoter(context, local, follower, newIncarnation, epoch);
+        // The old incarnation stopped fetching, but its observer session hasn't expired, so it
+        // is still counted as an observer
+        commitNewVoterSetForAddVoter(context, local, follower, newIncarnation, epoch, 1);
         assertFalse(context.client.quorum().isVoter(oldIncarnation));
 
         // Expect reply for AddVoter request
         context.pollUntilResponse();
         context.assertSentAddVoterResponse(Errors.NONE);
+    }
+
+    @Test
+    public void testAddVoterWithoutDirectoryIdIgnoresObserverThatStoppedFetching()
+        throws Exception {
+        ReplicaKey local = replicaKey(randomReplicaId(), true);
+        ReplicaKey follower = replicaKey(local.id() + 1, true);
+        VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower));
+        ReplicaKey observer = replicaKey(local.id() + 2, true);
+        Endpoints observerListeners = Endpoints.fromInetSocketAddresses(
+            Map.of(
+                MockNetworkChannel.LISTENER_NAME,
+                InetSocketAddress.createUnresolved("localhost", 9990 + observer.id())
+            )
+        );
+
+        RaftClientTestContext context = new RaftClientTestContext.Builder(
+            local.id(),
+            local.directoryId().get()
+        )
+            .withRaftProtocol(RaftProtocol.KIP_1141_PROTOCOL)
+            .withBootstrapSnapshot(Optional.of(voters))
+            .withNodeEndpointProvider(nodeId -> observerListeners)
+            .withUnknownLeader(3)
+            .build();
+
+        context.unattachedToLeader();
+        int epoch = context.currentEpoch();
+
+        prepareLeaderToReceiveAddVoter(context, epoch, local, follower, observer);
+
+        // The observer stops fetching, e.g. the node went offline. Its observer session hasn't
+        // expired yet, but its directory ID is no longer derived
+        context.time.sleep(context.fetchTimeoutMs);
+
+        context.deliverRequest(
+            context.addVoterRequest(
+                Integer.MAX_VALUE,
+                ReplicaKey.of(observer.id(), Uuid.ZERO_UUID),
+                Endpoints.empty()
+            )
+        );
+
+        context.pollUntilResponse();
+        assertEquals(
+            String.format(
+                "Could not find an observer with node ID %d that fetched recently to derive " +
+                    "its directory ID. Ensure the node is running and fetching before adding " +
+                    "it as a voter.",
+                observer.id()
+            ),
+            context.assertSentAddVoterResponse(Errors.INVALID_REQUEST).errorMessage()
+        );
+        assertFalse(context.client.quorum().isVoter(observer));
     }
 
     @Test
@@ -856,9 +906,20 @@ public class KafkaRaftClientReconfigTest {
         ReplicaKey newVoter,
         int epoch
     ) throws Exception {
+        commitNewVoterSetForAddVoter(context, leader, follower, newVoter, epoch, 0);
+    }
+
+    private void commitNewVoterSetForAddVoter(
+        RaftClientTestContext context,
+        ReplicaKey leader,
+        ReplicaKey follower,
+        ReplicaKey newVoter,
+        int epoch,
+        int expectedObservers
+    ) throws Exception {
         // The new voter is now a voter after writing the VotersRecord to the log
         assertTrue(context.client.quorum().isVoter(newVoter));
-        checkLeaderMetricValues(3, 0, 1, context);
+        checkLeaderMetricValues(3, expectedObservers, 1, context);
 
         // Send a FETCH to increase the HWM and commit the new voter set
         context.deliverRequest(
@@ -872,7 +933,7 @@ public class KafkaRaftClientReconfigTest {
         );
         context.pollUntilResponse();
         context.assertSentFetchPartitionResponse(Errors.NONE, epoch, OptionalInt.of(leader.id()));
-        checkLeaderMetricValues(3, 0, 0, context);
+        checkLeaderMetricValues(3, expectedObservers, 0, context);
     }
 
     @Test

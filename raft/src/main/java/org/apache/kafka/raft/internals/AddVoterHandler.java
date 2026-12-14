@@ -57,9 +57,9 @@ import java.util.stream.Collectors;
  * 4. Check that the new voter's id is not part of the existing voter set, otherwise return the
  *    DUPLICATE_VOTER error.
  * 4a. If the request didn't include the voter's directory id, derive it from the observer with the
- *    same node id. Only nodes with registered endpoints are eligible, so that a node that can't
- *    be a voter, e.g. a broker, isn't added by mistake. Otherwise return the INVALID_REQUEST
- *    error.
+ *    same node id that fetched within the fetch timeout. Only nodes with registered endpoints are
+ *    eligible, so that a node that can't be a voter, e.g. a broker, isn't added by mistake.
+ *    Otherwise return the INVALID_REQUEST error.
  * 5. Send an API_VERSIONS RPC to the first (default) listener to discover the supported
  *    kraft.version of the new voter, and record the operation as pending, returning the
  *    REQUEST_TIMED_OUT error if the request cannot be sent.
@@ -294,7 +294,9 @@ public final class AddVoterHandler {
             );
         }
 
-        Map<ReplicaKey, Long> observers = leaderState.observerSessionsRemainingMs(
+        // Only consider observers that are still fetching, so that a stale observer, e.g. one with
+        // the old directory id of a node whose log directory was replaced, isn't selected
+        Map<ReplicaKey, Long> observers = leaderState.recentlyFetchedObservers(
             voterId,
             currentTimeMs
         );
@@ -307,32 +309,31 @@ public final class AddVoterHandler {
             .findFirst()
             .orElseThrow(() -> new InvalidRequestException(
                 String.format(
-                    "Could not find an observer with node ID %d to derive its " +
-                        "directory ID. Ensure the node is running and fetching before " +
-                        "adding it as a voter.",
+                    "Could not find an observer with node ID %d that fetched recently " +
+                        "to derive its directory ID. Ensure the node is running and " +
+                        "fetching before adding it as a voter.",
                     voterId
                 )
             ));
     }
 
     private static String duplicateObserversMessage(int voterId, Map<ReplicaKey, Long> observers) {
-        String observerSessions = observers.entrySet()
+        String observerFetches = observers.entrySet()
             .stream()
             .map(entry -> String.format(
-                "%s (observer session expires in %d ms)",
+                "%s (last fetched %d ms ago)",
                 entry.getKey(),
                 entry.getValue()
             ))
             .collect(Collectors.joining(", ", "[", "]"));
         return String.format(
-            "Multiple observers with node ID %d were found: %s. " +
+            "Multiple observers with node ID %d are fetching: %s. " +
                 "This can happen if the node restarted with a new log directory " +
-                "while a previous observer remained active. An observer entry is " +
-                "removed once its session expires or the leader changes. Retry " +
-                "after the stale observer session expires, or specify the voter " +
-                "directory ID explicitly.",
+                "and a previous observer fetched recently. Retry once the stale " +
+                "observer stops fetching, or specify the voter directory ID " +
+                "explicitly.",
             voterId,
-            observerSessions
+            observerFetches
         );
     }
 
