@@ -19,8 +19,10 @@ package org.apache.kafka.server.metrics;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.message.PushTelemetryRequestData;
 import org.apache.kafka.common.requests.PushTelemetryRequest;
+import org.apache.kafka.common.requests.RequestContext;
 import org.apache.kafka.server.metrics.ClientMetricsTestUtils.TestClientMetricsReceiver;
 import org.apache.kafka.server.metrics.ClientMetricsTestUtils.TestClientTelemetryExporter;
+import org.apache.kafka.server.telemetry.ClientTelemetryContext;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,9 +31,11 @@ import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ClientMetricsTelemetryPluginTest {
@@ -90,6 +94,68 @@ public class ClientMetricsTelemetryPluginTest {
         assertEquals(1, telemetryExporter.pushIntervals.size());
         assertEquals(pushIntervalMs, telemetryExporter.pushIntervals.get(0));
         assertEquals(List.of(clientInstanceId), telemetryExporter.clientInstanceIds);
+    }
+
+    @Test
+    public void testExportMetricsContextWithClientFrameworkInformation() throws UnknownHostException {
+        int nodeId = 5;
+        clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin(nodeId);
+        clientTelemetryExporterPlugin.add(telemetryExporter.getClass().getName(), telemetryExporter);
+
+        byte[] metrics = "test-metrics-context".getBytes(StandardCharsets.UTF_8);
+        Uuid clientInstanceId = Uuid.randomUuid();
+        RequestContext requestContext = ClientMetricsTestUtils.requestContextWithClientFrameworkInfo();
+        clientTelemetryExporterPlugin.exportMetrics(requestContext,
+            new PushTelemetryRequest.Builder(new PushTelemetryRequestData().setMetrics(ByteBuffer.wrap(metrics)), true).build(), clientInstanceId, 10000, MetricConfigs.CLIENT_TELEMETRY_MAX_BYTES_DEFAULT);
+
+        assertEquals(1, telemetryExporter.contexts.size());
+        ClientTelemetryContext context = telemetryExporter.contexts.get(0);
+        assertEquals(10000, context.pushIntervalMs());
+        assertSame(requestContext, context.authorizableRequestContext());
+        assertEquals("producer-1", context.clientId());
+        assertEquals(clientInstanceId, context.clientInstanceId());
+        assertEquals("apache-kafka-java", context.clientSoftwareName());
+        assertEquals("3.5.2", context.clientSoftwareVersion());
+        assertEquals(Optional.of("framework"), context.clientFrameworkName());
+        assertEquals(Optional.of("1.0"), context.clientFrameworkVersion());
+        assertEquals(Optional.of("app-1"), context.clientFrameworkId());
+        assertEquals(requestContext.clientAddress().getHostAddress(), context.clientSourceAddress());
+        assertEquals(ClientMetricsTestUtils.CLIENT_PORT, context.clientSourcePort());
+        assertEquals(nodeId, context.nodeId());
+    }
+
+    @Test
+    public void testExportMetricsContextWithoutClientFrameworkInformation() throws UnknownHostException {
+        clientTelemetryExporterPlugin.add(telemetryExporter.getClass().getName(), telemetryExporter);
+
+        byte[] metrics = "test-metrics-context".getBytes(StandardCharsets.UTF_8);
+        clientTelemetryExporterPlugin.exportMetrics(ClientMetricsTestUtils.requestContext(),
+            new PushTelemetryRequest.Builder(new PushTelemetryRequestData().setMetrics(ByteBuffer.wrap(metrics)), true).build(), Uuid.randomUuid(), 10000, MetricConfigs.CLIENT_TELEMETRY_MAX_BYTES_DEFAULT);
+
+        assertEquals(1, telemetryExporter.contexts.size());
+        ClientTelemetryContext context = telemetryExporter.contexts.get(0);
+        assertEquals("apache-kafka-java", context.clientSoftwareName());
+        assertEquals("3.5.2", context.clientSoftwareVersion());
+        assertEquals(Optional.empty(), context.clientFrameworkName());
+        assertEquals(Optional.empty(), context.clientFrameworkVersion());
+        assertEquals(Optional.empty(), context.clientFrameworkId());
+    }
+
+    @Test
+    public void testExportMetricsContextWithNullClientInformation() throws UnknownHostException {
+        clientTelemetryExporterPlugin.add(telemetryExporter.getClass().getName(), telemetryExporter);
+
+        byte[] metrics = "test-metrics-context".getBytes(StandardCharsets.UTF_8);
+        clientTelemetryExporterPlugin.exportMetrics(ClientMetricsTestUtils.requestContextWithNullClientInfo(),
+            new PushTelemetryRequest.Builder(new PushTelemetryRequestData().setMetrics(ByteBuffer.wrap(metrics)), true).build(), Uuid.randomUuid(), 10000, MetricConfigs.CLIENT_TELEMETRY_MAX_BYTES_DEFAULT);
+
+        assertEquals(1, telemetryExporter.contexts.size());
+        ClientTelemetryContext context = telemetryExporter.contexts.get(0);
+        assertEquals("unknown", context.clientSoftwareName());
+        assertEquals("unknown", context.clientSoftwareVersion());
+        assertEquals(Optional.empty(), context.clientFrameworkName());
+        assertEquals(Optional.empty(), context.clientFrameworkVersion());
+        assertEquals(Optional.empty(), context.clientFrameworkId());
     }
 
     @Test

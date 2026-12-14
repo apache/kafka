@@ -90,8 +90,7 @@ public class ClientTelemetryExporterPlugin {
                 clientInformation.frameworkId(),
                 context.clientAddress.getHostAddress(),
                 context.clientPort.orElse(0),
-                nodeId
-                );
+                nodeId);
             for (ClientTelemetryExporter exporter : exporters.values()) {
                 exporter.exportMetrics(telemetryContext, payload);
             }
