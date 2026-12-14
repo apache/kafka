@@ -3750,9 +3750,10 @@ public class RequestResponseTest {
     private StopMirrorTopicsRequest createStopMirrorTopicsRequest(short version) {
         StopMirrorTopicsRequestData data = new StopMirrorTopicsRequestData()
             .setMirrorName("mirror-a")
+            .setTopicPatterns(List.of("topic-.*"))
+            .setTopics(null)
             .setStateOffset(42) // Metadata log offset used to validate partition state.
             .setTimeoutMs(30_000);
-        data.topics().add(new StopMirrorTopicsRequestData.TopicMetadata().setTopicName("topic-a"));
         return new StopMirrorTopicsRequest.Builder(data, true).build(version);
     }
 

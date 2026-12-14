@@ -1084,10 +1084,10 @@ class ControllerApis(
   def handleStopMirrorTopics(request: Request): CompletableFuture[Unit] = {
     val data = request.body(classOf[StopMirrorTopicsRequest]).data
     if (!authHelper.authorize(request.context, ALTER, CLUSTER_MIRROR, data.mirrorName)) {
-      throw new ClusterMirrorAuthorizationException(s"Not authorized to alter cluster mirror ${data.mirrorName}.")
+      throw new ClusterMirrorAuthorizationException(s"Request $request needs ALTER permission on ClusterMirror:${data.mirrorName}.")
     }
     if (!MirrorVersion.isEnabled(apiVersionManager.features.finalizedFeatures)) {
-      throw new UnsupportedVersionException("Cluster mirroring is disabled (mirror.version=0).")
+      throw new UnsupportedVersionException("Cluster Mirroring requires mirror.version >= 1.")
     }
     if (!request.isForwarded) {
       throw new InvalidRequestException("This request must be sent to a broker, not directly to the controller.")

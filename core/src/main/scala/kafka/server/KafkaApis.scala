@@ -146,7 +146,12 @@ class KafkaApis(val requestChannel: RequestChannel,
 
   def handleStopMirrorTopics(request: Request): Unit = {
     if (!MirrorVersion.isEnabled(metadataCache.features.finalizedFeatures)) {
-      throw new UnsupportedVersionException("Cluster mirroring is disabled (mirror.version=0).")
+      warn("Cluster Mirroring is disabled (mirror.version=0), ignoring stop mirror topics request")
+      requestHelper.sendMaybeThrottle(request, new StopMirrorTopicsResponse(
+        new StopMirrorTopicsResponseData()
+          .setErrorCode(Errors.UNSUPPORTED_VERSION.code)
+          .setErrorMessage("Cluster Mirroring requires mirror.version >= 1.")))
+      return
     }
     forwardToController(request)
   }

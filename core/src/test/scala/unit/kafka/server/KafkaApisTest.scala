@@ -388,6 +388,7 @@ class KafkaApisTest extends Logging {
     kafkaApis.handle(request, RequestLocal.noCaching)
     val response = verifyNoThrottling[StopMirrorTopicsResponse](request)
     assertEquals(Errors.UNSUPPORTED_VERSION.code(), response.data.errorCode())
+    assertEquals("Cluster Mirroring requires mirror.version >= 1.", response.data.errorMessage())
     verifyNoInteractions(forwardingManager)
   }
 

@@ -461,7 +461,7 @@ class ControllerApisTest {
       new MockController.Builder().build())
     val request = stopMirrorTopicsRequest(new StopMirrorTopicsRequestData().setMirrorName("mirror-a"))
     val error = assertThrows(classOf[UnsupportedVersionException], () => controllerApis.handleStopMirrorTopics(request))
-    assertTrue(error.getMessage.contains("mirror.version=0"))
+    assertEquals("Cluster Mirroring requires mirror.version >= 1.", error.getMessage)
     verify(authorizer).authorize(any(), ArgumentMatchers.eq(expectedActions))
     verifyNoMoreInteractions(authorizer)
   }
@@ -479,7 +479,8 @@ class ControllerApisTest {
       featureVersions = Map(MirrorVersion.FEATURE_NAME -> Short.box(
         if (mirroringEnabled) MirrorVersion.MV_1.featureLevel() else MirrorVersion.MV_0.featureLevel())))
     val request = stopMirrorTopicsRequest(new StopMirrorTopicsRequestData().setMirrorName("mirror-a"))
-    assertThrows(classOf[ClusterMirrorAuthorizationException], () => controllerApis.handleStopMirrorTopics(request))
+    val error = assertThrows(classOf[ClusterMirrorAuthorizationException], () => controllerApis.handleStopMirrorTopics(request))
+    assertEquals(s"Request $request needs ALTER permission on ClusterMirror:mirror-a.", error.getMessage)
     verify(authorizer).authorize(any(), ArgumentMatchers.eq(expectedActions))
     verifyNoMoreInteractions(authorizer)
     verifyNoInteractions(requestChannel)
