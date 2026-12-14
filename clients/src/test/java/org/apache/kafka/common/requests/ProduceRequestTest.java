@@ -138,18 +138,12 @@ public class ProduceRequestTest {
         assertEquals(ApiKeys.PRODUCE.latestVersion(), requestBuilder.latestAllowedVersion());
     }
 
-    // Scenario: records is nullable in the schema, so a request can carry a partition with null records.
+    // Scenario: records is nullable in the schema, so a request received from the wire can carry a partition
+    // with null records (the builder refuses to build one, hence the direct construction).
     // Expected: describing the request and building its error response do not throw.
     @Test
     public void testNullRecordsAreSafeToDescribeAndToAnswer() {
-        ProduceRequest request = ProduceRequest.builder(new ProduceRequestData()
-            .setTopicData(new ProduceRequestData.TopicProduceDataCollection(Collections.singletonList(
-                new ProduceRequestData.TopicProduceData()
-                    .setTopicId(Uuid.fromString("H3Emm3vW7AKKO4NTRPaCWt"))
-                    .setPartitionData(Collections.singletonList(
-                        new ProduceRequestData.PartitionProduceData().setIndex(9).setRecords(null))))))
-            .setAcks((short) 1)
-            .setTimeoutMs(5000)).build();
+        ProduceRequest request = new ProduceRequest(produceRequestDataWithNullRecords(), ApiKeys.PRODUCE.latestVersion());
 
         assertEquals(Collections.singletonList(0), new ArrayList<>(request.partitionSizes().values()));
         assertEquals("{acks=1,timeout=5000,numPartitions=1}", request.toString(false));
@@ -197,6 +191,17 @@ public class ProduceRequestTest {
             .setAcks((short) 1)
             .setTimeoutMs(5000));
         assertThrowsForAllVersions(requestBuilder, InvalidRecordException.class);
+    }
+
+    @Test
+    public void testV3AndAboveCannotHaveNullRecords() {
+        assertThrowsForAllVersions(ProduceRequest.builder(produceRequestDataWithNullRecords()), InvalidRecordException.class);
+    }
+
+    @Test
+    public void testValidateRecordsRejectsNullRecords() {
+        assertThrows(InvalidRecordException.class,
+            () -> ProduceRequest.validateRecords(ApiKeys.PRODUCE.latestVersion(), null));
     }
 
     @Test
@@ -345,6 +350,17 @@ public class ProduceRequestTest {
                                                                          Class<T> expectedType) {
         IntStream.range(builder.oldestAllowedVersion(), builder.latestAllowedVersion() + 1)
             .forEach(version -> assertThrows(expectedType, () -> builder.build((short) version).serialize()));
+    }
+
+    private static ProduceRequestData produceRequestDataWithNullRecords() {
+        return new ProduceRequestData()
+            .setTopicData(new ProduceRequestData.TopicProduceDataCollection(Collections.singletonList(
+                new ProduceRequestData.TopicProduceData()
+                    .setTopicId(Uuid.fromString("H3Emm3vW7AKKO4NTRPaCWt"))
+                    .setPartitionData(Collections.singletonList(
+                        new ProduceRequestData.PartitionProduceData().setIndex(9).setRecords(null))))))
+            .setAcks((short) 1)
+            .setTimeoutMs(5000);
     }
 
     private ProduceRequest createNonIdempotentNonTransactionalRecords() {

@@ -2855,7 +2855,7 @@ class KafkaApisTest extends Logging {
     val topicId = Uuid.fromString("d2Gg8tgzJa2JYK2eTHUapg")
     addTopicToMetadataCache(topic, numPartitions = 2, numBrokers = 3, topicId = topicId)
 
-    for (version <- 10 to ApiKeys.PRODUCE.latestVersion) {
+    for (version <- ApiKeys.PRODUCE.oldestVersion to ApiKeys.PRODUCE.latestVersion) {
       reset(replicaManager, clientQuotaManager, clientRequestQuotaManager, requestChannel, txnCoordinator)
 
       val produceData = new ProduceRequestData.TopicProduceData()
@@ -2865,12 +2865,12 @@ class KafkaApisTest extends Logging {
       } else {
         produceData.setName(topic)
       }
-      val produceRequest = ProduceRequest.builder(new ProduceRequestData()
+      // the builder refuses null records, so construct the request directly to mimic one received from the wire
+      val produceRequest = new ProduceRequest(new ProduceRequestData()
         .setTopicData(new ProduceRequestData.TopicProduceDataCollection(
           util.List.of(produceData).iterator))
         .setAcks(1.toShort)
-        .setTimeoutMs(5000))
-        .build(version.toShort)
+        .setTimeoutMs(5000), version.toShort)
       val request = buildRequest(produceRequest)
 
       when(clientRequestQuotaManager.maybeRecordAndGetThrottleTimeMs(any[Request](),

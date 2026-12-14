@@ -212,6 +212,10 @@ public class ProduceRequest extends AbstractRequest {
     }
 
     public static void validateRecords(short version, BaseRecords baseRecords) {
+        // records are nullable in the schema, but every partition of a produce request must carry some
+        if (baseRecords == null)
+            throw new InvalidRecordException("Produce requests with version " + version + " must not have null records");
+
         if (baseRecords instanceof Records) {
             Records records = (Records) baseRecords;
             Iterator<? extends RecordBatch> iterator = records.batches().iterator();
