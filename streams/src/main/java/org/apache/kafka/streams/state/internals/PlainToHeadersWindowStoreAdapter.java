@@ -283,18 +283,15 @@ public class PlainToHeadersWindowStoreAdapter implements WindowStore<Bytes, byte
             return convertFromPlainToHeaderFormat(underlying.fetch(key, timestamp));
         }
 
-
         @Override
         public WindowStoreIterator<byte[]> fetch(final Bytes key, final Instant timeFrom, final Instant timeTo) throws IllegalArgumentException {
             return MappingKeyValueIteratorAdapter.plainToHeadersWindow(underlying.fetch(key, timeFrom, timeTo));
         }
 
-
         @Override
         public WindowStoreIterator<byte[]> backwardFetch(final Bytes key, final Instant timeFrom, final Instant timeTo) throws IllegalArgumentException {
             return MappingKeyValueIteratorAdapter.plainToHeadersWindow(underlying.backwardFetch(key, timeFrom, timeTo));
         }
-
 
         @Override
         public KeyValueIterator<Windowed<Bytes>, byte[]> fetch(final Bytes keyFrom, final Bytes keyTo,
@@ -302,19 +299,16 @@ public class PlainToHeadersWindowStoreAdapter implements WindowStore<Bytes, byte
             return MappingKeyValueIteratorAdapter.plainToHeaders(underlying.fetch(keyFrom, keyTo, timeFrom, timeTo));
         }
 
-
         @Override
         public KeyValueIterator<Windowed<Bytes>, byte[]> backwardFetch(final Bytes keyFrom, final Bytes keyTo,
                                                                        final Instant timeFrom, final Instant timeTo) throws IllegalArgumentException {
             return MappingKeyValueIteratorAdapter.plainToHeaders(underlying.backwardFetch(keyFrom, keyTo, timeFrom, timeTo));
         }
 
-
         @Override
         public KeyValueIterator<Windowed<Bytes>, byte[]> fetchAll(final Instant timeFrom, final Instant timeTo) throws IllegalArgumentException {
             return MappingKeyValueIteratorAdapter.plainToHeaders(underlying.fetchAll(timeFrom, timeTo));
         }
-
 
         @Override
         public KeyValueIterator<Windowed<Bytes>, byte[]> backwardFetchAll(final Instant timeFrom, final Instant timeTo) throws IllegalArgumentException {

@@ -282,18 +282,15 @@ public class TimestampedToHeadersWindowStoreAdapter implements WindowStore<Bytes
             return convertToHeaderFormat(underlying.fetch(key, timestamp));
         }
 
-
         @Override
         public WindowStoreIterator<byte[]> fetch(final Bytes key, final Instant timeFrom, final Instant timeTo) throws IllegalArgumentException {
             return MappingKeyValueIteratorAdapter.timestampedToHeadersWindow(underlying.fetch(key, timeFrom, timeTo));
         }
 
-
         @Override
         public WindowStoreIterator<byte[]> backwardFetch(final Bytes key, final Instant timeFrom, final Instant timeTo) throws IllegalArgumentException {
             return MappingKeyValueIteratorAdapter.timestampedToHeadersWindow(underlying.backwardFetch(key, timeFrom, timeTo));
         }
-
 
         @Override
         public KeyValueIterator<Windowed<Bytes>, byte[]> fetch(final Bytes keyFrom, final Bytes keyTo,
@@ -301,19 +298,16 @@ public class TimestampedToHeadersWindowStoreAdapter implements WindowStore<Bytes
             return MappingKeyValueIteratorAdapter.timestampedToHeaders(underlying.fetch(keyFrom, keyTo, timeFrom, timeTo));
         }
 
-
         @Override
         public KeyValueIterator<Windowed<Bytes>, byte[]> backwardFetch(final Bytes keyFrom, final Bytes keyTo,
                                                                        final Instant timeFrom, final Instant timeTo) throws IllegalArgumentException {
             return MappingKeyValueIteratorAdapter.timestampedToHeaders(underlying.backwardFetch(keyFrom, keyTo, timeFrom, timeTo));
         }
 
-
         @Override
         public KeyValueIterator<Windowed<Bytes>, byte[]> fetchAll(final Instant timeFrom, final Instant timeTo) throws IllegalArgumentException {
             return MappingKeyValueIteratorAdapter.timestampedToHeaders(underlying.fetchAll(timeFrom, timeTo));
         }
-
 
         @Override
         public KeyValueIterator<Windowed<Bytes>, byte[]> backwardFetchAll(final Instant timeFrom, final Instant timeTo) throws IllegalArgumentException {

@@ -247,7 +247,6 @@ public class SessionToHeadersStoreAdapter implements SessionStore<Bytes, byte[]>
                 underlying.findSessions(key, earliestSessionEndTime, latestSessionStartTime));
         }
 
-
         @Override
         public KeyValueIterator<Windowed<Bytes>, byte[]> backwardFindSessions(final Bytes key,
                                                                               final long earliestSessionEndTime,
