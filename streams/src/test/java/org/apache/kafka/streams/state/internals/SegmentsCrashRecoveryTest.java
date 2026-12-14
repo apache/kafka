@@ -154,11 +154,20 @@ public class SegmentsCrashRecoveryTest {
         return store.segments.segments.get(segmentId).committedOffset(CHANGELOG);
     }
 
+    // commits the given offset, but the newest segment fails before writing it, as if the task crashed mid-commit
+    private static void commitFailingInNewestSegment(final Store store, final long offset) {
+        final long newestId = store.segments.segments.lastKey();
+        final KeyValueSegment newest = spy(store.segments.segments.get(newestId));
+        store.segments.segments.put(newestId, newest);
+        doThrow(new IllegalStateException("crash")).when(newest).commit(Map.of(CHANGELOG, offset));
+        store.commit(offset);
+    }
+
     @Test
     public void shouldDropUnflushedWritesOnSimulatedCrash() {
         final Store store = open();
         assertEquals(OffsetCheckpoint.OFFSET_UNKNOWN, store.committedOffset());
-        store.segment(0).put(Bytes.wrap("k".getBytes()), VALUE);
+        store.put(0, "k");
         store.segments.segments.get(0L).commit(Map.of(CHANGELOG, 1L));
         store.close();
 
@@ -252,16 +261,13 @@ public class SegmentsCrashRecoveryTest {
     }
 
     @Test
-    public void shouldNotLoseNewestSegmentWritesWhenCrashingDuringCommit() {
+    public void shouldNotTrustOlderSegmentOffsetWhenNewestSegmentCommitFails() {
         final Store store = open();
         store.put(0, "a");
         store.commit(1);
         store.put(1, "b");          // offset 2
         store.put(0, "late");       // offset 3
-        final KeyValueSegment newest = spy(store.segments.segments.get(1L));
-        store.segments.segments.put(1L, newest);
-        doThrow(new IllegalStateException("crash")).when(newest).commit(Map.of(CHANGELOG, 4L));
-        assertThrows(IllegalStateException.class, () -> store.commit(4));
+        assertThrows(IllegalStateException.class, () -> commitFailingInNewestSegment(store, 4));
         store.close();
 
         // the older segment's offset 4 does not cover the newest segment's lost write
@@ -269,6 +275,35 @@ public class SegmentsCrashRecoveryTest {
         assertEquals(4L, persistedOffset(restarted, 0));
         assertNull(restarted.get(1, "b"));
         assertNull(restarted.committedOffset());
+        restarted.close();
+    }
+
+    @Test
+    public void shouldNotFlushSegmentsWhenCommittingWithoutOffsets() {
+        final Store store = open();
+        store.put(0, "a");
+        store.put(1, "b");
+        store.segments.commit(Map.of());    // non-logged or corrupted store
+        store.close();
+
+        final Store restarted = open();
+        assertNull(restarted.get(0, "a"));
+        assertNull(restarted.get(1, "b"));
+        restarted.close();
+    }
+
+    @Test
+    public void shouldFlushNewSegmentOnceAfterRoll() {
+        final Store store = open();
+        store.put(0, "a");
+        store.commit(1);            // segment 0 is the newest and gets flushed
+        store.put(1, "b");
+        store.commit(2);            // segment 1 is now the newest and gets flushed too
+        store.close();
+
+        final Store restarted = open();
+        assertEquals(2L, restarted.committedOffset());
+        assertArrayEquals(VALUE, restarted.get(1, "b"));
         restarted.close();
     }
 
@@ -342,10 +377,7 @@ public class SegmentsCrashRecoveryTest {
         store.commit(1);
         store.put(1, "b");          // offset 2
         store.put(0, "late");       // offset 3
-        final KeyValueSegment newest = spy(store.segments.segments.get(1L));
-        store.segments.segments.put(1L, newest);
-        doThrow(new IllegalStateException("crash")).when(newest).commit(Map.of(CHANGELOG, 4L));
-        assertThrows(IllegalStateException.class, () -> store.commit(4));
+        assertThrows(IllegalStateException.class, () -> commitFailingInNewestSegment(store, 4));
         store.close();
 
         // transactional stores write no status marker, so the restarted store opens without error

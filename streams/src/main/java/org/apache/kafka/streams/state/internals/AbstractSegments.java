@@ -47,7 +47,7 @@ public abstract class AbstractSegments<S extends Segment> implements Segments<S>
     private final long segmentInterval;
     private final SimpleDateFormat formatter;
     protected final Position position = Position.emptyPosition();
-    private S flushedNewestSegment;
+    private long flushedNewestSegmentId = -1L;
 
     AbstractSegments(final String name, final long retentionPeriod, final long segmentInterval) {
         this.name = name;
@@ -199,17 +199,25 @@ public abstract class AbstractSegments<S extends Segment> implements Segments<S>
 
     @Override
     public void commit(final Map<TopicPartition, Long> changelogOffsets) {
+        if (segments.isEmpty()) {
+            return;
+        }
         // Every segment is its own RocksDB with the WAL disabled, and committedOffset() trusts the newest segment.
         // So before the newest segment's offset can reach disk, the older segments must flush their writes.
         // Segments are committed in ascending order, so the newest segment comes last.
-        final S newest = segments.isEmpty() ? null : segments.lastEntry().getValue();
+        final long newestId = segments.lastKey();
         for (final S segment : segments.values()) {
             segment.commit(changelogOffsets);
-            if (segment != newest) {
+            if (changelogOffsets.isEmpty()) {
+                // non-logged and corrupted stores commit no offset, so there is nothing to order the flushes against
+                continue;
+            }
+            if (segment.id() != newestId) {
                 segment.flushIfDirty();
-            } else if (segment != flushedNewestSegment && segment.flushIfDirty()) {
-                // flush the newest segment once, so it usually has a committed offset on disk after a crash
-                flushedNewestSegment = segment;
+            } else if (newestId != flushedNewestSegmentId && segment.flushIfDirty()) {
+                // flush the newest segment once after it becomes the newest, so that it has an offset on disk
+                // unless the crash happens before its first commit with writes
+                flushedNewestSegmentId = newestId;
             }
         }
     }
@@ -239,7 +247,7 @@ public abstract class AbstractSegments<S extends Segment> implements Segments<S>
             segment.close();
         }
         segments.clear();
-        flushedNewestSegment = null;
+        flushedNewestSegmentId = -1L;
     }
 
     protected void cleanupExpiredSegments(final long streamTime) {
