@@ -91,7 +91,7 @@ class StreamsRelationalSmokeTest(BaseStreamsTest):
         })
         self.test_context = test_context
 
-    @cluster(num_nodes=8)
+    @cluster(num_nodes=7)
     @matrix(crash=[False, True],
             metadata_quorum=[quorum.combined_kraft],
             group_protocol=["classic", "streams"])

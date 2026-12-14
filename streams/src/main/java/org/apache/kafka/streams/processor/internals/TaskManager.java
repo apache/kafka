@@ -1922,6 +1922,14 @@ public class TaskManager {
         return result;
     }
 
+    public Set<TopicPartition> emptyPartitionsBlockingProcessing() {
+        final Set<TopicPartition> result = new HashSet<>();
+        for (final StreamTask t : tasks.activeInitializedTasks()) {
+            result.addAll(t.emptyPartitionsBlockingProcessing());
+        }
+        return result;
+    }
+
     // The partitions getActiveTask can route polled records to; any other partition has no task to receive them.
     public Set<TopicPartition> activeInitializedInputPartitions() {
         final Set<TopicPartition> result = new HashSet<>();

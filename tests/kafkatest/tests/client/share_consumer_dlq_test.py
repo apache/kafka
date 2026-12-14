@@ -159,8 +159,10 @@ class ShareConsumerDLQTest(VerifiableShareConsumerTest):
         dlq_consumer.stop_all()
         return dlq_records
 
-    @cluster(num_nodes=10)
-    @matrix(metadata_quorum=[quorum.isolated_kraft, quorum.combined_kraft])
+    @cluster(num_nodes=9)
+    @matrix(metadata_quorum=[quorum.isolated_kraft])
+    @cluster(num_nodes=6)
+    @matrix(metadata_quorum=[quorum.combined_kraft])
     def test_single_partition_dlq_reject(self, metadata_quorum=quorum.isolated_kraft):
         """Every record is REJECTed and must be written to the DLQ topic exactly once, headers-only
         (copy-record left at its default of false)."""
@@ -189,8 +191,10 @@ class ShareConsumerDLQTest(VerifiableShareConsumerTest):
         assert all(record["value"] is None for record in dlq_records), \
             "Expected DLQ records to carry no value when copy-record is disabled"
 
-    @cluster(num_nodes=10)
-    @matrix(metadata_quorum=[quorum.isolated_kraft, quorum.combined_kraft])
+    @cluster(num_nodes=9)
+    @matrix(metadata_quorum=[quorum.isolated_kraft])
+    @cluster(num_nodes=6)
+    @matrix(metadata_quorum=[quorum.combined_kraft])
     def test_single_partition_dlq_release(self, metadata_quorum=quorum.isolated_kraft):
         """Every record is RELEASEd repeatedly; once its delivery count exceeds the (lowered) limit
         it must be written to the DLQ topic."""
@@ -222,8 +226,10 @@ class ShareConsumerDLQTest(VerifiableShareConsumerTest):
 
         consumer.stop_all()
 
-    @cluster(num_nodes=10)
-    @matrix(metadata_quorum=[quorum.isolated_kraft, quorum.combined_kraft])
+    @cluster(num_nodes=9)
+    @matrix(metadata_quorum=[quorum.isolated_kraft])
+    @cluster(num_nodes=6)
+    @matrix(metadata_quorum=[quorum.combined_kraft])
     def test_single_partition_dlq_mixed(self, metadata_quorum=quorum.isolated_kraft):
         """Records are cycled reject/release/accept by (offset % 3); reject+release offsets must
         eventually land in the DLQ topic with the original value copied (copy-record enabled),
@@ -269,8 +275,10 @@ class ShareConsumerDLQTest(VerifiableShareConsumerTest):
 
         consumer.stop_all()
 
-    @cluster(num_nodes=10)
-    @matrix(metadata_quorum=[quorum.isolated_kraft, quorum.combined_kraft], num_dlq_partitions=[3, 1])
+    @cluster(num_nodes=9)
+    @matrix(metadata_quorum=[quorum.isolated_kraft], num_dlq_partitions=[3, 1])
+    @cluster(num_nodes=6)
+    @matrix(metadata_quorum=[quorum.combined_kraft], num_dlq_partitions=[3, 1])
     def test_multi_partition_dlq_reject(self, metadata_quorum=quorum.isolated_kraft, num_dlq_partitions=3):
         """Every record on a 3-partition source topic is REJECTed. Verifies both DLQ topic content
         and per-record routing (source_partition % num_dlq_partitions) -- num_dlq_partitions=3 covers
@@ -302,8 +310,10 @@ class ShareConsumerDLQTest(VerifiableShareConsumerTest):
         expected_counts = self.expected_dlq_partition_counts(dlq_counts_by_source_partition, num_dlq_partitions)
         self.assert_dlq_partition_counts(dlq_topic, expected_counts)
 
-    @cluster(num_nodes=10)
-    @matrix(metadata_quorum=[quorum.isolated_kraft, quorum.combined_kraft])
+    @cluster(num_nodes=9)
+    @matrix(metadata_quorum=[quorum.isolated_kraft])
+    @cluster(num_nodes=6)
+    @matrix(metadata_quorum=[quorum.combined_kraft])
     def test_multi_partition_dlq_release(self, metadata_quorum=quorum.isolated_kraft):
         """Same as test_single_partition_dlq_release but on a 3-partition source topic."""
         dlq_topic = "dlq.release-multi-partition"
@@ -335,8 +345,10 @@ class ShareConsumerDLQTest(VerifiableShareConsumerTest):
 
         consumer.stop_all()
 
-    @cluster(num_nodes=10)
-    @matrix(metadata_quorum=[quorum.isolated_kraft, quorum.combined_kraft])
+    @cluster(num_nodes=9)
+    @matrix(metadata_quorum=[quorum.isolated_kraft])
+    @cluster(num_nodes=6)
+    @matrix(metadata_quorum=[quorum.combined_kraft])
     def test_multi_partition_dlq_mixed(self, metadata_quorum=quorum.isolated_kraft):
         """Same as test_single_partition_dlq_mixed but on a 3-partition source topic. The expected
         DLQ set/count is computed per-partition from the producer's actual per-partition ack order
@@ -384,7 +396,9 @@ class ShareConsumerDLQTest(VerifiableShareConsumerTest):
         consumer.stop_all()
 
     @cluster(num_nodes=11)
-    @matrix(metadata_quorum=[quorum.isolated_kraft, quorum.combined_kraft])
+    @matrix(metadata_quorum=[quorum.isolated_kraft])
+    @cluster(num_nodes=8)
+    @matrix(metadata_quorum=[quorum.combined_kraft])
     def test_multi_topic_dlq_reject(self, metadata_quorum=quorum.isolated_kraft):
         """Two source topics share one share group and one DLQ topic; every record on both is
         REJECTed. Two separate VerifiableShareConsumer members join the group, each subscribed to
@@ -435,7 +449,9 @@ class ShareConsumerDLQTest(VerifiableShareConsumerTest):
         self.assert_dlq_partition_counts(dlq_topic, expected_counts)
 
     @cluster(num_nodes=11)
-    @matrix(metadata_quorum=[quorum.isolated_kraft, quorum.combined_kraft])
+    @matrix(metadata_quorum=[quorum.isolated_kraft])
+    @cluster(num_nodes=8)
+    @matrix(metadata_quorum=[quorum.combined_kraft])
     def test_multi_topic_dlq_release(self, metadata_quorum=quorum.isolated_kraft):
         """Same as test_multi_topic_dlq_reject but with every record RELEASEd repeatedly on both
         topics until it exceeds the (lowered) delivery count limit."""
