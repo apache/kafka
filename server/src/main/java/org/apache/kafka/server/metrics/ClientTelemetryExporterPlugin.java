@@ -17,6 +17,7 @@
 package org.apache.kafka.server.metrics;
 
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.network.ClientInformation;
 import org.apache.kafka.common.requests.PushTelemetryRequest;
 import org.apache.kafka.common.requests.RequestContext;
 import org.apache.kafka.server.telemetry.ClientTelemetryExporter;
@@ -74,15 +75,19 @@ public class ClientTelemetryExporterPlugin {
 
         // Export to new exporters with push interval context
         if (!exporters.isEmpty()) {
+            ClientInformation clientInformation = context.clientInformation;
+            if (clientInformation == null) {
+                clientInformation = ClientInformation.EMPTY;
+            }
             DefaultClientTelemetryContext telemetryContext = new DefaultClientTelemetryContext(pushIntervalMs,
                 context,
                 context.clientId(),
                 clientInstanceId,
-                context.clientInformation.softwareName(),
-                context.clientInformation.softwareVersion(),
-                context.clientInformation.frameworkName(),
-                context.clientInformation.frameworkVersion(),
-                context.clientInformation.frameworkId(),
+                clientInformation.softwareName(),
+                clientInformation.softwareVersion(),
+                clientInformation.frameworkName(),
+                clientInformation.frameworkVersion(),
+                clientInformation.frameworkId(),
                 context.clientAddress.getHostAddress(),
                 context.clientPort.orElse(0),
                 nodeId

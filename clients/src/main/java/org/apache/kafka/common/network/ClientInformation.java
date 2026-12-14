@@ -63,6 +63,18 @@ public class ClientInformation {
         return this.frameworkId;
     }
 
+    /**
+     * Returns the client information with the framework information removed, leaving just the software
+     * name and version. This is the identity used as a metric key, because the metrics are tagged only
+     * by the software name and version. (KIP-1368)
+     */
+    public ClientInformation withoutFrameworkInformation() {
+        if (frameworkName.isEmpty() && frameworkVersion.isEmpty() && frameworkId.isEmpty()) {
+            return this;
+        }
+        return new ClientInformation(softwareName, softwareVersion);
+    }
+
     @Override
     public String toString() {
         return "ClientInformation(softwareName=" + softwareName +
