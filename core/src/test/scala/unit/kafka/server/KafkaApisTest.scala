@@ -1105,8 +1105,9 @@ class KafkaApisTest extends Logging {
 
   @ParameterizedTest
   @ApiKeyVersionsSource(apiKey = ApiKeys.METADATA, fromVersion = 12)
-  def testMetadataRequestWithNullNameAndZeroTopicIdReturnsError(version: Short): Unit = {
+  def testMetadataRequestIgnoresTopicWithNullNameAndZeroTopicId(version: Short): Unit = {
     def unidentifiedTopic = new MetadataRequestData.MetadataRequestTopic().setName(null).setTopicId(Uuid.ZERO_UUID)
+    addTopicToMetadataCache("topic1", 1)
 
     def handle(topics: util.List[MetadataRequestData.MetadataRequestTopic]): MetadataResponse = {
       val metadataRequestData = new MetadataRequestData().setTopics(topics)
@@ -1126,25 +1127,28 @@ class KafkaApisTest extends Logging {
       }
     }
 
-    // When the topics are looked up by name, the unidentified topic should be rejected
-    // whether it is alone or mixed with named topics.
-    List(
-      util.List.of(unidentifiedTopic),
-      util.List.of(new MetadataRequestData.MetadataRequestTopic().setName("topic1"), unidentifiedTopic)
-    ).foreach { topics =>
-      val response = handle(topics)
-      assertEquals(topics.size, response.topicMetadata.size)
-      response.data.topics.forEach(topic => assertEquals(Errors.INVALID_REQUEST.code, topic.errorCode))
-    }
+    // A request with only the unidentified topic gets an empty topic list.
+    val emptyResponse = handle(util.List.of(unidentifiedTopic))
+    assertEquals(Errors.NONE.code, emptyResponse.data.errorCode)
+    assertEquals(0, emptyResponse.data.topics.size)
 
-    // When the topics are looked up by topic ID, the topics without a topic ID are still ignored.
+    // When the topics are looked up by name, the unidentified topic is ignored and the named topic is returned.
+    val byNameResponse = handle(util.List.of(
+      new MetadataRequestData.MetadataRequestTopic().setName("topic1"), unidentifiedTopic))
+    assertEquals(Errors.NONE.code, byNameResponse.data.errorCode)
+    assertEquals(1, byNameResponse.data.topics.size)
+    val byNameTopic = byNameResponse.data.topics.iterator.next()
+    assertEquals("topic1", byNameTopic.name)
+    assertEquals(Errors.NONE.code, byNameTopic.errorCode)
+
+    // When the topics are looked up by topic ID, the unidentified topic is ignored as well.
     val unknownTopicId = Uuid.randomUuid()
-    val response = handle(util.List.of(
+    val byIdResponse = handle(util.List.of(
       new MetadataRequestData.MetadataRequestTopic().setName(null).setTopicId(unknownTopicId), unidentifiedTopic))
-    assertEquals(1, response.data.topics.size)
-    val topic = response.data.topics.iterator.next()
-    assertEquals(unknownTopicId, topic.topicId)
-    assertEquals(Errors.UNKNOWN_TOPIC_ID.code, topic.errorCode)
+    assertEquals(1, byIdResponse.data.topics.size)
+    val byIdTopic = byIdResponse.data.topics.iterator.next()
+    assertEquals(unknownTopicId, byIdTopic.topicId)
+    assertEquals(Errors.UNKNOWN_TOPIC_ID.code, byIdTopic.errorCode)
   }
 
   @ParameterizedTest
