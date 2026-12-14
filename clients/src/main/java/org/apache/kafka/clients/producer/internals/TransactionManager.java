@@ -145,7 +145,7 @@ public class TransactionManager {
     // transaction and group coordinators share it, so a response from either one resets the backoff for both.
     private int coordinatorConnectionFailures = 0;
     // Earliest time at which the coordinator lookup that follows the last failed coordinator connection may be sent,
-    // or 0 if no coordinator connection failed since a coordinator last returned a response.
+    // or 0 if at most one coordinator connection failed since a coordinator last returned a response.
     private long coordinatorLookupNotBeforeMs = 0;
 
     // The retryBackoff is overridden to the following value if the first AddPartitions receives a
@@ -1044,15 +1044,20 @@ public class TransactionManager {
      * Looks up the coordinator of {@code request} again after it could not be connected to, did not become ready
      * within the request timeout, or disconnected while {@code request} was in flight.
      *
-     * <p>The lookup request is enqueued at once, but must not be sent before
-     * {@link #coordinatorLookupBackoffRemainingMs(long)} has passed, as {@link #nextRequest(boolean)} does not check
-     * it. The delay starts at {@code retry.backoff.ms} and grows exponentially with jitter up to
-     * {@code retry.backoff.max.ms} with every further failed coordinator connection, until a coordinator returns a
-     * response.
+     * <p>The first failure since a coordinator last returned a response does not delay the lookup, so a coordinator
+     * that moved is found again at once. After every further failure, the lookup request is enqueued at once, but
+     * must not be sent before {@link #coordinatorLookupBackoffRemainingMs(long)} has passed, as
+     * {@link #nextRequest(boolean)} does not check it. The delay starts at {@code retry.backoff.ms} and grows
+     * exponentially with jitter up to {@code retry.backoff.max.ms}, until a coordinator returns a response.
      */
     synchronized void lookupCoordinatorAfterConnectionFailure(TxnRequestHandler request, long currentTimeMs) {
-        long backoffMs = coordinatorLookupBackoff.backoff(coordinatorConnectionFailures);
-        coordinatorConnectionFailures++;
+        if (coordinatorConnectionFailures++ == 0) {
+            log.debug("Connection to the {} coordinator {} failed, will look it up again",
+                request.coordinatorType(), coordinator(request.coordinatorType()));
+            lookupCoordinator(request);
+            return;
+        }
+        long backoffMs = coordinatorLookupBackoff.backoff(coordinatorConnectionFailures - 2);
         coordinatorLookupNotBeforeMs = currentTimeMs + backoffMs;
         log.debug("Connection to the {} coordinator {} failed, will look it up again in {} ms",
             request.coordinatorType(), coordinator(request.coordinatorType()), backoffMs);

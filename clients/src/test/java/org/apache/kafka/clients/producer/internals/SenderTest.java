@@ -719,12 +719,6 @@ public class SenderTest {
         client.throttle(node, REQUEST_TIMEOUT + 100);
         prepareFindCoordinatorResponse(Errors.NONE, "Coordinator not found");
         prepareInitProducerResponse(Errors.NONE, producerIdAndEpoch.producerId, producerIdAndEpoch.epoch);
-        // The coordinator does not become ready within the request timeout, so it is looked up again after the
-        // retry backoff of 100 ms with 20% jitter either way
-        sender.runOnce();
-        assertNull(transactionManager.coordinator(CoordinatorType.TRANSACTION));
-        assertTrue(transactionManager.coordinatorLookupBackoffRemainingMs(time.milliseconds()) > 0);
-        time.sleep(120);
         waitForProducerId(transactionManager, producerIdAndEpoch);
     }
 
