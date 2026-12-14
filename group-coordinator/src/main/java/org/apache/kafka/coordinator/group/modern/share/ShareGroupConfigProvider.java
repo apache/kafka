@@ -28,9 +28,6 @@ import java.util.Optional;
  * falling back to default values when group-specific configurations are not present.
  */
 public class ShareGroupConfigProvider {
-    private static final ShareGroupReleaseBackoffMode DEFAULT_RELEASE_BACKOFF_MODE =
-        ShareGroupReleaseBackoffMode.fromString(GroupConfig.SHARE_RELEASE_BACKOFF_MODE_DEFAULT);
-
     private final GroupConfigManager manager;
 
     public ShareGroupConfigProvider(GroupConfigManager manager) {
@@ -90,7 +87,7 @@ public class ShareGroupConfigProvider {
     public ShareGroupReleaseBackoffMode releaseBackoffMode(String groupId) {
         return manager.groupConfig(groupId)
             .flatMap(GroupConfig::shareReleaseBackoffMode)
-            .orElse(DEFAULT_RELEASE_BACKOFF_MODE);
+            .orElseGet(() -> ShareGroupReleaseBackoffMode.fromString(GroupConfig.SHARE_RELEASE_BACKOFF_MODE_DEFAULT));
     }
 
     /**
@@ -136,7 +133,7 @@ public class ShareGroupConfigProvider {
      */
     public boolean isReleaseBackoffEnabled(String groupId) {
         ShareGroupReleaseBackoffMode mode = releaseBackoffMode(groupId);
-        if (mode == ShareGroupReleaseBackoffMode.OFF || releaseBackoffMs(groupId) <= 0) {
+        if (mode == ShareGroupReleaseBackoffMode.OFF || releaseBackoffMs(groupId) == 0) {
             return false;
         }
         return mode == ShareGroupReleaseBackoffMode.FIXED || releaseBackoffMaxMs(groupId) > 0;
