@@ -123,9 +123,10 @@ public class InputBufferPauseStallIntegrationTest {
         }
     }
 
-    // A paused partition is not fetched, so its lag stays 0 after it drains even when new records arrive.
-    // The drained partition must still be resumed above the bound; otherwise max.task.idle.ms expires and the
-    // task processes the other partition ahead of earlier-timestamped records that arrived in the meantime.
+    // A paused partition is not fetched, so its lag can stay 0 after it drains even when new records arrive.
+    // max.task.idle.ms is far longer than the test, so the task never enforces processing and the output order
+    // depends only on timestamps: if the drained partition is not resumed above the bound, the task waits on it
+    // and the test times out.
     @Test
     public void shouldFetchNewRecordsOfDrainedPartitionPausedAtZeroLag() throws Exception {
         final String small = "small-idle";
@@ -162,7 +163,7 @@ public class InputBufferPauseStallIntegrationTest {
             props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
             props.put(StreamsConfig.mainConsumerPrefix(ConsumerConfig.MAX_POLL_RECORDS_CONFIG), 100);
             props.put(StreamsConfig.INPUT_BUFFER_MAX_BYTES_CONFIG, 65536L);
-            props.put(StreamsConfig.MAX_TASK_IDLE_MS_CONFIG, 10_000L);
+            props.put(StreamsConfig.MAX_TASK_IDLE_MS_CONFIG, 3_600_000L);
 
             try (final KafkaStreams streams = new KafkaStreams(builder.build(), props)) {
                 startApplicationAndWaitUntilRunning(streams);
@@ -175,6 +176,8 @@ public class InputBufferPauseStallIntegrationTest {
                 for (int i = initialSmall; i < initialSmall + lateSmall; i++) {
                     producer.send(new ProducerRecord<>(small, 0, base + 50_000L + i, "s" + i, "v"));
                 }
+                // later than every large record, so the large records can be processed without idling
+                producer.send(new ProducerRecord<>(small, 0, base + 200_000L, "end", "v"));
                 producer.flush();
 
                 final List<KeyValue<String, String>> received = IntegrationTestUtils.waitUntilMinKeyValueRecordsReceived(
@@ -182,7 +185,7 @@ public class InputBufferPauseStallIntegrationTest {
                     TestUtils.consumerConfig(CLUSTER.bootstrapServers(), StringDeserializer.class, StringDeserializer.class),
                     output,
                     initialSmall + lateSmall + RECORDS_PER_TOPIC,
-                    120_000L);
+                    60_000L);
                 final List<String> expectedKeys = new ArrayList<>();
                 for (int i = 0; i < initialSmall + lateSmall; i++) {
                     expectedKeys.add("s" + i);
