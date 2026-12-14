@@ -137,9 +137,9 @@ public class TransactionManager {
     // error for the first AddPartitionsRequest in a transaction.
     private final long retryBackoffMs;
 
-    // Delays the coordinator lookup that follows a failed connection to a known coordinator, or a connection that
-    // dropped a request in flight to it. Without it, a producer that can reach some broker but not its coordinator
-    // repeats the lookup as fast as the broker answers it.
+    // Delays the coordinator lookups that follow repeated failed connections to a known coordinator, or connections
+    // that dropped a request in flight to it. Without it, a producer that can reach some broker but not its
+    // coordinator repeats the lookup as fast as the broker answers it.
     private final ExponentialBackoff coordinatorLookupBackoff;
     // Number of times a coordinator connection failed since a coordinator last returned a response. The
     // transaction and group coordinators share it, so a response from either one resets the backoff for both.
