@@ -81,19 +81,13 @@ class CompressionTest(ProduceConsumeValidateTest):
                                         consumer_timeout_ms=60000, message_validator=is_int_with_prefix)
         self.kafka.start()
 
-        self.run_produce_consume_validate(lambda: wait_until(
-            lambda: self.producer.each_produced_at_least(self.messages_per_producer) == True,
-            timeout_sec=120, backoff_sec=1,
-            err_msg="Producer did not produce all messages in reasonable amount of time"))
+        def wait_and_check_sends():
+            wait_until(lambda: self.producer.each_produced_at_least(self.messages_per_producer),
+                       timeout_sec=120, backoff_sec=1,
+                       err_msg="Producer did not produce all messages in reasonable amount of time")
+            # Check before the producers stop, because a send can fail while a producer shuts down
+            num_not_acked = self.producer.num_not_acked
+            assert num_not_acked == 0, f"{num_not_acked} sends failed, but every send should succeed"
 
-    def validate(self):
-        super(CompressionTest, self).validate()
-        # Every send should succeed. Otherwise a compression type that always
-        # fails, e.g. zstd in native mode, would go unnoticed.
-        num_not_acked = self.producer.num_not_acked
-        if num_not_acked > 0:
-            for s in self.test_context.services:
-                self.mark_for_collect(s)
-        assert num_not_acked == 0, \
-            "%d sends failed, but every send should succeed" % num_not_acked
+        self.run_produce_consume_validate(wait_and_check_sends)
 
