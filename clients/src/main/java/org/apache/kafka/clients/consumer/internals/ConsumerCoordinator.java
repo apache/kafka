@@ -1204,6 +1204,13 @@ public final class ConsumerCoordinator extends AbstractCoordinator {
         if (autoCommitEnabled) {
             nextAutoCommitTimer.update(now);
             if (nextAutoCommitTimer.isExpired()) {
+                // While the coordinator lookup is held back, an auto-commit to an unknown coordinator would send a
+                // lookup of its own, so the auto-commit waits until the lookup may be sent again
+                final long lookupBackoffRemainingMs = coordinatorUnknown() ? coordinatorLookupBackoffRemainingMs(now) : 0;
+                if (lookupBackoffRemainingMs > 0) {
+                    nextAutoCommitTimer.reset(lookupBackoffRemainingMs);
+                    return;
+                }
                 nextAutoCommitTimer.reset(autoCommitIntervalMs);
                 autoCommitOffsetsAsync();
             }

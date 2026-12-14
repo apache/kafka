@@ -2656,6 +2656,35 @@ public abstract class ConsumerCoordinatorTest {
     }
 
     @Test
+    public void testAutoCommitManualAssignmentWaitsWhileCoordinatorLookupIsHeldBack() {
+        try (ConsumerCoordinator coordinator = buildCoordinator(rebalanceConfig, new Metrics(), assignors, true, subscriptions)) {
+            subscriptions.assignFromUser(singleton(t1p));
+            subscriptions.seek(t1p, 100);
+            time.sleep(autoCommitIntervalMs);
+
+            // The connection to the coordinator drops twice without a response from it in between, which holds back
+            // the next coordinator lookup
+            for (int i = 0; i < 2; i++) {
+                client.prepareResponse(groupCoordinatorResponse(node, Errors.NONE));
+                assertTrue(coordinator.ensureCoordinatorReady(time.timer(0)));
+                coordinator.markCoordinatorUnknown(true, "connection dropped");
+            }
+
+            // The auto-commit that is due does not send a lookup of its own while the lookup is held back
+            coordinator.poll(time.timer(0));
+            assertFalse(client.hasInFlightRequests());
+
+            // Once the backoff has passed, the auto-commit looks up the coordinator and commits
+            time.sleep(retryBackoffMaxMs);
+            client.prepareResponse(groupCoordinatorResponse(node, Errors.NONE));
+            prepareOffsetCommitRequest(singletonMap(t1p, 100L), Errors.NONE);
+            coordinator.poll(time.timer(0));
+            consumerClient.pollNoWakeup();
+            assertFalse(client.hasPendingResponses());
+        }
+    }
+
+    @Test
     public void testAutoCommitManualAssignmentCoordinatorUnknown() {
         try (ConsumerCoordinator coordinator = buildCoordinator(rebalanceConfig, new Metrics(), assignors, true, subscriptions)) {
             subscriptions.assignFromUser(singleton(t1p));

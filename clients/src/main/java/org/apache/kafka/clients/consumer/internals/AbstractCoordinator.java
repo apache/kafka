@@ -383,9 +383,10 @@ public abstract class AbstractCoordinator implements Closeable {
     }
 
     /**
-     * @return how long {@link #onCoordinatorConnectionFailed(long)} still holds back the next coordinator lookup, or 0
+     * @return how long repeated failed connections to the coordinators that lookups found still hold back the next
+     *         coordinator lookup of {@link #ensureCoordinatorReady(Timer)} and the heartbeat thread, or 0
      */
-    private synchronized long coordinatorLookupBackoffRemainingMs(final long currentTimeMs) {
+    protected synchronized long coordinatorLookupBackoffRemainingMs(final long currentTimeMs) {
         return Math.max(0, coordinatorLookupNotBeforeMs - currentTimeMs);
     }
 
