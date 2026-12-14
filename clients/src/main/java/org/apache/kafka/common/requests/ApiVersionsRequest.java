@@ -142,6 +142,7 @@ public class ApiVersionsRequest extends AbstractRequest {
         return unsupportedRequestVersion != null;
     }
 
+    @SuppressWarnings({"NPathComplexity", "CyclomaticComplexity"})
     public boolean isValid() {
         if (version() >= 6) {
             // All the client framework information is optional, but if specified, it must match the pattern and not exceed 249 characters.
