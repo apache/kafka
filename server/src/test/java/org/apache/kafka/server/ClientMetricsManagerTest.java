@@ -1249,11 +1249,54 @@ public class ClientMetricsManagerTest {
         assertEquals(1, failingExporter.exportMetricsInvokedCount);
         assertEquals(1, healthyExporter.exportMetricsInvokedCount);
         assertEquals(List.of(ByteBuffer.wrap(metrics)), healthyExporter.metricsData);
-        // The failure is still visible to the operator via the plugin error metric.
-        assertEquals((double) 0, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT + "-count").metricValue());
-        assertEquals((double) 1, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_ERROR + "-count").metricValue());
+        // The request was pushed to the plugins, hence 1 export is recorded. The receiver and the exporter
+        // which failed raised 1 exception each, hence 2 errors are recorded.
+        assertEquals((double) 1, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT + "-count").metricValue());
+        assertTrue((double) getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT + "-rate").metricValue() > 0);
+        assertNotEquals(Double.NaN, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT_TIME + "-avg").metricValue());
+        assertEquals((double) 2, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_ERROR + "-count").metricValue());
         assertTrue((double) getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_ERROR + "-rate").metricValue() > 0);
-        assertEquals(Double.NaN, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT_TIME + "-avg").metricValue());
+    }
+
+    @Test
+    public void testPushTelemetryAllExportersFail() throws Exception {
+        // The request is pushed to the plugins even if every receiver/exporter fails, hence the export is still
+        // recorded along with the errors. The client still must not get INVALID_RECORD as its payload is valid.
+        ClientMetricsTestUtils.FailingClientMetricsReceiver failingReceiver = new ClientMetricsTestUtils.FailingClientMetricsReceiver();
+        ClientMetricsTestUtils.FailingClientTelemetryExporter failingExporter = new ClientMetricsTestUtils.FailingClientTelemetryExporter();
+        clientTelemetryExporterPlugin.add("failing-receiver", failingReceiver);
+        clientTelemetryExporterPlugin.add("failing-exporter", failingExporter);
+
+        clientMetricsManager.updateSubscription("sub-1", ClientMetricsTestUtils.defaultTestProperties());
+        assertEquals(1, clientMetricsManager.subscriptions().size());
+
+        GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
+
+        GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
+            subscriptionsRequest, ClientMetricsTestUtils.requestContext());
+
+        ClientMetricsInstance instance = clientMetricsManager.clientInstance(subscriptionsResponse.data().clientInstanceId());
+        assertNotNull(instance);
+
+        PushTelemetryRequest request = new Builder(
+            new PushTelemetryRequestData()
+                .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
+                .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
+                .setCompressionType(CompressionType.NONE.id)
+                .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build((short) 0);
+
+        PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
+            request, ClientMetricsTestUtils.requestContext());
+
+        assertEquals(Errors.NONE, response.error());
+        assertEquals(Errors.NONE, instance.lastKnownError());
+        assertEquals(1, failingReceiver.exportMetricsInvokedCount);
+        assertEquals(1, failingExporter.exportMetricsInvokedCount);
+        assertEquals((double) 1, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT + "-count").metricValue());
+        assertNotEquals(Double.NaN, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT_TIME + "-avg").metricValue());
+        assertEquals((double) 2, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_ERROR + "-count").metricValue());
+        assertTrue((double) getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_ERROR + "-rate").metricValue() > 0);
     }
 
     @Test
