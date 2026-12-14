@@ -452,6 +452,27 @@ public class AbstractCoordinatorTest {
     }
 
     @Test
+    public void testFurtherFailedConnectionNeverShortensLookupBackoff() {
+        setupCoordinator();
+        long previousBackoffRemainingMs = 0;
+        // Mock time stands still, so the backoff only grows until it reaches the maximum, where jitter would otherwise
+        // let a further failure draw an earlier deadline
+        for (int i = 0; i < 20; i++) {
+            mockClient.prepareResponse(groupCoordinatorResponse(node, Errors.NONE));
+            assertTrue(consumerClient.poll(coordinator.lookupCoordinator(), mockTime.timer(0)));
+            coordinator.markCoordinatorUnknown(true, "connection dropped");
+            // clears the completed lookup without sending a new one
+            assertFalse(coordinator.ensureCoordinatorReady(mockTime.timer(0)));
+
+            final long backoffRemainingMs = coordinator.coordinatorLookupBackoffRemainingMs(mockTime.milliseconds());
+            assertTrue(backoffRemainingMs >= previousBackoffRemainingMs, "The backoff shrank from " +
+                previousBackoffRemainingMs + " ms to " + backoffRemainingMs + " ms after failed connection " + (i + 1));
+            previousBackoffRemainingMs = backoffRemainingMs;
+        }
+        assertTrue(previousBackoffRemainingMs > 0);
+    }
+
+    @Test
     public void testLookupCoordinatorIsNotHeldBack() {
         setupCoordinator();
         holdBackCoordinatorLookup();
