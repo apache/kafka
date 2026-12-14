@@ -34,6 +34,7 @@ import org.apache.kafka.common.message.AbortedTxn;
 import org.apache.kafka.common.message.DescribeProducersResponseData;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.record.internal.CompressionType;
+import org.apache.kafka.common.record.internal.ControlRecordUtils;
 import org.apache.kafka.common.record.internal.FileRecords;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.MutableRecordBatch;
@@ -1277,6 +1278,13 @@ public class UnifiedLog implements AutoCloseable {
                                 updateHighWatermarkWithLogEndOffset();
 
                                 // update the producer state
+                                if (result.producersReset) {
+                                    // Apply the reset in log order: the producers appended before the reset are
+                                    // updated first so that their transactions are tracked, then all producers
+                                    // are expired, and finally the producers appended after the reset are added.
+                                    result.producersBeforeReset.forEach(producerStateManager::update);
+                                    producerStateManager.resetProducers();
+                                }
                                 result.updatedProducers.values().forEach(producerStateManager::update);
 
                                 // update the transaction index with the true last stable offset. The last offset visible
@@ -1393,8 +1401,16 @@ public class UnifiedLog implements AutoCloseable {
             });
     }
 
+    /**
+     * @param updatedProducers     the producers to update. If producersReset is true, these are the producers appended
+     *                             after the last MIRROR_PID_RESET control record
+     * @param producersBeforeReset the producers appended before the last MIRROR_PID_RESET control record
+     * @param producersReset       true if the records contain a MIRROR_PID_RESET control record
+     */
     private record AnalyzeAndValidateProducerStateResult(
             Map<Long, ProducerAppendInfo> updatedProducers,
+            List<ProducerAppendInfo> producersBeforeReset,
+            boolean producersReset,
             List<CompletedTxn> completedTxns,
             Optional<BatchMetadata> maybeDuplicate) {
     }
@@ -1405,6 +1421,8 @@ public class UnifiedLog implements AutoCloseable {
                                                                                   VerificationGuard requestVerificationGuard,
                                                                                   short transactionVersion) {
         Map<Long, ProducerAppendInfo> updatedProducers = new HashMap<>();
+        List<ProducerAppendInfo> producersBeforeReset = new ArrayList<>();
+        boolean producersReset = false;
         List<CompletedTxn> completedTxns = new ArrayList<>();
         int relativePositionInSegment = appendOffsetMetadata.relativePositionInSegment;
 
@@ -1417,7 +1435,7 @@ public class UnifiedLog implements AutoCloseable {
 
                     Optional<BatchMetadata> duplicateBatch = maybeLastEntry.flatMap(e -> e.findDuplicateBatch(batch));
                     if (duplicateBatch.isPresent()) {
-                        return new AnalyzeAndValidateProducerStateResult(updatedProducers, completedTxns, duplicateBatch);
+                        return new AnalyzeAndValidateProducerStateResult(updatedProducers, producersBeforeReset, producersReset, completedTxns, duplicateBatch);
                     }
                 }
 
@@ -1465,14 +1483,21 @@ public class UnifiedLog implements AutoCloseable {
                     batch, updatedProducers,
                     firstOffsetMetadata,
                     origin,
-                    transactionVersion
+                    transactionVersion,
+                    producersReset
                 );
                 maybeCompletedTxn.ifPresent(completedTxns::add);
+            } else if (ControlRecordUtils.isMirrorPidResetBatch(batch)) {
+                // The producer state is only updated once the records are appended to the log, so we keep the
+                // producers collected so far apart from the producers which are appended after the reset.
+                producersBeforeReset.addAll(updatedProducers.values());
+                updatedProducers.clear();
+                producersReset = true;
             }
 
             relativePositionInSegment += batch.sizeInBytes();
         }
-        return new AnalyzeAndValidateProducerStateResult(updatedProducers, completedTxns, Optional.empty());
+        return new AnalyzeAndValidateProducerStateResult(updatedProducers, producersBeforeReset, producersReset, completedTxns, Optional.empty());
     }
 
     private boolean batchMissingRequiredVerification(MutableRecordBatch batch, VerificationGuard requestVerificationGuard) {
@@ -2697,8 +2722,15 @@ public class UnifiedLog implements AutoCloseable {
                         loadedProducers,
                         Optional.empty(),
                         AppendOrigin.REPLICATION,
-                        (short) 0);
+                        (short) 0,
+                        false);
                 maybeCompletedTxn.ifPresent(completedTxns::add);
+            } else if (ControlRecordUtils.isMirrorPidResetBatch(batch)) {
+                // Apply the reset in log order: the producers loaded so far are updated first so that their
+                // transactions are tracked, then all producers are expired.
+                loadedProducers.values().forEach(producerStateManager::update);
+                loadedProducers.clear();
+                producerStateManager.resetProducers();
             }
         });
         loadedProducers.values().forEach(producerStateManager::update);
@@ -2710,9 +2742,10 @@ public class UnifiedLog implements AutoCloseable {
                                                          Map<Long, ProducerAppendInfo> producers,
                                                          Optional<LogOffsetMetadata> firstOffsetMetadata,
                                                          AppendOrigin origin,
-                                                         short transactionVersion) {
+                                                         short transactionVersion,
+                                                         boolean producersReset) {
         long producerId = batch.producerId();
-        ProducerAppendInfo appendInfo = producers.computeIfAbsent(producerId, __ -> producerStateManager.prepareUpdate(producerId, origin));
+        ProducerAppendInfo appendInfo = producers.computeIfAbsent(producerId, __ -> producerStateManager.prepareUpdate(producerId, origin, producersReset));
         Optional<CompletedTxn> completedTxn = appendInfo.append(batch, firstOffsetMetadata, transactionVersion);
         // Whether we wrote a control marker or a data batch, we may be able to remove VerificationGuard since either the transaction is complete or we have a first offset.
         if (batch.isTransactional()) {

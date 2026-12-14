@@ -36,10 +36,12 @@ import org.apache.kafka.common.internals.Topic;
 import org.apache.kafka.common.message.AbortedTxn;
 import org.apache.kafka.common.message.DescribeProducersResponseData;
 import org.apache.kafka.common.message.FetchResponseData;
+import org.apache.kafka.common.message.MirrorPidResetRecord;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.record.internal.CompressionType;
 import org.apache.kafka.common.record.internal.ControlRecordType;
+import org.apache.kafka.common.record.internal.ControlRecordUtils;
 import org.apache.kafka.common.record.internal.DefaultRecordBatch;
 import org.apache.kafka.common.record.internal.EndTransactionMarker;
 import org.apache.kafka.common.record.internal.FileRecords;
@@ -2562,6 +2564,183 @@ public class UnifiedLogTest {
         for (int i = 0; i < count; i++) {
             log.appendAsFollower(records.apply(i), epoch);
         }
+    }
+
+    @Test
+    public void testMirrorPidResetExpiresProducersOnLeaderAppend() throws IOException {
+        UnifiedLog log = createLog(logDir, new LogTestUtils.LogConfigBuilder().build());
+        long pid1 = 1L;
+        long pid2 = 2L;
+        short sourceEpoch = 5;
+
+        // Producer state replicated from the source cluster while the partition is a mirror
+        appendAsFollower(log, MemoryRecords.withIdempotentRecords(0L, Compression.NONE, pid1, sourceEpoch, 0, 0,
+                new SimpleRecord(mockTime.milliseconds(), "a".getBytes()), new SimpleRecord(mockTime.milliseconds(), "b".getBytes())), 0);
+        appendAsFollower(log, MemoryRecords.withIdempotentRecords(2L, Compression.NONE, pid2, sourceEpoch, 0, 0,
+                new SimpleRecord(mockTime.milliseconds(), "c".getBytes())), 0);
+        assertEquals(Set.of(pid1, pid2), log.producerStateManager().activeProducers().keySet());
+
+        log.appendAsLeader(mirrorPidResetRecords(0L, 1), 1, AppendOrigin.COORDINATOR,
+                RequestLocal.noCaching(), VerificationGuard.SENTINEL, TransactionVersion.TV_UNKNOWN);
+        assertEquals(Map.of(), log.producerStateManager().activeProducers());
+        assertEquals(0, log.producerIdCount());
+
+        // A local producer which was assigned an id used in the source cluster starts from scratch
+        log.appendAsLeader(MemoryRecords.withIdempotentRecords(Compression.NONE, pid1, (short) 0, 0,
+                new SimpleRecord(mockTime.milliseconds(), "d".getBytes())), 1);
+        ProducerStateEntry entry = log.producerStateManager().activeProducers().get(pid1);
+        assertEquals((short) 0, entry.producerEpoch());
+        assertEquals(4L, entry.firstDataOffset());
+        assertEquals(Set.of(pid1), log.producerStateManager().activeProducers().keySet());
+    }
+
+    @Test
+    public void testMirrorPidResetAppliedInLogOrderWithinSingleAppend() throws IOException {
+        UnifiedLog log = createLog(logDir, new LogTestUtils.LogConfigBuilder().build());
+        long pid1 = 1L;
+        long pid2 = 2L;
+        short epoch = 0;
+
+        ByteBuffer buffer = ByteBuffer.allocate(1024);
+        buffer.put(MemoryRecords.withIdempotentRecords(0L, Compression.NONE, pid1, epoch, 0, 0,
+                new SimpleRecord(mockTime.milliseconds(), "a".getBytes())).buffer());
+        buffer.put(mirrorPidResetRecords(1L, 0).buffer());
+        buffer.put(MemoryRecords.withIdempotentRecords(2L, Compression.NONE, pid2, epoch, 0, 0,
+                new SimpleRecord(mockTime.milliseconds(), "b".getBytes())).buffer());
+        buffer.flip();
+        appendAsFollower(log, MemoryRecords.readableRecords(buffer), 0);
+
+        assertEquals(Set.of(pid2), log.producerStateManager().activeProducers().keySet());
+    }
+
+    /**
+     * When no transaction is ongoing at the MIRROR_PID_RESET record, the producer state after the record must
+     * depend only on the content of the log, and not on how the batches were grouped into appends or on how
+     * the state was rebuilt when the log was loaded.
+     * The same producer id is used before and after the reset, as the source and the destination clusters
+     * allocate producer ids independently.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "SEPARATE_APPENDS",
+        "SINGLE_APPEND",
+        "RESET_WITH_FOLLOWING_BATCH",
+        "RESET_WITH_PRECEDING_BATCHES",
+        "UNCLEAN_SHUTDOWN",
+        "RELOAD_FROM_SNAPSHOT_BEFORE_SOURCE_DATA",
+        "RELOAD_FROM_SNAPSHOT_BEFORE_RESET"
+    })
+    public void testMirrorPidResetIgnoresStateOfSameProducerIdBeforeReset(String mode) throws IOException {
+        LogConfig logConfig = new LogTestUtils.LogConfigBuilder().build();
+        UnifiedLog log = createLog(logDir, logConfig);
+        long pid = 5L;
+        short epoch = 0;
+        int sourceCoordinatorEpoch = 7;
+
+        // offset 0: a record without a producer id
+        MemoryRecords plainData = MemoryRecords.withRecords(0L, Compression.NONE, 0,
+                new SimpleRecord(mockTime.milliseconds(), "x".getBytes()));
+        // offsets 1-2: an aborted transaction replicated from the source cluster
+        MemoryRecords sourceData = MemoryRecords.withTransactionalRecords(1L, Compression.NONE, pid, epoch, 0, 0,
+                new SimpleRecord(mockTime.milliseconds(), "a".getBytes()), new SimpleRecord(mockTime.milliseconds(), "b".getBytes()));
+        // offset 3
+        ByteBuffer markerBuffer = ByteBuffer.allocate(256);
+        MemoryRecords.writeEndTransactionalMarker(markerBuffer, 3L, mockTime.milliseconds(), 0, pid, epoch,
+                new EndTransactionMarker(ControlRecordType.ABORT, sourceCoordinatorEpoch));
+        markerBuffer.flip();
+        MemoryRecords sourceMarker = MemoryRecords.readableRecords(markerBuffer);
+        // offset 4
+        MemoryRecords reset = mirrorPidResetRecords(4L, 0);
+        // offset 5: a local producer which was assigned the same producer id
+        MemoryRecords localData = MemoryRecords.withIdempotentRecords(5L, Compression.NONE, pid, epoch, 0, 0,
+                new SimpleRecord(mockTime.milliseconds(), "c".getBytes()));
+
+        List<List<MemoryRecords>> appends = switch (mode) {
+            case "SINGLE_APPEND" -> List.of(List.of(plainData, sourceData, sourceMarker, reset, localData));
+            case "RESET_WITH_FOLLOWING_BATCH" -> List.of(List.of(plainData, sourceData, sourceMarker), List.of(reset, localData));
+            case "RESET_WITH_PRECEDING_BATCHES" -> List.of(List.of(plainData, sourceData, sourceMarker, reset), List.of(localData));
+            default -> List.of(List.of(plainData), List.of(sourceData), List.of(sourceMarker), List.of(reset), List.of(localData));
+        };
+        for (List<MemoryRecords> append : appends) {
+            if (append.get(0) == sourceData || append.get(0) == reset) {
+                log.producerStateManager().takeSnapshot();
+            }
+            ByteBuffer buffer = ByteBuffer.allocate(1024);
+            append.forEach(records -> buffer.put(records.buffer().duplicate()));
+            buffer.flip();
+            appendAsFollower(log, MemoryRecords.readableRecords(buffer), 0);
+        }
+
+        switch (mode) {
+            case "UNCLEAN_SHUTDOWN" -> {
+                // the producer state is rebuilt while the segment is recovered
+                log.close();
+                LogTestUtils.deleteProducerSnapshotFiles(logDir);
+                log = createLog(logDir, logConfig, 0L, 0L, brokerTopicStats, mockTime.scheduler, mockTime,
+                        producerStateManagerConfig, false, Optional.empty(), false);
+            }
+            case "RELOAD_FROM_SNAPSHOT_BEFORE_SOURCE_DATA", "RELOAD_FROM_SNAPSHOT_BEFORE_RESET" -> {
+                // the producer state is rebuilt from a snapshot and the records which follow it
+                log.close();
+                long snapshotOffset = mode.equals("RELOAD_FROM_SNAPSHOT_BEFORE_RESET") ? 4L : 1L;
+                assertEquals(List.of(1L, 4L, 6L), LogTestUtils.listProducerSnapshotOffsets(logDir));
+                for (long offset : List.of(1L, 4L, 6L)) {
+                    if (offset != snapshotOffset)
+                        Files.delete(LogFileUtils.producerSnapshotFile(logDir, offset).toPath());
+                }
+                log = createLog(logDir, logConfig);
+            }
+            default -> { }
+        }
+
+        assertEquals(Set.of(pid), log.producerStateManager().activeProducers().keySet());
+        ProducerStateEntry entry = log.producerStateManager().activeProducers().get(pid);
+        assertEquals(epoch, entry.producerEpoch());
+        assertEquals(-1, entry.coordinatorEpoch());
+        assertEquals(OptionalLong.empty(), entry.currentTxnFirstOffset());
+        assertEquals(0, entry.firstSeq());
+        assertEquals(0, entry.lastSeq());
+        assertEquals(5L, entry.firstDataOffset());
+        assertEquals(5L, entry.lastDataOffset());
+        assertEquals(List.of(new AbortedTxn().setProducerId(pid).setFirstOffset(1L).setLastOffset(3L).setLastStableOffset(4L)),
+                LogTestUtils.allAbortedTransactions(log));
+        log.updateHighWatermark(log.logEndOffset());
+        assertEquals(Optional.empty(), log.firstUnstableOffset());
+    }
+
+    @Test
+    public void testMirrorPidResetKeepsTransactionState() throws IOException {
+        UnifiedLog log = createLog(logDir, new LogTestUtils.LogConfigBuilder().build());
+        long pid = 5L;
+        short epoch = 0;
+
+        // offsets 0-1: a transaction replicated from the source cluster
+        appendAsFollower(log, MemoryRecords.withTransactionalRecords(0L, Compression.NONE, pid, epoch, 0, 0,
+                new SimpleRecord(mockTime.milliseconds(), "a".getBytes()), new SimpleRecord(mockTime.milliseconds(), "b".getBytes())), 0);
+        assertEquals(Optional.of(0L), log.firstUnstableOffset());
+
+        // offset 2: the transaction is aborted and offset 3: the producer state is reset, in the same append
+        ByteBuffer buffer = ByteBuffer.allocate(512);
+        MemoryRecords.writeEndTransactionalMarker(buffer, 2L, mockTime.milliseconds(), 0, pid, epoch,
+                new EndTransactionMarker(ControlRecordType.ABORT, 0));
+        buffer.put(mirrorPidResetRecords(3L, 0).buffer());
+        buffer.flip();
+        appendAsFollower(log, MemoryRecords.readableRecords(buffer), 0);
+
+        assertEquals(Map.of(), log.producerStateManager().activeProducers());
+        // the aborted transaction is still unreplicated, so the last stable offset must not move past it yet
+        assertEquals(Optional.of(0L), log.firstUnstableOffset());
+        assertEquals(List.of(new AbortedTxn().setProducerId(pid).setFirstOffset(0L).setLastOffset(2L).setLastStableOffset(3L)),
+                LogTestUtils.allAbortedTransactions(log));
+
+        log.updateHighWatermark(log.logEndOffset());
+        assertEquals(Optional.empty(), log.firstUnstableOffset());
+        assertEquals(4L, log.lastStableOffset());
+    }
+
+    private MemoryRecords mirrorPidResetRecords(long offset, int leaderEpoch) {
+        return MemoryRecords.withMirrorPidResetRecord(offset, mockTime.milliseconds(), leaderEpoch, ByteBuffer.allocate(256),
+                new MirrorPidResetRecord().setVersion(ControlRecordUtils.MIRROR_PID_RESET_CURRENT_VERSION));
     }
 
     private void appendAsFollower(UnifiedLog log, MemoryRecords records, int leaderEpoch) {

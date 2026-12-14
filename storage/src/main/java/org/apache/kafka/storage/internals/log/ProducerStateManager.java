@@ -373,8 +373,28 @@ public class ProducerStateManager {
         }
     }
 
+    /**
+     * Expire all the producer ids. This is used when a MIRROR_PID_RESET control record is found in the log.
+     * The ongoing and the unreplicated transactions are kept, as they are still needed to compute the last
+     * stable offset. The record is expected to be written after the ongoing transactions are aborted.
+     */
+    public void resetProducers() {
+        clearProducerIds();
+        updateOldestTxnTimestamp();
+    }
+
     public ProducerAppendInfo prepareUpdate(long producerId, AppendOrigin origin) {
-        ProducerStateEntry currentEntry = lastEntry(producerId).orElse(ProducerStateEntry.empty(producerId));
+        return prepareUpdate(producerId, origin, false);
+    }
+
+    /**
+     * @param producersReset true if the append follows a MIRROR_PID_RESET control record which is not applied yet,
+     *                       in which case the current state of the producer is ignored
+     */
+    public ProducerAppendInfo prepareUpdate(long producerId, AppendOrigin origin, boolean producersReset) {
+        ProducerStateEntry currentEntry = producersReset
+            ? ProducerStateEntry.empty(producerId)
+            : lastEntry(producerId).orElse(ProducerStateEntry.empty(producerId));
         // mapEndOffset() == 0 means no records have ever been appended to the log. It is advanced on every append
         // (including from producers without idempotence enabled) and by producer state rebuilds, so it tracks the
         // log end offset, and is advanced to the log start offset when producer state is loaded without a snapshot
