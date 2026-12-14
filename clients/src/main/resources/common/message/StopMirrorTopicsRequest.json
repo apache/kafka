@@ -19,6 +19,8 @@
   "listeners": ["broker", "controller"],
   "name": "StopMirrorTopicsRequest",
   "validVersions": "0",
+  // This API is added as part of KIP-1279 and is still under development.
+  // Hence, the API is not exposed by default by brokers unless explicitly enabled.
   "latestVersionUnstable": true,
   "flexibleVersions": "0+",
   "headerVersions": {
