@@ -29,6 +29,7 @@ import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.ClusterTestDefaults;
 import org.apache.kafka.common.test.api.Type;
+import org.apache.kafka.common.utils.internals.Exit;
 import org.apache.kafka.streams.GroupProtocol;
 import org.apache.kafka.streams.KafkaStreams;
 import org.apache.kafka.streams.KeyValueTimestamp;
@@ -60,6 +61,7 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -161,7 +163,18 @@ public class ResetStreamsGroupOffsetTest {
                     mode
                 };
 
-                String output = ToolsTestUtils.grabConsoleOutput(() -> ConsumerGroupCommand.main(args));
+                AtomicBoolean exited = new AtomicBoolean(false);
+                Exit.setExitProcedure((exitCode, message) -> {
+                    exited.set(true);
+                    assertEquals(0, exitCode, mode + " exited with a non-zero code");
+                });
+                String output;
+                try {
+                    output = ToolsTestUtils.grabConsoleOutput(() -> ConsumerGroupCommand.main(args));
+                } finally {
+                    assertTrue(exited.get());
+                    Exit.resetExitProcedure();
+                }
 
                 long currentOffset = admin.listStreamsGroupOffsets(specs)
                         .partitionsToOffsetAndMetadata(appId).get().get(partition).offset();
