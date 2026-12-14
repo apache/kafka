@@ -1688,7 +1688,7 @@ public class TransactionManagerTest {
         prepareFindCoordinatorResponse(coordinatorNode, findCoordinatorRequests);
         runUntil(() -> transactionManager.coordinatorLookupBackoffRemainingMs(time.milliseconds()) > 0);
 
-        // The batch for tp0 is ready, but cannot be drained before AddPartitionsToTxn has added tp0, so the sender
+        // The batch for tp0 is ready, but the sender holds back produce data while the lookup is held back, so it
         // waits for the lookup instead of polling again at once
         long remainingMs = transactionManager.coordinatorLookupBackoffRemainingMs(time.milliseconds());
         sender.runOnce();
