@@ -384,7 +384,7 @@ We added a new Serde type `Boolean` in [KIP-907](https://cwiki.apache.org/conflu
 
 ## Streams API changes in 3.4.0
 
-[KIP-770](https://cwiki.apache.org/confluence/pages/viewpage.action?pageId=186878390) deprecates config `cache.max.bytes.buffering` in favor of the newly introduced config `statestore.cache.max.bytes`. To improve monitoring, two new metrics `input-buffer-bytes-total` and `cache-size-bytes-total` were added at the DEBUG level. Note, that the KIP is only partially implemented in the 3.4.0 release, and config `input.buffer.max.bytes` is not available yet. 
+[KIP-770](https://cwiki.apache.org/confluence/pages/viewpage.action?pageId=186878390) deprecates config `cache.max.bytes.buffering` in favor of the newly introduced config `statestore.cache.max.bytes`. To improve monitoring, a new metric `cache-size-bytes-total` was added at the DEBUG level. Note, that the KIP is only partially implemented in the 3.4.0 release: config `input.buffer.max.bytes` and metric `input-buffer-bytes-total` are not available yet. 
 
 [KIP-873](https://cwiki.apache.org/confluence/pages/viewpage.action?pageId=211883356) enables you to multicast result records to multiple partition of downstream sink topics and adds functionality for choosing to drop result records without sending. The `Integer StreamPartitioner.partition()` method is deprecated and replaced by the newly added `Optional<Set<Integer>> StreamPartitioner.partitions()` method, which enables returning a set of partitions to send the record to. 
 
