@@ -531,15 +531,21 @@ class ControllerApisTest {
     val authorizer = mock(classOf[Authorizer])
     val mirrorActions = util.List.of(new Action(AclOperation.ALTER,
       new ResourcePattern(ResourceType.CLUSTER_MIRROR, "mirror-a", PatternType.LITERAL), 1, true, true))
-    when(authorizer.authorize(any(), ArgumentMatchers.eq(mirrorActions)))
-      .thenReturn(singletonList(AuthorizationResult.ALLOWED))
     val topicNames = util.List.of("topic-a", "topic-b")
-    topicNames.forEach { topicName =>
-      val actions = util.List.of(new Action(AclOperation.ALTER_CONFIGS,
-        new ResourcePattern(ResourceType.TOPIC, topicName, PatternType.LITERAL), 1, true, true))
-      val result = if (deniedTopic == "all" || deniedTopic == topicName) AuthorizationResult.DENIED
-        else AuthorizationResult.ALLOWED
-      when(authorizer.authorize(any(), ArgumentMatchers.eq(actions))).thenReturn(singletonList(result))
+    val topicActions = topicNames.asScala.map { topicName =>
+      new Action(AclOperation.ALTER_CONFIGS,
+        new ResourcePattern(ResourceType.TOPIC, topicName, PatternType.LITERAL), 1, true, true)
+    }.toSet
+    when(authorizer.authorize(any(), any[util.List[Action]]())).thenAnswer { invocation =>
+      val actions = invocation.getArgument[util.List[Action]](1)
+      actions.asScala.map { action =>
+        if (action.resourcePattern.resourceType == ResourceType.TOPIC &&
+            (deniedTopic == "all" || deniedTopic == action.resourcePattern.name)) {
+          AuthorizationResult.DENIED
+        } else {
+          AuthorizationResult.ALLOWED
+        }
+      }.asJava
     }
     controllerApis = createControllerApis(Some(Plugin.wrapInstance(authorizer, null, "authorizer.class.name")),
       new MockController.Builder().build(),
@@ -554,14 +560,16 @@ class ControllerApisTest {
     val response = capturedResponse.getValue.asInstanceOf[StopMirrorTopicsResponse]
     assertEquals(NONE.code, response.data.errorCode)
     assertEquals(2, response.data.topics.size)
-    verify(authorizer).authorize(any(), ArgumentMatchers.eq(mirrorActions))
     topicNames.forEach { topicName =>
       val error = if (deniedTopic == "all" || deniedTopic == topicName) TOPIC_AUTHORIZATION_FAILED else UNSUPPORTED_VERSION
       assertEquals(error.code, response.data.topics.find(topicName).errorCode)
-      val actions = util.List.of(new Action(AclOperation.ALTER_CONFIGS,
-        new ResourcePattern(ResourceType.TOPIC, topicName, PatternType.LITERAL), 1, true, true))
-      verify(authorizer).authorize(any(), ArgumentMatchers.eq(actions))
     }
+    val capturedActions = ArgumentCaptor.forClass(classOf[util.List[Action]])
+    verify(authorizer, times(2)).authorize(any(), capturedActions.capture())
+    assertEquals(mirrorActions, capturedActions.getAllValues.get(0))
+    val capturedTopicActions = capturedActions.getAllValues.get(1)
+    assertEquals(topicNames.size, capturedTopicActions.size)
+    assertEquals(topicActions, capturedTopicActions.asScala.toSet)
     verifyNoMoreInteractions(authorizer)
   }
 

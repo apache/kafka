@@ -1095,8 +1095,10 @@ class ControllerApis(
     val notImplemented = new ApiError(UNSUPPORTED_VERSION, "StopMirrorTopics is not implemented yet.")
     val responseData = new StopMirrorTopicsResponseData()
     Option(data.topics).foreach { topics =>
+      val authorizedTopics = authHelper.filterByAuthorized(
+        request.context, ALTER_CONFIGS, TOPIC, topics, (t: StopMirrorTopicsRequestData.TopicMetadata) => t.topicName)
       topics.forEach { topic =>
-        val error = if (authHelper.authorize(request.context, ALTER_CONFIGS, TOPIC, topic.topicName)) {
+        val error = if (authorizedTopics.contains(topic.topicName)) {
           notImplemented
         } else {
           new ApiError(TOPIC_AUTHORIZATION_FAILED)
