@@ -51,6 +51,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -300,8 +301,20 @@ public class DescribeConsumerGroupsHandlerTest {
             // Too short to hold the version.
             Arguments.of("truncated version", new byte[]{0}),
             // Negative, unsupported version.
-            Arguments.of("unsupported version", new byte[]{(byte) 0xff, (byte) 0xff})
+            Arguments.of("unsupported version", new byte[]{(byte) 0xff, (byte) 0xff}),
+            // Assigned partitions parse fine, but the user_data length is missing.
+            Arguments.of("missing user data", assignmentWithTruncatedUserData(null, 4)),
+            // Assigned partitions parse fine, but the user_data is shorter than its declared length.
+            Arguments.of("truncated user data", assignmentWithTruncatedUserData(ByteBuffer.wrap(new byte[8]), 4))
         );
+    }
+
+    private static byte[] assignmentWithTruncatedUserData(ByteBuffer userData, int bytesToDrop) {
+        ByteBuffer serialized = ConsumerProtocol.serializeAssignment(
+            new Assignment(List.of(new TopicPartition("foo", 0)), userData));
+        byte[] bytes = new byte[serialized.remaining()];
+        serialized.get(bytes);
+        return Arrays.copyOf(bytes, bytes.length - bytesToDrop);
     }
 
     @ParameterizedTest(name = "{0}")
