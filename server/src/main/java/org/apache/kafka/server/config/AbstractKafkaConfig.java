@@ -294,6 +294,16 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
         return interBrokerListenerNameAndSecurityProtocol().getKey();
     }
 
+    public ListenerName controllerListenerName() {
+        return new ListenerName(controllerListenerNames().get(0));
+    }
+
+    public SecurityProtocol controllerSecurityProtocol() {
+        ListenerName listenerName = controllerListenerName();
+        return Optional.ofNullable(effectiveListenerSecurityProtocolMap().get(listenerName))
+            .orElseGet(() -> SecurityProtocol.forName(listenerName.value()));
+    }
+
     public SecurityProtocol interBrokerSecurityProtocol() {
         return interBrokerListenerNameAndSecurityProtocol().getValue();
     }

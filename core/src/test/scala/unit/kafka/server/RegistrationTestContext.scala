@@ -18,34 +18,24 @@
 package kafka.server
 
 import org.apache.kafka.clients.{Metadata, MockClient, NodeApiVersions}
-import org.apache.kafka.common.config.SaslConfigs
 import org.apache.kafka.common.Node
 import org.apache.kafka.common.internals.ClusterResourceListeners
 import org.apache.kafka.common.message.ApiVersionsResponseData.ApiVersion
 import org.apache.kafka.common.message.BrokerRegistrationRequestData.{Listener, ListenerCollection}
-import org.apache.kafka.common.network.ListenerName
 import org.apache.kafka.common.protocol.ApiKeys.{BROKER_HEARTBEAT, BROKER_REGISTRATION}
-import org.apache.kafka.common.security.auth.SecurityProtocol
 import org.apache.kafka.common.utils.internals.LogContext
 import org.apache.kafka.server.util.MockTime
-import org.apache.kafka.server.{ControllerInformation, MockNodeToControllerChannelManager}
+import org.apache.kafka.server.MockNodeToControllerChannelManager
 
 import java.util.{Optional, Properties}
 import java.util.concurrent.atomic.{AtomicInteger, AtomicLong, AtomicReference}
 import java.util.function.Supplier
 import scala.jdk.CollectionConverters._
 
-class SimpleControllerNodeProvider extends Supplier[ControllerInformation] {
+class SimpleControllerNodeProvider extends Supplier[Optional[Node]] {
   val node = new AtomicReference[Node](null)
 
-  def listenerName: ListenerName = new ListenerName("PLAINTEXT")
-
-  def securityProtocol: SecurityProtocol = SecurityProtocol.PLAINTEXT
-
-  def saslMechanism: String = SaslConfigs.DEFAULT_SASL_MECHANISM
-
-  override def get(): ControllerInformation = new ControllerInformation(Optional.ofNullable(node.get()),
-    listenerName, securityProtocol, saslMechanism)
+  override def get(): Optional[Node] = Optional.ofNullable(node.get())
 }
 
 class RegistrationTestContext(
