@@ -14,8 +14,12 @@ import re
 
 def verify_running(processor, message):
     node = processor.node
+    # Start the processor before opening the monitor: the startup path opens its own
+    # monitor on STDOUT_FILE while waiting for the startup message, and if the client
+    # reaches RUNNING quickly the expected message could be emitted between two
+    # monitors, causing an intermittent race (KAFKA-20971).
+    processor.start_node(node)
     with node.account.monitor_log(processor.STDOUT_FILE) as monitor:
-        processor.start()
         monitor.wait_until(message,
                            timeout_sec=60,
                            err_msg="Never saw '%s' message " % message + str(processor.node.account))
