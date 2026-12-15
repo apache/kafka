@@ -54,9 +54,7 @@ public class ChunkedProducerBatch extends ProducerBatch {
      * record. Returns 0 when no extension is needed: the batch is at its batch-size limit, or the
      * attached chunk capacity already has room (always the case for an empty uncompressed batch,
      * whose stream is pre-sized exactly for the first record). Positive when the record is within the
-     * batch-size limit but the attached chunks lack capacity — the accumulator then allocates exactly
-     * the missing bytes (rounded up to whole chunks) and attaches them via {@link #addBuffers} before
-     * retrying.
+     * batch-size limit but the attached chunks lack capacity.
      * <p>
      * The record is sized exactly as {@code hasRoomFor} sizes it, not by its worst-case upper bound.
      * A looser size here would ask for a chunk that a record already fitting in the attached chunks
@@ -78,7 +76,7 @@ public class ChunkedProducerBatch extends ProducerBatch {
      * created with chunks for its first record (a blocking acquire), and each later record gets extension
      * chunks for the shortfall reported by {@link #extensionBytesNeeded} (see {@link #addBuffers}) through a
      * non-blocking acquire; if the pool cannot supply them, the accumulator closes this batch and retries the
-     * record on a new one. Pre-sizing is an exact upper bound for an uncompressed batch. For a compressed batch
+     * record on a new one. Pre-sizing is an upper bound for an uncompressed batch. For a compressed batch
      * it scales with the topic's compression ratio estimate, which is only a heuristic and can change between
      * pre-sizing and batch creation, so the backing {@link ChunkedByteBufferOutputStream} also grows during the
      * write, attaching all the chunks the write still needs: from the pool without blocking, the rest from the

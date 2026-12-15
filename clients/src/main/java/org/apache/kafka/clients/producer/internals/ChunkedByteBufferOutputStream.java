@@ -45,9 +45,9 @@ import java.util.Set;
  * {@code poolAllocatedChunks}, so heap-allocated fallback chunks are never returned to the pool on
  * {@link #deallocate()}; see {@link #heapAllocatedChunks()}.
  * <p>
- * A non-growable stream (the uncompressed case, where the caller's sizing is an exact upper bound) never
- * grows on its own: a write that would run past the attached chunks throws {@link IllegalStateException}
- * instead, before writing anything, as a guard against pre-sizing bugs.
+ * A non-growable stream (the uncompressed case, where the caller's sizing is an upper bound on the bytes
+ * written) never grows on its own: a write that would run past the attached chunks throws
+ * {@link IllegalStateException} instead, before writing anything, as a guard against pre-sizing bugs.
  * <p>
  * {@link #buffer()} returns the written bytes as a single contiguous {@link ByteBuffer}, flattening
  * all chunks into a new buffer with an extra copy.

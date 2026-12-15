@@ -360,14 +360,13 @@ public class BufferPool {
     }
 
     /**
-     * Non-blocking variant of {@link #allocateChunks} for callers that can neither wait nor fail, such as a
-     * chunked stream growing in the middle of a record. Returns the chunks if the memory is available right
-     * away, and an empty list otherwise, without reserving anything, joining {@link #waiters} or recording a
-     * wait time. It never waits, so it ignores the thread's interrupt status and leaves it untouched. Also
-     * returns an empty list once the pool is closed: the producer closes the pool before it drains or aborts the
-     * last batches, and closing those batches still needs to grow their streams. A stream growing
-     * mid-write, which can take a partial grant, uses {@link #tryAllocateChunksUpTo} instead. Also returns an
-     * empty list while any thread is queued for memory, so non-blocking callers never take memory ahead of a waiter.
+     * Non-blocking variant of {@link #allocateChunks} for callers that must not wait, such as the accumulator
+     * extending an open batch. Returns the chunks if the memory is available right away, and an empty list
+     * otherwise, without reserving anything, joining {@link #waiters} or recording a wait time. Also returns
+     * an empty list once the pool is closed, and while any thread is queued for memory, so non-blocking
+     * callers never take memory ahead of a waiter.
+     * <p>
+     * A stream growing mid-write, which can take a partial grant, uses {@link #tryAllocateChunksUpTo} instead.
      *
      * @param totalSize minimum total bytes of capacity required across the returned chunks
      * @return list of {@code ceil(totalSize / poolableSize())} {@code ByteBuffer}s, each of capacity
