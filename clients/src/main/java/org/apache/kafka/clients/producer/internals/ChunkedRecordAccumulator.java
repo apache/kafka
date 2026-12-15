@@ -29,10 +29,12 @@ import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.record.internal.AbstractRecords;
 import org.apache.kafka.common.record.internal.CompressionRatioEstimator;
 import org.apache.kafka.common.record.internal.CompressionType;
+import org.apache.kafka.common.record.internal.DefaultRecord;
 import org.apache.kafka.common.record.internal.MemoryRecordsBuilder;
 import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.LogContext;
 
 import java.nio.ByteBuffer;
@@ -116,7 +118,7 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
         // The buffer stream allocated to back a new batch (sized for its first record), paired
         // with that size. Set and cleared together across retries; null when none is held.
         NewBatchBuffer newBatch = null;
-        List<ByteBuffer> extensionChunks = null;
+        List<ByteBuffer> extensionChunks = List.of();
 
         // This append's share of max.block.ms, as an absolute deadline. Blocking allocations bound themselves against it.
         // Retries that never block are bounded by it through throwIfNoMoreRetriesAllowed: they are allowed while
@@ -174,7 +176,6 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                     extensionChunks = allocateExtensionChunks(appendResult.extensionBytesNeeded(), batchToExtend, dq,
                             topic, effectivePartition);
                     if (extensionChunks.isEmpty()) {
-                        extensionChunks = null;
                         // Pool exhausted or closed, or the extension can never fit; allocateExtensionChunks decided whether to close the
                         // open batch. Retry, bounded by the deadline, unless closed: the retry bound would report that as exhausted memory.
                         if (closed) throw new KafkaException("Producer closed while send in progress");
@@ -184,15 +185,12 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                     nowMs = time.milliseconds();
                 } else if (appendResult.needsNewBatch() && newBatch == null) {
                     // The open batch is done (e.g., full, closed) so start a new one, with chunks for this first
-                    // record only (not a whole batch.size), sized by newBatchChunkBytes: by the compression ratio
-                    // estimate when compressed, per KIP-1332. The record's uncompressed upper bound stays the
-                    // builder's write-limit basis either way, as in the full strategy.
-                    int firstRecordUpperBound = AbstractRecords.estimateSizeInBytesUpperBound(
-                            RecordBatch.CURRENT_MAGIC_VALUE, compression.type(), key, value, headers);
-                    int newBatchChunkBytes = newBatchChunkBytes(topic, firstRecordUpperBound);
+                    // record only (not a whole batch.size).
+                    int firstRecordSize = firstRecordSizeInBytes(topic, key, value, headers);
+                    int newBatchChunkBytes = newBatchChunkBytes(firstRecordSize);
                     long remainingTimeToBlock = remainingTimeToBlockMs(deadlineMs);
-                    log.trace("Allocating {} byte chunked buffer ({} byte chunks, first record upper bound {} bytes) for topic {} partition {} with remaining timeout {}ms",
-                            newBatchChunkBytes, chunkedFree.poolableSize(), firstRecordUpperBound, topic, effectivePartition, remainingTimeToBlock);
+                    log.trace("Allocating {} byte chunked buffer ({} byte chunks, first record size {} bytes) for topic {} partition {} with remaining timeout {}ms",
+                            newBatchChunkBytes, chunkedFree.poolableSize(), firstRecordSize, topic, effectivePartition, remainingTimeToBlock);
                     List<ByteBuffer> initialChunks;
                     try {
                         initialChunks = chunkedFree.allocateChunks(newBatchChunkBytes, remainingTimeToBlock);
@@ -206,7 +204,7 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                     }
                     newBatch = new NewBatchBuffer(new ChunkedByteBufferOutputStream(initialChunks,
                             chunkedFree.poolableSize(), chunkedFree, compression.type() != CompressionType.NONE),
-                            firstRecordUpperBound);
+                            firstRecordSize);
                 }
 
                 synchronized (dq) {
@@ -216,10 +214,10 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                         // attached to a different partition's open batch — refund them and let the next
                         // iteration re-check the new partition from scratch.
                         deallocateExtensionChunks(extensionChunks);
-                        extensionChunks = null;
+                        extensionChunks = List.of();
                         continue;
                     }
-                    if (extensionChunks != null) {
+                    if (!extensionChunks.isEmpty()) {
                         ProducerBatch last = dq.peekLast();
                         // The batch may have changed while tryAllocateChunks was off-lock: drained and
                         // replaced, closed for appends, filled to its limit, or already grown by a
@@ -231,7 +229,7 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                         if (last instanceof ChunkedProducerBatch
                                 && ((ChunkedProducerBatch) last).extensionBytesNeeded(timestamp, key, value, headers) > 0) {
                             ((ChunkedProducerBatch) last).addBuffers(extensionChunks);
-                            extensionChunks = null;
+                            extensionChunks = List.of();
                             RecordAppendResult retryResult = tryAppend(timestamp, key, value, headers, callbacks, dq, nowMs);
                             if (retryResult.appended())
                                 return updatePartitionInfoOnAppend(retryResult, topicInfo, partitionInfo, dq, cluster);
@@ -243,16 +241,15 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                         }
                         // The batch no longer needs these chunks, or cannot take them. Return them to the pool.
                         deallocateExtensionChunks(extensionChunks);
-                        extensionChunks = null;
+                        extensionChunks = List.of();
                         continue;
                     }
 
-                    // needsNewBatch path: extensionChunks == null here implies needsNewBatch,
+                    // needsNewBatch path: extensionChunks is empty here, which implies needsNewBatch,
                     // so bufferStream was allocated (this iteration or carried from a prior one).
                     if (newBatch == null)
                         throw new IllegalStateException("needsNewBatch path reached without an allocated buffer stream");
-                    // The first record's uncompressed upper bound is the write-limit basis; fullness checks
-                    // in MemoryRecordsBuilder already fold in the estimated compression ratio.
+                    // The write limit is batch.size, or the first record's size if that is larger.
                     final NewBatchBuffer pendingNewBatch = newBatch;
                     appendResult = appendNewBatch(tp, dq, timestamp, key, value, headers, callbacks,
                             () -> chunkedRecordsBuilder(pendingNewBatch.stream, pendingNewBatch.firstAppendSize), nowMs);
@@ -281,20 +278,35 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
     }
 
     /**
-     * Bytes of chunk capacity to allocate for a new batch's first record (see the new-batch path in
-     * {@link #append}).
-     * <p>
-     * Uncompressed, this is the record's upper bound, which is exact, and the first-record capacity check
-     * in {@link ChunkedProducerBatch#tryAppend} relies on it.
+     * Size in bytes of a new batch holding only the given record: the batch header plus the record's upper bound.
      * <p>
      * Compressed, per KIP-1332, it is the batch header plus the record's upper bound scaled by the topic's
      * compression ratio estimate and padded by the 1.05 estimation factor: the same formula
      * ({@link MemoryRecordsBuilder#estimatedCompressedSizeInBytes}) the batch's builder uses for its
-     * fullness checks, and so {@link ChunkedProducerBatch#extensionBytesNeeded} for later records. Sizing
+     * fullness checks, and so does {@link ChunkedProducerBatch#extensionBytesNeeded} for later records. Sizing
      * it to the uncompressed upper bound was a rejected alternative, because it over-reserves pool memory
      * for data that compresses. This is only an estimate, so a compressor overshoot is absorbed by the
      * growable stream growing mid-write. The estimate read here can differ from the one the batch reads in
      * its constructor moments later, which {@link ChunkedProducerBatch#tryAppend} accepts for the same reason.
+     * <p>
+     * This size determines the new batch's chunks (see {@link #newBatchChunkBytes}) and bounds its write limit
+     * (see {@link #chunkedRecordsBuilder}).
+     */
+    private int firstRecordSizeInBytes(String topic, byte[] key, byte[] value, Header[] headers) {
+        int batchHeaderSize = AbstractRecords.recordBatchHeaderSizeInBytes(RecordBatch.CURRENT_MAGIC_VALUE, compression.type());
+        int recordUpperBound = DefaultRecord.recordSizeUpperBound(Utils.wrapNullable(key), Utils.wrapNullable(value), headers);
+        if (compression.type() == CompressionType.NONE)
+            return batchHeaderSize + recordUpperBound;
+        return MemoryRecordsBuilder.estimatedCompressedSizeInBytes(batchHeaderSize, recordUpperBound,
+                CompressionRatioEstimator.estimation(topic, compression.type()));
+    }
+
+    /**
+     * Bytes of chunk capacity to allocate for a new batch's first record (see the new-batch path in
+     * {@link #append}), given that record's size from {@link #firstRecordSizeInBytes}.
+     * <p>
+     * Uncompressed, this is that size, which is exact, and the first-record capacity check
+     * in {@link ChunkedProducerBatch#tryAppend} relies on it.
      * <p>
      * The compressed size is capped at the pool's total memory in whole chunks.
      * {@code KafkaProducer.ensureValidRecordSize} bounds only the uncompressed upper bound by
@@ -303,16 +315,12 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
      * request up to whole chunks and {@code buffer.memory} need not be a multiple of the chunk size, so the
      * cap is rounded down to whole chunks. The stream is growable, so the cap is safe.
      *
-     * @param firstRecordUpperBound the record's uncompressed upper bound, batch header included
+     * @param firstRecordSize the first record's size from {@link #firstRecordSizeInBytes}
      */
-    private int newBatchChunkBytes(String topic, int firstRecordUpperBound) {
+    private int newBatchChunkBytes(int firstRecordSize) {
         if (compression.type() == CompressionType.NONE)
-            return firstRecordUpperBound;
-        int batchHeaderSize = AbstractRecords.recordBatchHeaderSizeInBytes(RecordBatch.CURRENT_MAGIC_VALUE, compression.type());
-        int estimate = MemoryRecordsBuilder.estimatedCompressedSizeInBytes(batchHeaderSize,
-                firstRecordUpperBound - batchHeaderSize, CompressionRatioEstimator.estimation(topic, compression.type()));
-        long chunkSize = chunkedFree.poolableSize();
-        return (int) Math.min(estimate, chunkedFree.totalMemory() / chunkSize * chunkSize);
+            return firstRecordSize;
+        return (int) Math.min(firstRecordSize, chunkedFree.chunkAlignedTotalMemory());
     }
 
     /**
@@ -389,8 +397,6 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
      * Return any held extension chunks to the pool. No-op when none are held.
      */
     private void deallocateExtensionChunks(List<ByteBuffer> extensionChunks) {
-        if (extensionChunks == null)
-            return;
         for (ByteBuffer chunk : extensionChunks)
             chunkedFree.deallocate(chunk);
     }
@@ -434,8 +440,8 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
      * Build a {@link MemoryRecordsBuilder} backed by the chunked stream.
      *
      * @param bufferStream    the chunked stream backing the batch
-     * @param firstRecordSize the first record's uncompressed size upper bound. Used to set the
-     *                        builder's write limit used by {@code hasRoomFor}/{@code isFull}
+     * @param firstRecordSize the first record's size (see {@link #firstRecordSizeInBytes}). The builder's write limit,
+     *                        used by {@code hasRoomFor}/{@code isFull}, is the larger of this and {@code batch.size}
      */
     private MemoryRecordsBuilder chunkedRecordsBuilder(ChunkedByteBufferOutputStream bufferStream,
                                                        int firstRecordSize) {
@@ -448,11 +454,10 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
 
     /**
      * A buffer stream allocated to back a new batch, with chunks sized for the batch's first record (see
-     * {@link #newBatchChunkBytes}: the record's upper bound when uncompressed, the compression ratio
-     * estimate applied to it when compressed), paired with {@code firstAppendSize}, the record's
-     * uncompressed upper bound. That upper bound, not the chunk size, is the batch's write-limit basis (see
-     * {@link #chunkedRecordsBuilder}), as in the full strategy. The two are always set and cleared together
-     * in {@link #append}, including across retries.
+     * {@link #newBatchChunkBytes}), paired with {@code firstAppendSize}, that record's size from
+     * {@link #firstRecordSizeInBytes}. That size, not the chunk capacity, bounds the batch's write limit (see
+     * {@link #chunkedRecordsBuilder}). The two are always set and cleared together in {@link #append},
+     * including across retries.
      * <p>
      * The stream is growable only for a compressed batch, whose chunk sizing is a ratio-based estimate the
      * compressor may overshoot. An uncompressed batch's sizing (the first record's upper bound, then

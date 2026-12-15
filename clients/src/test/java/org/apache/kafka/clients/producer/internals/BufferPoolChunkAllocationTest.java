@@ -102,6 +102,14 @@ public class BufferPoolChunkAllocationTest {
         assertEquals(total - 3L * chunkSize, p.availableMemory());
     }
 
+    /** The chunk-aligned total memory rounds the pool's total memory down to whole chunks. */
+    @Test
+    public void testChunkAlignedTotalMemory() {
+        int chunkSize = 64;
+        assertEquals(4L * chunkSize, pool(4L * chunkSize + 10, chunkSize).chunkAlignedTotalMemory());
+        assertEquals(4L * chunkSize, pool(4L * chunkSize, chunkSize).chunkAlignedTotalMemory());
+    }
+
     /** Returning chunks via deallocate restores pool memory. */
     @Test
     public void testDeallocationRestoresMemory() throws Exception {

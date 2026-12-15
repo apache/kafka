@@ -57,6 +57,7 @@ public class BufferPool {
     public enum AllocationMode { FULL, INCREMENTAL }
 
     private final long totalMemory;
+    private final long chunkAlignedTotalMemory;
     private final int poolableSize;
     /** Lock held for any read or write of {@link #free}, {@link #waiters}, {@link #nonPooledAvailableMemory}, or {@link #closed}. */
     private final ReentrantLock lock;
@@ -102,6 +103,7 @@ public class BufferPool {
         this.free = new ArrayDeque<>();
         this.waiters = new ArrayDeque<>();
         this.totalMemory = memory;
+        this.chunkAlignedTotalMemory = memory / poolableSize * poolableSize;
         this.nonPooledAvailableMemory = memory;
         this.metrics = metrics;
         this.time = time;
@@ -679,6 +681,14 @@ public class BufferPool {
      */
     public long totalMemory() {
         return this.totalMemory;
+    }
+
+    /**
+     * The total memory managed by this pool, rounded down to a whole number of poolable-size buffers
+     * (the chunks of the incremental strategy)
+     */
+    public long chunkAlignedTotalMemory() {
+        return this.chunkAlignedTotalMemory;
     }
 
     /**

@@ -89,7 +89,7 @@ public class ChunkedProducerBatch extends ProducerBatch {
      * <p>
      * If a compressed batch's growth fell back to the heap, or the bytes written to its stream have reached the
      * batch's write limit (batch.size), the record is still appended but the batch is then closed for record
-     * appends, so it is sent early rather than growing further on the heap past buffer.memory or from the pool
+     * appends. So it is sent early rather than growing further on the heap past buffer.memory or from the pool
      * past batch.size. Only bytes the compressor has already flushed are visible here, so a codec that buffers
      * its input until close can still overshoot batch.size, as it can with a single-buffer batch.
      *
@@ -98,13 +98,17 @@ public class ChunkedProducerBatch extends ProducerBatch {
      */
     @Override
     public FutureRecordMetadata tryAppend(long timestamp, byte[] key, byte[] value, Header[] headers, Callback callback, long now) {
+        // Only an uncompressed batch's first record is checked. appendNewBatch appends it straight into the new
+        // batch, while every later append comes through ChunkedRecordAccumulator.tryAppend, which has already
+        // evaluated extensionBytesNeeded. A compressed batch is not checked: its sizing is an estimate, which can
+        // also change between sizing and batch creation, and its stream grows as needed.
         if (recordCount == 0 && !isCompressed() && extensionBytesNeeded(timestamp, key, value, headers) != 0)
             throw new IllegalStateException(
                     "Unexpected append to a chunked batch whose chunks lack capacity for the record; " +
                             "the stream should have been pre-sized for the batch's first record");
         FutureRecordMetadata future = super.tryAppend(timestamp, key, value, headers, callback, now);
         if (future != null && isCompressed()
-                && (stream().fallbackAllocations() > 0 || stream().position() >= recordsBuilder.writeLimit())) {
+                && (stream().heapAllocatedChunks() > 0 || stream().position() >= recordsBuilder.writeLimit())) {
             // The builder's fullness checks trust a compression ratio estimate that has proven too low: either
             // the stream grew on the heap mid-record because the pool is exhausted, or the bytes the compressor
             // has written already reach the write limit even though the estimate says the batch has room.
@@ -118,9 +122,9 @@ public class ChunkedProducerBatch extends ProducerBatch {
             if (log.isDebugEnabled()) {
                 log.debug("Closing batch for {} to record appends so it is sent early: {}. recordCount={}, "
                         + "position={}, writeLimit={}, attachedCapacity={}, estimatedSizeInBytes={}, compressionRatioEstimate={}",
-                        topicPartition, stream().fallbackAllocations() > 0
+                        topicPartition, stream().heapAllocatedChunks() > 0
                                 ? "the buffer pool was exhausted and the batch's stream fell back to "
-                                        + stream().fallbackAllocations() + " heap-allocated chunk(s) beyond buffer.memory"
+                                        + stream().heapAllocatedChunks() + " heap-allocated chunk(s) beyond buffer.memory"
                                 : "the bytes written to the batch's stream reached its write limit",
                         recordCount, stream().position(), recordsBuilder.writeLimit(), stream().attachedCapacity(),
                         recordsBuilder.estimatedSizeInBytes(),

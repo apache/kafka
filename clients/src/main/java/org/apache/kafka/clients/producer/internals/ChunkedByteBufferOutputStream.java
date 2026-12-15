@@ -31,19 +31,19 @@ import java.util.Set;
  * re-allocated buffer. Chunks are pre-supplied by the caller (initial chunks via the constructor,
  * additional chunks via {@link #addBuffers(List)}), sized ahead of each write.
  * <p>
- * Only a stream constructed {@code growable} also grows on its own mid-write. That is the compressed case,
- * where the caller's sizing is only a ratio-based estimate of the compressor's output: before a write that would
- * run past the attached chunks, the stream attaches all the chunks the write still needs, as many as the pool
- * can hand out without blocking ({@link BufferPool#tryAllocateChunksUpTo}) and the rest from the heap, since the
- * pool may be exhausted, or closed, in the middle of a write (a partially written record can neither be rolled
- * back nor blocked on). Growth is not left unbounded, though: once a record's append falls back to the heap, or
- * the bytes written reach the batch's write limit, the owning batch is closed for appends after that record
- * (see {@link ChunkedProducerBatch#tryAppend}), so only the current record and the compressor's final flush can
- * grow it further. Only bytes the compressor has flushed count toward the write limit, so a codec that buffers its
- * input until close can still overshoot it. The closed case arises when a compressed batch is closed or aborted after
- * the producer closed the pool (e.g. drained or aborted on producer close) and the compressor flush grows the stream.
- * Only pool-owned chunks are tracked in {@code poolAllocatedChunks}, so heap-allocated fallback chunks are
- * never returned to the pool on {@link #deallocate()}; see {@link #fallbackAllocations()}.
+ * A stream constructed {@code growable} also grows on its own mid-write to support the compressed case,
+ * where the caller's sizing is only a ratio-based estimate of the compressor's output. Before a write that would
+ * run past the attached chunks, the stream attaches all the chunks the write still needs. It takes as many as the
+ * pool can hand out without blocking ({@link BufferPool#tryAllocateChunksUpTo}) and allocates the rest on the heap.
+ * It cannot wait, because a partially written record can neither be rolled back nor blocked on. Growth is not left
+ * unbounded, though: once a record's append falls back to the heap, or the bytes written reach the batch's write
+ * limit, the owning batch is closed for appends after that record (see {@link ChunkedProducerBatch#tryAppend}), so
+ * only the current record and the compressor's final flush can grow it further. Only bytes the compressor has flushed
+ * count toward the write limit, so a codec that buffers its input until close can still overshoot it. The closed case
+ * arises when a compressed batch is closed or aborted after the producer closed the pool (e.g. drained or aborted on
+ * producer close) and the compressor flush grows the stream. Only pool-owned chunks are tracked in
+ * {@code poolAllocatedChunks}, so heap-allocated fallback chunks are never returned to the pool on
+ * {@link #deallocate()}; see {@link #heapAllocatedChunks()}.
  * <p>
  * A non-growable stream (the uncompressed case, where the caller's sizing is an exact upper bound) never
  * grows on its own: a write that would run past the attached chunks throws {@link IllegalStateException}
@@ -64,7 +64,7 @@ public class ChunkedByteBufferOutputStream extends ByteBufferOutputStream {
     private final boolean growable;
     private ByteBuffer currentChunk;
     private int currentChunkIndex;
-    private int fallbackAllocations;
+    private int heapAllocatedChunks;
     // Set once the stream is closed for appends via close(); no further writes or addBuffers are allowed.
     private boolean closed;
     // Single-buffer view produced by flatten() and cached here so repeat buffer() calls
@@ -80,10 +80,8 @@ public class ChunkedByteBufferOutputStream extends ByteBufferOutputStream {
      *                      equal {@code chunkSize}
      * @param chunkSize     the size of each chunk in bytes
      * @param pool          the buffer pool that growth allocates from and chunks are returned to; must not be null
-     * @param growable      whether a write past the attached chunks grows the stream (non-blocking pool
-     *                      allocation, then heap fallback), for a compressed batch whose sizing is an estimate;
-     *                      if false (an uncompressed batch, sized to an exact upper bound) such a write throws
-     *                      {@link IllegalStateException}
+     * @param growable      whether a write past the attached chunks grows the stream. Only true for a compressed batch
+     *                      since its sizing is an estimate. If false, throws {@link IllegalStateException}
      */
     public ChunkedByteBufferOutputStream(List<ByteBuffer> initialChunks, int chunkSize, BufferPool pool, boolean growable) {
         validateInitialChunks(initialChunks, chunkSize);
@@ -178,7 +176,7 @@ public class ChunkedByteBufferOutputStream extends ByteBufferOutputStream {
     /**
      * Makes sure the attached chunks have room for a write of {@code len} bytes before any of it is written.
      * A growable stream that is short attaches all the chunks the write still needs in one step: as many as
-     * the pool can hand out without blocking, the rest from the heap (counted in {@link #fallbackAllocations()}).
+     * the pool can hand out without blocking, the rest from the heap (counted in {@link #heapAllocatedChunks()}).
      *
      * @throws IllegalStateException if the stream is not growable and the attached chunks are too small
      */
@@ -192,8 +190,7 @@ public class ChunkedByteBufferOutputStream extends ByteBufferOutputStream {
             throw new IllegalStateException("write of " + len + " bytes exceeded the attached chunk capacity ("
                 + attachedCapacity() + " bytes) of a non-growable (uncompressed) stream by " + shortfall
                 + " bytes; this indicates a pre-sizing bug");
-        // Non-blocking, and empty rather than an exception when the pool has no memory right now or has been
-        // closed (the producer closes it before draining or aborting the last batches)
+        // Non-blocking. Receives an empty list rather than an exception when the pool has no memory or has been closed
         List<ByteBuffer> pooled = pool.tryAllocateChunksUpTo(shortfall);
         for (ByteBuffer chunk : pooled) {
             chunks.add(chunk);
@@ -206,7 +203,7 @@ public class ChunkedByteBufferOutputStream extends ByteBufferOutputStream {
         int heapChunks = chunksNeeded - pooled.size();
         for (int i = 0; i < heapChunks; i++)
             chunks.add(ByteBuffer.allocate(chunkSize));
-        fallbackAllocations += heapChunks;
+        heapAllocatedChunks += heapChunks;
     }
 
     /**
@@ -369,8 +366,8 @@ public class ChunkedByteBufferOutputStream extends ByteBufferOutputStream {
      * growth has fallen back to the heap, as it also does once the bytes written reach the batch's write limit;
      * also used by tests.
      */
-    int fallbackAllocations() {
-        return fallbackAllocations;
+    int heapAllocatedChunks() {
+        return heapAllocatedChunks;
     }
 
     /**

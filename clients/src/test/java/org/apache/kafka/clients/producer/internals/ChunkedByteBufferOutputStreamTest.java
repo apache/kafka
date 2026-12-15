@@ -249,7 +249,7 @@ public class ChunkedByteBufferOutputStreamTest {
         for (int firstPath = 0; firstPath < 3; firstPath++) {
             try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), chunkSize, p, true)) {
                 writeAndAssertPositionTracksBytesWritten(stream, chunkSize, firstPath);
-                assertEquals(0, stream.fallbackAllocations(), "growth should come from the pool, not the heap");
+                assertEquals(0, stream.heapAllocatedChunks(), "growth should come from the pool, not the heap");
                 assertEquals(chunksNeeded * chunkSize, stream.attachedCapacity());
 
                 stream.deallocate();
@@ -271,7 +271,7 @@ public class ChunkedByteBufferOutputStreamTest {
         for (int firstPath = 0; firstPath < 3; firstPath++) {
             try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, chunksNeeded), chunkSize, p, false)) {
                 writeAndAssertPositionTracksBytesWritten(stream, chunkSize, firstPath);
-                assertEquals(0, stream.fallbackAllocations());
+                assertEquals(0, stream.heapAllocatedChunks());
                 assertEquals(chunksNeeded * chunkSize, stream.attachedCapacity());
 
                 stream.deallocate();
@@ -292,7 +292,7 @@ public class ChunkedByteBufferOutputStreamTest {
         for (int firstPath = 0; firstPath < 3; firstPath++) {
             try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), chunkSize, p, true)) {
                 writeAndAssertPositionTracksBytesWritten(stream, chunkSize, firstPath);
-                assertEquals(chunksNeeded - 1, stream.fallbackAllocations(), "every grown chunk should come from the heap");
+                assertEquals(chunksNeeded - 1, stream.heapAllocatedChunks(), "every grown chunk should come from the heap");
                 assertEquals(chunksNeeded * chunkSize, stream.attachedCapacity());
 
                 stream.deallocate();
@@ -438,7 +438,7 @@ public class ChunkedByteBufferOutputStreamTest {
             for (int i = 0; i < payload.length; i++) payload[i] = (byte) i;
             stream.write(payload, 0, payload.length);
 
-            assertEquals(0, stream.fallbackAllocations(), "growth should come from the pool, not the heap");
+            assertEquals(0, stream.heapAllocatedChunks(), "growth should come from the pool, not the heap");
             assertEquals(total - 3L * chunkSize, p.availableMemory(), "two extra chunks pulled from the pool");
             assertEquals(1, poolCalls.get(), "both extra chunks should come from a single pool call");
 
@@ -474,7 +474,7 @@ public class ChunkedByteBufferOutputStreamTest {
             stream.write(payload, 0, payload.length);
 
             assertEquals(0, p.availableMemory(), "the pool's last chunk should be taken");
-            assertEquals(2, stream.fallbackAllocations(), "only the chunks the pool was short of come from the heap");
+            assertEquals(2, stream.heapAllocatedChunks(), "only the chunks the pool was short of come from the heap");
             assertEquals(4 * chunkSize, stream.attachedCapacity());
 
             stream.close();
@@ -494,7 +494,7 @@ public class ChunkedByteBufferOutputStreamTest {
 
     /**
      * When the pool is exhausted mid-record, growth falls back to a heap-allocated chunk so the
-     * write still completes. The heap chunk is off the pool's books: {@code fallbackAllocations()}
+     * write still completes. The heap chunk is off the pool's books: {@code heapAllocatedChunks()}
      * counts it, and {@code deallocate()} must return only the pool-owned chunks so the pool is
      * restored to exactly its size and never over-credited.
      */
@@ -513,7 +513,7 @@ public class ChunkedByteBufferOutputStreamTest {
             for (int i = 0; i < payload.length; i++) payload[i] = (byte) i;
             stream.write(payload, 0, payload.length);
 
-            assertEquals(1, stream.fallbackAllocations(), "one heap chunk allocated when the pool was empty");
+            assertEquals(1, stream.heapAllocatedChunks(), "one heap chunk allocated when the pool was empty");
 
             // Data still round-trips across the pool and heap chunks.
             stream.close();
@@ -542,7 +542,7 @@ public class ChunkedByteBufferOutputStreamTest {
         try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), chunkSize, p, true)) {
             p.waiters().addLast(new ReentrantLock().newCondition());
             stream.write(new byte[2 * chunkSize], 0, 2 * chunkSize);
-            assertEquals(1, stream.fallbackAllocations(), "the second chunk should come from the heap");
+            assertEquals(1, stream.heapAllocatedChunks(), "the second chunk should come from the heap");
             assertEquals(total - chunkSize, p.availableMemory(), "growth must not take pool memory");
 
             // Cleared before close or deallocate, which would signal the dummy without holding its lock.
@@ -575,13 +575,13 @@ public class ChunkedByteBufferOutputStreamTest {
 
             // Three chunks' worth: the third chunk must fall back to the heap.
             stream.write(payload, 0, 3 * chunkSize);
-            assertEquals(1, stream.fallbackAllocations(), "the third chunk should come from the heap");
+            assertEquals(1, stream.heapAllocatedChunks(), "the third chunk should come from the heap");
 
             // Another batch completes and returns its chunk; growth is lazy, so the next write takes it.
             p.deallocate(held);
             assertEquals(chunkSize, p.availableMemory());
             stream.write(payload, 3 * chunkSize, chunkSize);
-            assertEquals(1, stream.fallbackAllocations(), "the fourth chunk should come from the pool, not the heap");
+            assertEquals(1, stream.heapAllocatedChunks(), "the fourth chunk should come from the pool, not the heap");
             assertEquals(0, p.availableMemory(), "the released chunk should be taken back by the stream");
             // The pool hands out its free chunks by instance, so the stream's fourth chunk is the very chunk
             // released above: the fourth chunk's bytes were written into it.
@@ -627,7 +627,7 @@ public class ChunkedByteBufferOutputStreamTest {
 
             // Spill into a second chunk: the pool is empty, so it comes from the heap.
             stream.write(payload, 0, payload.length);
-            assertEquals(1, stream.fallbackAllocations());
+            assertEquals(1, stream.heapAllocatedChunks());
 
             // Attach the held pool chunk behind the heap chunk; it is never written to.
             stream.addBuffers(Collections.singletonList(held));
@@ -671,7 +671,7 @@ public class ChunkedByteBufferOutputStreamTest {
             assertTrue(e.getMessage().contains("non-growable"), "unexpected message: " + e.getMessage());
             assertTrue(e.getMessage().contains("pre-sizing bug"), "unexpected message: " + e.getMessage());
 
-            assertEquals(0, stream.fallbackAllocations(), "a non-growable stream must never fall back to the heap");
+            assertEquals(0, stream.heapAllocatedChunks(), "a non-growable stream must never fall back to the heap");
             assertEquals(total - chunkSize, p.availableMemory(), "a non-growable stream must not allocate from the pool");
             assertEquals(chunkSize, stream.attachedCapacity(), "no chunk should have been attached");
             assertEquals(0, stream.position(), "the refused write should be rejected before writing any byte");
@@ -705,7 +705,7 @@ public class ChunkedByteBufferOutputStreamTest {
             for (int i = 0; i < payload.length; i++) payload[i] = (byte) i;
             stream.write(payload, 0, payload.length);
 
-            assertEquals(0, stream.fallbackAllocations());
+            assertEquals(0, stream.heapAllocatedChunks());
             assertEquals(total - 2L * chunkSize, p.availableMemory(), "the stream must not allocate on its own");
             assertEquals(3, stream.remaining());
 

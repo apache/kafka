@@ -272,7 +272,7 @@ public class ChunkedRecordAccumulatorTest {
                     upperBound - DefaultRecordBatch.RECORD_BATCH_OVERHEAD, 1.3f);
             int expectedChunkAligned = (expected + chunkSize - 1) / chunkSize * chunkSize;
             ChunkedByteBufferOutputStream stream = (ChunkedByteBufferOutputStream) batch.recordsBuilder.bufferStream();
-            assertEquals(0, stream.fallbackAllocations());
+            assertEquals(0, stream.heapAllocatedChunks());
             assertEquals(expectedChunkAligned, stream.attachedCapacity());
 
             batch.close();
@@ -382,6 +382,46 @@ public class ChunkedRecordAccumulatorTest {
     }
 
     /**
+     * A compressed batch whose first record is larger than batch.size gets a write limit of that record's
+     * compressed estimate, not its uncompressed upper bound, so a record that compresses well does not make
+     * the batch grow far past batch.size.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"gzip", "snappy", "lz4", "zstd"})
+    public void testCompressedLargeFirstRecordWriteLimitIsItsCompressedEstimate(String codec) throws Exception {
+        int chunkSize = 256;
+        int batchSize = 1024;
+        float estimate = 0.5f;
+        Compression compression = Compression.of(CompressionType.forName(codec)).build();
+        ChunkedRecordAccumulator accum = newAccumulator(batchSize, chunkSize, 1024L * chunkSize, compression);
+        // Read when the first record is sized, so it must be set before the append.
+        CompressionRatioEstimator.setEstimation(topic, compression.type(), estimate);
+        try {
+            byte[] value = new byte[20_000];
+            int upperBound = AbstractRecords.estimateSizeInBytesUpperBound(RecordBatch.CURRENT_MAGIC_VALUE,
+                    compression.type(), key, value, Record.EMPTY_HEADERS);
+            int expected = MemoryRecordsBuilder.estimatedCompressedSizeInBytes(DefaultRecordBatch.RECORD_BATCH_OVERHEAD,
+                    upperBound - DefaultRecordBatch.RECORD_BATCH_OVERHEAD, estimate);
+            // Preconditions: batch.size < the compressed estimate < the uncompressed upper bound.
+            assertTrue(batchSize < expected, "the estimate of " + expected + " bytes must exceed batch.size");
+            assertTrue(expected < upperBound, "the estimate of " + expected + " bytes must be below the upper bound of "
+                    + upperBound + " bytes");
+
+            accum.append(topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null,
+                    maxBlockTimeMs, time.milliseconds(), cluster);
+
+            Deque<ProducerBatch> dq = batchesFor(accum, tp1);
+            assertEquals(1, dq.size());
+            ProducerBatch batch = dq.peekFirst();
+            assertNotNull(batch);
+            assertEquals(1, batch.recordCount);
+            assertEquals(expected, batch.recordsBuilder.writeLimit());
+        } finally {
+            accum.close();
+        }
+    }
+
+    /**
      * {@code KafkaProducer.ensureValidRecordSize} bounds only a record's uncompressed upper bound by
      * buffer.memory, so a compression ratio estimate above about 0.95 can size a valid record past the
      * whole pool. Its first-record allocation must be capped at the pool's total memory rather than be
@@ -473,7 +513,7 @@ public class ChunkedRecordAccumulatorTest {
 
             batch.close();
             ChunkedByteBufferOutputStream stream = (ChunkedByteBufferOutputStream) batch.recordsBuilder.bufferStream();
-            assertTrue(stream.fallbackAllocations() > 0, "the output past the pool's chunks should grow onto the heap");
+            assertTrue(stream.heapAllocatedChunks() > 0, "the output past the pool's chunks should grow onto the heap");
             assertArrayEquals(value, readBytes(TestUtils.records(batch.records()).iterator().next().value()));
             accum.deallocate(batch);
             assertEquals(totalMemory, pool.availableMemory());
@@ -533,7 +573,7 @@ public class ChunkedRecordAccumulatorTest {
 
             // The written bytes reached batch.size, all from the pool, while the estimate alone still had room.
             ChunkedByteBufferOutputStream stream = (ChunkedByteBufferOutputStream) batch.recordsBuilder.bufferStream();
-            assertEquals(0, stream.fallbackAllocations());
+            assertEquals(0, stream.heapAllocatedChunks());
             assertTrue(stream.position() >= batchSize,
                     "the stream should have reached batch.size, but holds " + stream.position() + " bytes");
             assertTrue(batch.recordsBuilder.estimatedSizeInBytes() < batchSize,
@@ -625,12 +665,12 @@ public class ChunkedRecordAccumulatorTest {
                 assertEquals(1, dq.size(), "every record up to the heap fallback belongs in the first batch");
                 batch = dq.peekFirst();
                 stream = (ChunkedByteBufferOutputStream) batch.recordsBuilder.bufferStream();
-                if (stream.fallbackAllocations() > 0)
+                if (stream.heapAllocatedChunks() > 0)
                     break;
                 assertFalse(result.batchIsFull, "the batch should stay open until an append falls back to the heap");
             }
             assertNotNull(batch);
-            assertTrue(stream.fallbackAllocations() > 0,
+            assertTrue(stream.heapAllocatedChunks() > 0,
                     "no append fell back to the heap within " + maxRecords + " records");
 
             // The append that fell back was accepted, then closed the batch for appends and reported it full.
@@ -952,7 +992,7 @@ public class ChunkedRecordAccumulatorTest {
 
         // The pool had room for all growth before close, so a heap chunk can only come from growth after close.
         ChunkedByteBufferOutputStream stream = (ChunkedByteBufferOutputStream) batch.recordsBuilder.bufferStream();
-        assertTrue(stream.fallbackAllocations() > 0, "growth after close should have fallen back to the heap");
+        assertTrue(stream.heapAllocatedChunks() > 0, "growth after close should have fallen back to the heap");
 
         // Every pool chunk returns to the closed pool, and no heap fallback chunk is added to it.
         accum.deallocate(batch);
