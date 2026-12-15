@@ -12563,6 +12563,130 @@ class KafkaApisTest extends Logging {
   }
 
   @Test
+  def testStreamsGroupDescribeFilterUnauthorizedTopicsInTopologyDescription(): Unit = {
+    val sourceTopicName = "source"
+    val sinkTopicName = "sink"
+    val globalTopicName = "global"
+    val errorMessage = "The described group uses topics that the client is not authorized to describe."
+
+    val features = mock(classOf[FinalizedFeatures])
+    when(features.finalizedFeatures()).thenReturn(util.Map.of(StreamsVersion.FEATURE_NAME, 1.toShort))
+
+    metadataCache = mock(classOf[KRaftMetadataCache])
+    when(metadataCache.features()).thenReturn(features)
+
+    val groupIds = util.List.of("group-id-0", "group-id-1", "group-id-2")
+    val streamsGroupDescribeRequestData = new StreamsGroupDescribeRequestData()
+      .setIncludeTopologyDescription(true)
+    streamsGroupDescribeRequestData.groupIds.addAll(groupIds)
+    // TopologyDescription is v1+ and v1 is marked latestVersionUnstable; build at v1 explicitly.
+    val requestChannelRequest = buildRequest(new StreamsGroupDescribeRequest.Builder(streamsGroupDescribeRequestData).build(1.toShort))
+
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    val acls = Map(
+      groupIds.get(0) -> AuthorizationResult.ALLOWED,
+      groupIds.get(1) -> AuthorizationResult.ALLOWED,
+      groupIds.get(2) -> AuthorizationResult.ALLOWED,
+      sourceTopicName -> AuthorizationResult.ALLOWED,
+      sinkTopicName   -> AuthorizationResult.DENIED,
+      globalTopicName -> AuthorizationResult.DENIED,
+    )
+    when(authorizer.authorize(
+      any[RequestContext],
+      any[util.List[Action]]
+    )).thenAnswer { invocation =>
+      val actions = invocation.getArgument(1, classOf[util.List[Action]])
+      actions.stream()
+        .map(action => acls.getOrElse(action.resourcePattern.name, AuthorizationResult.DENIED))
+        .toList
+    }
+
+    val future = new CompletableFuture[util.List[StreamsGroupDescribeResponseData.DescribedGroup]]()
+    when(groupCoordinator.streamsGroupDescribe(
+      any[RequestContext],
+      any[util.List[String]],
+      any[Boolean]
+    )).thenReturn(future)
+    kafkaApis = createKafkaApis(
+      authorizer = Some(authorizer)
+    )
+    kafkaApis.handle(requestChannelRequest, RequestLocal.noCaching)
+
+    def sourceNode(topic: String): StreamsGroupDescribeResponseData.TopologyDescriptionNode =
+      new StreamsGroupDescribeResponseData.TopologyDescriptionNode()
+        .setName("source-" + topic)
+        .setNodeType(1.toByte)
+        .setSourceTopics(util.List.of(topic))
+
+    def sinkNode(topic: String): StreamsGroupDescribeResponseData.TopologyDescriptionNode =
+      new StreamsGroupDescribeResponseData.TopologyDescriptionNode()
+        .setName("sink-" + topic)
+        .setNodeType(3.toByte)
+        .setSinkTopic(topic)
+
+    def describedGroup(
+      groupId: String,
+      nodes: util.List[StreamsGroupDescribeResponseData.TopologyDescriptionNode],
+      globalStores: util.List[StreamsGroupDescribeResponseData.TopologyDescriptionGlobalStore]
+    ): StreamsGroupDescribeResponseData.DescribedGroup =
+      new StreamsGroupDescribeResponseData.DescribedGroup()
+        .setGroupId(groupId)
+        .setTopology(new StreamsGroupDescribeResponseData.Topology()
+          .setSubtopologies(util.List.of(new StreamsGroupDescribeResponseData.Subtopology()
+            .setSubtopologyId("0")
+            .setSourceTopics(util.List.of(sourceTopicName)))))
+        .setTopologyDescriptionStatus(3.toByte)
+        .setTopologyDescription(new StreamsGroupDescribeResponseData.TopologyDescription()
+          .setSubtopologies(util.List.of(new StreamsGroupDescribeResponseData.TopologyDescriptionSubtopology()
+            .setSubtopologyId("0")
+            .setNodes(nodes)))
+          .setGlobalStores(globalStores))
+
+    // One request describes three groups, each with its own topology description, so that a denied topic in one
+    // group's description is checked to fail only that group:
+    // - group-id-0's description has a sink topic that its structured topology omits, and which is denied.
+    // - group-id-1's description has a global store source topic that its structured topology omits, and which is
+    //   denied.
+    // - group-id-2's description names only authorized topics; its sink has a dynamic topic name extractor.
+    future.complete(util.List.of(
+      describedGroup(
+        groupIds.get(0),
+        util.List.of(sourceNode(sourceTopicName), sinkNode(sinkTopicName)),
+        util.List.of()
+      ),
+      describedGroup(
+        groupIds.get(1),
+        util.List.of(sourceNode(sourceTopicName)),
+        util.List.of(new StreamsGroupDescribeResponseData.TopologyDescriptionGlobalStore()
+          .setSource(sourceNode(globalTopicName))
+          .setProcessor(new StreamsGroupDescribeResponseData.TopologyDescriptionNode()
+            .setName("global-processor")
+            .setNodeType(2.toByte)))
+      ),
+      describedGroup(
+        groupIds.get(2),
+        util.List.of(sourceNode(sourceTopicName), sinkNode(null)),
+        util.List.of()
+      )
+    ))
+
+    val response = verifyNoThrottling[StreamsGroupDescribeResponse](requestChannelRequest)
+    assertNotNull(response.data)
+    assertEquals(3, response.data.groups.size)
+
+    assertEquals(Errors.TOPIC_AUTHORIZATION_FAILED.code(), response.data.groups.get(0).errorCode())
+    assertEquals(errorMessage, response.data.groups.get(0).errorMessage())
+    assertNull(response.data.groups.get(0).topologyDescription())
+
+    assertEquals(Errors.TOPIC_AUTHORIZATION_FAILED.code(), response.data.groups.get(1).errorCode())
+    assertEquals(errorMessage, response.data.groups.get(1).errorMessage())
+    assertNull(response.data.groups.get(1).topologyDescription())
+
+    assertEquals(Errors.NONE.code(), response.data.groups.get(2).errorCode())
+    assertNotNull(response.data.groups.get(2).topologyDescription())
+  }
+
+  @Test
   def testConsumerGroupDescribeFilterUnauthorizedTopics(): Unit = {
     val fooTopicName = "foo"
     val barTopicName = "bar"

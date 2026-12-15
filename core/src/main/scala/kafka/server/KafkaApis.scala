@@ -3033,32 +3033,15 @@ class KafkaApis(val requestChannel: RequestChannel,
           // Clients are not allowed to see topics that are not authorized for Describe.
           if (authorizerPlugin.isDefined) {
             val topicsToCheck = response.groups.stream()
-              .filter(group => group.topology != null)
-              .flatMap(group => group.topology.subtopologies.stream)
-              .flatMap(subtopology => java.util.stream.Stream.concat(
-                java.util.stream.Stream.concat(
-                  java.util.stream.Stream.concat(
-                    subtopology.sourceTopics.stream,
-                    subtopology.repartitionSinkTopics.stream),
-                  subtopology.repartitionSourceTopics.stream.map(_.name)),
-                subtopology.stateChangelogTopics.stream.map(_.name)))
+              .flatMap(group => streamsGroupDescribeTopics(group))
               .collect(Collectors.toSet[String])
-              .asScala
 
             val authorizedTopics = authHelper.filterByAuthorized(request.context, DESCRIBE, TOPIC,
-              topicsToCheck.asJava, (t: String) => t)
+              topicsToCheck, (t: String) => t)
 
-              val updatedGroups = response.groups.stream.map { group =>
-                val hasUnauthorizedTopic = if (group.topology == null) false else
-                  group.topology.subtopologies.stream()
-                    .flatMap(subtopology => java.util.stream.Stream.concat(
-                      java.util.stream.Stream.concat(
-                        java.util.stream.Stream.concat(
-                          subtopology.sourceTopics.stream,
-                          subtopology.repartitionSinkTopics.stream),
-                        subtopology.repartitionSourceTopics.stream.map(_.name)),
-                      subtopology.stateChangelogTopics.stream.map(_.name)))
-                    .anyMatch(topic => !authorizedTopics.contains(topic))
+            val updatedGroups = response.groups.stream.map { group =>
+              val hasUnauthorizedTopic = streamsGroupDescribeTopics(group)
+                .anyMatch(topic => !authorizedTopics.contains(topic))
 
               if (hasUnauthorizedTopic) {
                 new StreamsGroupDescribeResponseData.DescribedGroup()
@@ -3093,6 +3076,39 @@ class KafkaApis(val requestChannel: RequestChannel,
       case _: Exception =>
         requestHelper.sendMaybeThrottle(request, subscriptionRequest.getErrorResponse(Errors.INVALID_REQUEST.exception))
     }
+  }
+
+  /**
+   * The names of all topics that a described streams group exposes: the topics of the structured topology, plus
+   * the source and sink topics of the topology description, which also names terminal sink topics and global
+   * store source topics that the structured topology omits.
+   */
+  private def streamsGroupDescribeTopics(
+    group: StreamsGroupDescribeResponseData.DescribedGroup
+  ): java.util.stream.Stream[String] = {
+    val topologyTopics = if (group.topology == null) java.util.stream.Stream.empty[String]() else
+      group.topology.subtopologies.stream
+        .flatMap(subtopology => java.util.stream.Stream.of(
+          subtopology.sourceTopics.stream,
+          subtopology.repartitionSinkTopics.stream,
+          subtopology.repartitionSourceTopics.stream.map(_.name),
+          subtopology.stateChangelogTopics.stream.map(_.name)
+        ).flatMap(identity[java.util.stream.Stream[String]]))
+
+    val descriptionTopics = if (group.topologyDescription == null) java.util.stream.Stream.empty[String]() else
+      java.util.stream.Stream.concat(
+        group.topologyDescription.subtopologies.stream
+          .flatMap(_.nodes.stream)
+          .flatMap(node => java.util.stream.Stream.concat(
+            node.sourceTopics.stream,
+            // Null for every non-sink node, and for a sink with a dynamic topic name extractor.
+            java.util.stream.Stream.ofNullable(node.sinkTopic)
+          )),
+        // A global store's processor node is a processor, so its source node holds all of the store's topics.
+        group.topologyDescription.globalStores.stream.flatMap(_.source.sourceTopics.stream)
+      )
+
+    java.util.stream.Stream.concat(topologyTopics, descriptionTopics)
   }
 
   private def handlePushTelemetryRequest(request: Request): Unit = {
