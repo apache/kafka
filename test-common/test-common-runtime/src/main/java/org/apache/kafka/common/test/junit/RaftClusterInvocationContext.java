@@ -41,7 +41,6 @@ import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.fault.FaultHandlerException;
 
 import org.junit.jupiter.api.extension.AfterEachCallback;
-import org.junit.jupiter.api.extension.AfterTestExecutionCallback;
 import org.junit.jupiter.api.extension.BeforeEachCallback;
 import org.junit.jupiter.api.extension.Extension;
 import org.junit.jupiter.api.extension.TestTemplateInvocationContext;
@@ -130,9 +129,10 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
         return List.of(
                 (BeforeEachCallback) context -> clusterInstance.start(
                     ClusterLifecycleHooks.beforeClusterStart(context.getRequiredTestClass(), context.getRequiredTestInstance())),
-                (AfterTestExecutionCallback) context -> clusterInstance.stop(),
-                (AfterEachCallback) context ->
-                    ClusterLifecycleHooks.afterClusterStop(context.getRequiredTestClass(), context.getRequiredTestInstance()),
+                (AfterEachCallback) context -> {
+                    clusterInstance.stop();
+                    ClusterLifecycleHooks.afterClusterStop(context.getRequiredTestClass(), context.getRequiredTestInstance());
+                },
                 new ClusterInstanceParameterResolver(clusterInstance)
         );
     }

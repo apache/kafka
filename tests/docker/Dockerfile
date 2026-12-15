@@ -60,7 +60,6 @@ RUN python3 -m pip install -U pip==21.1.1;
 COPY requirements.txt requirements.txt
 RUN pip3 install --upgrade -r requirements.txt
 
-COPY --from=build-native-image /build/kafka-binary/ /opt/kafka-binary/
 # Set up ssh
 COPY ./ssh-config /root/.ssh/config
 # NOTE: The paramiko library supports the PEM-format private key, but does not support the RFC4716 format.
@@ -155,6 +154,10 @@ RUN useradd -u $UID -ms /bin/bash ducker \
 # We don't add PATH env to ~/.ssh/environment because on some Linux distributions,
 # PAM (Pluggable Authentication Modules) may re-read /etc/environment, overwriting PATH.
 RUN cp -sn $JAVA_HOME/bin/* /usr/bin/
+
+# The native binary differs on every build, so it is copied last to keep
+# the layers above cached.
+COPY --from=build-native-image /build/kafka-binary/ /opt/kafka-binary/
 
 USER ducker
 
