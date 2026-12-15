@@ -2411,8 +2411,15 @@ public class UnifiedLog implements AutoCloseable {
                                 leaderEpochCache.truncateFromEndAsyncFlush(targetOffset);
                                 logStartOffset = Math.min(targetOffset, logStartOffset);
                                 rebuildProducerState(targetOffset, producerStateManager);
-                                if (highWatermark() >= localLog.logEndOffset())
+                                if (highWatermark() >= localLog.logEndOffset()) {
                                     updateHighWatermark(localLog.logEndOffsetMetadata());
+                                } else {
+                                    // The high watermark is unchanged, but rebuilding the producer state may have
+                                    // re-added transactions which are already replicated, and the first unstable
+                                    // offset may point at a truncated transaction.
+                                    producerStateManager.onHighWatermarkUpdated(highWatermark());
+                                    maybeIncrementFirstUnstableOffset();
+                                }
                             }
                             return true;
                         }

@@ -1248,6 +1248,84 @@ public class UnifiedLogTest {
         }
     }
 
+    @Test
+    public void testTruncateAboveHighWatermarkKeepsUnreplicatedTransaction() throws IOException {
+        LogConfig logConfig = new LogTestUtils.LogConfigBuilder().segmentBytes(ONE_MB).build();
+        UnifiedLog log = createLog(logDir, logConfig);
+        long producerId = 1L;
+        short epoch = 0;
+
+        // transaction at offset 0, its COMMIT marker at offset 1 is above the high watermark
+        LogTestUtils.appendTransactionalAsLeader(log, producerId, epoch, mockTime).accept(1);
+        LogTestUtils.appendEndTxnMarkerAsLeader(log, producerId, epoch, ControlRecordType.COMMIT, mockTime.milliseconds(),
+                0, 0, TransactionVersion.TV_0.featureLevel());
+        log.updateHighWatermark(1L);
+        assertEquals(0L, log.lastStableOffset());
+
+        // the producer snapshot taken by the roll does not hold the unreplicated transaction
+        log.roll();
+        assertEquals(OptionalLong.of(2L), log.latestProducerSnapshotOffset());
+        LogTestUtils.appendNonTransactionalAsLeader(log, 1);
+        LogTestUtils.appendNonTransactionalAsLeader(log, 1);
+
+        assertTrue(log.truncateTo(3L));
+        assertEquals(1L, log.highWatermark());
+        assertEquals(0L, log.lastStableOffset());
+
+        LogTestUtils.appendNonTransactionalAsLeader(log, 1);
+        assertEquals(0L, log.lastStableOffset());
+
+        // the transaction is stable once the marker is replicated
+        log.updateHighWatermark(2L);
+        assertEquals(2L, log.lastStableOffset());
+    }
+
+    @Test
+    public void testTruncateAboveHighWatermarkDoesNotRegressLastStableOffset() throws IOException {
+        LogConfig logConfig = new LogTestUtils.LogConfigBuilder().segmentBytes(ONE_MB).build();
+        UnifiedLog log = createLog(logDir, logConfig);
+        long producerId = 1L;
+        short epoch = 0;
+
+        // transaction at offset 0 committed at offset 1, both below the high watermark
+        LogTestUtils.appendTransactionalAsLeader(log, producerId, epoch, mockTime).accept(1);
+        LogTestUtils.appendEndTxnMarkerAsLeader(log, producerId, epoch, ControlRecordType.COMMIT, mockTime.milliseconds(),
+                0, 0, TransactionVersion.TV_0.featureLevel());
+        log.updateHighWatermark(2L);
+        assertEquals(2L, log.lastStableOffset());
+
+        LogTestUtils.appendNonTransactionalAsLeader(log, 1);
+        LogTestUtils.appendNonTransactionalAsLeader(log, 1);
+
+        // no snapshot at offset 2, so the truncation replays the completed transaction
+        assertTrue(log.truncateTo(3L));
+        assertEquals(2L, log.highWatermark());
+        assertEquals(2L, log.lastStableOffset());
+
+        LogTestUtils.appendNonTransactionalAsLeader(log, 1);
+        assertEquals(2L, log.lastStableOffset());
+    }
+
+    @Test
+    public void testTruncateAboveHighWatermarkClearsTruncatedFirstUnstableOffset() throws IOException {
+        LogConfig logConfig = new LogTestUtils.LogConfigBuilder().segmentBytes(ONE_MB).build();
+        UnifiedLog log = createLog(logDir, logConfig);
+        long producerId = 1L;
+        short epoch = 0;
+
+        LogTestUtils.appendNonTransactionalAsLeader(log, 1);
+        LogTestUtils.appendNonTransactionalAsLeader(log, 1);
+        log.updateHighWatermark(1L);
+        LogTestUtils.appendTransactionalAsLeader(log, producerId, epoch, mockTime).accept(1);
+        assertEquals(Optional.of(2L), log.firstUnstableOffset());
+
+        // the ongoing transaction is truncated away
+        assertTrue(log.truncateTo(2L));
+        assertEquals(1L, log.highWatermark());
+        assertEquals(Optional.empty(), log.firstUnstableOffset());
+        assertEquals(1L, log.lastStableOffset());
+    }
+
     /**
      * Tests for time based log roll. This test appends messages then changes the time
      * using the mock clock to force the log to roll and checks the number of segments.

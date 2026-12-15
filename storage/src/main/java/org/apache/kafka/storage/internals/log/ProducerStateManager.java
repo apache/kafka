@@ -348,8 +348,9 @@ public class ProducerStateManager {
      * snapshot in range (if there is one). We delete snapshot files prior to the logStartOffset but do not remove
      * producer state from the map. This means that in-memory and on-disk state can diverge, and in the case of
      * broker failover or unclean shutdown, any in-memory state not persisted in the snapshots will be lost, which
-     * would lead to UNKNOWN_PRODUCER_ID errors. Note that the log end offset is assumed to be less than or equal
-     * to the high watermark.
+     * would lead to UNKNOWN_PRODUCER_ID errors. Unreplicated transactions which completed below the log end offset
+     * are kept, since the log end offset can be above the high watermark (e.g. when a follower truncates diverging
+     * records). The caller is responsible for calling {@link #onHighWatermarkUpdated(long)} afterwards.
      */
     public void truncateAndReload(long logStartOffset, long logEndOffset, long currentTimeMs) throws IOException {
         // remove all out of range snapshots
@@ -364,9 +365,10 @@ public class ProducerStateManager {
             ongoingTxns.clear();
             updateOldestTxnTimestamp();
 
-            // since we assume that the offset is less than or equal to the high watermark, it is
-            // safe to clear the unreplicated transactions
-            unreplicatedTxns.clear();
+            // The snapshots do not include the unreplicated transactions, so keep the ones whose markers are
+            // still in the log. Their markers may be above the high watermark.
+            unreplicatedTxns.values().removeIf(txn -> txn.lastOffset.isEmpty() || txn.lastOffset.getAsLong() >= logEndOffset);
+            removeUnreplicatedTransactions(logStartOffset);
             loadFromSnapshot(logStartOffset, currentTimeMs);
         } else {
             onLogStartOffsetIncremented(logStartOffset);
