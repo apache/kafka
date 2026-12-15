@@ -20,10 +20,13 @@ import kafka.server.KafkaBroker;
 
 import org.apache.kafka.clients.ClientsTestUtils;
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AlterConfigOp;
+import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.config.TopicConfig;
 import org.apache.kafka.common.errors.GroupMaxSizeReachedException;
 import org.apache.kafka.common.internals.Topic;
@@ -35,10 +38,10 @@ import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.ClusterTestDefaults;
 import org.apache.kafka.common.test.api.ClusterTests;
-import org.apache.kafka.common.test.api.Flaky;
 import org.apache.kafka.common.test.api.Type;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.common.utils.internals.ThreadUtils;
+import org.apache.kafka.coordinator.group.GroupConfig;
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
 import org.apache.kafka.raft.KRaftConfigs;
 import org.apache.kafka.server.IntegrationTestUtils;
@@ -90,6 +93,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         @ClusterConfigProperty(key = GroupCoordinatorConfig.OFFSETS_TOPIC_PARTITIONS_CONFIG, value = "1"),
         @ClusterConfigProperty(key = GroupCoordinatorConfig.GROUP_MIN_SESSION_TIMEOUT_MS_CONFIG, value = "10"), // set small enough session timeout
         @ClusterConfigProperty(key = GroupCoordinatorConfig.GROUP_INITIAL_REBALANCE_DELAY_MS_CONFIG, value = "0"),
+        // allow a short consumer group session timeout through the group config
+        @ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIN_SESSION_TIMEOUT_MS_CONFIG, value = "5000"),
+        @ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIN_HEARTBEAT_INTERVAL_MS_CONFIG, value = "1000"),
 
         // Tests will run for CONSUMER and CLASSIC group protocol, so set the group max size property
         // required for each.
@@ -306,7 +312,6 @@ public class ConsumerBounceTest {
         receiveExactRecords(poller2, numRecords, 60000L);
     }
 
-    @Flaky("KAFKA-21050")
     @ClusterTest
     public void testClassicClose() throws Exception {
         testClose(GroupProtocol.CLASSIC);
@@ -348,6 +353,9 @@ public class ConsumerBounceTest {
         if (groupProtocol.equals(GroupProtocol.CLASSIC)) {
             consumerConfig.put(ConsumerConfig.SESSION_TIMEOUT_MS_CONFIG, "5000");
             consumerConfig.put(ConsumerConfig.HEARTBEAT_INTERVAL_MS_CONFIG, "1000");
+        } else {
+            // the consumer protocol takes the session timeout from the group config instead
+            setConsumerGroupSessionTimeout(List.of(dynamicGroup, manualGroup), 5000, 1000);
         }
         consumerConfig.put(ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name);
 
@@ -362,6 +370,19 @@ public class ConsumerBounceTest {
         restartDeadBrokers();
         checkClosedState(dynamicGroup, 0);
         checkClosedState(manualGroup, numRecords);
+    }
+
+    private void setConsumerGroupSessionTimeout(List<String> groupIds, int sessionTimeoutMs, int heartbeatIntervalMs) throws Exception {
+        Map<ConfigResource, Collection<AlterConfigOp>> configs = new HashMap<>();
+        for (String groupId : groupIds) {
+            configs.put(new ConfigResource(ConfigResource.Type.GROUP, groupId), List.of(
+                new AlterConfigOp(new ConfigEntry(GroupConfig.CONSUMER_SESSION_TIMEOUT_MS_CONFIG, String.valueOf(sessionTimeoutMs)), AlterConfigOp.OpType.SET),
+                new AlterConfigOp(new ConfigEntry(GroupConfig.CONSUMER_HEARTBEAT_INTERVAL_MS_CONFIG, String.valueOf(heartbeatIntervalMs)), AlterConfigOp.OpType.SET)
+            ));
+        }
+        try (Admin admin = clusterInstance.admin()) {
+            admin.incrementalAlterConfigs(configs).all().get();
+        }
     }
 
     /**
@@ -818,15 +839,19 @@ public class ConsumerBounceTest {
     }
 
     private void checkClosedState(String groupId, int committedRecords) throws InterruptedException {
-        // Check that close was graceful with offsets committed and leave group sent.
-        // New instance of consumer should be assigned partitions immediately and should see committed offsets.        Semaphore assignSemaphore = new Semaphore(0);
+        // Check that the closed member is out of the group and its offsets were committed. Sending the leave is
+        // best effort when the coordinator is down, so the member may only be removed once its session expires.
+        // A new instance of the consumer should then be assigned partitions and should see the committed offsets.
 
         Semaphore assignSemaphore = new Semaphore(0);
         try (Consumer<byte[], byte[]> consumer = clusterInstance.consumer(Map.of(ConsumerConfig.GROUP_ID_CONFIG, groupId))) {
             consumer.setRebalanceListener(new RebalanceListener() {
                 @Override
                 public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
-                    assignSemaphore.release();
+                    // a consumer group hands out nothing while the closed member still owns the partitions
+                    if (!partitions.isEmpty()) {
+                        assignSemaphore.release();
+                    }
                 }
 
                 @Override
