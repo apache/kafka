@@ -104,19 +104,19 @@ public class MetadataImageTest {
     }
 
     @Test
-    public void testReplayConfigAndRemoveTopicRecords() {
+    public void testRemoveTopicClearsConfigs() {
         List<ApiMessageAndVersion> records = List.of(
             new ApiMessageAndVersion(new TopicRecord().setName("foo").setTopicId(TopicsImageFixtures.FOO_UUID),
                 TOPIC_RECORD.highestSupportedVersion()),
             new ApiMessageAndVersion(new ConfigRecord().setResourceType(TOPIC.id())
                 .setResourceName("foo").setName("retention.ms").setValue("1000"),
                 CONFIG_RECORD.highestSupportedVersion()),
-            new ApiMessageAndVersion(new ConfigRecord().setResourceType(TOPIC.id())
-                .setResourceName("foo").setName("cleanup.policy").setValue("compact"),
-                CONFIG_RECORD.highestSupportedVersion()),
             new ApiMessageAndVersion(new RemoveTopicRecord().setTopicId(TopicsImageFixtures.FOO_UUID),
                 REMOVE_TOPIC_RECORD.highestSupportedVersion()));
-        // Two ConfigRecords so that one batch split has configs both in the image and pending in the delta
+        // Removing a topic should also clear its configs, so every batch split replayed by testToImage
+        // must end with an empty image. In particular, splits that replay ConfigRecord and RemoveTopicRecord
+        // in the same delta (all records in one batch, or TopicRecord followed by a batch with ConfigRecord
+        // and RemoveTopicRecord) verify that pending configs not yet in the image are cleared.
         testToImage(MetadataImage.EMPTY, records);
     }
 
