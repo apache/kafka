@@ -31,15 +31,11 @@ import java.util.function.Function;
 public class ConfigSynonym {
     private static final Logger log = LoggerFactory.getLogger(ConfigSynonym.class);
 
-    public static final Function<String, String> HOURS_TO_MILLISECONDS = input -> {
-        int hours = valueToInt(input, 0, "hoursToMilliseconds");
-        return String.valueOf(TimeUnit.HOURS.toMillis(hours));
-    };
+    public static final Function<String, String> HOURS_TO_MILLISECONDS = input ->
+        String.valueOf(TimeUnit.HOURS.toMillis(valueToInt(input, 0, "hoursToMilliseconds")));
 
-    public static final Function<String, String> MINUTES_TO_MILLISECONDS = input -> {
-        int hours = valueToInt(input, 0, "minutesToMilliseconds");
-        return String.valueOf(TimeUnit.MINUTES.toMillis(hours));
-    };
+    public static final Function<String, String> MINUTES_TO_MILLISECONDS = input ->
+        String.valueOf(TimeUnit.MINUTES.toMillis(valueToInt(input, 0, "minutesToMilliseconds")));
 
     private static int valueToInt(String input, int defaultValue, String what) {
         if (input == null) return defaultValue;
