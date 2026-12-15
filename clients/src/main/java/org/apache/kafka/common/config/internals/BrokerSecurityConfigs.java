@@ -26,6 +26,7 @@ import org.apache.kafka.common.security.authenticator.DefaultKafkaPrincipalBuild
 import org.apache.kafka.common.utils.Utils;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.apache.kafka.common.config.ConfigDef.Importance.HIGH;
 import static org.apache.kafka.common.config.ConfigDef.Importance.LOW;
@@ -140,6 +141,26 @@ public class BrokerSecurityConfigs {
     public static final String ALLOWED_SASL_OAUTHBEARER_FILES_CONFIG = "org.apache.kafka.sasl.oauthbearer.allowed.files";
     public static final String ALLOWED_SASL_OAUTHBEARER_FILES_DEFAULT = "";
 
+    public static final String SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG = "ssl.max.net.write.buffer.bytes";
+    public static final String SSL_MAX_NET_WRITE_BUFFER_BYTES_DOC = "Maximum size of a connection's TLS network write buffer. "
+        + "It holds a TLS record of output, and grows beyond a TLS record only for unsent TLS post-handshake messages, "
+        + "such as KeyUpdates, which the JDK wraps in 43 bytes each. The post-handshake messages a read produces are "
+        + "sent together once the read ends, if the socket takes them. The engine needs room for a whole TLS record, about 16KB, to wrap each message, "
+        + "so the buffer may grow to two TLS records, and sends what it holds rather than grow past that. "
+        + "It grows further only while the socket does not take the bytes, and the connection closes rather than "
+        + "grow it past this. It shrinks back to one TLS record at the end of a read, once the bytes are sent. "
+        + "Clients always use the default. Applies to new connections.";
+    public static final int MIN_SSL_MAX_NET_WRITE_BUFFER_BYTES = 64 * 1024;
+    public static final int DEFAULT_SSL_MAX_NET_WRITE_BUFFER_BYTES = 128 * 1024;
+    public static final int MAX_SSL_MAX_NET_WRITE_BUFFER_BYTES = 1024 * 1024;
+
+    /**
+     * SSL configs read by SslTransportLayer rather than the SSL engine factory. Channel builders reconfigure them
+     * without rebuilding the factory, and they can be updated per broker, at the default cluster level, or per listener.
+     */
+    public static final Set<String> SSL_TRANSPORT_LAYER_RECONFIGURABLE_CONFIGS = Set.of(
+            SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG);
+
     public static final ConfigDef CONFIG_DEF =  new ConfigDef()
             // General Security Configuration
             .define(BrokerSecurityConfigs.CONNECTIONS_MAX_REAUTH_MS_CONFIG, LONG, BrokerSecurityConfigs.DEFAULT_CONNECTIONS_MAX_REAUTH_MS, MEDIUM, BrokerSecurityConfigs.CONNECTIONS_MAX_REAUTH_MS_DOC)
@@ -171,6 +192,7 @@ public class BrokerSecurityConfigs {
             .define(SslConfigs.SSL_SECURE_RANDOM_IMPLEMENTATION_CONFIG, STRING, null, LOW, SslConfigs.SSL_SECURE_RANDOM_IMPLEMENTATION_DOC)
             .define(SslConfigs.SSL_CIPHER_SUITES_CONFIG, LIST, List.of(), ConfigDef.ValidList.anyNonDuplicateValues(true, false), MEDIUM, SslConfigs.SSL_CIPHER_SUITES_DOC)
             .define(SslConfigs.SSL_ENGINE_FACTORY_CLASS_CONFIG, CLASS, null, LOW, SslConfigs.SSL_ENGINE_FACTORY_CLASS_DOC)
+            .define(BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG, INT, BrokerSecurityConfigs.DEFAULT_SSL_MAX_NET_WRITE_BUFFER_BYTES, ConfigDef.Range.between(BrokerSecurityConfigs.MIN_SSL_MAX_NET_WRITE_BUFFER_BYTES, BrokerSecurityConfigs.MAX_SSL_MAX_NET_WRITE_BUFFER_BYTES), LOW, BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_DOC)
 
             // Sasl Configuration
             .define(BrokerSecurityConfigs.SASL_MECHANISM_INTER_BROKER_PROTOCOL_CONFIG, STRING, SaslConfigs.DEFAULT_SASL_MECHANISM, MEDIUM, BrokerSecurityConfigs.SASL_MECHANISM_INTER_BROKER_PROTOCOL_DOC)

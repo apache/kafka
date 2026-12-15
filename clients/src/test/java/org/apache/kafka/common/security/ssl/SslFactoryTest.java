@@ -20,6 +20,7 @@ import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.SecurityConfig;
 import org.apache.kafka.common.config.SslConfigs;
+import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
 import org.apache.kafka.common.config.types.Password;
 import org.apache.kafka.common.network.ConnectionMode;
 import org.apache.kafka.common.security.TestSecurityConfig;
@@ -44,6 +45,7 @@ import java.security.KeyStore;
 import java.security.Security;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
@@ -250,6 +252,27 @@ public abstract class SslFactoryTest {
         // Verify that the builder is not recreated if modification time cannot be determined
         keyStoreFile.setLastModified(System.currentTimeMillis() + 20000);
         Files.delete(keyStoreFile.toPath());
+        sslFactory.reconfigure(newSslConfig);
+        assertSame(sslEngineFactory, sslFactory.sslEngineFactory(), "SslEngineFactory recreated unnecessarily");
+    }
+
+    /**
+     * Tests that changing only the limits on TLS post-handshake messages, which SslTransportLayer reads and the
+     * SslEngineFactory never sees, does not recreate the SslEngineFactory, which would reload the keystore and truststore.
+     */
+    @Test
+    public void testReconfigurationOfUnsentPostHandshakeMessageLimit() throws Exception {
+        File trustStoreFile = TestUtils.tempFile("truststore", ".jks");
+        Map<String, Object> sslConfig = sslConfigsBuilder(ConnectionMode.SERVER)
+                .createNewTrustStore(trustStoreFile)
+                .build();
+        SslFactory sslFactory = new SslFactory(ConnectionMode.SERVER);
+        sslFactory.configure(sslConfig);
+        SslEngineFactory sslEngineFactory = sslFactory.sslEngineFactory();
+
+        Map<String, Object> newSslConfig = new HashMap<>(sslConfig);
+        newSslConfig.put(BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG, 100 * 1024);
+        sslFactory.validateReconfiguration(newSslConfig);
         sslFactory.reconfigure(newSslConfig);
         assertSame(sslEngineFactory, sslFactory.sslEngineFactory(), "SslEngineFactory recreated unnecessarily");
     }
