@@ -166,8 +166,7 @@ public class ClientMetricsTelemetryPluginTest {
         assertEquals(1, failingReceiver.exportMetricsInvokedCount);
         assertEquals(1, failingExporter.exportMetricsInvokedCount);
 
-        // The healthy receiver and exporter get the whole metrics regardless of the iteration order, even though
-        // the failed ones have read a part of the payload
+        // The healthy receiver and exporter get the metrics regardless of the iteration order
         assertEquals(1, telemetryReceiver.exportMetricsInvokedCount);
         assertEquals(1, telemetryExporter.exportMetricsInvokedCount);
         assertEquals(ByteBuffer.wrap(metrics), telemetryReceiver.metricsData.get(0));

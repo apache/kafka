@@ -44,7 +44,7 @@ public class ClientTelemetryExporterPlugin {
 
     private final Map<String, ClientTelemetryReceiver> receivers;
     private final Map<String, ClientTelemetryExporter> exporters;
-    // The last time an export error has been logged for a receiver/exporter, by its name.
+    // The last time an export error has been logged for a receiver/exporter.
     private final Map<String, AtomicLong> lastExportErrorLogMs;
     private final Time time;
 
@@ -97,7 +97,7 @@ public class ClientTelemetryExporterPlugin {
         // Export to deprecated receivers
         for (Map.Entry<String, ClientTelemetryReceiver> receiver : receivers.entrySet()) {
             try {
-                receiver.getValue().exportMetrics(context, payload.duplicate());
+                receiver.getValue().exportMetrics(context, payload);
             } catch (Throwable exception) {
                 failures++;
                 logExportError("receiver", receiver.getKey(), clientInstanceId, exception);
@@ -109,7 +109,7 @@ public class ClientTelemetryExporterPlugin {
             DefaultClientTelemetryContext telemetryContext = new DefaultClientTelemetryContext(pushIntervalMs, context);
             for (Map.Entry<String, ClientTelemetryExporter> exporter : exporters.entrySet()) {
                 try {
-                    exporter.getValue().exportMetrics(telemetryContext, payload.duplicate());
+                    exporter.getValue().exportMetrics(telemetryContext, payload);
                 } catch (Throwable exception) {
                     failures++;
                     logExportError("exporter", exporter.getKey(), clientInstanceId, exception);

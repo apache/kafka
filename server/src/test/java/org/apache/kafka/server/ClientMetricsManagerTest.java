@@ -1209,8 +1209,7 @@ public class ClientMetricsManagerTest {
 
         assertEquals(Errors.NONE, response.error());
         assertEquals(Errors.NONE, instance.lastKnownError());
-        // Every receiver/exporter is invoked regardless of the failures of the others, and the healthy exporter
-        // gets the whole payload even though the failed ones have read a part of it.
+        // Every receiver/exporter is invoked regardless of the failures of the others.
         assertEquals(1, failingReceiver.exportMetricsInvokedCount);
         assertEquals(1, failingExporter.exportMetricsInvokedCount);
         if (withHealthyExporter) {

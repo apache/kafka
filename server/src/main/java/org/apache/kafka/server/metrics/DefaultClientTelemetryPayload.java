@@ -40,22 +40,6 @@ public class DefaultClientTelemetryPayload implements ClientTelemetryPayload {
         this.metricsData = request.metricsData(maxDecompressedBytes);
     }
 
-    private DefaultClientTelemetryPayload(Uuid clientInstanceId, boolean isClientTerminating, String metricsContentType, ByteBuffer metricsData) {
-        this.clientInstanceId = clientInstanceId;
-        this.isClientTerminating = isClientTerminating;
-        this.metricsContentType = metricsContentType;
-        this.metricsData = metricsData;
-    }
-
-    /**
-     * Returns a payload which shares the metrics content with this payload, but has its own position and limit.
-     * It lets every receiver/exporter read the metrics from the beginning, regardless of how much the others
-     * have read.
-     */
-    DefaultClientTelemetryPayload duplicate() {
-        return new DefaultClientTelemetryPayload(clientInstanceId, isClientTerminating, metricsContentType, metricsData.duplicate());
-    }
-
     @Override
     public Uuid clientInstanceId() {
         return this.clientInstanceId;
