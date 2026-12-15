@@ -37,6 +37,7 @@ import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.streams.CloseOptions;
 import org.apache.kafka.streams.GroupProtocol;
 import org.apache.kafka.streams.KafkaStreams;
 import org.apache.kafka.streams.KafkaStreams.State;
@@ -67,7 +68,6 @@ import org.apache.kafka.streams.state.internals.OffsetCheckpoint;
 import org.apache.kafka.test.StreamsTestUtils;
 import org.apache.kafka.test.TestUtils;
 
-import org.hamcrest.CoreMatchers;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -94,6 +94,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
@@ -111,11 +112,7 @@ import static org.apache.kafka.streams.integration.utils.IntegrationTestUtils.wa
 import static org.apache.kafka.streams.integration.utils.IntegrationTestUtils.waitForStandbyCompletion;
 import static org.apache.kafka.streams.utils.TestUtils.safeUniqueTestName;
 import static org.apache.kafka.test.TestUtils.waitForCondition;
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.allOf;
-import static org.hamcrest.Matchers.greaterThanOrEqualTo;
-import static org.hamcrest.Matchers.lessThanOrEqualTo;
-import static org.hamcrest.core.IsEqual.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -262,7 +259,8 @@ public class RestoreIntegrationTest {
                 consumerConfig, outputTopic, initialKeyValues);
 
         // wipe out state store to trigger restore process on restart
-        streams.close();
+        // Use LEAVE_GROUP consistently across both protocols.
+        streams.close(CloseOptions.groupMembershipOperation(CloseOptions.GroupMembershipOperation.LEAVE_GROUP));
         streams.cleanUp();
 
         // Restart the stream instance. There should not be exception handling the null
@@ -300,6 +298,9 @@ public class RestoreIntegrationTest {
         }
 
         final CountDownLatch shutdownLatch = new CountDownLatch(1);
+        // with the new protocol, the first instance only exists to create the group before offsets can be altered,
+        // so records it processes are excluded from the expected count
+        final AtomicBoolean countRecords = new AtomicBoolean(!useNewProtocol);
 
         topology.addReadOnlyStateStore(
             Stores.keyValueStoreBuilder(
@@ -312,7 +313,7 @@ public class RestoreIntegrationTest {
             new StringDeserializer(),
             inputStream,
             "readOnlyProcessor",
-            () -> new ReadOnlyStoreProcessor(numReceived, offsetLimitDelta, shutdownLatch)
+            () -> new ReadOnlyStoreProcessor(numReceived, countRecords, offsetLimitDelta, shutdownLatch)
         );
 
         kafkaStreams = new KafkaStreams(topology, props);
@@ -323,7 +324,9 @@ public class RestoreIntegrationTest {
 
         if (useNewProtocol) {
             // For new protocol, we need to stop the streams instance before altering offsets
-            kafkaStreams.close(Duration.ofSeconds(60));
+            assertTrue(kafkaStreams.close(CloseOptions.groupMembershipOperation(CloseOptions.GroupMembershipOperation.LEAVE_GROUP)
+                .withTimeout(Duration.ofSeconds(60))));
+            countRecords.set(true);
             setCommittedOffset(inputStream, offsetLimitDelta, useNewProtocol);
             setCheckpointedOffset(props, inputStream, offsetCheckpointed);
 
@@ -334,10 +337,10 @@ public class RestoreIntegrationTest {
             startApplicationAndWaitUntilRunning(kafkaStreams);
         }
 
-        assertThat(restored.get(), equalTo((long) numberOfKeys - offsetLimitDelta * 2 - offsetCheckpointed * 2));
+        assertEquals((long) numberOfKeys - offsetLimitDelta * 2 - offsetCheckpointed * 2, restored.get());
 
         assertTrue(shutdownLatch.await(30, TimeUnit.SECONDS));
-        assertThat(numReceived.get(), equalTo(offsetLimitDelta * 2));
+        assertEquals(offsetLimitDelta * 2, numReceived.get());
     }
 
     @ParameterizedTest
@@ -364,11 +367,14 @@ public class RestoreIntegrationTest {
 
         final CountDownLatch startupLatch = new CountDownLatch(1);
         final CountDownLatch shutdownLatch = new CountDownLatch(1);
+        // with the new protocol, the first instance only exists to create the group before offsets can be altered,
+        // so records it processes are excluded from the expected count
+        final AtomicBoolean countRecords = new AtomicBoolean(!useNewProtocol);
 
         builder.table(inputStream, Materialized.<Integer, Integer, KeyValueStore<Bytes, byte[]>>as("store").withKeySerde(Serdes.Integer()).withValueSerde(Serdes.Integer()))
                 .toStream()
                 .foreach((key, value) -> {
-                    if (numReceived.incrementAndGet() == offsetLimitDelta * 2) {
+                    if (countRecords.get() && numReceived.incrementAndGet() == offsetLimitDelta * 2) {
                         shutdownLatch.countDown();
                     }
                 });
@@ -388,7 +394,9 @@ public class RestoreIntegrationTest {
 
         if (useNewProtocol) {
             // For new protocol, we need to stop the streams instance before altering offsets
-            kafkaStreams.close();
+            assertTrue(kafkaStreams.close(CloseOptions.groupMembershipOperation(CloseOptions.GroupMembershipOperation.LEAVE_GROUP)
+                .withTimeout(Duration.ofSeconds(60))));
+            countRecords.set(true);
             setCommittedOffset(inputStream, offsetLimitDelta, useNewProtocol);
             setCheckpointedOffset(props, inputStream, offsetCheckpointed);
 
@@ -400,10 +408,10 @@ public class RestoreIntegrationTest {
 
         }
 
-        assertThat(restored.get(), equalTo((long) numberOfKeys - offsetLimitDelta * 2 - offsetCheckpointed * 2));
+        assertEquals((long) numberOfKeys - offsetLimitDelta * 2 - offsetCheckpointed * 2, restored.get());
 
         assertTrue(shutdownLatch.await(30, TimeUnit.SECONDS));
-        assertThat(numReceived.get(), equalTo(offsetLimitDelta * 2));
+        assertEquals(offsetLimitDelta * 2, numReceived.get());
     }
 
     // Adds a transactional dimension on top of (useNewProtocol, withHeaders). When transactional is true the
@@ -465,10 +473,10 @@ public class RestoreIntegrationTest {
         kafkaStreams.start();
 
         assertTrue(startupLatch.await(30, TimeUnit.SECONDS));
-        assertThat(restored.get(), equalTo((long) numberOfKeys - 2 * offsetCheckpointed));
+        assertEquals((long) numberOfKeys - 2 * offsetCheckpointed, restored.get());
 
         assertTrue(shutdownLatch.await(30, TimeUnit.SECONDS));
-        assertThat(numReceived.get(), equalTo(numberOfKeys));
+        assertEquals(numberOfKeys, numReceived.get());
     }
 
     @ParameterizedTest
@@ -619,18 +627,18 @@ public class RestoreIntegrationTest {
             waitForCompletion(streams1, 1, 30 * 1000L);
             waitForStandbyCompletion(streams1, 1, 30 * 1000L);
 
-            assertThat(restoreListener.totalNumRestored(), CoreMatchers.equalTo(initialNunRestoredCount));
+            assertEquals(initialNunRestoredCount, restoreListener.totalNumRestored());
 
             // After stopping instance 2 and letting instance 1 take over its tasks, we should have closed just two stores
             // total: the active and standby tasks on instance 2. The new protocol used to close one store more, because
             // the standby that instance 1 already held was closed and re-created instead of being promoted in place;
             // now that the reconciler changes the role in place, both protocols close the same two stores.
-            assertThat(CloseCountingInMemoryStore.numStoresClosed(), equalTo(initialStoreCloseCount + 2));
+            assertEquals(initialStoreCloseCount + 2, CloseCountingInMemoryStore.numStoresClosed());
         } finally {
             streams1.close(Duration.ofSeconds(60));
         }
         waitForTransitionTo(transitionedStates1, State.NOT_RUNNING, Duration.ofSeconds(60));
-        assertThat(CloseCountingInMemoryStore.numStoresClosed(), CoreMatchers.equalTo(initialStoreCloseCount + 4));
+        assertEquals(initialStoreCloseCount + 4, CloseCountingInMemoryStore.numStoresClosed());
     }
 
     @ParameterizedTest
@@ -669,7 +677,7 @@ public class RestoreIntegrationTest {
         validateReceivedMessages(sampleData, outputTopic);
 
         // Close kafkaStreams1 (with cleanup) and start it again to force the restoration of the state.
-        kafkaStreams.close();
+        kafkaStreams.close(CloseOptions.groupMembershipOperation(CloseOptions.GroupMembershipOperation.LEAVE_GROUP));
         IntegrationTestUtils.purgeLocalStreamsState(streamsConfigurations);
 
         final TestStateRestoreListener kafkaStreams1StateRestoreListener = new TestStateRestoreListener("ks1", RESTORATION_DELAY);
@@ -677,7 +685,7 @@ public class RestoreIntegrationTest {
 
         // Ensure all the restoring tasks are in active state before starting the new instance.
         // Otherwise, the tasks which assigned to first kafka streams won't encounter "restoring suspend" after being reassigned to the second instance.
-        waitForActiveRestoringTask(kafkaStreams, 5, IntegrationTestUtils.DEFAULT_TIMEOUT);
+        waitForActiveRestoringTask(kafkaStreams, 5, IntegrationTestUtils.DEFAULT_TIMEOUT_MS);
 
         assertTrue(kafkaStreams1StateRestoreListener.awaitUntilRestorationStarts());
         assertTrue(kafkaStreams1StateRestoreListener.awaitUntilBatchRestoredIsCalled());
@@ -740,7 +748,7 @@ public class RestoreIntegrationTest {
         kafkaStreams.start();
 
         assertTrue(shutdownLatch.await(30, TimeUnit.SECONDS));
-        assertThat(numReceived.get(), equalTo(numberOfKeys));
+        assertEquals(numberOfKeys, numReceived.get());
 
         final Map<String, Long> taskIdToMetricValue = kafkaStreams.metrics().entrySet().stream()
                 .filter(e -> e.getKey().name().equals("restore-latency-max"))
@@ -749,7 +757,8 @@ public class RestoreIntegrationTest {
         for (final Map.Entry<TopicPartition, Long> entry : restoreListener.changelogToRestoreTime().entrySet()) {
             final long lowerBound = entry.getValue() - TimeUnit.NANOSECONDS.convert(1, TimeUnit.SECONDS);
             final long upperBound = entry.getValue() + TimeUnit.NANOSECONDS.convert(1, TimeUnit.SECONDS);
-            assertThat(taskIdToMetricValue.get("0_" + entry.getKey().partition()), allOf(greaterThanOrEqualTo(lowerBound), lessThanOrEqualTo(upperBound)));
+            final Long metricValue = taskIdToMetricValue.get("0_" + entry.getKey().partition());
+            assertTrue(metricValue != null && metricValue >= lowerBound && metricValue <= upperBound);
         }
     }
 
@@ -836,10 +845,10 @@ public class RestoreIntegrationTest {
         @Override
         public void onBatchRestored(final TopicPartition topicPartition,
                                     final String storeName,
-                                    final long batchEndOffset,
+                                    final long lastBatchOffset,
                                     final long numRestored) {
-            log.info("[{}] called onBatchRestored. topicPartition={}, storeName={}, batchEndOffset={}, numRestored={}",
-                     instanceName, topicPartition, storeName, batchEndOffset, numRestored);
+            log.info("[{}] called onBatchRestored. topicPartition={}, storeName={}, lastBatchOffset={}, numRestored={}",
+                     instanceName, topicPartition, storeName, lastBatchOffset, numRestored);
             Utils.sleep(onBatchRestoredSleepDuration.toMillis());
             onBatchRestoredLatch.countDown();
         }
@@ -864,7 +873,7 @@ public class RestoreIntegrationTest {
         }
 
         private static boolean awaitLatchWithTimeout(final CountDownLatch latch) throws InterruptedException {
-            return latch.await(IntegrationTestUtils.DEFAULT_TIMEOUT, TimeUnit.MILLISECONDS);
+            return latch.await(IntegrationTestUtils.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         }
     }
 
@@ -1009,7 +1018,7 @@ public class RestoreIntegrationTest {
     }
 
     private void setCheckpointedOffset(final Properties props, final String inputStream, final long offsetCheckpointed) throws IOException {
-        final StateDirectory stateDirectory = new StateDirectory(new StreamsConfig(props), new MockTime(), true, false);
+        final StateDirectory stateDirectory = new StateDirectory(new StreamsConfig(props), new MockTime(), true);
         // note here the checkpointed offset is the last processed record's offset, so without control message we should write this offset - 1
         new OffsetCheckpoint(new File(stateDirectory.getOrCreateDirectoryForTask(new TaskId(0, 0)), ".checkpoint"))
                 .write(Collections.singletonMap(new TopicPartition(inputStream, 0), offsetCheckpointed - 1));
@@ -1027,12 +1036,17 @@ public class RestoreIntegrationTest {
 
     private static class ReadOnlyStoreProcessor implements Processor<Integer, String, Void, Void> {
         private final AtomicInteger numReceived;
+        private final AtomicBoolean countRecords;
         private final int offsetLimitDelta;
         private final CountDownLatch shutdownLatch;
         KeyValueStore<Integer, String> store;
 
-        public ReadOnlyStoreProcessor(final AtomicInteger numReceived, final int offsetLimitDelta, final CountDownLatch shutdownLatch) {
+        public ReadOnlyStoreProcessor(final AtomicInteger numReceived,
+                                      final AtomicBoolean countRecords,
+                                      final int offsetLimitDelta,
+                                      final CountDownLatch shutdownLatch) {
             this.numReceived = numReceived;
+            this.countRecords = countRecords;
             this.offsetLimitDelta = offsetLimitDelta;
             this.shutdownLatch = shutdownLatch;
         }
@@ -1045,7 +1059,7 @@ public class RestoreIntegrationTest {
         @Override
         public void process(final Record<Integer, String> record) {
             store.put(record.key(), record.value());
-            if (numReceived.incrementAndGet() == offsetLimitDelta * 2) {
+            if (countRecords.get() && numReceived.incrementAndGet() == offsetLimitDelta * 2) {
                 shutdownLatch.countDown();
             }
         }

@@ -40,8 +40,6 @@ import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
 
-import static org.apache.kafka.clients.consumer.CloseOptions.GroupMembershipOperation.REMAIN_IN_GROUP;
-
 /**
  * This is the heartbeat request manager for consumer groups.
  *
@@ -64,7 +62,7 @@ public class ConsumerHeartbeatRequestManager extends AbstractHeartbeatRequestMan
             final Time time,
             final ConsumerConfig config,
             final CoordinatorRequestManager coordinatorRequestManager,
-            final SubscriptionState subscriptions,
+            final ConsumerSubscriptionState subscriptions,
             final ConsumerMembershipManager membershipManager,
             final BackgroundEventHandler backgroundEventHandler,
             final Metrics metrics) {
@@ -215,16 +213,11 @@ public class ConsumerHeartbeatRequestManager extends AbstractHeartbeatRequestMan
     }
 
     @Override
-    protected boolean shouldSendLeaveHeartbeatNow() {
-        // If the consumer has dynamic membership,
-        // we should skip the leaving heartbeat when leaveGroupOperation is REMAIN_IN_GROUP
-        if (membershipManager.groupInstanceId().isEmpty() && REMAIN_IN_GROUP == membershipManager.leaveGroupOperation()) {
-            logger.debug("Dynamic member {} closed with REMAIN_IN_GROUP. No leave heartbeat will be sent, " +
+    protected void logOnSkipLeaveHeartbeat() {
+        logger.debug("Dynamic member {} closed with REMAIN_IN_GROUP. No leave heartbeat will be sent, " +
                 "the member will be removed by the coordinator after session timeout.",
-                membershipManager.memberId());
-            return false;
-        }
-        return membershipManager().state() == MemberState.LEAVING;
+            membershipManager.memberId()
+        );
     }
 
     /**
@@ -233,13 +226,13 @@ public class ConsumerHeartbeatRequestManager extends AbstractHeartbeatRequestMan
      * is important to ensure that reconciliation completes successfully.
      */
     static class HeartbeatState {
-        private final SubscriptionState subscriptions;
+        private final ConsumerSubscriptionState subscriptions;
         private final ConsumerMembershipManager membershipManager;
         private final int rebalanceTimeoutMs;
         private final SentFields sentFields;
 
         public HeartbeatState(
-                final SubscriptionState subscriptions,
+                final ConsumerSubscriptionState subscriptions,
                 final ConsumerMembershipManager membershipManager,
                 final int rebalanceTimeoutMs) {
             this.subscriptions = subscriptions;

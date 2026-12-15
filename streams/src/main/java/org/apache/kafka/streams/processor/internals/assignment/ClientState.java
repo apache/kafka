@@ -93,43 +93,6 @@ public class ClientState {
         this.clientTags = unmodifiableMap(clientTags);
     }
 
-    // For testing only
-    public ClientState(final Set<TaskId> previousActiveTasks,
-                       final Set<TaskId> previousStandbyTasks,
-                       final Map<TaskId, Long> taskLagTotals,
-                       final Map<String, String> clientTags,
-                       final int capacity) {
-        this(previousActiveTasks, previousStandbyTasks, taskLagTotals, clientTags, capacity, null);
-    }
-
-    // For testing only
-    public ClientState(final Set<TaskId> previousActiveTasks,
-                       final Set<TaskId> previousStandbyTasks,
-                       final Map<TaskId, Long> taskLagTotals,
-                       final Map<String, String> clientTags,
-                       final int capacity,
-                       final ProcessId processId) {
-        this.previousStandbyTasks.setTaskIds(unmodifiableSet(new TreeSet<>(previousStandbyTasks)));
-        this.previousActiveTasks.setTaskIds(unmodifiableSet(new TreeSet<>(previousActiveTasks)));
-        taskOffsetSums = Map.of();
-        this.taskLagTotals = unmodifiableMap(taskLagTotals);
-        this.capacity = capacity;
-        this.clientTags = unmodifiableMap(clientTags);
-        this.processId = processId;
-    }
-
-    // For testing only
-    public ClientState(final ClientState clientState) {
-        this(
-            new HashSet<>(clientState.previousActiveTasks.taskIds()),
-            new HashSet<>(clientState.previousStandbyTasks.taskIds()),
-            clientState.taskLagTotals,
-            clientState.clientTags,
-            clientState.capacity,
-            clientState.processId
-        );
-    }
-
     public int capacity() {
         return capacity;
     }
@@ -351,27 +314,13 @@ public class ClientState {
         consumerToPreviousStatefulTaskIds.put(consumerId, taskOffsetSums.keySet());
     }
 
-    public void initializePrevTasks(final Map<TopicPartition, TaskId> taskForPartitionMap,
-                                    final boolean hasNamedTopologies) {
+    public void initializePrevTasks(final Map<TopicPartition, TaskId> taskForPartitionMap) {
         if (!previousActiveTasks.taskIds().isEmpty() || !previousStandbyTasks.taskIds().isEmpty()) {
             throw new IllegalStateException("Already added previous tasks to this client state.");
         }
 
-        maybeFilterUnknownPrevTasksAndPartitions(taskForPartitionMap, hasNamedTopologies);
         initializePrevActiveTasksFromOwnedPartitions(taskForPartitionMap);
         initializeRemainingPrevTasksFromTaskOffsetSums();
-    }
-
-    private void maybeFilterUnknownPrevTasksAndPartitions(final Map<TopicPartition, TaskId> taskForPartitionMap,
-                                                          final boolean hasNamedTopologies) {
-        // If this application uses named topologies, then it's possible for members to report tasks
-        // or partitions in their subscription that belong to a named topology that the group leader
-        // doesn't currently recognize, eg because it was just removed
-        if (hasNamedTopologies) {
-            ownedPartitions.keySet().retainAll(taskForPartitionMap.keySet());
-            previousActiveTasks.taskIds().retainAll(taskForPartitionMap.values());
-            previousStandbyTasks.taskIds().retainAll(taskForPartitionMap.values());
-        }
     }
 
     /**
@@ -473,6 +422,10 @@ public class ClientState {
 
     public Map<TaskId, Long> taskLagTotals() {
         return taskLagTotals;
+    }
+
+    void addTaskLagTotals(final Map<TaskId, Long> taskLagTotals) {
+        this.taskLagTotals.putAll(taskLagTotals);
     }
 
     public SortedSet<TaskId> previousActiveTasks() {
