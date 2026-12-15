@@ -4887,6 +4887,7 @@ org.apache.kafka.streams.state.internals.GenericReadOnlyKeyValueStoreFacadeTest:
 - shouldConvertValueWithHeadersConverter
 - shouldForwardApproximateNumEntries
 - shouldHandleNullValuesInIterator
+- shouldPropagateReadOnlyAndPreserveConverter
 org.apache.kafka.streams.state.internals.GenericReadOnlyWindowStoreFacadeTest:
 - shouldConvertAllIterator
 - shouldConvertBackwardAllIterator
@@ -4900,6 +4901,7 @@ org.apache.kafka.streams.state.internals.GenericReadOnlyWindowStoreFacadeTest:
 - shouldConvertToValueAndTimestamp
 - shouldConvertWindowStoreIterator
 - shouldHandleNullValuesInWindowIterator
+- shouldPropagateReadOnlyAndPreserveConverter
 org.apache.kafka.streams.state.internals.GenericWindowStoreIteratorFacadeTest:
 - shouldConvertValues
 - shouldDelegateClose
@@ -5417,6 +5419,13 @@ org.apache.kafka.streams.state.internals.KeyValueTimestampedHeaderStoreToKeyValu
 - shouldStripHeadersOnPut
 - shouldStripHeadersOnPutAll
 - shouldStripHeadersOnPutIfAbsentAndConvertOldValue
+org.apache.kafka.streams.state.internals.KeyValueToTimestampedKeyValueByteStoreAdapterTest:
+- all
+- prefixScan
+- range
+- reverseAll
+- reverseRange
+- shouldPropagateReadOnlyToInnerStoreWithFormatConversion
 org.apache.kafka.streams.state.internals.LeftOrRightValueDeserializerTest:
 - shouldPassHeadersToUnderlyingDeserializer
 org.apache.kafka.streams.state.internals.LeftOrRightValueSerializerTest:
@@ -5861,6 +5870,35 @@ org.apache.kafka.streams.state.internals.MeteredVersionedKeyValueStoreTest:
 - shouldTimeIteratorDuration
 - shouldTrackOldestOpenIteratorTimestamp
 - shouldTrackOpenIteratorsMetric
+org.apache.kafka.streams.state.internals.MeteredVersionedKeyValueStoreWithHeadersTest:
+- shouldDelegateAndRecordMetricsOnCommit
+- shouldDelegateAndRecordMetricsOnDelete
+- shouldDelegateAndRecordMetricsOnGet
+- shouldDelegateAndRecordMetricsOnPutWithHeaders
+- shouldDelegateAndRemoveMetricsOnClose
+- shouldDelegateGetPosition
+- shouldDelegateInit
+- shouldDelegateIsOpen
+- shouldDelegateName
+- shouldDelegatePersistent
+- shouldDelegatePutWithNullValueAsDelete
+- shouldNotModifyInputHeadersOnPutWithNullValue
+- shouldNotModifyInputRecordHeadersOnDelete
+- shouldNotSetFlushListenerIfInnerIsNotCaching
+- shouldNotThrowExceptionIfSerdesCorrectlySetFromProcessorContext
+- shouldPassChangelogTopicNameToStateStoreSerde
+- shouldPassDefaultChangelogTopicNameToStateStoreSerdeIfLoggingDisabled
+- shouldPutWithEmptyHeaders
+- shouldRemoveMetricsOnCloseEvenIfInnerThrows
+- shouldReturnNullIfInnerReturnsNull
+- shouldReturnUnknownQueryTypeForIQv2Queries
+- shouldStoreHeadersAddedByKeySerializer
+- shouldStoreHeadersAddedByValueSerializer
+- shouldThrowNullPointerOnDeleteIfKeyIsNull
+- shouldThrowNullPointerOnGetIfKeyIsNull
+- shouldThrowNullPointerOnGetWithTimestampIfKeyIsNull
+- shouldThrowNullPointerOnPutIfKeyIsNull
+- shouldThrowNullPointerOnPutIfValueIsNull
 org.apache.kafka.streams.state.internals.MeteredWindowStoreTest:
 - shouldBackwardFetchAllFromInnerStoreAndRecordFetchMetrics
 - shouldBackwardFetchFromInnerStoreAndRecordFetchMetrics
@@ -5950,6 +5988,7 @@ org.apache.kafka.streams.state.internals.OffsetCheckpointTest:
 org.apache.kafka.streams.state.internals.PlainToHeadersStoreAdapterTest:
 - shouldCollectExecutionInfoForKeyQuery
 - shouldCollectExecutionInfoForRangeQuery
+- shouldConvertIteratorValuesOnReadOnlyView
 - shouldDelegateApproximateNumEntries
 - shouldDelegateGetPosition
 - shouldDelegateIsOpen
@@ -5961,6 +6000,7 @@ org.apache.kafka.streams.state.internals.PlainToHeadersStoreAdapterTest:
 - shouldHandleKeyQuery
 - shouldHandleKeyQueryWithNullResult
 - shouldHandleRangeQuery
+- shouldPropagateReadOnlyToInnerStoreWithFormatConversion
 - shouldPutAllEntries
 - shouldPutIfAbsentAndConvertResult
 - shouldPutRawPlainValueToStore
@@ -5993,6 +6033,7 @@ org.apache.kafka.streams.state.internals.PlainToHeadersWindowStoreAdapterTest:
 - shouldHandleWindowKeyQuerySuccessfully
 - shouldHandleWindowRangeQuerySuccessfully
 - shouldNotCollectExecutionInfoWhenNotRequested
+- shouldPropagateReadOnlyToInnerStoreWithFormatConversion
 - shouldReportRetentionPeriodOfUnderlyingStore
 org.apache.kafka.streams.state.internals.PositionSerdeTest:
 - shouldDeserializePositionWithTrailingBytes
@@ -6018,6 +6059,7 @@ org.apache.kafka.streams.state.internals.QueryableStoreProviderTest:
 - shouldThrowExceptionWhenLookingForWindowStoreWithDifferentType
 - shouldThrowExceptionWhenWindowStoreWithPartitionDoesntExists
 org.apache.kafka.streams.state.internals.ReadOnlySessionStoreFacadeTest:
+- shouldPropagateReadOnlyAndStripHeaders
 - shouldReturnNullOnFetchSessionWhenNull
 - shouldReturnPlainValueOnFetchSession
 - shouldReturnStrippedKeyValuePairsOnBackwardFetch
@@ -7458,6 +7500,14 @@ org.apache.kafka.streams.state.internals.SessionToHeadersStoreAdapterCompletenes
 - everyNonSpecialMethodMustBeOverriddenByAdapter
 - everySessionStoreMethodMustBeClassified
 org.apache.kafka.streams.state.internals.SessionToHeadersStoreAdapterTest:
+- backwardFetch
+- backwardFindSessions
+- fetch
+- findSessions
+- keyRangeBackwardFetch
+- keyRangeBackwardFindSessions
+- keyRangeFetch
+- keyRangeFindSessions
 - shouldAddExecutionInfoOnQuery
 - shouldConvertFetchSessionViaInstantOverload
 - shouldConvertValueOnWindowRangeQuery
@@ -7473,6 +7523,7 @@ org.apache.kafka.streams.state.internals.SessionToHeadersStoreAdapterTest:
 - shouldDelegateQueryToInnerStore
 - shouldDelegateRemove
 - shouldFetchSessionAndStripHeaders
+- shouldPropagateReadOnlyToInnerStoreWithFormatConversion
 - shouldPutNullValue
 - shouldPutWithEmptyHeaders
 - shouldReportRetentionPeriodOfUnderlyingStore
@@ -7511,6 +7562,13 @@ org.apache.kafka.streams.state.internals.StagedMergeIteratorTest:
 - shouldThrowOnNextWhenExhausted
 org.apache.kafka.streams.state.internals.StoreAdapterCompletenessTest:
 - class
+org.apache.kafka.streams.state.internals.StoreAdapterIsolationTest:
+- shouldIsolatePlainKeyValueQueriesThroughHeadersFacade
+- shouldIsolatePlainToHeadersKeyValueReads
+- shouldIsolatePlainToTimestampedKeyValueReads
+- shouldIsolatePlainToTimestampedWindowReads
+- shouldIsolateSessionToHeadersReads
+- shouldIsolateTimestampedToHeadersKeyValueReads
 org.apache.kafka.streams.state.internals.StoreQueryUtilsTest:
 - shouldDeserializeInTimestampedFormatForAdapterBackedStore
 - shouldPassIsolationLevelToReadOnlyForKeyQuery
@@ -7766,6 +7824,7 @@ org.apache.kafka.streams.state.internals.TimestampedKeyAndJoinSideSerializerTest
 - shouldSerializeKeyWithJoinSideAsTrue
 - shouldThrowIfSerializeNullData
 org.apache.kafka.streams.state.internals.TimestampedKeyValueStoreBuilderTest:
+- inMemoryMarkerShouldPropagateReadOnlyToWrappedStore
 - shouldHaveCachingAndChangeLoggingWhenBothEnabled
 - shouldHaveCachingStoreWhenEnabled
 - shouldHaveChangeLoggingStoreByDefault
@@ -7865,6 +7924,7 @@ org.apache.kafka.streams.state.internals.TimestampedSegmentsWithHeadersTest:
 - shouldThrowTaskCorruptedExceptionIfSegmentIsInInvalidState
 org.apache.kafka.streams.state.internals.TimestampedToHeadersStoreAdapterTest:
 - shouldCollectExecutionInfoForKeyQuery
+- shouldConvertIteratorValuesOnReadOnlyView
 - shouldDelegateApproximateNumEntries
 - shouldDelegateGetPosition
 - shouldDelegateIsOpen
@@ -7876,6 +7936,7 @@ org.apache.kafka.streams.state.internals.TimestampedToHeadersStoreAdapterTest:
 - shouldHandleKeyQuery
 - shouldHandleKeyQueryWithNullResult
 - shouldHandleRangeQuery
+- shouldPropagateReadOnlyToInnerStoreWithFormatConversion
 - shouldPutAllEntries
 - shouldPutIfAbsentAndConvertResult
 - shouldPutRawTimestampedValueToStore
@@ -7931,8 +7992,10 @@ org.apache.kafka.streams.state.internals.TimestampedToHeadersWindowStoreAdapterT
 - shouldHandleWindowKeyQuerySuccessfully
 - shouldHandleWindowRangeQuerySuccessfully
 - shouldNotCollectExecutionInfoWhenNotRequested
+- shouldPropagateReadOnlyToInnerStoreWithFormatConversion
 - shouldReportRetentionPeriodOfUnderlyingStore
 org.apache.kafka.streams.state.internals.TimestampedWindowStoreBuilderTest:
+- inMemoryMarkerShouldPropagateReadOnlyToWrappedStore
 - shouldDisableCachingWithRetainDuplicates
 - shouldExposeRetentionPeriodThroughTimestampedAdapter
 - shouldHaveCachingAndChangeLoggingWhenBothEnabled
@@ -7975,6 +8038,8 @@ org.apache.kafka.streams.state.internals.TimestampedWindowStoreWithHeadersBuilde
 org.apache.kafka.streams.state.internals.TimestampedWindowStoreWithHeadersSerializerSideEffectTest:
 - shouldPropagateSerializerHeaderSideEffectToChangelog
 org.apache.kafka.streams.state.internals.UtilsTest:
+- shouldBuildRawValueWithEmptyHeaders
+- shouldBuildRawValueWithHeaders
 - shouldBuildValueTimestampHeadersFromPlainValueTimestampAndHeaders
 - shouldBuildValueTimestampHeadersWithEmptyHeadersLikeTheTimestampOnlyOverload
 - shouldExtractHeadersTimestampPrefixWithEmptyHeaders
@@ -7985,6 +8050,7 @@ org.apache.kafka.streams.state.internals.UtilsTest:
 - shouldReturnNullForNullRawHeadersTimestampPrefix
 - shouldReturnNullForNullRawPlainValue
 - shouldReturnNullForNullRawTimestampedValue
+- shouldReturnNullForNullRawValueWithHeaders
 - shouldReturnNullWhenBuildingFromNullPlainValueWithHeaders
 - shouldReturnNullWhenRebuildingFromNullPlainValue
 - testEmptyHeadersAndTimestamp
@@ -8087,6 +8153,15 @@ org.apache.kafka.streams.state.internals.WindowStoreBuilderTest:
 - shouldThrowNullPointerIfTimeIsNull
 org.apache.kafka.streams.state.internals.WindowStoreFetchTest:
 - testStoreConfig
+org.apache.kafka.streams.state.internals.WindowToTimestampedWindowByteStoreAdapterTest:
+- all
+- backwardAll
+- backwardFetchAll
+- fetchAll
+- keyRangeBackwardFetch
+- keyRangeFetch
+- shouldConvertReadOnlyWindowIteratorValues
+- shouldPropagateReadOnlyToInnerStoreWithFormatConversion
 org.apache.kafka.streams.state.internals.WindowedTimestampedHeadersStoreToWindowedTimestampedStoreAdapterCompletenessTest:
 - everyStoreMethodMustBeClassified
 - onlyAllowListedMethodsMayFallBackToInterfaceDefaults
