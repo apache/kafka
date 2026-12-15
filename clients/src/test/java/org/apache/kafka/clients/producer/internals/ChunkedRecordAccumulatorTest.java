@@ -733,7 +733,7 @@ public class ChunkedRecordAccumulatorTest {
      */
     @ParameterizedTest
     @ValueSource(strings = {"gzip", "snappy", "lz4", "zstd"})
-    public void testExtensionLargerThanPoolClosesBatchAndRetriesAsNewBatch(String codec) throws Exception {
+    public void testExtensionLargerThanPoolClosesBatchAndStartsNewBatch(String codec) throws Exception {
         int chunkSize = 256;
         int batchSize = 16384;
         long totalMemory = batchSize;
@@ -763,7 +763,7 @@ public class ChunkedRecordAccumulatorTest {
             long extChunkAligned = ((long) ext + chunkSize - 1) / chunkSize * chunkSize;
             assertTrue(extChunkAligned > totalMemory, "the extension of " + ext + " bytes rounds to "
                     + extChunkAligned + ", which must exceed the pool's " + totalMemory);
-            // The record passes KafkaProducer.ensureValidRecordSize, and the new batch it retries into, sized
+            // The record passes KafkaProducer.ensureValidRecordSize, and the new batch it starts, sized
             // by the lowered estimate, fits in the pool alongside the first batch's chunks.
             int upperBound = AbstractRecords.estimateSizeInBytesUpperBound(RecordBatch.CURRENT_MAGIC_VALUE,
                     compression.type(), key, large, Record.EMPTY_HEADERS);
@@ -812,7 +812,7 @@ public class ChunkedRecordAccumulatorTest {
     }
 
     /**
-     * As {@link #testExtensionLargerThanPoolClosesBatchAndRetriesAsNewBatch}, but with max.block.ms 0. An
+     * As {@link #testExtensionLargerThanPoolClosesBatchAndStartsNewBatch}, but with max.block.ms 0. An
      * extension that can never fit only needs a new batch, so it must not fail the append as buffer exhausted.
      */
     @ParameterizedTest
@@ -1079,7 +1079,7 @@ public class ChunkedRecordAccumulatorTest {
 
     /**
      * The first-record capacity check in {@link ChunkedProducerBatch#tryAppend} still guards
-     * uncompressed batches, where the pre-size is an exact upper bound, but not compressed ones,
+     * uncompressed batches, where the pre-size is an upper bound, but not compressed ones,
      * whose pre-size is only a heuristic and which instead grow mid-write.
      */
     @ParameterizedTest

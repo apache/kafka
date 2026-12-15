@@ -672,7 +672,7 @@ public class ChunkedByteBufferOutputStreamTest {
     }
 
     /**
-     * A non-growable stream (the uncompressed case, whose pre-sizing is an exact upper bound) must not grow
+     * A non-growable stream (the uncompressed case, whose pre-sizing is an upper bound) must not grow
      * on its own: a write past the attached chunks throws instead, so a sizing bug fails loudly rather than
      * silently taking memory from the pool or the heap. The pool has spare chunks, so a growable stream
      * would have grown from it here.

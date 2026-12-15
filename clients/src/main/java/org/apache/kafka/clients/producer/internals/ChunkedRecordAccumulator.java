@@ -48,7 +48,6 @@ import java.util.List;
  * actually written rather than with {@code active_partition_count × batch.size}.
  * <p>
  * See {@link #append} and {@link #tryAppend} for how batches are created and grown.
- * <p>
  */
 public class ChunkedRecordAccumulator extends RecordAccumulator {
 
@@ -272,7 +271,8 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
     }
 
     /**
-     * Size in bytes of a new batch holding only the given record: the batch header plus the record's upper bound.
+     * Estimated size in bytes of a new batch holding only the given record. Uncompressed, it is the batch
+     * header plus the record's upper bound.
      * <p>
      * Compressed, per KIP-1332, it is the batch header plus the record's upper bound scaled by the topic's
      * compression ratio estimate and padded by the 1.05 estimation factor: the same formula
