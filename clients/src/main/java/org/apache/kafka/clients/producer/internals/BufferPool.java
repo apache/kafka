@@ -176,7 +176,7 @@ public class BufferPool {
                     // loop over and over until we have a buffer or have reserved
                     // enough memory to allocate one
                     while (accumulated < size) {
-                        remainingTimeToBlockNs -= awaitMemory(moreMemory, remainingTimeToBlockNs, true,
+                        remainingTimeToBlockNs -= awaitMemory(moreMemory, remainingTimeToBlockNs,
                             () -> "Failed to allocate " + size + " bytes within the configured max blocking time "
                                 + maxTimeToBlockMs + " ms. Total memory: " + totalMemory() + " bytes. Available memory: " + availableMemory()
                                 + " bytes. Poolable size: " + poolableSize() + " bytes");
@@ -228,11 +228,9 @@ public class BufferPool {
      * @return the nanos actually waited, for the caller to deduct from its blocking budget
      * @throws KafkaException           if the pool was closed during the wait
      * @throws BufferExhaustedException if the wait timed out; the buffer-exhausted metric is recorded
-     *         only when {@code recordExhaustedOnTimeout} is true (the incremental strategy's new-batch
-     *         caller in {@link ChunkedRecordAccumulator} records that metric itself when it catches the exception)
      */
     private long awaitMemory(Condition moreMemory, long remainingTimeToBlockNs,
-                             boolean recordExhaustedOnTimeout, Supplier<String> exhaustedMessage) throws InterruptedException {
+                             Supplier<String> exhaustedMessage) throws InterruptedException {
         long startWaitNs = time.nanoseconds();
         long timeNs;
         boolean waitingTimeElapsed;
@@ -248,8 +246,7 @@ public class BufferPool {
             throw new KafkaException("Producer closed while allocating memory");
 
         if (waitingTimeElapsed) {
-            if (recordExhaustedOnTimeout)
-                recordBufferExhausted();
+            recordBufferExhausted();
             throw new BufferExhaustedException(exhaustedMessage.get());
         }
 
@@ -312,10 +309,7 @@ public class BufferPool {
                     long remainingTimeToBlockNs = TimeUnit.MILLISECONDS.toNanos(maxTimeToBlockMs);
                     waiters.addLast(moreMemory);
                     while ((long) pooled.size() * chunkSize + nonPoolAccumulated < memoryRequired) {
-                        // Not recording the buffer-exhausted metric on timeout (recordExhaustedOnTimeout=false):
-                        // the new-batch caller in ChunkedRecordAccumulator records it when it catches the
-                        // BufferExhaustedException.
-                        remainingTimeToBlockNs -= awaitMemory(moreMemory, remainingTimeToBlockNs, false,
+                        remainingTimeToBlockNs -= awaitMemory(moreMemory, remainingTimeToBlockNs,
                             () -> exhaustedChunksMessage(memoryRequired, numChunks, chunkSize, maxTimeToBlockMs));
 
                         // Reuse free-list chunks first, preferring them over raw reservations: if a
@@ -534,9 +528,8 @@ public class BufferPool {
     }
 
     /**
-     * Record that a record send was dropped because the buffer pool was exhausted. Shared by the
-     * full strategy (allocate) and the incremental strategy ({@link ChunkedRecordAccumulator}),
-     * so both update the same buffer-exhausted metrics.
+     * Record that a record send was dropped because the buffer pool was exhausted. Called by
+     * {@link #awaitMemory} on timeout and by {@link RecordAccumulator#throwIfNoMoreRetriesAllowed}.
      */
     void recordBufferExhausted() {
         this.metrics.sensor("buffer-exhausted-records").record();

@@ -18,6 +18,7 @@ package org.apache.kafka.clients.producer.internals;
 
 import org.apache.kafka.clients.producer.BufferExhaustedException;
 import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.metrics.KafkaMetric;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.test.TestUtils;
@@ -518,6 +519,21 @@ public class BufferPoolChunkAllocationTest {
                 "pool over-reports availableMemory if polled chunks are refunded twice on rollback");
 
         p.deallocate(h3);
+    }
+
+    /** A chunk request that times out waiting for memory records one buffer-exhausted drop. */
+    @Test
+    public void testTimedOutRequestRecordsBufferExhausted() throws Exception {
+        int chunkSize = 64;
+        BufferPool p = pool(chunkSize, chunkSize);
+        ByteBuffer held = p.allocateChunks(chunkSize, 100).get(0);
+        KafkaMetric exhausted = metrics.metric(metrics.metricName("buffer-exhausted-total", "producer-metrics"));
+        assertEquals(0.0, (double) exhausted.metricValue());
+
+        assertThrows(BufferExhaustedException.class, () -> p.allocateChunks(chunkSize, 10));
+        assertEquals(1.0, (double) exhausted.metricValue());
+
+        p.deallocate(held);
     }
 
     /**

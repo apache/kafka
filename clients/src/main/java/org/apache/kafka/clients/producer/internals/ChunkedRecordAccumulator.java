@@ -16,7 +16,6 @@
  */
 package org.apache.kafka.clients.producer.internals;
 
-import org.apache.kafka.clients.producer.BufferExhaustedException;
 import org.apache.kafka.clients.producer.Callback;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.Cluster;
@@ -194,11 +193,6 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                     List<ByteBuffer> initialChunks;
                     try {
                         initialChunks = chunkedFree.allocateChunks(newBatchChunkBytes, remainingTimeToBlock);
-                    } catch (BufferExhaustedException e) {
-                        // The blocking new-batch acquire was not able to get memory within what is
-                        // left of max.block.ms. Record it in the buffer-exhausted metrics.
-                        chunkedFree.recordBufferExhausted();
-                        throw e;
                     } finally {
                         nowMs = time.milliseconds();
                     }

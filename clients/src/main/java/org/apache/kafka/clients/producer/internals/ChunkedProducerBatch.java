@@ -53,35 +53,29 @@ public class ChunkedProducerBatch extends ProducerBatch {
      * Bytes of chunk capacity this batch needs before {@code tryAppend} could accept the given
      * record. Returns 0 when no extension is needed: the batch is at its batch-size limit, or the
      * attached chunk capacity already has room (always the case for an empty uncompressed batch,
-     * whose stream is pre-sized exactly for the first record). Positive when the record is within the
-     * batch-size limit but the attached chunks lack capacity.
+     * whose stream is pre-sized for the first record's upper bound). Positive when the record is within
+     * the batch-size limit but the attached chunks lack capacity.
      * <p>
-     * The record is sized exactly as {@code hasRoomFor} sizes it, not by its worst-case upper bound.
-     * A looser size here would ask for a chunk that a record already fitting in the attached chunks
-     * never writes to, and once the attached capacity covers the batch-size limit that chunk could
-     * never be used at all.
+     * The need is the batch's projected size after this record
+     * ({@link MemoryRecordsBuilder#estimatedBytesWrittenAfter}) minus the attached capacity. The projection
+     * sizes the record as {@code hasRoomFor} does, not by its upper bound, counts the batch header once, and
+     * is scaled by the compression ratio estimate when compressed. Sizing by the upper bound could request a
+     * chunk the record never writes to.
      */
     int extensionBytesNeeded(long timestamp, byte[] key, byte[] value, Header[] headers) {
         if (!recordsBuilder.hasRoomFor(timestamp, key, value, headers))
             return 0;
-        // Size against the batch's projected total output after this record (header counted once,
-        // ratio-adjusted when compressed), not per-record. Per-record sizing would over-count the
-        // header and miss the compressor's flush-accumulation behavior.
         int target = recordsBuilder.estimatedBytesWrittenAfter(timestamp, key, value, headers);
         return Math.max(0, target - stream().attachedCapacity());
     }
 
     /**
-     * Appends the record. Its capacity is pre-sized by the accumulator before the append: the batch is
-     * created with chunks for its first record (a blocking acquire), and each later record gets extension
-     * chunks for the shortfall reported by {@link #extensionBytesNeeded} (see {@link #addBuffers}) through a
-     * non-blocking acquire; if the pool cannot supply them, the accumulator closes this batch and retries the
-     * record on a new one. Pre-sizing is an upper bound for an uncompressed batch. For a compressed batch
-     * it scales with the topic's compression ratio estimate, which is only a heuristic and can change between
-     * pre-sizing and batch creation, so the backing {@link ChunkedByteBufferOutputStream} also grows during the
-     * write, attaching all the chunks the write still needs: from the pool without blocking, the rest from the
-     * heap. The check here therefore covers only an uncompressed batch's first record, the one append no caller
-     * checks ({@code RecordAccumulator.appendNewBatch} appends straight into the new batch); every later append
+     * Appends the record. The accumulator sizes the batch's chunks before this call. A compressed batch's
+     * sizing is only an estimate. So its backing {@link ChunkedByteBufferOutputStream} may still grow during
+     * the write.
+     * <p>
+     * The capacity is verified here only for an uncompressed batch's first record, the one append no caller
+     * checks: {@code RecordAccumulator.appendNewBatch} appends straight into the new batch. Every later append
      * comes through {@code ChunkedRecordAccumulator.tryAppend}, which has already evaluated
      * {@link #extensionBytesNeeded}.
      * <p>
