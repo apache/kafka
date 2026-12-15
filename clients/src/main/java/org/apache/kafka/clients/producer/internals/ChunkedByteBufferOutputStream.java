@@ -37,7 +37,7 @@ import java.util.Set;
  * pool can hand out without blocking ({@link BufferPool#tryAllocateChunksUpTo}) and allocates the rest on the heap.
  * It cannot wait, because a partially written record can neither be rolled back nor blocked on. Growth is not left
  * unbounded, though: once a record's append falls back to the heap, or the bytes written reach the batch's write
- * limit, the owning batch is closed for appends after that record (see {@link ChunkedProducerBatch#tryAppend}), so
+ * limit, the owning batch is closed for appends after that record (see {@link ChunkedProducerBatch#tryAppend}). So
  * only the current record and the compressor's final flush can grow it further. Only bytes the compressor has flushed
  * count toward the write limit, so a codec that buffers its input until close can still overshoot it. The closed case
  * arises when a compressed batch is closed or aborted after the producer closed the pool (e.g. drained or aborted on
@@ -181,8 +181,6 @@ public class ChunkedByteBufferOutputStream extends ByteBufferOutputStream {
      * @throws IllegalStateException if the stream is not growable and the attached chunks are too small
      */
     private void ensureCapacityFor(int len) {
-        if (len <= currentChunk.remaining())
-            return;
         int shortfall = len - remaining();
         if (shortfall <= 0)
             return;
@@ -376,10 +374,7 @@ public class ChunkedByteBufferOutputStream extends ByteBufferOutputStream {
     @Override
     public int remaining() {
         ensureNotDeallocated();
-        int total = currentChunk.remaining();
-        for (int i = currentChunkIndex + 1; i < chunks.size(); i++)
-            total += chunks.get(i).remaining();
-        return total;
+        return currentChunk.remaining() + (chunks.size() - currentChunkIndex - 1) * chunkSize;
     }
 
     @Override

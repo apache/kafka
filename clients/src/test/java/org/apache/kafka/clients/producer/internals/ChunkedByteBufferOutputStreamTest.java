@@ -187,6 +187,25 @@ public class ChunkedByteBufferOutputStreamTest {
     }
 
     @Test
+    public void testRemainingCountsEveryQueuedChunk() throws Exception {
+        int chunkSize = 8;
+        BufferPool p = pool(64, chunkSize);
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 3), chunkSize, p, false)) {
+
+            stream.write(new byte[3], 0, 3); // chunk 0 partially written, chunks 1 and 2 queued
+            assertEquals(3 * chunkSize - 3, stream.remaining());
+            stream.write(new byte[chunkSize], 0, chunkSize); // crosses into chunk 1
+            assertEquals(2 * chunkSize - 3, stream.remaining());
+            stream.write(new byte[chunkSize - 3], 0, chunkSize - 3); // fills chunk 1 exactly, chunk 2 still queued
+            assertEquals(chunkSize, stream.remaining());
+            stream.write(1); // moves into chunk 2
+            assertEquals(chunkSize - 1, stream.remaining());
+
+            stream.deallocate();
+        }
+    }
+
+    @Test
     public void testAddBuffersExtendsStream() throws Exception {
         int chunkSize = 8;
         BufferPool p = pool(64, chunkSize);

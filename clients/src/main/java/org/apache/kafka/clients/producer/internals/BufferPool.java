@@ -377,11 +377,7 @@ public class BufferPool {
 
         lock.lock();
         try {
-            if (this.closed)
-                return List.of();
-            // Memory free while a thread is queued is the window between a deallocation signalling it and it re-taking
-            // the lock; taking it here would starve that FIFO waiter, so refuse and let the caller fall back.
-            if (!this.waiters.isEmpty())
+            if (!mayTakeMemoryWithoutWaiting())
                 return List.of();
             pooled = reserveChunksIfAvailable(numChunks, chunkSize, memoryRequired);
             if (pooled == null)
@@ -410,11 +406,7 @@ public class BufferPool {
 
         lock.lock();
         try {
-            if (this.closed)
-                return List.of();
-            // Memory free while a thread is queued is the window between a deallocation signalling it and it re-taking
-            // the lock; taking it here would starve that FIFO waiter, so refuse and let the caller fall back.
-            if (!this.waiters.isEmpty())
+            if (!mayTakeMemoryWithoutWaiting())
                 return List.of();
             granted = reserveChunksUpTo(numChunks, chunkSize, pooled);
         } finally {
@@ -423,6 +415,16 @@ public class BufferPool {
         if (granted == 0)
             return List.of();
         return materializeChunks(pooled, granted, chunkSize, (long) granted * chunkSize);
+    }
+
+    /**
+     * Whether a non-blocking caller may take memory right now: not once the pool is closed, and not while a
+     * thread is queued for memory. Memory free while a thread is queued is the window between a deallocation
+     * signalling it and it re-taking the lock, so taking it would starve that FIFO waiter.
+     * Must be called with {@link #lock} held.
+     */
+    private boolean mayTakeMemoryWithoutWaiting() {
+        return !this.closed && this.waiters.isEmpty();
     }
 
     /**
