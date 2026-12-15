@@ -154,8 +154,10 @@ class ShareConsumerDLQTieredStorageTest(VerifiableShareConsumerTest):
         wait_until(lambda: consumer.total_rejected() >= count, timeout_sec=self.default_timeout_sec,
                    err_msg="Timed out waiting for all records to be rejected")
 
-    @cluster(num_nodes=6)
-    @matrix(metadata_quorum=[quorum.isolated_kraft, quorum.combined_kraft])
+    @cluster(num_nodes=5)
+    @matrix(metadata_quorum=[quorum.isolated_kraft])
+    @cluster(num_nodes=4)
+    @matrix(metadata_quorum=[quorum.combined_kraft])
     def test_tiered_topic_dlq_reject(self, metadata_quorum=quorum.isolated_kraft):
         """Every record is offloaded to remote storage and deleted locally before being REJECTed; with
         record copy enabled, the DLQ record's value can only match the original if the DLQ fetcher
@@ -189,7 +191,9 @@ class ShareConsumerDLQTieredStorageTest(VerifiableShareConsumerTest):
             "DLQ record values did not match the original produced values read back from remote storage"
 
     @cluster(num_nodes=6)
-    @matrix(metadata_quorum=[quorum.isolated_kraft, quorum.combined_kraft])
+    @matrix(metadata_quorum=[quorum.isolated_kraft])
+    @cluster(num_nodes=5)
+    @matrix(metadata_quorum=[quorum.combined_kraft])
     def test_mixed_tiered_and_local_dlq_reject(self, metadata_quorum=quorum.isolated_kraft):
         """First batch is tiered and deleted locally, second batch stays local; both are REJECTed and
         must be copied to the DLQ correctly regardless of whether the source record was fetched from

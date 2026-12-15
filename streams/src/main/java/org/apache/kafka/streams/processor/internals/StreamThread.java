@@ -1247,18 +1247,29 @@ public class StreamThread extends Thread implements ProcessingThread {
         if (partitionsPausedForBufferOverflow.isEmpty()) {
             return;
         }
-        if (taskManager.getInputBufferSizeInBytes() <= maxBufferSizeInBytes.get()) {
-            // defensive copy — we clear the tracking set right after.
-            final Set<TopicPartition> toResume = new HashSet<>(partitionsPausedForBufferOverflow);
-            toResume.retainAll(mainConsumer.assignment());
-            // closeDirtyAndRevive keeps a corrupted task's partitions assigned but removes the task and pauses them
-            // for offset reset; resuming them would break the reset and poll records getActiveTask cannot route.
-            toResume.retainAll(taskManager.activeInitializedInputPartitions());
-            log.debug("Buffered records size is at or below {}. Resuming partitions paused by buffer overflow {}",
-                maxBufferSizeInBytes.get(), toResume);
-            mainConsumer.resume(toResume);
-            partitionsPausedForBufferOverflow.clear();
+        final Set<TopicPartition> toResume;
+        if (taskManager.getInputBufferSizeInBytes() > maxBufferSizeInBytes.get()) {
+            // Still above the bound: resume only a drained partition of a task that still holds records of its other
+            // partitions. That task waits on the drained partition, so the buffer might never drop.
+            final Set<TopicPartition> blocking = taskManager.emptyPartitionsBlockingProcessing();
+            if (blocking.isEmpty()) {
+                return;
+            }
+            toResume = new HashSet<>(blocking);
+            toResume.retainAll(partitionsPausedForBufferOverflow);
+            if (toResume.isEmpty()) {
+                return;
+            }
+        } else {
+            toResume = new HashSet<>(partitionsPausedForBufferOverflow);
         }
+        partitionsPausedForBufferOverflow.removeAll(toResume);
+        toResume.retainAll(mainConsumer.assignment());
+        // closeDirtyAndRevive keeps a corrupted task's partitions assigned but removes the task and pauses them
+        // for offset reset; resuming them would break the reset and poll records getActiveTask cannot route.
+        toResume.retainAll(taskManager.activeInitializedInputPartitions());
+        log.debug("Resuming partitions paused by buffer overflow {} (buffer bound {})", toResume, maxBufferSizeInBytes.get());
+        mainConsumer.resume(toResume);
     }
 
     /**
