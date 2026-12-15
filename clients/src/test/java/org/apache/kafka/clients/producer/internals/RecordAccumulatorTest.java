@@ -1189,7 +1189,7 @@ public class RecordAccumulatorTest {
     }
 
     @Test
-    public void testSplitAndReenqueue()throws ExecutionException, InterruptedException {
+    public void testSplitAndReenqueue() throws ExecutionException, InterruptedException {
         long now = time.milliseconds();
         RecordAccumulator accum = createTestRecordAccumulator(BUFFER_MEMORY_ALLOCATION_STRATEGY_FULL, 1024, 10 * 1024, Compression.gzip().build(), 10);
 
