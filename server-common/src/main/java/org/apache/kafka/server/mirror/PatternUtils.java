@@ -14,15 +14,18 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.apache.kafka.server.util;
+package org.apache.kafka.server.mirror;
 
 import com.google.re2j.Pattern;
 
 import java.util.List;
 import java.util.stream.Collectors;
 
-public final class MirrorUtils {
-    private MirrorUtils() {}
+/**
+ * Utility class to compile regex patterns used by Cluster Mirroring, such as topic filters.
+ */
+public final class PatternUtils {
+    private PatternUtils() {}
 
     /**
      * Compiles a single regex pattern string into a {@link Pattern}.

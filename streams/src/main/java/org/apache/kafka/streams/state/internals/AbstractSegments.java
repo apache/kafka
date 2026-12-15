@@ -128,11 +128,25 @@ public abstract class AbstractSegments<S extends Segment> implements Segments<S>
         final File dir = new File(context.stateDir(), name);
         if (dir.exists() && dir.isDirectory()) {
             final String[] list = dir.list();
-            Arrays.stream(list)
-                    .map(segment -> segmentIdFromSegmentName(segment, dir))
-                    .filter(segmentId -> segmentId >= 0)
-                    .sorted() // open segments in the id order
-                    .forEach(segmentId -> getOrCreateSegment(segmentId, context));
+            try {
+                Arrays.stream(list)
+                        .map(segment -> segmentIdFromSegmentName(segment, dir))
+                        .filter(segmentId -> segmentId >= 0)
+                        .sorted() // open segments in the id order
+                        .forEach(segmentId -> getOrCreateSegment(segmentId, context));
+            } catch (final RuntimeException openException) {
+                // The store is not registered yet, so nobody else would close the segments opened so far,
+                // and their RocksDB locks would prevent the next store instance from opening them.
+                for (final S segment : segments.values()) {
+                    try {
+                        segment.close();
+                    } catch (final RuntimeException closeException) {
+                        openException.addSuppressed(closeException);
+                    }
+                }
+                segments.clear();
+                throw openException;
+            }
         } else {
             if (!dir.mkdir()) {
                 throw new ProcessorStateException(String.format("dir %s doesn't exist and cannot be created for segments %s", dir, name));
