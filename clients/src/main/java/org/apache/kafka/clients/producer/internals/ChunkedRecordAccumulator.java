@@ -54,8 +54,8 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
 
     /**
      * Fixed size of every chunk, independent of {@code batch.size}. The incremental strategy is
-     * only used when {@code batch.size >= CHUNK_SIZE} (see {@code KafkaProducer}); below it a batch
-     * is smaller than a single chunk, so the producer uses the full strategy instead.
+     * only used when {@code batch.size >= CHUNK_SIZE} and {@code buffer.memory >= CHUNK_SIZE} (see
+     * {@code KafkaProducer}); below either, the producer uses the full strategy instead.
      */
     public static final int CHUNK_SIZE = 16 * 1024;
 

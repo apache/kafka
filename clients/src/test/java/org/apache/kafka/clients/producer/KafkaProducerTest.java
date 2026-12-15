@@ -28,6 +28,7 @@ import org.apache.kafka.clients.NodeApiVersions;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerGroupMetadata;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.clients.producer.internals.ChunkedRecordAccumulator;
 import org.apache.kafka.clients.producer.internals.FutureRecordMetadata;
 import org.apache.kafka.clients.producer.internals.ProduceRequestResult;
 import org.apache.kafka.clients.producer.internals.ProducerInterceptors;
@@ -540,6 +541,21 @@ public class KafkaProducerTest {
         Properties producerProps = new Properties();
         producerProps.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9000");
         new KafkaProducer<>(producerProps, new ByteArraySerializer(), new ByteArraySerializer()).close();
+    }
+
+    @Test
+    public void testIncrementalAllocationFallsBackToFullWhenBufferMemoryBelowChunkSize() {
+        Properties producerProps = new Properties();
+        producerProps.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9000");
+        producerProps.put(ProducerConfig.BUFFER_MEMORY_ALLOCATION_STRATEGY_CONFIG,
+                ProducerConfig.BUFFER_MEMORY_ALLOCATION_STRATEGY_INCREMENTAL);
+        producerProps.put(ProducerConfig.BATCH_SIZE_CONFIG, ChunkedRecordAccumulator.CHUNK_SIZE);
+        producerProps.put(ProducerConfig.BUFFER_MEMORY_CONFIG, ChunkedRecordAccumulator.CHUNK_SIZE / 2L);
+        try (KafkaProducer<byte[], byte[]> producer =
+                     new KafkaProducer<>(producerProps, new ByteArraySerializer(), new ByteArraySerializer())) {
+            RecordAccumulator accumulator = TestUtils.fieldValue(producer, KafkaProducer.class, "accumulator");
+            assertEquals(RecordAccumulator.class, accumulator.getClass());
+        }
     }
 
     @Test
