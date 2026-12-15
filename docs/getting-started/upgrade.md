@@ -61,6 +61,7 @@ If you are upgrading from version 2.4.0 or above, and you have not overridden th
 ### Notable changes in 3.9.3
 
   * Protocol message readers now limit array and collection allocations when decoding messages. Arrays and collections with more than 1,000,000 elements and flexible-version tagged-field sections with more than 10,000 fields are rejected before allocation. Arrays and collections are initially allocated with a capacity no greater than 1,000 and grow as needed during decoding.
+  * Brokers now limit the memory that TLSv1.3 KeyUpdates and other post-handshake messages can use on a connection. The new dynamic broker config `ssl.max.net.write.buffer.bytes` (default 128 KiB) caps a connection's TLS write buffer. If a peer fills it by not reading, the broker closes the connection.
 
 
 

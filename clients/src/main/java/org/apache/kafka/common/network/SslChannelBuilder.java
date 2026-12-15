@@ -34,18 +34,29 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.SocketChannel;
+import java.util.Collections;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 public class SslChannelBuilder implements ChannelBuilder, ListenerReconfigurable {
+    // The SSL engine factory's configs, plus those SslTransportLayer reads, which the factory never sees.
+    static final Set<String> RECONFIGURABLE_CONFIGS = Collections.unmodifiableSet(Stream.concat(
+            SslConfigs.RECONFIGURABLE_CONFIGS.stream(),
+            BrokerSecurityConfigs.SSL_TRANSPORT_LAYER_RECONFIGURABLE_CONFIGS.stream())
+        .collect(Collectors.toSet()));
+
     private final ListenerName listenerName;
     private final boolean isInterBrokerListener;
     private final ConnectionMode connectionMode;
     private SslFactory sslFactory;
     private Map<String, ?> configs;
     private SslPrincipalMapper sslPrincipalMapper;
+    // Visible for testing
+    volatile SslTransportLayer.Limits limits;
 
     /**
      * Constructs an SSL channel builder. ListenerName is provided only
@@ -68,6 +79,7 @@ public class SslChannelBuilder implements ChannelBuilder, ListenerReconfigurable
                 sslPrincipalMapper = SslPrincipalMapper.fromRules(sslPrincipalMappingRules);
             this.sslFactory = new SslFactory(connectionMode, null, isInterBrokerListener);
             this.sslFactory.configure(this.configs);
+            this.limits = SslTransportLayer.Limits.fromConfigs(connectionMode, configs);
         } catch (KafkaException e) {
             throw e;
         } catch (Exception e) {
@@ -77,7 +89,7 @@ public class SslChannelBuilder implements ChannelBuilder, ListenerReconfigurable
 
     @Override
     public Set<String> reconfigurableConfigs() {
-        return SslConfigs.RECONFIGURABLE_CONFIGS;
+        return RECONFIGURABLE_CONFIGS;
     }
 
     @Override
@@ -88,6 +100,7 @@ public class SslChannelBuilder implements ChannelBuilder, ListenerReconfigurable
     @Override
     public void reconfigure(Map<String, ?> configs) {
         sslFactory.reconfigure(configs);
+        this.limits = SslTransportLayer.Limits.fromConfigs(connectionMode, configs);
     }
 
     @Override
@@ -122,7 +135,7 @@ public class SslChannelBuilder implements ChannelBuilder, ListenerReconfigurable
     protected SslTransportLayer buildTransportLayer(SslFactory sslFactory, String id, SelectionKey key, ChannelMetadataRegistry metadataRegistry) throws IOException {
         SocketChannel socketChannel = (SocketChannel) key.channel();
         return SslTransportLayer.create(id, key, sslFactory.createSslEngine(socketChannel.socket()),
-            metadataRegistry);
+            metadataRegistry, limits);
     }
 
     /**

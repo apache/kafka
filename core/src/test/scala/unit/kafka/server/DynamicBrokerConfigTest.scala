@@ -29,6 +29,7 @@ import kafka.utils.TestUtils
 import kafka.zk.KafkaZkClient
 import org.apache.kafka.common.{Endpoint, Reconfigurable}
 import org.apache.kafka.common.acl.{AclBinding, AclBindingFilter}
+import org.apache.kafka.common.config.internals.BrokerSecurityConfigs
 import org.apache.kafka.common.config.provider.FileConfigProvider
 import org.apache.kafka.common.config.types.Password
 import org.apache.kafka.common.config.{AbstractConfig, ConfigException, SaslConfigs, SslConfigs}
@@ -326,6 +327,22 @@ class DynamicBrokerConfigTest {
   }
 
   @Test
+  def testPostHandshakeLimitConfigs(): Unit = {
+    // The limits on TLS post-handshake messages are read by SslTransportLayer, not the SSL engine factory, so unlike
+    // the keystore and truststore configs in DYNAMIC_SECURITY_CONFIGS, and like max.connections, they can be updated
+    // without a listener prefix and at the default cluster level, as well as per listener.
+    val name = BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG
+    Seq(name, s"listener.name.external.$name").foreach { prop =>
+      verifyConfigUpdate(prop, "65536", perBrokerConfig = true, expectFailure = false)
+      verifyConfigUpdate(prop, "65536", perBrokerConfig = false, expectFailure = false)
+      verifyConfigUpdate(prop, "65535", perBrokerConfig = true, expectFailure = true)
+      verifyConfigUpdate(prop, "65535", perBrokerConfig = false, expectFailure = true)
+      verifyConfigUpdate(prop, "1048577", perBrokerConfig = true, expectFailure = true)
+      verifyConfigUpdate(prop, "1048577", perBrokerConfig = false, expectFailure = true)
+    }
+  }
+
+  @Test
   def testConnectionRateQuota(): Unit = {
     verifyConfigUpdate(SocketServerConfigs.MAX_CONNECTION_CREATION_RATE_CONFIG, "110", perBrokerConfig = true, expectFailure = false)
     verifyConfigUpdate(SocketServerConfigs.MAX_CONNECTION_CREATION_RATE_CONFIG, "120", perBrokerConfig = false, expectFailure = false)
@@ -448,6 +465,9 @@ class DynamicBrokerConfigTest {
     when(kafkaServer.config).thenReturn(oldConfig)
 
     props.put(SocketServerConfigs.LISTENERS_CONFIG, "PLAINTEXT://hostname:9092,SASL_PLAINTEXT://hostname:9093")
+    new DynamicListenerConfig(kafkaServer).validateReconfiguration(KafkaConfig(props))
+
+    props.put(s"listener.name.plaintext.${BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG}", "65536")
     new DynamicListenerConfig(kafkaServer).validateReconfiguration(KafkaConfig(props))
 
     // it is illegal to update non-reconfiguable configs of existent listeners
