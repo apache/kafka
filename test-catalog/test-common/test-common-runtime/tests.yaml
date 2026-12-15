@@ -18,6 +18,8 @@ org.apache.kafka.common.test.TestKitNodeTest:
 - testListenerName
 - testMixedSslSecurityProtocolIsNotSupported
 - testSecurityProtocol
+org.apache.kafka.common.test.junit.ClusterTestAfterEachTest:
+- testDefault
 org.apache.kafka.common.test.junit.ClusterTestBeforeEachTest:
 - testDefault
 org.apache.kafka.common.test.junit.ClusterTestExtensionsTest:
