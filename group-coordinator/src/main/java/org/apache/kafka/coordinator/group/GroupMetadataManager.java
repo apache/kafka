@@ -3308,7 +3308,20 @@ public class GroupMetadataManager {
                 // separate request which could complete after the group has started to consume the topic.
                 if (info != null && !info.initializedTopics().containsKey(topicMetadata.id())) {
                     InitMapValue initializingValue = info.initializingTopics().get(topicMetadata.id());
-                    if (initializingValue != null && curTimestamp - initializingValue.timestamp() < delta) {
+                    if (initializingValue != null) {
+                        if (curTimestamp - initializingValue.timestamp() < delta) {
+                            return;
+                        }
+                        // The first initialization has had no outcome for delta, so it is retried. The earlier
+                        // request may still be in flight and succeed, so the retry only carries the partitions
+                        // which are already initializing. The added partition stays held back until one of the
+                        // requests has an outcome.
+                        Set<Integer> retryPartitions = initializingValue.partitions().stream()
+                            .filter(partition -> partition < topicMetadata.partitionCount())
+                            .collect(Collectors.toCollection(HashSet::new));
+                        if (!retryPartitions.isEmpty()) {
+                            topicPartitionChangeMap.put(topicMetadata.id(), new InitMapValue(topicMetadata.name(), retryPartitions, curTimestamp));
+                        }
                         return;
                     }
                 }

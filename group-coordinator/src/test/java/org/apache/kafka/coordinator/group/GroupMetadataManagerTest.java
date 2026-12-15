@@ -35147,9 +35147,50 @@ public class GroupMetadataManagerTest {
             .buildCoordinatorMetadataImage());
         assertEquals(Map.of(), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
 
-        // No response within the retry interval, so all the partitions are retried together.
+        // No response within the retry interval, so the initializing partitions are retried. The earlier
+        // request may still succeed, so the third partition stays held back.
         time.setCurrentTimeMs(time.milliseconds() + initRetryTimeoutMs + 1);
+        assertEquals(Map.of(t1Uuid, Map.of(0, -1L, 1, -1L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+
+        // The retry fails as well, so all the partitions are initialized together.
+        context.groupMetadataManager.uninitializeShareGroupState(groupId, Map.of(t1Uuid, Set.of(0, 1))).records().forEach(context::replay);
         assertEquals(Map.of(t1Uuid, Map.of(0, -1L, 1, -1L, 2, -1L)), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, t1Name)));
+    }
+
+    @Test
+    public void testLateFirstInitializationSuccessAfterRetryDoesNotCommitAddedPartitionToLatest() {
+        int initRetryTimeoutMs = 10;
+        MockTime time = new MockTime();
+        GroupMetadataManagerTestContext context = shareGroupInitializeRetryContext(time, initRetryTimeoutMs);
+
+        Uuid topicId = Uuid.randomUuid();
+        String topicName = "late-init-topic";
+        String groupId = "late-init-group";
+        context.groupMetadataManager.onMetadataUpdate(mock(CoordinatorMetadataDelta.class), new MetadataImageBuilder()
+            .addTopic(topicId, topicName, 1)
+            .buildCoordinatorMetadataImage());
+        assertEquals(Map.of(topicId, Map.of(0, -1L)),
+            initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, topicName)));
+
+        // Add partition 1 while the first request for partition 0 is still in flight.
+        context.groupMetadataManager.onMetadataUpdate(mock(CoordinatorMetadataDelta.class), new MetadataImageBuilder()
+            .addTopic(topicId, topicName, 2)
+            .buildCoordinatorMetadataImage());
+        assertEquals(Map.of(), initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, topicName)));
+
+        // The retry interval expires; the first request has not completed, so its outcome is still unknown.
+        time.setCurrentTimeMs(time.milliseconds() + initRetryTimeoutMs + 1);
+        Map<Uuid, Map<Integer, Long>> retry =
+            initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, topicName));
+
+        // The first request succeeds only after the retry has been prepared. The group can now consume
+        // partition 0; partition 1 must not already have an irreversible latest-start request in flight.
+        context.groupMetadataManager.initializeShareGroupState(groupId, Map.of(topicId, Set.of(0)))
+            .records().forEach(context::replay);
+        assertEquals(Map.of(topicId, Map.of(0, -1L)), retry,
+            "Retry must leave the newly added partition pending until the first result is known");
+        assertEquals(Map.of(topicId, Map.of(1, 0L)),
+            initializeStartOffsets(shareGroupHeartbeatOfNewMember(context, groupId, topicName)));
     }
 
     @Test
