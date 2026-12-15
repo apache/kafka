@@ -83,6 +83,10 @@ public class ApplicationEventProcessor implements EventProcessor<ApplicationEven
                 process((AsyncPollEvent) event);
                 return;
 
+            case RESET_POLL_TIMER:
+                process((ResetPollTimerEvent) event);
+                return;
+
             case SHARE_POLL:
                 process((SharePollEvent) event);
                 return;
@@ -767,6 +771,12 @@ public class ApplicationEventProcessor implements EventProcessor<ApplicationEven
                 event.completeSuccessfully();
             });
         });
+    }
+
+    private void process(final ResetPollTimerEvent event) {
+        requestManagers.commitRequestManager.ifPresent(manager -> manager.updateTimerAndMaybeCommit(event.pollTimeMs()));
+        requestManagers.consumerHeartbeatRequestManager.ifPresent(hrm -> hrm.resetPollTimer(event.pollTimeMs()));
+        requestManagers.streamsGroupHeartbeatRequestManager.ifPresent(hrm -> hrm.resetPollTimer(event.pollTimeMs()));
     }
 
     /**
