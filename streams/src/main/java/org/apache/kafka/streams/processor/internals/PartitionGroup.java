@@ -221,6 +221,7 @@ class PartitionGroup extends AbstractPartitionGroup {
                 totalBuffered -= queueEntry.getValue().size();
                 totalBytesBuffered -= queueEntry.getValue().getTotalBytesBuffered();
                 totalInputBufferBytesSensor.record(totalBytesBuffered);
+                queueEntry.getValue().close();
                 queuesIterator.remove();
                 removedPartitions.add(topicPartition);
             }

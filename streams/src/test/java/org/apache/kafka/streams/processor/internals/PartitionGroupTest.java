@@ -561,6 +561,29 @@ public class PartitionGroupTest {
     }
 
     @Test
+    public void shouldCloseRemovedQueueOnUpdatePartitions() {
+        final RecordQueue removedQueue = spy(createQueue1());
+        final RecordQueue remainingQueue = spy(createQueue2());
+        final PartitionGroup group = new PartitionGroup(
+            logContext,
+            mkMap(mkEntry(partition1, removedQueue), mkEntry(partition2, remainingQueue)),
+            tp -> OptionalLong.of(0L),
+            getValueSensor(metrics, lastLatenessValue),
+            enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
+            maxTaskIdleMs
+        );
+
+        group.updatePartitions(Set.of(partition2), p -> {
+            fail("should not create any queues");
+            return null;
+        });
+
+        verify(removedQueue).close();
+        verify(remainingQueue, never()).close();
+    }
+
+    @Test
     public void shouldUpdatePartitionQueuesExpand() {
         final PartitionGroup group = new PartitionGroup(
             logContext,
