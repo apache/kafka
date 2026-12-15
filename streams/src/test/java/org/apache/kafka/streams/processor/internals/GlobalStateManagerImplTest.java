@@ -1470,6 +1470,37 @@ public class GlobalStateManagerImplTest {
         assertTrue(inErrorState.get());
     }
 
+    @Test
+    public void shouldSkipCommitForRegisteredStoreWithoutMetadataAfterWakeupDuringRegistration() {
+        consumer = new MockConsumer<>(AutoOffsetResetStrategy.NONE.name()) {
+            @Override
+            public synchronized Map<TopicPartition, Long> endOffsets(final Collection<TopicPartition> partitions) {
+                throw new WakeupException();
+            }
+        };
+        initializeConsumer(0, 0, t1, t2, t3, t4, t5);
+
+        stateManager = new GlobalStateManagerImpl(
+            new LogContext("test"),
+            time,
+            topology,
+            consumer,
+            stateDirectory,
+            stateRestoreListener,
+            streamsConfig,
+            () -> false
+        );
+        processorContext.setStateManger(stateManager);
+        stateManager.setGlobalProcessorContext(processorContext);
+
+        // store1 is added to globalStores before endOffsets() throws, so it never gets an entry in storeMetadata
+        assertThrows(WakeupException.class, () -> stateManager.initialize());
+
+        // commit() must skip a registered store without metadata instead of throwing a NullPointerException
+        stateManager.commit();
+        assertFalse(store1.committed);
+    }
+
     private void writeCorruptCheckpoint() throws IOException {
         final File checkpointFile = new File(stateManager.baseDir(), StateManagerUtil.CHECKPOINT_FILE_NAME);
         try (final OutputStream stream = Files.newOutputStream(checkpointFile.toPath())) {

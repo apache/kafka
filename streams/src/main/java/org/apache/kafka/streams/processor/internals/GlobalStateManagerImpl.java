@@ -619,7 +619,11 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
                 try {
                     log.trace("Committing global store={}", store.name());
                     // construct per-store Map of offsets to commit
-                    final List<TopicPartition> storePartitions = storeMetadata.get(store.name()).changelogPartitions;
+                    final StateStoreMetadata metadata = storeMetadata.get(store.name());
+                    if (metadata == null) {
+                        continue;
+                    }
+                    final List<TopicPartition> storePartitions = metadata.changelogPartitions;
                     final Map<TopicPartition, Long> storeOffsets = new HashMap<>(storePartitions.size());
 
                     // only add offsets for persistent stores

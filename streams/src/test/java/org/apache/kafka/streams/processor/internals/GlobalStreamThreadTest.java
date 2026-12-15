@@ -299,10 +299,11 @@ public class GlobalStreamThreadTest {
             });
 
             startAndSwallowError();
-            shutdownFuture.get();
+            shutdownFuture.get(30, TimeUnit.SECONDS);
             globalStreamThread.join();
         } finally {
-            executor.shutdown();
+            executor.shutdownNow();
+            executor.awaitTermination(10, TimeUnit.SECONDS);
         }
 
         assertEquals(DEAD, globalStreamThread.state());
