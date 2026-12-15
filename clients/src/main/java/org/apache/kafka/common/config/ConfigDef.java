@@ -1009,10 +1009,35 @@ public class ConfigDef {
             if (o == null)
                 throw new ConfigException(name, null, "Value must be non-null");
             Number n = (Number) o;
-            if (min != null && n.doubleValue() < min.doubleValue())
+            if (min != null && compare(n, min) < 0)
                 throw new ConfigException(name, o, "Value must be at least " + min);
-            if (max != null && n.doubleValue() > max.doubleValue())
+            if (max != null && compare(n, max) > 0)
                 throw new ConfigException(name, o, "Value must be no more than " + max);
+        }
+
+        /**
+         * Byte, short, int, and long bounds are compared as longs. Comparing them through
+         * {@code double} collapses distinct values outside the 53-bit mantissa, so an inclusive
+         * bound can accept a long that is below the minimum or above the maximum.
+         * Other numbers keep the historical double comparison, including its treatment of NaN.
+         */
+        private static int compare(Number left, Number right) {
+            if (isIntegral(left) && isIntegral(right))
+                return Long.compare(left.longValue(), right.longValue());
+            double l = left.doubleValue();
+            double r = right.doubleValue();
+            if (l < r)
+                return -1;
+            if (l > r)
+                return 1;
+            return 0;
+        }
+
+        private static boolean isIntegral(Number number) {
+            return number instanceof Byte
+                || number instanceof Short
+                || number instanceof Integer
+                || number instanceof Long;
         }
 
         @Override
