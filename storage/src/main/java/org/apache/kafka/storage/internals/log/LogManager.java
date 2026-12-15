@@ -18,6 +18,7 @@ package org.apache.kafka.storage.internals.log;
 
 import org.apache.kafka.common.DirectoryId;
 import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.TopicIdPartition;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.InconsistentTopicIdException;
@@ -37,6 +38,7 @@ import org.apache.kafka.server.util.FileLock;
 import org.apache.kafka.server.util.Scheduler;
 import org.apache.kafka.storage.internals.checkpoint.CleanShutdownFileHandler;
 import org.apache.kafka.storage.internals.checkpoint.OffsetCheckpointFile;
+import org.apache.kafka.storage.internals.checkpoint.PartitionMetadataFile;
 import org.apache.kafka.storage.log.metrics.BrokerTopicStats;
 
 import org.slf4j.Logger;
@@ -602,10 +604,31 @@ public class LogManager {
         LOG.error("Error while loading log dir {}", logDirAbsolutePath, e);
     }
 
+    private boolean renameIfStray(File logDir, Function<TopicIdPartition, Boolean> isStrayTopicIdPartition) throws IOException {
+        if (logDir.getName().endsWith(UnifiedLog.DELETE_DIR_SUFFIX) || logDir.getName().endsWith(UnifiedLog.STRAY_DIR_SUFFIX)) {
+            return false;
+        }
+        var partitionMetadataFile = new PartitionMetadataFile(PartitionMetadataFile.newFile(logDir), logDirFailureChannel);
+        if (!partitionMetadataFile.exists()) {
+            return false;
+        }
+        var topicPartition = UnifiedLog.parseTopicPartitionName(logDir);
+        if (!isStrayTopicIdPartition.apply(new TopicIdPartition(partitionMetadataFile.read().topicId(), topicPartition))) {
+            return false;
+        }
+        var strayDir = new File(logDir.getParentFile(), UnifiedLog.logStrayDirName(topicPartition));
+        Utils.atomicMoveWithFallback(logDir.toPath(), strayDir.toPath());
+        LOG.warn("Log in {} marked stray and renamed to {} without being loaded", logDir.getAbsolutePath(), strayDir.getAbsolutePath());
+        return true;
+    }
+
     /**
      * Recover and load all logs in the given data directories
      */
-    public void loadLogs(LogConfig defaultConfig, Map<String, LogConfig> topicConfigOverrides, Function<UnifiedLog, Boolean> isStray) throws Exception {
+    public void loadLogs(LogConfig defaultConfig,
+                         Map<String, LogConfig> topicConfigOverrides,
+                         Function<TopicIdPartition, Boolean> isStrayTopicIdPartition,
+                         Function<UnifiedLog, Boolean> isStray) throws Exception {
         LOG.info("Loading logs from log dirs {}", liveLogDirs);
         long startMs = time.hiResClockMs();
         List<ExecutorService> threadPools = new ArrayList<>();
@@ -675,10 +698,14 @@ public class LogManager {
                 List<Runnable> jobsForDir = logsToLoad.stream().map(logDir -> (Runnable) () -> {
                     LOG.debug("Loading log {}", logDir);
                     Optional<UnifiedLog> log = Optional.empty();
+                    var renamedStray = false;
                     long logLoadStartMs = time.hiResClockMs();
                     try {
-                        log = Optional.of(loadLog(logDir, hadCleanShutdown.get(), recoveryPoints, logStartOffsets,
-                                defaultConfig, topicConfigOverrides, numRemainingSegments, isStray));
+                        renamedStray = renameIfStray(logDir, isStrayTopicIdPartition);
+                        if (!renamedStray) {
+                            log = Optional.of(loadLog(logDir, hadCleanShutdown.get(), recoveryPoints, logStartOffsets,
+                                    defaultConfig, topicConfigOverrides, numRemainingSegments, isStray));
+                        }
                     } catch (IOException ioe) {
                         handleIOException(offlineDirs, logDirAbsolutePath, ioe);
                     } catch (KafkaStorageException kse) {
@@ -696,6 +723,8 @@ public class LogManager {
                             UnifiedLog loadedLog = log.get();
                             LOG.info("Completed load of {} with {} segments, local-log-start-offset {} and log-end-offset {} in {}ms ({}/{} completed in {})",
                                     loadedLog, loadedLog.numberOfSegments(), loadedLog.localLogStartOffset(), loadedLog.logEndOffset(), logLoadDurationMs, currentNumLoaded, logsToLoad.size(), logDirAbsolutePath);
+                        } else if (renamedStray) {
+                            LOG.info("Skipped loading stray log {} in {}ms ({}/{} completed in {})", logDir, logLoadDurationMs, currentNumLoaded, logsToLoad.size(), logDirAbsolutePath);
                         } else {
                             LOG.info("Error while loading logs in {} in {}ms ({}/{} completed in {})", logDir, logLoadDurationMs, currentNumLoaded, logsToLoad.size(), logDirAbsolutePath);
                         }
@@ -769,16 +798,18 @@ public class LogManager {
 
     // Visible for testing
     public void startup(Set<String> topicNames) throws Exception {
-        startup(topicNames, l -> false);
+        startup(topicNames, topicIdPartition -> false, log -> false);
     }
 
     /**
      *  Start the background threads to flush logs and do log cleanup
      */
-    public void startup(Set<String> topicNames, Function<UnifiedLog, Boolean> isStray) throws Exception {
+    public void startup(Set<String> topicNames,
+                        Function<TopicIdPartition, Boolean> isStrayTopicIdPartition,
+                        Function<UnifiedLog, Boolean> isStray) throws Exception {
         // ensure consistency between default config and overrides
         LogConfig defaultConfig = currentDefaultConfig;
-        startupWithConfigOverrides(defaultConfig, fetchTopicConfigOverrides(defaultConfig, topicNames), isStray);
+        startupWithConfigOverrides(defaultConfig, fetchTopicConfigOverrides(defaultConfig, topicNames), isStrayTopicIdPartition, isStray);
     }
 
     // Visible for testing
@@ -805,8 +836,9 @@ public class LogManager {
 
     private void startupWithConfigOverrides(LogConfig defaultConfig,
                                             Map<String, LogConfig> topicConfigOverrides,
+                                            Function<TopicIdPartition, Boolean> isStrayTopicIdPartition,
                                             Function<UnifiedLog, Boolean> isStray) throws Exception {
-        loadLogs(defaultConfig, topicConfigOverrides, isStray); // this could take a while if shutdown was not clean
+        loadLogs(defaultConfig, topicConfigOverrides, isStrayTopicIdPartition, isStray); // this could take a while if shutdown was not clean
 
         // Schedule the cleanup task to delete old logs
         if (scheduler != null) {
@@ -1872,21 +1904,21 @@ public class LogManager {
     }
 
     /**
-     * Returns true if the given log should not be on the current broker according to the metadata.
+     * Returns true if the given replica should not be on the current broker according to the metadata.
      *
-     * @param replicas       The replicas hosting the partition
-     * @param brokerId       The ID of the current broker.
-     * @param log            The log object to check
-     * @return true if the log should not exist on the broker, false otherwise.
+     * @param replicas         The replicas hosting the partition
+     * @param brokerId         The ID of the current broker.
+     * @param topicIdPartition The replica to check
+     * @return true if the replica should not exist on the broker, false otherwise.
      */
-    public static boolean isStrayReplica(List<Integer> replicas, int brokerId, UnifiedLog log) {
+    public static boolean isStrayReplica(List<Integer> replicas, int brokerId, TopicIdPartition topicIdPartition) {
         if (replicas.isEmpty()) {
-            LOG.info("Found stray log dir {}: the topicId {} does not exist in the metadata image.", log, log.topicId().get());
+            LOG.info("Found stray replica {}: the topicId {} does not exist in the metadata image.", topicIdPartition.topicPartition(), topicIdPartition.topicId());
             return true;
         }
         if (!replicas.contains(brokerId)) {
-            LOG.info("Found stray log dir {}: the current replica assignment {} does not contain the local brokerId {}.",
-                    log, replicas.stream().map(String::valueOf).collect(Collectors.joining(", ", "[", "]")), brokerId);
+            LOG.info("Found stray replica {}: the current replica assignment {} does not contain the local brokerId {}.",
+                    topicIdPartition, replicas.stream().map(String::valueOf).collect(Collectors.joining(", ", "[", "]")), brokerId);
             return true;
         } else {
             return false;

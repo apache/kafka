@@ -146,13 +146,13 @@ public class LogLoaderTest {
             cleanShutdownFileHandler.write(0L);
             cleanShutdownInterceptedValue.set(false);
             LogConfig defaultConfig = logManager.currentDefaultConfig();
-            logManager.loadLogs(defaultConfig, logManager.fetchTopicConfigOverrides(defaultConfig, Set.of()), l -> false);
+            logManager.loadLogs(defaultConfig, logManager.fetchTopicConfigOverrides(defaultConfig, Set.of()), tip -> false, l -> false);
             assertTrue(cleanShutdownInterceptedValue.get(), "Unexpected value intercepted for clean shutdown flag");
             assertFalse(cleanShutdownFileHandler.exists(), "Clean shutdown file must not exist after loadLogs has completed");
             // Load logs without clean shutdown file
             cleanShutdownInterceptedValue.set(true);
             defaultConfig = logManager.currentDefaultConfig();
-            logManager.loadLogs(defaultConfig, logManager.fetchTopicConfigOverrides(defaultConfig, Set.of()), l -> false);
+            logManager.loadLogs(defaultConfig, logManager.fetchTopicConfigOverrides(defaultConfig, Set.of()), tip -> false, l -> false);
             assertFalse(cleanShutdownInterceptedValue.get(), "Unexpected value intercepted for clean shutdown flag");
             assertFalse(cleanShutdownFileHandler.exists(), "Clean shutdown file must not exist after loadLogs has completed");
             // Create clean shutdown file and then simulate error while loading logs such that log loading does not complete.
@@ -166,7 +166,7 @@ public class LogLoaderTest {
 
             Callable<Void> runLoadLogs = () -> {
                 LogConfig defaultConfig = logManager.currentDefaultConfig();
-                logManager.loadLogs(defaultConfig, logManager.fetchTopicConfigOverrides(defaultConfig, Set.of()), l -> false);
+                logManager.loadLogs(defaultConfig, logManager.fetchTopicConfigOverrides(defaultConfig, Set.of()), tip -> false, l -> false);
                 return null;
             };
 
@@ -196,7 +196,7 @@ public class LogLoaderTest {
             simulateError.hasError = false;
             cleanShutdownInterceptedValue.set(true);
             LogConfig defaultConfig = logManager.currentDefaultConfig();
-            logManager.loadLogs(defaultConfig, logManager.fetchTopicConfigOverrides(defaultConfig, Set.of()), l -> false);
+            logManager.loadLogs(defaultConfig, logManager.fetchTopicConfigOverrides(defaultConfig, Set.of()), tip -> false, l -> false);
             assertFalse(cleanShutdownInterceptedValue.get(), "Unexpected value for clean shutdown flag");
             logManager.shutdown();
         }
