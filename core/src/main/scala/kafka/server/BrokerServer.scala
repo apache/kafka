@@ -434,6 +434,7 @@ class BrokerServer(
         () => shareCoordinator.shareGroupStateTopicConfigs,
         new KRaftTopicCreator(clientToControllerChannelManager,
           () => requestHeaderVersion(_.envelopeRequestHeaderVersion)),
+        () => requestHeaderVersion(_.createTopicsRequestHeaderVersion),
         time,
       )
 

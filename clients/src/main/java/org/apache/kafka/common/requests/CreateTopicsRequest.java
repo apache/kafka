@@ -36,6 +36,17 @@ public class CreateTopicsRequest extends AbstractRequest {
             this.data = data;
         }
 
+        /**
+         * @param data                 the request data
+         * @param requestHeaderVersion the latest request header version which may be used
+         */
+        public Builder(CreateTopicsRequestData data, short requestHeaderVersion) {
+            super(ApiKeys.CREATE_TOPICS,
+                ApiKeys.CREATE_TOPICS.oldestVersion(),
+                ApiKeys.CREATE_TOPICS.latestVersionForRequestHeader(requestHeaderVersion));
+            this.data = data;
+        }
+
         @Override
         public CreateTopicsRequest build(short version) {
             final List<String> topicsWithDefaults = data.topics()
