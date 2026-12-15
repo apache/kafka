@@ -250,6 +250,49 @@ public class AssignmentRefinerTest {
     }
 
     // ---------------------------------------------------------------------------------------------------------------
+    // misplacedTasks
+    // ---------------------------------------------------------------------------------------------------------------
+
+    @Test
+    public void shouldFindMisplacedTasks() {
+        // Task 1 moves from memberB to memberA, no member holds task 2, and task 3 is assigned to a member that is no
+        // longer in the group. Task 0 stays on memberA, and the stateless task is ignored.
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))),
+            "memberB", member("memberB", "processB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 1)))
+        );
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0, 1), mkTasks(STATELESS, 0)),
+            "memberB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 2)),
+            "departed", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 3))
+        );
+
+        assertEquals(
+            Map.of(STATEFUL_1, "memberA", STATEFUL_2, "memberB", STATEFUL_3, "departed"),
+            AssignmentRefinerImpl.misplacedTasks(
+                members, targetAssignment, AssignmentRefinerImpl.statefulSubtopologies(subtopologies()))
+        );
+    }
+
+    @Test
+    public void shouldFindNoMisplacedTasksWhenAllTasksAreOnTheirTargetOwner() {
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))),
+            "memberB", member("memberB", "processB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 1)))
+        );
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0)),
+            "memberB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 1))
+        );
+
+        assertEquals(
+            Map.of(),
+            AssignmentRefinerImpl.misplacedTasks(
+                members, targetAssignment, AssignmentRefinerImpl.statefulSubtopologies(subtopologies()))
+        );
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
     // indexCurrentAssignment
     // ---------------------------------------------------------------------------------------------------------------
 
@@ -2335,6 +2378,28 @@ public class AssignmentRefinerTest {
     }
 
     @Test
+    public void shouldReturnTargetAssignmentWhenNoTaskIsMisplaced() {
+        // Every stateful active task is on its target owner. Standby tasks, a leftover warm-up task and lagging
+        // offsets do not change that.
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", new TasksTuple(
+                Map.of(STATEFUL, Set.of(0)), Map.of(STATEFUL, Set.of(1)), Map.of(STATEFUL, Set.of(2)))),
+            "memberB", member("memberB", "processB", new TasksTuple(
+                Map.of(STATEFUL, Set.of(1)), Map.of(STATEFUL, Set.of(0)), Map.of()))
+        );
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", new TasksTuple(Map.of(STATEFUL, Set.of(0)), Map.of(STATEFUL, Set.of(1)), Map.of()),
+            "memberB", new TasksTuple(Map.of(STATEFUL, Set.of(1)), Map.of(STATEFUL, Set.of(0)), Map.of())
+        );
+        final Map<String, MemberTaskOffsets> taskOffsets = Map.of(
+            "memberA", offsets(Map.of(1, 0L, 2, 0L), Map.of(1, 10_000L, 2, 10_000L)),
+            "memberB", offsets(0, 0L, 10_000L)
+        );
+
+        assertSame(targetAssignment, assemble(members, targetAssignment, taskOffsets, 1));
+    }
+
+    @Test
     public void shouldKeepTheActiveWithItsCurrentOwnerAndWithholdItFromTheTargetOwner() {
         final Map<String, StreamsGroupMember> members = Map.of(
             "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))),
@@ -3238,13 +3303,13 @@ public class AssignmentRefinerTest {
     ) {
         return AssignmentRefinerImpl.analyzeTasks(
             index(members, taskOffsets),
-            targetAssignment,
+            AssignmentRefinerImpl.misplacedTasks(
+                members, targetAssignment, AssignmentRefinerImpl.statefulSubtopologies(subtopologies())),
             new AssignmentRefinerImpl.TargetStandbyHolders(
                 targetAssignment, AssignmentRefinerImpl.statefulSubtopologies(subtopologies())),
             members,
             heartbeatVersions,
-            keepActiveTasks,
-            AssignmentRefinerImpl.statefulSubtopologies(subtopologies())
+            keepActiveTasks
         );
     }
 

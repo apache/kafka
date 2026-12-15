@@ -104,6 +104,8 @@ import org.apache.kafka.test.TestUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.AdditionalAnswers;
 import org.opentest4j.AssertionFailedError;
 
@@ -808,8 +810,8 @@ public class SaslAuthenticatorTest {
         ApiVersionsRequest request = new ApiVersionsRequest.Builder().build();
         selector.send(new NetworkSend(node, request.toSend(header)));
         ByteBuffer responseBuffer = waitForResponse();
-        ResponseHeader.parse(responseBuffer, ApiKeys.API_VERSIONS.responseHeaderVersion((short) 0));
-        ApiVersionsResponse response = ApiVersionsResponse.parse(new ByteBufferAccessor(responseBuffer), (short) 0);
+        ResponseHeader.parse(responseBuffer, ApiKeys.API_VERSIONS.responseHeaderVersion(ApiVersionsRequest.FALLBACK_VERSION));
+        ApiVersionsResponse response = ApiVersionsResponse.parse(new ByteBufferAccessor(responseBuffer), ApiVersionsRequest.FALLBACK_VERSION);
         assertEquals(Errors.UNSUPPORTED_VERSION.code(), response.data().errorCode());
 
         ApiVersion apiVersion = response.data().apiKeys().find(ApiKeys.API_VERSIONS.id);
@@ -1661,6 +1663,84 @@ public class SaslAuthenticatorTest {
         }
         assertFalse(server.selector().channels().get(0).ready());
         server.verifyReauthenticationMetrics(0, 1);
+    }
+
+    /**
+     * An invalid frame sent while the close of a failed authentication is delayed is not counted as another failed
+     * authentication and keeps the close that was already delayed, so the delayed closes queued after it still
+     * happen on time.
+     */
+    @Test
+    public void testInvalidFrameWhileCloseIsDelayedDoesNotHoldUpOtherDelayedCloses() throws Exception {
+        time = new MockTime();
+        int delayMs = 5000;
+        SecurityProtocol securityProtocol = SecurityProtocol.SASL_PLAINTEXT;
+        configureMechanisms("PLAIN", Collections.singletonList("PLAIN"));
+        server = NetworkTestUtils.createEchoServer(ListenerName.forSecurityProtocol(securityProtocol), securityProtocol,
+                new TestSecurityConfig(saslServerConfigs), credentialCache, delayMs, time);
+        Map<?, ?> delayedClosingChannels = NetworkTestUtils.delayedClosingChannels(server.selector());
+
+        createClientConnection(SecurityProtocol.PLAINTEXT, "a");
+        failPlainAuthentication("a", delayedClosingChannels, 1);
+        Object a = delayedClosingChannels.keySet().iterator().next();
+        time.sleep(1);
+        selector.connect("b", new InetSocketAddress("localhost", server.port()), BUFFER_SIZE, BUFFER_SIZE,
+                NetworkTestUtils.CLIENT_INSTANCE_ID);
+        failPlainAuthentication("b", delayedClosingChannels, 2);
+        Object b = delayedClosingChannels.keySet().stream().filter(id -> !id.equals(a)).findFirst().get();
+
+        time.sleep(delayMs / 2);
+        selector.send(new NetworkSend("a", new ByteBufferSend(ByteBuffer.allocate(4).putInt(0, -1))));
+        long endMs = System.currentTimeMillis() + 500;
+        while (System.currentTimeMillis() < endMs)
+            selector.poll(50);
+        server.verifyAuthenticationMetrics(0, 2);
+
+        time.sleep(delayMs / 2 + 100);
+        TestUtils.waitForCondition(() -> !delayedClosingChannels.containsKey(b),
+                "The delayed close of the second failed authentication did not happen on time");
+        assertFalse(delayedClosingChannels.containsKey(a));
+    }
+
+    /**
+     * A receive with an invalid size can't be read any further, so the channel is not read again while its close is
+     * delayed, even though the client sends more data, and it is still closed when the delay ends.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testInvalidReceiveSizeStopsReadingWhileCloseIsDelayed(boolean afterFailedAuthentication) throws Exception {
+        String node = "0";
+        SecurityProtocol securityProtocol = SecurityProtocol.SASL_PLAINTEXT;
+        configureMechanisms("PLAIN", Collections.singletonList("PLAIN"));
+        server = NetworkTestUtils.createEchoServer(ListenerName.forSecurityProtocol(securityProtocol), securityProtocol,
+                new TestSecurityConfig(saslServerConfigs), credentialCache, (int) TimeUnit.SECONDS.toMillis(1), time);
+
+        createClientConnection(SecurityProtocol.PLAINTEXT, node);
+        NetworkTestUtils.waitForChannelReady(selector, node);
+        if (afterFailedAuthentication)
+            failPlainAuthentication(node, NetworkTestUtils.delayedClosingChannels(server.selector()), 1);
+        double selectsBefore = server.metricValue("select-total");
+        selector.send(new NetworkSend(node, new ByteBufferSend(ByteBuffer.allocate(5).putInt(0, -1))));
+        TestUtils.waitForCondition(() -> {
+            selector.poll(50);
+            return server.selector().channels().isEmpty();
+        }, "Timeout waiting for the server to close the channel");
+
+        double selects = server.metricValue("select-total") - selectsBefore;
+        assertTrue(selects < 1000, "The server selected " + selects + " times before closing the channel");
+    }
+
+    private void failPlainAuthentication(String node, Map<?, ?> delayedClosingChannels, int expectedDelayedCloses)
+            throws Exception {
+        sendHandshakeRequestReceiveResponse(node, ApiKeys.SASL_HANDSHAKE.latestVersion());
+        SaslAuthenticateRequest request = new SaslAuthenticateRequest.Builder(new SaslAuthenticateRequestData()
+                .setAuthBytes(Utils.utf8("\u0000" + TestJaasConfig.USERNAME + "\u0000invalidpassword"))).build();
+        RequestHeader header = new RequestHeader(ApiKeys.SASL_AUTHENTICATE, request.version(), "someclient", nextCorrelationId++);
+        selector.send(new NetworkSend(node, request.toSend(header)));
+        TestUtils.waitForCondition(() -> {
+            selector.poll(50);
+            return delayedClosingChannels.size() == expectedDelayedCloses;
+        }, "Timeout waiting for the authentication to fail");
     }
 
     @Test

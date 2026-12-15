@@ -889,6 +889,49 @@ public class RequestResponseTest {
     }
 
     @Test
+    public void testInvalidApiVersionsClientFrameworkInformationRequest() {
+        testInvalidClientFrameworkInformationCase("java@apache_kafka", "0.0.0-SNAPSHOT", "0.0.0");
+        testInvalidClientFrameworkInformationCase("apache-kafka-java", "0.0.0@java", "0.0.0");
+        testInvalidClientFrameworkInformationCase("-apache-kafka-java", "0.0.0", "0.0.0");
+        testInvalidClientFrameworkInformationCase("apache-kafka-java.", "0.0.0", "0.0.0");
+        testInvalidClientFrameworkInformationCase("apache-kafka-java", "0.0.0", "id@host");
+    }
+
+    private void testInvalidClientFrameworkInformationCase(String name, String version, String id) {
+        ApiVersionsRequest request = new ApiVersionsRequest(new ApiVersionsRequestData()
+            .setClientFrameworkName(name)
+            .setClientFrameworkVersion(version)
+            .setClientFrameworkId(id),
+            API_VERSIONS.latestVersion()
+        );
+        assertFalse(request.isValid());
+    }
+
+    @Test
+    public void testApiVersionsRequestWithClientFrameworkInformation() {
+        final String frameworkName = "A";
+        final String frameworkVersion = "B";
+        for (short version : API_VERSIONS.allVersions()) {
+            ApiVersionsRequestData data = new ApiVersionsRequestData()
+                .setClientFrameworkName(frameworkName)
+                .setClientFrameworkVersion(frameworkVersion);
+            ApiVersionsRequest request = new ApiVersionsRequest.Builder(data, version, version).build(version);
+            ByteBufferAccessor readable = request.serialize();
+            ApiVersionsRequest deserialized = ApiVersionsRequest.parse(readable, version);
+            // Client framework information fields are tagged v6+ and ignorable so are dropped on older versions
+            if (version >= 6) {
+                assertEquals(frameworkName, deserialized.data().clientFrameworkName());
+                assertEquals(frameworkVersion, deserialized.data().clientFrameworkVersion());
+                assertNull(deserialized.data().clientFrameworkId());
+            } else {
+                assertNull(deserialized.data().clientFrameworkName());
+                assertNull(deserialized.data().clientFrameworkVersion());
+                assertNull(deserialized.data().clientFrameworkId());
+            }
+        }
+    }
+
+    @Test
     public void testApiVersionResponseWithUnsupportedError() {
         for (short version : API_VERSIONS.allVersions()) {
             ApiVersionsRequest request = new ApiVersionsRequest.Builder().build(version);
@@ -954,7 +997,7 @@ public class RequestResponseTest {
     @Test
     public void testApiVersionResponseParsingFallback() {
         for (short version : API_VERSIONS.allVersions()) {
-            ByteBufferAccessor readable = defaultApiVersionsResponse().serialize((short) 0);
+            ByteBufferAccessor readable = defaultApiVersionsResponse().serialize(ApiVersionsRequest.FALLBACK_VERSION);
             ApiVersionsResponse response = ApiVersionsResponse.parse(readable, version);
             assertEquals(Errors.NONE.code(), response.data().errorCode());
         }
@@ -1556,14 +1599,14 @@ public class RequestResponseTest {
     private ShareAcknowledgeRequest createShareAcknowledgeRequest(short version) {
         ShareAcknowledgeRequestData data = new ShareAcknowledgeRequestData()
                 .setMemberId(Uuid.randomUuid().toString())
-                .setTopics(new ShareAcknowledgeRequestData.AcknowledgeTopicCollection(List.of(new ShareAcknowledgeRequestData.AcknowledgeTopic()
+                .setTopics(List.of(new ShareAcknowledgeRequestData.AcknowledgeTopic()
                         .setTopicId(Uuid.randomUuid())
-                        .setPartitions(new ShareAcknowledgeRequestData.AcknowledgePartitionCollection(List.of(new ShareAcknowledgeRequestData.AcknowledgePartition()
+                        .setPartitions(List.of(new ShareAcknowledgeRequestData.AcknowledgePartition()
                                 .setPartitionIndex(0)
                                 .setAcknowledgementBatches(singletonList(new ShareAcknowledgeRequestData.AcknowledgementBatch()
                                         .setFirstOffset(0)
                                         .setLastOffset(0)
-                                        .setAcknowledgeTypes(Collections.singletonList((byte) 0))))))))));
+                                        .setAcknowledgeTypes(Collections.singletonList((byte) 0))))))));
         return new ShareAcknowledgeRequest.Builder(data).build(version);
     }
 

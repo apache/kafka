@@ -93,7 +93,7 @@ public class PartitionGrouper {
                     changelogPartitionGroup.add(new TopicPartition(topic, partitionId));
                 }
 
-                final TaskId taskId = new TaskId(subtopology.nodeGroupId, partitionId, subtopology.namedTopology);
+                final TaskId taskId = new TaskId(subtopology.nodeGroupId, partitionId);
                 sourcePartitionGroups.put(taskId, Collections.unmodifiableSet(sourcePartitionGroup));
                 changelogPartitionGroups.put(taskId, Collections.unmodifiableSet(changelogPartitionGroup));
             }

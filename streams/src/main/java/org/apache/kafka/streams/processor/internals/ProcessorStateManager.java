@@ -208,12 +208,8 @@ public class ProcessorStateManager implements StateManager {
     private Logger log;
     private Task.State taskState;
 
-    public static String storeChangelogTopic(final String prefix, final String storeName, final String namedTopology) {
-        if (namedTopology == null) {
-            return prefix + "-" + storeName + STATE_CHANGELOG_TOPIC_SUFFIX;
-        } else {
-            return prefix + "-" + namedTopology + "-" + storeName + STATE_CHANGELOG_TOPIC_SUFFIX;
-        }
+    public static String storeChangelogTopic(final String prefix, final String storeName) {
+        return prefix + "-" + storeName + STATE_CHANGELOG_TOPIC_SUFFIX;
     }
 
     /**

@@ -154,6 +154,8 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
      *     to Long.MAX_VALUE, as there's no need to send a heartbeat.</li>
      *     <li>If the member cannot send a heartbeat due to either exponential backoff, it will
      *     return the remaining time left on the backoff timer.</li>
+     *     <li>If a heartbeat request is in flight and the heartbeat timer has expired, it will
+     *     return the retry backoff.</li>
      *     <li>If the member's heartbeat timer has not expired, It will return the remaining time
      *     left on the heartbeat timer.</li>
      *     <li>If the member can send a heartbeat, the timer is set to the current heartbeat interval.</li>
@@ -186,9 +188,15 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
             return new NetworkClientDelegate.PollResult(heartbeatRequestState.heartbeatIntervalMs(), Collections.singletonList(leaveHeartbeat));
         }
 
-        // Case 1: The member state is LEAVING - if the member is a share consumer, we should immediately send leave;
-        // if the member is an async consumer, this will also depend on leavingGroupOperation.
-        boolean heartbeatNow = shouldSendLeaveHeartbeatNow() ||
+        boolean isMemberInLeaving = membershipManager().state() == MemberState.LEAVING;
+        if (isMemberInLeaving && membershipManager().shouldSkipLeaveHeartbeat()) {
+            logOnSkipLeaveHeartbeat();
+            membershipManager().onHeartbeatRequestSkipped();
+            return EMPTY;
+        }
+
+        // Case 1: The member state is LEAVING.
+        boolean heartbeatNow = isMemberInLeaving ||
             // Case 2: The member state indicates it should send a heartbeat without waiting for the interval,
             // and there is no heartbeat request currently in-flight
             (membershipManager().shouldHeartbeatNow() && !heartbeatRequestState.requestInFlight());
@@ -207,10 +215,9 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
      */
     public abstract AbstractMembershipManager<R, ?> membershipManager();
 
-    /**
-     * @return the member should send leave heartbeat immediately or not
-     */
-    protected abstract boolean shouldSendLeaveHeartbeatNow();
+    protected void logOnSkipLeaveHeartbeat() {
+        // No-op
+    }
 
     /**
      * Generate a heartbeat request to leave the group if the state is still LEAVING when this is
@@ -232,8 +239,12 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
     @Override
     public PollResult pollOnClose(long currentTimeMs) {
         if (membershipManager().isLeavingGroup()) {
-            NetworkClientDelegate.UnsentRequest request = makeHeartbeatRequest(currentTimeMs, true);
-            return new NetworkClientDelegate.PollResult(heartbeatRequestState.heartbeatIntervalMs(), Collections.singletonList(request));
+            if (!membershipManager().shouldSkipLeaveHeartbeat()) {
+                NetworkClientDelegate.UnsentRequest request = makeHeartbeatRequest(currentTimeMs, true);
+                return new NetworkClientDelegate.PollResult(heartbeatRequestState.heartbeatIntervalMs(), Collections.singletonList(request));
+            }
+            logOnSkipLeaveHeartbeat();
+            return EMPTY;
         }
         return EMPTY;
     }

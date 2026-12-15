@@ -226,7 +226,7 @@ class KafkaConfigTest {
     props.setProperty(SocketServerConfigs.LISTENERS_CONFIG, s"PLAINTEXT://$hostName:$brokerProt")
     val serverConfig = KafkaConfig.fromProps(props)
 
-    val endpoints = serverConfig.effectiveAdvertisedBrokerListeners
+    val endpoints = serverConfig.effectiveAdvertisedBrokerListeners.asScala
     assertEquals(1, endpoints.size)
     val endpoint = endpoints.find(_.securityProtocol == SecurityProtocol.PLAINTEXT).get
     assertEquals(endpoint.host, hostName)
@@ -242,7 +242,7 @@ class KafkaConfigTest {
     props.setProperty(SocketServerConfigs.ADVERTISED_LISTENERS_CONFIG, s"PLAINTEXT://$advertisedHostName:$advertisedPort")
 
     val serverConfig = KafkaConfig.fromProps(props)
-    val endpoints = serverConfig.effectiveAdvertisedBrokerListeners
+    val endpoints = serverConfig.effectiveAdvertisedBrokerListeners.asScala
     val endpoint = endpoints.find(_.securityProtocol == SecurityProtocol.PLAINTEXT).get
 
     assertEquals(endpoint.host, advertisedHostName)
@@ -394,7 +394,7 @@ class KafkaConfigTest {
     val config = KafkaConfig.fromProps(props)
     assertEquals(
       Seq(new Endpoint("CONTROLLER", SecurityProtocol.PLAINTEXT, "lb1.example.com", 9000)),
-      config.effectiveAdvertisedControllerListeners
+      config.effectiveAdvertisedControllerListeners.asScala
     )
   }
 
@@ -410,7 +410,7 @@ class KafkaConfigTest {
     val config = KafkaConfig.fromProps(props)
     assertEquals(
       Seq(new Endpoint("CONTROLLER", SecurityProtocol.PLAINTEXT, "lb1.example.com", 9092)),
-      config.effectiveAdvertisedControllerListeners
+      config.effectiveAdvertisedControllerListeners.asScala
     )
   }
 
@@ -426,7 +426,7 @@ class KafkaConfigTest {
     val config = KafkaConfig.fromProps(props)
     assertEquals(
       Seq(new Endpoint("CONTROLLER", SecurityProtocol.PLAINTEXT, null, 9093)),
-      config.effectiveAdvertisedControllerListeners
+      config.effectiveAdvertisedControllerListeners.asScala
     )
   }
 
@@ -446,7 +446,7 @@ class KafkaConfigTest {
         new Endpoint("CONTROLLER", SecurityProtocol.PLAINTEXT, "lb1.example.com", 9000),
         new Endpoint("CONTROLLER_NEW", SecurityProtocol.PLAINTEXT, null, 9094)
       ),
-      config.effectiveAdvertisedControllerListeners
+      config.effectiveAdvertisedControllerListeners.asScala
     )
   }
 
@@ -576,8 +576,8 @@ class KafkaConfigTest {
       new Endpoint("CLIENT", SecurityProtocol.SSL, "localhost", 9091),
       new Endpoint("REPLICATION", SecurityProtocol.SSL, "localhost", 9092),
       new Endpoint("INTERNAL", SecurityProtocol.PLAINTEXT, "localhost", 9093))
-    assertEquals(expectedListeners, config.listeners)
-    assertEquals(expectedListeners, config.effectiveAdvertisedBrokerListeners)
+    assertEquals(expectedListeners, config.listeners.asScala)
+    assertEquals(expectedListeners, config.effectiveAdvertisedBrokerListeners.asScala)
     val expectedSecurityProtocolMap = util.Map.of(
       new ListenerName("CLIENT"), SecurityProtocol.SSL,
       new ListenerName("REPLICATION"), SecurityProtocol.SSL,
@@ -605,13 +605,13 @@ class KafkaConfigTest {
       new Endpoint("EXTERNAL", SecurityProtocol.SSL, "localhost", 9091),
       new Endpoint("INTERNAL", SecurityProtocol.PLAINTEXT, "localhost", 9093)
     )
-    assertEquals(expectedListeners, config.listeners)
+    assertEquals(expectedListeners, config.listeners.asScala)
 
     val expectedAdvertisedListeners = Seq(
       new Endpoint("EXTERNAL", SecurityProtocol.SSL, "lb1.example.com", 9000),
       new Endpoint("INTERNAL", SecurityProtocol.PLAINTEXT, "host1", 9093)
     )
-    assertEquals(expectedAdvertisedListeners, config.effectiveAdvertisedBrokerListeners)
+    assertEquals(expectedAdvertisedListeners, config.effectiveAdvertisedBrokerListeners.asScala)
 
     val expectedSecurityProtocolMap = util.Map.of(
       new ListenerName("EXTERNAL"), SecurityProtocol.SSL,
@@ -696,9 +696,9 @@ class KafkaConfigTest {
     props.setProperty(SocketServerConfigs.LISTENER_SECURITY_PROTOCOL_MAP_CONFIG, "PLAINTEXT:PLAINTEXT,SSL:SSL,CONTROLLER:PLAINTEXT")
     val config = KafkaConfig.fromProps(props)
     assertEndpointsEqual(new Endpoint("SSL", SecurityProtocol.SSL, "localhost", 9092),
-      config.listeners.find(_.listener == "SSL").getOrElse(fail("SSL endpoint not found")))
+      config.listeners.asScala.find(_.listener == "SSL").getOrElse(fail("SSL endpoint not found")))
     assertEndpointsEqual( new Endpoint("PLAINTEXT", SecurityProtocol.PLAINTEXT, "localhost", 9091),
-      config.listeners.find(_.listener == "PLAINTEXT").getOrElse(fail("PLAINTEXT endpoint not found")))
+      config.listeners.asScala.find(_.listener == "PLAINTEXT").getOrElse(fail("PLAINTEXT endpoint not found")))
   }
 
   private def assertEndpointsEqual(expected: Endpoint, actual: Endpoint): Unit = {
@@ -722,9 +722,9 @@ class KafkaConfigTest {
 
     // configuration with no listeners
     val conf = KafkaConfig.fromProps(props)
-    assertEquals(listenerListToEndPoints(util.List.of("PLAINTEXT://:9092")).asScala, conf.listeners)
-    assertNull(conf.listeners.find(_.securityProtocol == SecurityProtocol.PLAINTEXT).get.host)
-    assertEquals(listenerListToEndPoints(util.List.of("PLAINTEXT://:9092")).asScala, conf.effectiveAdvertisedBrokerListeners)
+    assertEquals(listenerListToEndPoints(util.List.of("PLAINTEXT://:9092")), conf.listeners)
+    assertNull(conf.listeners.asScala.find(_.securityProtocol == SecurityProtocol.PLAINTEXT).get.host)
+    assertEquals(listenerListToEndPoints(util.List.of("PLAINTEXT://:9092")), conf.effectiveAdvertisedBrokerListeners)
   }
 
   private def isValidKafkaConfig(props: Properties): Boolean = {
@@ -1355,7 +1355,7 @@ class KafkaConfigTest {
     val config = KafkaConfig.fromProps(defaults)
     assertEquals(1, config.brokerId)
     assertEndpointsEqual(new Endpoint("PLAINTEXT", SecurityProtocol.PLAINTEXT, "127.0.0.1", 1122),
-      config.effectiveAdvertisedBrokerListeners.head)
+      config.effectiveAdvertisedBrokerListeners.get(0))
     assertEquals(util.Map.of("127.0.0.1", 2, "127.0.0.2", 3), config.maxConnectionsPerIpOverrides)
     assertEquals(util.List.of("/tmp1", "/tmp2"), config.logDirs)
     assertEquals(12 * 60L * 1000L * 60, config.logRollTimeMillis)
