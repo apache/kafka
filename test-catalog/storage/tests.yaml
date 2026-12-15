@@ -87,9 +87,14 @@ org.apache.kafka.server.log.remote.metadata.storage.TopicBasedRemoteLogMetadataM
 org.apache.kafka.server.log.remote.metadata.storage.TopicBasedRemoteLogMetadataManagerRestartTest:
 - testRLMMAPIsAfterRestart
 org.apache.kafka.server.log.remote.metadata.storage.TopicBasedRemoteLogMetadataManagerTest:
+- testCloseBeforeOnBrokerReady
+- testCloseDoesNotBlockOnDataPlaneReadLock
+- testCloseWakesRetrySleepWithoutExit
+- testCloseWhenPartitionerFactoryThrows
 - testDoesTopicExist
 - testDoesTopicExistWithAdminClientExecutionError
 - testInitializationFailure
+- testInitializationFailureDoesNotDeadlockOnClose
 - testNewPartitionUpdates
 - testRemoteLogMetadataTopicWithCustomMinIsr
 - testRemoteLogMetadataTopicWithDefaultMinIsr

@@ -370,6 +370,14 @@ org.apache.kafka.server.KRaftTopicCreatorTest:
 - testTimeoutException
 - testUnexpectedResponseType
 - testVersionMismatchException
+org.apache.kafka.server.KafkaRaftManagerTest:
+- testConstructorReleasesLockOnFailure
+- testConstructorReleasesResourcesWhenRaftClientCreationFails
+- testFailedConstructionKeepsExistingLock
+- testLogDirLockWhenBrokerOnlyWithSeparateMetadataDir
+- testLogDirLockWhenControllerOnly
+- testNodeIdPresent
+- testRaftManagerRegistersSslChannelBuilderForReconfiguration
 org.apache.kafka.server.LogManagerIntegrationTest:
 - testIOExceptionOnLogSegmentCloseResultsInRecovery
 - testRestartBrokerNoErrorIfMissingPartitionMetadata

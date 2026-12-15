@@ -1030,11 +1030,6 @@ kafka.network.SocketServerTest:
 - testUnmuteChannelWithBufferedReceives
 - testZeroMaxConnectionsPerIp
 - tooBigRequestIsRejected
-kafka.raft.RaftManagerTest:
-- testLogDirLockWhenBrokerOnlyWithSeparateMetadataDir
-- testLogDirLockWhenControllerOnly
-- testNodeIdPresent
-- testRaftManagerRegistersSslChannelBuilderForReconfiguration
 kafka.server.AbstractFetcherManagerTest:
 - testAddAndRemovePartition
 - testDeadThreadCountMetric
@@ -1469,6 +1464,7 @@ kafka.server.DynamicBrokerConfigTest:
 - testEnableFollowerFetchLastTieredOffset
 - testImproperConfigsAreRemoved
 - testIsolatedControllerAuthorizerConfig
+- testKafkaConfigForwardsReconfigurablesToDynamicConfig
 - testMetricReportersAreConfiguredWithBothIdConfigs
 - testReconfigurableValidation
 - testRemoteLogDynamicThreadPoolWithInvalidValues
