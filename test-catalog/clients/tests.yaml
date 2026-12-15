@@ -1343,8 +1343,11 @@ org.apache.kafka.clients.consumer.internals.AsyncKafkaConsumerTest:
 - testPauseFlagPreservedForRetainedPartitionAcrossRebalance
 - testPollDoesNotAddNewAsyncPollEventWhenOneIsAlreadyInFlight
 - testPollDoesNotWaitForReconciliationCheckIfNoPendingReconciliation
+- testPollResetsPollTimerWhenCompletedPollEventIsKept
+- testPollResetsPollTimerWhenCompletedPollEventIsKeptOnLaterPass
 - testPollSurfacesInflightPollErrorAndResumes
 - testPollThrowsInterruptExceptionIfInterrupted
+- testPollTimerDoesNotExpireWhenPollKeepsCompletedPollEvent
 - testPollWaitsForReconciliationCheckComplete
 - testPollWithManualAssignmentDoesNotBusyLoop
 - testProcessBackgroundEventsTimesOut
@@ -3130,6 +3133,9 @@ org.apache.kafka.clients.consumer.internals.events.ApplicationEventProcessorTest
 - testRefreshCommittedOffsetsNotCalledIfNoGroupId
 - testRefreshCommittedOffsetsShouldNotResetIfFailedWithTimeout
 - testResetOffsetEvent
+- testResetPollTimerEvent
+- testResetPollTimerEventForStreams
+- testResetPollTimerEventWithoutGroupId
 - testSeekUnvalidatedEvent
 - testSeekUnvalidatedEventWithException
 - testSharePollEventCallsShareManagers
