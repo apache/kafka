@@ -61,6 +61,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
@@ -109,7 +110,8 @@ public class KafkaNetworkChannelTest {
         ListenerName.normalised("NAME"),
         client,
         requestTimeoutMs,
-        "test-raft"
+        "test-raft",
+        true
     );
 
     private Node nodeWithId(boolean withId) {
@@ -238,6 +240,38 @@ public class KafkaNetworkChannelTest {
         for (ApiKeys apiKey : RAFT_APIS) {
             client.prepareUnsupportedVersionResponse(request -> request.apiKey() == apiKey);
             sendAndAssertErrorResponse(apiKey, destinationNode, Errors.UNSUPPORTED_VERSION);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testLatestRequestVersionsFollowEnableUnstableLastVersion(boolean enableUnstableLastVersion) {
+        KafkaNetworkChannel networkChannel = new KafkaNetworkChannel(
+            time,
+            ListenerName.normalised("NAME"),
+            client,
+            requestTimeoutMs,
+            "test-raft",
+            enableUnstableLastVersion
+        );
+        Node destination = nodeWithId(true);
+
+        for (ApiKeys apiKey : RAFT_APIS) {
+            List<Short> sentVersions = new ArrayList<>();
+            client.prepareResponseFrom(
+                request -> sentVersions.add(request.version()),
+                buildResponse(buildTestErrorResponse(apiKey, Errors.NONE)),
+                destination
+            );
+            networkChannel.send(new RaftRequest.Outbound(
+                networkChannel.newCorrelationId(),
+                buildTestRequest(apiKey),
+                destination,
+                time.milliseconds()
+            ));
+            networkChannel.pollOnce();
+
+            assertEquals(List.of(apiKey.latestVersion(enableUnstableLastVersion)), sentVersions);
         }
     }
 
