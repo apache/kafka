@@ -237,6 +237,7 @@ org.apache.kafka.clients.admin.KafkaAdminClientConsumerGroupTest:
 - testDeleteMultipleConsumerGroupsWithOlderBroker
 - testDescribeClassicGroups
 - testDescribeClassicGroupsWithAuthorizedOperationsOmitted
+- testDescribeClassicGroupsWithMalformedAssignment
 - testDescribeConsumerGroupNumRetries
 - testDescribeConsumerGroupRetryBackoff
 - testDescribeConsumerGroups
@@ -658,6 +659,8 @@ org.apache.kafka.clients.admin.internals.DeleteShareGroupsHandlerTest:
 - testSuccessfulHandleResponse
 - testUnmappedHandleResponse
 org.apache.kafka.clients.admin.internals.DescribeConsumerGroupsHandlerTest:
+- bogus
+- missing
 - testBuildRequestWithMultipleGroupTypes
 - testFailedHandleClassicGroupResponse
 - testFailedHandleConsumerGroupResponse
@@ -668,6 +671,8 @@ org.apache.kafka.clients.admin.internals.DescribeConsumerGroupsHandlerTest:
 - testSuccessfulHandleConsumerGroupResponse
 - testUnmappedHandleClassicGroupResponse
 - testUnmappedHandleConsumerGroupResponse
+- truncated
+- unsupported
 org.apache.kafka.clients.admin.internals.DescribeProducersHandlerTest:
 - testAuthorizationFailure
 - testBrokerIdNotSetInOptions
@@ -1166,6 +1171,12 @@ org.apache.kafka.clients.consumer.internals.AbstractCoordinatorTest:
 - testAuthenticationErrorInHeartbeatThreadTriggersRejoin
 - testBackoffAndRetryUponRetriableError
 - testCoordinatorDiscoveryExponentialBackoff
+- testCoordinatorLookupBackoffGrowsWhileCoordinatorConnectionFailsAndResetsOnResponse
+- testEnsureCoordinatorReadyTimesOutWithinLookupBackoff
+- testEnsureCoordinatorReadyWaitsOutLookupBackoff
+- testFailedCoordinatorLookupDoesNotHoldBackLookupInNextCall
+- testFirstCoordinatorDisconnectAfterResponseDoesNotHoldBackLookup
+- testFurtherFailedConnectionNeverShortensLookupBackoff
 - testGroupMaxSizeExceptionIsFatal
 - testHandleLeaveGroupResponseWithEmptyMemberResponse
 - testHandleLeaveGroupResponseWithException
@@ -1177,6 +1188,7 @@ org.apache.kafka.clients.consumer.internals.AbstractCoordinatorTest:
 - testHeartbeatRebalanceInProgressResponseDuringRebalancing
 - testHeartbeatRequestWithFencedInstanceIdException
 - testHeartbeatSentWhenCompletingRebalance
+- testHeartbeatThreadHoldsBackCoordinatorLookupAfterRepeatedFailedConnections
 - testHeartbeatUnknownMemberResponseWithOldGeneration
 - testJoinGroupProtocolTypeAndName
 - testJoinGroupRequestMaxTimeout
@@ -1190,6 +1202,8 @@ org.apache.kafka.clients.consumer.internals.AbstractCoordinatorTest:
 - testLeaveGroupSentWithGroupInstanceIdUnSet
 - testLeaveGroupSentWithGroupInstanceIdUnSetAndDifferentGroupMembershipOperation
 - testLookupCoordinator
+- testLookupCoordinatorIsNotHeldBack
+- testLookupSentByAnotherCallerIsClearedWhileCoordinatorLookupIsHeldBack
 - testMetrics
 - testNoGenerationWillNotTriggerProtocolNameCheck
 - testNoWakeupFromAsyncCoordinatorReadyOnRetriableError
@@ -1212,6 +1226,7 @@ org.apache.kafka.clients.consumer.internals.AbstractCoordinatorTest:
 - testWakeupAfterSyncGroupSentExternalCompletion
 - testWakeupFromEnsureCoordinatorReady
 - testWakeupInOnJoinComplete
+- testWakeupWhileCoordinatorLookupIsHeldBack
 org.apache.kafka.clients.consumer.internals.AbstractPartitionAssignorTest:
 - testMemberInfoSortingSomeGroupInstanceId
 - testMemberInfoSortingWithAllGroupInstanceId
@@ -3641,6 +3656,9 @@ org.apache.kafka.clients.producer.internals.TransactionManagerTest:
 - testCommitTransactionWithInFlightProduceRequest
 - testCommitTransactionWithUnsentProduceRequest
 - testCommitWithTopicAuthorizationFailureInAddPartitionsInFlight
+- testCoordinatorLookupBackoffResetsWhenCoordinatorResponds
+- testCoordinatorLookupBacksOffExponentiallyWhileCoordinatorConnectionFails
+- testCoordinatorLookupBacksOffWhileCoordinatorDropsRequests
 - testCoordinatorNotAvailable
 - testDefaultSequenceNumber
 - testDisallowCommitOnProduceFailure
@@ -3666,6 +3684,7 @@ org.apache.kafka.clients.producer.internals.TransactionManagerTest:
 - testForegroundInvalidStateTransitionIsRecoverable
 - testGroupAuthorizationFailureInFindCoordinator
 - testGroupAuthorizationFailureInTxnOffsetCommit
+- testGroupCoordinatorLookupBacksOffWhileGroupCoordinatorConnectionFails
 - testGroupMetadataMismatchErrorInTxnOffsetCommit
 - testHandlingOfCoordinatorLoadingErrorOnTxnOffsetCommit
 - testHandlingOfInvalidProducerEpochErrorOnTxnOffsetCommit
@@ -3735,6 +3754,7 @@ org.apache.kafka.clients.producer.internals.TransactionManagerTest:
 - testSendOffsetWithGroupMetadataFailAsAutoDowngradeTxnCommitNotEnabled
 - testSendOffsetsWithGroupMetadata
 - testSenderShutdownWithPendingTransactions
+- testSenderWaitsForHeldBackCoordinatorLookupWhileBatchWaitsForPartitionToBeAdded
 - testSequenceNumberOverflow
 - testSplitBatchKeepsBatchesCompletedAheadOfItInBrokerDeduplicationWindow
 - testSplitOfBatchBehindOldestInflightBatchIsNotCountedTwiceInBrokerDeduplicationWindow
