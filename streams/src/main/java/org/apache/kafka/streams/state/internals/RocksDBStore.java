@@ -111,6 +111,8 @@ public class RocksDBStore implements KeyValueStore<Bytes, byte[]>, BatchWritingS
     private static final long BLOCK_SIZE = 4096L;
     private static final int MAX_WRITE_BUFFERS = 3;
     static final String DB_FILE_DIR = "rocksdb";
+    private static final String NUM_ENTRIES_ACTIVE_MEMTABLE = "rocksdb.num-entries-active-mem-table";
+    private static final String NUM_ENTRIES_IMMUTABLE_MEMTABLES = "rocksdb.num-entries-imm-mem-tables";
 
     final String name;
     private final String parentDir;
@@ -127,7 +129,8 @@ public class RocksDBStore implements KeyValueStore<Bytes, byte[]>, BatchWritingS
     boolean isTransactional;
     // Under EOS without transactional stores, a store flushed while open carries an "open" status marker,
     // so a crash wipes it anyway and flushing on commit would only turn more crashes into a full restore.
-    private volatile boolean skipFlushOnCommit;
+    // Set once in openDB() from configs that do not change while the application runs.
+    private boolean skipFlushOnCommit;
 
     // the following option objects will be created in openDB and closed in the close() method
     private RocksDBGenericOptionsToDbOptionsColumnFamilyOptionsAdapter userSpecifiedOptions;
@@ -941,27 +944,32 @@ public class RocksDBStore implements KeyValueStore<Bytes, byte[]>, BatchWritingS
      *
      * @return whether a flush ran
      */
-    public synchronized boolean flushIfDirty() {
-        if (db == null || skipFlushOnCommit) {
+    public boolean flushIfDirty() {
+        if (skipFlushOnCommit) {
             return false;
         }
-        try {
-            final List<ColumnFamilyHandle> dataColumnFamilies = cfAccessor.dataColumnFamilies();
-            long unflushed = 0;
-            for (final ColumnFamilyHandle columnFamily : dataColumnFamilies) {
-                unflushed += db.getLongProperty(columnFamily, "rocksdb.num-entries-active-mem-table")
-                    + db.getLongProperty(columnFamily, "rocksdb.num-entries-imm-mem-tables");
-            }
-            if (unflushed == 0) {
+        synchronized (this) {
+            if (db == null) {
                 return false;
             }
-            // a manual atomic flush covers only the listed column families
-            final List<ColumnFamilyHandle> toFlush = new ArrayList<>(dataColumnFamilies);
-            toFlush.add(cfAccessor.offsetsColumnFamily());
-            dbAccessor.flush(toFlush.toArray(new ColumnFamilyHandle[0]));
-            return true;
-        } catch (final RocksDBException e) {
-            throw new ProcessorStateException("Error while flushing store " + name, e);
+            try {
+                final List<ColumnFamilyHandle> dataColumnFamilies = cfAccessor.dataColumnFamilies();
+                long unflushed = 0;
+                for (final ColumnFamilyHandle columnFamily : dataColumnFamilies) {
+                    unflushed += db.getLongProperty(columnFamily, NUM_ENTRIES_ACTIVE_MEMTABLE)
+                        + db.getLongProperty(columnFamily, NUM_ENTRIES_IMMUTABLE_MEMTABLES);
+                }
+                if (unflushed == 0) {
+                    return false;
+                }
+                // a manual atomic flush covers only the listed column families
+                final List<ColumnFamilyHandle> toFlush = new ArrayList<>(dataColumnFamilies);
+                toFlush.add(cfAccessor.offsetsColumnFamily());
+                dbAccessor.flush(toFlush.toArray(new ColumnFamilyHandle[0]));
+                return true;
+            } catch (final RocksDBException e) {
+                throw new ProcessorStateException("Error while flushing store " + name, e);
+            }
         }
     }
 
