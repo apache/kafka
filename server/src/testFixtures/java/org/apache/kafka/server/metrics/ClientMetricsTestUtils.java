@@ -139,7 +139,10 @@ public class ClientMetricsTestUtils {
             clientInstanceIds.add(payload.clientInstanceId());
         }
     }
-    
+
+    /**
+     * Receiver which reads a part of the payload and then fails, to mimic a failure in the middle of an export.
+     */
     @SuppressWarnings("removal")
     public static class FailingClientMetricsReceiver implements ClientTelemetryReceiver {
         public int exportMetricsInvokedCount = 0;
@@ -147,16 +150,21 @@ public class ClientMetricsTestUtils {
         @Override
         public void exportMetrics(AuthorizableRequestContext context, ClientTelemetryPayload payload) {
             exportMetricsInvokedCount += 1;
+            payload.data().get();
             throw new RuntimeException("test receiver failure");
         }
     }
 
+    /**
+     * Exporter which reads a part of the payload and then fails, to mimic a failure in the middle of an export.
+     */
     public static class FailingClientTelemetryExporter implements ClientTelemetryExporter {
         public int exportMetricsInvokedCount = 0;
 
         @Override
         public void exportMetrics(ClientTelemetryContext context, ClientTelemetryPayload payload) {
             exportMetricsInvokedCount += 1;
+            payload.data().get();
             throw new RuntimeException("test exporter failure");
         }
     }

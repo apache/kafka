@@ -19,6 +19,7 @@ package org.apache.kafka.server.metrics;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.requests.PushTelemetryRequest;
 import org.apache.kafka.common.requests.RequestContext;
+import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.server.telemetry.ClientTelemetryExporter;
 import org.apache.kafka.server.telemetry.ClientTelemetryReceiver;
 
@@ -27,23 +28,36 @@ import org.slf4j.LoggerFactory;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Plugin to register client telemetry receivers/exporters and export metrics. This class is used by the Kafka
  * server to export client metrics to the registered receivers and exporters, supporting both the deprecated
  * {@link ClientTelemetryReceiver} and the new {@link ClientTelemetryExporter} interfaces.
  */
-@SuppressWarnings({"deprecation", "overloads", "removal"})
+@SuppressWarnings({"overloads", "removal"})
 public class ClientTelemetryExporterPlugin {
 
     private static final Logger log = LoggerFactory.getLogger(ClientTelemetryExporterPlugin.class);
+    // Visible for testing
+    static final long EXPORT_ERROR_LOG_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 
     private final Map<String, ClientTelemetryReceiver> receivers;
     private final Map<String, ClientTelemetryExporter> exporters;
+    // The last time an export error has been logged for a receiver/exporter, by its name.
+    private final Map<String, AtomicLong> lastExportErrorLogMs;
+    private final Time time;
 
     public ClientTelemetryExporterPlugin() {
+        this(Time.SYSTEM);
+    }
+
+    // Visible for testing
+    ClientTelemetryExporterPlugin(Time time) {
         this.receivers = new ConcurrentHashMap<>();
         this.exporters = new ConcurrentHashMap<>();
+        this.lastExportErrorLogMs = new ConcurrentHashMap<>();
+        this.time = time;
     }
 
     public boolean isEmpty() {
@@ -61,12 +75,21 @@ public class ClientTelemetryExporterPlugin {
     public void remove(String name) {
         receivers.remove(name);
         exporters.remove(name);
+        lastExportErrorLogMs.remove(name);
     }
 
     public DefaultClientTelemetryPayload getPayLoad(PushTelemetryRequest request, Uuid clientInstanceId, int maxDecompressedBytes) {
         return new DefaultClientTelemetryPayload(request, clientInstanceId, maxDecompressedBytes);
     }
 
+    /**
+     * Export the metrics to all the registered receivers and exporters. An exception thrown by a receiver/exporter
+     * is not propagated: it is logged and the remaining receivers/exporters still get the metrics.
+     *
+     * @return the number of receivers/exporters which failed to export the metrics
+     * @throws RuntimeException if the payload can't be built from the request, i.e. the metrics sent by the
+     *                          client can't be decompressed or exceed {@code maxDecompressedBytes}
+     */
     public int exportMetrics(RequestContext context, PushTelemetryRequest request, Uuid clientInstanceId, int pushIntervalMs, int maxDecompressedBytes) {
         DefaultClientTelemetryPayload payload = getPayLoad(request, clientInstanceId, maxDecompressedBytes);
         int failures = 0;
@@ -74,11 +97,10 @@ public class ClientTelemetryExporterPlugin {
         // Export to deprecated receivers
         for (Map.Entry<String, ClientTelemetryReceiver> receiver : receivers.entrySet()) {
             try {
-                receiver.getValue().exportMetrics(context, payload);
+                receiver.getValue().exportMetrics(context, payload.duplicate());
             } catch (Throwable exception) {
                 failures++;
-                log.error("Error exporting client metrics to the receiver [{}] for client instance id: {}",
-                    receiver.getKey(), clientInstanceId, exception);
+                logExportError("receiver", receiver.getKey(), clientInstanceId, exception);
             }
         }
 
@@ -87,14 +109,30 @@ public class ClientTelemetryExporterPlugin {
             DefaultClientTelemetryContext telemetryContext = new DefaultClientTelemetryContext(pushIntervalMs, context);
             for (Map.Entry<String, ClientTelemetryExporter> exporter : exporters.entrySet()) {
                 try {
-                    exporter.getValue().exportMetrics(telemetryContext, payload);
+                    exporter.getValue().exportMetrics(telemetryContext, payload.duplicate());
                 } catch (Throwable exception) {
                     failures++;
-                    log.error("Error exporting client metrics to the exporter [{}] for client instance id: {}",
-                        exporter.getKey(), clientInstanceId, exception);
+                    logExportError("exporter", exporter.getKey(), clientInstanceId, exception);
                 }
             }
         }
         return failures;
+    }
+
+    /**
+     * A receiver/exporter which keeps failing does so for every push of every client instance, as the client
+     * is not told to stop pushing. Hence, the error is logged only once every EXPORT_ERROR_LOG_INTERVAL_MS per
+     * receiver/exporter to avoid flooding the logs. The plugin-error metric gives the number of failures.
+     */
+    private void logExportError(String type, String name, Uuid clientInstanceId, Throwable exception) {
+        AtomicLong lastErrorLogMs = lastExportErrorLogMs.computeIfAbsent(name, k -> new AtomicLong(0));
+        long lastErrorMs = lastErrorLogMs.get();
+        long nowMs = time.milliseconds();
+        if (nowMs - lastErrorMs > EXPORT_ERROR_LOG_INTERVAL_MS && lastErrorLogMs.compareAndSet(lastErrorMs, nowMs)) {
+            log.error("Error exporting client metrics to the {} [{}] for client instance id: {}. Further errors of this {}"
+                + " are logged at debug level for the next {} ms", type, name, clientInstanceId, type, EXPORT_ERROR_LOG_INTERVAL_MS, exception);
+        } else {
+            log.debug("Error exporting client metrics to the {} [{}] for client instance id: {}", type, name, clientInstanceId, exception);
+        }
     }
 }

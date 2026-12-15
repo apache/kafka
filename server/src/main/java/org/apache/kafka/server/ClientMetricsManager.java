@@ -245,14 +245,16 @@ public class ClientMetricsManager implements AutoCloseable {
                 // The decompressed payload exceeded the configured size limit. This is retryable (the client may
                 // shrink its metric set or the broker may be reconfigured), unlike a malformed payload, so it must
                 // not be reported as INVALID_RECORD: that error tells the client to stop pushing telemetry entirely.
-                clientMetricsStats.recordPluginErrorCount(clientInstanceId);
+                // The plugins are not invoked, hence neither plugin-export nor plugin-error is recorded.
                 clientInstance.lastKnownError(Errors.TELEMETRY_TOO_LARGE);
-                log.warn("Error exporting client metrics to the plugin for client instance id: {}: {}", clientInstanceId, exception.toString());
+                log.warn("Client metrics payload exceeds the maximum allowed size for client instance id: {}: {}", clientInstanceId, exception.toString());
                 return request.errorResponse(0, Errors.TELEMETRY_TOO_LARGE);
             } catch (Throwable exception) {
-                clientMetricsStats.recordPluginErrorCount(clientInstanceId);
+                // The exceptions raised by the plugins are not propagated, hence the payload can't be built from
+                // the request, i.e. the metrics can't be decompressed. The plugins are not invoked, hence neither
+                // plugin-export nor plugin-error is recorded.
                 clientInstance.lastKnownError(Errors.INVALID_RECORD);
-                log.error("Error exporting client metrics to the plugin for client instance id: {}", clientInstanceId, exception);
+                log.error("Error decoding client metrics payload for client instance id: {}", clientInstanceId, exception);
                 return request.errorResponse(0, Errors.INVALID_RECORD);
             }
         }
@@ -684,10 +686,6 @@ public class ClientMetricsManager implements AutoCloseable {
 
         public void recordPluginExport(Uuid clientInstanceId, long timeMs) {
             record(PLUGIN_EXPORT, clientInstanceId, timeMs);
-        }
-
-        public void recordPluginErrorCount(Uuid clientInstanceId) {
-            recordPluginErrorCount(clientInstanceId, 1);
         }
 
         public void recordPluginErrorCount(Uuid clientInstanceId, int errors) {
