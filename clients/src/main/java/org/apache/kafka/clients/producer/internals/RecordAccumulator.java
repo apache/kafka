@@ -81,6 +81,7 @@ public class RecordAccumulator {
     protected final int batchSize;
     protected final Compression compression;
     private final int lingerMs;
+    private final long retryBackoffMs;
     private final ExponentialBackoff retryBackoff;
     private final int deliveryTimeoutMs;
     private final long partitionAvailabilityTimeoutMs;  // latency threshold for marking partition temporary unavailable
@@ -140,6 +141,7 @@ public class RecordAccumulator {
         this.batchSize = batchSize;
         this.compression = compression;
         this.lingerMs = lingerMs;
+        this.retryBackoffMs = retryBackoffMs;
         this.retryBackoff = new ExponentialBackoff(retryBackoffMs,
                 CommonClientConfigs.RETRY_BACKOFF_EXP_BASE,
                 retryBackoffMaxMs,
@@ -702,7 +704,9 @@ public class RecordAccumulator {
      * Add the leader to the ready nodes if the batch is ready
      *
      * @param exhausted 'true' is the buffer pool is exhausted
+     * @param part The partition
      * @param leader The leader for the partition
+     * @param baseSequence The base sequence of the batch, or RecordBatch.NO_SEQUENCE if none has been assigned yet
      * @param waitedTimeMs How long batch waited
      * @param backingOff Is backing off
      * @param backoffAttempts Number of attempts for calculating backoff delay
@@ -711,7 +715,7 @@ public class RecordAccumulator {
      * @param readyNodes The set of ready nodes (to be filled in)
      * @return The delay for next check
      */
-    private long batchReady(boolean exhausted, Node leader,
+    private long batchReady(boolean exhausted, TopicPartition part, Node leader, int baseSequence,
                             long waitedTimeMs, boolean backingOff, int backoffAttempts,
                             boolean full, long nextReadyCheckDelayMs, Set<Node> readyNodes) {
         long timeToWaitMs = backingOff ? retryBackoff.backoff(backoffAttempts > 0 ? backoffAttempts - 1 : 0) : lingerMs;
@@ -724,7 +728,15 @@ public class RecordAccumulator {
                 || flushInProgress()
                 || transactionCompleting;
         if (sendable && !backingOff) {
-            readyNodes.add(leader);
+            if (isHeldBackBySequencing(part, baseSequence)) {
+                // The batch is sendable but drain() would not take it. Reporting the leader as ready would make
+                // the sender loop without sending anything until the batch is released, so check again after a
+                // back-off instead. The partition must still be checked periodically rather than left to the next
+                // wakeup: the batch may only be released by a request timeout, which is detected while polling.
+                nextReadyCheckDelayMs = Math.min(retryBackoffMs, nextReadyCheckDelayMs);
+            } else {
+                readyNodes.add(leader);
+            }
         } else {
             long timeLeftMs = Math.max(timeToWaitMs - waitedTimeMs, 0);
             // Note that this results in a conservative estimate since an un-sendable partition may have
@@ -733,6 +745,24 @@ public class RecordAccumulator {
             nextReadyCheckDelayMs = Math.min(timeLeftMs, nextReadyCheckDelayMs);
         }
         return nextReadyCheckDelayMs;
+    }
+
+    /**
+     * Check whether drain() would refuse the first batch of the partition because of the sequences which are
+     * still in flight. This mirrors the checks in {@link #drainBatchesForOneNode} and
+     * {@link #shouldStopDrainBatchesForPartition}: a new batch is held back while it could push the oldest in-flight
+     * batch out of the broker's deduplication window, and a retried batch is held back until it is the next one
+     * in sequence.
+     */
+    private boolean isHeldBackBySequencing(TopicPartition part, int baseSequence) {
+        if (transactionManager == null) {
+            return false;
+        }
+        if (baseSequence == RecordBatch.NO_SEQUENCE) {
+            return transactionManager.wouldExceedBrokerDeduplicationWindow(part);
+        }
+        int firstInFlightSequence = transactionManager.firstInFlightSequence(part);
+        return firstInFlightSequence != RecordBatch.NO_SEQUENCE && baseSequence != firstInFlightSequence;
     }
 
     /**
@@ -792,6 +822,7 @@ public class RecordAccumulator {
             Deque<ProducerBatch> deque = entry.getValue();
 
             boolean checkBatchReady = false;
+            int baseSequence = RecordBatch.NO_SEQUENCE;
             long waitedTimeMs = 0;
             boolean backingOff = false;
             int backoffAttempts = 0;
@@ -824,6 +855,7 @@ public class RecordAccumulator {
                 // Check batch ready as a short-circuit to avoid expensive per-batch computation.
                 checkBatchReady = leader != null && !readyNodes.contains(leader) && !isMuted(part);
                 if (checkBatchReady) {
+                    baseSequence = batch.baseSequence();
                     waitedTimeMs = batch.waitedTimeMs(nowMs);
                     batch.maybeUpdateLeaderEpoch(metadataSnapshot.leaderEpochFor(part));
                     backingOff = shouldBackoff(batch.hasLeaderChangedForTheOngoingRetry(), batch, waitedTimeMs);
@@ -855,7 +887,7 @@ public class RecordAccumulator {
                 }
 
                 if (checkBatchReady) {
-                    nextReadyCheckDelayMs = batchReady(exhausted, leader, waitedTimeMs, backingOff,
+                    nextReadyCheckDelayMs = batchReady(exhausted, part, leader, baseSequence, waitedTimeMs, backingOff,
                         backoffAttempts, full, nextReadyCheckDelayMs, readyNodes);
                 }
             }
