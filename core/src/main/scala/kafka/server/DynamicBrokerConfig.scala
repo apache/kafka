@@ -22,7 +22,6 @@ import java.util.{Collections, Properties}
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kafka.network.DataPlaneAcceptor
-import kafka.raft.KafkaRaftManager
 import kafka.server.DynamicBrokerConfig._
 import kafka.utils.Logging
 import org.apache.kafka.common.{Endpoint, Reconfigurable}
@@ -37,7 +36,7 @@ import org.apache.kafka.common.utils.Utils
 import org.apache.kafka.common.utils.internals.ConfigUtils
 import org.apache.kafka.network.SocketServer
 import org.apache.kafka.raft.{KRaftConfigs, KafkaRaftClient}
-import org.apache.kafka.server.{DynamicThreadPool, ProcessRole}
+import org.apache.kafka.server.{DynamicThreadPool, KafkaRaftManager, ProcessRole}
 import org.apache.kafka.server.common.ApiMessageAndVersion
 import org.apache.kafka.server.config.DynamicBrokerConfig.DynamicClusterMirrorConfig
 import org.apache.kafka.server.config.{AbstractKafkaConfig, BrokerReconfigurable, DynamicConfig, DynamicLogConfig, DynamicProducerStateManagerConfig, DynamicRemoteLogConfig, ServerConfigs, DynamicBrokerConfig => JDynamicBrokerConfig}
@@ -728,9 +727,9 @@ class DynamicListenerConfig(server: KafkaBroker) extends BrokerReconfigurable wi
   override def validateReconfiguration(newAbstractConfig: AbstractKafkaConfig): Unit = {
     val newConfig = newAbstractConfig.asInstanceOf[KafkaConfig]
     val oldConfig = server.config
-    val newListeners = newConfig.listeners.map(l => ListenerName.normalised(l.listener)).toSet
-    val oldAdvertisedListeners = oldConfig.effectiveAdvertisedBrokerListeners.map(l => ListenerName.normalised(l.listener)).toSet
-    val oldListeners = oldConfig.listeners.map(l => ListenerName.normalised(l.listener)).toSet
+    val newListeners = newConfig.listeners.asScala.map(l => ListenerName.normalised(l.listener)).toSet
+    val oldAdvertisedListeners = oldConfig.effectiveAdvertisedBrokerListeners.asScala.map(l => ListenerName.normalised(l.listener)).toSet
+    val oldListeners = oldConfig.listeners.asScala.map(l => ListenerName.normalised(l.listener)).toSet
     if (!oldAdvertisedListeners.subsetOf(newListeners))
       throw new ConfigException(s"Advertised listeners '$oldAdvertisedListeners' must be a subset of listeners '$newListeners'")
     if (!newListeners.subsetOf(newConfig.effectiveListenerSecurityProtocolMap.keySet.asScala))
@@ -753,9 +752,9 @@ class DynamicListenerConfig(server: KafkaBroker) extends BrokerReconfigurable wi
   override def reconfigure(oldAbstractConfig: AbstractKafkaConfig, newAbstractConfig: AbstractKafkaConfig): Unit = {
     val oldConfig = oldAbstractConfig.asInstanceOf[KafkaConfig]
     val newConfig = newAbstractConfig.asInstanceOf[KafkaConfig]
-    val newListeners = newConfig.listeners
+    val newListeners = newConfig.listeners.asScala
     val newListenerMap = listenersToMap(newListeners)
-    val oldListeners = oldConfig.listeners
+    val oldListeners = oldConfig.listeners.asScala
     val oldListenerMap = listenersToMap(oldListeners)
     val listenersRemoved = oldListeners.filterNot(e => newListenerMap.contains(ListenerName.normalised(e.listener)))
     val listenersAdded = newListeners.filterNot(e => oldListenerMap.contains(ListenerName.normalised(e.listener)))

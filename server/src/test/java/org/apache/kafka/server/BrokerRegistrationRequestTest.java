@@ -24,7 +24,6 @@ import org.apache.kafka.common.Node;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.message.BrokerRegistrationRequestData;
 import org.apache.kafka.common.metrics.Metrics;
-import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AbstractRequest;
 import org.apache.kafka.common.requests.AbstractResponse;
@@ -46,7 +45,6 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -139,7 +137,11 @@ class BrokerRegistrationRequestTest {
                 .orElseThrow();
 
         return new NodeToControllerChannelManagerImpl(
-                new TestControllerNodeProvider(clusterInstance),
+                () -> Optional.of(new Node(
+                    clusterInstance.controllers().keySet().iterator().next(),
+                    "127.0.0.1",
+                    clusterInstance.controllerBoundPorts().get(0)
+                )),
                 Time.SYSTEM,
                 metrics,
                 controllerSocketServer.config(),
@@ -207,39 +209,5 @@ class BrokerRegistrationRequestTest {
                 new BrokerRegistrationRequest.Builder(req, true)
         );
         return Errors.forCode(resp.data().errorCode());
-    }
-
-    record TestControllerNodeProvider(ClusterInstance clusterInstance)
-            implements Supplier<ControllerInformation> {
-
-        public Optional<Node> node() {
-            return Optional.of(new Node(
-                    clusterInstance.controllers().keySet().iterator().next(),
-                    "127.0.0.1",
-                    clusterInstance.controllerBoundPorts().get(0)
-            ));
-        }
-        
-        public ListenerName listenerName() {
-            return clusterInstance.controllerListenerName();
-        }
-
-        public SecurityProtocol securityProtocol() {
-            return SecurityProtocol.PLAINTEXT;
-        }
-
-        public String saslMechanism() {
-            return "";
-        }
-
-        @Override
-        public ControllerInformation get() {
-            return new ControllerInformation(
-                    node(),
-                    listenerName(),
-                    securityProtocol(),
-                    saslMechanism()
-            );
-        }
     }
 }

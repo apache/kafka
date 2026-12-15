@@ -14,16 +14,15 @@
 # limitations under the License.
 
 ARG jdk_version
-FROM $jdk_version AS build-native-image
+FROM ghcr.io/graalvm/graalvm-community:25 AS build-native-image
 
 WORKDIR /build
 
 COPY native/ native
 
 ARG KAFKA_MODE
-ARG GRAALVM_URL="https://github.com/graalvm/graalvm-ce-builds/releases/download/jdk-21.0.1/graalvm-community-jdk-21.0.1_linux-aarch64_bin.tar.gz"
 
-ENV NATIVE_IMAGE_PATH="/build/graalvm/bin/native-image"
+ENV NATIVE_IMAGE_PATH="native-image"
 ENV NATIVE_CONFIGS_DIR="/build/native/native-image-configs"
 ENV KAFKA_LIBS_DIR="/build/kafka/libs"
 ENV KAFKA_BIN_DIR="/build/kafka-binary"
@@ -32,13 +31,8 @@ ENV TARGET_PATH="$KAFKA_BIN_DIR/kafka.Kafka"
 RUN mkdir $KAFKA_BIN_DIR
 
 RUN if [ "$KAFKA_MODE" = "native" ]; then \
-      apt update && apt install -y sudo build-essential libz-dev zlib1g-dev curl jq coreutils libffi-dev cmake pkg-config libfuse-dev && apt-get -y clean ; \
-      mkdir graalvm ; \
-      curl -L "$GRAALVM_URL" -o graalvm.tar.gz ; \
-      tar -xzf graalvm.tar.gz -C graalvm --strip-components=1 ; \
       mkdir kafka ; \
       tar xfz native/kafka.tgz -C kafka --strip-components 1 ; \
-      rm graalvm.tar.gz kafka.tgz ; \
       /build/native/native_command.sh $NATIVE_IMAGE_PATH $NATIVE_CONFIGS_DIR $KAFKA_LIBS_DIR $TARGET_PATH ; \
     fi
 
@@ -66,7 +60,6 @@ RUN python3 -m pip install -U pip==21.1.1;
 COPY requirements.txt requirements.txt
 RUN pip3 install --upgrade -r requirements.txt
 
-COPY --from=build-native-image /build/kafka-binary/ /opt/kafka-binary/
 # Set up ssh
 COPY ./ssh-config /root/.ssh/config
 # NOTE: The paramiko library supports the PEM-format private key, but does not support the RFC4716 format.
@@ -161,6 +154,10 @@ RUN useradd -u $UID -ms /bin/bash ducker \
 # We don't add PATH env to ~/.ssh/environment because on some Linux distributions,
 # PAM (Pluggable Authentication Modules) may re-read /etc/environment, overwriting PATH.
 RUN cp -sn $JAVA_HOME/bin/* /usr/bin/
+
+# The native binary differs on every build, so it is copied last to keep
+# the layers above cached.
+COPY --from=build-native-image /build/kafka-binary/ /opt/kafka-binary/
 
 USER ducker
 

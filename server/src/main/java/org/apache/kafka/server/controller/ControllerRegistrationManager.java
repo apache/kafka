@@ -348,27 +348,27 @@ public class ControllerRegistrationManager implements MetadataPublisher {
     }
 
     // Only for testing
-    public KafkaEventQueue eventQueue() {
+    KafkaEventQueue eventQueue() {
         return eventQueue;
     }
 
     // Only for testing
-    public boolean registeredInLog() {
+    boolean registeredInLog() {
         return registeredInLog;
     }
 
     // Only for testing
-    public boolean pendingRpc() {
+    boolean pendingRpc() {
         return pendingRpc;
     }
 
     // Only for testing
-    public long successfulRpcs() {
+    long successfulRpcs() {
         return successfulRpcs;
     }
 
     // Only for testing
-    public long failedRpcs() {
+    long failedRpcs() {
         return failedRpcs;
     }
 
