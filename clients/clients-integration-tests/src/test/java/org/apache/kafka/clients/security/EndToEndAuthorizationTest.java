@@ -17,8 +17,6 @@
 package org.apache.kafka.clients.security;
 
 import org.apache.kafka.clients.consumer.GroupProtocol;
-import org.apache.kafka.clients.security.AuthorizationTestUtils.BaseEndToEndAuthorizationTestcase;
-import org.apache.kafka.clients.security.AuthorizationTestUtils.TestContext;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
@@ -35,8 +33,8 @@ import org.junit.jupiter.api.BeforeEach;
 
 import java.util.Map;
 
-import static org.apache.kafka.clients.security.AuthorizationTestUtils.BROKER_COUNT;
-import static org.apache.kafka.clients.security.AuthorizationTestUtils.TOPIC_NAME;
+import static org.apache.kafka.clients.security.BaseEndToEndAuthorizationTestcase.BROKER_COUNT;
+import static org.apache.kafka.clients.security.BaseEndToEndAuthorizationTestcase.TOPIC_NAME;
 import static org.apache.kafka.common.config.SaslConfigs.SASL_JAAS_CONFIG;
 import static org.apache.kafka.common.config.SaslConfigs.SASL_MECHANISM;
 import static org.apache.kafka.common.test.JaasUtils.KAFKA_PLAIN_ADMIN;
@@ -59,11 +57,11 @@ import static org.apache.kafka.common.test.api.TestKitDefaults.CONTROLLER_ID_OFF
 )
 public class EndToEndAuthorizationTest {
     private final ClusterInstance cluster;
-    private final TestContext context;
+    private final EndToEndAuthorizationTestContext context;
 
     public EndToEndAuthorizationTest(ClusterInstance cluster) {
         this.cluster = cluster;
-        this.context = new TestContext(
+        this.context = new EndToEndAuthorizationTestContext(
             cluster,
             new KafkaPrincipal(KafkaPrincipal.USER_TYPE, KAFKA_PLAIN_USER1),
             Map.of(
