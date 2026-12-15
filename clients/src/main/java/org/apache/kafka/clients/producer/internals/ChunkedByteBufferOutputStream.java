@@ -77,16 +77,15 @@ public class ChunkedByteBufferOutputStream extends ByteBufferOutputStream {
      * {@link #deallocate()}).
      *
      * @param initialChunks pre-allocated chunks. Must be non-empty and each chunk's capacity must
-     *                      equal {@code chunkSize}
-     * @param chunkSize     the size of each chunk in bytes
+     *                      equal the pool's poolable size ({@code pool.poolableSize()})
      * @param pool          the buffer pool that growth allocates from and chunks are returned to; must not be null
      * @param growable      whether a write past the attached chunks grows the stream. Only true for a compressed batch
      *                      since its sizing is an estimate. If false, throws {@link IllegalStateException}
      */
-    public ChunkedByteBufferOutputStream(List<ByteBuffer> initialChunks, int chunkSize, BufferPool pool, boolean growable) {
-        validateInitialChunks(initialChunks, chunkSize);
-        this.chunkSize = chunkSize;
+    public ChunkedByteBufferOutputStream(List<ByteBuffer> initialChunks, BufferPool pool, boolean growable) {
         this.pool = Objects.requireNonNull(pool, "pool must not be null");
+        this.chunkSize = pool.poolableSize();
+        validateInitialChunks(initialChunks, chunkSize);
         this.growable = growable;
         this.chunks = new ArrayList<>(initialChunks);
         this.poolAllocatedChunks = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -197,7 +196,7 @@ public class ChunkedByteBufferOutputStream extends ByteBufferOutputStream {
         // Heap fallback: the pool could not hand out enough chunks without blocking, but the in-flight
         // record can neither be rolled back nor blocked on, so allocate the rest on the heap to guarantee
         // forward progress
-        int chunksNeeded = (int) (((long) shortfall + chunkSize - 1L) / chunkSize);
+        int chunksNeeded = BufferPool.numWholeChunks(shortfall, chunkSize);
         int heapChunks = chunksNeeded - pooled.size();
         for (int i = 0; i < heapChunks; i++)
             chunks.add(ByteBuffer.allocate(chunkSize));

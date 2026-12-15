@@ -62,21 +62,21 @@ public class ChunkedByteBufferOutputStreamTest {
         BufferPool p = pool(64, chunkSize);
 
         assertThrows(IllegalArgumentException.class,
-            () -> new ChunkedByteBufferOutputStream(null, chunkSize, p, false));
+            () -> new ChunkedByteBufferOutputStream(null, p, false));
         assertThrows(IllegalArgumentException.class,
-            () -> new ChunkedByteBufferOutputStream(Collections.emptyList(), chunkSize, p, false));
+            () -> new ChunkedByteBufferOutputStream(Collections.emptyList(), p, false));
 
         // A chunk whose capacity doesn't match chunkSize violates the contract.
         List<ByteBuffer> wrongSize = Collections.singletonList(ByteBuffer.allocate(chunkSize + 1));
         assertThrows(IllegalArgumentException.class,
-            () -> new ChunkedByteBufferOutputStream(wrongSize, chunkSize, p, false));
+            () -> new ChunkedByteBufferOutputStream(wrongSize, p, false));
     }
 
     @Test
     public void testOperationsRejectedAfterDeallocate() throws Exception {
         int chunkSize = 8;
         BufferPool p = pool(64, chunkSize);
-        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 2), chunkSize, p, false)) {
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 2), p, false)) {
             stream.write(new byte[]{1, 2, 3}, 0, 3);
 
             stream.deallocate();
@@ -105,7 +105,7 @@ public class ChunkedByteBufferOutputStreamTest {
     public void testWritesDisallowedAfterClose() throws Exception {
         int chunkSize = 16;
         BufferPool p = pool(64, chunkSize);
-        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 2), chunkSize, p, false)) {
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 2), p, false)) {
             stream.write(new byte[]{1, 2, 3}, 0, 3);
 
             // close() closes the stream for appends; any subsequent write must fail.
@@ -130,7 +130,7 @@ public class ChunkedByteBufferOutputStreamTest {
     public void testSingleChunkWriteRoundtrip() throws Exception {
         int chunkSize = 16;
         BufferPool p = pool(64, chunkSize);
-        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), chunkSize, p, false)) {
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), p, false)) {
 
             byte[] payload = new byte[]{1, 2, 3, 4, 5};
             stream.write(payload, 0, payload.length);
@@ -150,7 +150,7 @@ public class ChunkedByteBufferOutputStreamTest {
     public void testWriteAcrossMultipleChunks() throws Exception {
         int chunkSize = 8;
         BufferPool p = pool(64, chunkSize);
-        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 3), chunkSize, p, false)) {
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 3), p, false)) {
 
             byte[] payload = new byte[20];
             for (int i = 0; i < payload.length; i++) payload[i] = (byte) i;
@@ -171,7 +171,7 @@ public class ChunkedByteBufferOutputStreamTest {
     public void testRemainingSumsFreeBytesAcrossChunks() throws Exception {
         int chunkSize = 8;
         BufferPool p = pool(64, chunkSize);
-        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 2), chunkSize, p, false)) {
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 2), p, false)) {
 
             assertEquals(2 * chunkSize, stream.remaining());
             stream.write(new byte[3], 0, 3);
@@ -190,7 +190,7 @@ public class ChunkedByteBufferOutputStreamTest {
     public void testRemainingCountsEveryQueuedChunk() throws Exception {
         int chunkSize = 8;
         BufferPool p = pool(64, chunkSize);
-        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 3), chunkSize, p, false)) {
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 3), p, false)) {
 
             stream.write(new byte[3], 0, 3); // chunk 0 partially written, chunks 1 and 2 queued
             assertEquals(3 * chunkSize - 3, stream.remaining());
@@ -209,7 +209,7 @@ public class ChunkedByteBufferOutputStreamTest {
     public void testAddBuffersExtendsStream() throws Exception {
         int chunkSize = 8;
         BufferPool p = pool(64, chunkSize);
-        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), chunkSize, p, false)) {
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), p, false)) {
 
             // Fill the initial chunk.
             stream.write(new byte[chunkSize], 0, chunkSize);
@@ -231,7 +231,7 @@ public class ChunkedByteBufferOutputStreamTest {
     public void testAddBuffersRejectsWrongSizeChunks() throws Exception {
         int chunkSize = 8;
         BufferPool p = pool(64, chunkSize);
-        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), chunkSize, p, false)) {
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), p, false)) {
             // A chunk whose capacity doesn't match chunkSize violates the contract, same as the constructor.
             List<ByteBuffer> wrongSize = Collections.singletonList(ByteBuffer.allocate(chunkSize + 1));
             assertThrows(IllegalArgumentException.class, () -> stream.addBuffers(wrongSize));
@@ -244,7 +244,7 @@ public class ChunkedByteBufferOutputStreamTest {
     public void testPositionWalksAcrossChunks() throws Exception {
         int chunkSize = 4;
         BufferPool p = pool(32, chunkSize);
-        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 3), chunkSize, p, false)) {
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 3), p, false)) {
 
             stream.position(6); // straddles chunk 0 (4 bytes) and chunk 1 (2 bytes)
             assertEquals(6, stream.position());
@@ -266,7 +266,7 @@ public class ChunkedByteBufferOutputStreamTest {
         long total = (long) chunksNeeded * chunkSize;
         BufferPool p = pool(total, chunkSize);
         for (int firstPath = 0; firstPath < 3; firstPath++) {
-            try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), chunkSize, p, true)) {
+            try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), p, true)) {
                 writeAndAssertPositionTracksBytesWritten(stream, chunkSize, firstPath);
                 assertEquals(0, stream.heapAllocatedChunks(), "growth should come from the pool, not the heap");
                 assertEquals(chunksNeeded * chunkSize, stream.attachedCapacity());
@@ -288,7 +288,7 @@ public class ChunkedByteBufferOutputStreamTest {
         long total = (long) chunksNeeded * chunkSize;
         BufferPool p = pool(total, chunkSize);
         for (int firstPath = 0; firstPath < 3; firstPath++) {
-            try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, chunksNeeded), chunkSize, p, false)) {
+            try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, chunksNeeded), p, false)) {
                 writeAndAssertPositionTracksBytesWritten(stream, chunkSize, firstPath);
                 assertEquals(0, stream.heapAllocatedChunks());
                 assertEquals(chunksNeeded * chunkSize, stream.attachedCapacity());
@@ -309,7 +309,7 @@ public class ChunkedByteBufferOutputStreamTest {
         int chunksNeeded = chunksFor(positionTestTotalBytes(chunkSize), chunkSize);
         BufferPool p = pool(chunkSize, chunkSize);
         for (int firstPath = 0; firstPath < 3; firstPath++) {
-            try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), chunkSize, p, true)) {
+            try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), p, true)) {
                 writeAndAssertPositionTracksBytesWritten(stream, chunkSize, firstPath);
                 assertEquals(chunksNeeded - 1, stream.heapAllocatedChunks(), "every grown chunk should come from the heap");
                 assertEquals(chunksNeeded * chunkSize, stream.attachedCapacity());
@@ -380,7 +380,7 @@ public class ChunkedByteBufferOutputStreamTest {
         long total = 64;
         BufferPool p = pool(total, chunkSize);
         List<ByteBuffer> initial = chunks(p, chunkSize, 3);
-        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(initial, chunkSize, p, false)) {
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(initial, p, false)) {
             // Also attach one extra chunk so deallocate must handle the added-buffer case too.
             stream.addBuffers(Collections.singletonList(p.allocateChunks(chunkSize, 100).get(0)));
             assertEquals(total - 4L * chunkSize, p.availableMemory());
@@ -402,7 +402,7 @@ public class ChunkedByteBufferOutputStreamTest {
         int chunkSize = 8;
         long total = 64;
         BufferPool p = pool(total, chunkSize);
-        ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 3), chunkSize, p, false);
+        ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 3), p, false);
         // Write into the first chunk only; chunks 2 and 3 stay unused.
         byte[] payload = new byte[]{1, 2, 3};
         stream.write(payload, 0, payload.length);
@@ -451,7 +451,7 @@ public class ChunkedByteBufferOutputStreamTest {
                 return super.tryAllocateChunksUpTo(totalSize);
             }
         };
-        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), chunkSize, p, true)) {
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), p, true)) {
             // Start with 1 chunk but write 3 chunks' worth: the stream must attach 2 more from the pool.
             byte[] payload = new byte[3 * chunkSize];
             for (int i = 0; i < payload.length; i++) payload[i] = (byte) i;
@@ -486,7 +486,7 @@ public class ChunkedByteBufferOutputStreamTest {
         byte[] payload = new byte[4 * chunkSize];
         for (int i = 0; i < payload.length; i++) payload[i] = (byte) i;
         ByteBuffer held;
-        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), chunkSize, p, true)) {
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), p, true)) {
             held = p.allocateChunks(chunkSize, 100).get(0);
             assertEquals(chunkSize, p.availableMemory(), "one chunk left in the pool");
 
@@ -523,7 +523,7 @@ public class ChunkedByteBufferOutputStreamTest {
         long total = 2L * chunkSize; // pool holds exactly 2 chunks
         BufferPool p = pool(total, chunkSize);
         // Take both chunks as the stream's initial chunks: the pool is now empty.
-        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 2), chunkSize, p, true)) {
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 2), p, true)) {
             assertEquals(0, p.availableMemory(), "pool drained by the initial allocation");
 
             // Write a third chunk's worth. The pool is empty, so the non-blocking grow must fall
@@ -558,7 +558,7 @@ public class ChunkedByteBufferOutputStreamTest {
         int chunkSize = 8;
         long total = 4L * chunkSize;
         BufferPool p = pool(total, chunkSize);
-        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), chunkSize, p, true)) {
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), p, true)) {
             p.waiters().addLast(new ReentrantLock().newCondition());
             stream.write(new byte[2 * chunkSize], 0, 2 * chunkSize);
             assertEquals(1, stream.heapAllocatedChunks(), "the second chunk should come from the heap");
@@ -588,7 +588,7 @@ public class ChunkedByteBufferOutputStreamTest {
         BufferPool p = pool(total, chunkSize);
         byte[] payload = new byte[4 * chunkSize];
         for (int i = 0; i < payload.length; i++) payload[i] = (byte) i;
-        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 2), chunkSize, p, true)) {
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 2), p, true)) {
             ByteBuffer held = p.allocateChunks(chunkSize, 100).get(0);
             assertEquals(0, p.availableMemory(), "pool drained by the stream and the held chunk");
 
@@ -640,7 +640,7 @@ public class ChunkedByteBufferOutputStreamTest {
         BufferPool p = pool(total, chunkSize);
         byte[] payload = new byte[2 * chunkSize - 3];
         for (int i = 0; i < payload.length; i++) payload[i] = (byte) i;
-        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), chunkSize, p, true)) {
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), p, true)) {
             ByteBuffer held = p.allocateChunks(chunkSize, 100).get(0);
             assertEquals(0, p.availableMemory());
 
@@ -682,7 +682,7 @@ public class ChunkedByteBufferOutputStreamTest {
         int chunkSize = 8;
         long total = 64; // room for 8 chunks
         BufferPool p = pool(total, chunkSize);
-        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), chunkSize, p, false)) {
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), p, false)) {
             assertEquals(total - chunkSize, p.availableMemory());
 
             IllegalStateException e = assertThrows(IllegalStateException.class,
@@ -715,7 +715,7 @@ public class ChunkedByteBufferOutputStreamTest {
         int chunkSize = 8;
         long total = 64;
         BufferPool p = pool(total, chunkSize);
-        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), chunkSize, p, false)) {
+        try (ChunkedByteBufferOutputStream stream = new ChunkedByteBufferOutputStream(chunks(p, chunkSize, 1), p, false)) {
             stream.addBuffers(chunks(p, chunkSize, 1));
             assertEquals(total - 2L * chunkSize, p.availableMemory());
 

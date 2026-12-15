@@ -197,7 +197,7 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                         nowMs = time.milliseconds();
                     }
                     newBatch = new NewBatchBuffer(new ChunkedByteBufferOutputStream(initialChunks,
-                            chunkedFree.poolableSize(), chunkedFree, compression.type() != CompressionType.NONE),
+                            chunkedFree, compression.type() != CompressionType.NONE),
                             firstRecordSize);
                 }
 
@@ -393,7 +393,7 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                 // can exceed the whole pool. It can never be satisfied, so treat the batch as full: the record starts a
                 // new batch.
                 int chunkSize = chunkedFree.poolableSize();
-                long chunkAlignedSize = ((long) extensionBytes + chunkSize - 1L) / chunkSize * chunkSize;
+                long chunkAlignedSize = (long) BufferPool.numWholeChunks(extensionBytes, chunkSize) * chunkSize;
                 if (chunkAlignedSize <= chunkedFree.totalMemory())
                     return RecordAppendResult.needsExtension(extensionBytes);
                 log.trace("Extension of {} bytes exceeds the pool's {} bytes for {}; closing the open batch",

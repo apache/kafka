@@ -438,7 +438,14 @@ public class BufferPool {
                 + allocationMode + " allocation mode; use allocate()");
         if (totalSize <= 0)
             throw new IllegalArgumentException("totalSize must be positive: " + totalSize);
-        return (int) (((long) totalSize + chunkSize - 1L) / chunkSize);
+        return numWholeChunks(totalSize, chunkSize);
+    }
+
+    /**
+     * The number of whole chunks of {@code chunkSize} bytes needed to hold {@code bytes} bytes.
+     */
+    static int numWholeChunks(int bytes, int chunkSize) {
+        return (int) (((long) bytes + chunkSize - 1L) / chunkSize);
     }
 
     /**
