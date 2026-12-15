@@ -203,6 +203,15 @@ public class StateManagerUtilConverterTest {
         assertArrayEquals(Utils.rawValueWithHeaders(value, headers), converted.value());
     }
 
+    // the RocksDB versioned store implements VersionedKeyValueStore, not VersionedBytesStore, so it must
+    // be recognized as versioned also when no adapter is in the chain, e.g. when it is registered directly
+    @Test
+    public void shouldReturnVersionedHeadersConverterForVersionedKeyValueStoreWithHeadersWithoutAdapter() {
+        final StateStore store = mock(VersionedKeyValueStore.class, withSettings().extraInterfaces(HeadersBytesStore.class));
+
+        assertEquals(rawValueToVersionedHeadersValue(), StateManagerUtil.converterForStore(store));
+    }
+
     @Test
     public void shouldReturnIdentityConverterForPlainToHeadersPersistentKeyValueStore() {
         // persistent plain kv -> headers kv
