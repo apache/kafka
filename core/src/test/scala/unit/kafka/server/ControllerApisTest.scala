@@ -453,20 +453,32 @@ class ControllerApisTest {
 
   @Test
   def testStartMirrorTopicsDisabled(): Unit = {
-    controllerApis = createControllerApis(None, new MockController.Builder().build())
-    val request = buildRequest(new StartMirrorTopicsRequest.Builder(
-      new StartMirrorTopicsRequestData().setMirrorName("mirror-a"), true).build())
+    val authorizer = mock(classOf[Authorizer])
+    val expectedActions = util.List.of(new Action(AclOperation.ALTER,
+      new ResourcePattern(ResourceType.CLUSTER_MIRROR, "mirror-a", PatternType.LITERAL), 1, true, true))
+    when(authorizer.authorize(any(), ArgumentMatchers.eq(expectedActions)))
+      .thenReturn(singletonList(AuthorizationResult.ALLOWED))
+    controllerApis = createControllerApis(Some(Plugin.wrapInstance(authorizer, null, "authorizer.class.name")),
+      new MockController.Builder().build())
+    val request = startMirrorTopicsRequest(new StartMirrorTopicsRequestData().setMirrorName("mirror-a"))
+
     val error = assertThrows(classOf[UnsupportedVersionException], () => controllerApis.handleStartMirrorTopics(request))
+
     assertEquals("Cluster Mirroring requires mirror.version >= 1.", error.getMessage)
+    verify(authorizer).authorize(any(), ArgumentMatchers.eq(expectedActions))
+    verifyNoMoreInteractions(authorizer)
   }
 
   @Test
-  def testStartMirrorTopicsNotForwarded(): Unit = {
+  def testStartMirrorTopicsDirectControllerRequest(): Unit = {
     controllerApis = createControllerApis(None, new MockController.Builder().build(),
       featureVersions = Map(MirrorVersion.FEATURE_NAME -> Short.box(MirrorVersion.MV_1.featureLevel())))
-    val request = buildRequest(new StartMirrorTopicsRequest.Builder(
-      new StartMirrorTopicsRequestData().setMirrorName("mirror-a"), true).build())
-    assertThrows(classOf[InvalidRequestException], () => controllerApis.handleStartMirrorTopics(request))
+    val request = startMirrorTopicsRequest(new StartMirrorTopicsRequestData().setMirrorName("mirror-a"), forwarded = false)
+
+    val error = assertThrows(classOf[InvalidRequestException], () => controllerApis.handleStartMirrorTopics(request))
+
+    assertEquals("This request must be sent to a broker, not directly to the controller.", error.getMessage)
+    verifyNoInteractions(requestChannel)
   }
 
   @Test
@@ -501,8 +513,30 @@ class ControllerApisTest {
   }
 
   @ParameterizedTest
+  @ValueSource(booleans = Array(false, true))
+  def testStartMirrorTopicsUnauthorized(mirroringEnabled: Boolean): Unit = {
+    val authorizer = mock(classOf[Authorizer])
+    val mirrorActions = util.List.of(new Action(AclOperation.ALTER,
+      new ResourcePattern(ResourceType.CLUSTER_MIRROR, "mirror-a", PatternType.LITERAL), 1, true, true))
+    when(authorizer.authorize(any(), ArgumentMatchers.eq(mirrorActions)))
+      .thenReturn(singletonList(AuthorizationResult.DENIED))
+    controllerApis = createControllerApis(Some(Plugin.wrapInstance(authorizer, null, "authorizer.class.name")),
+      new MockController.Builder().build(),
+      featureVersions = Map(MirrorVersion.FEATURE_NAME -> Short.box(
+        if (mirroringEnabled) MirrorVersion.MV_1.featureLevel() else MirrorVersion.MV_0.featureLevel())))
+    val request = startMirrorTopicsRequest(new StartMirrorTopicsRequestData().setMirrorName("mirror-a"))
+
+    val error = assertThrows(classOf[ClusterMirrorAuthorizationException], () => controllerApis.handleStartMirrorTopics(request))
+
+    assertEquals(s"Request $request needs ALTER permission on ClusterMirror:mirror-a.", error.getMessage)
+    verify(authorizer).authorize(any(), ArgumentMatchers.eq(mirrorActions))
+    verifyNoMoreInteractions(authorizer)
+    verifyNoInteractions(requestChannel)
+  }
+
+  @ParameterizedTest
   @ValueSource(strings = Array("topic-a", "topic-b", "all"))
-  def testStartMirrorTopicsUnauthorized(deniedTopic: String): Unit = {
+  def testStartMirrorTopicsUnauthorizedTopics(deniedTopic: String): Unit = {
     val authorizer = mock(classOf[Authorizer])
     val mirrorActions = util.List.of(new Action(AclOperation.ALTER,
       new ResourcePattern(ResourceType.CLUSTER_MIRROR, "mirror-a", PatternType.LITERAL), 1, true, true))
@@ -548,6 +582,22 @@ class ControllerApisTest {
     assertEquals(topicNames.size, capturedTopicActions.size)
     assertEquals(topicActions, capturedTopicActions.asScala.toSet)
     verifyNoMoreInteractions(authorizer)
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = Array(false, true))
+  def testStartMirrorTopicsWithoutResolvedTopics(nullTopics: Boolean): Unit = {
+    controllerApis = createControllerApis(None, new MockController.Builder().build(),
+      featureVersions = Map(MirrorVersion.FEATURE_NAME -> Short.box(MirrorVersion.MV_1.featureLevel())))
+    val data = new StartMirrorTopicsRequestData().setMirrorName("mirror-a")
+      .setTopicPatterns(util.List.of("topic-.*"))
+    if (nullTopics) data.setTopics(null)
+    val request = startMirrorTopicsRequest(data)
+
+    val error = assertThrows(classOf[UnsupportedVersionException], () => controllerApis.handleStartMirrorTopics(request))
+
+    assertEquals("StartMirrorTopics is not implemented yet.", error.getMessage)
+    verifyNoInteractions(requestChannel)
   }
 
   private def startMirrorTopicsRequest(data: StartMirrorTopicsRequestData, forwarded: Boolean = true): Request = {
