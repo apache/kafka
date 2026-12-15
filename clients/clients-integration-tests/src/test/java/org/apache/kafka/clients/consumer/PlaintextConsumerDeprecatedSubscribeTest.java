@@ -27,6 +27,7 @@ import org.apache.kafka.common.test.api.Type;
 import org.junit.jupiter.api.BeforeEach;
 
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -188,11 +189,7 @@ public class PlaintextConsumerDeprecatedSubscribeTest {
                 }
             }
         };
-        try (Consumer<byte[], byte[]> consumer = cluster.consumer(Map.of(
-            GROUP_PROTOCOL_CONFIG, groupProtocol.name().toLowerCase(Locale.ROOT),
-            ENABLE_AUTO_COMMIT_CONFIG, "false",
-            MAX_POLL_INTERVAL_MS_CONFIG, "500"
-        ))) {
+        try (var consumer = createConsumer(groupProtocol, Map.of(MAX_POLL_INTERVAL_MS_CONFIG, "500"))) {
             consumer.subscribe(List.of(topic), listener);
             ClientsTestUtils.pollUntilTrue(
                 consumer,
@@ -316,11 +313,7 @@ public class PlaintextConsumerDeprecatedSubscribeTest {
                 }
             }
         };
-        try (Consumer<byte[], byte[]> consumer = cluster.consumer(Map.of(
-            GROUP_PROTOCOL_CONFIG, groupProtocol.name().toLowerCase(Locale.ROOT),
-            ENABLE_AUTO_COMMIT_CONFIG, "false",
-            MAX_POLL_INTERVAL_MS_CONFIG, "500"
-        ))) {
+        try (var consumer = createConsumer(groupProtocol, Map.of(MAX_POLL_INTERVAL_MS_CONFIG, "500"))) {
             consumer.setRebalanceListener(listener);
             consumer.subscribe(List.of(topic));
             ClientsTestUtils.pollUntilTrue(
@@ -341,9 +334,14 @@ public class PlaintextConsumerDeprecatedSubscribeTest {
     }
 
     private Consumer<byte[], byte[]> createConsumer(GroupProtocol protocol) {
-        return cluster.consumer(Map.of(
-            GROUP_PROTOCOL_CONFIG, protocol.name().toLowerCase(Locale.ROOT),
-            ENABLE_AUTO_COMMIT_CONFIG, "false"
-        ));
+        return createConsumer(protocol, Map.of());
+    }
+
+    private Consumer<byte[], byte[]> createConsumer(GroupProtocol protocol, Map<String, Object> overrides) {
+        var configs = new HashMap<String, Object>();
+        configs.put(GROUP_PROTOCOL_CONFIG, protocol.name().toLowerCase(Locale.ROOT));
+        configs.put(ENABLE_AUTO_COMMIT_CONFIG, "false");
+        configs.putAll(overrides);
+        return cluster.consumer(configs);
     }
 }
