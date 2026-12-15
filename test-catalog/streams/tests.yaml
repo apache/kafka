@@ -2312,6 +2312,9 @@ org.apache.kafka.streams.processor.internals.PartitionGroupTest:
 - shouldNeverWaitIfIdlingIsDisabled
 - shouldNotBuildTraceLogArgumentsInNextRecordWhenTraceIsDisabled
 - shouldNotFormatNotReadyLogMessageUntilRequested
+- shouldNotReportBlockingPartitionsWhenTaskIdlingIsDisabled
+- shouldReportEmptyPartitionsWhileOtherPartitionsHoldRecords
+- shouldReportEveryEmptyPartitionBlockingProcessing
 - shouldReportNonEmptyTopicPartitions
 - shouldSetPartitionTimestampAndStreamTime
 - shouldThrowIllegalStateExceptionUponAddRecordsIfPartitionUnknown
@@ -2979,6 +2982,7 @@ org.apache.kafka.streams.processor.internals.StreamTaskTest:
 - shouldReconstructTerminalE2ELatencyForBatchWithSkewedTimestamps
 - shouldRecordBufferedRecords
 - shouldRecordE2ELatencyOnSourceNodeAndTerminalNodes
+- shouldRecordInputBufferBytesTotalMetric
 - shouldRecordProcessRatio
 - shouldRecordRestoredRecords
 - shouldResetOffsetsToLastCommittedForSpecifiedPartitions
@@ -3072,9 +3076,10 @@ org.apache.kafka.streams.processor.internals.StreamThreadTest:
 - shouldNotProcessWhenUncommittedBytesPlusLargestStoreExceedLimit
 - shouldNotPurgeBeforeThePurgeInterval
 - shouldNotRecordFailedStreamThread
+- shouldNotResumeDrainedPartitionWhileStillAboveBufferBoundIfItsTaskIsNotBlocked
 - shouldNotResumePartitionsAfterBufferOverflowTrackingIsCleared
 - shouldNotResumePartitionsPrunedFromBufferOverflowTrackingOnRevoke
-- shouldNotResumePartitionsWithoutActiveInitializedTaskWhenBytesDropBelowThreshold
+- shouldNotResumePartitionsWithoutActiveInitializedTask
 - shouldNotResumeUnassignedPartitionsAfterRebalance
 - shouldNotReturnDataAfterTaskMigrated
 - shouldNotThrowWhenStandbyTasksAssignedAndNoStateStoresForTopology
@@ -3102,6 +3107,7 @@ org.apache.kafka.streams.processor.internals.StreamThreadTest:
 - shouldRespectNumIterationsInMainLoopWithoutProcessingThreads
 - shouldRespectPollTimeInPartitionsAssignedStateWithStateUpdater
 - shouldRestoreInterruptStatusWhenShutdownThrows
+- shouldResumeOnlyDrainedPartitionBlockingItsTaskWhileStillAboveBufferBound
 - shouldResumeOnlyPartitionsWePausedWhenBytesDropBelowThreshold
 - shouldResumePollingForPartitionsWithAvailableSpaceBeforePolling
 - shouldResumeProcessingOnceUncommittedBytesAreCommitted
@@ -3311,6 +3317,7 @@ org.apache.kafka.streams.processor.internals.SynchronizedPartitionGroupTest:
 - testAddRawRecords
 - testClear
 - testClose
+- testEmptyPartitionsBlockingProcessing
 - testHeadRecordOffset
 - testNextRecord
 - testNumBuffered
@@ -3490,6 +3497,7 @@ org.apache.kafka.streams.processor.internals.TaskManagerTest:
 - shouldRetryInitializationWhenTimeoutExceptionInStateUpdater
 - shouldRetryInitializationWithBackoffWhenInitializationFails
 - shouldReturnCorrectBooleanWhenTryingToCompleteRestoration
+- shouldReturnEmptyPartitionsBlockingProcessingOfAllActiveInitializedTasks
 - shouldReturnEmptyTaskOffsetSumSnapshotBeforeRefresh
 - shouldReturnFalseFromCheckStateUpdaterIfActiveTasksAreNotRestoringAndNoPendingTaskToRecycleButPendingTasksToInit
 - shouldReturnFalseFromCheckStateUpdaterIfActiveTasksAreRestoring
@@ -5320,6 +5328,8 @@ org.apache.kafka.streams.state.internals.KeyValueSegmentsTest:
 - shouldCleanupSegmentsThatHaveExpired
 - shouldClearSegmentsOnClose
 - shouldCloseAllOpenSegments
+- shouldCloseAllOpenedSegmentsAndRethrowOpenExceptionIfLaterSegmentFailsToOpen
+- shouldCloseOpenedSegmentsIfLaterSegmentFailsToOpen
 - shouldCreateSegments
 - shouldGetCorrectSegmentString
 - shouldGetSegmentForTimestamp
@@ -5492,6 +5502,7 @@ org.apache.kafka.streams.state.internals.LogicalKeyValueSegmentTest:
 org.apache.kafka.streams.state.internals.LogicalKeyValueSegmentsTest:
 - shouldCleanupSegmentsThatHaveExpired
 - shouldClearSegmentsOnClose
+- shouldCloseOpenedSegmentsIfLaterSegmentFailsToOpen
 - shouldCreateReservedSegments
 - shouldCreateSegments
 - shouldGetSegmentForTimestamp
@@ -7399,6 +7410,7 @@ org.apache.kafka.streams.state.internals.SessionSegmentsWithHeadersTest:
 - shouldCleanupSegmentsThatHaveExpired
 - shouldClearSegmentsOnClose
 - shouldCloseAllOpenSegments
+- shouldCloseOpenedSegmentsIfLaterSegmentFailsToOpen
 - shouldCreateSegments
 - shouldGetCorrectSegmentString
 - shouldGetSegmentForTimestamp
@@ -7819,6 +7831,7 @@ org.apache.kafka.streams.state.internals.TimestampedSegmentsTest:
 - shouldCleanupSegmentsThatHaveExpired
 - shouldClearSegmentsOnClose
 - shouldCloseAllOpenSegments
+- shouldCloseOpenedSegmentsIfLaterSegmentFailsToOpen
 - shouldCreateSegments
 - shouldGetCorrectSegmentString
 - shouldGetSegmentForTimestamp
@@ -7839,6 +7852,7 @@ org.apache.kafka.streams.state.internals.TimestampedSegmentsWithHeadersTest:
 - shouldCleanupSegmentsThatHaveExpired
 - shouldClearSegmentsOnClose
 - shouldCloseAllOpenSegments
+- shouldCloseOpenedSegmentsIfLaterSegmentFailsToOpen
 - shouldCreateSegments
 - shouldGetCorrectSegmentString
 - shouldGetSegmentForTimestamp
@@ -8055,6 +8069,10 @@ org.apache.kafka.streams.state.internals.WindowKeySchemaTest:
 - testUpperBoundWithKeyBytesLargerThanFirstTimestampByte
 - testUpperBoundWithLargeTimestamps
 - testUpperBoundWithZeroTimestamp
+org.apache.kafka.streams.state.internals.WindowSegmentsWithHeadersTest:
+- shouldCloseOpenedSegmentsIfLaterSegmentFailsToOpen
+- shouldNotRetainFailedSegmentSoRecoveryStaysRecoverable
+- shouldThrowTaskCorruptedExceptionIfSegmentIsInInvalidState
 org.apache.kafka.streams.state.internals.WindowStoreBuilderTest:
 - shouldDisableCachingWithRetainDuplicates
 - shouldDisableLogCompactionWithRetainDuplicates

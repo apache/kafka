@@ -333,6 +333,19 @@ org.apache.kafka.server.mirror.MirrorPartitionTest:
 - testParseRejected
 - testParseRoundTrip
 - testToString
+org.apache.kafka.server.mirror.PatternUtilsTest:
+- testCompilePatternListMatchesWildcard
+- testCompilePatternListSingleItem
+- testCompilePatternListWithBlankStrings
+- testCompilePatternListWithEmptyList
+- testCompilePatternListWithMultiplePatterns
+- testCompilePatternListWithRegexPatterns
+- testCompilePatternListWithWhitespace
+- testCompilePatternWithBlankString
+- testCompilePatternWithEmptyString
+- testCompilePatternWithNull
+- testCompilePatternWithValidPattern
+- testCompilePatternWithWhitespace
 org.apache.kafka.server.mutable.BoundedListTest:
 - testAddAll
 - testAddingToBoundedList
@@ -536,19 +549,6 @@ org.apache.kafka.server.util.JsonTest:
 - testJsonValueEquals
 - testJsonValueHashCode
 - testJsonValueToString
-org.apache.kafka.server.util.MirrorUtilsTest:
-- testCompilePatternListMatchesWildcard
-- testCompilePatternListSingleItem
-- testCompilePatternListWithBlankStrings
-- testCompilePatternListWithEmptyList
-- testCompilePatternListWithMultiplePatterns
-- testCompilePatternListWithRegexPatterns
-- testCompilePatternListWithWhitespace
-- testCompilePatternWithBlankString
-- testCompilePatternWithEmptyString
-- testCompilePatternWithNull
-- testCompilePatternWithValidPattern
-- testCompilePatternWithWhitespace
 org.apache.kafka.server.util.ShutdownableThreadTest:
 - testIsThreadStarted
 - testShutdownWhenCalledAfterThreadStart
