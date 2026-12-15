@@ -138,6 +138,41 @@ public class JsonConverterTest {
         assertEquals(new SchemaAndValue(Schema.FLOAT64_SCHEMA, 12.34), converter.toConnectData(TOPIC, "{ \"schema\": { \"type\": \"double\" }, \"payload\": 12.34 }".getBytes()));
     }
 
+    @ParameterizedTest
+    @ValueSource(doubles = {Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY})
+    public void nonFiniteDoubleRoundTrip(double value) {
+        byte[] json = converter.fromConnectData(TOPIC, Schema.FLOAT64_SCHEMA, value);
+        assertEquals(new SchemaAndValue(Schema.FLOAT64_SCHEMA, value), converter.toConnectData(TOPIC, json));
+    }
+
+    @ParameterizedTest
+    @ValueSource(floats = {Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY})
+    public void nonFiniteFloatRoundTrip(float value) {
+        byte[] json = converter.fromConnectData(TOPIC, Schema.FLOAT32_SCHEMA, value);
+        assertEquals(new SchemaAndValue(Schema.FLOAT32_SCHEMA, value), converter.toConnectData(TOPIC, json));
+    }
+
+    @Test
+    public void nonFiniteDoubleInStructRoundTrip() {
+        Schema schema = SchemaBuilder.struct()
+            .field("value", Schema.FLOAT64_SCHEMA)
+            .field("values", SchemaBuilder.array(Schema.FLOAT64_SCHEMA).build())
+            .build();
+        Struct struct = new Struct(schema)
+            .put("value", Double.NaN)
+            .put("values", List.of(Double.POSITIVE_INFINITY, 1.5, Double.NEGATIVE_INFINITY));
+        byte[] json = converter.fromConnectData(TOPIC, schema, struct);
+        assertEquals(new SchemaAndValue(schema, struct), converter.toConnectData(TOPIC, json));
+    }
+
+    @Test
+    public void nonFiniteDoubleFromStringPayloadToConnect() {
+        assertEquals(new SchemaAndValue(Schema.FLOAT64_SCHEMA, Double.NaN),
+            converter.toConnectData(TOPIC, "{ \"schema\": { \"type\": \"double\" }, \"payload\": \"NaN\" }".getBytes()));
+        assertEquals(new SchemaAndValue(Schema.FLOAT32_SCHEMA, Float.NEGATIVE_INFINITY),
+            converter.toConnectData(TOPIC, "{ \"schema\": { \"type\": \"float\" }, \"payload\": \"-Infinity\" }".getBytes()));
+    }
+
 
     @Test
     public void bytesToConnect() {
