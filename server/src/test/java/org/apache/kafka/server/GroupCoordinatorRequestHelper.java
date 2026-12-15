@@ -69,26 +69,28 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
- * Base class of the tests which send group coordinator requests to a broker.
+ * Helper for the tests which send group coordinator requests to a broker. A test creates it with
+ * the {@link ClusterInstance} it runs against.
  * <p>
- * This is the Java version of the Scala {@code kafka.server.GroupCoordinatorBaseRequestTest} in the core module.
- * It only has the helpers used by the tests which have been rewritten in Java so far (KAFKA-21705).
+ * This is the Java version of the helpers of the Scala {@code kafka.server.GroupCoordinatorBaseRequestTest}
+ * in the core module. It only has the helpers used by the tests which have been rewritten in Java so far
+ * (KAFKA-21705).
  */
-public abstract class GroupCoordinatorBaseRequestTest {
+public class GroupCoordinatorRequestHelper {
 
     /**
      * The id of a member which joined a group, with its member epoch (consumer protocol)
      * or its generation id (classic protocol).
      */
-    protected record MemberIdAndEpoch(String memberId, int memberEpoch) { }
+    public record MemberIdAndEpoch(String memberId, int memberEpoch) { }
 
-    protected final ClusterInstance cluster;
+    private final ClusterInstance cluster;
 
-    protected GroupCoordinatorBaseRequestTest(ClusterInstance cluster) {
+    public GroupCoordinatorRequestHelper(ClusterInstance cluster) {
         this.cluster = cluster;
     }
 
-    protected void createOffsetsTopic() {
+    public void createOffsetsTopic() {
         var broker = cluster.brokers().values().iterator().next();
         cluster.createTopic(
             Topic.GROUP_METADATA_TOPIC_NAME,
@@ -98,7 +100,7 @@ public abstract class GroupCoordinatorBaseRequestTest {
         );
     }
 
-    protected Uuid createTopic(String topic, int numPartitions) throws ExecutionException, InterruptedException {
+    public Uuid createTopic(String topic, int numPartitions) throws ExecutionException, InterruptedException {
         cluster.createTopic(topic, numPartitions, (short) 1);
         try (Admin admin = cluster.admin()) {
             return admin
@@ -110,11 +112,11 @@ public abstract class GroupCoordinatorBaseRequestTest {
         }
     }
 
-    protected boolean isUnstableApiEnabled() {
+    public boolean isUnstableApiEnabled() {
         return cluster.brokers().values().stream().allMatch(broker -> broker.config().unstableApiVersionsEnabled());
     }
 
-    protected void commitOffset(
+    public void commitOffset(
         String groupId,
         String memberId,
         int memberEpoch,
@@ -162,7 +164,7 @@ public abstract class GroupCoordinatorBaseRequestTest {
         assertEquals(expectedResponse, response.data());
     }
 
-    protected SyncGroupResponseData verifySyncGroupWithOldProtocol(
+    public SyncGroupResponseData verifySyncGroupWithOldProtocol(
         String groupId,
         String memberId,
         int generationId,
@@ -183,7 +185,7 @@ public abstract class GroupCoordinatorBaseRequestTest {
         return syncGroupResponseData;
     }
 
-    protected SyncGroupResponseData syncGroupWithOldProtocol(
+    public SyncGroupResponseData syncGroupWithOldProtocol(
         String groupId,
         String memberId,
         int generationId,
@@ -203,7 +205,7 @@ public abstract class GroupCoordinatorBaseRequestTest {
         return syncGroupResponse.data();
     }
 
-    protected JoinGroupResponseData sendJoinRequest(String groupId, String memberId) throws IOException {
+    public JoinGroupResponseData sendJoinRequest(String groupId, String memberId) throws IOException {
         JoinGroupRequestData joinGroupRequestData = new JoinGroupRequestData()
             .setGroupId(groupId)
             .setMemberId(memberId)
@@ -223,7 +225,7 @@ public abstract class GroupCoordinatorBaseRequestTest {
         return joinGroupResponse.data();
     }
 
-    protected MemberIdAndEpoch joinDynamicConsumerGroupWithOldProtocol(String groupId) throws IOException {
+    public MemberIdAndEpoch joinDynamicConsumerGroupWithOldProtocol(String groupId) throws IOException {
         JoinGroupResponseData joinGroupResponseData = sendJoinRequest(groupId, "");
         assertEquals(Errors.MEMBER_ID_REQUIRED.code(), joinGroupResponseData.errorCode());
 
@@ -246,7 +248,7 @@ public abstract class GroupCoordinatorBaseRequestTest {
         return new MemberIdAndEpoch(rejoinGroupResponseData.memberId(), rejoinGroupResponseData.generationId());
     }
 
-    protected MemberIdAndEpoch joinConsumerGroupWithNewProtocol(
+    public MemberIdAndEpoch joinConsumerGroupWithNewProtocol(
         String groupId,
         String memberId
     ) throws InterruptedException {
@@ -264,7 +266,7 @@ public abstract class GroupCoordinatorBaseRequestTest {
         );
     }
 
-    protected MemberIdAndEpoch joinConsumerGroup(
+    public MemberIdAndEpoch joinConsumerGroup(
         String groupId,
         boolean useNewProtocol
     ) throws IOException, InterruptedException {
@@ -279,7 +281,7 @@ public abstract class GroupCoordinatorBaseRequestTest {
         }
     }
 
-    protected List<DescribedGroup> describeGroups(List<String> groupIds) throws IOException {
+    public List<DescribedGroup> describeGroups(List<String> groupIds) throws IOException {
         DescribeGroupsRequest describeGroupsRequest = new DescribeGroupsRequest.Builder(
             new DescribeGroupsRequestData().setGroups(groupIds)
         ).build(ApiKeys.DESCRIBE_GROUPS.latestVersion(isUnstableApiEnabled()));
@@ -294,7 +296,7 @@ public abstract class GroupCoordinatorBaseRequestTest {
      * <p>
      * The caller passes the request data, so the fields which it does not set keep their default values.
      */
-    protected ConsumerGroupHeartbeatResponseData consumerGroupHeartbeat(
+    public ConsumerGroupHeartbeatResponseData consumerGroupHeartbeat(
         ConsumerGroupHeartbeatRequestData data
     ) throws InterruptedException {
         ConsumerGroupHeartbeatRequest consumerGroupHeartbeatRequest = new ConsumerGroupHeartbeatRequest.Builder(data)
@@ -311,7 +313,7 @@ public abstract class GroupCoordinatorBaseRequestTest {
         return consumerGroupHeartbeatResponse.get().data();
     }
 
-    protected ConsumerGroupHeartbeatResponseData leaveGroupWithNewProtocol(
+    public ConsumerGroupHeartbeatResponseData leaveGroupWithNewProtocol(
         String groupId,
         String memberId
     ) throws InterruptedException {
@@ -323,7 +325,7 @@ public abstract class GroupCoordinatorBaseRequestTest {
         );
     }
 
-    protected LeaveGroupResponseData classicLeaveGroup(
+    public LeaveGroupResponseData classicLeaveGroup(
         String groupId,
         List<String> memberIds,
         List<String> groupInstanceIds,
@@ -341,7 +343,7 @@ public abstract class GroupCoordinatorBaseRequestTest {
         return leaveGroupResponse.data();
     }
 
-    protected void leaveGroupWithOldProtocol(
+    public void leaveGroupWithOldProtocol(
         String groupId,
         List<String> memberIds,
         List<String> groupInstanceIds,
@@ -368,7 +370,7 @@ public abstract class GroupCoordinatorBaseRequestTest {
         assertEquals(expectedResponseData, leaveGroupResponse);
     }
 
-    protected void leaveGroup(
+    public void leaveGroup(
         String groupId,
         String memberId,
         boolean useNewProtocol,
@@ -381,7 +383,7 @@ public abstract class GroupCoordinatorBaseRequestTest {
         }
     }
 
-    protected void deleteGroups(
+    public void deleteGroups(
         List<String> groupIds,
         List<Errors> expectedErrors,
         short version
@@ -406,7 +408,7 @@ public abstract class GroupCoordinatorBaseRequestTest {
         assertEquals(expectedResults, new HashSet<>(deleteGroupsResponse.data().results()));
     }
 
-    protected <T extends AbstractResponse> T connectAndReceive(AbstractRequest request) throws IOException {
+    public <T extends AbstractResponse> T connectAndReceive(AbstractRequest request) throws IOException {
         return IntegrationTestUtils.connectAndReceive(request, cluster.brokerBoundPorts().get(0));
     }
 }

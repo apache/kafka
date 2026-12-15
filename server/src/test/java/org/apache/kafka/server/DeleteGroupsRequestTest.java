@@ -39,57 +39,55 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
         @ClusterConfigProperty(key = GroupCoordinatorConfig.OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG, value = "1")
     }
 )
-public class DeleteGroupsRequestTest extends GroupCoordinatorBaseRequestTest {
+public class DeleteGroupsRequestTest {
 
-    DeleteGroupsRequestTest(ClusterInstance cluster) {
-        super(cluster);
+    @ClusterTest
+    public void testDeleteGroupsWithNewConsumerGroupProtocol(ClusterInstance cluster) throws Exception {
+        testDeleteGroups(cluster, true);
     }
 
     @ClusterTest
-    public void testDeleteGroupsWithNewConsumerGroupProtocol() throws Exception {
-        testDeleteGroups(true);
+    public void testDeleteGroupsWithOldConsumerGroupProtocol(ClusterInstance cluster) throws Exception {
+        testDeleteGroups(cluster, false);
     }
 
-    @ClusterTest
-    public void testDeleteGroupsWithOldConsumerGroupProtocol() throws Exception {
-        testDeleteGroups(false);
-    }
+    private void testDeleteGroups(ClusterInstance cluster, boolean useNewProtocol) throws Exception {
+        var groups = new GroupCoordinatorRequestHelper(cluster);
 
-    private void testDeleteGroups(boolean useNewProtocol) throws Exception {
         // Creates the __consumer_offsets topics because it won't be created automatically
         // in this test because it does not use FindCoordinator API.
-        createOffsetsTopic();
+        groups.createOffsetsTopic();
 
         // Create the topic.
-        Uuid topicId = createTopic("foo", 3);
+        Uuid topicId = groups.createTopic("foo", 3);
 
         // Join the consumer group. Note that we don't heartbeat here so we must use
         // a session long enough for the duration of the test.
         // We test DeleteGroups on empty and non-empty groups. Here we create the non-empty group.
-        joinConsumerGroup("grp-non-empty", useNewProtocol);
+        groups.joinConsumerGroup("grp-non-empty", useNewProtocol);
 
-        short latestVersion = ApiKeys.DELETE_GROUPS.latestVersion(isUnstableApiEnabled());
+        short latestVersion = ApiKeys.DELETE_GROUPS.latestVersion(groups.isUnstableApiEnabled());
         for (short version = ApiKeys.DELETE_GROUPS.oldestVersion(); version <= latestVersion; version++) {
             // Join the consumer group. Note that we don't heartbeat here so we must use
             // a session long enough for the duration of the test.
-            MemberIdAndEpoch member = joinConsumerGroup("grp", useNewProtocol);
+            var member = groups.joinConsumerGroup("grp", useNewProtocol);
 
             // The member leaves the group so that grp is empty and ready to be deleted.
-            leaveGroup(
+            groups.leaveGroup(
                 "grp",
                 member.memberId(),
                 useNewProtocol,
-                ApiKeys.LEAVE_GROUP.latestVersion(isUnstableApiEnabled())
+                ApiKeys.LEAVE_GROUP.latestVersion(groups.isUnstableApiEnabled())
             );
 
-            deleteGroups(
+            groups.deleteGroups(
                 List.of("grp-non-empty", "grp", ""),
                 List.of(Errors.NON_EMPTY_GROUP, Errors.NONE, Errors.GROUP_ID_NOT_FOUND),
                 version
             );
 
             if (useNewProtocol) {
-                commitOffset(
+                groups.commitOffset(
                     "grp",
                     member.memberId(),
                     member.memberEpoch(),
@@ -98,7 +96,7 @@ public class DeleteGroupsRequestTest extends GroupCoordinatorBaseRequestTest {
                     0,
                     100L,
                     Errors.GROUP_ID_NOT_FOUND,
-                    ApiKeys.OFFSET_COMMIT.latestVersion(isUnstableApiEnabled())
+                    ApiKeys.OFFSET_COMMIT.latestVersion(groups.isUnstableApiEnabled())
                 );
             } else {
                 assertEquals(
@@ -108,7 +106,7 @@ public class DeleteGroupsRequestTest extends GroupCoordinatorBaseRequestTest {
                         .setErrorCode(Errors.GROUP_ID_NOT_FOUND.code())
                         .setErrorMessage("Group grp not found.")
                     ),
-                    describeGroups(List.of("grp"))
+                    groups.describeGroups(List.of("grp"))
                 );
             }
         }
