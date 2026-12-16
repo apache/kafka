@@ -2362,6 +2362,9 @@ public class GroupMetadataManager {
             assignmentUpdate = AssignmentUpdate.RECOMPUTE;
         }
 
+        // The refiner inputs are read after the task offsets and the heartbeat version are stored, because an
+        // intermediate assignment is cached with the refiner inputs it was derived from.
+        final StreamsGroup.RefinerInputs refinerInputs = refinerInputs(group);
         Map<String, TasksTuple> refinedGroupAssignment = null;
         Map<String, TasksTuple> targetAssignment = null;
         if (assignmentUpdate == AssignmentUpdate.NONE && group.state() == StreamsGroup.StreamsGroupState.STABLE) {
@@ -2370,7 +2373,22 @@ public class GroupMetadataManager {
             // No active task needs to stay with its holder: if the intermediate assignment differs from the assigned
             // tasks, it starts a new epoch that every member reconciles to, and otherwise it moves nothing.
             targetAssignment = group.targetAssignment();
-            refinedGroupAssignment = refineAssignment(group, group.members(), targetAssignment, updatedConfiguredTopology, false);
+            // The intermediate assignment cached for this epoch is reused if no refiner input changed since it was
+            // derived.
+            refinedGroupAssignment = group.refinedAssignmentIfInputsUnchanged(
+                group.assignmentEpoch(),
+                refinerInputs,
+                targetAssignment
+            );
+            if (refinedGroupAssignment == null) {
+                refinedGroupAssignment = refineAssignment(
+                    group,
+                    group.members(),
+                    targetAssignment,
+                    updatedConfiguredTopology,
+                    refinerInputs
+                );
+            }
             if (differsFromAssignedTasks(refinedGroupAssignment, targetAssignment, group)) {
                 assignmentUpdate = AssignmentUpdate.REFINED;
             }
@@ -2470,12 +2488,14 @@ public class GroupMetadataManager {
                 updateTargetAssignmentResult.targetAssignmentEpoch(),
                 updatedMembers,
                 updateTargetAssignmentResult.targetAssignment,
-                updatedConfiguredTopology
+                updatedConfiguredTopology,
+                refinerInputs
             );
         } else {
             maybeCacheRefinedAssignment(
                 group,
                 updateTargetAssignmentResult.targetAssignmentEpoch(),
+                refinerInputs,
                 refinedGroupAssignment,
                 targetAssignment
             );
@@ -5259,8 +5279,9 @@ public class GroupMetadataManager {
      * @param members            The members the target assignment is keyed by.
      * @param targetAssignment   All members' target assignments.
      * @param configuredTopology The configured topology.
-     * @param keepActiveTasks    Whether every active task has to stay with the member that holds it, see
-     *                           {@link AssignmentRefiner#refine}.
+     * @param refinerInputs      The refiner inputs, which hold {@code num.warmup.replicas},
+     *                           {@code acceptable.recovery.lag} and whether every active task has to stay with the
+     *                           member that holds it, see {@link AssignmentRefiner#refine}.
      *
      * @return The intermediate assignment keyed by member ID.
      */
@@ -5269,10 +5290,9 @@ public class GroupMetadataManager {
         final Map<String, StreamsGroupMember> members,
         final Map<String, TasksTuple> targetAssignment,
         final ConfiguredTopology configuredTopology,
-        final boolean keepActiveTasks
+        final StreamsGroup.RefinerInputs refinerInputs
     ) {
-        final int numWarmupReplicas = streamsGroupNumWarmupReplicas(group.groupId());
-        if (numWarmupReplicas == 0) {
+        if (refinerInputs.numWarmupReplicas() == 0) {
             // Warm-up tasks are disabled, so there is nothing to refine and no state to keep for the group.
             return targetAssignment;
         }
@@ -5291,10 +5311,10 @@ public class GroupMetadataManager {
             targetAssignment,
             group.taskOffsets(),
             group.heartbeatVersions(),
-            keepActiveTasks,
+            refinerInputs.keepActiveTasks(),
             Collections.unmodifiableSortedMap(configuredTopology.subtopologies().get()),
-            numWarmupReplicas,
-            streamsGroupAcceptableRecoveryLag(group.groupId())
+            refinerInputs.numWarmupReplicas(),
+            refinerInputs.acceptableRecoveryLag()
         );
         if (!AssignmentRefiner.preservesActiveTaskCount(targetAssignment, refinedAssignment)) {
             // Reconciling towards an intermediate assignment that lost or duplicated an active task would leave input
@@ -5350,6 +5370,7 @@ public class GroupMetadataManager {
      * @param members            The members the target assignment is keyed by.
      * @param targetAssignment   All members' target assignments.
      * @param configuredTopology The configured topology.
+     * @param refinerInputs      The current refiner inputs of the group.
      *
      * @return The intermediate assignment keyed by member ID.
      */
@@ -5358,7 +5379,8 @@ public class GroupMetadataManager {
         final int assignmentEpoch,
         final Map<String, StreamsGroupMember> members,
         final Map<String, TasksTuple> targetAssignment,
-        final ConfiguredTopology configuredTopology
+        final ConfiguredTopology configuredTopology,
+        final StreamsGroup.RefinerInputs refinerInputs
     ) {
         final Map<String, TasksTuple> cached = group.refinedAssignment(assignmentEpoch, targetAssignment);
         if (cached != null) {
@@ -5368,15 +5390,24 @@ public class GroupMetadataManager {
         // intermediate assignment was derived by a previous coordinator and is lost. Members may already have reconciled
         // to this epoch, and a member that has is not asked to release any task until the next epoch. No active task can
         // move to another member before then, so every active task stays with the member that holds it.
+        final StreamsGroup.RefinerInputs refinerInputsForEpoch = refinerInputs.withKeepActiveTasks(
+            group.isAssignmentEpochFromBeforeLoad(assignmentEpoch)
+        );
         final Map<String, TasksTuple> refinedAssignment = refineAssignment(
-            group, members, targetAssignment, configuredTopology, group.isAssignmentEpochFromBeforeLoad(assignmentEpoch));
-        maybeCacheRefinedAssignment(group, assignmentEpoch, refinedAssignment, targetAssignment);
+            group,
+            members,
+            targetAssignment,
+            configuredTopology,
+            refinerInputsForEpoch
+        );
+        maybeCacheRefinedAssignment(group, assignmentEpoch, refinerInputsForEpoch, refinedAssignment, targetAssignment);
         return refinedAssignment;
     }
 
     /**
      * Freezes the given intermediate assignment as the one of the given assignment epoch, so that the decisions of a
-     * refinement step do not change while the members reconcile toward it.
+     * refinement step do not change while the members reconcile toward it. The intermediate assignment is cached
+     * together with the refiner inputs it was derived from.
      * <p>
      * Nothing is kept for a group that has warm-up tasks disabled: the intermediate assignment is then just the target
      * assignment, which the caller has anyway, so there is nothing to freeze. An intermediate assignment that is the
@@ -5384,20 +5415,22 @@ public class GroupMetadataManager {
      *
      * @param group              The streams group.
      * @param assignmentEpoch    The assignment epoch the intermediate assignment was derived for.
+     * @param refinerInputs      The refiner inputs the intermediate assignment was derived from.
      * @param refinedAssignment  The intermediate assignment keyed by member ID.
      * @param targetAssignment   All members' target assignments, which the intermediate assignment was refined from.
      */
     private void maybeCacheRefinedAssignment(
         final StreamsGroup group,
         final int assignmentEpoch,
+        final StreamsGroup.RefinerInputs refinerInputs,
         final Map<String, TasksTuple> refinedAssignment,
         final Map<String, TasksTuple> targetAssignment
     ) {
-        if (streamsGroupNumWarmupReplicas(group.groupId()) > 0) {
+        if (refinerInputs.numWarmupReplicas() > 0) {
             if (refinedAssignment == targetAssignment) {
-                group.setRefinedAssignmentToTargetAssignment(assignmentEpoch);
+                group.setRefinedAssignmentToTargetAssignment(assignmentEpoch, refinerInputs);
             } else {
-                group.setRefinedAssignment(assignmentEpoch, refinedAssignment);
+                group.setRefinedAssignment(assignmentEpoch, refinerInputs, refinedAssignment);
             }
         }
     }
@@ -10836,6 +10869,16 @@ public class GroupMetadataManager {
         Optional<GroupConfig> groupConfig = groupConfigManager.groupConfig(groupId);
         return groupConfig.flatMap(GroupConfig::streamsTaskOffsetIntervalMs)
             .orElse(config.streamsGroupTaskOffsetIntervalMs());
+    }
+
+    /**
+     * Get the current refiner inputs of the provided streams group.
+     */
+    private StreamsGroup.RefinerInputs refinerInputs(StreamsGroup group) {
+        return group.refinerInputs(
+            streamsGroupNumWarmupReplicas(group.groupId()),
+            streamsGroupAcceptableRecoveryLag(group.groupId())
+        );
     }
 
     /**

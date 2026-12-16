@@ -23632,6 +23632,43 @@ public class GroupMetadataManagerTest {
     }
 
     @Test
+    public void testStreamsGroupReusesTheRefinedAssignmentUntilARefinerInputChanges() {
+        String groupId = "fooup";
+        String memberId = Uuid.randomUuid().toString();
+        StreamsTopicFixture topic = streamsTopicFixture("subtopology1", "foo", 3);
+
+        MockAssignmentRefiner refiner = new MockAssignmentRefiner();
+        GroupMetadataManagerTestContext context = streamsGroupContextForRefinement(
+            groupId, refiner, topic, Map.of(memberId, List.of(0, 1, 2)), Map.of(memberId, DEFAULT_PROCESS_ID));
+
+        context.streamsGroupHeartbeat(
+            streamsGroupRefinementHeartbeat(groupId, memberId, DEFAULT_PROCESS_ID, topic, List.of(0, 1, 2)));
+        assertEquals(1, refiner.numRefinements());
+
+        // No refiner input changed, so the cached intermediate assignment is reused.
+        context.streamsGroupHeartbeat(
+            streamsGroupRefinementHeartbeat(groupId, memberId, DEFAULT_PROCESS_ID, topic, List.of(0, 1, 2)));
+        assertEquals(1, refiner.numRefinements());
+
+        // The task offsets are a refiner input.
+        context.streamsGroupHeartbeat(
+            streamsGroupRefinementHeartbeat(groupId, memberId, DEFAULT_PROCESS_ID, topic, List.of(0, 1, 2))
+                .setTaskOffsets(List.of(new StreamsGroupHeartbeatRequestData.TaskOffset()
+                    .setSubtopologyId("subtopology1")
+                    .setPartition(0)
+                    .setOffset(42L))));
+        assertEquals(2, refiner.numRefinements());
+
+        // num.warmup.replicas is a refiner input which changes without a new assignment epoch.
+        Properties groupConfig = new Properties();
+        groupConfig.setProperty(GroupConfig.STREAMS_NUM_WARMUP_REPLICAS_CONFIG, "3");
+        context.updateGroupConfig(groupId, groupConfig);
+        context.streamsGroupHeartbeat(
+            streamsGroupRefinementHeartbeat(groupId, memberId, DEFAULT_PROCESS_ID, topic, List.of(0, 1, 2)));
+        assertEquals(3, refiner.numRefinements());
+    }
+
+    @Test
     public void testStreamsGroupReconcilesTowardsTheRefinedAssignment() {
         String groupId = "fooup";
         String memberA = Uuid.randomUuid().toString();

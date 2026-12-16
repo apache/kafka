@@ -263,9 +263,9 @@ public class StreamsGroup implements Group {
 
     /**
      * The intermediate assignment the members are reconciled toward, as derived by the {@link AssignmentRefiner} from
-     * the target assignment, together with the assignment epoch it was derived for. Like {@link #taskOffsets}, this is
-     * held in memory only and never persisted; it is derived again from the persisted assignments after a coordinator
-     * failover.
+     * the target assignment, together with the assignment epoch and the {@link RefinerInputs} it was derived for. Like
+     * {@link #taskOffsets}, this is held in memory only and never persisted; it is derived again from the persisted
+     * assignments after a coordinator failover.
      * <p>
      * Every refinement step is an assignment epoch of its own, so the intermediate assignment is derived once per
      * epoch, when that epoch is minted, and stays fixed while the members reconcile toward it. It is therefore cached
@@ -275,24 +275,65 @@ public class StreamsGroup implements Group {
      * write rolls back. Rolling back restores an earlier assignment epoch, which the next epoch to be minted then
      * reuses -- with a target assignment that may differ from the one this was derived from. Left outside the rollback,
      * the cache would be hit for that epoch and reconcile the members toward an intermediate assignment of an
-     * assignment that no longer exists. The epoch and the assignment share one container so that a rollback can never
-     * restore one without the other.
+     * assignment that no longer exists. The epoch, the refiner inputs and the assignment share one container so that
+     * a rollback can never restore one without the others.
      */
     private final TimelineObject<RefinedAssignment> refinedAssignment;
 
     /**
-     * An intermediate assignment together with the assignment epoch it was derived for.
+     * An intermediate assignment together with the assignment epoch and the refiner inputs it was derived for.
      *
      * @param assignmentEpoch    The assignment epoch, or {@code -1} if nothing was derived yet.
+     * @param inputs             The refiner inputs the intermediate assignment was derived from.
      * @param assignment         The intermediate assignment keyed by member ID, empty if {@code isTargetAssignment}.
      * @param isTargetAssignment Whether the intermediate assignment is the target assignment of the epoch.
      */
     private record RefinedAssignment(
         int assignmentEpoch,
+        RefinerInputs inputs,
         Map<String, TasksTuple> assignment,
         boolean isTargetAssignment
     ) {
-        private static final RefinedAssignment NONE = new RefinedAssignment(-1, Map.of(), false);
+        private static final RefinedAssignment NONE = new RefinedAssignment(
+            -1,
+            new RefinerInputs(-1L, false, -1, -1L),
+            Map.of(),
+            false
+        );
+    }
+
+    /**
+     * The number of changes to the inputs of the {@link AssignmentRefiner} that the group holds: the members, the
+     * target assignment, the configured topology, the task offsets and the heartbeat versions.
+     * <p>
+     * Unlike {@link #refinedAssignment} it is not kept in a timeline container. The task offsets and the heartbeat
+     * versions are not rolled back when a write fails, so a number that was rolled back could match an intermediate
+     * assignment that was derived before they changed.
+     */
+    private long refinerInputsVersion = 0L;
+
+    /**
+     * Identifies the inputs from which the {@link AssignmentRefiner} derives an intermediate assignment.
+     *
+     * @param version               The number of changes to the members, the target assignment, the configured
+     *                              topology, the task offsets and the heartbeat versions.
+     * @param keepActiveTasks       Whether every active task has to stay with the member that holds it.
+     * @param numWarmupReplicas     The group's {@code num.warmup.replicas}.
+     * @param acceptableRecoveryLag The group's {@code acceptable.recovery.lag}.
+     */
+    public record RefinerInputs(
+        long version,
+        boolean keepActiveTasks,
+        int numWarmupReplicas,
+        long acceptableRecoveryLag
+    ) {
+
+        /**
+         * Returns these refiner inputs with the given value for {@code keepActiveTasks}.
+         */
+        public RefinerInputs withKeepActiveTasks(boolean keepActiveTasks) {
+            return new RefinerInputs(version, keepActiveTasks, numWarmupReplicas, acceptableRecoveryLag);
+        }
     }
 
     /**
@@ -431,6 +472,7 @@ public class StreamsGroup implements Group {
         this.configuredTopology.set(Optional.ofNullable(configuredTopology));
         // Clear endpoint cache since subtopology source topics may have changed
         endpointToPartitionsCache.clear();
+        refinerInputsVersion++;
     }
 
     /**
@@ -609,6 +651,7 @@ public class StreamsGroup implements Group {
         }
         maybeUpdateGroupState();
         endpointToPartitionsCache.remove(newMember.memberId());
+        refinerInputsVersion++;
     }
 
     /**
@@ -652,6 +695,7 @@ public class StreamsGroup implements Group {
         endpointToPartitionsCache.remove(memberId);
         taskOffsets.remove(memberId);
         heartbeatVersions.remove(memberId);
+        refinerInputsVersion++;
     }
 
     /**
@@ -662,13 +706,17 @@ public class StreamsGroup implements Group {
      */
     public void updateTaskOffsets(String memberId, MemberTaskOffsets memberOffsets) {
         taskOffsets.put(memberId, memberOffsets);
+        refinerInputsVersion++;
     }
 
     /**
      * Records the version of the latest streams group heartbeat of a member.
      */
     public void updateHeartbeatVersion(String memberId, int heartbeatVersion) {
-        heartbeatVersions.put(memberId, heartbeatVersion);
+        final Integer previousHeartbeatVersion = heartbeatVersions.put(memberId, heartbeatVersion);
+        if (previousHeartbeatVersion == null || previousHeartbeatVersion != heartbeatVersion) {
+            refinerInputsVersion++;
+        }
     }
 
     /**
@@ -729,8 +777,43 @@ public class StreamsGroup implements Group {
     }
 
     /**
-     * Caches the intermediate assignment derived for the given assignment epoch. This is transient state, so only the
-     * heartbeat path sets it; replaying records only removes the entry of a removed member, see {@link #removeMember}.
+     * Returns the intermediate assignment that was derived for the given assignment epoch from the given refiner
+     * inputs, if any. If that intermediate assignment is the target assignment, the given target assignment is
+     * returned.
+     *
+     * @param assignmentEpoch  The assignment epoch to return the intermediate assignment for.
+     * @param inputs           The current refiner inputs.
+     * @param targetAssignment All members' target assignments of that epoch.
+     *
+     * @return The intermediate assignment keyed by member ID, or {@code null} if it was not derived for that epoch
+     *         from these refiner inputs.
+     */
+    public Map<String, TasksTuple> refinedAssignmentIfInputsUnchanged(
+        int assignmentEpoch,
+        RefinerInputs inputs,
+        Map<String, TasksTuple> targetAssignment
+    ) {
+        final RefinedAssignment cached = refinedAssignment.get();
+        if (cached.assignmentEpoch() == assignmentEpoch && cached.inputs().equals(inputs)) {
+            return cached.isTargetAssignment() ? targetAssignment : cached.assignment();
+        }
+        return null;
+    }
+
+    /**
+     * Returns the current refiner inputs of the group, with {@code keepActiveTasks} set to {@code false}.
+     *
+     * @param numWarmupReplicas     The group's {@code num.warmup.replicas}.
+     * @param acceptableRecoveryLag The group's {@code acceptable.recovery.lag}.
+     */
+    public RefinerInputs refinerInputs(int numWarmupReplicas, long acceptableRecoveryLag) {
+        return new RefinerInputs(refinerInputsVersion, false, numWarmupReplicas, acceptableRecoveryLag);
+    }
+
+    /**
+     * Caches the intermediate assignment derived for the given assignment epoch from the given refiner inputs. This
+     * is transient state, so only the heartbeat path sets it; replaying records only removes the entry of a removed
+     * member, see {@link #removeMember}.
      * <p>
      * The given map is copied, so that the cached assignment is genuinely fixed for its epoch rather than tracking
      * whatever the caller hands over. An intermediate assignment that is the target assignment itself is cached with
@@ -738,11 +821,17 @@ public class StreamsGroup implements Group {
      * a {@link TasksTuple} already owns its task sets, so there is nothing else that could change underneath.
      *
      * @param assignmentEpoch    The assignment epoch the intermediate assignment was derived for.
+     * @param inputs             The refiner inputs the intermediate assignment was derived from.
      * @param refinedAssignment  The intermediate assignment keyed by member ID.
      */
-    public void setRefinedAssignment(int assignmentEpoch, Map<String, TasksTuple> refinedAssignment) {
+    public void setRefinedAssignment(
+        int assignmentEpoch,
+        RefinerInputs inputs,
+        Map<String, TasksTuple> refinedAssignment
+    ) {
         this.refinedAssignment.set(new RefinedAssignment(
             assignmentEpoch,
+            Objects.requireNonNull(inputs),
             Map.copyOf(Objects.requireNonNull(refinedAssignment)),
             false
         ));
@@ -760,13 +849,21 @@ public class StreamsGroup implements Group {
      * intermediate assignment either way.
      *
      * @param assignmentEpoch The assignment epoch whose intermediate assignment is its target assignment.
+     * @param inputs          The refiner inputs the intermediate assignment was derived from.
      */
-    public void setRefinedAssignmentToTargetAssignment(int assignmentEpoch) {
+    public void setRefinedAssignmentToTargetAssignment(int assignmentEpoch, RefinerInputs inputs) {
         final RefinedAssignment cached = refinedAssignment.get();
-        if (cached.isTargetAssignment() && cached.assignmentEpoch() == assignmentEpoch) {
+        if (cached.isTargetAssignment()
+            && cached.assignmentEpoch() == assignmentEpoch
+            && cached.inputs().equals(inputs)) {
             return;
         }
-        this.refinedAssignment.set(new RefinedAssignment(assignmentEpoch, Map.of(), true));
+        this.refinedAssignment.set(new RefinedAssignment(
+            assignmentEpoch,
+            Objects.requireNonNull(inputs),
+            Map.of(),
+            true
+        ));
     }
 
     /**
@@ -794,7 +891,7 @@ public class StreamsGroup implements Group {
         relabeled.remove(oldMemberId);
         relabeled.put(newMemberId, refinedTasks);
         this.refinedAssignment.set(
-            new RefinedAssignment(cached.assignmentEpoch(), Collections.unmodifiableMap(relabeled), false)
+            new RefinedAssignment(cached.assignmentEpoch(), cached.inputs(), Collections.unmodifiableMap(relabeled), false)
         );
     }
 
@@ -813,7 +910,12 @@ public class StreamsGroup implements Group {
         final Map<String, TasksTuple> remaining = new HashMap<>(cached.assignment());
         remaining.remove(memberId);
         this.refinedAssignment.set(
-            new RefinedAssignment(cached.assignmentEpoch(), Collections.unmodifiableMap(remaining), cached.isTargetAssignment())
+            new RefinedAssignment(
+                cached.assignmentEpoch(),
+                cached.inputs(),
+                Collections.unmodifiableMap(remaining),
+                cached.isTargetAssignment()
+            )
         );
     }
 
@@ -910,6 +1012,7 @@ public class StreamsGroup implements Group {
         if (member != null) {
             updateMembersOnTargetAssignment(member, newTargetAssignment);
         }
+        refinerInputsVersion++;
     }
 
     /**
@@ -923,6 +1026,7 @@ public class StreamsGroup implements Group {
         if (member != null) {
             updateMembersOnTargetAssignment(member, null);
         }
+        refinerInputsVersion++;
     }
 
     /**
@@ -933,6 +1037,7 @@ public class StreamsGroup implements Group {
         for (StreamsGroupMember member : members.values()) {
             updateMembersOnTargetAssignment(member, null);
         }
+        refinerInputsVersion++;
     }
 
     /**
