@@ -133,8 +133,8 @@ For each generated test invocation we have the following lifecycle:
 * Kafka Cluster is started
 * Non-static `@BeforeEach` methods are called
 * Test method is invoked
-* Kafka Cluster is stopped
 * Non-static `@AfterEach` methods are called
+* Kafka Cluster is stopped
 
 `@BeforeEach` methods give an opportunity to set up additional test dependencies 
 after the cluster has started but before the test method is run.

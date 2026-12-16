@@ -40,7 +40,7 @@ import org.apache.kafka.server.common.FeatureVersion;
 import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.fault.FaultHandlerException;
 
-import org.junit.jupiter.api.extension.AfterTestExecutionCallback;
+import org.junit.jupiter.api.extension.AfterEachCallback;
 import org.junit.jupiter.api.extension.BeforeEachCallback;
 import org.junit.jupiter.api.extension.Extension;
 import org.junit.jupiter.api.extension.TestTemplateInvocationContext;
@@ -128,7 +128,7 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
         RaftClusterInstance clusterInstance = new RaftClusterInstance(clusterConfig, isCombined);
         return List.of(
                 (BeforeEachCallback) context -> clusterInstance.start(),
-                (AfterTestExecutionCallback) context -> clusterInstance.stop(),
+                (AfterEachCallback) context -> clusterInstance.stop(),
                 new ClusterInstanceParameterResolver(clusterInstance)
         );
     }

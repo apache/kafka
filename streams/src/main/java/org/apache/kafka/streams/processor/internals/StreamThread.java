@@ -535,8 +535,7 @@ public class StreamThread extends Thread implements ProcessingThread {
             clientSupplier,
             processId,
             consumerConfigs,
-            taskManager::taskOffsetSumSnapshot,
-            taskManager::taskEndOffsetSumSnapshot
+            taskManager::taskOffsetSumsSnapshot
         );
 
         taskManager.setMainConsumer(mainConsumerSetup.mainConsumer);
@@ -580,8 +579,7 @@ public class StreamThread extends Thread implements ProcessingThread {
                                                        final KafkaClientSupplier clientSupplier,
                                                        final UUID processId,
                                                        final Map<String, Object> consumerConfigs,
-                                                       final Supplier<Map<StreamsRebalanceData.TaskId, Long>> taskOffsetSum,
-                                                       final Supplier<Map<StreamsRebalanceData.TaskId, Long>> taskEndOffsetSum) {
+                                                       final Supplier<StreamsRebalanceData.TaskOffsetSums> taskOffsetSums) {
         if (streamsProtocolEnabled(config)) {
             final Optional<StreamsRebalanceData> streamsRebalanceData = Optional.of(
                 initStreamsRebalanceData(
@@ -590,8 +588,7 @@ public class StreamThread extends Thread implements ProcessingThread {
                     parseHostInfo(config.getString(StreamsConfig.APPLICATION_SERVER_CONFIG)),
                     parseRackId((String) config.originals().get(CommonClientConfigs.CLIENT_RACK_CONFIG)),
                     topologyMetadata,
-                    taskOffsetSum,
-                    taskEndOffsetSum
+                    taskOffsetSums
                 )
             );
             final ByteArrayDeserializer keyDeserializer = new ByteArrayDeserializer();
@@ -717,8 +714,7 @@ public class StreamThread extends Thread implements ProcessingThread {
                                                                  final Optional<StreamsRebalanceData.HostInfo> endpoint,
                                                                  final Optional<String> rackId,
                                                                  final TopologyMetadata topologyMetadata,
-                                                                 final Supplier<Map<StreamsRebalanceData.TaskId, Long>> taskOffsetSum,
-                                                                 final Supplier<Map<StreamsRebalanceData.TaskId, Long>> taskEndOffsetSum) {
+                                                                 final Supplier<StreamsRebalanceData.TaskOffsetSums> taskOffsetSums) {
         final InternalTopologyBuilder internalTopologyBuilder = topologyMetadata.builder();
 
         final Map<String, StreamsRebalanceData.Subtopology> subtopologies = initBrokerTopology(config, internalTopologyBuilder);
@@ -729,8 +725,7 @@ public class StreamThread extends Thread implements ProcessingThread {
             rackId,
             subtopologies,
             config.getClientTags(),
-            taskOffsetSum,
-            taskEndOffsetSum
+            taskOffsetSums
         );
 
         if (config.getBoolean(StreamsConfig.TOPOLOGY_DESCRIPTION_PUSH_ENABLED_CONFIG)) {
@@ -1247,18 +1242,29 @@ public class StreamThread extends Thread implements ProcessingThread {
         if (partitionsPausedForBufferOverflow.isEmpty()) {
             return;
         }
-        if (taskManager.getInputBufferSizeInBytes() <= maxBufferSizeInBytes.get()) {
-            // defensive copy — we clear the tracking set right after.
-            final Set<TopicPartition> toResume = new HashSet<>(partitionsPausedForBufferOverflow);
-            toResume.retainAll(mainConsumer.assignment());
-            // closeDirtyAndRevive keeps a corrupted task's partitions assigned but removes the task and pauses them
-            // for offset reset; resuming them would break the reset and poll records getActiveTask cannot route.
-            toResume.retainAll(taskManager.activeInitializedInputPartitions());
-            log.debug("Buffered records size is at or below {}. Resuming partitions paused by buffer overflow {}",
-                maxBufferSizeInBytes.get(), toResume);
-            mainConsumer.resume(toResume);
-            partitionsPausedForBufferOverflow.clear();
+        final Set<TopicPartition> toResume;
+        if (taskManager.getInputBufferSizeInBytes() > maxBufferSizeInBytes.get()) {
+            // Still above the bound: resume only a drained partition of a task that still holds records of its other
+            // partitions. That task waits on the drained partition, so the buffer might never drop.
+            final Set<TopicPartition> blocking = taskManager.emptyPartitionsBlockingProcessing();
+            if (blocking.isEmpty()) {
+                return;
+            }
+            toResume = new HashSet<>(blocking);
+            toResume.retainAll(partitionsPausedForBufferOverflow);
+            if (toResume.isEmpty()) {
+                return;
+            }
+        } else {
+            toResume = new HashSet<>(partitionsPausedForBufferOverflow);
         }
+        partitionsPausedForBufferOverflow.removeAll(toResume);
+        toResume.retainAll(mainConsumer.assignment());
+        // closeDirtyAndRevive keeps a corrupted task's partitions assigned but removes the task and pauses them
+        // for offset reset; resuming them would break the reset and poll records getActiveTask cannot route.
+        toResume.retainAll(taskManager.activeInitializedInputPartitions());
+        log.debug("Resuming partitions paused by buffer overflow {} (buffer bound {})", toResume, maxBufferSizeInBytes.get());
+        mainConsumer.resume(toResume);
     }
 
     /**
