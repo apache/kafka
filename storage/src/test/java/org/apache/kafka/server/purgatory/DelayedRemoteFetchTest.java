@@ -63,6 +63,7 @@ import static org.mockito.Mockito.when;
 
 public class DelayedRemoteFetchTest {
     private final int maxBytes = 1024;
+    @SuppressWarnings("unchecked")
     private final Consumer<TopicPartition> partitionOrException = mock(Consumer.class);
     private final TopicIdPartition topicIdPartition = new TopicIdPartition(Uuid.randomUuid(), 0, "topic");
     private final TopicIdPartition topicIdPartition2 = new TopicIdPartition(Uuid.randomUuid(), 0, "topic2");
@@ -239,6 +240,7 @@ public class DelayedRemoteFetchTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     public void testRequestExpiry() {
         Map<TopicIdPartition, FetchPartitionData> responses = new HashMap<>();
 

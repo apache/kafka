@@ -1800,7 +1800,7 @@ public class RemoteLogManagerTest {
             laterSegment.append(1L, MemoryRecords.withRecords(1L, Compression.NONE, leaderEpoch,
                     new SimpleRecord(laterMatch ? timestamp + 1 : timestamp - 1, new byte[0])));
             // Model retention removing the first segment from the local log after the coverage check.
-            when(mockLog.logSegments()).thenReturn(List.of(firstSegment, laterSegment), List.of(laterSegment));
+            when(mockLog.logSegments()).thenReturn(List.of(firstSegment, laterSegment)).thenReturn(List.of(laterSegment));
             when(mockLog.searchOffsetInLocalLog(anyList(), anyLong(), anyLong())).thenCallRealMethod();
 
             assertEquals(Optional.of(new FileRecords.TimestampAndOffset(timestamp, 0L, Optional.of(leaderEpoch))),
@@ -4427,7 +4427,8 @@ public class RemoteLogManagerTest {
         // The value in setup function is 100 which is too small. If the case can't run two verifyNoMoreInteractions in
         // 100ms, the test will fail.
         remoteLogManager.close();
-        clearInvocations(remoteLogMetadataManager, remoteStorageManager);
+        clearInvocations(remoteLogMetadataManager);
+        clearInvocations(remoteStorageManager);
         Properties props = new Properties();
         props.setProperty(RemoteLogManagerConfig.REMOTE_LOG_STORAGE_SYSTEM_ENABLE_PROP, "true");
         props.setProperty(RemoteLogManagerConfig.REMOTE_LOG_MANAGER_TASK_INTERVAL_MS_PROP, "30000");
