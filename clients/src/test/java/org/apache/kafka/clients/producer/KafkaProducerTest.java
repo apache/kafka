@@ -169,6 +169,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.notNull;
 import static org.mockito.Mockito.atMostOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -806,29 +807,33 @@ public class KafkaProducerTest {
 
         ProducerMetadata metadata = mock(ProducerMetadata.class);
 
-        // Return empty cluster 4 times and cluster from then on
-        when(metadata.fetch()).thenReturn(emptyCluster, emptyCluster, emptyCluster, emptyCluster, onePartitionCluster);
+        // Empty cluster on the initial fetch, cluster from then on. The recheck finds no
+        // usable metadata twice (requesting an update each time) before succeeding.
+        when(metadata.fetch()).thenReturn(emptyCluster, onePartitionCluster);
+        when(metadata.recheckOrRequestUpdate(eq(topic), any(), anyLong())).thenReturn(
+                ProducerMetadata.RecheckResult.updateRequested(null, 1),
+                ProducerMetadata.RecheckResult.updateRequested(null, 2),
+                ProducerMetadata.RecheckResult.usable(onePartitionCluster, 1));
 
         KafkaProducer<String, String> producer = producerWithOverrideNewSender(configs, metadata);
         ProducerRecord<String, String> record = new ProducerRecord<>(topic, "value");
         producer.send(record);
 
-        // Each update has an empty snapshot recheck before the request.
-        verify(metadata, times(2)).requestUpdateForTopic(topic);
+        verify(metadata, times(3)).recheckOrRequestUpdate(eq(topic), any(), anyLong());
         verify(metadata, times(2)).awaitUpdate(anyInt(), any(Timer.class));
-        verify(metadata, times(5)).fetch();
+        verify(metadata, times(1)).fetch();
 
         // Should not request update for subsequent `send`
         producer.send(record, null);
-        verify(metadata, times(2)).requestUpdateForTopic(topic);
+        verify(metadata, times(3)).recheckOrRequestUpdate(eq(topic), any(), anyLong());
         verify(metadata, times(2)).awaitUpdate(anyInt(), any(Timer.class));
-        verify(metadata, times(6)).fetch();
+        verify(metadata, times(2)).fetch();
 
         // Should not request update for subsequent `partitionsFor`
         producer.partitionsFor(topic);
-        verify(metadata, times(2)).requestUpdateForTopic(topic);
+        verify(metadata, times(3)).recheckOrRequestUpdate(eq(topic), any(), anyLong());
         verify(metadata, times(2)).awaitUpdate(anyInt(), any(Timer.class));
-        verify(metadata, times(7)).fetch();
+        verify(metadata, times(3)).fetch();
 
         producer.close(Duration.ofMillis(0));
     }
@@ -863,6 +868,8 @@ public class KafkaProducerTest {
             assertEquals(1, partitions.size());
             assertEquals(topic, partitions.get(0).topic());
             assertEquals(0, partitions.get(0).partition());
+            // Key assertion: the recheck picks up the metadata applied after the stale
+            // snapshot was read, so no redundant refresh is requested.
             assertFalse(metadata.updateRequested());
         }
     }
@@ -875,22 +882,25 @@ public class KafkaProducerTest {
         configs.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, isIdempotenceEnabled);
         ProducerMetadata metadata = mock(ProducerMetadata.class);
 
-        when(metadata.fetch()).thenReturn(onePartitionCluster, emptyCluster, emptyCluster, onePartitionCluster);
+        when(metadata.fetch()).thenReturn(onePartitionCluster, emptyCluster);
+        when(metadata.recheckOrRequestUpdate(eq(topic), any(), anyLong())).thenReturn(
+                ProducerMetadata.RecheckResult.updateRequested(null, 1),
+                ProducerMetadata.RecheckResult.usable(onePartitionCluster, 1));
 
         KafkaProducer<String, String> producer = producerWithOverrideNewSender(configs, metadata);
         ProducerRecord<String, String> record = new ProducerRecord<>(topic, "value");
         producer.send(record);
 
         // Verify the topic's metadata isn't requested since it's already present.
-        verify(metadata, times(0)).requestUpdateForTopic(topic);
+        verify(metadata, times(0)).recheckOrRequestUpdate(eq(topic), any(), anyLong());
         verify(metadata, times(0)).awaitUpdate(anyInt(), any(Timer.class));
         verify(metadata, times(1)).fetch();
 
         // The metadata has been expired. Verify the producer requests the topic's metadata.
         producer.send(record, null);
-        verify(metadata, times(1)).requestUpdateForTopic(topic);
+        verify(metadata, times(2)).recheckOrRequestUpdate(eq(topic), any(), anyLong());
         verify(metadata, times(1)).awaitUpdate(anyInt(), any(Timer.class));
-        verify(metadata, times(4)).fetch();
+        verify(metadata, times(2)).fetch();
 
         producer.close(Duration.ofMillis(0));
     }
@@ -908,25 +918,26 @@ public class KafkaProducerTest {
         ProducerMetadata metadata = mock(ProducerMetadata.class);
 
         MockTime mockTime = new MockTime();
+        when(metadata.fetch()).thenReturn(emptyCluster);
+        when(metadata.recheckOrRequestUpdate(eq(topic), any(), anyLong()))
+                .thenReturn(ProducerMetadata.RecheckResult.updateRequested(null, 1));
+        // Expire the wait budget during the second awaitUpdate.
         AtomicInteger invocationCount = new AtomicInteger(0);
-        when(metadata.fetch()).then(invocation -> {
-            invocationCount.incrementAndGet();
-            if (invocationCount.get() == 5) {
+        doAnswer(invocation -> {
+            if (invocationCount.incrementAndGet() == 2) {
                 mockTime.setCurrentTimeMs(mockTime.milliseconds() + 70000);
             }
-
-            return emptyCluster;
-        });
+            return null;
+        }).when(metadata).awaitUpdate(anyInt(), any(Timer.class));
 
         KafkaProducer<String, String> producer = producerWithOverrideNewSender(configs, metadata, mockTime);
 
         // Two request updates where the topic isn't present, at which point the timeout expires and a
         // TimeoutException is thrown
-        // For idempotence enabled case, the first metadata.fetch will be called in Sender#maybeSendAndPollTransactionalRequest
         Future<RecordMetadata> future = producer.send(record);
-        verify(metadata, times(2)).requestUpdateForTopic(topic);
+        verify(metadata, times(2)).recheckOrRequestUpdate(eq(topic), any(), anyLong());
         verify(metadata, times(2)).awaitUpdate(anyInt(), any(Timer.class));
-        verify(metadata, times(5)).fetch();
+        verify(metadata, times(1)).fetch();
         try {
             assertInstanceOf(TimeoutException.class, assertThrows(ExecutionException.class, future::get).getCause());
         } finally {
@@ -948,14 +959,17 @@ public class KafkaProducerTest {
 
         MockTime mockTime = new MockTime();
 
-        when(metadata.fetch()).thenReturn(onePartitionCluster, onePartitionCluster, threePartitionCluster);
+        when(metadata.fetch()).thenReturn(onePartitionCluster);
+        when(metadata.recheckOrRequestUpdate(eq(topic), any(), anyLong())).thenReturn(
+                ProducerMetadata.RecheckResult.updateRequested(1, 1),
+                ProducerMetadata.RecheckResult.usable(threePartitionCluster, 3));
 
         KafkaProducer<String, String> producer = producerWithOverrideNewSender(configs, metadata, mockTime);
         // One request update if metadata is available but outdated for the given record
         producer.send(record);
-        verify(metadata, times(1)).requestUpdateForTopic(topic);
+        verify(metadata, times(2)).recheckOrRequestUpdate(eq(topic), any(), anyLong());
         verify(metadata, times(1)).awaitUpdate(anyInt(), any(Timer.class));
-        verify(metadata, times(3)).fetch();
+        verify(metadata, times(1)).fetch();
 
         producer.close(Duration.ofMillis(0));
     }
@@ -973,27 +987,27 @@ public class KafkaProducerTest {
         ProducerMetadata metadata = mock(ProducerMetadata.class);
 
         MockTime mockTime = new MockTime();
+        when(metadata.fetch()).thenReturn(onePartitionCluster);
+        when(metadata.recheckOrRequestUpdate(eq(topic), any(), anyLong()))
+                .thenReturn(ProducerMetadata.RecheckResult.updateRequested(1, 1));
+        // Expire the wait budget during the second awaitUpdate.
         AtomicInteger invocationCount = new AtomicInteger(0);
-        when(metadata.fetch()).then(invocation -> {
-            invocationCount.incrementAndGet();
-            if (invocationCount.get() == 5) {
+        doAnswer(invocation -> {
+            if (invocationCount.incrementAndGet() == 2) {
                 mockTime.setCurrentTimeMs(mockTime.milliseconds() + 70000);
             }
-
-            return onePartitionCluster;
-        });
+            return null;
+        }).when(metadata).awaitUpdate(anyInt(), any(Timer.class));
 
         KafkaProducer<String, String> producer = producerWithOverrideNewSender(configs, metadata, mockTime);
 
         // Two request updates where the requested partition is out of range, at which point the timeout expires
         // and a TimeoutException is thrown
-        // For idempotence enabled case, the first and last metadata.fetch will be called in Sender#maybeSendAndPollTransactionalRequest,
-        // before the producer#send and after it finished
         Future<RecordMetadata> future = producer.send(record);
 
-        verify(metadata, times(2)).requestUpdateForTopic(topic);
+        verify(metadata, times(2)).recheckOrRequestUpdate(eq(topic), any(), anyLong());
         verify(metadata, times(2)).awaitUpdate(anyInt(), any(Timer.class));
-        verify(metadata, times(5)).fetch();
+        verify(metadata, times(1)).fetch();
         try {
             assertInstanceOf(TimeoutException.class, assertThrows(ExecutionException.class, future::get).getCause());
         } finally {
@@ -1904,15 +1918,16 @@ public class KafkaProducerTest {
         client.prepareResponse(FindCoordinatorResponse.prepareResponse(Errors.NONE, "some.id", NODE));
         client.prepareResponse(initProducerIdResponse(1L, (short) 5, Errors.NONE));
 
+        when(metadata.fetch()).thenReturn(emptyCluster);
+        when(metadata.recheckOrRequestUpdate(eq(topic), any(), anyLong()))
+                .thenReturn(ProducerMetadata.RecheckResult.updateRequested(null, 1));
         AtomicInteger invocationCount = new AtomicInteger(0);
-        when(metadata.fetch()).then(invocation -> {
-            invocationCount.incrementAndGet();
-            if (invocationCount.get() > 5) {
+        doAnswer(invocation -> {
+            if (invocationCount.incrementAndGet() > 1) {
                 mockTime.setCurrentTimeMs(mockTime.milliseconds() + 70000);
             }
-
-            return emptyCluster;
-        });
+            return null;
+        }).when(metadata).awaitUpdate(anyInt(), any(Timer.class));
 
         try (KafkaProducer<String, String> producer = kafkaProducer(configs, new StringSerializer(),
                 new StringSerializer(), metadata, client, null, mockTime)) {
@@ -1941,15 +1956,16 @@ public class KafkaProducerTest {
         client.prepareResponse(FindCoordinatorResponse.prepareResponse(Errors.NONE, "some.id", NODE));
         client.prepareResponse(initProducerIdResponse(1L, (short) 5, Errors.NONE));
 
+        when(metadata.fetch()).thenReturn(onePartitionCluster);
+        when(metadata.recheckOrRequestUpdate(eq(topic), any(), anyLong()))
+                .thenReturn(ProducerMetadata.RecheckResult.updateRequested(1, 1));
         AtomicInteger invocationCount = new AtomicInteger(0);
-        when(metadata.fetch()).then(invocation -> {
-            invocationCount.incrementAndGet();
-            if (invocationCount.get() > 5) {
+        doAnswer(invocation -> {
+            if (invocationCount.incrementAndGet() > 1) {
                 mockTime.setCurrentTimeMs(mockTime.milliseconds() + 70000);
             }
-
-            return onePartitionCluster;
-        });
+            return null;
+        }).when(metadata).awaitUpdate(anyInt(), any(Timer.class));
 
         try (KafkaProducer<String, String> producer = kafkaProducer(configs, new StringSerializer(),
                 new StringSerializer(), metadata, client, null, mockTime)) {

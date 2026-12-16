@@ -1313,28 +1313,25 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
         // or until maxWaitTimeMs is exceeded. This is necessary in case the metadata
         // is stale and the number of partitions for this topic has increased in the meantime.
         long nowNanos = time.nanoseconds();
-        do {
+        while (true) {
+            // Recheck for usable metadata and choose the wait version atomically with
+            // metadata updates, so a response that arrived after the snapshot above does
+            // not trigger a redundant refresh.
+            ProducerMetadata.RecheckResult result = metadata.recheckOrRequestUpdate(topic, partition, nowMs + elapsed);
+            partitionsCount = result.partitionsCount();
+            if (result.isUsable()) {
+                cluster = result.cluster();
+                elapsed = time.milliseconds() - nowMs;
+                break;
+            }
             if (partition != null) {
                 log.trace("Requesting metadata update for partition {} of topic {}.", partition, topic);
             } else {
                 log.trace("Requesting metadata update for topic {}.", topic);
             }
-            int version;
-            synchronized (metadata) {
-                metadata.add(topic, nowMs + elapsed);
-                // Recheck and choose the wait version atomically with metadata updates.
-                cluster = metadata.fetch();
-                partitionsCount = cluster.partitionCountForTopic(topic);
-                if (partitionsCount != null && (partition == null || partition < partitionsCount)) {
-                    metadata.maybeThrowExceptionForTopic(topic);
-                    elapsed = time.milliseconds() - nowMs;
-                    break;
-                }
-                version = metadata.requestUpdateForTopic(topic);
-            }
             sender.wakeup();
             try {
-                metadata.awaitUpdate(version, time.timer(remainingWaitMs));
+                metadata.awaitUpdate(result.version(), time.timer(remainingWaitMs));
             } catch (TimeoutException ex) {
                 // Rethrow with original maxWaitMs to prevent logging exception with remainingWaitMs
                 final String errorMessage = getErrorMessage(partitionsCount, topic, partition, maxWaitMs);
@@ -1343,7 +1340,6 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
                 }
                 throw new TimeoutException(errorMessage);
             }
-            cluster = metadata.fetch();
             elapsed = time.milliseconds() - nowMs;
             if (elapsed >= maxWaitMs) {
                 final String errorMessage = getErrorMessage(partitionsCount, topic, partition, maxWaitMs);
@@ -1352,10 +1348,8 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
                 }
                 throw new TimeoutException(errorMessage);
             }
-            metadata.maybeThrowExceptionForTopic(topic);
             remainingWaitMs = maxWaitMs - elapsed;
-            partitionsCount = cluster.partitionCountForTopic(topic);
-        } while (partitionsCount == null || (partition != null && partition >= partitionsCount));
+        }
 
         producerMetrics.recordMetadataWait(time.nanoseconds() - nowNanos);
 
