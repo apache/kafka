@@ -106,6 +106,7 @@ public class TierStateMachineBuildRemoteLogAuxStateTest {
     private final RemoteLogManager remoteLogManager = mock(RemoteLogManager.class);
     private final RemoteStorageManager remoteStorageManager = mock(RemoteStorageManager.class);
 
+    private LogManager logManager;
     private QuotaManagers quotaManagers;
     private ReplicaManager replicaManager;
     private TierStateMachine tierStateMachine;
@@ -120,7 +121,7 @@ public class TierStateMachineBuildRemoteLogAuxStateTest {
         LogDirFailureChannel logDirFailureChannel = new LogDirFailureChannel(config.logDirs().size());
         // remote storage metrics must be registered, TierStateMachine.start() marks them
         BrokerTopicStats brokerTopicStats = new BrokerTopicStats(true);
-        LogManager logManager = new LogManager(config.logDirs().stream().map(File::new).toList(),
+        logManager = new LogManager(config.logDirs().stream().map(File::new).toList(),
             List.of(),
             new MockConfigRepository(),
             new LogConfig(logProps),
@@ -179,8 +180,9 @@ public class TierStateMachineBuildRemoteLogAuxStateTest {
     }
 
     @AfterEach
-    public void tearDown() {
+    public void tearDown() throws IOException {
         replicaManager.shutdown(false);
+        logManager.shutdown();
         quotaManagers.shutdown();
     }
 

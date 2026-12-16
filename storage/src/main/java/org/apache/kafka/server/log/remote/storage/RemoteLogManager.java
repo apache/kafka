@@ -524,8 +524,9 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         if (logStartOffset >= log.localLogStartOffset()) {
             return false;
         }
-        Optional<EpochEntry> earliestEntry = log.leaderEpochCache().earliestEntry();
-        return earliestEntry.isEmpty() || earliestEntry.get().startOffset() > logStartOffset;
+        return log.leaderEpochCache().earliestEntry()
+                .map(entry -> entry.startOffset() > logStartOffset)
+                .orElse(true);
     }
 
     public void stopLeaderCopyRLMTasks(Set<TopicPartitionLog> partitions) {
