@@ -39,16 +39,13 @@ import org.apache.kafka.coordinator.group.api.streams.StreamsGroupTopologyDescri
 import org.apache.kafka.coordinator.group.api.streams.StreamsGroupTopologyDescriptionPlugin;
 import org.apache.kafka.coordinator.group.api.streams.StreamsTopologyDescriptionPermanentFailureException;
 import org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics;
-import org.apache.kafka.coordinator.group.streams.StreamsGroup;
 import org.apache.kafka.coordinator.group.streams.StreamsGroupDescribeResult;
 import org.apache.kafka.coordinator.group.streams.StreamsGroupHeartbeatResult;
-import org.apache.kafka.coordinator.group.streams.StreamsGroupTopologyDescriptionConverter;
 import org.apache.kafka.server.share.persister.NoOpStatePersister;
 import org.apache.kafka.server.util.timer.MockTimer;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
-import org.mockito.MockedStatic;
 
 import java.time.Duration;
 import java.util.List;
@@ -68,10 +65,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
@@ -611,65 +606,6 @@ public class GroupCoordinatorServiceTopologyDescriptionTest {
     }
 
     @Test
-    public void testDescribeSetsNotStoredWhenNoPluginConfigured() throws Exception {
-        // includeTopologyDescription=true but no plugin on this broker: every successful group
-        // becomes NOT_STORED (the broker has nothing to serve). The errored group keeps its
-        // default 0 status because the client should consult the group's errorCode first.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-
-        StreamsGroupDescribeResponseData.DescribedGroup goodGroup = describedGroupWithTopology("good", 5);
-        StreamsGroupDescribeResponseData.DescribedGroup errorGroup = new StreamsGroupDescribeResponseData.DescribedGroup()
-            .setGroupId("error")
-            .setErrorCode(Errors.GROUP_ID_NOT_FOUND.code());
-        when(runtime.scheduleReadOperation(eq("streams-group-describe"), eq(GROUP_TP), any()))
-            .thenReturn(CompletableFuture.completedFuture(
-                new StreamsGroupDescribeResult(List.of(goodGroup, errorGroup), Map.of("good", 5))));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.empty(), true);
-        List<StreamsGroupDescribeResponseData.DescribedGroup> result = service.streamsGroupDescribe(
-            requestContext(ApiKeys.STREAMS_GROUP_DESCRIBE), List.of("good", "error"), true
-        ).get(5, TimeUnit.SECONDS);
-
-        StreamsGroupDescribeResponseData.DescribedGroup good = findByGroupId(result, "good");
-        StreamsGroupDescribeResponseData.DescribedGroup err = findByGroupId(result, "error");
-        assertEquals(StreamsGroupDescribeResponse.TOPOLOGY_DESCRIPTION_STATUS_NOT_STORED, good.topologyDescriptionStatus());
-        assertEquals(StreamsGroupDescribeResponse.TOPOLOGY_DESCRIPTION_STATUS_NOT_REQUESTED, err.topologyDescriptionStatus());
-    }
-
-    @Test
-    public void testDescribeFiltersNonEligibleGroupsToNotStored() throws Exception {
-        // One test covers the three synchronous "no plugin call" branches: topology() == null,
-        // storedEpoch missing from the result map, storedEpoch mismatched. All three must
-        // resolve to NOT_STORED without invoking the plugin.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-
-        StreamsGroupDescribeResponseData.DescribedGroup noTopology = new StreamsGroupDescribeResponseData.DescribedGroup()
-            .setGroupId("no-topology"); // topology field is null
-        StreamsGroupDescribeResponseData.DescribedGroup epochMissing = describedGroupWithTopology("epoch-missing", 4);
-        StreamsGroupDescribeResponseData.DescribedGroup epochMismatch = describedGroupWithTopology("epoch-mismatch", 4);
-        when(runtime.scheduleReadOperation(eq("streams-group-describe"), eq(GROUP_TP), any()))
-            .thenReturn(CompletableFuture.completedFuture(
-                new StreamsGroupDescribeResult(
-                    List.of(noTopology, epochMissing, epochMismatch),
-                    // "epoch-missing" absent from map; "epoch-mismatch" stored at 7 vs current 4.
-                    Map.of("epoch-mismatch", 7))));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-        List<StreamsGroupDescribeResponseData.DescribedGroup> result = service.streamsGroupDescribe(
-            requestContext(ApiKeys.STREAMS_GROUP_DESCRIBE),
-            List.of("no-topology", "epoch-missing", "epoch-mismatch"),
-            true
-        ).get(5, TimeUnit.SECONDS);
-
-        for (StreamsGroupDescribeResponseData.DescribedGroup g : result) {
-            assertEquals(StreamsGroupDescribeResponse.TOPOLOGY_DESCRIPTION_STATUS_NOT_STORED,
-                g.topologyDescriptionStatus(), "group " + g.groupId());
-        }
-        verify(plugin, never()).getTopology(anyString(), anyInt());
-    }
-
-    @Test
     public void testDescribeAttachesAvailableWhenPluginReturnsTopology() throws Exception {
         // Happy path: storedEpoch == currentEpoch, plugin returns a non-null topology, the
         // wire-schema topology is attached and the status becomes AVAILABLE.
@@ -700,249 +636,6 @@ public class GroupCoordinatorServiceTopologyDescriptionTest {
         assertEquals("sub-0", g.topologyDescription().subtopologies().get(0).subtopologyId());
     }
 
-    @Test
-    public void testDescribeMarksErrorWhenPluginFails() throws Exception {
-        // Plugin future completes exceptionally -> ERROR; the converted topology is not set.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(plugin.getTopology("foo", 5))
-            .thenReturn(CompletableFuture.failedFuture(new RuntimeException("plugin offline")));
-
-        StreamsGroupDescribeResponseData.DescribedGroup describedGroup = describedGroupWithTopology("foo", 5);
-        when(runtime.scheduleReadOperation(eq("streams-group-describe"), eq(GROUP_TP), any()))
-            .thenReturn(CompletableFuture.completedFuture(
-                new StreamsGroupDescribeResult(List.of(describedGroup), Map.of("foo", 5))));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-        List<StreamsGroupDescribeResponseData.DescribedGroup> result = service.streamsGroupDescribe(
-            requestContext(ApiKeys.STREAMS_GROUP_DESCRIBE), List.of("foo"), true
-        ).get(5, TimeUnit.SECONDS);
-
-        StreamsGroupDescribeResponseData.DescribedGroup g = result.get(0);
-        assertEquals(StreamsGroupDescribeResponse.TOPOLOGY_DESCRIPTION_STATUS_ERROR, g.topologyDescriptionStatus());
-        assertNull(g.topologyDescription());
-    }
-
-    @Test
-    public void testDescribeMarksErrorWhenPluginThrowsSynchronously() throws Exception {
-        // SPI contract violation: synchronous throw is treated the same as an exceptional
-        // future -> ERROR. The exception must not propagate out of the describe response.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(plugin.getTopology("foo", 5)).thenThrow(new RuntimeException("synthetic sync throw"));
-
-        StreamsGroupDescribeResponseData.DescribedGroup describedGroup = describedGroupWithTopology("foo", 5);
-        when(runtime.scheduleReadOperation(eq("streams-group-describe"), eq(GROUP_TP), any()))
-            .thenReturn(CompletableFuture.completedFuture(
-                new StreamsGroupDescribeResult(List.of(describedGroup), Map.of("foo", 5))));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-        List<StreamsGroupDescribeResponseData.DescribedGroup> result = service.streamsGroupDescribe(
-            requestContext(ApiKeys.STREAMS_GROUP_DESCRIBE), List.of("foo"), true
-        ).get(5, TimeUnit.SECONDS);
-
-        assertEquals(StreamsGroupDescribeResponse.TOPOLOGY_DESCRIPTION_STATUS_ERROR,
-            result.get(0).topologyDescriptionStatus());
-    }
-
-    @Test
-    public void testDescribeMarksNotStoredWhenPluginReturnsNullDescription() throws Exception {
-        // Plugin's future completes with null -> the plugin no longer holds the data
-        // (e.g. backend wipe). Treat as NOT_STORED, not ERROR — the broker successfully
-        // queried the plugin and learned there is nothing to return.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(plugin.getTopology("foo", 5)).thenReturn(CompletableFuture.completedFuture(null));
-
-        StreamsGroupDescribeResponseData.DescribedGroup describedGroup = describedGroupWithTopology("foo", 5);
-        when(runtime.scheduleReadOperation(eq("streams-group-describe"), eq(GROUP_TP), any()))
-            .thenReturn(CompletableFuture.completedFuture(
-                new StreamsGroupDescribeResult(List.of(describedGroup), Map.of("foo", 5))));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-        List<StreamsGroupDescribeResponseData.DescribedGroup> result = service.streamsGroupDescribe(
-            requestContext(ApiKeys.STREAMS_GROUP_DESCRIBE), List.of("foo"), true
-        ).get(5, TimeUnit.SECONDS);
-
-        assertEquals(StreamsGroupDescribeResponse.TOPOLOGY_DESCRIPTION_STATUS_NOT_STORED,
-            result.get(0).topologyDescriptionStatus());
-        assertNull(result.get(0).topologyDescription());
-    }
-
-    @Test
-    public void testDescribeLeavesErroredGroupsAlone() throws Exception {
-        // Groups with non-NONE errorCode are not eligible for topology attach; status stays
-        // at the default 0 (NOT_REQUESTED). The plugin must not be called for them.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-
-        StreamsGroupDescribeResponseData.DescribedGroup errorGroup = new StreamsGroupDescribeResponseData.DescribedGroup()
-            .setGroupId("err")
-            .setErrorCode(Errors.GROUP_ID_NOT_FOUND.code());
-        when(runtime.scheduleReadOperation(eq("streams-group-describe"), eq(GROUP_TP), any()))
-            .thenReturn(CompletableFuture.completedFuture(
-                new StreamsGroupDescribeResult(List.of(errorGroup), Map.of())));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-        List<StreamsGroupDescribeResponseData.DescribedGroup> result = service.streamsGroupDescribe(
-            requestContext(ApiKeys.STREAMS_GROUP_DESCRIBE), List.of("err"), true
-        ).get(5, TimeUnit.SECONDS);
-
-        assertEquals(StreamsGroupDescribeResponse.TOPOLOGY_DESCRIPTION_STATUS_NOT_REQUESTED,
-            result.get(0).topologyDescriptionStatus());
-        verify(plugin, never()).getTopology(anyString(), anyInt());
-    }
-
-    @Test
-    public void testDescribeAvailableRecordsGetSuccessSensor() throws Exception {
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        StreamsGroupTopologyDescription pojo = new StreamsGroupTopologyDescription(
-            List.of(new StreamsGroupTopologyDescription.Subtopology("sub-0", List.of(
-                new StreamsGroupTopologyDescription.Source("src", Set.of("input"), Set.of())))),
-            List.of()
-        );
-        when(plugin.getTopology("foo", 5)).thenReturn(CompletableFuture.completedFuture(pojo));
-        when(runtime.scheduleReadOperation(eq("streams-group-describe"), eq(GROUP_TP), any()))
-            .thenReturn(CompletableFuture.completedFuture(
-                new StreamsGroupDescribeResult(List.of(describedGroupWithTopology("foo", 5)), Map.of("foo", 5))));
-
-        GroupCoordinatorMetrics metrics = mock(GroupCoordinatorMetrics.class);
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true, new MockTimer(), metrics);
-
-        service.streamsGroupDescribe(
-            requestContext(ApiKeys.STREAMS_GROUP_DESCRIBE), List.of("foo"), true
-        ).get(5, TimeUnit.SECONDS);
-
-        verify(metrics).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_GET_SUCCESS_SENSOR_NAME);
-        verify(metrics, never()).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_GET_ERROR_SENSOR_NAME);
-    }
-
-    @Test
-    public void testDescribeNullReturnRecordsGetSuccessSensor() throws Exception {
-        // A getTopology returning null is a successful plugin call that found no data
-        // (surfaces as NOT_STORED) and must count as get-success, not get-error.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(plugin.getTopology("foo", 5)).thenReturn(CompletableFuture.completedFuture(null));
-        when(runtime.scheduleReadOperation(eq("streams-group-describe"), eq(GROUP_TP), any()))
-            .thenReturn(CompletableFuture.completedFuture(
-                new StreamsGroupDescribeResult(List.of(describedGroupWithTopology("foo", 5)), Map.of("foo", 5))));
-
-        GroupCoordinatorMetrics metrics = mock(GroupCoordinatorMetrics.class);
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true, new MockTimer(), metrics);
-
-        service.streamsGroupDescribe(
-            requestContext(ApiKeys.STREAMS_GROUP_DESCRIBE), List.of("foo"), true
-        ).get(5, TimeUnit.SECONDS);
-
-        verify(metrics).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_GET_SUCCESS_SENSOR_NAME);
-        verify(metrics, never()).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_GET_ERROR_SENSOR_NAME);
-    }
-
-    @Test
-    public void testDescribeErrorRecordsGetErrorSensor() throws Exception {
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(plugin.getTopology("foo", 5))
-            .thenReturn(CompletableFuture.failedFuture(new RuntimeException("plugin offline")));
-        when(runtime.scheduleReadOperation(eq("streams-group-describe"), eq(GROUP_TP), any()))
-            .thenReturn(CompletableFuture.completedFuture(
-                new StreamsGroupDescribeResult(List.of(describedGroupWithTopology("foo", 5)), Map.of("foo", 5))));
-
-        GroupCoordinatorMetrics metrics = mock(GroupCoordinatorMetrics.class);
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true, new MockTimer(), metrics);
-
-        service.streamsGroupDescribe(
-            requestContext(ApiKeys.STREAMS_GROUP_DESCRIBE), List.of("foo"), true
-        ).get(5, TimeUnit.SECONDS);
-
-        verify(metrics).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_GET_ERROR_SENSOR_NAME);
-        verify(metrics, never()).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_GET_SUCCESS_SENSOR_NAME);
-    }
-
-    @Test
-    public void testDescribeSynchronousThrowRecordsGetErrorSensor() throws Exception {
-        // A getTopology that throws synchronously violates the SPI contract and surfaces as
-        // ERROR; it must count as get-error.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(plugin.getTopology("foo", 5)).thenThrow(new RuntimeException("plugin blew up"));
-        when(runtime.scheduleReadOperation(eq("streams-group-describe"), eq(GROUP_TP), any()))
-            .thenReturn(CompletableFuture.completedFuture(
-                new StreamsGroupDescribeResult(List.of(describedGroupWithTopology("foo", 5)), Map.of("foo", 5))));
-
-        GroupCoordinatorMetrics metrics = mock(GroupCoordinatorMetrics.class);
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true, new MockTimer(), metrics);
-
-        service.streamsGroupDescribe(
-            requestContext(ApiKeys.STREAMS_GROUP_DESCRIBE), List.of("foo"), true
-        ).get(5, TimeUnit.SECONDS);
-
-        verify(metrics).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_GET_ERROR_SENSOR_NAME);
-        verify(metrics, never()).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_GET_SUCCESS_SENSOR_NAME);
-    }
-
-    @Test
-    public void testDescribeNullFutureRecordsGetErrorSensor() throws Exception {
-        // A getTopology that returns a null future violates the SPI contract and surfaces as
-        // ERROR; it must count as get-error.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(plugin.getTopology("foo", 5)).thenReturn(null);
-        when(runtime.scheduleReadOperation(eq("streams-group-describe"), eq(GROUP_TP), any()))
-            .thenReturn(CompletableFuture.completedFuture(
-                new StreamsGroupDescribeResult(List.of(describedGroupWithTopology("foo", 5)), Map.of("foo", 5))));
-
-        GroupCoordinatorMetrics metrics = mock(GroupCoordinatorMetrics.class);
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true, new MockTimer(), metrics);
-
-        service.streamsGroupDescribe(
-            requestContext(ApiKeys.STREAMS_GROUP_DESCRIBE), List.of("foo"), true
-        ).get(5, TimeUnit.SECONDS);
-
-        verify(metrics).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_GET_ERROR_SENSOR_NAME);
-        verify(metrics, never()).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_GET_SUCCESS_SENSOR_NAME);
-    }
-
-    @Test
-    public void testDescribeConversionErrorRecordsGetErrorSensor() throws Exception {
-        // The plugin returns a valid topology, but converting it to the wire response throws.
-        // That defensive catch in applyGetTopologyOutcome is otherwise unreachable (the Node type
-        // is sealed to Source/Processor/Sink, so a well-formed topology always converts), so we
-        // force toDescribeResponse to throw to exercise it. The outcome surfaces as ERROR to the
-        // client and must count as get-error, not get-success.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        StreamsGroupTopologyDescription pojo = new StreamsGroupTopologyDescription(
-            List.of(new StreamsGroupTopologyDescription.Subtopology("sub-0", List.of(
-                new StreamsGroupTopologyDescription.Source("src", Set.of("input"), Set.of())))),
-            List.of()
-        );
-        when(plugin.getTopology("foo", 5)).thenReturn(CompletableFuture.completedFuture(pojo));
-        when(runtime.scheduleReadOperation(eq("streams-group-describe"), eq(GROUP_TP), any()))
-            .thenReturn(CompletableFuture.completedFuture(
-                new StreamsGroupDescribeResult(List.of(describedGroupWithTopology("foo", 5)), Map.of("foo", 5))));
-
-        GroupCoordinatorMetrics metrics = mock(GroupCoordinatorMetrics.class);
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true, new MockTimer(), metrics);
-
-        // CALLS_REAL_METHODS so only toDescribeResponse is overridden; any other converter call
-        // (none on this path) keeps its real behavior.
-        try (MockedStatic<StreamsGroupTopologyDescriptionConverter> converter =
-                 mockStatic(StreamsGroupTopologyDescriptionConverter.class, CALLS_REAL_METHODS)) {
-            converter.when(() -> StreamsGroupTopologyDescriptionConverter.toDescribeResponse(any()))
-                .thenThrow(new RuntimeException("conversion failed"));
-
-            service.streamsGroupDescribe(
-                requestContext(ApiKeys.STREAMS_GROUP_DESCRIBE), List.of("foo"), true
-            ).get(5, TimeUnit.SECONDS);
-        }
-
-        verify(metrics).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_GET_ERROR_SENSOR_NAME);
-        verify(metrics, never()).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_GET_SUCCESS_SENSOR_NAME);
-    }
-
     private static StreamsGroupDescribeResponseData.DescribedGroup describedGroupWithTopology(
         String groupId, int topologyEpoch
     ) {
@@ -950,12 +643,6 @@ public class GroupCoordinatorServiceTopologyDescriptionTest {
             .setGroupId(groupId)
             .setErrorCode(Errors.NONE.code())
             .setTopology(new StreamsGroupDescribeResponseData.Topology().setEpoch(topologyEpoch));
-    }
-
-    private static StreamsGroupDescribeResponseData.DescribedGroup findByGroupId(
-        List<StreamsGroupDescribeResponseData.DescribedGroup> groups, String groupId
-    ) {
-        return groups.stream().filter(g -> g.groupId().equals(groupId)).findFirst().orElseThrow();
     }
 
     private static StreamsGroupTopologyDescriptionUpdateRequestData validUpdateRequest() {
@@ -1075,60 +762,6 @@ public class GroupCoordinatorServiceTopologyDescriptionTest {
     }
 
     @Test
-    public void testClassicJoinThrottlesPluginDeleteAfterFailure() throws Exception {
-        // First join: the conversion delete fails -> REBALANCE_IN_PROGRESS and the throttle is
-        // armed. The classic client retries the join immediately (RebalanceInProgressException
-        // skips its retry back-off), so the retry must fail fast without re-invoking the plugin
-        // or re-scheduling the mark write while the throttle window is in effect.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(plugin.deleteTopology("g"))
-            .thenReturn(CompletableFuture.failedFuture(new RuntimeException("boom")));
-        when(runtime.scheduleWriteOperation(eq("mark-topology-uncertain"), any(), any()))
-            .thenReturn(CompletableFuture.completedFuture(Boolean.TRUE));
-        // Every join detects the empty streams group with a stored topology (cleanup needed).
-        when(runtime.scheduleWriteOperation(eq("classic-group-join"), any(), any()))
-            .thenReturn(CompletableFuture.completedFuture(Boolean.TRUE));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-        JoinGroupResponseData first = service.joinGroup(
-            requestContext(ApiKeys.JOIN_GROUP), classicJoinRequest("g"), BufferSupplier.NO_CACHING)
-            .get(5, TimeUnit.SECONDS);
-        assertEquals(Errors.REBALANCE_IN_PROGRESS.code(), first.errorCode());
-
-        JoinGroupResponseData second = service.joinGroup(
-            requestContext(ApiKeys.JOIN_GROUP), classicJoinRequest("g"), BufferSupplier.NO_CACHING)
-            .get(5, TimeUnit.SECONDS);
-
-        assertEquals(Errors.REBALANCE_IN_PROGRESS.code(), second.errorCode());
-        verify(plugin, times(1)).deleteTopology("g");
-        verify(runtime, times(1)).scheduleWriteOperation(eq("mark-topology-uncertain"), any(), any());
-    }
-
-    @Test
-    public void testClassicJoinSkipsPluginDeleteWhenBarrierWriteFindsGroupChanged() throws Exception {
-        // The barrier write returns false when the group changed underneath the join (revived,
-        // converted, or removed) between the cleanup check and the mark: no barrier exists, so the
-        // plugin delete must be skipped — it could wipe a live group's topology — and the join
-        // fails with a retriable error so the client retries against the latest state.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(runtime.scheduleWriteOperation(eq("mark-topology-uncertain"), any(), any()))
-            .thenReturn(CompletableFuture.completedFuture(Boolean.FALSE));
-        when(runtime.scheduleWriteOperation(eq("classic-group-join"), any(), any()))
-            .thenReturn(CompletableFuture.completedFuture(Boolean.TRUE));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-        JoinGroupResponseData resp = service.joinGroup(
-            requestContext(ApiKeys.JOIN_GROUP), classicJoinRequest("g"), BufferSupplier.NO_CACHING)
-            .get(5, TimeUnit.SECONDS);
-
-        assertEquals(Errors.REBALANCE_IN_PROGRESS.code(), resp.errorCode());
-        verify(plugin, never()).deleteTopology(any());
-        verify(runtime, times(1)).scheduleWriteOperation(eq("classic-group-join"), any(), any());
-    }
-
-    @Test
     public void testClassicJoinSkipsPluginDeleteWhenGroupAlreadyClassic() throws Exception {
         CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
         StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
@@ -1144,31 +777,5 @@ public class GroupCoordinatorServiceTopologyDescriptionTest {
         verify(runtime, times(1)).scheduleWriteOperation(eq("classic-group-join"), any(), any());
         verify(runtime, never()).scheduleWriteOperation(eq("mark-topology-uncertain"), any(), any());
         verify(plugin, never()).deleteTopology(any());
-    }
-
-    @Test
-    public void testDescribeAtUncertainEpochYieldsNotStored() throws Exception {
-        // Regression (loss direction): a group at storedEpoch == UNCERTAIN (-2) must be described
-        // as NOT_STORED because the broker cannot confirm the plugin holds a valid copy. The
-        // describe gate uses `storedEpoch <= NONE` (i.e. <= -1), which also covers -2.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-
-        StreamsGroupDescribeResponseData.DescribedGroup describedGroup = describedGroupWithTopology("g", 3);
-        // The storedEpoch map carries UNCERTAIN (-2): the plugin has not confirmed it holds epoch 3.
-        when(runtime.scheduleReadOperation(eq("streams-group-describe"), eq(GROUP_TP), any()))
-            .thenReturn(CompletableFuture.completedFuture(
-                new StreamsGroupDescribeResult(List.of(describedGroup),
-                    Map.of("g", StreamsGroup.STORED_TOPOLOGY_EPOCH_UNCERTAIN))));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-        List<StreamsGroupDescribeResponseData.DescribedGroup> result = service.streamsGroupDescribe(
-            requestContext(ApiKeys.STREAMS_GROUP_DESCRIBE), List.of("g"), true
-        ).get(5, TimeUnit.SECONDS);
-
-        assertEquals(StreamsGroupDescribeResponse.TOPOLOGY_DESCRIPTION_STATUS_NOT_STORED,
-            result.get(0).topologyDescriptionStatus());
-        assertNull(result.get(0).topologyDescription());
-        verify(plugin, never()).getTopology(anyString(), anyInt());
     }
 }
