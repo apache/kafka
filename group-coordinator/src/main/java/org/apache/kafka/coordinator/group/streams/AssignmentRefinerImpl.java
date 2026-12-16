@@ -80,7 +80,7 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
             targetOwnerByMisplacedTask.keySet()
         );
         final TargetStandbyHolders targetStandbyHolders =
-            new TargetStandbyHolders(targetAssignment, statefulSubtopologies);
+            new TargetStandbyHolders(targetAssignment, statefulSubtopologies, targetOwnerByMisplacedTask.keySet());
         final TaskDecisions decisions = analyzeTasks(
             currentAssignment,
             targetOwnerByMisplacedTask,
@@ -1555,7 +1555,7 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
     }
 
     /**
-     * The members the target assignment names as standby holders of each stateful task.
+     * The members the target assignment names as standby holders of each misplaced task.
      *
      * <p>The lookup is built lazily, because building it walks every member's target standbys and a refinement may
      * not need it at all.
@@ -1564,14 +1564,17 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
 
         private final Map<String, TasksTuple> targetAssignment;
         private final Set<String> statefulSubtopologies;
+        private final Set<TaskId> misplacedTasks;
         private Map<TaskId, Set<String>> holders;
 
         TargetStandbyHolders(
             final Map<String, TasksTuple> targetAssignment,
-            final Set<String> statefulSubtopologies
+            final Set<String> statefulSubtopologies,
+            final Set<TaskId> misplacedTasks
         ) {
             this.targetAssignment = targetAssignment;
             this.statefulSubtopologies = statefulSubtopologies;
+            this.misplacedTasks = misplacedTasks;
         }
 
         /**
@@ -1587,8 +1590,11 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         private Map<TaskId, Set<String>> statefulStandbyHolders() {
             final Map<TaskId, Set<String>> lookup = new HashMap<>();
             targetAssignment.forEach((memberId, tasks) ->
-                forEachStatefulTask(tasks.standbyTasks(), statefulSubtopologies,
-                    task -> lookup.computeIfAbsent(task, __ -> new HashSet<>()).add(memberId)));
+                forEachStatefulTask(tasks.standbyTasks(), statefulSubtopologies, task -> {
+                    if (misplacedTasks.contains(task)) {
+                        lookup.computeIfAbsent(task, __ -> new HashSet<>()).add(memberId);
+                    }
+                }));
             return lookup;
         }
     }

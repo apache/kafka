@@ -2389,6 +2389,24 @@ public class AssignmentRefinerTest {
     }
 
     @Test
+    public void shouldLookUpStandbyHoldersOfMisplacedTasksOnly() {
+        // Only task 0 is misplaced, so task 1 has no entry although memberA is its target standby holder.
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0, 1)),
+            "memberB", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0))
+        );
+
+        final AssignmentRefinerImpl.TargetStandbyHolders holders = new AssignmentRefinerImpl.TargetStandbyHolders(
+            targetAssignment,
+            AssignmentRefinerImpl.statefulSubtopologies(subtopologies()),
+            Set.of(STATEFUL_0)
+        );
+
+        assertEquals(Set.of("memberA", "memberB"), holders.holdersOf(STATEFUL_0));
+        assertEquals(Set.of(), holders.holdersOf(STATEFUL_1));
+    }
+
+    @Test
     public void shouldNotWithholdStandbysOfStatelessTasks() {
         // A stateless task has no state to restore, so it is never staged and never collides with anything the
         // refiner decides. Its placements flow through from the target assignment untouched.
@@ -3383,12 +3401,14 @@ public class AssignmentRefinerTest {
         final Map<String, Integer> heartbeatVersions,
         final boolean keepActiveTasks
     ) {
+        final Set<String> statefulSubtopologies = AssignmentRefinerImpl.statefulSubtopologies(subtopologies());
+        final Map<TaskId, String> targetOwnerByMisplacedTask =
+            AssignmentRefinerImpl.misplacedTasks(members, targetAssignment, statefulSubtopologies);
         return AssignmentRefinerImpl.analyzeTasks(
             index(members, targetAssignment, taskOffsets),
-            AssignmentRefinerImpl.misplacedTasks(
-                members, targetAssignment, AssignmentRefinerImpl.statefulSubtopologies(subtopologies())),
+            targetOwnerByMisplacedTask,
             new AssignmentRefinerImpl.TargetStandbyHolders(
-                targetAssignment, AssignmentRefinerImpl.statefulSubtopologies(subtopologies())),
+                targetAssignment, statefulSubtopologies, targetOwnerByMisplacedTask.keySet()),
             members,
             heartbeatVersions,
             keepActiveTasks
@@ -3465,12 +3485,16 @@ public class AssignmentRefinerTest {
         final AssignmentRefinerImpl.TaskDecisions decisions,
         final int numWarmupReplicas
     ) {
+        final Set<String> statefulSubtopologies = AssignmentRefinerImpl.statefulSubtopologies(subtopologies());
         final AssignmentRefinerImpl.CurrentAssignmentIndex currentAssignment =
             index(members, targetAssignment, taskOffsets);
         return AssignmentRefinerImpl.filterStandbys(
             targetAssignment,
             new AssignmentRefinerImpl.TargetStandbyHolders(
-                targetAssignment, AssignmentRefinerImpl.statefulSubtopologies(subtopologies())),
+                targetAssignment,
+                statefulSubtopologies,
+                AssignmentRefinerImpl.misplacedTasks(members, targetAssignment, statefulSubtopologies).keySet()
+            ),
             currentAssignment,
             decisions,
             AssignmentRefinerImpl.planWarmups(
@@ -3481,7 +3505,7 @@ public class AssignmentRefinerTest {
                 true,
                 numWarmupReplicas),
             members,
-            AssignmentRefinerImpl.statefulSubtopologies(subtopologies())
+            statefulSubtopologies
         );
     }
 
