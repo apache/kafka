@@ -229,7 +229,7 @@ public final class Cluster {
         combinedPartitions.putAll(partitions);
         return new Cluster(clusterResource.clusterId(), this.nodes, combinedPartitions.values(),
                 new HashSet<>(this.unauthorizedTopics), new HashSet<>(this.invalidTopics),
-                new HashSet<>(this.internalTopics), this.controller);
+                new HashSet<>(this.internalTopics), this.controller, new HashMap<>(this.topicIds));
     }
 
     /**

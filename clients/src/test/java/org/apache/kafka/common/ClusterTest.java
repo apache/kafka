@@ -17,18 +17,24 @@
 package org.apache.kafka.common;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.net.InetSocketAddress;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import static java.util.Arrays.asList;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class ClusterTest {
@@ -89,6 +95,76 @@ public class ClusterTest {
             new PartitionInfo(TOPIC_B, 2, NODES[0], NODES, NODES)));
         assertThrows(UnsupportedOperationException.class, () -> cluster.partitionsForNode(NODES[1].id()).add(
             new PartitionInfo(TOPIC_B, 2, NODES[1], NODES, NODES)));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("partitionUpdates")
+    public void testWithPartitionsPreservesTopicIds(String name, Map<TopicPartition, PartitionInfo> updates) {
+        Map<String, Uuid> topicIds = Map.of(TOPIC_A, new Uuid(1, 2), TOPIC_B, new Uuid(3, 4));
+        Cluster cluster = createCluster(topicIds);
+        Cluster copy = cluster.withPartitions(updates);
+
+        topicIds.forEach((topic, topicId) -> {
+            assertEquals(topicId, copy.topicId(topic));
+            assertEquals(topic, copy.topicName(topicId));
+        });
+        assertEquals(new HashSet<>(topicIds.values()), new HashSet<>(copy.topicIds()));
+        updates.forEach((partition, info) -> assertEquals(info, copy.partition(partition)));
+        assertEquals(cluster.partition(new TopicPartition(TOPIC_B, 0)), copy.partition(new TopicPartition(TOPIC_B, 0)));
+        assertEquals(Uuid.ZERO_UUID, copy.topicId(TOPIC_C));
+        assertEquals(Set.of(TOPIC_A, TOPIC_B), cluster.topics());
+        assertEquals(1, cluster.partitionCountForTopic(TOPIC_A));
+        if (updates.isEmpty()) {
+            assertEquals(cluster, copy);
+        }
+    }
+
+    private static Stream<Arguments> partitionUpdates() {
+        return Stream.of(
+            Arguments.of("empty update", Map.of()),
+            Arguments.of("replace partition", Map.of(new TopicPartition(TOPIC_A, 0),
+                new PartitionInfo(TOPIC_A, 0, null, NODES, NODES))),
+            Arguments.of("append partition", Map.of(new TopicPartition(TOPIC_A, 1),
+                new PartitionInfo(TOPIC_A, 1, NODES[0], NODES, NODES))),
+            Arguments.of("append unknown-ID topic", Map.of(new TopicPartition(TOPIC_C, 0),
+                new PartitionInfo(TOPIC_C, 0, NODES[0], NODES, NODES)))
+        );
+    }
+
+    @Test
+    public void testWithPartitionsWithoutTopicIds() {
+        PartitionInfo original = new PartitionInfo(TOPIC_A, 0, NODES[0], NODES, NODES);
+        Cluster cluster = new Cluster("clusterId", List.of(NODES[0]), List.of(original), Set.of(), Set.of(), NODES[0]);
+        PartitionInfo added = new PartitionInfo(TOPIC_B, 0, NODES[0], NODES, NODES);
+        Cluster copy = cluster.withPartitions(Map.of(new TopicPartition(TOPIC_B, 0), added));
+
+        assertEquals(Uuid.ZERO_UUID, copy.topicId(TOPIC_A));
+        assertEquals(Uuid.ZERO_UUID, copy.topicId(TOPIC_B));
+        assertEquals(Set.of(), new HashSet<>(copy.topicIds()));
+        assertNull(copy.topicName(new Uuid(1, 2)));
+        assertEquals(added, copy.partition(new TopicPartition(TOPIC_B, 0)));
+        assertEquals(Set.of(TOPIC_A), cluster.topics());
+    }
+
+    @Test
+    public void testWithPartitionsSnapshotsTopicIds() {
+        Uuid topicId = new Uuid(1, 2);
+        Map<String, Uuid> topicIds = new HashMap<>(Map.of(TOPIC_A, topicId));
+        Cluster copy = createCluster(topicIds).withPartitions(Map.of());
+        topicIds.clear();
+
+        assertEquals(topicId, copy.topicId(TOPIC_A));
+        assertEquals(TOPIC_A, copy.topicName(topicId));
+        assertEquals(Set.of(topicId), new HashSet<>(copy.topicIds()));
+        assertThrows(UnsupportedOperationException.class, () -> copy.topicIds().clear());
+    }
+
+    private Cluster createCluster(Map<String, Uuid> topicIds) {
+        List<PartitionInfo> partitions = List.of(
+            new PartitionInfo(TOPIC_A, 0, NODES[0], NODES, NODES),
+            new PartitionInfo(TOPIC_B, 0, NODES[0], NODES, NODES));
+        return new Cluster("clusterId", List.of(NODES[0]), partitions,
+            Set.of(TOPIC_D), Set.of(TOPIC_E), Set.of(TOPIC_B), NODES[0], topicIds);
     }
 
     @Test
