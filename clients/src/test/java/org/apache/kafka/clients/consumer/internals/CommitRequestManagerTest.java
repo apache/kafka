@@ -1651,6 +1651,39 @@ public class CommitRequestManagerTest {
     }
 
     @Test
+    public void testAutoCommitOnIntervalSkippedIfNotInGroupAndSentAfterRejoining() {
+        long autoCommitInterval = 5000;
+        CommitRequestManager commitRequestManager = create(true, autoCommitInterval);
+        when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(mockedNode));
+        TopicPartition tp = new TopicPartition("topic", 1);
+        subscriptionState.subscribe(Set.of("topic"));
+        subscriptionState.assignFromSubscribed(singleton(tp));
+        subscriptionState.seek(tp, 10);
+
+        // Interval not expired yet, so no need to wake up before it, even if not in the group
+        assertEquals(autoCommitInterval, commitRequestManager.maximumTimeToWait(time.milliseconds()));
+
+        // Interval expires while the member is not part of the group: no commit is generated and
+        // the timer is not reset, but the threads must not busy-spin on the expired timer
+        time.sleep(autoCommitInterval);
+        commitRequestManager.updateTimerAndMaybeCommit(time.milliseconds());
+        assertEquals(0, commitRequestManager.unsentOffsetCommitRequests().size());
+        assertEquals(0, commitRequestManager.poll(time.milliseconds()).unsentRequests.size());
+        verify(commitRequestManager, never()).resetAutoCommitTimer();
+        assertEquals(retryBackoffMs, commitRequestManager.maximumTimeToWait(time.milliseconds()));
+
+        // Member rejoins: the auto-commit is sent on the next poll, without waiting for another interval
+        int memberEpoch = 5;
+        commitRequestManager.onMemberEpochUpdated(Optional.of(memberEpoch), "member1");
+        commitRequestManager.updateTimerAndMaybeCommit(time.milliseconds());
+        NetworkClientDelegate.PollResult res = commitRequestManager.poll(time.milliseconds());
+        assertEquals(1, res.unsentRequests.size());
+        OffsetCommitRequestData reqData = (OffsetCommitRequestData) res.unsentRequests.get(0).requestBuilder().build().data();
+        assertEquals(memberEpoch, reqData.generationIdOrMemberEpoch());
+        verify(commitRequestManager).resetAutoCommitTimer();
+    }
+
+    @Test
     public void testEnsureCommitSensorRecordsMetric() {
         CommitRequestManager commitRequestManager = create(true, 100);
         when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(mockedNode));

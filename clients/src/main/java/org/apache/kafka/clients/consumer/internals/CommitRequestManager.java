@@ -234,7 +234,14 @@ public class CommitRequestManager implements RequestManager, MemberStateListener
         if (coordinatorRequestManager.coordinator().isEmpty()) {
             return retryBackoffMs;
         }
-        return autoCommit.remainingMs(currentTimeMs);
+        long remainingMs = autoCommit.remainingMs(currentTimeMs);
+        // The auto-commit on the interval is skipped while the member is not part of the group, so
+        // the timer stays expired until it rejoins. Wait a retry backoff instead of returning 0, which
+        // would busy-spin the application and network threads.
+        if (remainingMs == 0 && isNotInGroupForAutoAssignment()) {
+            return retryBackoffMs;
+        }
+        return remainingMs;
     }
 
     private static long findMinTime(final Collection<? extends RequestState> requests, final long currentTimeMs) {
@@ -289,6 +296,13 @@ public class CommitRequestManager implements RequestManager, MemberStateListener
      */
     private void maybeAutoCommitAsync() {
         if (autoCommitEnabled() && autoCommitState.get().shouldAutoCommit()) {
+            if (isNotInGroupForAutoAssignment()) {
+                // The commit would fail since the member is not part of the group. Keep the timer
+                // expired, so the auto-commit is sent on the first poll after rejoining, consistent
+                // with the classic consumer that does not auto-commit while rejoining.
+                log.debug("Skipping auto-commit on the interval since the consumer is not part of an active group");
+                return;
+            }
             OffsetCommitRequestState requestState = createOffsetCommitRequest(
                 subscriptions.allConsumed(),
                 Long.MAX_VALUE);
