@@ -162,7 +162,7 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      * reconciler refuses to grant a role for a task the process still holds.
      *
      * <p>A member also reports offsets for tasks it holds no role for, from the state directories an earlier
-     * incarnation left on disk. Those reports are indexed per process as {@link CurrentAssignmentIndex#onDiskByProcess}
+     * incarnation left on disk. Those reports are indexed per process as {@link CurrentAssignmentIndex#stateOnDisk}
      * and are what lets the case analysis hand such a task straight back to the process that can reopen it.
      *
      * <p>The same pass counts each process's load ({@link CurrentAssignmentIndex#processLoad}) and collects the members
@@ -190,7 +190,6 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
     ) {
         final Map<TaskId, ActiveHolder> activeHolder = new HashMap<>();
         final Map<TaskId, List<TaskCopy>> taskCopies = new HashMap<>();
-        final Map<String, Set<TaskId>> reportedByProcess = new HashMap<>();
         final Map<String, Set<TaskId>> heldByProcess = new HashMap<>();
         final Set<String> membersRestoringAnActive = new HashSet<>();
         final Map<String, ProcessLoad> processLoad = new HashMap<>();
@@ -245,29 +244,13 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
                 }
             );
 
-            forEachStatefulReportedTask(
-                offsets.taskOffsets(),
-                statefulSubtopologies,
-                task -> {
-                    if (misplacedTasks.contains(task)) {
-                        reportedByProcess.computeIfAbsent(member.processId(), __ -> new HashSet<>()).add(task);
-                    }
-                }
-            );
-
             processLoad.merge(member.processId(), new ProcessLoad(statefulTaskCount.value, 1), ProcessLoad::plus);
         }
 
-        final Map<String, Set<TaskId>> onDiskByProcess = Utils.newHashMap(reportedByProcess.size());
-        reportedByProcess.forEach((processId, reported) -> {
-            reported.removeAll(heldByProcess.getOrDefault(processId, Set.of()));
-            if (!reported.isEmpty()) {
-                onDiskByProcess.put(processId, reported);
-            }
-        });
-
+        final StateOnDisk stateOnDisk =
+            new StateOnDisk(members, taskOffsets, statefulSubtopologies, misplacedTasks, heldByProcess);
         return new CurrentAssignmentIndex(
-            activeHolder, taskCopies, onDiskByProcess, processLoad, membersRestoringAnActive);
+            activeHolder, taskCopies, stateOnDisk, processLoad, membersRestoringAnActive);
     }
 
     /**
@@ -497,7 +480,7 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         final String processId,
         final TaskId task
     ) {
-        return currentAssignment.onDiskByProcess().getOrDefault(processId, Set.of()).contains(task);
+        return currentAssignment.stateOnDisk().byProcess().getOrDefault(processId, Set.of()).contains(task);
     }
 
     /**
@@ -1267,11 +1250,10 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      *        placement to preserve.
      * @param taskCopies
      *        The standby and warm-up holders of each task.
-     * @param onDiskByProcess
+     * @param stateOnDisk
      *        Per process, the tasks it reports state for while holding no copy of them: state in its state directory
      *        that no role it has been granted accounts for. How far behind that state is cannot be measured, because
-     *        a member reports an end offset only for a task it is restoring. A process with no such task has no
-     *        entry.
+     *        a member reports an end offset only for a task it is restoring.
      * @param processLoad
      *        How loaded each process is. The load of a process is its stateful task count over the number of members
      *        it runs -- the same shape as the task assignor's own {@code ProcessState.load()}, so that both layers
@@ -1286,7 +1268,7 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
     record CurrentAssignmentIndex(
         Map<TaskId, ActiveHolder> activeHolder,
         Map<TaskId, List<TaskCopy>> taskCopies,
-        Map<String, Set<TaskId>> onDiskByProcess,
+        StateOnDisk stateOnDisk,
         Map<String, ProcessLoad> processLoad,
         Set<String> membersRestoringAnActive
     ) {
@@ -1552,6 +1534,73 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         Map<TaskId, String> activeStagedOnProcess,
         Map<TaskId, String> standbyKeptOnMember
     ) {
+    }
+
+    /**
+     * The misplaced tasks that each process has state for on disk without holding them. A process has such state when
+     * one of its members reports an offset for a task that no member of the process holds as an active, standby or
+     * warm-up task.
+     *
+     * <p>The lookup is built lazily, because building it reads every member's offset reports and a refinement may not
+     * need it at all.
+     */
+    static final class StateOnDisk {
+
+        private final Map<String, StreamsGroupMember> members;
+        private final Map<String, MemberTaskOffsets> taskOffsets;
+        private final Set<String> statefulSubtopologies;
+        private final Set<TaskId> misplacedTasks;
+        private final Map<String, Set<TaskId>> heldByProcess;
+        private Map<String, Set<TaskId>> byProcess;
+
+        StateOnDisk(
+            final Map<String, StreamsGroupMember> members,
+            final Map<String, MemberTaskOffsets> taskOffsets,
+            final Set<String> statefulSubtopologies,
+            final Set<TaskId> misplacedTasks,
+            final Map<String, Set<TaskId>> heldByProcess
+        ) {
+            this.members = members;
+            this.taskOffsets = taskOffsets;
+            this.statefulSubtopologies = statefulSubtopologies;
+            this.misplacedTasks = misplacedTasks;
+            this.heldByProcess = heldByProcess;
+        }
+
+        /**
+         * The tasks on disk of each process. A process with no such task has no entry.
+         */
+        Map<String, Set<TaskId>> byProcess() {
+            if (byProcess == null) {
+                byProcess = onDiskByProcess();
+            }
+            return byProcess;
+        }
+
+        private Map<String, Set<TaskId>> onDiskByProcess() {
+            final Map<String, Set<TaskId>> reportedByProcess = new HashMap<>();
+            for (final StreamsGroupMember member : members.values()) {
+                final MemberTaskOffsets offsets = taskOffsets.getOrDefault(member.memberId(), MemberTaskOffsets.EMPTY);
+                forEachStatefulReportedTask(
+                    offsets.taskOffsets(),
+                    statefulSubtopologies,
+                    task -> {
+                        if (misplacedTasks.contains(task)) {
+                            reportedByProcess.computeIfAbsent(member.processId(), __ -> new HashSet<>()).add(task);
+                        }
+                    }
+                );
+            }
+
+            final Map<String, Set<TaskId>> onDiskByProcess = Utils.newHashMap(reportedByProcess.size());
+            reportedByProcess.forEach((processId, reported) -> {
+                reported.removeAll(heldByProcess.getOrDefault(processId, Set.of()));
+                if (!reported.isEmpty()) {
+                    onDiskByProcess.put(processId, reported);
+                }
+            });
+            return onDiskByProcess;
+        }
     }
 
     /**
