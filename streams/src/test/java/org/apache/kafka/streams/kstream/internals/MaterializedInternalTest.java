@@ -88,12 +88,11 @@ public class MaterializedInternalTest {
     @SuppressWarnings("deprecation")
     @Test
     public void shouldUseStoreTypeWhenProvidedViaTopologyConfig() {
-        final Properties topologyOverrides = new Properties();
-        topologyOverrides.put(StreamsConfig.DEFAULT_DSL_STORE_CONFIG, StreamsConfig.IN_MEMORY);
-        final StreamsConfig config = new StreamsConfig(StreamsTestUtils.getStreamsConfig());
+        final Properties props = StreamsTestUtils.getStreamsConfig();
+        props.put(StreamsConfig.DEFAULT_DSL_STORE_CONFIG, StreamsConfig.IN_MEMORY);
+        final StreamsConfig config = new StreamsConfig(props);
 
-        final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(
-            new TopologyConfig("my-topology", config, topologyOverrides));
+        final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(new TopologyConfig(config));
 
         final InternalStreamsBuilder internalStreamsBuilder = new InternalStreamsBuilder(topologyBuilder, false);
 
@@ -105,13 +104,12 @@ public class MaterializedInternalTest {
     @SuppressWarnings("deprecation")
     @Test
     public void shouldPreferStoreSupplierWhenProvidedWithStoreTypeViaTopologyConfig() {
-        final Properties topologyOverrides = new Properties();
-        topologyOverrides.put(StreamsConfig.DEFAULT_DSL_STORE_CONFIG, StreamsConfig.ROCKS_DB);
-        topologyOverrides.put(StreamsConfig.DSL_STORE_SUPPLIERS_CLASS_CONFIG, TestStoreSupplier.class);
-        final StreamsConfig config = new StreamsConfig(StreamsTestUtils.getStreamsConfig());
+        final Properties props = StreamsTestUtils.getStreamsConfig();
+        props.put(StreamsConfig.DEFAULT_DSL_STORE_CONFIG, StreamsConfig.ROCKS_DB);
+        props.put(StreamsConfig.DSL_STORE_SUPPLIERS_CLASS_CONFIG, TestStoreSupplier.class);
+        final StreamsConfig config = new StreamsConfig(props);
 
-        final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(
-                new TopologyConfig("my-topology", config, topologyOverrides));
+        final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(new TopologyConfig(config));
 
         final InternalStreamsBuilder internalStreamsBuilder = new InternalStreamsBuilder(topologyBuilder, false);
 
@@ -123,11 +121,9 @@ public class MaterializedInternalTest {
 
     @Test
     public void shouldReturnEmptyWhenOriginalsAndOverridesDontHaveSuppliersSpecified() {
-        final Properties topologyOverrides = new Properties();
         final StreamsConfig config = new StreamsConfig(StreamsTestUtils.getStreamsConfig());
 
-        final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(
-                new TopologyConfig("my-topology", config, topologyOverrides));
+        final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(new TopologyConfig(config));
 
         final InternalStreamsBuilder internalStreamsBuilder = new InternalStreamsBuilder(topologyBuilder, false);
 

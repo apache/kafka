@@ -24,14 +24,16 @@ import kafka.utils.TestUtils
 import org.apache.kafka.common.Node
 import org.apache.kafka.common.Uuid
 import org.apache.kafka.common.message.{BrokerHeartbeatResponseData, BrokerRegistrationResponseData}
-import org.apache.kafka.common.protocol.Errors
+import org.apache.kafka.common.protocol.{ApiKeys, Errors}
 import org.apache.kafka.common.requests.{AbstractRequest, AbstractResponse, BrokerHeartbeatRequest, BrokerHeartbeatResponse, BrokerRegistrationRequest, BrokerRegistrationResponse}
 import org.apache.kafka.metadata.BrokerState
 import org.apache.kafka.raft.{KRaftConfigs, QuorumConfig}
-import org.apache.kafka.server.config.ServerLogConfigs
+import org.apache.kafka.server.config.{ServerConfigs, ServerLogConfigs}
 import org.apache.kafka.server.BrokerLifecycleManager
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.{AfterEach, Test, Timeout}
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 
 import java.util.concurrent.{CompletableFuture, Future}
 import scala.jdk.CollectionConverters._
@@ -60,6 +62,7 @@ class BrokerLifecycleManagerTest {
     properties.setProperty(KRaftConfigs.CONTROLLER_LISTENER_NAMES_CONFIG, "SSL")
     properties.setProperty(KRaftConfigs.INITIAL_BROKER_REGISTRATION_TIMEOUT_MS_CONFIG, "300000")
     properties.setProperty(KRaftConfigs.BROKER_HEARTBEAT_INTERVAL_MS_CONFIG, "100")
+    properties.setProperty(ServerConfigs.UNSTABLE_API_VERSIONS_ENABLE_CONFIG, "true")
     properties
   }
 
@@ -379,5 +382,28 @@ class BrokerLifecycleManagerTest {
     assertEquals(Set(dir1, dir2), nextHeartbeatDirs())
     manager.propagateDirectoryCordoned(util.Set.of())
     assertEquals(Set(), nextHeartbeatDirs())
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = Array(true, false))
+  def testLatestRequestVersionsFollowUnstableApiVersionsEnable(unstableApiVersionsEnabled: Boolean): Unit = {
+    val props = configProperties
+    props.setProperty(ServerConfigs.UNSTABLE_API_VERSIONS_ENABLE_CONFIG, unstableApiVersionsEnabled.toString)
+    val ctx = new RegistrationTestContext(props)
+    manager = new BrokerLifecycleManager(ctx.config, ctx.time, "unstable-api-versions-", logDirs)
+    val controllerNode = new Node(3000, "localhost", 8021)
+    ctx.controllerNodeProvider.node.set(controllerNode)
+
+    val registration = prepareResponse[BrokerRegistrationRequest](ctx, new BrokerRegistrationResponse(
+      new BrokerRegistrationResponseData().setBrokerEpoch(1000)))
+    manager.start(() => ctx.highestMetadataOffset.get(),
+      ctx.mockChannelManager, ctx.clusterId, ctx.advertisedListeners,
+      Collections.emptyMap(), OptionalLong.empty())
+    assertEquals(ApiKeys.BROKER_REGISTRATION.latestVersion(unstableApiVersionsEnabled),
+      poll(ctx, manager, registration).version)
+
+    val heartbeat = prepareResponse[BrokerHeartbeatRequest](ctx, new BrokerHeartbeatResponse(new BrokerHeartbeatResponseData()))
+    assertEquals(ApiKeys.BROKER_HEARTBEAT.latestVersion(unstableApiVersionsEnabled),
+      poll(ctx, manager, heartbeat).version)
   }
 }

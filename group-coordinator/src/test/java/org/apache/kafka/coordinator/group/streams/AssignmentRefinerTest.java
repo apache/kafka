@@ -250,8 +250,58 @@ public class AssignmentRefinerTest {
     }
 
     // ---------------------------------------------------------------------------------------------------------------
+    // misplacedTasks
+    // ---------------------------------------------------------------------------------------------------------------
+
+    @Test
+    public void shouldFindMisplacedTasks() {
+        // Task 1 moves from memberB to memberA, no member holds task 2, and task 3 is assigned to a member that is no
+        // longer in the group. Task 0 stays on memberA, and the stateless task is ignored.
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))),
+            "memberB", member("memberB", "processB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 1)))
+        );
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0, 1), mkTasks(STATELESS, 0)),
+            "memberB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 2)),
+            "departed", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 3))
+        );
+
+        assertEquals(
+            Map.of(STATEFUL_1, "memberA", STATEFUL_2, "memberB", STATEFUL_3, "departed"),
+            AssignmentRefinerImpl.misplacedTasks(
+                members, targetAssignment, AssignmentRefinerImpl.statefulSubtopologies(subtopologies()))
+        );
+    }
+
+    @Test
+    public void shouldFindNoMisplacedTasksWhenAllTasksAreOnTheirTargetOwner() {
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))),
+            "memberB", member("memberB", "processB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 1)))
+        );
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0)),
+            "memberB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 1))
+        );
+
+        assertEquals(
+            Map.of(),
+            AssignmentRefinerImpl.misplacedTasks(
+                members, targetAssignment, AssignmentRefinerImpl.statefulSubtopologies(subtopologies()))
+        );
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
     // indexCurrentAssignment
     // ---------------------------------------------------------------------------------------------------------------
+
+    @Test
+    public void shouldTreatOnlySubtopologiesWithAChangelogAsStateful() {
+        // A changelog is the only signal of state that reaches the coordinator, so a subtopology without one is handled
+        // exactly like a stateless one.
+        assertEquals(Set.of(STATEFUL), AssignmentRefinerImpl.statefulSubtopologies(subtopologies()));
+    }
 
     @Test
     public void shouldIndexTheMemberProcessingATaskAsItsActiveHolder() {
@@ -440,6 +490,49 @@ public class AssignmentRefinerTest {
             index(members, Map.of("memberA", offsets(1000L, 1050L)));
 
         assertEquals(Map.of(), index.onDiskByProcess());
+    }
+
+    @Test
+    public void shouldIndexOnlyMisplacedTasks() {
+        // Only task 0 is misplaced. memberA is restoring task 1 and reports state on disk for task 3. memberB holds a
+        // warm-up task of task 2.
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0, 1))),
+            "memberB", member("memberB", "processB", new TasksTuple(
+                Map.of(), Map.of(STATEFUL, Set.of(0, 1)), Map.of(STATEFUL, Set.of(2))))
+        );
+        final Map<String, MemberTaskOffsets> taskOffsets = Map.of(
+            "memberA", offsets(Map.of(1, 500L, 3, 1000L), Map.of(1, 10_000L, 3, 1000L)),
+            "memberB", offsets(Map.of(0, 9_990L, 1, 9_000L), Map.of(0, 10_000L, 1, 10_000L))
+        );
+
+        final AssignmentRefinerImpl.CurrentAssignmentIndex index = AssignmentRefinerImpl.indexCurrentAssignment(
+            members,
+            taskOffsets,
+            AssignmentRefinerImpl.statefulSubtopologies(subtopologies()),
+            ACCEPTABLE_RECOVERY_LAG,
+            Set.of(STATEFUL_0)
+        );
+
+        assertEquals(
+            Map.of(STATEFUL_0, new AssignmentRefinerImpl.ActiveHolder("memberA", false, false)),
+            index.activeHolder()
+        );
+        assertEquals(
+            Map.of(STATEFUL_0, List.of(
+                new AssignmentRefinerImpl.TaskCopy("memberB", "processB", TaskRole.STANDBY, true, true))),
+            index.taskCopies()
+        );
+        assertEquals(Map.of(), index.onDiskByProcess());
+        // The process load and the members restoring an active task are computed from all stateful tasks.
+        assertEquals(
+            Map.of(
+                "processA", new AssignmentRefinerImpl.ProcessLoad(2, 1),
+                "processB", new AssignmentRefinerImpl.ProcessLoad(3, 1)
+            ),
+            index.processLoad()
+        );
+        assertEquals(Set.of("memberA"), index.membersRestoringAnActive());
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -2328,6 +2421,28 @@ public class AssignmentRefinerTest {
     }
 
     @Test
+    public void shouldReturnTargetAssignmentWhenNoTaskIsMisplaced() {
+        // Every stateful active task is on its target owner. Standby tasks, a leftover warm-up task and lagging
+        // offsets do not change that.
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", new TasksTuple(
+                Map.of(STATEFUL, Set.of(0)), Map.of(STATEFUL, Set.of(1)), Map.of(STATEFUL, Set.of(2)))),
+            "memberB", member("memberB", "processB", new TasksTuple(
+                Map.of(STATEFUL, Set.of(1)), Map.of(STATEFUL, Set.of(0)), Map.of()))
+        );
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", new TasksTuple(Map.of(STATEFUL, Set.of(0)), Map.of(STATEFUL, Set.of(1)), Map.of()),
+            "memberB", new TasksTuple(Map.of(STATEFUL, Set.of(1)), Map.of(STATEFUL, Set.of(0)), Map.of())
+        );
+        final Map<String, MemberTaskOffsets> taskOffsets = Map.of(
+            "memberA", offsets(Map.of(1, 0L, 2, 0L), Map.of(1, 10_000L, 2, 10_000L)),
+            "memberB", offsets(0, 0L, 10_000L)
+        );
+
+        assertSame(targetAssignment, assemble(members, targetAssignment, taskOffsets, 1));
+    }
+
+    @Test
     public void shouldKeepTheActiveWithItsCurrentOwnerAndWithholdItFromTheTargetOwner() {
         final Map<String, StreamsGroupMember> members = Map.of(
             "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))),
@@ -2865,6 +2980,314 @@ public class AssignmentRefinerTest {
         );
     }
 
+    @Test
+    public void shouldFundNoNewWarmupWhileAMemberHasNotBeenHeardFrom() {
+        // Right after a coordinator failover, the members have not reported their offsets yet. A warm-up task stays
+        // once it is planted, so planting on whoever heartbeats first would choose the plants in the order of the
+        // heartbeats instead of the order of the load.
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))),
+            "memberB", member("memberB", "processB", TasksTuple.EMPTY),
+            "memberC", member("memberC", "processC", TasksTuple.EMPTY)
+        );
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", TasksTuple.EMPTY,
+            "memberB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0)),
+            "memberC", TasksTuple.EMPTY
+        );
+        final Map<String, Integer> heartbeatVersions = heartbeatVersions(members, Map.of());
+        heartbeatVersions.remove("memberC");
+
+        final AssignmentRefinerImpl.WarmupPlan plan = plan(members, targetAssignment, Map.of(), heartbeatVersions, 2);
+
+        assertEquals(Map.of(), plan.warmupTasks());
+        assertEquals(Set.of(STATEFUL_0), plan.parkedMigrations());
+        // The migration stays staged, so the task keeps running where it is.
+        assertEquals(
+            mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0)),
+            assemble(members, targetAssignment, Map.of(), heartbeatVersions, 2).get("memberA")
+        );
+        // Once every member has been heard from, the plant is funded as usual.
+        assertEquals(Map.of(STATEFUL_0, "memberB"), plan(members, targetAssignment, Map.of(), 2).warmupTasks());
+    }
+
+    @Test
+    public void shouldKeepAWarmupTaskWhileAMemberHasNotBeenHeardFrom() {
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))),
+            "memberB", member("memberB", "processB", mkTasksTuple(TaskRole.WARMUP, mkTasks(STATEFUL, 0)))
+        );
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", TasksTuple.EMPTY,
+            "memberB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))
+        );
+
+        // Not even the holder has been heard from: a member only holds a warm-up task if it was given one, and it
+        // keeps what it has restored.
+        final AssignmentRefinerImpl.WarmupPlan plan = plan(members, targetAssignment, Map.of(), Map.of(), 1);
+
+        assertEquals(Map.of(STATEFUL_0, "memberB"), plan.warmupTasks());
+        assertEquals(Set.of(), plan.parkedMigrations());
+    }
+
+    @Test
+    public void shouldBorrowASiblingStandbyInsteadOfMovingItWhileAMemberHasNotBeenHeardFrom() {
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))),
+            "memberB1", member("memberB1", "processB", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0))),
+            "memberB2", member("memberB2", "processB", TasksTuple.EMPTY)
+        );
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", TasksTuple.EMPTY,
+            "memberB1", TasksTuple.EMPTY,
+            "memberB2", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))
+        );
+        final Map<String, Integer> heartbeatVersions = heartbeatVersions(members, Map.of());
+        heartbeatVersions.remove("memberA");
+
+        final AssignmentRefinerImpl.WarmupPlan plan = plan(members, targetAssignment, Map.of(), heartbeatVersions, 1);
+
+        assertEquals(Map.of(), plan.warmupTasks());
+        assertEquals(Set.of(STATEFUL_0), plan.borrowedMigrations());
+        assertEquals(Set.of(), plan.parkedMigrations());
+    }
+
+    @Test
+    public void shouldKeepATaskWithItsOwnerWhenActiveTasksHaveToStay() {
+        // memberB reports a caught-up standby task, which would make the task ready to move. The coordinator derives
+        // the intermediate assignment again for an epoch that memberA may already have reconciled to, so memberA keeps
+        // the task.
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))),
+            "memberB", member("memberB", "processB", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0)))
+        );
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", TasksTuple.EMPTY,
+            "memberB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))
+        );
+        final Map<String, MemberTaskOffsets> taskOffsets = Map.of("memberB", offsets(10_000L, 10_000L));
+        final Map<String, Integer> heartbeatVersions = heartbeatVersions(members, Map.of());
+
+        final AssignmentRefinerImpl.TaskDecisions decisions =
+            analyze(members, targetAssignment, taskOffsets, heartbeatVersions, true);
+
+        assertEquals(List.of(), decisions.grantedTasks());
+        assertEquals("memberA", decisions.stagedMigrations().get(0).currentOwner());
+        assertEquals(
+            mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0)),
+            assemble(members, targetAssignment, taskOffsets, heartbeatVersions, true, 1).get("memberA")
+        );
+        // In a new epoch, the task is granted.
+        assertEquals(
+            List.of(new AssignmentRefinerImpl.TaskGrant(STATEFUL_0, "memberB")),
+            analyze(members, targetAssignment, taskOffsets).grantedTasks()
+        );
+    }
+
+    @Test
+    public void shouldGrantATaskAwayFromItsOwnerWhileAMemberHasNotBeenHeardFrom() {
+        // memberC has not heartbeated since the coordinator loaded the group, but in a new epoch every member
+        // reconciles, so the caught-up copy on memberB is granted the task as usual.
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))),
+            "memberB", member("memberB", "processB", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0))),
+            "memberC", member("memberC", "processC", TasksTuple.EMPTY)
+        );
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", TasksTuple.EMPTY,
+            "memberB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0)),
+            "memberC", TasksTuple.EMPTY
+        );
+        final Map<String, MemberTaskOffsets> taskOffsets = Map.of("memberB", offsets(10_000L, 10_000L));
+        final Map<String, Integer> heartbeatVersions = heartbeatVersions(members, Map.of());
+        heartbeatVersions.remove("memberC");
+
+        assertEquals(
+            List.of(new AssignmentRefinerImpl.TaskGrant(STATEFUL_0, "memberB")),
+            analyze(members, targetAssignment, taskOffsets, heartbeatVersions).grantedTasks()
+        );
+    }
+
+    @Test
+    public void shouldNotGrantAnyMoveAwayFromAnOwnerWhenActiveTasksHaveToStay() {
+        // A move inside a process, a grant to a version 0 target owner, and a grant away from an owner that is still
+        // restoring the task all wait for the next epoch.
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA1", member("memberA1", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))),
+            "memberA2", member("memberA2", "processA", TasksTuple.EMPTY),
+            "memberB", member("memberB", "processB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 1, 2))),
+            "memberC", member("memberC", "processC", TasksTuple.EMPTY),
+            "memberD", member("memberD", "processD", TasksTuple.EMPTY)
+        );
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA1", TasksTuple.EMPTY,
+            "memberA2", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0)),
+            "memberB", TasksTuple.EMPTY,
+            "memberC", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 1)),
+            "memberD", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 2))
+        );
+        // memberB is still restoring STATEFUL_2, and memberC heartbeats with version 0.
+        final Map<String, MemberTaskOffsets> taskOffsets = Map.of("memberB", offsets(2, 500L, 10_000L));
+        final Map<String, Integer> heartbeatVersions = heartbeatVersions(members, Map.of("memberC", 0));
+
+        assertEquals(3, analyze(members, targetAssignment, taskOffsets, heartbeatVersions).grantedTasks().size());
+
+        final AssignmentRefinerImpl.TaskDecisions decisions =
+            analyze(members, targetAssignment, taskOffsets, heartbeatVersions, true);
+
+        assertEquals(List.of(), decisions.grantedTasks());
+        assertEquals(
+            List.of(
+                new AssignmentRefinerImpl.StagedMigration(
+                    STATEFUL_0, "memberA1", "memberA2", Optional.empty(), Optional.empty()),
+                new AssignmentRefinerImpl.StagedMigration(
+                    STATEFUL_1, "memberB", "memberC", Optional.of("processC"), Optional.empty()),
+                new AssignmentRefinerImpl.StagedMigration(
+                    STATEFUL_2, "memberB", "memberD", Optional.of("processD"), Optional.empty())
+            ),
+            decisions.stagedMigrations()
+        );
+    }
+
+    @Test
+    public void shouldNotWarmUpAVersion0TargetOwnerWhenActiveTasksHaveToStay() {
+        // Every member has been heard from, so warm-up tasks are funded, but memberB heartbeats with version 0 and
+        // could never be seen to catch up.
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))),
+            "memberB", member("memberB", "processB", TasksTuple.EMPTY)
+        );
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", TasksTuple.EMPTY,
+            "memberB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))
+        );
+        final Map<String, Integer> heartbeatVersions = heartbeatVersions(members, Map.of("memberB", 0));
+
+        assertEquals(
+            Map.of(
+                "memberA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0)),
+                "memberB", TasksTuple.EMPTY
+            ),
+            assemble(members, targetAssignment, Map.of(), heartbeatVersions, true, 1)
+        );
+    }
+
+    @Test
+    public void shouldKeepTheStandbyOfAVersion0TargetOwnerWhenActiveTasksHaveToStay() {
+        // memberB heartbeats with version 0 and can't be warmed up, but the standby task it holds keeps restoring
+        // the task's state on processB until memberB takes the task over in a later epoch.
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))),
+            "memberB", member("memberB", "processB", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0)))
+        );
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", TasksTuple.EMPTY,
+            "memberB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))
+        );
+        final Map<String, Integer> heartbeatVersions = heartbeatVersions(members, Map.of("memberB", 0));
+
+        assertEquals(
+            Map.of(
+                "memberA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0)),
+                "memberB", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0))
+            ),
+            assemble(members, targetAssignment, Map.of(), heartbeatVersions, true, 1)
+        );
+    }
+
+    @Test
+    public void shouldKeepASiblingStandbyOfAVersion0TargetOwnerWhenActiveTasksHaveToStay() {
+        // Both members of processB heartbeat with version 0, so the target owner memberB2 can't be warmed up. The
+        // standby task of its sibling memberB1 is not moved onto memberB2 but stays where it is, without spending a
+        // warm-up slot.
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))),
+            "memberB1", member("memberB1", "processB", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0))),
+            "memberB2", member("memberB2", "processB", TasksTuple.EMPTY)
+        );
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", TasksTuple.EMPTY,
+            "memberB1", TasksTuple.EMPTY,
+            "memberB2", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))
+        );
+        final Map<String, Integer> heartbeatVersions = heartbeatVersions(members, Map.of("memberB1", 0, "memberB2", 0));
+
+        assertEquals(
+            Map.of(
+                "memberA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0)),
+                "memberB1", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0)),
+                "memberB2", TasksTuple.EMPTY
+            ),
+            assemble(members, targetAssignment, Map.of(), heartbeatVersions, true, 1)
+        );
+    }
+
+    @Test
+    public void shouldStillGrantATaskNoMemberHoldsWhenActiveTasksHaveToStay() {
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", TasksTuple.EMPTY),
+            "memberB", member("memberB", "processB", TasksTuple.EMPTY)
+        );
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", TasksTuple.EMPTY,
+            "memberB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))
+        );
+
+        final AssignmentRefinerImpl.TaskDecisions decisions =
+            analyze(members, targetAssignment, Map.of(), Map.of(), true);
+
+        assertEquals(List.of(new AssignmentRefinerImpl.TaskGrant(STATEFUL_0, "memberB")), decisions.grantedTasks());
+    }
+
+    @Test
+    public void shouldPromoteTheStandbyOfUnknownLagOnTheLeastLoadedProcess() {
+        // memberC and memberD both hold a standby task of the orphan that the target assignment keeps there, and
+        // neither reports its progress. memberD's process runs fewer tasks, so it takes the task over.
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", TasksTuple.EMPTY),
+            "memberB", member("memberB", "processB", TasksTuple.EMPTY),
+            "memberC", member("memberC", "processC",
+                new TasksTuple(Map.ofEntries(mkTasks(STATEFUL, 1, 2)), Map.ofEntries(mkTasks(STATEFUL, 0)), Map.of())),
+            "memberD", member("memberD", "processD", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0)))
+        );
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", TasksTuple.EMPTY,
+            "memberB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0)),
+            "memberC", new TasksTuple(Map.ofEntries(mkTasks(STATEFUL, 1, 2)), Map.ofEntries(mkTasks(STATEFUL, 0)), Map.of()),
+            "memberD", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0))
+        );
+
+        final AssignmentRefinerImpl.TaskDecisions decisions = analyze(
+            members, targetAssignment, Map.of(), heartbeatVersions(members, Map.of("memberC", 0, "memberD", 0)));
+
+        assertEquals(
+            List.of(new AssignmentRefinerImpl.StagedMigration(
+                STATEFUL_0, "memberD", "memberB", Optional.of("processB"), Optional.empty())),
+            decisions.stagedMigrations()
+        );
+    }
+
+    @Test
+    public void shouldPromoteTheStandbyOfUnknownLagOfTheLowestMemberIdOnEquallyLoadedProcesses() {
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", TasksTuple.EMPTY),
+            "memberB", member("memberB", "processB", TasksTuple.EMPTY),
+            "memberC", member("memberC", "processC", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0))),
+            "memberD", member("memberD", "processD", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0)))
+        );
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", TasksTuple.EMPTY,
+            "memberB", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0)),
+            "memberC", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0)),
+            "memberD", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0))
+        );
+
+        final AssignmentRefinerImpl.TaskDecisions decisions = analyze(
+            members, targetAssignment, Map.of(), heartbeatVersions(members, Map.of("memberC", 0, "memberD", 0)));
+
+        assertEquals("memberC", decisions.stagedMigrations().get(0).currentOwner());
+    }
+
     private static Map<String, StreamsGroupMember> orphanWithAStandbyOnC() {
         return Map.of(
             "memberA", member("memberA", "processA", TasksTuple.EMPTY),
@@ -2892,9 +3315,48 @@ public class AssignmentRefinerTest {
         return AssignmentRefinerImpl.indexCurrentAssignment(
             members,
             taskOffsets,
-            subtopologies(),
-            ACCEPTABLE_RECOVERY_LAG
+            AssignmentRefinerImpl.statefulSubtopologies(subtopologies()),
+            ACCEPTABLE_RECOVERY_LAG,
+            allTasks(members, taskOffsets)
         );
+    }
+
+    private static AssignmentRefinerImpl.CurrentAssignmentIndex index(
+        final Map<String, StreamsGroupMember> members,
+        final Map<String, TasksTuple> targetAssignment,
+        final Map<String, MemberTaskOffsets> taskOffsets
+    ) {
+        final Set<String> statefulSubtopologies = AssignmentRefinerImpl.statefulSubtopologies(subtopologies());
+        return AssignmentRefinerImpl.indexCurrentAssignment(
+            members,
+            taskOffsets,
+            statefulSubtopologies,
+            ACCEPTABLE_RECOVERY_LAG,
+            AssignmentRefinerImpl.misplacedTasks(members, targetAssignment, statefulSubtopologies).keySet()
+        );
+    }
+
+    /**
+     * Every task that a member holds or reports an offset for.
+     */
+    private static Set<TaskId> allTasks(
+        final Map<String, StreamsGroupMember> members,
+        final Map<String, MemberTaskOffsets> taskOffsets
+    ) {
+        final Set<TaskId> tasks = new HashSet<>();
+        for (final StreamsGroupMember member : members.values()) {
+            member.assignedTasks().activeTasksWithEpochs().forEach((subtopologyId, partitions) ->
+                partitions.keySet().forEach(partition -> tasks.add(new TaskId(subtopologyId, partition))));
+            member.assignedTasks().standbyTasks().forEach((subtopologyId, partitions) ->
+                partitions.forEach(partition -> tasks.add(new TaskId(subtopologyId, partition))));
+            member.assignedTasks().warmupTasks().forEach((subtopologyId, partitions) ->
+                partitions.forEach(partition -> tasks.add(new TaskId(subtopologyId, partition))));
+        }
+        for (final MemberTaskOffsets offsets : taskOffsets.values()) {
+            offsets.taskOffsets().forEach((subtopologyId, partitions) ->
+                partitions.keySet().forEach(partition -> tasks.add(new TaskId(subtopologyId, partition))));
+        }
+        return tasks;
     }
 
     private static AssignmentRefinerImpl.TaskDecisions analyze(
@@ -2911,13 +3373,25 @@ public class AssignmentRefinerTest {
         final Map<String, MemberTaskOffsets> taskOffsets,
         final Map<String, Integer> heartbeatVersions
     ) {
+        return analyze(members, targetAssignment, taskOffsets, heartbeatVersions, false);
+    }
+
+    private static AssignmentRefinerImpl.TaskDecisions analyze(
+        final Map<String, StreamsGroupMember> members,
+        final Map<String, TasksTuple> targetAssignment,
+        final Map<String, MemberTaskOffsets> taskOffsets,
+        final Map<String, Integer> heartbeatVersions,
+        final boolean keepActiveTasks
+    ) {
         return AssignmentRefinerImpl.analyzeTasks(
-            index(members, taskOffsets),
-            targetAssignment,
+            index(members, targetAssignment, taskOffsets),
+            AssignmentRefinerImpl.misplacedTasks(
+                members, targetAssignment, AssignmentRefinerImpl.statefulSubtopologies(subtopologies())),
+            new AssignmentRefinerImpl.TargetStandbyHolders(
+                targetAssignment, AssignmentRefinerImpl.statefulSubtopologies(subtopologies())),
             members,
             heartbeatVersions,
-            subtopologies(),
-            load(members)
+            keepActiveTasks
         );
     }
 
@@ -2936,7 +3410,7 @@ public class AssignmentRefinerTest {
     private static Map<String, AssignmentRefinerImpl.ProcessLoad> load(
         final Map<String, StreamsGroupMember> members
     ) {
-        return AssignmentRefinerImpl.indexProcessLoad(members, subtopologies());
+        return index(members, Map.of()).processLoad();
     }
 
     private static AssignmentRefinerImpl.WarmupPlan plan(
@@ -2945,11 +3419,22 @@ public class AssignmentRefinerTest {
         final Map<String, MemberTaskOffsets> taskOffsets,
         final int numWarmupReplicas
     ) {
+        return plan(members, targetAssignment, taskOffsets, heartbeatVersions(members, Map.of()), numWarmupReplicas);
+    }
+
+    private static AssignmentRefinerImpl.WarmupPlan plan(
+        final Map<String, StreamsGroupMember> members,
+        final Map<String, TasksTuple> targetAssignment,
+        final Map<String, MemberTaskOffsets> taskOffsets,
+        final Map<String, Integer> heartbeatVersions,
+        final int numWarmupReplicas
+    ) {
         return AssignmentRefinerImpl.planWarmups(
-            analyze(members, targetAssignment, taskOffsets),
-            index(members, taskOffsets),
+            analyze(members, targetAssignment, taskOffsets, heartbeatVersions),
+            index(members, targetAssignment, taskOffsets),
             members,
-            load(members),
+            heartbeatVersions,
+            heartbeatVersions.keySet().containsAll(members.keySet()),
             numWarmupReplicas
         );
     }
@@ -2980,14 +3465,23 @@ public class AssignmentRefinerTest {
         final AssignmentRefinerImpl.TaskDecisions decisions,
         final int numWarmupReplicas
     ) {
-        final AssignmentRefinerImpl.CurrentAssignmentIndex currentAssignment = index(members, taskOffsets);
+        final AssignmentRefinerImpl.CurrentAssignmentIndex currentAssignment =
+            index(members, targetAssignment, taskOffsets);
         return AssignmentRefinerImpl.filterStandbys(
             targetAssignment,
+            new AssignmentRefinerImpl.TargetStandbyHolders(
+                targetAssignment, AssignmentRefinerImpl.statefulSubtopologies(subtopologies())),
             currentAssignment,
             decisions,
-            AssignmentRefinerImpl.planWarmups(decisions, currentAssignment, members, load(members), numWarmupReplicas),
+            AssignmentRefinerImpl.planWarmups(
+                decisions,
+                currentAssignment,
+                members,
+                heartbeatVersions(members, Map.of()),
+                true,
+                numWarmupReplicas),
             members,
-            subtopologies()
+            AssignmentRefinerImpl.statefulSubtopologies(subtopologies())
         );
     }
 
@@ -3010,11 +3504,23 @@ public class AssignmentRefinerTest {
         final Map<String, Integer> heartbeatVersions,
         final int numWarmupReplicas
     ) {
+        return assemble(members, targetAssignment, taskOffsets, heartbeatVersions, false, numWarmupReplicas);
+    }
+
+    private static Map<String, TasksTuple> assemble(
+        final Map<String, StreamsGroupMember> members,
+        final Map<String, TasksTuple> targetAssignment,
+        final Map<String, MemberTaskOffsets> taskOffsets,
+        final Map<String, Integer> heartbeatVersions,
+        final boolean keepActiveTasks,
+        final int numWarmupReplicas
+    ) {
         return new AssignmentRefinerImpl().refine(
             members,
             targetAssignment,
             taskOffsets,
             heartbeatVersions,
+            keepActiveTasks,
             subtopologies(),
             numWarmupReplicas,
             ACCEPTABLE_RECOVERY_LAG

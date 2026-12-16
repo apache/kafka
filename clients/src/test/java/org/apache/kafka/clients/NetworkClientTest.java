@@ -39,6 +39,7 @@ import org.apache.kafka.common.network.NetworkReceive;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AbstractResponse;
+import org.apache.kafka.common.requests.ApiVersionsRequest;
 import org.apache.kafka.common.requests.ApiVersionsResponse;
 import org.apache.kafka.common.requests.GetTelemetrySubscriptionsRequest;
 import org.apache.kafka.common.requests.GetTelemetrySubscriptionsResponse;
@@ -245,6 +246,18 @@ public class NetworkClientTest {
                 reconnectBackoffMsTest, 0, 64 * 1024, 64 * 1024,
                 defaultRequestTimeoutMs, connectionSetupTimeoutMsTest, connectionSetupTimeoutMaxMsTest, time, false, new ApiVersions(), new LogContext(),
                 MetadataRecoveryStrategy.NONE, BootstrapConfiguration.DISABLED, false));
+    }
+
+    @Test
+    public void testClientInstanceIdIsPassedOnConnect() {
+        Uuid clientInstanceId = Uuid.randomUuid();
+        NetworkClient client = new NetworkClient(metadataUpdater, null, selector, "mock", clientInstanceId, Integer.MAX_VALUE,
+                reconnectBackoffMsTest, reconnectBackoffMaxMsTest, 64 * 1024, 64 * 1024,
+                defaultRequestTimeoutMs, connectionSetupTimeoutMsTest, connectionSetupTimeoutMaxMsTest,
+                time, true, new ApiVersions(), null, new LogContext(), new DefaultHostResolver(), null,
+                Long.MAX_VALUE, MetadataRecoveryStrategy.NONE, BootstrapConfiguration.DISABLED, false);
+        client.ready(node, time.milliseconds());
+        assertEquals(clientInstanceId, selector.clientInstanceId(node.idString()));
     }
 
     private static void assertGeneratedClientInstanceId(NetworkClient client) {
@@ -583,7 +596,9 @@ public class NetworkClientTest {
         ByteBuffer buffer = selector.completedSendBuffers().get(0).buffer();
         RequestHeader header = parseHeader(buffer);
         assertEquals(ApiKeys.API_VERSIONS, header.apiKey());
-        assertEquals(5, header.apiVersion());
+        assertEquals(6, header.apiVersion());
+        assertEquals(3, header.headerVersion());
+        assertNotEquals(Uuid.ZERO_UUID, header.clientInstanceId());
 
         // prepare response
         ApiVersionCollection apiKeys = new ApiVersionCollection();
@@ -591,7 +606,7 @@ public class NetworkClientTest {
             .setApiKey(ApiKeys.API_VERSIONS.id)
             .setMinVersion((short) 0)
             .setMaxVersion((short) 2));
-        delayedApiVersionsResponse(0, (short) 0,
+        delayedApiVersionsResponse(0, ApiVersionsRequest.FALLBACK_VERSION,
             new ApiVersionsResponse(
                 new ApiVersionsResponseData()
                     .setErrorCode(Errors.UNSUPPORTED_VERSION.code())
@@ -655,10 +670,10 @@ public class NetworkClientTest {
         ByteBuffer buffer = selector.completedSendBuffers().get(0).buffer();
         RequestHeader header = parseHeader(buffer);
         assertEquals(ApiKeys.API_VERSIONS, header.apiKey());
-        assertEquals(5, header.apiVersion());
+        assertEquals(6, header.apiVersion());
 
         // prepare response
-        delayedApiVersionsResponse(0, (short) 0,
+        delayedApiVersionsResponse(0, ApiVersionsRequest.FALLBACK_VERSION,
             new ApiVersionsResponse(
                 new ApiVersionsResponseData()
                     .setErrorCode(Errors.UNSUPPORTED_VERSION.code())
@@ -687,10 +702,10 @@ public class NetworkClientTest {
         buffer = selector.completedSendBuffers().get(0).buffer();
         header = parseHeader(buffer);
         assertEquals(ApiKeys.API_VERSIONS, header.apiKey());
-        assertEquals(0, header.apiVersion());
+        assertEquals(ApiVersionsRequest.FALLBACK_VERSION, header.apiVersion());
 
         // prepare response
-        delayedApiVersionsResponse(1, (short) 0, defaultApiVersionsResponse());
+        delayedApiVersionsResponse(1, ApiVersionsRequest.FALLBACK_VERSION, defaultApiVersionsResponse());
 
         // handle completed receives
         client.poll(0, time.milliseconds());
@@ -1590,10 +1605,10 @@ public class NetworkClientTest {
         // disconnect detected after telemetrySender.maybeUpdate() already ran with the channel ready.
         MockSelector capturingSelector = new MockSelector(time) {
             @Override
-            public void connect(String id, InetSocketAddress address, int sendBufferSize, int receiveBufferSize)
-                    throws IOException {
+            public void connect(String id, InetSocketAddress address, int sendBufferSize, int receiveBufferSize,
+                                Uuid clientInstanceId) throws IOException {
                 connectAttempts.add(address);
-                super.connect(id, address, sendBufferSize, receiveBufferSize);
+                super.connect(id, address, sendBufferSize, receiveBufferSize, clientInstanceId);
             }
 
             @Override

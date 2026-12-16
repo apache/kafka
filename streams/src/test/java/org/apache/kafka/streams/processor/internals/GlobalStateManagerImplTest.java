@@ -154,7 +154,7 @@ public class GlobalStateManagerImplTest {
                 put(StreamsConfig.STATE_DIR_CONFIG, TestUtils.tempDirectory().getPath());
             }
         });
-        stateDirectory = new StateDirectory(streamsConfig, time, true, false);
+        stateDirectory = new StateDirectory(streamsConfig, time, true);
         consumer = new MockConsumer<>(AutoOffsetResetStrategy.NONE.name());
         stateManager = new GlobalStateManagerImpl(
             new LogContext("test"),
@@ -378,6 +378,41 @@ public class GlobalStateManagerImplTest {
         assertEquals(5, stateRestoreCallback.restored.size());
     }
 
+
+    @Test
+    public void shouldRestoreFromBeginningWhenStoreReportsUnknownCommittedOffset() {
+        final NoOpReadOnlyStore<Object, Object> store = new NoOpReadOnlyStore<>(storeName1, true, stateRestoreCallback) {
+            // otherwise the store is wrapped and its offset is read from the legacy checkpoint file
+            @Deprecated
+            @Override
+            public boolean managesOffsets() {
+                return true;
+            }
+
+            @Override
+            public Long committedOffset(final TopicPartition partition) {
+                return OffsetCheckpoint.OFFSET_UNKNOWN;
+            }
+        };
+        stateManager = new GlobalStateManagerImpl(
+            new LogContext("test"),
+            time,
+            withGlobalStores(List.of(store), Map.of(storeName1, t1.topic()), Map.of(storeName1, Optional.empty())),
+            consumer,
+            stateDirectory,
+            stateRestoreListener,
+            streamsConfig
+        );
+        stateManager.setGlobalProcessorContext(processorContext);
+        processorContext.setStateManger(stateManager);
+        initializeConsumer(2, 5, t1);
+
+        stateManager.initialize();
+
+        // a real consumer refuses to seek to the negative sentinel
+        assertEquals(5L, stateRestoreListener.restoreStartOffset);
+        assertEquals(2, stateRestoreCallback.restored.size());
+    }
 
     @Test
     public void shouldReportZeroApproximateNumUncommittedBytesBeforeStoresAreRegistered() {
@@ -1246,7 +1281,7 @@ public class GlobalStateManagerImplTest {
         props.put(StreamsConfig.STATE_DIR_CONFIG, TestUtils.tempDirectory().getPath());
         props.put(StreamsConfig.UPGRADE_FROM_CONFIG, UpgradeFromValues.UPGRADE_FROM_42.toString());
         final StreamsConfig downgradeConfig = new StreamsConfig(props);
-        final StateDirectory downgradeStateDir = new StateDirectory(downgradeConfig, time, true, false);
+        final StateDirectory downgradeStateDir = new StateDirectory(downgradeConfig, time, true);
         final GlobalStateManagerImpl downgradeManager = new GlobalStateManagerImpl(
             new LogContext("test"),
             time,

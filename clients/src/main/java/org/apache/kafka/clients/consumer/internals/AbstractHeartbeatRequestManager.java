@@ -24,6 +24,7 @@ import org.apache.kafka.clients.consumer.internals.events.AsyncPollEvent;
 import org.apache.kafka.clients.consumer.internals.events.BackgroundEventHandler;
 import org.apache.kafka.clients.consumer.internals.events.ErrorEvent;
 import org.apache.kafka.clients.consumer.internals.metrics.HeartbeatMetricsManager;
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.errors.GroupAuthorizationException;
 import org.apache.kafka.common.errors.RetriableException;
 import org.apache.kafka.common.protocol.Errors;
@@ -153,6 +154,8 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
      *     to Long.MAX_VALUE, as there's no need to send a heartbeat.</li>
      *     <li>If the member cannot send a heartbeat due to either exponential backoff, it will
      *     return the remaining time left on the backoff timer.</li>
+     *     <li>If a heartbeat request is in flight and the heartbeat timer has expired, it will
+     *     return the retry backoff.</li>
      *     <li>If the member's heartbeat timer has not expired, It will return the remaining time
      *     left on the heartbeat timer.</li>
      *     <li>If the member can send a heartbeat, the timer is set to the current heartbeat interval.</li>
@@ -185,9 +188,15 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
             return new NetworkClientDelegate.PollResult(heartbeatRequestState.heartbeatIntervalMs(), Collections.singletonList(leaveHeartbeat));
         }
 
-        // Case 1: The member state is LEAVING - if the member is a share consumer, we should immediately send leave;
-        // if the member is an async consumer, this will also depend on leavingGroupOperation.
-        boolean heartbeatNow = shouldSendLeaveHeartbeatNow() ||
+        boolean isMemberInLeaving = membershipManager().state() == MemberState.LEAVING;
+        if (isMemberInLeaving && membershipManager().shouldSkipLeaveHeartbeat()) {
+            logOnSkipLeaveHeartbeat();
+            membershipManager().onHeartbeatRequestSkipped();
+            return EMPTY;
+        }
+
+        // Case 1: The member state is LEAVING.
+        boolean heartbeatNow = isMemberInLeaving ||
             // Case 2: The member state indicates it should send a heartbeat without waiting for the interval,
             // and there is no heartbeat request currently in-flight
             (membershipManager().shouldHeartbeatNow() && !heartbeatRequestState.requestInFlight());
@@ -206,10 +215,9 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
      */
     public abstract AbstractMembershipManager<R, ?> membershipManager();
 
-    /**
-     * @return the member should send leave heartbeat immediately or not
-     */
-    protected abstract boolean shouldSendLeaveHeartbeatNow();
+    protected void logOnSkipLeaveHeartbeat() {
+        // No-op
+    }
 
     /**
      * Generate a heartbeat request to leave the group if the state is still LEAVING when this is
@@ -231,8 +239,12 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
     @Override
     public PollResult pollOnClose(long currentTimeMs) {
         if (membershipManager().isLeavingGroup()) {
-            NetworkClientDelegate.UnsentRequest request = makeHeartbeatRequest(currentTimeMs, true);
-            return new NetworkClientDelegate.PollResult(heartbeatRequestState.heartbeatIntervalMs(), Collections.singletonList(request));
+            if (!membershipManager().shouldSkipLeaveHeartbeat()) {
+                NetworkClientDelegate.UnsentRequest request = makeHeartbeatRequest(currentTimeMs, true);
+                return new NetworkClientDelegate.PollResult(heartbeatRequestState.heartbeatIntervalMs(), Collections.singletonList(request));
+            }
+            logOnSkipLeaveHeartbeat();
+            return EMPTY;
         }
         return EMPTY;
     }
@@ -318,14 +330,44 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
             return logResponse(request);
         else
             return request.whenComplete((response, exception) -> {
+                // Handle unexpected errors when processing a HB response, so that
+                // the member moves to a fatal state and the error reaches the application.
                 long completionTimeMs = request.handler().completionTimeMs();
-                if (response != null) {
-                    metricsManager.recordRequestLatency(response.requestLatencyMs());
-                    onResponse((R) response.responseBody(), completionTimeMs);
-                } else {
-                    onFailure(exception, completionTimeMs);
+                try {
+                    if (response != null) {
+                        metricsManager.recordRequestLatency(response.requestLatencyMs());
+                        onResponse((R) response.responseBody(), completionTimeMs);
+                    } else {
+                        onFailure(exception, completionTimeMs);
+                    }
+                } catch (Throwable t) {
+                    onUnexpectedResponseHandlingError(t, completionTimeMs);
                 }
             });
+    }
+
+    /**
+     * Handle an unexpected error thrown while handling a heartbeat response or a heartbeat request
+     * failure. This would be the case of a bug on the client or an unexpected/buggy response from the broker.
+     * The member transitions to {@link MemberState#FATAL} and the error is propagated to the application
+     * (just like any other fatal heartbeat error).
+     */
+    private void onUnexpectedResponseHandlingError(final Throwable error, final long currentTimeMs) {
+        String errorMessage = "Unexpected error while handling " + heartbeatRequestName();
+        logger.error(errorMessage, error);
+        try {
+            // Record the attempt as failed only if handling did not get to record it, so that the
+            // request is not left in flight.
+            if (heartbeatRequestState.requestInFlight()) {
+                heartbeatRequestState.onFailedAttempt(currentTimeMs);
+            }
+            resetHeartbeatState();
+            handleFatalFailure(new KafkaException(errorMessage, error));
+            membershipManager().onHeartbeatFailure(false);
+        } catch (Throwable t) {
+            logger.error("Unexpected error while failing the member after an unexpected error handling {}",
+                heartbeatRequestName(), t);
+        }
     }
 
     @SuppressWarnings("unchecked")

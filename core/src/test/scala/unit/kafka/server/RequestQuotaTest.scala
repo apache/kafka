@@ -305,7 +305,7 @@ class RequestQuotaTest extends BaseRequestTest {
               .setPartitionIndex(tp.partition)
               .setTimestamp(0L)
               .setCurrentLeaderEpoch(15)))
-          ListOffsetsRequest.Builder.forConsumer(false, IsolationLevel.READ_UNCOMMITTED)
+          ListOffsetsRequest.Builder.forConsumer(IsolationLevel.READ_UNCOMMITTED)
             .setTargetTimes(util.List.of(topic))
 
         case ApiKeys.OFFSET_COMMIT =>
@@ -470,7 +470,8 @@ class RequestQuotaTest extends BaseRequestTest {
           )
 
         case ApiKeys.WRITE_TXN_MARKERS =>
-          new WriteTxnMarkersRequest.Builder(java.util.List.of[WriteTxnMarkersRequest.TxnMarkerEntry])
+          new WriteTxnMarkersRequest.Builder(java.util.List.of[WriteTxnMarkersRequest.TxnMarkerEntry],
+            ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion))
 
         case ApiKeys.TXN_OFFSET_COMMIT =>
           TxnOffsetCommitRequest.Builder.forTopicNames(
@@ -646,7 +647,7 @@ class RequestQuotaTest extends BaseRequestTest {
           val embedRequestData = new AlterClientQuotasRequest.Builder(util.List.of, false).build()
             .serializeWithHeader(requestHeader)
           new EnvelopeRequest.Builder(embedRequestData, new Array[Byte](0),
-            InetAddress.getByName("192.168.1.1").getAddress)
+            InetAddress.getByName("192.168.1.1").getAddress, ApiKeys.ENVELOPE.requestHeaderVersion(ApiKeys.ENVELOPE.latestVersion))
 
         case ApiKeys.DESCRIBE_CLUSTER =>
           new DescribeClusterRequest.Builder(new DescribeClusterRequestData())
@@ -658,10 +659,10 @@ class RequestQuotaTest extends BaseRequestTest {
               .setPartitionIndexes(util.List.of[Integer](1, 2, 3))))))
 
         case ApiKeys.BROKER_REGISTRATION =>
-          new BrokerRegistrationRequest.Builder(new BrokerRegistrationRequestData())
+          new BrokerRegistrationRequest.Builder(new BrokerRegistrationRequestData(), true)
 
         case ApiKeys.BROKER_HEARTBEAT =>
-          new BrokerHeartbeatRequest.Builder(new BrokerHeartbeatRequestData())
+          new BrokerHeartbeatRequest.Builder(new BrokerHeartbeatRequestData(), true)
 
         case ApiKeys.UNREGISTER_BROKER =>
           new UnregisterBrokerRequest.Builder(new UnregisterBrokerRequestData())
@@ -742,19 +743,19 @@ class RequestQuotaTest extends BaseRequestTest {
           new UpdateRaftVoterRequest.Builder(new UpdateRaftVoterRequestData())
 
         case ApiKeys.INITIALIZE_SHARE_GROUP_STATE =>
-          new InitializeShareGroupStateRequest.Builder(new InitializeShareGroupStateRequestData(), 3.toShort)
+          new InitializeShareGroupStateRequest.Builder(new InitializeShareGroupStateRequestData(), ApiKeys.INITIALIZE_SHARE_GROUP_STATE.requestHeaderVersion(ApiKeys.INITIALIZE_SHARE_GROUP_STATE.latestVersion))
 
         case ApiKeys.READ_SHARE_GROUP_STATE =>
-          new ReadShareGroupStateRequest.Builder(new ReadShareGroupStateRequestData(), 3.toShort)
+          new ReadShareGroupStateRequest.Builder(new ReadShareGroupStateRequestData(), ApiKeys.READ_SHARE_GROUP_STATE.requestHeaderVersion(ApiKeys.READ_SHARE_GROUP_STATE.latestVersion))
 
         case ApiKeys.WRITE_SHARE_GROUP_STATE =>
-          new WriteShareGroupStateRequest.Builder(new WriteShareGroupStateRequestData(), 3.toShort)
+          new WriteShareGroupStateRequest.Builder(new WriteShareGroupStateRequestData(), ApiKeys.WRITE_SHARE_GROUP_STATE.requestHeaderVersion(ApiKeys.WRITE_SHARE_GROUP_STATE.latestVersion))
 
         case ApiKeys.DELETE_SHARE_GROUP_STATE =>
-          new DeleteShareGroupStateRequest.Builder(new DeleteShareGroupStateRequestData(), 3.toShort)
+          new DeleteShareGroupStateRequest.Builder(new DeleteShareGroupStateRequestData(), ApiKeys.DELETE_SHARE_GROUP_STATE.requestHeaderVersion(ApiKeys.DELETE_SHARE_GROUP_STATE.latestVersion))
 
         case ApiKeys.READ_SHARE_GROUP_STATE_SUMMARY =>
-          new ReadShareGroupStateSummaryRequest.Builder(new ReadShareGroupStateSummaryRequestData(), 3.toShort)
+          new ReadShareGroupStateSummaryRequest.Builder(new ReadShareGroupStateSummaryRequestData(), ApiKeys.READ_SHARE_GROUP_STATE_SUMMARY.requestHeaderVersion(ApiKeys.READ_SHARE_GROUP_STATE_SUMMARY.latestVersion))
           
         case ApiKeys.STREAMS_GROUP_HEARTBEAT =>
           new StreamsGroupHeartbeatRequest.Builder(new StreamsGroupHeartbeatRequestData())

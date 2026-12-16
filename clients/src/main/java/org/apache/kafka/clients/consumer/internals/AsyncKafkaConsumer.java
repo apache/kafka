@@ -65,6 +65,7 @@ import org.apache.kafka.clients.consumer.internals.events.PartitionsAssignedEven
 import org.apache.kafka.clients.consumer.internals.events.PartitionsRemovedEvent;
 import org.apache.kafka.clients.consumer.internals.events.PausePartitionsEvent;
 import org.apache.kafka.clients.consumer.internals.events.ResetOffsetEvent;
+import org.apache.kafka.clients.consumer.internals.events.ResetPollTimerEvent;
 import org.apache.kafka.clients.consumer.internals.events.ResumePartitionsEvent;
 import org.apache.kafka.clients.consumer.internals.events.SeekUnvalidatedEvent;
 import org.apache.kafka.clients.consumer.internals.events.StopFindCoordinatorOnCloseEvent;
@@ -991,7 +992,8 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
      * stays in flight. If the completed event left records buffered no new
      * event is submitted here (it would gate those records behind a fresh validate-positions stage).
      * Instead the buffered records are returned and the next fetch is pipelined by {@link #poll(Duration)} via
-     * {@link #sendPrefetches(Timer)}.
+     * {@link #sendPrefetches(Timer)}. Because no new poll event tells the background thread about this iteration,
+     * a {@link ResetPollTimerEvent} is submitted to reset the poll timer and run the auto-commit check.
      */
     private void checkInflightPoll(Timer timer, boolean firstPass) {
         // Clear the current inflight poll if we can, so a new one (and a new fetch) is submitted below.
@@ -1058,6 +1060,13 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
                     // no blocking, and effectively a 0 wait, the data in the fetch buffer is continuously ignored
                     // leading to no data ever being returned from poll().
                     log.trace("Previous inflight event {} completed and filled the buffer, not clearing", inflightPoll);
+
+                    // This iteration keeps a completed event instead of submitting a new AsyncPollEvent. Notify the
+                    // background thread separately so that retaining buffered records does not skip the poll timer
+                    // reset and the auto-commit check. An event that is still in flight is not covered here.
+                    if (groupMetadata.get().isPresent()) {
+                        applicationEventHandler.add(new ResetPollTimerEvent(time.milliseconds()));
+                    }
                 }
             }
         } else if (inflightPoll.isExpired(time) && inflightPoll.isValidatePositionsComplete()) {
@@ -1425,8 +1434,7 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
             }
             ListOffsetsEvent listOffsetsEvent = new ListOffsetsEvent(
                     timestampsToSearch,
-                    calculateDeadlineMs(time, timeout),
-                    true);
+                    calculateDeadlineMs(time, timeout));
 
             // If timeout is set to zero return empty immediately; otherwise try to get the results
             // and throw timeout exception if it cannot complete in time.
@@ -1486,8 +1494,7 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
                     .collect(Collectors.toMap(Function.identity(), tp -> timestamp));
             ListOffsetsEvent listOffsetsEvent = new ListOffsetsEvent(
                     timestampToSearch,
-                    calculateDeadlineMs(time, timeout),
-                    false);
+                    calculateDeadlineMs(time, timeout));
 
             // If timeout is set to zero return empty immediately; otherwise try to get the results
             // and throw timeout exception if it cannot complete in time.
