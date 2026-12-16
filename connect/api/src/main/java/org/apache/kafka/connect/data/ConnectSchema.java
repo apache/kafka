@@ -225,8 +225,10 @@ public class ConnectSchema implements Schema {
 
         List<Class<?>> expectedClasses = expectedClassesFor(schema);
         boolean foundMatch = false;
-        for (Class<?> expectedClass : expectedClasses) {
-            if (expectedClass.isInstance(value)) {
+        // Iterate by index to eliminate allocation of Iterator.
+        int numExpectedClasses = expectedClasses.size();
+        for (int i = 0; i < numExpectedClasses; i++) {
+            if (expectedClasses.get(i).isInstance(value)) {
                 foundMatch = true;
                 break;
             }
