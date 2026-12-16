@@ -74,8 +74,8 @@ class DockerSanityTest(unittest.TestCase):
         command.extend(producer_config)
         subprocess.run(["bash", "-c", " ".join(command)])
     
-    def consume_message(self, topic, consumer_config):
-        command = [f"{self.FIXTURES_DIR}/{constants.KAFKA_CONSOLE_CONSUMER}", "--topic", topic, "--formatter-property", "'print.key=true'", "--formatter-property", "'key.separator=:'", "--from-beginning", "--max-messages", "1", "--timeout-ms", f"{constants.CLIENT_TIMEOUT}"]
+    def consume_message(self, topic, consumer_config, max_messages=1):
+        command = [f"{self.FIXTURES_DIR}/{constants.KAFKA_CONSOLE_CONSUMER}", "--topic", topic, "--formatter-property", "'print.key=true'", "--formatter-property", "'key.separator=:'", "--from-beginning", "--max-messages", str(max_messages), "--timeout-ms", f"{constants.CLIENT_TIMEOUT}"]
         command.extend(consumer_config)
         message = subprocess.check_output(["bash", "-c", " ".join(command)])
         return message.decode("utf-8").strip()
@@ -234,18 +234,22 @@ class DockerSanityTest(unittest.TestCase):
     def compression_flow(self):
         errors = []
         bootstrap_config = ["--bootstrap-server", "localhost:9092"]
-        for codec in constants.COMPRESSION_TYPES:
-            print(f"Running {constants.COMPRESSION_TESTS} for {codec}")
-            topic = f"{constants.COMPRESSION_TOPIC}-{codec}"
-            value = f"message-{codec}"
-            try:
-                self.assertTrue(self.create_topic(topic, bootstrap_config))
+        topic = constants.COMPRESSION_TOPIC
+        try:
+            self.assertTrue(self.create_topic(topic, bootstrap_config))
+            expected_messages = []
+            for codec in constants.COMPRESSION_TYPES:
+                print(f"Running {constants.COMPRESSION_TESTS} for {codec}")
                 producer_config = bootstrap_config + ["--compression-codec", codec]
+                # Repeat the payload to make a single record more compressible.
+                value = f"message-{codec}" * 8
                 self.produce_message(topic, producer_config, "key", value)
-                message = self.consume_message(topic, bootstrap_config)
-                self.assertEqual(message, f"key:{value}")
-            except (AssertionError, subprocess.CalledProcessError) as e:
-                errors.append(f"{constants.COMPRESSION_ERROR_PREFIX} [{codec}] {e}")
+                expected_messages.append(f"key:{value}")
+
+            messages = self.consume_message(topic, bootstrap_config, max_messages=len(expected_messages))
+            self.assertCountEqual(messages.splitlines(), expected_messages)
+        except (AssertionError, subprocess.CalledProcessError) as e:
+            errors.append(f"{constants.COMPRESSION_ERROR_PREFIX} {e}")
 
         return errors
 
