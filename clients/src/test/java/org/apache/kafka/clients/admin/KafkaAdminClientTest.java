@@ -377,6 +377,28 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
     }
 
     @Test
+    @Timeout(10)
+    public void testMetricsReporterClosedWhenAdminThreadCleanupThrows() throws InterruptedException {
+        MockTime time = new MockTime();
+        try (AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(time, mockCluster(3, 0),
+                AdminClientConfig.METRIC_REPORTER_CLASSES_CONFIG, CloseCountingMetricsReporter.class.getName())) {
+            KafkaAdminClient admin = (KafkaAdminClient) env.adminClient();
+            CloseCountingMetricsReporter reporter = (CloseCountingMetricsReporter) admin.metrics.reporters().get(0);
+            // The admin client thread's cleanup starts by removing the app-info metrics, so this makes it throw.
+            reporter.failMetricRemoval = true;
+
+            admin.listTopics(new ListTopicsOptions().timeoutMs(1000)).listings()
+                .whenComplete((listings, error) -> admin.close());
+            time.sleep(2000); // Time out listTopics, so the callback closes the admin client.
+
+            // Only the admin client thread closes the reporters here, and the error must not stop it.
+            assertTrue(reporter.closed.await(5, TimeUnit.SECONDS));
+            assertEquals(1, reporter.closeCount.get());
+            assertTrue(reporter.closedBy.startsWith(AdminClientUnitTestEnv.kafkaAdminClientNetworkThreadPrefix()));
+        }
+    }
+
+    @Test
     @Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     public void testCloseDoesNotDeadlockWhenReporterCloseBlocks() throws InterruptedException {
         MockTime time = new MockTime();
@@ -451,6 +473,7 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
         private volatile Object closeLock = new Object();
         private volatile String closedBy;
         private volatile boolean interruptedInClose;
+        private volatile boolean failMetricRemoval;
 
         @Override
         public void init(List<KafkaMetric> metrics) {}
@@ -459,7 +482,11 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
         public void metricChange(KafkaMetric metric) {}
 
         @Override
-        public void metricRemoval(KafkaMetric metric) {}
+        public void metricRemoval(KafkaMetric metric) {
+            if (failMetricRemoval) {
+                throw new Error("Simulated failure in metricRemoval");
+            }
+        }
 
         @Override
         public void close() {
