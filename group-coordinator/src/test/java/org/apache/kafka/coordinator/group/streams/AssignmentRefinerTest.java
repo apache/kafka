@@ -2592,6 +2592,44 @@ public class AssignmentRefinerTest {
     }
 
     @Test
+    public void shouldPatchMembersWithoutChangingTheTargetAssignment() {
+        // Task 2 moves from memberB to memberA and task 1 moves from memberA to memberB. Both migrations are staged
+        // and get a warm-up task, so both members are patched.
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0, 1))),
+            "memberB", member("memberB", "processB", new TasksTuple(
+                Map.of(STATEFUL, Set.of(2)), Map.of(STATEFUL, Set.of(0)), Map.of()))
+        );
+
+        // The partition sets are mutable, so that a patch which changed a shared set would change the target
+        // assignment instead of throwing.
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", new TasksTuple(Map.of(STATEFUL, new HashSet<>(Set.of(0, 2))), Map.of(), Map.of()),
+            "memberB", new TasksTuple(
+                Map.of(STATEFUL, new HashSet<>(Set.of(1))), Map.of(STATEFUL, new HashSet<>(Set.of(0))), Map.of())
+        );
+
+        final Map<String, TasksTuple> refined = assemble(members, targetAssignment, Map.of(), 2);
+
+        assertEquals(
+            Map.of(
+                "memberA", new TasksTuple(Map.of(STATEFUL, Set.of(0, 1)), Map.of(), Map.of(STATEFUL, Set.of(2))),
+                "memberB", new TasksTuple(
+                    Map.of(STATEFUL, Set.of(2)), Map.of(STATEFUL, Set.of(0)), Map.of(STATEFUL, Set.of(1)))
+            ),
+            refined
+        );
+        // The target assignment is unchanged.
+        assertEquals(
+            Map.of(
+                "memberA", new TasksTuple(Map.of(STATEFUL, Set.of(0, 2)), Map.of(), Map.of()),
+                "memberB", new TasksTuple(Map.of(STATEFUL, Set.of(1)), Map.of(STATEFUL, Set.of(0)), Map.of())
+            ),
+            targetAssignment
+        );
+    }
+
+    @Test
     public void shouldPreserveTheActiveTaskCountThroughEveryDerivation() {
         // The wrapper ignores a refined assignment that drops or duplicates an active task, so a derivation that
         // trips this check would ship a refiner the coordinator silently discards.
