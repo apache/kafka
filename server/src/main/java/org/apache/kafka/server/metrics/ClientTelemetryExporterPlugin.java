@@ -48,12 +48,7 @@ public class ClientTelemetryExporterPlugin {
     private final Map<String, AtomicLong> lastExportErrorLogMs;
     private final Time time;
 
-    public ClientTelemetryExporterPlugin() {
-        this(Time.SYSTEM);
-    }
-
-    // Visible for testing
-    ClientTelemetryExporterPlugin(Time time) {
+    public ClientTelemetryExporterPlugin(Time time) {
         this.receivers = new ConcurrentHashMap<>();
         this.exporters = new ConcurrentHashMap<>();
         this.lastExportErrorLogMs = new ConcurrentHashMap<>();

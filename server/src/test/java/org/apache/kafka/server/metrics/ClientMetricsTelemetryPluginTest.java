@@ -42,12 +42,14 @@ public class ClientMetricsTelemetryPluginTest {
     private TestClientMetricsReceiver telemetryReceiver;
     private ClientTelemetryExporterPlugin clientTelemetryExporterPlugin;
     private TestClientTelemetryExporter telemetryExporter;
+    private MockTime time;
 
     @BeforeEach
     public void setUp() {
         telemetryReceiver = new TestClientMetricsReceiver();
         telemetryExporter = new TestClientTelemetryExporter();
-        clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin();
+        time = new MockTime();
+        clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin(time);
     }
 
     @Test
@@ -186,8 +188,6 @@ public class ClientMetricsTelemetryPluginTest {
 
     @Test
     public void testExportErrorLogIsRateLimitedPerExporter() throws UnknownHostException {
-        MockTime time = new MockTime();
-        clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin(time);
         clientTelemetryExporterPlugin.add("failing-exporter-1", new ClientMetricsTestUtils.FailingClientTelemetryExporter());
         clientTelemetryExporterPlugin.add("failing-exporter-2", new ClientMetricsTestUtils.FailingClientTelemetryExporter());
 

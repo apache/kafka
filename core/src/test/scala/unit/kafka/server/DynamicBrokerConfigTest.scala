@@ -24,6 +24,7 @@ import org.apache.kafka.common.config.{ConfigException, SslConfigs}
 import org.apache.kafka.common.internals.Plugin
 import org.apache.kafka.common.metrics.{JmxReporter, KafkaMetric, Metrics, MetricsReporter}
 import org.apache.kafka.common.network.ListenerName
+import org.apache.kafka.common.utils.Time
 import org.apache.kafka.common.{Endpoint, Reconfigurable}
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig
 import org.apache.kafka.coordinator.share.ShareCoordinatorConfig
@@ -989,7 +990,7 @@ class DynamicBrokerConfigTest {
     val origProps = TestUtils.createBrokerConfig(brokerId, port = 8181)
     val config = KafkaConfig(origProps)
     val metrics = mock(classOf[Metrics])
-    val telemetryPlugin = new ClientTelemetryExporterPlugin()
+    val telemetryPlugin = new ClientTelemetryExporterPlugin(Time.SYSTEM)
 
     config.dynamicConfig.initialize(Some(telemetryPlugin))
     val m = new DynamicMetricsReporters(brokerId, config, metrics, "clusterId")
