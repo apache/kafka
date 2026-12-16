@@ -395,6 +395,34 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
             assertTrue(reporter.closed.await(5, TimeUnit.SECONDS));
             assertEquals(1, reporter.closeCount.get());
             assertTrue(reporter.closedBy.startsWith(AdminClientUnitTestEnv.kafkaAdminClientNetworkThreadPrefix()));
+
+            // close() returns after the admin client thread has exited, which must not have closed the reporter again.
+            admin.close();
+            assertEquals(1, reporter.closeCount.get());
+        }
+    }
+
+    @Test
+    @Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    public void testCloseInReporterCloseDoesNotWaitForItself() throws InterruptedException {
+        MockTime time = new MockTime();
+        try (AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(time, mockCluster(3, 0),
+                AdminClientConfig.METRIC_REPORTER_CLASSES_CONFIG, CloseCountingMetricsReporter.class.getName())) {
+            KafkaAdminClient admin = (KafkaAdminClient) env.adminClient();
+            CloseCountingMetricsReporter reporter = (CloseCountingMetricsReporter) admin.metrics.reporters().get(0);
+            reporter.onClose = () -> {
+                time.sleep(10); // Reach the hard shutdown time, so the admin client thread exits.
+                // This close() runs inside the reporter close it would otherwise wait for, so it must return once the
+                // thread has exited, not after its 1 minute timeout.
+                admin.close(Duration.ofMinutes(1));
+            };
+
+            // The call keeps the admin client thread busy, so close() times out and closes the reporter itself.
+            admin.listTopics();
+            TestUtils.waitForCondition(env.kafkaClient()::hasInFlightRequests, "listTopics was not sent");
+            admin.close(Duration.ofMillis(10));
+            assertEquals(1, reporter.closeCount.get());
+            assertEquals(Thread.currentThread().getName(), reporter.closedBy);
         }
     }
 
@@ -471,6 +499,7 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
         private final CountDownLatch closeStarted = new CountDownLatch(1);
         private final CountDownLatch closed = new CountDownLatch(1);
         private volatile Object closeLock = new Object();
+        private volatile Runnable onClose = () -> { };
         private volatile String closedBy;
         private volatile boolean interruptedInClose;
         private volatile boolean failMetricRemoval;
@@ -492,6 +521,7 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
         public void close() {
             closeStarted.countDown();
             interruptedInClose = Thread.currentThread().isInterrupted();
+            onClose.run();
             synchronized (closeLock) {
                 closedBy = Thread.currentThread().getName();
                 closeCount.incrementAndGet();

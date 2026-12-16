@@ -788,8 +788,8 @@ public class KafkaAdminClient extends AdminClient {
             log.debug("Kafka admin client closed.");
         } catch (InterruptedException e) {
             log.debug("Interrupted while closing the admin client", e);
-            // An interrupt stops the waiting, but the metrics reporters still get closed. The interrupt status,
-            // which the exception cleared, is restored only after that, so that it cannot cut their close() short.
+            // An interrupt stops the waiting, but the metrics reporters still get closed. If this thread closes them, it
+            // restores the interrupt status, which the exception cleared, only afterwards, so it cannot cut their close() short.
             closeMetricsOnce();
             Thread.currentThread().interrupt();
         }
