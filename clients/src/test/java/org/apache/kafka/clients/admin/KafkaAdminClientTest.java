@@ -60,6 +60,8 @@ import org.apache.kafka.common.message.RemoveRaftVoterRequestData;
 import org.apache.kafka.common.message.RemoveRaftVoterResponseData;
 import org.apache.kafka.common.message.UnregisterBrokerResponseData;
 import org.apache.kafka.common.message.UnregisterControllerResponseData;
+import org.apache.kafka.common.metrics.KafkaMetric;
+import org.apache.kafka.common.metrics.MetricsReporter;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.quota.ClientQuotaAlteration;
@@ -288,14 +290,102 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
         assertEquals(1, reporter.closeCount.get());
     }
 
-    public static class CloseCountingMetricsReporter extends MockMetricsReporter {
+    @Test
+    @Timeout(10)
+    public void testMetricsReporterClosedOnceWhenCloseTimesOut() {
+        MockTime time = new MockTime();
+        try (AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(time, mockCluster(3, 0),
+                AdminClientConfig.METRIC_REPORTER_CLASSES_CONFIG, CloseCountingMetricsReporter.class.getName())) {
+            KafkaAdminClient admin = (KafkaAdminClient) env.adminClient();
+            CloseCountingMetricsReporter reporter = (CloseCountingMetricsReporter) admin.metrics.reporters().get(0);
+
+            // MockTime does not advance and the call gets no response, so the admin client thread
+            // stays busy past the close timeout.
+            KafkaFuture<Collection<TopicListing>> listings = admin.listTopics().listings();
+            admin.close(Duration.ofMillis(10));
+            assertFalse(listings.isDone());
+            assertEquals(1, reporter.closeCount.get());
+
+            // Reach the hard shutdown time so the thread exits, then wait for it.
+            time.sleep(10);
+            admin.close();
+            assertTrue(listings.isCompletedExceptionally());
+            assertEquals(1, reporter.closeCount.get());
+        }
+    }
+
+    @Test
+    @Timeout(10)
+    public void testMetricsReporterClosedOnceWhenCloseIsInterrupted() {
+        MockTime time = new MockTime();
+        try (AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(time, mockCluster(3, 0),
+                AdminClientConfig.METRIC_REPORTER_CLASSES_CONFIG, CloseCountingMetricsReporter.class.getName())) {
+            KafkaAdminClient admin = (KafkaAdminClient) env.adminClient();
+            CloseCountingMetricsReporter reporter = (CloseCountingMetricsReporter) admin.metrics.reporters().get(0);
+
+            // The call keeps the admin client thread busy, and the interrupt makes close() stop waiting at once.
+            KafkaFuture<Collection<TopicListing>> listings = admin.listTopics().listings();
+            Thread.currentThread().interrupt();
+            admin.close(Duration.ofMinutes(1));
+            assertTrue(Thread.interrupted());
+            assertFalse(listings.isDone());
+            assertEquals(1, reporter.closeCount.get());
+
+            // Reach the hard shutdown time so the thread exits, then wait for it.
+            time.sleep(Duration.ofMinutes(1).toMillis());
+            admin.close();
+            assertEquals(1, reporter.closeCount.get());
+        }
+    }
+
+    @Test
+    @Timeout(10)
+    public void testMetricsReporterClosedOnceWhenClosedInCallback() throws InterruptedException {
+        MockTime time = new MockTime();
+        try (AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(time, mockCluster(3, 0),
+                AdminClientConfig.METRIC_REPORTER_CLASSES_CONFIG, CloseCountingMetricsReporter.class.getName())) {
+            KafkaAdminClient admin = (KafkaAdminClient) env.adminClient();
+            CloseCountingMetricsReporter reporter = (CloseCountingMetricsReporter) admin.metrics.reporters().get(0);
+            AtomicInteger closeCountInCallback = new AtomicInteger(-1);
+            CountDownLatch callbackDone = new CountDownLatch(1);
+
+            admin.listTopics(new ListTopicsOptions().timeoutMs(1000)).listings().whenComplete((listings, error) -> {
+                // The callback runs on the admin client thread. close() leaves the reporters open until it exits.
+                try {
+                    admin.close();
+                    closeCountInCallback.set(reporter.closeCount.get());
+                } finally {
+                    callbackDone.countDown();
+                }
+            });
+            time.sleep(2000); // Time out listTopics so the callback runs.
+            assertTrue(callbackDone.await(5, TimeUnit.SECONDS));
+
+            admin.close();
+            assertEquals(0, closeCountInCallback.get());
+            assertEquals(1, reporter.closeCount.get());
+        }
+    }
+
+    public static class CloseCountingMetricsReporter implements MetricsReporter {
         private final AtomicInteger closeCount = new AtomicInteger();
+
+        @Override
+        public void init(List<KafkaMetric> metrics) {}
+
+        @Override
+        public void metricChange(KafkaMetric metric) {}
+
+        @Override
+        public void metricRemoval(KafkaMetric metric) {}
 
         @Override
         public void close() {
             closeCount.incrementAndGet();
-            super.close();
         }
+
+        @Override
+        public void configure(Map<String, ?> configs) {}
     }
 
     @Test

@@ -407,6 +407,17 @@ public class KafkaAdminClient extends AdminClient {
     private final AtomicLong hardShutdownTimeMs = new AtomicLong(INVALID_SHUTDOWN_TIME);
 
     /**
+     * Guards metricsClosed. Unlike a compare-and-set, the lock makes a second caller wait until
+     * the first has finished closing the metrics reporters.
+     */
+    private final Object metricsCloseLock = new Object();
+
+    /**
+     * Set when close() or the admin client thread starts closing metrics. Guarded by metricsCloseLock.
+     */
+    private boolean metricsClosed;
+
+    /**
      * A factory which creates TimeoutProcessors for the RPC thread.
      */
     private final TimeoutProcessorFactory timeoutProcessorFactory;
@@ -744,7 +755,6 @@ public class KafkaAdminClient extends AdminClient {
         long newHardShutdownTimeMs = now + waitTimeMs;
         long prev = INVALID_SHUTDOWN_TIME;
         clientTelemetryReporter.ifPresent(ClientTelemetryReporter::initiateClose);
-        // The admin client thread closes metrics, and with them the metrics reporters, when it exits.
         while (true) {
             if (hardShutdownTimeMs.compareAndSet(prev, newHardShutdownTimeMs)) {
                 if (prev == INVALID_SHUTDOWN_TIME) {
@@ -777,6 +787,24 @@ public class KafkaAdminClient extends AdminClient {
         } catch (InterruptedException e) {
             log.debug("Interrupted while joining I/O thread", e);
             Thread.currentThread().interrupt();
+        }
+        // If the join timed out or was interrupted, close the metrics reporters here, so that they are closed
+        // when close() returns. In a callback, the admin client thread closes them when it exits.
+        if (Thread.currentThread() != thread) {
+            closeMetricsOnce();
+        }
+    }
+
+    /**
+     * Close metrics, and with them the metrics reporters, unless they are already closed. Both close()
+     * and the admin client thread call this, so the reporters are closed once by whichever comes first.
+     */
+    private void closeMetricsOnce() {
+        synchronized (metricsCloseLock) {
+            if (!metricsClosed) {
+                metricsClosed = true;
+                closeQuietly(metrics, "Metrics");
+            }
         }
     }
 
@@ -1568,7 +1596,7 @@ public class KafkaAdminClient extends AdminClient {
                     log.info("Timed out {} remaining operation(s) during close.", numTimedOut);
                 }
                 closeQuietly(client, "KafkaClient");
-                closeQuietly(metrics, "Metrics");
+                closeMetricsOnce();
                 log.debug("Exiting AdminClientRunnable thread.");
             }
         }
