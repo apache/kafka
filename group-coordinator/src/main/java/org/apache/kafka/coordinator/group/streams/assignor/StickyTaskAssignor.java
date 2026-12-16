@@ -338,10 +338,9 @@ public class StickyTaskAssignor implements TaskAssignor {
         for (final Iterator<TaskId> it = activeTasks.iterator(); it.hasNext();) {
             final TaskId task = it.next();
             final ArrayList<Member> prevMembers = localState.standbyTaskToPrevMember.get(task);
-            final Member prevMember = findPrevMemberWithLeastLoad(localState, prevMembers, Optional.empty(), member -> true);
+            Member prevMember = findPrevMemberWithLeastLoad(localState, prevMembers, Optional.empty(), member -> true);
             if (prevMember != null) {
                 final ProcessState processState = localState.processIdToState.get(prevMember.processId);
-                Member newOwner = prevMember;
                 if (stateful && !hasUnfulfilledActiveTaskQuota(localState, processState, prevMember, stateful)) {
                     // The members of a process share its state directory, so the least-loaded member of the process
                     // can start from the same local state as the previous standby holder.
@@ -349,12 +348,12 @@ public class StickyTaskAssignor implements TaskAssignor {
                     for (final Map.Entry<String, Integer> memberToTaskCount : processState.memberToTaskCounts().entrySet()) {
                         if (memberToTaskCount.getValue() < leastLoad) {
                             leastLoad = memberToTaskCount.getValue();
-                            newOwner = new Member(processState.processId(), memberToTaskCount.getKey());
+                            prevMember = new Member(processState.processId(), memberToTaskCount.getKey());
                         }
                     }
                 }
-                if (hasUnfulfilledActiveTaskQuota(localState, processState, newOwner, stateful)) {
-                    addActiveTask(localState, processState, newOwner, task, stateful);
+                if (hasUnfulfilledActiveTaskQuota(localState, processState, prevMember, stateful)) {
+                    addActiveTask(localState, processState, prevMember, task, stateful);
                     it.remove();
                 }
             }
