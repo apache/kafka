@@ -17,18 +17,24 @@
 # under the License.
 
 # Get the latest commit SHA that contains the Gradle build cache.
-sha=$(curl -s "https://api.github.com/repos/apache/kafka/actions/caches?key=gradle-home-v1&ref=refs/heads/trunk" \
-  | jq -r '.actions_caches | max_by(.created_at) | .key | split("-")[4]')
+set -o pipefail
+if ! sha=$(curl -fsS "https://api.github.com/repos/apache/kafka/actions/caches?key=gradle-home-v1&ref=refs/heads/trunk" \
+  | jq -er '.actions_caches | max_by(.created_at) | (.key // "") | split("-")[4] | select(length > 0)'); then
+  printf '%s\n' 'Could not find the latest Gradle cache commit on GitHub.' >&2
+  exit 1
+fi
 
 if ! git show "$sha" &> /dev/null; then
   printf '\e[33m%s\n%s\e[0m\n' \
   "Cannot update 'trunk-cached' because SHA $sha" \
-  "does not exist locally. Please update your remote and try again."
+  "does not exist locally. Please update your remote and try again." >&2
+  exit 1
 else
   if git branch -f trunk-cached "$sha" &> /dev/null; then
     rel_date="$(git show --no-patch $sha --date=relative --pretty=format:'%cr')"
     printf '%s\n' "Local branch 'trunk-cached' successfully updated to $(head -c 10 <<< "$sha") (from $rel_date)."
   else
-    printf '\e[31m%s\e[0m\n' "Failed to update ref for 'trunk-cached' and commit $(head -c 10 <<< "$sha")."
+    printf '\e[31m%s\e[0m\n' "Failed to update ref for 'trunk-cached' and commit $(head -c 10 <<< "$sha")." >&2
+    exit 1
   fi
 fi
