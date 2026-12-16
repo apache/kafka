@@ -157,6 +157,7 @@ org.apache.kafka.server.common.MetadataVersionTest:
 - testRegisterBrokerRecordVersion
 - testShortVersion
 - testVersion
+- testWriteTxnMarkersRequestHeaderVersion
 org.apache.kafka.server.common.MinInSyncReplicasTest:
 - testEffectiveMinIsr
 org.apache.kafka.server.common.MirrorVersionTest:

@@ -2801,6 +2801,8 @@ org.apache.kafka.streams.processor.internals.StateManagerUtilConverterTest:
 - shouldReturnSessionHeadersConverterForPlainToHeadersInMemorySessionStore
 - shouldReturnTimestampedConverterForTimestampedToHeadersPersistentKeyValueStore
 - shouldReturnTimestampedConverterForTimestampedToHeadersPersistentWindowStore
+- shouldReturnVersionedHeadersConverterForVersionedKeyValueStoreWithHeaders
+- shouldReturnVersionedHeadersConverterForVersionedKeyValueStoreWithHeadersWithoutAdapter
 org.apache.kafka.streams.processor.internals.StateManagerUtilTest:
 - shouldLogDebugWhenUnableToLockAndOwnerAlreadyReleased
 - shouldLogDebugWhenUnableToLockBecauseAnotherLiveThreadHoldsIt
@@ -4687,6 +4689,11 @@ org.apache.kafka.streams.state.internals.ChangeLoggingVersionedKeyValueBytesStor
 - shouldPropagateAndLogOnPut
 - shouldPropagateAndLogOnPutNull
 - shouldThrowIfInnerIsNotVersioned
+org.apache.kafka.streams.state.internals.ChangeLoggingVersionedKeyValueBytesStoreWithHeadersTest:
+- shouldLogEmptyHeadersForValueWithEmptyHeaders
+- shouldLogTombstoneWithEmptyHeadersOnDelete
+- shouldLogTombstoneWithEmptyHeadersOnPutNull
+- shouldPutValueWithHeadersAndLogPlainValueWithHeaders
 org.apache.kafka.streams.state.internals.ChangeLoggingWindowBytesStoreTest:
 - shouldDelegateInit
 - shouldDelegateReadOnlyCommittedToInner
@@ -7355,6 +7362,11 @@ org.apache.kafka.streams.state.internals.RocksDBVersionedStoreTest:
 - shouldRestoreMultipleBatches
 - shouldRestoreWithNulls
 - shouldRestoreWithNullsAndRepeatTimestamps
+org.apache.kafka.streams.state.internals.RocksDBVersionedStoreWithHeadersTest:
+- shouldBeHeadersBytesStore
+- shouldRestoreHeadersFromChangelogRecordHeaders
+- shouldRestoreTombstone
+- shouldStoreAndReturnValueWithHeadersBytesUnchanged
 org.apache.kafka.streams.state.internals.RocksDBWindowStoreTest:
 - shouldBackwardFetchAllInTimeRange
 - shouldCloseOpenIteratorsWhenStoreIsClosedAndNotThrowInvalidStateStoreExceptionOnHasNext

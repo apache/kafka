@@ -819,6 +819,8 @@ kafka.coordinator.transaction.TransactionMarkerChannelManagerTest:
 - shouldSaveForLaterWhenLeaderUnknownButNotAvailable
 - shouldSkipSendMarkersWhenLeaderNotFound
 - testRemoveMetricsOnClose
+- testRequestVersionFallsBackToMinimumMetadataVersion
+- testRequestVersionFollowsMetadataVersionChange
 kafka.coordinator.transaction.TransactionMarkerRequestCompletionHandlerTest:
 - shouldCompleteDelayedOperationWhenCoordinatorEpochChanged
 - shouldCompleteDelayedOperationWhenCoordinatorEpochFenced
@@ -1132,6 +1134,7 @@ kafka.server.BrokerLifecycleManagerTest:
 - testCreateAndClose
 - testCreateStartAndClose
 - testKraftJBODMetadataVersionUpdateEvent
+- testLatestRequestVersionsFollowUnstableApiVersionsEnable
 - testRegistrationIncludesDirs
 - testRegistrationTimeout
 - testRelativeCordonedLogDirsIncludedInHeartbeatAfterInitialCatchUp
@@ -1466,6 +1469,7 @@ kafka.server.DynamicBrokerConfigTest:
 - testIsolatedControllerAuthorizerConfig
 - testKafkaConfigForwardsReconfigurablesToDynamicConfig
 - testMetricReportersAreConfiguredWithBothIdConfigs
+- testPostHandshakeLimitConfigs
 - testReconfigurableValidation
 - testRemoteLogDynamicThreadPoolWithInvalidValues
 - testRemoteLogManagerCopyQuotaUpdates
