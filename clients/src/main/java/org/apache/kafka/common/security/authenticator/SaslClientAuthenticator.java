@@ -245,10 +245,15 @@ public class SaslClientAuthenticator implements Authenticator {
      * the registered OAUTHBEARER provider may belong to another one, which cannot use this callback handler.
      */
     private boolean useLocalFactory() {
-        if (!OAuthBearerLoginModule.OAUTHBEARER_MECHANISM.equals(mechanism))
+        if (!OAuthBearerLoginModule.OAUTHBEARER_MECHANISM.equals(mechanism) || isDisabledByJdk(mechanism))
             return false;
         Provider[] providers = Security.getProviders("SaslClientFactory." + mechanism);
         return providers != null && OAuthBearerSaslClientProvider.NAME.equals(providers[0].getName());
+    }
+
+    private static boolean isDisabledByJdk(String mechanism) {
+        String disabled = Security.getProperty("jdk.sasl.disabledMechanisms");
+        return disabled != null && Arrays.stream(disabled.split(",")).map(String::trim).anyMatch(mechanism::equals);
     }
 
     /**

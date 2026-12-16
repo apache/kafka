@@ -37,6 +37,7 @@ import java.util.Map;
 
 import javax.security.auth.Subject;
 import javax.security.auth.callback.CallbackHandler;
+import javax.security.sasl.Sasl;
 import javax.security.sasl.SaslClient;
 import javax.security.sasl.SaslClientFactory;
 
@@ -47,6 +48,7 @@ import static org.mockito.Mockito.mock;
 
 public class SaslClientAuthenticatorTest {
     private static final String OAUTHBEARER = OAuthBearerLoginModule.OAUTHBEARER_MECHANISM;
+    private static final String DISABLED_MECHANISMS = "jdk.sasl.disabledMechanisms";
     private static final SaslClient CUSTOM_CLIENT = mock(SaslClient.class);
 
     @BeforeEach
@@ -95,6 +97,20 @@ public class SaslClientAuthenticatorTest {
             registerProvider(loader);
             Security.insertProviderAt(new CustomProvider(), 1);
             assertSame(CUSTOM_CLIENT, authenticator().createSaslClient());
+        }
+    }
+
+    @Test
+    public void testDisabledMechanism() throws Exception {
+        // Sasl reads the property only once, when the class is initialized.
+        Sasl.getSaslClientFactories();
+        String previous = Security.getProperty(DISABLED_MECHANISMS);
+        Security.setProperty(DISABLED_MECHANISMS, OAUTHBEARER);
+        try (ClosableClassLoader loader = new ClosableClassLoader()) {
+            registerProvider(loader);
+            assertThrows(SaslAuthenticationException.class, () -> authenticator().createSaslClient());
+        } finally {
+            Security.setProperty(DISABLED_MECHANISMS, previous == null ? "" : previous);
         }
     }
 
