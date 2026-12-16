@@ -36,6 +36,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -56,6 +57,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -753,6 +755,288 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         assertTrue(decorated.data().topologyDescriptionRequired());
     }
 
+    @Test
+    public void testDeleteTopologiesForDeleteGroupsPreservesBackoffOnPluginFailure() {
+        // Symmetric with the cleanup cycle (testRunCleanupCyclePreservesBackoffOnPluginFailure): a
+        // failed plugin.deleteTopology in DeleteGroups leaves the group at UNCERTAIN(-2) — not
+        // tombstoned — which re-solicits a push on the next heartbeat. The back-off entry must
+        // survive so a rejoining member does not immediately re-attack the still-broken plugin.
+        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
+        when(plugin.deleteTopology("foo")).thenReturn(CompletableFuture.failedFuture(new RuntimeException("plugin offline")));
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(plugin), new MockTopologyDescriptionRuntime());
+        manager.armBackoff("foo", 4);
+
+        manager.deleteTopologiesForDeleteGroups(List.of("foo")).join();
+
+        assertTrue(manager.backoff().isActive("foo", 4));
+    }
+
+    @Test
+    public void testDeleteTopologiesForDeleteGroupsClearsBackoffOnPluginSuccess() {
+        // Counterpart: a successful plugin.deleteTopology means the group is on its way to
+        // tombstone, so its back-off entry is no longer load-bearing and is cleared.
+        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
+        when(plugin.deleteTopology("foo")).thenReturn(CompletableFuture.completedFuture(null));
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(plugin), new MockTopologyDescriptionRuntime());
+        manager.armBackoff("foo", 4);
+
+        manager.deleteTopologiesForDeleteGroups(List.of("foo")).join();
+
+        assertFalse(manager.backoff().isActive("foo", 4));
+    }
+
+    @Test
+    public void testDeleteTopologiesForDeleteGroupsSkipsPluginDeleteForRevivedGroup() {
+        // The pre-delete read finds "g" with a stored topology, but the mark batch returns an
+        // empty subset: "g" was revived between the committed read and the barrier write. The
+        // plugin delete must be skipped (no barrier was written) and no plugin failure recorded
+        // for it.
+        MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
+        runtime.markTopologyUncertainBatchResult = CompletableFuture.completedFuture(Set.of());
+        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(plugin), runtime);
+
+        Map<String, ApiError> result = manager.deleteTopologiesForDeleteGroups(List.of("g")).join();
+
+        assertEquals(Map.of(), result);
+        verify(plugin, never()).deleteTopology(anyString());
+        // No plugin delete ran, so there is nothing to smart-finalize either.
+        assertNull(runtime.finalizeAfterDeleteBatchGroupIds);
+    }
+
+    @Test
+    public void testRunCleanupCycleSkipsDeleteForRevivedGroup() {
+        // The mark batch returns an empty subset: "foo" was revived (or converted) between the
+        // committed scan and the mark write. The cycle must not delete it nor finalize.
+        MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
+        runtime.listGroupsNeedingCleanupBatchesResult = List.of(CompletableFuture.completedFuture(Set.of("foo")));
+        runtime.markTopologyUncertainBatchResult = CompletableFuture.completedFuture(Set.of());
+        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
+        StreamsGroupTopologyDescriptionManager manager = newStartedManager(plugin, runtime);
+
+        manager.runCleanupCycle().join();
+
+        verify(plugin, never()).deleteTopology(any());
+        assertNull(runtime.finalizeAfterDeleteBatchGroupIds);
+    }
+
+    @Test
+    public void testRunCleanupCycleSwallowsMarkWriteFailure() {
+        // A routine write failure (e.g. NOT_COORDINATOR during a shard move) on the UNCERTAIN
+        // mark must not fail the whole cycle's allOf: the partition is skipped with a targeted
+        // warn and the next cycle retries. No plugin delete and no finalize may run for it.
+        MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
+        runtime.listGroupsNeedingCleanupBatchesResult = List.of(CompletableFuture.completedFuture(Set.of("foo")));
+        runtime.markTopologyUncertainBatchResult = CompletableFuture.failedFuture(Errors.NOT_COORDINATOR.exception());
+        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
+        StreamsGroupTopologyDescriptionManager manager = newStartedManager(plugin, runtime);
+
+        manager.runCleanupCycle().join();
+
+        verify(plugin, never()).deleteTopology(any());
+        assertNull(runtime.finalizeAfterDeleteBatchGroupIds);
+    }
+
+    @Test
+    public void testRunCleanupCycleFinalizesAllGroupsOfABatchInOneWrite() {
+        // Two eligible groups land on the same partition's eligibility read — they must trigger
+        // exactly one finalize write carrying both groups, not one write per group.
+        MockTopologyDescriptionRuntime runtime = spy(new MockTopologyDescriptionRuntime());
+        runtime.listGroupsNeedingCleanupBatchesResult = List.of(
+            CompletableFuture.completedFuture(new LinkedHashSet<>(List.of("foo", "bar"))));
+        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
+        when(plugin.deleteTopology("foo")).thenReturn(CompletableFuture.completedFuture(null));
+        when(plugin.deleteTopology("bar")).thenReturn(CompletableFuture.completedFuture(null));
+        StreamsGroupTopologyDescriptionManager manager = newStartedManager(plugin, runtime);
+
+        manager.runCleanupCycle().join();
+
+        verify(plugin, times(1)).deleteTopology("foo");
+        verify(plugin, times(1)).deleteTopology("bar");
+        verify(runtime, times(1)).finalizeAfterDeleteBatch(any());
+        assertEquals(Set.of("foo", "bar"), runtime.finalizeAfterDeleteBatchGroupIds);
+    }
+
+    @Test
+    public void testRunCleanupCycleSkipsFinalizeOnPluginFailure() {
+        // Plugin delete fails -> the cycle must NOT finalize; the group is left at -2 so it stays
+        // delete-eligible and re-soliciting, and the next cycle retries the plugin call.
+        MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
+        runtime.listGroupsNeedingCleanupBatchesResult = List.of(CompletableFuture.completedFuture(Set.of("foo")));
+        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
+        when(plugin.deleteTopology("foo")).thenReturn(CompletableFuture.failedFuture(new RuntimeException("plugin offline")));
+        StreamsGroupTopologyDescriptionManager manager = newStartedManager(plugin, runtime);
+
+        manager.runCleanupCycle().join();
+
+        verify(plugin, times(1)).deleteTopology("foo");
+        assertNull(runtime.finalizeAfterDeleteBatchGroupIds);
+    }
+
+    @Test
+    public void testRunCleanupCyclePreservesBackoffOnPluginFailure() {
+        // Unconditionally clearing the broker-wide back-off entry on
+        // a failed plugin.deleteTopology bypasses push-path ratchet for any group
+        // the cycle touches. If a member rejoins between the failing scan and the next cycle,
+        // the push-path back-off check finds no entry and re-attacks the broken plugin at
+        // attempts=0 every join. The cycle must leave the entry in place so the existing
+        // exponential window still throttles concurrent set-topology pushes.
+        MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
+        runtime.listGroupsNeedingCleanupBatchesResult = List.of(CompletableFuture.completedFuture(Set.of("foo")));
+        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
+        when(plugin.deleteTopology("foo")).thenReturn(CompletableFuture.failedFuture(new RuntimeException("plugin offline")));
+        StreamsGroupTopologyDescriptionManager manager = newStartedManager(plugin, runtime);
+        manager.armBackoff("foo", 4);
+
+        manager.runCleanupCycle().join();
+
+        assertTrue(manager.backoff().isActive("foo", 4));
+    }
+
+    @Test
+    public void testRunCleanupCycleClearsBackoffOnPluginSuccess() {
+        // Symmetric counterpart: a successful plugin.deleteTopology means the group is on its
+        // way to tombstone — the back-off entry is no longer load-bearing for any future state
+        // of this groupId. The cycle clears it; a subsequent re-creation of the same id is a
+        // fresh lifecycle and arms a fresh chain.
+        MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
+        runtime.listGroupsNeedingCleanupBatchesResult = List.of(CompletableFuture.completedFuture(Set.of("foo")));
+        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
+        when(plugin.deleteTopology("foo")).thenReturn(CompletableFuture.completedFuture(null));
+        StreamsGroupTopologyDescriptionManager manager = newStartedManager(plugin, runtime);
+        manager.armBackoff("foo", 4);
+
+        manager.runCleanupCycle().join();
+
+        assertFalse(manager.backoff().isActive("foo", 4));
+    }
+
+    @Test
+    public void testRunCleanupCycleEmptyEligibilitySkipsMark() {
+        // No groups eligible -> the mark batch is not scheduled and the plugin is not called.
+        MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
+        runtime.listGroupsNeedingCleanupBatchesResult = List.of(CompletableFuture.completedFuture(Set.of()));
+        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
+        StreamsGroupTopologyDescriptionManager manager = newStartedManager(plugin, runtime);
+
+        manager.runCleanupCycle().join();
+
+        verify(plugin, never()).deleteTopology(anyString());
+        assertNull(runtime.markTopologyUncertainBatchGroupIds);
+    }
+
+    @Test
+    public void testRunCleanupCycleSkipsFollowUpWorkAfterStop() {
+        // TimerTask.cancel() does not await an in-flight cycle, so a cycle that has already
+        // passed the CAS when shutdown fires would otherwise run plugin.deleteTopology and
+        // follow-up writes against a manager and runtime that are about to close. The
+        // per-partition handle inside the manager's cycle checks the manager's running flag
+        // before dispatching the plugin call; this locks that behavior.
+        MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
+        CompletableFuture<Set<String>> parkedRead = new CompletableFuture<>();
+        runtime.listGroupsNeedingCleanupBatchesResult = List.of(parkedRead);
+        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
+        StreamsGroupTopologyDescriptionManager manager = newStartedManager(plugin, runtime);
+
+        manager.runCleanupCycle();
+        manager.stopCleanupCycle();
+        parkedRead.complete(Set.of("foo"));
+
+        verify(plugin, never()).deleteTopology(anyString());
+        assertNull(runtime.markTopologyUncertainBatchGroupIds);
+    }
+
+    @Test
+    public void testRunOnceSkipsCycleWhilePreviousCycleInFlight() {
+        // The first cycle's per-partition read is parked on an unresolved future. A second
+        // call must observe the in-flight flag and skip without scheduling another read.
+        MockTopologyDescriptionRuntime runtime = spy(new MockTopologyDescriptionRuntime());
+        runtime.listGroupsNeedingCleanupBatchesResult = List.of(new CompletableFuture<>());
+        StreamsGroupTopologyDescriptionManager manager = newStartedManager(
+            mock(StreamsGroupTopologyDescriptionPlugin.class), runtime);
+
+        manager.runOnce(manager::runCleanupCycle);
+        manager.runOnce(manager::runCleanupCycle);
+
+        verify(runtime, times(1)).listGroupsNeedingCleanupBatches();
+    }
+
+    @Test
+    public void testRunOnceHoldsFlagUntilFinalizeWriteSettles() {
+        // invokeDeleteTopologies's plugin call completes synchronously, but the smart-finalize
+        // write is parked on an unresolved future. Until that write settles, the in-flight flag
+        // must remain held — a fresh cycle scheduled by the timer would otherwise re-scan the
+        // same eligible group (storedEpoch still != -1 because the finalize has not landed) and
+        // double-fire plugin.deleteTopology. After the parked write completes the flag is
+        // released and a subsequent cycle observes a fresh read.
+        MockTopologyDescriptionRuntime runtime = spy(new MockTopologyDescriptionRuntime());
+        runtime.listGroupsNeedingCleanupBatchesResult = List.of(CompletableFuture.completedFuture(Set.of("foo")));
+        CompletableFuture<Void> parkedFinalizeWrite = new CompletableFuture<>();
+        runtime.finalizeAfterDeleteBatchResult = parkedFinalizeWrite;
+        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
+        when(plugin.deleteTopology("foo")).thenReturn(CompletableFuture.completedFuture(null));
+        StreamsGroupTopologyDescriptionManager manager = newStartedManager(plugin, runtime);
+
+        manager.runOnce(manager::runCleanupCycle);
+        manager.runOnce(manager::runCleanupCycle);
+        verify(runtime, times(1)).listGroupsNeedingCleanupBatches();
+
+        parkedFinalizeWrite.complete(null);
+        manager.runOnce(manager::runCleanupCycle);
+        verify(runtime, times(2)).listGroupsNeedingCleanupBatches();
+    }
+
+    @Test
+    public void testRunOnceReleasesFlagOnSynchronousThrowDuringChainConstruction() {
+        MockTopologyDescriptionRuntime runtime = spy(new MockTopologyDescriptionRuntime());
+        doThrow(new RuntimeException("synthetic runtime failure during chain construction"))
+            .doCallRealMethod()
+            .when(runtime).listGroupsNeedingCleanupBatches();
+        StreamsGroupTopologyDescriptionManager manager = newStartedManager(
+            mock(StreamsGroupTopologyDescriptionPlugin.class), runtime);
+
+        // First tick throws — the cycle must still release the flag so a subsequent tick runs.
+        assertThrows(RuntimeException.class, () -> manager.runOnce(manager::runCleanupCycle));
+        // Second tick must reach the runtime read, confirming the flag was released.
+        manager.runOnce(manager::runCleanupCycle);
+
+        verify(runtime, times(2)).listGroupsNeedingCleanupBatches();
+    }
+
+    @Test
+    public void testRunOnceReleasesFlagAfterCycleCompletes() {
+        // The skip case alone does not prove the flag is ever released: a buggy whenComplete
+        // would leave it set forever and silently disable every subsequent cycle. Drive a full
+        // cycle to completion (read resolves, plugin delete settles, smart finalize write
+        // settles), then issue a second cycle and verify it observes the released flag by
+        // scheduling a fresh read.
+        MockTopologyDescriptionRuntime runtime = spy(new MockTopologyDescriptionRuntime());
+        runtime.listGroupsNeedingCleanupBatchesResult = List.of(CompletableFuture.completedFuture(Set.of("foo")));
+        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
+        when(plugin.deleteTopology("foo")).thenReturn(CompletableFuture.completedFuture(null));
+        StreamsGroupTopologyDescriptionManager manager = newStartedManager(plugin, runtime);
+
+        manager.runOnce(manager::runCleanupCycle);
+        manager.runOnce(manager::runCleanupCycle);
+
+        verify(runtime, times(2)).listGroupsNeedingCleanupBatches();
+    }
+
+    @Test
+    public void testRunOnceReleasesFlagOnEmptyBatchList() {
+        // Pathological boundary: zero hosted partitions (e.g. broker just started, nothing
+        // loaded yet). The batch list is empty -> allOf(empty) -> immediate completion ->
+        // whenComplete still fires and releases the flag. A subsequent cycle must run.
+        MockTopologyDescriptionRuntime runtime = spy(new MockTopologyDescriptionRuntime());
+        StreamsGroupTopologyDescriptionManager manager = newStartedManager(
+            mock(StreamsGroupTopologyDescriptionPlugin.class), runtime);
+
+        manager.runOnce(manager::runCleanupCycle);
+        manager.runOnce(manager::runCleanupCycle);
+
+        verify(runtime, times(2)).listGroupsNeedingCleanupBatches();
+    }
+
     private static StreamsGroupTopologyDescriptionManager newManager(
         Optional<StreamsGroupTopologyDescriptionPlugin> plugin,
         TopologyDescriptionRuntime runtime
@@ -766,6 +1050,15 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         GroupCoordinatorMetrics metrics
     ) {
         return new StreamsGroupTopologyDescriptionManager(new LogContext(), plugin, new MockTime(), metrics, runtime);
+    }
+
+    private static StreamsGroupTopologyDescriptionManager newStartedManager(
+        StreamsGroupTopologyDescriptionPlugin plugin,
+        TopologyDescriptionRuntime runtime
+    ) {
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(plugin), runtime);
+        manager.startCleanupCycle(new MockTimer(), 1000L, manager::runCleanupCycle);
+        return manager;
     }
 
     private static StreamsGroupHeartbeatResult heartbeatResult(
