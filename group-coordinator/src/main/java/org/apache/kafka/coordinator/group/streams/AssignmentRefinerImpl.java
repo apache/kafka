@@ -603,9 +603,9 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
             return WarmupPlan.EMPTY;
         }
 
-        final SortedMap<TaskId, String> warmupTasks = new TreeMap<>();
-        final SortedSet<TaskId> borrowedMigrations = new TreeSet<>();
-        final SortedSet<TaskId> parkedMigrations = new TreeSet<>();
+        final Map<TaskId, String> warmupTasks = new HashMap<>();
+        final Set<TaskId> borrowedMigrations = new HashSet<>();
+        final Set<TaskId> parkedMigrations = new HashSet<>();
 
         final Set<String> restoringAnActive = membersRestoringAnActive(currentAssignment, decisions, members);
         final Map<String, ProcessLoad> loadAfterGrants =
@@ -679,9 +679,9 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         });
 
         return new WarmupPlan(
-            Collections.unmodifiableSortedMap(warmupTasks),
-            Collections.unmodifiableSortedSet(borrowedMigrations),
-            Collections.unmodifiableSortedSet(parkedMigrations)
+            Collections.unmodifiableMap(warmupTasks),
+            Collections.unmodifiableSet(borrowedMigrations),
+            Collections.unmodifiableSet(parkedMigrations)
         );
     }
 
@@ -1725,15 +1725,15 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      *        all), and a later refinement step picks them up.
      */
     record WarmupPlan(
-        SortedMap<TaskId, String> warmupTasks,
-        SortedSet<TaskId> borrowedMigrations,
-        SortedSet<TaskId> parkedMigrations
+        Map<TaskId, String> warmupTasks,
+        Set<TaskId> borrowedMigrations,
+        Set<TaskId> parkedMigrations
     ) {
 
         static final WarmupPlan EMPTY = new WarmupPlan(
-            Collections.emptySortedMap(),
-            Collections.emptySortedSet(),
-            Collections.emptySortedSet()
+            Map.of(),
+            Set.of(),
+            Set.of()
         );
     }
 }
