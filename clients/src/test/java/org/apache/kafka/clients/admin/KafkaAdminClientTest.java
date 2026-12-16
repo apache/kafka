@@ -108,7 +108,6 @@ import org.mockito.internal.stubbing.answers.CallsRealMethods;
 import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -402,104 +401,9 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
         }
     }
 
-    @Test
-    @Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-    public void testCloseInReporterCloseDoesNotWaitForItself() throws InterruptedException {
-        MockTime time = new MockTime();
-        try (AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(time, mockCluster(3, 0),
-                AdminClientConfig.METRIC_REPORTER_CLASSES_CONFIG, CloseCountingMetricsReporter.class.getName())) {
-            KafkaAdminClient admin = (KafkaAdminClient) env.adminClient();
-            CloseCountingMetricsReporter reporter = (CloseCountingMetricsReporter) admin.metrics.reporters().get(0);
-            reporter.onClose = () -> {
-                time.sleep(10); // Reach the hard shutdown time, so the admin client thread exits.
-                // This close() runs inside the reporter close it would otherwise wait for, so it must return once the
-                // thread has exited, not after its 1 minute timeout.
-                admin.close(Duration.ofMinutes(1));
-            };
-
-            // The call keeps the admin client thread busy, so close() times out and closes the reporter itself.
-            admin.listTopics();
-            TestUtils.waitForCondition(env.kafkaClient()::hasInFlightRequests, "listTopics was not sent");
-            admin.close(Duration.ofMillis(10));
-            assertEquals(1, reporter.closeCount.get());
-            assertEquals(Thread.currentThread().getName(), reporter.closedBy);
-        }
-    }
-
-    @Test
-    @Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-    public void testCloseDoesNotDeadlockWhenReporterCloseBlocks() throws InterruptedException {
-        MockTime time = new MockTime();
-        try (AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(time, mockCluster(3, 0),
-                AdminClientConfig.METRIC_REPORTER_CLASSES_CONFIG, CloseCountingMetricsReporter.class.getName())) {
-            KafkaAdminClient admin = (KafkaAdminClient) env.adminClient();
-            CloseCountingMetricsReporter reporter = (CloseCountingMetricsReporter) admin.metrics.reporters().get(0);
-            Object lock = new Object();
-            reporter.closeLock = lock;
-            Thread closer = new Thread(() -> admin.close());
-
-            synchronized (lock) {
-                // The idle admin client thread exits and starts closing the reporter, which waits for the lock.
-                closer.start();
-                assertTrue(reporter.closeStarted.await(5, TimeUnit.SECONDS));
-                // close() must stop waiting for that reporter close when its timeout ends, or it would deadlock here.
-                admin.close(Duration.ofMillis(10));
-                assertEquals(0, reporter.closeCount.get());
-            }
-            closer.join();
-            assertEquals(1, reporter.closeCount.get());
-            assertTrue(reporter.closedBy.startsWith(AdminClientUnitTestEnv.kafkaAdminClientNetworkThreadPrefix()));
-        }
-    }
-
-    @Test
-    @Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-    public void testCloseWaitsForReporterCloseStartedByAnotherClose() throws InterruptedException {
-        MockTime time = new MockTime();
-        try (AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(time, mockCluster(3, 0),
-                AdminClientConfig.METRIC_REPORTER_CLASSES_CONFIG, CloseCountingMetricsReporter.class.getName())) {
-            KafkaAdminClient admin = (KafkaAdminClient) env.adminClient();
-            CloseCountingMetricsReporter reporter = (CloseCountingMetricsReporter) admin.metrics.reporters().get(0);
-            Object lock = new Object();
-            reporter.closeLock = lock;
-            AtomicInteger closeCountWhenSecondCloseReturned = new AtomicInteger(-1);
-            Thread first = new Thread(() -> admin.close(Duration.ofMillis(1)));
-            Thread second = new Thread(() -> {
-                admin.close(Duration.ofMinutes(1));
-                closeCountWhenSecondCloseReturned.set(reporter.closeCount.get());
-            });
-
-            synchronized (lock) {
-                // The call keeps the admin client thread busy, so the first close() times out and starts
-                // closing the reporter itself, which waits for the lock.
-                admin.listTopics();
-                TestUtils.waitForCondition(env.kafkaClient()::hasInFlightRequests, "listTopics was not sent");
-                first.start();
-                assertTrue(reporter.closeStarted.await(5, TimeUnit.SECONDS));
-                // Reach the hard shutdown time, so the admin client thread exits and the second close() stops joining it.
-                time.sleep(1);
-                second.start();
-                TestUtils.waitForCondition(() -> second.getState() == Thread.State.TERMINATED || isAwaitingLatch(second),
-                    "The second close() neither returned nor waited for the reporter close");
-            }
-            first.join();
-            second.join();
-            assertEquals(1, closeCountWhenSecondCloseReturned.get());
-            assertEquals(1, reporter.closeCount.get());
-        }
-    }
-
-    private static boolean isAwaitingLatch(Thread thread) {
-        return Arrays.stream(thread.getStackTrace()).anyMatch(frame ->
-            frame.getClassName().equals(CountDownLatch.class.getName()) && frame.getMethodName().equals("await"));
-    }
-
     public static class CloseCountingMetricsReporter implements MetricsReporter {
         private final AtomicInteger closeCount = new AtomicInteger();
-        private final CountDownLatch closeStarted = new CountDownLatch(1);
         private final CountDownLatch closed = new CountDownLatch(1);
-        private volatile Object closeLock = new Object();
-        private volatile Runnable onClose = () -> { };
         private volatile String closedBy;
         private volatile boolean interruptedInClose;
         private volatile boolean failMetricRemoval;
@@ -519,13 +423,9 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
 
         @Override
         public void close() {
-            closeStarted.countDown();
             interruptedInClose = Thread.currentThread().isInterrupted();
-            onClose.run();
-            synchronized (closeLock) {
-                closedBy = Thread.currentThread().getName();
-                closeCount.incrementAndGet();
-            }
+            closedBy = Thread.currentThread().getName();
+            closeCount.incrementAndGet();
             closed.countDown();
         }
 

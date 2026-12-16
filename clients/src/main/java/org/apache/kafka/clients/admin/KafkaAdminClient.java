@@ -295,11 +295,10 @@ import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -409,15 +408,9 @@ public class KafkaAdminClient extends AdminClient {
     private final AtomicLong hardShutdownTimeMs = new AtomicLong(INVALID_SHUTDOWN_TIME);
 
     /**
-     * The first thread to start closing metrics, and with them the metrics reporters. Only it closes them.
+     * Set by the first thread to close metrics, and with them the metrics reporters, so that they are closed once.
      */
-    private final AtomicReference<Thread> metricsClosingThread = new AtomicReference<>();
-
-    /**
-     * Released once metrics are closed. close() waits on it for at most its own timeout, and the
-     * admin client thread never waits on it.
-     */
-    private final CountDownLatch metricsClosed = new CountDownLatch(1);
+    private final AtomicBoolean metricsClosed = new AtomicBoolean();
 
     /**
      * A factory which creates TimeoutProcessors for the RPC thread.
@@ -778,37 +771,20 @@ public class KafkaAdminClient extends AdminClient {
             long deltaMs = Math.max(0, newHardShutdownTimeMs - time.milliseconds());
             log.debug("Waiting for the I/O thread to exit. Hard shutdown in {} ms.", deltaMs);
         }
-        // close() can be called by AdminClient thread when it invokes callback. That will
-        // cause deadlock, so check for that condition. The thread closes the metrics reporters when it exits.
-        if (Thread.currentThread() == thread) {
-            return;
-        }
         try {
-            awaitShutdown(waitTimeMs);
+            // close() can be called by AdminClient thread when it invokes callback. That will
+            // cause deadlock, so check for that condition. The thread closes the metrics reporters when it exits.
+            if (Thread.currentThread() != thread) {
+                // Wait for the thread to be joined. If it is still running, close the metrics reporters here.
+                thread.join(waitTimeMs);
+                closeMetricsOnce();
+            }
             log.debug("Kafka admin client closed.");
         } catch (InterruptedException e) {
-            log.debug("Interrupted while closing the admin client", e);
-            // An interrupt stops the waiting, but the metrics reporters still get closed. If this thread closes them, it
-            // restores the interrupt status, which the exception cleared, only afterwards, so it cannot cut their close() short.
+            log.debug("Interrupted while joining I/O thread", e);
+            // Close the metrics reporters before restoring the interrupt status, so that it cannot cut their close() short.
             closeMetricsOnce();
             Thread.currentThread().interrupt();
-        }
-    }
-
-    /**
-     * Wait for the admin client thread to exit, which closes the metrics reporters, or else close them here or wait
-     * for the thread that started to. Both waits share waitTimeMs, so a reporter whose close() waits for this thread
-     * delays it by at most waitTimeMs, except that a waitTimeMs of 0 makes thread.join() wait without a limit.
-     */
-    private void awaitShutdown(long waitTimeMs) throws InterruptedException {
-        // thread.join() measures real time, so the wait for the metrics reporters uses the same clock.
-        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitTimeMs);
-        thread.join(waitTimeMs);
-        closeMetricsOnce();
-        // The thread closing them, which may be this one inside a reporter's close(), must not wait for itself.
-        if (metricsClosingThread.get() != Thread.currentThread()
-                && !metricsClosed.await(Math.max(0, deadlineNs - System.nanoTime()), TimeUnit.NANOSECONDS)) {
-            log.debug("Timed out waiting for another thread to close the metrics reporters.");
         }
     }
 
@@ -816,12 +792,8 @@ public class KafkaAdminClient extends AdminClient {
      * Close metrics, and with them the metrics reporters, unless another thread has already started to.
      */
     private void closeMetricsOnce() {
-        if (metricsClosingThread.compareAndSet(null, Thread.currentThread())) {
-            try {
-                closeQuietly(metrics, "Metrics");
-            } finally {
-                metricsClosed.countDown();
-            }
+        if (metricsClosed.compareAndSet(false, true)) {
+            closeQuietly(metrics, "Metrics");
         }
     }
 
