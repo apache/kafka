@@ -168,7 +168,10 @@ public class KTableSource<KIn, VIn> implements ProcessorSupplier<KIn, VIn, KIn, 
                     oldValue = null;
                 }
                 final long putReturnCode;
-                putReturnCode = store.put(record.key(), record.value(), record.timestamp(), new RecordHeaders());
+                // Take a defensive copy of the record's headers before persisting: ValueTimestampHeaders
+                // stores the Headers reference as-is (no internal copy), and Record's own headers field may
+                // later be mutated by downstream processors, which would otherwise corrupt the stored value.
+                putReturnCode = store.put(record.key(), record.value(), record.timestamp(), new RecordHeaders(record.headers()));
                 // if not put to store, do not forward downstream either
                 if (putReturnCode != PUT_RETURN_CODE_NOT_PUT) {
                     tupleForwarder.maybeForward(record.withValue(new Change<>(record.value(), oldValue, putReturnCode == PUT_RETURN_CODE_IS_LATEST)));
