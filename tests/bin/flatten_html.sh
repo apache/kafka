@@ -46,7 +46,7 @@ realpath() {
 process_file() {
     local CUR_FILE="${1}"
     [[ -f "${CUR_FILE}" ]] || die "Unable to open input file ${CUR_FILE}"
-    while IFS= read -r LINE; do
+    while IFS= read -r LINE || [[ -n "$LINE" ]]; do
         if [[ $LINE =~ \#include\ virtual=\"(.*)\" ]]; then
             local INCLUDED_FILE="${BASH_REMATCH[1]}"
             if [[ $INCLUDED_FILE =~ ../includes/ ]]; then
@@ -58,7 +58,7 @@ process_file() {
                 popd &> /dev/null
             fi
         else
-            echo "${LINE}"
+            printf '%s\n' "$LINE"
         fi
     done < "${CUR_FILE}"
 }
