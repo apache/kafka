@@ -2861,6 +2861,7 @@ org.apache.kafka.clients.consumer.internals.StreamsGroupHeartbeatRequestManagerT
 - testTaskOffsetIntervalNotAdvancedWhenNothingSent
 - testTaskOffsetReportingCadenceConditionsInterplay
 - testTaskOffsetsAndEndOffsetsReportedIndependently
+- testTaskOffsetsAndTaskEndOffsetsAreReportedFromOneSnapshot
 - testTaskOffsetsForAllWarmupsAreReportedWhenAtLeastOneIsHot
 - testTaskOffsetsNotResentWhenUnchangedAcrossInterval
 - testTaskOffsetsReportedForStandbyAndWarmupTasks
@@ -3033,6 +3034,7 @@ org.apache.kafka.clients.consumer.internals.StreamsRebalanceDataTest:
 - subtopologyShouldNotAcceptNulls
 - subtopologyShouldNotBeModifiable
 - taskIdShouldNotAcceptNulls
+- taskOffsetSumsShouldNotBeModifiable
 - testAssignmentEqualsAndHashCode
 - testEndpointPartitionsEqualsAndHashCode
 - testTaskIdCompareTo
