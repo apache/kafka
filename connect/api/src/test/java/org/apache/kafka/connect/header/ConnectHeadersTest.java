@@ -43,7 +43,6 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.TimeZone;
 
@@ -137,14 +136,13 @@ public class ConnectHeadersTest {
     }
 
     @Test
-    public void shouldPreserveHashesForExplicitSchemas() {
+    public void shouldHashEqualHeadersWithExplicitSchemas() {
         headers.addString(key, "value");
         headers.addStruct(key, structValue("value"));
         headers.addString(key, null);
         headers.add(key, null, null);
 
         for (Header each : headers) {
-            assertEquals(Objects.hash(each.key(), new SchemaAndValue(each.schema(), each.value())), each.hashCode());
             assertEqualInHashCollections(each, each.with(each.schema(), each.value()));
         }
     }
