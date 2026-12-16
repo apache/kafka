@@ -43,16 +43,16 @@ import scala.collection.mutable
  * This validator does not handle changes to BROKER_LOGGER resources. Despite being bundled
  * in the same RPC, BROKER_LOGGER is not really a dynamic configuration in the same sense
  * as the others. It is not persisted to the metadata log.
+ *
+ * @param shareGroupConfig The share group config of the controller. The dynamic broker configs are applied to
+ *                         the controller's config, also on a dedicated controller, hence the release backoffs of
+ *                         share groups are validated against the current value of
+ *                         group.share.max.release.backoff.ms.
  */
 class ControllerConfigurationValidator(
   kafkaConfig: KafkaConfig,
-  // The share group config of the controller. It is kept up to date with the cluster-wide dynamic broker
-  // configs, hence group configs are validated against the current group.share.max.release.backoff.ms.
   shareGroupConfig: ShareGroupConfig
 ) extends ConfigurationValidator {
-
-  def this(kafkaConfig: KafkaConfig) = this(kafkaConfig, kafkaConfig.shareGroupConfig)
-
   private def validateTopicName(
     name: String
   ): Unit = {

@@ -21,6 +21,7 @@ import org.apache.kafka.coordinator.group.GroupConfigManager;
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
 import org.apache.kafka.coordinator.group.ShareGroupAutoOffsetResetStrategy;
 import org.apache.kafka.coordinator.group.ShareGroupReleaseBackoffMode;
+import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfigProvider.ReleaseBackoff;
 
 import org.junit.jupiter.api.Test;
 
@@ -105,10 +106,9 @@ public class ShareGroupConfigProviderTest {
             GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, "5000",
             GroupConfig.SHARE_RELEASE_BACKOFF_MAX_MS_CONFIG, "30000"), 60000);
 
-        assertEquals(ShareGroupReleaseBackoffMode.EXPONENTIAL, provider.releaseBackoffMode("test-group"));
-        assertEquals(5000, provider.releaseBackoffMs("test-group"));
-        assertEquals(30000, provider.releaseBackoffMaxMs("test-group"));
-        assertTrue(provider.isReleaseBackoffEnabled("test-group"));
+        ReleaseBackoff releaseBackoff = provider.releaseBackoff("test-group");
+        assertEquals(new ReleaseBackoff(ShareGroupReleaseBackoffMode.EXPONENTIAL, 5000, 30000), releaseBackoff);
+        assertTrue(releaseBackoff.isEnabled());
     }
 
     @Test
@@ -119,20 +119,20 @@ public class ShareGroupConfigProviderTest {
         provider = new ShareGroupConfigProvider(groupConfigManager);
 
         // The delay is off by default. The maximum release backoff defaults to the broker's upper bound.
-        assertEquals(ShareGroupReleaseBackoffMode.OFF, provider.releaseBackoffMode("test-group"));
-        assertEquals(GroupConfig.SHARE_RELEASE_BACKOFF_MS_DEFAULT, provider.releaseBackoffMs("test-group"));
-        assertEquals(60000, provider.releaseBackoffMaxMs("test-group"));
-        assertFalse(provider.isReleaseBackoffEnabled("test-group"));
+        ReleaseBackoff releaseBackoff = provider.releaseBackoff("test-group");
+        assertEquals(new ReleaseBackoff(ShareGroupReleaseBackoffMode.OFF, GroupConfig.SHARE_RELEASE_BACKOFF_MS_DEFAULT, 60000),
+            releaseBackoff);
+        assertFalse(releaseBackoff.isEnabled());
     }
 
     @Test
     void testReleaseBackoffWithGroupConfigNotSettingIt() {
         provider = providerWithGroupConfig(Map.of(GroupConfig.SHARE_DELIVERY_COUNT_LIMIT_CONFIG, "5"), 20000);
 
-        assertEquals(ShareGroupReleaseBackoffMode.OFF, provider.releaseBackoffMode("test-group"));
-        assertEquals(GroupConfig.SHARE_RELEASE_BACKOFF_MS_DEFAULT, provider.releaseBackoffMs("test-group"));
-        assertEquals(20000, provider.releaseBackoffMaxMs("test-group"));
-        assertFalse(provider.isReleaseBackoffEnabled("test-group"));
+        ReleaseBackoff releaseBackoff = provider.releaseBackoff("test-group");
+        assertEquals(new ReleaseBackoff(ShareGroupReleaseBackoffMode.OFF, GroupConfig.SHARE_RELEASE_BACKOFF_MS_DEFAULT, 20000),
+            releaseBackoff);
+        assertFalse(releaseBackoff.isEnabled());
     }
 
     @Test
@@ -146,13 +146,11 @@ public class ShareGroupConfigProviderTest {
         provider = new ShareGroupConfigProvider(groupConfigManager);
 
         // The broker's upper bound was lowered below the group values, which are capped to it.
-        assertEquals(10000, provider.releaseBackoffMs("test-group"));
-        assertEquals(10000, provider.releaseBackoffMaxMs("test-group"));
+        assertEquals(new ReleaseBackoff(ShareGroupReleaseBackoffMode.EXPONENTIAL, 10000, 10000), provider.releaseBackoff("test-group"));
 
         // Once the upper bound is raised again, the group values apply.
         when(groupConfigManager.shareGroupMaxReleaseBackoffMs()).thenReturn(60000);
-        assertEquals(30000, provider.releaseBackoffMs("test-group"));
-        assertEquals(50000, provider.releaseBackoffMaxMs("test-group"));
+        assertEquals(new ReleaseBackoff(ShareGroupReleaseBackoffMode.EXPONENTIAL, 30000, 50000), provider.releaseBackoff("test-group"));
     }
 
     @Test
@@ -160,8 +158,7 @@ public class ShareGroupConfigProviderTest {
         provider = providerWithGroupConfig(Map.of(GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "fixed"), 1000);
 
         // The default release backoff, 2000, is capped to the broker's upper bound.
-        assertEquals(1000, provider.releaseBackoffMs("test-group"));
-        assertEquals(1000, provider.releaseBackoffMaxMs("test-group"));
+        assertEquals(new ReleaseBackoff(ShareGroupReleaseBackoffMode.FIXED, 1000, 1000), provider.releaseBackoff("test-group"));
     }
 
     @Test
@@ -177,36 +174,36 @@ public class ShareGroupConfigProviderTest {
         provider = new ShareGroupConfigProvider(groupConfigManager);
 
         assertEquals(Optional.of(30000), groupConfigManager.groupConfig("test-group").flatMap(GroupConfig::shareReleaseBackoffMs));
-        assertEquals(ShareGroupReleaseBackoffMode.FIXED, provider.releaseBackoffMode("test-group"));
-        assertEquals(10000, provider.releaseBackoffMs("test-group"));
-        assertTrue(provider.isReleaseBackoffEnabled("test-group"));
+        ReleaseBackoff releaseBackoff = provider.releaseBackoff("test-group");
+        assertEquals(new ReleaseBackoff(ShareGroupReleaseBackoffMode.FIXED, 10000, 10000), releaseBackoff);
+        assertTrue(releaseBackoff.isEnabled());
     }
 
     @Test
-    void testIsReleaseBackoffEnabled() {
+    void testReleaseBackoffIsEnabled() {
         // The mode is off.
         assertFalse(providerWithGroupConfig(Map.of(
             GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "off",
-            GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, "1000"), 60000).isReleaseBackoffEnabled("test-group"));
+            GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, "1000"), 60000).releaseBackoff("test-group").isEnabled());
         // The release backoff is 0.
         assertFalse(providerWithGroupConfig(Map.of(
             GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "fixed",
-            GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, "0"), 60000).isReleaseBackoffEnabled("test-group"));
+            GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, "0"), 60000).releaseBackoff("test-group").isEnabled());
         // The maximum release backoff has no effect in the fixed mode.
         assertTrue(providerWithGroupConfig(Map.of(
             GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "fixed",
-            GroupConfig.SHARE_RELEASE_BACKOFF_MAX_MS_CONFIG, "0"), 60000).isReleaseBackoffEnabled("test-group"));
+            GroupConfig.SHARE_RELEASE_BACKOFF_MAX_MS_CONFIG, "0"), 60000).releaseBackoff("test-group").isEnabled());
         // In the exponential mode, a maximum release backoff of 0 makes every wait 0.
         assertFalse(providerWithGroupConfig(Map.of(
             GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "exponential",
-            GroupConfig.SHARE_RELEASE_BACKOFF_MAX_MS_CONFIG, "0"), 60000).isReleaseBackoffEnabled("test-group"));
+            GroupConfig.SHARE_RELEASE_BACKOFF_MAX_MS_CONFIG, "0"), 60000).releaseBackoff("test-group").isEnabled());
         assertTrue(providerWithGroupConfig(Map.of(
-            GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "exponential"), 60000).isReleaseBackoffEnabled("test-group"));
+            GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "exponential"), 60000).releaseBackoff("test-group").isEnabled());
         // A broker upper bound of 0 turns off the delay in both modes.
         assertFalse(providerWithGroupConfig(Map.of(
-            GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "fixed"), 0).isReleaseBackoffEnabled("test-group"));
+            GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "fixed"), 0).releaseBackoff("test-group").isEnabled());
         assertFalse(providerWithGroupConfig(Map.of(
-            GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "exponential"), 0).isReleaseBackoffEnabled("test-group"));
+            GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "exponential"), 0).releaseBackoff("test-group").isEnabled());
     }
 
     private static ShareGroupConfigProvider providerWithGroupConfig(Map<String, String> groupConfig, int maxReleaseBackoffMs) {

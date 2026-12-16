@@ -80,8 +80,8 @@ public final class GroupConfig extends AbstractConfig {
         "after a share consumer releases it, its acquisition lock times out, or the share consumer holding it disconnects without closing. " +
         "<code>off</code>: the record is available immediately. <code>fixed</code>: every wait is share.release.backoff.ms, without jitter. " +
         "<code>exponential</code>: the first wait is share.release.backoff.ms, and each further wait doubles, up to share.release.backoff.max.ms, " +
-        "with random jitter of up to 20% (the jitter moves each wait randomly by up to 20% of its value, up or down, but never above " +
-        "share.release.backoff.max.ms). A record which reaches the delivery count limit does not wait. When the wait is turned off, " +
+        "with random jitter that moves each wait by up to 20% of its value, up or down, but never above share.release.backoff.max.ms. " +
+        "A record which reaches the delivery count limit does not wait. When the wait is turned off, " +
         "for example by setting this to <code>off</code>, the records which are waiting are available immediately.";
 
     public static final String SHARE_RELEASE_BACKOFF_MS_CONFIG = "share.release.backoff.ms";
@@ -410,7 +410,8 @@ public final class GroupConfig extends AbstractConfig {
         Map.entry(SHARE_PARTITION_MAX_RECORD_LOCKS_CONFIG, Optional.of(ShareGroupConfig.SHARE_GROUP_PARTITION_MAX_RECORD_LOCKS_CONFIG)),
         Map.entry(SHARE_RELEASE_BACKOFF_MODE_CONFIG, Optional.empty()),
         Map.entry(SHARE_RELEASE_BACKOFF_MS_CONFIG, Optional.empty()),
-        // The default of the maximum release backoff is the broker's upper bound for it.
+        // The default of the maximum release backoff is the broker's upper bound for it. The synonym makes
+        // DescribeConfigs show the current upper bound as the default.
         Map.entry(SHARE_RELEASE_BACKOFF_MAX_MS_CONFIG, Optional.of(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG)),
         Map.entry(SHARE_AUTO_OFFSET_RESET_CONFIG, Optional.empty()),
         Map.entry(SHARE_ISOLATION_LEVEL_CONFIG, Optional.empty()),
@@ -591,6 +592,11 @@ public final class GroupConfig extends AbstractConfig {
      * broker config, a group value above it is capped when it is lowered, rather than rejected. Hence only
      * the values which are set or changed are validated, so that lowering it does not prevent other
      * configs of the group from being altered.
+     * <p>
+     * The check uses the current value of group.share.max.release.backoff.ms on the controller, which
+     * validates the change. A broker's value can differ from it, for example briefly while a change to it
+     * is being applied, or when it is updated for that broker only. This is fine, because a broker also
+     * caps the values to its own current value whenever it uses them.
      *
      * @param parsed                 The parsed group config overrides.
      * @param newGroupConfig         The new unparsed group config overrides.

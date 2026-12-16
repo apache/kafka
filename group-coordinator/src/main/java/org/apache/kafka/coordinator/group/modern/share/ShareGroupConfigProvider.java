@@ -77,66 +77,28 @@ public class ShareGroupConfigProvider {
     }
 
     /**
-     * The method is used to get the release backoff mode for the group, which is whether a record waits
-     * before its next delivery attempt, and for how long. If the group config is present, then the value
-     * from the group config is used. Otherwise, the default value is used.
-     *
-     * @param groupId The group id for which the release backoff mode is to be fetched.
-     * @return The release backoff mode for the group.
-     */
-    public ShareGroupReleaseBackoffMode releaseBackoffMode(String groupId) {
-        return manager.groupConfig(groupId)
-            .flatMap(GroupConfig::shareReleaseBackoffMode)
-            .orElseGet(() -> ShareGroupReleaseBackoffMode.fromString(GroupConfig.SHARE_RELEASE_BACKOFF_MODE_DEFAULT));
-    }
-
-    /**
-     * The method is used to get the release backoff for the group, which is every wait in the fixed mode,
-     * and the first wait in the exponential mode. If the group config is present, then the value from the
-     * group config is used. Otherwise, the default value is used. The value is capped to the current value
-     * of the broker's upper bound for it.
+     * The method is used to get the release backoff of the group, which is whether a record waits before its
+     * next delivery attempt, and for how long. The group config is looked up once, so that the values are
+     * consistent with each other. If the group config is present, then its values are used. Otherwise, the
+     * default values are used. The release backoff and the maximum release backoff are capped to the current
+     * value of the broker's upper bound for them, which is also the default of the maximum release backoff.
      *
      * @param groupId The group id for which the release backoff is to be fetched.
-     * @return The release backoff in milliseconds for the group.
+     * @return The release backoff of the group.
      */
-    public int releaseBackoffMs(String groupId) {
-        int releaseBackoffMs = manager.groupConfig(groupId)
+    public ReleaseBackoff releaseBackoff(String groupId) {
+        int maxReleaseBackoffMs = manager.shareGroupMaxReleaseBackoffMs();
+        Optional<GroupConfig> groupConfig = manager.groupConfig(groupId);
+        ShareGroupReleaseBackoffMode mode = groupConfig
+            .flatMap(GroupConfig::shareReleaseBackoffMode)
+            .orElseGet(() -> ShareGroupReleaseBackoffMode.fromString(GroupConfig.SHARE_RELEASE_BACKOFF_MODE_DEFAULT));
+        int backoffMs = groupConfig
             .flatMap(GroupConfig::shareReleaseBackoffMs)
             .orElse(GroupConfig.SHARE_RELEASE_BACKOFF_MS_DEFAULT);
-        return Math.min(releaseBackoffMs, manager.shareGroupMaxReleaseBackoffMs());
-    }
-
-    /**
-     * The method is used to get the maximum release backoff for the group, which is the longest wait in the
-     * exponential mode. If the group config is present, then the value from the group config is used, capped
-     * to the current value of the broker's upper bound for it. Otherwise, the broker's upper bound is used.
-     *
-     * @param groupId The group id for which the maximum release backoff is to be fetched.
-     * @return The maximum release backoff in milliseconds for the group.
-     */
-    public int releaseBackoffMaxMs(String groupId) {
-        int maxReleaseBackoffMs = manager.shareGroupMaxReleaseBackoffMs();
-        return manager.groupConfig(groupId)
+        int backoffMaxMs = groupConfig
             .flatMap(GroupConfig::shareReleaseBackoffMaxMs)
-            .map(releaseBackoffMaxMs -> Math.min(releaseBackoffMaxMs, maxReleaseBackoffMs))
             .orElse(maxReleaseBackoffMs);
-    }
-
-    /**
-     * The method is used to check if a record of the group waits before its next delivery attempt, after it is
-     * released, its acquisition lock times out or the consumer holding it disconnects. It does not wait if the
-     * release backoff mode is off, if the release backoff is 0, or in the exponential mode if the maximum release
-     * backoff is 0, for example because the broker's upper bound for them is 0.
-     *
-     * @param groupId The group id for which the release backoff is to be checked.
-     * @return true if a record of the group waits before its next delivery attempt, false otherwise.
-     */
-    public boolean isReleaseBackoffEnabled(String groupId) {
-        ShareGroupReleaseBackoffMode mode = releaseBackoffMode(groupId);
-        if (mode == ShareGroupReleaseBackoffMode.OFF || releaseBackoffMs(groupId) == 0) {
-            return false;
-        }
-        return mode == ShareGroupReleaseBackoffMode.FIXED || releaseBackoffMaxMs(groupId) > 0;
+        return new ReleaseBackoff(mode, Math.min(backoffMs, maxReleaseBackoffMs), Math.min(backoffMaxMs, maxReleaseBackoffMs));
     }
 
     /**
@@ -176,5 +138,31 @@ public class ShareGroupConfigProvider {
         return manager.groupConfig(groupId)
             .map(GroupConfig::errorsDLQTopicName)
             .filter(val -> !val.isEmpty());
+    }
+
+    /**
+     * The release backoff of a share group, which is whether a record waits before its next delivery attempt,
+     * after it is released, its acquisition lock times out or the consumer holding it disconnects, and for how long.
+     *
+     * @param mode         The release backoff mode.
+     * @param backoffMs    The release backoff in milliseconds, which is every wait in the fixed mode, and the first
+     *                     wait in the exponential mode.
+     * @param backoffMaxMs The maximum release backoff in milliseconds, which is the longest wait in the exponential
+     *                     mode.
+     */
+    public record ReleaseBackoff(ShareGroupReleaseBackoffMode mode, int backoffMs, int backoffMaxMs) {
+        /**
+         * A record does not wait if the release backoff mode is off, if the release backoff is 0, or in the
+         * exponential mode if the maximum release backoff is 0, for example because the broker's upper bound for
+         * them is 0.
+         *
+         * @return true if a record waits before its next delivery attempt, false otherwise.
+         */
+        public boolean isEnabled() {
+            if (mode == ShareGroupReleaseBackoffMode.OFF || backoffMs == 0) {
+                return false;
+            }
+            return mode == ShareGroupReleaseBackoffMode.FIXED || backoffMaxMs > 0;
+        }
     }
 }

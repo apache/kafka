@@ -36,7 +36,7 @@ import java.util.Properties
 
 class ControllerConfigurationValidatorTest {
   val config = new KafkaConfig(TestUtils.createDummyBrokerConfig())
-  val validator = new ControllerConfigurationValidator(config)
+  val validator = new ControllerConfigurationValidator(config, config.shareGroupConfig)
 
   @Test
   def testDefaultTopicResourceIsRejected(): Unit = {

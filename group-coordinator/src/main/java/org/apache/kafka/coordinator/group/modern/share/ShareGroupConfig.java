@@ -209,7 +209,8 @@ public class ShareGroupConfig {
 
     /**
      * The maximum release backoff is a dynamic config, hence it is read from the config on each call. When the
-     * config is a {@code KafkaConfig}, the value is the current one, including any dynamic update.
+     * config is a {@code KafkaConfig}, the value is the current one, including any dynamic update. Otherwise, for
+     * example with a plain {@code AbstractConfig} in unit tests, it is the value the config was created with.
      */
     public int shareGroupMaxReleaseBackoffMs() {
         return config.getInt(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG);
