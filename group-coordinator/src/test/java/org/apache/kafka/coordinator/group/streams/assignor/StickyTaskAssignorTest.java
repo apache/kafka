@@ -1595,23 +1595,18 @@ public class StickyTaskAssignorTest {
     }
 
     @Test
-    public void shouldGiveActiveTaskToSiblingMemberOfCaughtUpStandbyWhenStandbyIsAtQuota() {
-        // Task 0 has no active owner and a quota of 2 per member. member1 holds it as a standby but is at the quota.
-        // member2 runs on the same process, so it shares member1's state of task 0 and gets the task, not a member
-        // of the less-loaded process2, which has no state of it.
-        final MemberMetadataAndStateImpl memberMetadata1 = new MemberMetadataAndStateImpl(
-            Optional.empty(), Optional.empty(), "process1", Map.of(),
-            mkMap(mkEntry("test-subtopology", Set.of(1, 2))),
-            mkMap(mkEntry("test-subtopology", Set.of(0))), Map.of(),
-            mkMap(mkEntry("test-subtopology", mkMap(mkEntry(0, 1000L)))), Map.of());
-        final MemberMetadataAndStateImpl memberMetadata2 = createMemberMetadata("process1");
-        final MemberMetadataAndStateImpl memberMetadata3 = createMemberMetadata("process2");
-        final MemberMetadataAndStateImpl memberMetadata4 = createMemberMetadata("process2");
+    public void shouldGiveActiveTaskToSiblingMemberOfStandbyHolderWhenStandbyHolderIsAtQuota() {
+        // Task 0 has no active owner and the quota is 2 active tasks per member. member1 holds task 0 as a standby but
+        // is at the quota. member2 runs on the same process and shares member1's state directory, so it takes task 0
+        // instead of a member of process2, which has no local state of task 0.
         final Map<String, MemberMetadataAndStateImpl> members = mkMap(
-            mkEntry("member1", memberMetadata1),
-            mkEntry("member2", memberMetadata2),
-            mkEntry("member3", memberMetadata3),
-            mkEntry("member4", memberMetadata4));
+            mkEntry("member1", createMemberMetadata("process1",
+                mkMap(mkEntry("test-subtopology", Set.of(1, 2))),
+                mkMap(mkEntry("test-subtopology", Set.of(0))),
+                Map.of())),
+            mkEntry("member2", createMemberMetadata("process1")),
+            mkEntry("member3", createMemberMetadata("process2")),
+            mkEntry("member4", createMemberMetadata("process2")));
 
         final GroupAssignment result = assignor.assign(
             new GroupSpecImpl(members, AssignmentConfigsImpl.DEFAULT),
@@ -1624,22 +1619,44 @@ public class StickyTaskAssignorTest {
     }
 
     @Test
-    public void shouldPlaceStandbyAwayFromProcessWhenSiblingMemberOfStandbyTakesActiveTask() {
-        // As above, member2 takes task 0 from the state member1 holds as a standby on the same process. The standby
-        // of task 0 then may not stay on process1, so it moves to process2.
-        final MemberMetadataAndStateImpl memberMetadata1 = new MemberMetadataAndStateImpl(
-            Optional.empty(), Optional.empty(), "process1", Map.of(),
-            mkMap(mkEntry("test-subtopology", Set.of(1, 2))),
-            mkMap(mkEntry("test-subtopology", Set.of(0))), Map.of(),
-            mkMap(mkEntry("test-subtopology", mkMap(mkEntry(0, 1000L)))), Map.of());
-        final MemberMetadataAndStateImpl memberMetadata2 = createMemberMetadata("process1");
-        final MemberMetadataAndStateImpl memberMetadata3 = createMemberMetadata("process2");
-        final MemberMetadataAndStateImpl memberMetadata4 = createMemberMetadata("process2");
+    public void shouldAssignActiveTaskToOtherProcessWhenStandbyHolderAndSiblingMembersAreAtQuota() {
+        // Task 0 has no active owner and the quota is 2 active tasks per member. member1 holds task 0 as a standby,
+        // but both members of process1 are at the quota, so task 0 goes to a member of process2.
         final Map<String, MemberMetadataAndStateImpl> members = mkMap(
-            mkEntry("member1", memberMetadata1),
-            mkEntry("member2", memberMetadata2),
-            mkEntry("member3", memberMetadata3),
-            mkEntry("member4", memberMetadata4));
+            mkEntry("member1", createMemberMetadata("process1",
+                mkMap(mkEntry("test-subtopology", Set.of(1, 2))),
+                mkMap(mkEntry("test-subtopology", Set.of(0))),
+                Map.of())),
+            mkEntry("member2", createMemberMetadata("process1",
+                mkMap(mkEntry("test-subtopology", Set.of(3, 4))),
+                Map.of(),
+                Map.of())),
+            mkEntry("member3", createMemberMetadata("process2")),
+            mkEntry("member4", createMemberMetadata("process2")));
+
+        final GroupAssignment result = assignor.assign(
+            new GroupSpecImpl(members, AssignmentConfigsImpl.DEFAULT),
+            new TopologyDescriberImpl(8, true, List.of("test-subtopology"))
+        );
+
+        assertEquals(Set.of(1, 2), getActiveTasks(result, "test-subtopology", "member1"));
+        assertEquals(Set.of(3, 4), getActiveTasks(result, "test-subtopology", "member2"));
+        assertTrue(getActiveTasks(result, "test-subtopology", "member3", "member4").contains(0));
+    }
+
+    @Test
+    public void shouldPlaceStandbyAwayFromProcessWhenSiblingMemberOfStandbyHolderTakesActiveTask() {
+        // member1 holds task 0 as a standby but is at the quota of 2 active tasks, so member2 on the same process takes
+        // task 0 as active. A standby may not run on the process of its active task, so the standby of task 0 moves
+        // to process2.
+        final Map<String, MemberMetadataAndStateImpl> members = mkMap(
+            mkEntry("member1", createMemberMetadata("process1",
+                mkMap(mkEntry("test-subtopology", Set.of(1, 2))),
+                mkMap(mkEntry("test-subtopology", Set.of(0))),
+                Map.of())),
+            mkEntry("member2", createMemberMetadata("process1")),
+            mkEntry("member3", createMemberMetadata("process2")),
+            mkEntry("member4", createMemberMetadata("process2")));
 
         final GroupAssignment result = assignor.assign(
             new GroupSpecImpl(members, AssignmentConfigsImpl.DEFAULT.withNumStandbyReplicas(1)),

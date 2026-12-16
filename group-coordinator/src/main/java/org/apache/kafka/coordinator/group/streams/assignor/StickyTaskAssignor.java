@@ -334,8 +334,9 @@ public class StickyTaskAssignor implements TaskAssignor {
             }
         }
 
-        // 2. re-assigning tasks to clients that previously have seen the same task (as standby task); if that member is
-        // at the quota, to the least-loaded member of its process below the quota
+        // 2. re-assigning tasks to clients that previously have seen the same task (as standby task). If that member is
+        // at the quota, a stateful task goes to the least-loaded member of the same process below the quota instead: the
+        // members of a process share its state directory, so that member can start from the same local state.
         final Predicate<Member> belowQuota =
             member -> hasUnfulfilledActiveTaskQuota(localState, localState.processIdToState.get(member.processId), member, stateful);
         for (final Iterator<TaskId> it = activeTasks.iterator(); it.hasNext();) {
@@ -344,9 +345,16 @@ public class StickyTaskAssignor implements TaskAssignor {
             final Member prevMember = findPrevMemberWithLeastLoad(localState, prevMembers, Optional.empty(), member -> true);
             if (prevMember != null) {
                 final ProcessState processState = localState.processIdToState.get(prevMember.processId);
-                final Member member = belowQuota.test(prevMember) ? prevMember : findLeastLoadedEligibleMember(processState, belowQuota);
-                if (member != null) {
-                    addActiveTask(localState, processState, member, task, stateful);
+                final Member newOwner;
+                if (belowQuota.test(prevMember)) {
+                    newOwner = prevMember;
+                } else if (stateful) {
+                    newOwner = findLeastLoadedEligibleMember(processState, belowQuota);
+                } else {
+                    newOwner = null;
+                }
+                if (newOwner != null) {
+                    addActiveTask(localState, processState, newOwner, task, stateful);
                     it.remove();
                 }
             }
@@ -490,9 +498,8 @@ public class StickyTaskAssignor implements TaskAssignor {
     }
 
     /**
-     * The least-loaded {@code eligible} member of {@code processState}, or null if none is eligible. The state
-     * directory is shared by all members of a process, so any member of a process with state of a task can take it
-     * over without a full restore.
+     * Returns the member of {@code processState} with the fewest assigned tasks among those accepted by
+     * {@code eligible}, or null if none is accepted.
      */
     private static Member findLeastLoadedEligibleMember(final ProcessState processState, final Predicate<Member> eligible) {
         Member leastLoaded = null;
