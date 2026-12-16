@@ -426,6 +426,8 @@ public class StoreChangelogReader implements ChangelogReader {
 
         // resume all standby restoring changelogs from the restore consumer
         resumeChangelogsFromRestoreConsumer(standbyRestoringChangelogs());
+        // the restore consumer fetches the standby changelogs again, which makes a pending refresh obsolete
+        pendingStandbyEndOffsetRefresh = null;
 
         state = ChangelogReaderState.STANDBY_UPDATING;
     }

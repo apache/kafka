@@ -968,6 +968,30 @@ public class StoreChangelogReaderCaughtUpOffsetTest {
     }
 
     @Test
+    public void shouldDropPendingRefreshOfEndOffsetOfStandbyChangelogWhenTransitingToUpdateStandbys() throws Exception {
+        final RefreshRecordingAdminClient admin = new RefreshRecordingAdminClient(standbyTp);
+        admin.updateEndOffsets(Collections.singletonMap(standbyTp, 3L));
+        final KafkaFutureImpl<ListOffsetsResultInfo> pendingRefresh = new KafkaFutureImpl<>();
+        admin.scriptedEndOffsetRefreshes.add(pendingRefresh);
+        try (final ActiveRestoringWithStandby fixture = new ActiveRestoringWithStandby(config, admin, false)) {
+            time.sleep(TASK_OFFSET_INTERVAL_MS);
+            fixture.reader.restore(fixture.tasks, time.milliseconds());
+            assertEquals(1, admin.endOffsetRefreshes.size());
+
+            consumer.addRecord(new ConsumerRecord<>(topicName, tp.partition(), 0L, KEY_BYTES, "value".getBytes()));
+            fixture.reader.restore(fixture.tasks, time.milliseconds());
+            assertEquals(StoreChangelogReader.ChangelogState.COMPLETED, fixture.reader.changelogMetadata(tp).state());
+            fixture.reader.transitToUpdateStandby();
+            fixture.reader.enforceRestoreActive();
+
+            time.sleep(TASK_OFFSET_INTERVAL_MS);
+            fixture.restoreTwice();
+            assertEquals(2, admin.endOffsetRefreshes.size(), "the pending refresh blocked a new one");
+            assertEquals(3L, fixture.reportedEndOffset());
+        }
+    }
+
+    @Test
     public void shouldNotApplyRefreshOfEndOffsetToChangelogRegisteredAgainSinceTheRequest() throws Exception {
         final RefreshRecordingAdminClient admin = new RefreshRecordingAdminClient(standbyTp);
         final KafkaFutureImpl<ListOffsetsResultInfo> pendingRefresh = new KafkaFutureImpl<>();
