@@ -338,23 +338,27 @@ public class StickyTaskAssignor implements TaskAssignor {
         for (final Iterator<TaskId> it = activeTasks.iterator(); it.hasNext();) {
             final TaskId task = it.next();
             final ArrayList<Member> prevMembers = localState.standbyTaskToPrevMember.get(task);
-            Member prevMember = findPrevMemberWithLeastLoad(localState, prevMembers, Optional.empty(), member -> true);
+            final Member prevMember = findPrevMemberWithLeastLoad(localState, prevMembers, Optional.empty(), member -> true);
             if (prevMember != null) {
                 final ProcessState processState = localState.processIdToState.get(prevMember.processId);
-                if (stateful && !hasUnfulfilledActiveTaskQuota(localState, processState, prevMember, stateful)) {
+                if (hasUnfulfilledActiveTaskQuota(localState, processState, prevMember, stateful)) {
+                    addActiveTask(localState, processState, prevMember, task, stateful);
+                    it.remove();
+                } else if (stateful) {
                     // The members of a process share its state directory, so the least-loaded member of the process
                     // can start from the same local state as the previous standby holder.
+                    Member leastLoadedMember = null;
                     int leastLoad = Integer.MAX_VALUE;
                     for (final Map.Entry<String, Integer> memberToTaskCount : processState.memberToTaskCounts().entrySet()) {
                         if (memberToTaskCount.getValue() < leastLoad) {
                             leastLoad = memberToTaskCount.getValue();
-                            prevMember = new Member(processState.processId(), memberToTaskCount.getKey());
+                            leastLoadedMember = new Member(processState.processId(), memberToTaskCount.getKey());
                         }
                     }
-                }
-                if (hasUnfulfilledActiveTaskQuota(localState, processState, prevMember, stateful)) {
-                    addActiveTask(localState, processState, prevMember, task, stateful);
-                    it.remove();
+                    if (hasUnfulfilledActiveTaskQuota(localState, processState, leastLoadedMember, stateful)) {
+                        addActiveTask(localState, processState, leastLoadedMember, task, stateful);
+                        it.remove();
+                    }
                 }
             }
         }
