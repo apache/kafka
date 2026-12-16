@@ -347,14 +347,7 @@ public class StickyTaskAssignor implements TaskAssignor {
                 } else if (stateful) {
                     // The members of a process share its state directory, so the least-loaded member of the process
                     // can start from the same local state as the previous standby holder.
-                    Member leastLoadedMember = null;
-                    int leastLoad = Integer.MAX_VALUE;
-                    for (final Map.Entry<String, Integer> memberToTaskCount : processState.memberToTaskCounts().entrySet()) {
-                        if (memberToTaskCount.getValue() < leastLoad) {
-                            leastLoad = memberToTaskCount.getValue();
-                            leastLoadedMember = new Member(processState.processId(), memberToTaskCount.getKey());
-                        }
-                    }
+                    final Member leastLoadedMember = findLeastLoadedMember(processState);
                     if (hasUnfulfilledActiveTaskQuota(localState, processState, leastLoadedMember, stateful)) {
                         addActiveTask(localState, processState, leastLoadedMember, task, stateful);
                         it.remove();
@@ -498,6 +491,19 @@ public class StickyTaskAssignor implements TaskAssignor {
         }
 
         return candidate;
+    }
+
+    /** Returns the member of {@code processState} with the fewest assigned tasks. */
+    private static Member findLeastLoadedMember(final ProcessState processState) {
+        Member leastLoaded = null;
+        int leastLoad = Integer.MAX_VALUE;
+        for (final Map.Entry<String, Integer> memberToTaskCount : processState.memberToTaskCounts().entrySet()) {
+            if (memberToTaskCount.getValue() < leastLoad) {
+                leastLoaded = new Member(processState.processId(), memberToTaskCount.getKey());
+                leastLoad = memberToTaskCount.getValue();
+            }
+        }
+        return leastLoaded;
     }
 
     private static boolean hasUnfulfilledActiveTaskQuota(
