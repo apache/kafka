@@ -2810,6 +2810,32 @@ public class SharePartitionTest {
     }
 
     @Test
+    public void testAcknowledgeBatchAcrossStartOffsetWithEmptyCache() {
+        SharePartition sharePartition = SharePartitionBuilder.builder()
+            .withState(SharePartitionState.ACTIVE)
+            .build();
+
+        List<AcquiredRecords> acquiredRecordsList = fetchAcquiredRecords(sharePartition, memoryRecords(5), 5);
+        assertEquals(1, acquiredRecordsList.size());
+
+        CompletableFuture<Void> ackResult = sharePartition.acknowledge(
+            MEMBER_ID,
+            List.of(new ShareAcknowledgementBatch(0, 4, List.of(AcknowledgeType.ACCEPT.id))));
+        assertNull(ackResult.join());
+        // All records are acknowledged, hence the start offset moves past them and the cache is empty.
+        assertEquals(5, sharePartition.startOffset());
+        assertTrue(sharePartition.cachedState().isEmpty());
+
+        // The batch spans the start offset, but no cached batch sits at or below the start offset.
+        ackResult = sharePartition.acknowledge(
+            MEMBER_ID,
+            List.of(new ShareAcknowledgementBatch(2, 8, List.of(AcknowledgeType.ACCEPT.id))));
+        assertFutureThrows(InvalidRecordStateException.class, ackResult);
+        assertEquals(5, sharePartition.startOffset());
+        assertTrue(sharePartition.cachedState().isEmpty());
+    }
+
+    @Test
     public void testAcknowledgeMultipleRecordBatch() {
         ReplicaManager replicaManager = Mockito.mock(ReplicaManager.class);
         SharePartition sharePartition = SharePartitionBuilder.builder()
