@@ -334,26 +334,26 @@ public class StickyTaskAssignor implements TaskAssignor {
             }
         }
 
-        // 2. re-assigning tasks to clients that previously have seen the same task (as standby task). If that member is
-        // at the quota, a stateful task goes to the least-loaded member of the same process below the quota instead: the
-        // members of a process share its state directory, so that member can start from the same local state.
-        final Predicate<Member> belowQuota =
-            member -> hasUnfulfilledActiveTaskQuota(localState, localState.processIdToState.get(member.processId), member, stateful);
+        // 2. re-assigning tasks to clients that previously have seen the same task (as standby task)
         for (final Iterator<TaskId> it = activeTasks.iterator(); it.hasNext();) {
             final TaskId task = it.next();
             final ArrayList<Member> prevMembers = localState.standbyTaskToPrevMember.get(task);
             final Member prevMember = findPrevMemberWithLeastLoad(localState, prevMembers, Optional.empty(), member -> true);
             if (prevMember != null) {
                 final ProcessState processState = localState.processIdToState.get(prevMember.processId);
-                final Member newOwner;
-                if (belowQuota.test(prevMember)) {
-                    newOwner = prevMember;
-                } else if (stateful) {
-                    newOwner = findLeastLoadedEligibleMember(processState, belowQuota);
-                } else {
-                    newOwner = null;
+                Member newOwner = prevMember;
+                if (stateful && !hasUnfulfilledActiveTaskQuota(localState, processState, prevMember, stateful)) {
+                    // The members of a process share its state directory, so the least-loaded member of the process
+                    // can start from the same local state as the previous standby holder.
+                    int leastLoad = Integer.MAX_VALUE;
+                    for (final Map.Entry<String, Integer> memberToTaskCount : processState.memberToTaskCounts().entrySet()) {
+                        if (memberToTaskCount.getValue() < leastLoad) {
+                            leastLoad = memberToTaskCount.getValue();
+                            newOwner = new Member(processState.processId(), memberToTaskCount.getKey());
+                        }
+                    }
                 }
-                if (newOwner != null) {
+                if (hasUnfulfilledActiveTaskQuota(localState, processState, newOwner, stateful)) {
                     addActiveTask(localState, processState, newOwner, task, stateful);
                     it.remove();
                 }
@@ -495,26 +495,6 @@ public class StickyTaskAssignor implements TaskAssignor {
         }
 
         return candidate;
-    }
-
-    /**
-     * Returns the member of {@code processState} with the fewest assigned tasks among those accepted by
-     * {@code eligible}, or null if none is accepted.
-     */
-    private static Member findLeastLoadedEligibleMember(final ProcessState processState, final Predicate<Member> eligible) {
-        Member leastLoaded = null;
-        int leastLoad = Integer.MAX_VALUE;
-        for (final Map.Entry<String, Integer> memberToTaskCount : processState.memberToTaskCounts().entrySet()) {
-            if (memberToTaskCount.getValue() >= leastLoad) {
-                continue;
-            }
-            final Member member = new Member(processState.processId(), memberToTaskCount.getKey());
-            if (eligible.test(member)) {
-                leastLoaded = member;
-                leastLoad = memberToTaskCount.getValue();
-            }
-        }
-        return leastLoaded;
     }
 
     private static boolean hasUnfulfilledActiveTaskQuota(
