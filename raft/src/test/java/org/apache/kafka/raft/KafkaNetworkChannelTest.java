@@ -245,7 +245,7 @@ public class KafkaNetworkChannelTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    public void testLatestRequestVersionsFollowEnableUnstableLastVersion(boolean enableUnstableLastVersion) {
+    public void testLatestRequestVersionsFollowEnableUnstableLastVersion(boolean enableUnstableLastVersion) throws InterruptedException {
         KafkaNetworkChannel networkChannel = new KafkaNetworkChannel(
             time,
             ListenerName.normalised("NAME"),
@@ -254,24 +254,29 @@ public class KafkaNetworkChannelTest {
             "test-raft",
             enableUnstableLastVersion
         );
-        Node destination = nodeWithId(true);
 
-        for (ApiKeys apiKey : RAFT_APIS) {
-            List<Short> sentVersions = new ArrayList<>();
-            client.prepareResponseFrom(
-                request -> sentVersions.add(request.version()),
-                buildResponse(buildTestErrorResponse(apiKey, Errors.NONE)),
-                destination
-            );
-            networkChannel.send(new RaftRequest.Outbound(
-                networkChannel.newCorrelationId(),
-                buildTestRequest(apiKey),
-                destination,
-                time.milliseconds()
-            ));
-            networkChannel.pollOnce();
+        try {
+            Node destination = nodeWithId(true);
 
-            assertEquals(List.of(apiKey.latestVersion(enableUnstableLastVersion)), sentVersions);
+            for (ApiKeys apiKey : RAFT_APIS) {
+                List<Short> sentVersions = new ArrayList<>();
+                client.prepareResponseFrom(
+                    request -> sentVersions.add(request.version()),
+                    buildResponse(buildTestErrorResponse(apiKey, Errors.NONE)),
+                    destination
+                );
+                networkChannel.send(new RaftRequest.Outbound(
+                    networkChannel.newCorrelationId(),
+                    buildTestRequest(apiKey),
+                    destination,
+                    time.milliseconds()
+                ));
+                networkChannel.pollOnce();
+
+                assertEquals(List.of(apiKey.latestVersion(enableUnstableLastVersion)), sentVersions);
+            }
+        } finally {
+            networkChannel.close();
         }
     }
 
