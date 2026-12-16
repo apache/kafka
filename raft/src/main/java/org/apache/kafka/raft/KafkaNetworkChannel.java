@@ -199,7 +199,7 @@ public class KafkaNetworkChannel implements NetworkChannel {
         else if (requestData instanceof ApiVersionsRequestData)
             return new ApiVersionsRequest.Builder((ApiVersionsRequestData) requestData,
                 ApiKeys.API_VERSIONS.oldestVersion(),
-                ApiKeys.API_VERSIONS.latestVersion());
+                ApiKeys.API_VERSIONS.latestVersion(enableUnstableLastVersion));
         else
             throw new IllegalArgumentException("Unexpected type for requestData: " + requestData);
     }

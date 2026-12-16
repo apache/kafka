@@ -39,6 +39,7 @@ import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AbstractRequest;
 import org.apache.kafka.common.requests.AbstractResponse;
 import org.apache.kafka.common.requests.AddRaftVoterResponse;
+import org.apache.kafka.common.requests.ApiVersionsRequest;
 import org.apache.kafka.common.requests.ApiVersionsResponse;
 import org.apache.kafka.common.requests.BeginQuorumEpochRequest;
 import org.apache.kafka.common.requests.BeginQuorumEpochResponse;
@@ -257,8 +258,10 @@ public class KafkaNetworkChannelTest {
 
         try {
             Node destination = nodeWithId(true);
+            List<ApiKeys> apiKeys = new ArrayList<>(RAFT_APIS);
+            apiKeys.add(ApiKeys.API_VERSIONS);
 
-            for (ApiKeys apiKey : RAFT_APIS) {
+            for (ApiKeys apiKey : apiKeys) {
                 List<Short> sentVersions = new ArrayList<>();
                 client.prepareResponseFrom(
                     request -> sentVersions.add(request.version()),
@@ -408,6 +411,9 @@ public class KafkaNetworkChannelTest {
                     ReplicaKey.of(1, ReplicaKey.NO_DIRECTORY_ID)
                 );
 
+            case API_VERSIONS:
+                return new ApiVersionsRequest.Builder().build().data();
+
             default:
                 throw new AssertionError("Unexpected api " + key);
         }
@@ -439,6 +445,7 @@ public class KafkaNetworkChannelTest {
             case UPDATE_RAFT_VOTER -> new UpdateRaftVoterResponseData().setErrorCode(error.code());
             case ADD_RAFT_VOTER -> new AddRaftVoterResponseData().setErrorCode(error.code());
             case REMOVE_RAFT_VOTER -> new RemoveRaftVoterResponseData().setErrorCode(error.code());
+            case API_VERSIONS -> new ApiVersionsResponseData().setErrorCode(error.code());
             default -> throw new AssertionError("Unexpected api " + key);
         };
     }
@@ -485,6 +492,8 @@ public class KafkaNetworkChannelTest {
             return new AddRaftVoterResponse((AddRaftVoterResponseData) responseData);
         } else if (responseData instanceof RemoveRaftVoterResponseData) {
             return new RemoveRaftVoterResponse((RemoveRaftVoterResponseData) responseData);
+        } else if (responseData instanceof ApiVersionsResponseData) {
+            return new ApiVersionsResponse((ApiVersionsResponseData) responseData);
         } else {
             throw new IllegalArgumentException("Unexpected type for responseData: " + responseData);
         }
