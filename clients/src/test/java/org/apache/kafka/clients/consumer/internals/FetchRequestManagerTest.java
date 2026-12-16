@@ -3371,6 +3371,31 @@ public class FetchRequestManagerTest {
     }
 
     @Test
+    public void testStalePreferredReadReplicaOffsetErrorAfterSeek() {
+        buildFetcher(new MetricConfig(), AutoOffsetResetStrategy.EARLIEST, new BytesDeserializer(), new BytesDeserializer(),
+                Integer.MAX_VALUE, IsolationLevel.READ_COMMITTED, Duration.ofMinutes(5).toMillis());
+        subscriptions.assignFromUser(singleton(tp0));
+        client.updateMetadata(RequestTestUtils.metadataUpdateWithIds(2, singletonMap(topicName, 4), tp -> validLeaderEpoch, topicIds, false));
+        subscriptions.seek(tp0, 0);
+
+        assertEquals(1, sendFetches());
+        client.prepareResponse(fullFetchResponse(tidp0, records, Errors.NONE, 100L,
+                FetchResponse.INVALID_LAST_STABLE_OFFSET, 0, Optional.of(1)));
+        networkClientDelegate.poll(time.timer(0));
+        fetchRecords();
+        assertEquals(1, fetcher.selectReadReplica(tp0, Node.noNode(), time.milliseconds()).id());
+
+        assertEquals(1, sendFetches());
+        client.prepareResponse(fullFetchResponse(tidp0, MemoryRecords.EMPTY, Errors.OFFSET_OUT_OF_RANGE, 100L, 0));
+        networkClientDelegate.poll(time.timer(0));
+        assertTrue(fetcher.hasCompletedFetches());
+
+        subscriptions.seek(tp0, 5);
+        assertEmptyFetch("Should ignore an out-of-range error for the previous fetch position");
+        assertEquals(1, fetcher.selectReadReplica(tp0, Node.noNode(), time.milliseconds()).id());
+    }
+
+    @Test
     public void testFetchCompletedBeforeHandlerAdded() {
         buildFetcher();
         assignFromUser(singleton(tp0));
