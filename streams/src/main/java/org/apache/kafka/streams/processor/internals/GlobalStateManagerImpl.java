@@ -122,11 +122,11 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
     private final Map<String, StateStoreMetadata> storeMetadata = new HashMap<>();
     private final boolean eosEnabled;
     private final UpgradeFromValues upgradeFrom;
+    private final BooleanSupplier shouldStopBootstrappingSupplier;
     private InternalProcessorContext<?, ?> globalProcessorContext;
     private DeserializationExceptionHandler deserializationExceptionHandler;
     private ProcessingExceptionHandler processingExceptionHandler;
     private Sensor droppedRecordsSensor;
-    private BooleanSupplier shouldStopBootstrappingSupplier;
 
     public GlobalStateManagerImpl(final LogContext logContext,
                                   final Time time,
