@@ -2995,10 +2995,12 @@ public class GroupMetadataManager {
         }
 
         if (downgrade) {
-            // 2. If the static member subscription hasn't changed, reconcile the member's assignment with the existing
-            // assignment if the member is not fully reconciled yet. If the static member subscription has changed, a
-            // rebalance will be triggered during downgrade anyway so we can skip the reconciliation.
-            boolean rebalance = group.assignmentEpoch() < groupEpoch;
+            // 2. The classic group takes the assignment of every member from the target assignment. If the target
+            // assignment is stale or if another member is not reconciled with it yet, a rebalance will be triggered
+            // during downgrade so we can skip the reconciliation. Otherwise, reconcile the member's assignment with
+            // the existing assignment if the member is not fully reconciled yet.
+            boolean staleAssignment = group.assignmentEpoch() < groupEpoch;
+            boolean rebalance = staleAssignment || !group.allMembersReconciledExcept(existingStaticMemberOrNull);
             if (!rebalance) {
                 updatedMember = maybeReconcile(
                     groupId,
@@ -3020,7 +3022,8 @@ public class GroupMetadataManager {
                 updatedMember,
                 rebalance,
                 rebalance ?
-                    String.format("Downgrade group %s from consumer to classic with stale assignment.", group.groupId()) :
+                    String.format("Downgrade group %s from consumer to classic with %s.", group.groupId(),
+                        staleAssignment ? "stale assignment" : "unreconciled members") :
                     null,
                 records
             );
