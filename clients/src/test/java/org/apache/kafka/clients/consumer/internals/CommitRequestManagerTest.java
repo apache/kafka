@@ -1513,6 +1513,143 @@ public class CommitRequestManagerTest {
         assertFalse(commitRequestManager.lastEpochSentOnCommit().isPresent());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testCommitFailsWithoutSendingIfNotInGroupForAutoAssignment(boolean isSync) {
+        CommitRequestManager commitRequestManager = create(false, 100);
+        when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(mockedNode));
+        subscriptionState.subscribe(Set.of("topic"));
+
+        // Member subscribed but without epoch (e.g. fenced, stale, joining, leaving or left)
+        Map<TopicPartition, OffsetAndMetadata> offsets = Map.of(new TopicPartition("topic", 1), new OffsetAndMetadata(0));
+        CompletableFuture<Map<TopicPartition, OffsetAndMetadata>> commitResult = isSync ?
+            commitRequestManager.commitSync(offsets, time.milliseconds() + defaultApiTimeoutMs) :
+            commitRequestManager.commitAsync(offsets);
+
+        assertFutureThrows(CommitFailedException.class, commitResult);
+        assertEquals(0, commitRequestManager.unsentOffsetCommitRequests().size());
+        assertEquals(0, commitRequestManager.poll(time.milliseconds()).unsentRequests.size());
+    }
+
+    @Test
+    public void testCommitIncludesEpochIfInGroupForAutoAssignment() {
+        CommitRequestManager commitRequestManager = create(false, 100);
+        when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(mockedNode));
+        subscriptionState.subscribe(Set.of("topic"));
+        int memberEpoch = 5;
+        String memberId = "member1";
+        commitRequestManager.onMemberEpochUpdated(Optional.of(memberEpoch), memberId);
+
+        Map<TopicPartition, OffsetAndMetadata> offsets = Map.of(new TopicPartition("topic", 1), new OffsetAndMetadata(0));
+        commitRequestManager.commitAsync(offsets);
+
+        NetworkClientDelegate.PollResult res = commitRequestManager.poll(time.milliseconds());
+        assertEquals(1, res.unsentRequests.size());
+        OffsetCommitRequestData reqData = (OffsetCommitRequestData) res.unsentRequests.get(0).requestBuilder().build().data();
+        assertEquals(memberEpoch, reqData.generationIdOrMemberEpoch());
+        assertEquals(memberId, reqData.memberId());
+    }
+
+    @Test
+    public void testUnsentCommitFailsIfMemberLeavesGroupBeforeSending() {
+        CommitRequestManager commitRequestManager = create(false, 100);
+        when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(mockedNode));
+        subscriptionState.subscribe(Set.of("topic"));
+        commitRequestManager.onMemberEpochUpdated(Optional.of(5), "member1");
+
+        Map<TopicPartition, OffsetAndMetadata> offsets = Map.of(new TopicPartition("topic", 1), new OffsetAndMetadata(0));
+        CompletableFuture<Map<TopicPartition, OffsetAndMetadata>> commitResult = commitRequestManager.commitAsync(offsets);
+        assertEquals(1, commitRequestManager.unsentOffsetCommitRequests().size());
+
+        // Member leaves the group before the request is sent
+        commitRequestManager.onMemberEpochUpdated(Optional.empty(), "member1");
+
+        assertEquals(0, commitRequestManager.poll(time.milliseconds()).unsentRequests.size());
+        assertFutureThrows(CommitFailedException.class, commitResult);
+        assertEquals(0, commitRequestManager.unsentOffsetCommitRequests().size());
+    }
+
+    @Test
+    public void testUnsentCommitFailsOnCloseIfMemberNotInGroup() {
+        CommitRequestManager commitRequestManager = create(false, 100);
+        when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(mockedNode));
+        subscriptionState.subscribe(Set.of("topic"));
+        commitRequestManager.onMemberEpochUpdated(Optional.of(5), "member1");
+
+        Map<TopicPartition, OffsetAndMetadata> offsets = Map.of(new TopicPartition("topic", 1), new OffsetAndMetadata(0));
+        CompletableFuture<Map<TopicPartition, OffsetAndMetadata>> commitResult = commitRequestManager.commitAsync(offsets);
+
+        commitRequestManager.onMemberEpochUpdated(Optional.empty(), "member1");
+        commitRequestManager.signalClose();
+
+        assertEquals(0, commitRequestManager.poll(time.milliseconds()).unsentRequests.size());
+        assertFutureThrows(CommitFailedException.class, commitResult);
+    }
+
+    @Test
+    public void testRetriedCommitFailsIfMemberLeavesGroupBeforeRetry() {
+        CommitRequestManager commitRequestManager = create(false, 100);
+        when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(mockedNode));
+        subscriptionState.subscribe(Set.of("topic"));
+        commitRequestManager.onMemberEpochUpdated(Optional.of(5), "member1");
+
+        Map<TopicPartition, OffsetAndMetadata> offsets = Map.of(new TopicPartition("topic", 1), new OffsetAndMetadata(0));
+        CompletableFuture<Map<TopicPartition, OffsetAndMetadata>> commitResult = commitRequestManager.commitSync(
+            offsets, time.milliseconds() + defaultApiTimeoutMs);
+
+        // First attempt fails with a retriable error, so the request is enqueued to be retried
+        completeOffsetCommitRequestWithError(commitRequestManager, Errors.COORDINATOR_LOAD_IN_PROGRESS);
+        assertEquals(1, commitRequestManager.unsentOffsetCommitRequests().size());
+        assertFalse(commitResult.isDone());
+
+        // Member leaves the group (e.g. poll timeout) before the retry is sent
+        commitRequestManager.onMemberEpochUpdated(Optional.empty(), "member1");
+        time.sleep(retryBackoffMs);
+
+        assertEquals(0, commitRequestManager.poll(time.milliseconds()).unsentRequests.size());
+        assertFutureThrows(CommitFailedException.class, commitResult);
+    }
+
+    @Test
+    public void testAutoCommitBeforeRebalanceNotRetriedIfMemberLeavesGroup() {
+        CommitRequestManager commitRequestManager = create(true, Integer.MAX_VALUE);
+        when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(mockedNode));
+        TopicPartition tp = new TopicPartition("topic", 1);
+        subscriptionState.subscribe(Set.of("topic"));
+        subscriptionState.assignFromSubscribed(singleton(tp));
+        subscriptionState.seek(tp, 5);
+        commitRequestManager.onMemberEpochUpdated(Optional.of(5), "member1");
+
+        CompletableFuture<Void> commitResult = commitRequestManager.maybeAutoCommitSyncBeforeRebalance(Long.MAX_VALUE);
+
+        // Stale epoch with a new valid epoch available, so the commit is enqueued to be retried
+        commitRequestManager.onMemberEpochUpdated(Optional.of(6), "member1");
+        completeOffsetCommitRequestWithError(commitRequestManager, Errors.STALE_MEMBER_EPOCH);
+        assertEquals(1, commitRequestManager.unsentOffsetCommitRequests().size());
+
+        // Member leaves the group before the retry is sent
+        commitRequestManager.onMemberEpochUpdated(Optional.empty(), "member1");
+        time.sleep(retryBackoffMs);
+
+        assertEquals(0, commitRequestManager.poll(time.milliseconds()).unsentRequests.size());
+        assertFutureThrows(CommitFailedException.class, commitResult);
+    }
+
+    @Test
+    public void testCommitSentWithoutEpochForUserAssignedPartitions() {
+        CommitRequestManager commitRequestManager = create(false, 100);
+        when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(mockedNode));
+        TopicPartition tp = new TopicPartition("topic", 1);
+        subscriptionState.assignFromUser(singleton(tp));
+
+        commitRequestManager.commitAsync(Map.of(tp, new OffsetAndMetadata(0)));
+
+        NetworkClientDelegate.PollResult res = commitRequestManager.poll(time.milliseconds());
+        assertEquals(1, res.unsentRequests.size());
+        OffsetCommitRequestData reqData = (OffsetCommitRequestData) res.unsentRequests.get(0).requestBuilder().build().data();
+        assertEquals(-1, reqData.generationIdOrMemberEpoch());
+    }
+
     @Test
     public void testEnsureCommitSensorRecordsMetric() {
         CommitRequestManager commitRequestManager = create(true, 100);

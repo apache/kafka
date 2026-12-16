@@ -671,6 +671,24 @@ public class CommitRequestManager implements RequestManager, MemberStateListener
         return error instanceof StaleMemberEpochException && memberInfo.memberEpoch.isPresent();
     }
 
+    /**
+     * A member that gets its partitions assigned by the group must include a valid member epoch in
+     * its OffsetCommit requests. The epoch is cleared whenever the member is not part of the group
+     * (fenced, stale, joining, leaving, left or fatal). Sending the commit in that state would go out
+     * with epoch -1, which the broker accepts as a commit from a consumer not using group management
+     * when the group is empty. These commits are failed locally instead, consistent with the classic
+     * consumer. Manually assigned partitions are not affected, as they never include a member epoch.
+     */
+    private boolean isNotInGroupForAutoAssignment() {
+        return subscriptions.hasAutoAssignedPartitions() && memberInfo.memberEpoch.isEmpty();
+    }
+
+    private CommitFailedException notInGroupCommitFailedException() {
+        return new CommitFailedException("Offset commit cannot be completed since the consumer is not " +
+            "part of an active group for auto partition assignment; it is likely that the consumer was " +
+            "kicked out of the group.");
+    }
+
     private void updateAutoCommitTimer(final long currentTimeMs) {
         this.autoCommitState.ifPresent(t -> t.updateTimer(currentTimeMs));
     }
@@ -1411,9 +1429,31 @@ public class CommitRequestManager implements RequestManager, MemberStateListener
          * {@link #poll(long)}. This is used from all commits (sync, async, auto-commit).
          */
         OffsetCommitRequestState addOffsetCommitRequest(OffsetCommitRequestState request) {
+            if (isNotInGroupForAutoAssignment()) {
+                log.info("Failing OffsetCommit request for offsets {} since the consumer is not part of " +
+                    "an active group", request.offsets);
+                request.future.completeExceptionally(notInGroupCommitFailedException());
+                return request;
+            }
             log.debug("Enqueuing OffsetCommit request for offsets: {}", request.offsets);
             unsentOffsetCommits.add(request);
             return request;
+        }
+
+        /**
+         * Fail and remove all unsent commit requests if the member is not part of the group anymore.
+         * Requests may have been enqueued while the member was in the group (e.g. retries, or commits
+         * waiting for the coordinator), so this must be checked right before sending them, as that's
+         * when the member epoch to include in the request is read.
+         */
+        private void maybeFailCommitRequestsIfNotInGroup() {
+            if (unsentOffsetCommits.isEmpty() || !isNotInGroupForAutoAssignment())
+                return;
+            log.info("Failing {} unsent OffsetCommit request(s) since the consumer is not part of an active group",
+                unsentOffsetCommits.size());
+            List<OffsetCommitRequestState> requestsToFail = new ArrayList<>(unsentOffsetCommits);
+            unsentOffsetCommits.clear();
+            requestsToFail.forEach(request -> request.future.completeExceptionally(notInGroupCommitFailedException()));
         }
 
         /**
@@ -1450,6 +1490,10 @@ public class CommitRequestManager implements RequestManager, MemberStateListener
          * backoff on failed attempt. See {@link RequestState}.
          */
         List<NetworkClientDelegate.UnsentRequest> drain(final long currentTimeMs) {
+            // Must run before collecting the unready requests below, otherwise failed requests
+            // that are still backing off would be added back to the queue.
+            maybeFailCommitRequestsIfNotInGroup();
+
             // not ready to sent request
             List<OffsetCommitRequestState> unreadyCommitRequests = unsentOffsetCommits.stream()
                 .filter(request -> !request.canSendRequest(currentTimeMs))
@@ -1499,6 +1543,7 @@ public class CommitRequestManager implements RequestManager, MemberStateListener
         }
 
         private List<NetworkClientDelegate.UnsentRequest> drainPendingCommits() {
+            maybeFailCommitRequestsIfNotInGroup();
             List<NetworkClientDelegate.UnsentRequest> res = unsentOffsetCommits.stream()
                 .map(OffsetCommitRequestState::toUnsentRequest)
                 .collect(Collectors.toCollection(ArrayList::new));
