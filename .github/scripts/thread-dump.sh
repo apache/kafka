@@ -19,8 +19,8 @@ echo "Dumping threads in $SLEEP_MINUTES minutes"
 sleep $(($SLEEP_MINUTES*60));
 
 echo "Timed out after $SLEEP_MINUTES minutes. Dumping threads now..."
-mkdir thread-dumps
-touch thread-dumps/pids.txt
+mkdir -p thread-dumps || exit $?
+touch thread-dumps/pids.txt || exit $?
 sleep 5;
 
 for GRADLE_WORKER_PID in `jps | grep GradleWorkerMain | awk -F" " '{print $1}'`;
