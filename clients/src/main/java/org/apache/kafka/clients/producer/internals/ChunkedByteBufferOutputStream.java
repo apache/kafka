@@ -180,6 +180,8 @@ public class ChunkedByteBufferOutputStream extends ByteBufferOutputStream {
      * @throws IllegalStateException if the stream is not growable and the attached chunks are too small
      */
     private void ensureCapacityFor(int len) {
+        if (len <= currentChunk.remaining())
+            return;
         int shortfall = len - remaining();
         if (shortfall <= 0)
             return;
