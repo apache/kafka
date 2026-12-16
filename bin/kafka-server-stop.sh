@@ -43,6 +43,7 @@ else
     RelativePathToConfig=$(ps axww | grep ' kafka\.Kafka ' | grep java | grep -v grep | sed 's/--override property=[^ ]*//g' | awk 'NF>1{print $NF}' | xargs)
     IFS=' ' read -ra PIDSArray <<< "$PIDS"
     IFS=' ' read -ra RelativePathArray <<< "$RelativePathToConfig"
+    exit_status=0
     for ((i = 0; i < ${#RelativePathArray[@]}; i++)); do
         AbsolutePathToConfig=$(readlink -f "${RelativePathArray[i]}")
         if [ -z "$AbsolutePathToConfig" ] ; then
@@ -57,8 +58,9 @@ else
             PROCESS_ROLE=$(sed -n "/$keyword/ { s/$keyword//p; q; }" "$AbsolutePathToConfig")
         fi
         if [ -n "$INPUT_PROCESS_ROLE" ] && [ "$PROCESS_ROLE" == "$INPUT_PROCESS_ROLE" ] || [ -n "$INPUT_NID" ] && [ "$NID" == "$INPUT_NID" ]; then
-          kill -s $SIGNAL ${PIDSArray[i]}
+          kill -s "$SIGNAL" "${PIDSArray[i]}" || exit_status=$?
         fi
     done
+    exit "$exit_status"
   fi
 fi
