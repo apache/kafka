@@ -32,6 +32,7 @@ import org.apache.kafka.coordinator.group.api.streams.StreamsGroupTopologyDescri
 import org.apache.kafka.coordinator.group.api.streams.StreamsTopologyDescriptionPermanentFailureException;
 import org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics;
 import org.apache.kafka.server.util.timer.MockTimer;
+import org.apache.kafka.server.util.timer.TimerTask;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
@@ -59,6 +60,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -463,6 +465,50 @@ public class StreamsGroupTopologyDescriptionManagerTest {
     }
 
     @Test
+    public void testStartCleanupCycleRunsCycleOnTickAndReschedules() throws InterruptedException {
+        var timer = new MockTimer();
+        MockTopologyDescriptionRuntime runtime = spy(new MockTopologyDescriptionRuntime());
+        StreamsGroupTopologyDescriptionManager manager = newManager(
+            Optional.of(mock(StreamsGroupTopologyDescriptionPlugin.class)), runtime);
+
+        manager.startCleanupCycle(timer, 1000L, manager::runCleanupCycle);
+        verify(runtime, never()).listGroupsNeedingCleanupBatches();
+
+        timer.advanceClock(1001L);
+        verify(runtime, times(1)).listGroupsNeedingCleanupBatches();
+        assertEquals(1, timer.size());
+
+        timer.advanceClock(1001L);
+        verify(runtime, times(2)).listGroupsNeedingCleanupBatches();
+    }
+
+    @Test
+    public void testStartCleanupCycleIgnoresSecondStart() {
+        var timer = new MockTimer();
+        StreamsGroupTopologyDescriptionManager manager = newManager(
+            Optional.of(mock(StreamsGroupTopologyDescriptionPlugin.class)), new MockTopologyDescriptionRuntime());
+        manager.startCleanupCycle(timer, 1000L, manager::runCleanupCycle);
+        TimerTask firstTask = manager.scheduledCleanupTask();
+
+        manager.startCleanupCycle(timer, 1000L, manager::runCleanupCycle);
+
+        assertSame(firstTask, manager.scheduledCleanupTask());
+        assertEquals(1, timer.size());
+    }
+
+    @Test
+    public void testStartCleanupCycleNoOpWhenNoPluginConfigured() {
+        var timer = new MockTimer();
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.empty(), new MockTopologyDescriptionRuntime());
+
+        manager.startCleanupCycle(timer, 1000L, manager::runCleanupCycle);
+
+        assertFalse(manager.isRunning());
+        assertNull(manager.scheduledCleanupTask());
+        assertEquals(0, timer.size());
+    }
+
+    @Test
     public void testPushTopologyMarksUncertainBeforePluginSetThenSetsStoredEpoch() {
         MockTopologyDescriptionRuntime runtime = spy(new MockTopologyDescriptionRuntime());
         StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
@@ -763,6 +809,20 @@ public class StreamsGroupTopologyDescriptionManagerTest {
     }
 
     @Test
+    public void testDecorateHeartbeatResultSkipsFlagWhenResponseHasError() {
+        StreamsGroupTopologyDescriptionManager manager = newManager(
+            Optional.of(mock(StreamsGroupTopologyDescriptionPlugin.class)), new MockTopologyDescriptionRuntime());
+        StreamsGroupHeartbeatResponseData responseData = new StreamsGroupHeartbeatResponseData()
+            .setErrorCode(Errors.FENCED_MEMBER_EPOCH.code());
+
+        StreamsGroupHeartbeatResult decorated = manager.decorateHeartbeatResult(
+            CompletableFuture.completedFuture(heartbeatResult(responseData, 5, -1, -1)), "foo", 1, 0).join();
+
+        assertFalse(decorated.data().topologyDescriptionRequired());
+        assertFalse(manager.backoff().isActive("foo", 5));
+    }
+
+    @Test
     public void testDeleteTopologiesForDeleteGroupsPreservesBackoffOnPluginFailure() {
         // Symmetric with the cleanup cycle (testRunCleanupCyclePreservesBackoffOnPluginFailure): a
         // failed plugin.deleteTopology in DeleteGroups leaves the group at UNCERTAIN(-2) — not
@@ -809,6 +869,44 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         verify(plugin, never()).deleteTopology(anyString());
         // No plugin delete ran, so there is nothing to smart-finalize either.
         assertNull(runtime.finalizeAfterDeleteBatchGroupIds);
+    }
+
+    @Test
+    public void testDeleteTopologiesForDeleteGroupsSkipsRuntimeWhenNoPluginConfigured() {
+        MockTopologyDescriptionRuntime runtime = spy(new MockTopologyDescriptionRuntime());
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.empty(), runtime);
+
+        Map<String, ApiError> result = manager.deleteTopologiesForDeleteGroups(List.of("foo")).join();
+
+        assertEquals(Map.of(), result);
+        verify(runtime, never()).groupsWithStoredTopologyDescription(any());
+    }
+
+    @Test
+    public void testDeleteTopologiesForDeleteGroupsSkipsRuntimeForEmptyGroupList() {
+        MockTopologyDescriptionRuntime runtime = spy(new MockTopologyDescriptionRuntime());
+        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(plugin), runtime);
+
+        Map<String, ApiError> result = manager.deleteTopologiesForDeleteGroups(List.of()).join();
+
+        assertEquals(Map.of(), result);
+        verify(runtime, never()).groupsWithStoredTopologyDescription(any());
+        verify(plugin, never()).deleteTopology(anyString());
+    }
+
+    @Test
+    public void testDeleteTopologiesForDeleteGroupsRecordsDeleteSensorsPerOutcome() {
+        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
+        when(plugin.deleteTopology("foo")).thenReturn(CompletableFuture.completedFuture(null));
+        when(plugin.deleteTopology("bar")).thenReturn(CompletableFuture.failedFuture(new RuntimeException("plugin offline")));
+        GroupCoordinatorMetrics metrics = mock(GroupCoordinatorMetrics.class);
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(plugin), new MockTopologyDescriptionRuntime(), metrics);
+
+        manager.deleteTopologiesForDeleteGroups(List.of("foo", "bar")).join();
+
+        verify(metrics).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_DELETE_SUCCESS_SENSOR_NAME, 1);
+        verify(metrics).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_DELETE_ERROR_SENSOR_NAME, 1);
     }
 
     @Test
@@ -951,6 +1049,40 @@ public class StreamsGroupTopologyDescriptionManagerTest {
 
         verify(plugin, never()).deleteTopology(anyString());
         assertNull(runtime.markTopologyUncertainBatchGroupIds);
+    }
+
+    @Test
+    public void testRunCleanupCycleSkipsOnlyTheBatchWhoseReadFailed() {
+        MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
+        runtime.listGroupsNeedingCleanupBatchesResult = List.of(
+            CompletableFuture.failedFuture(new RuntimeException("read failed")),
+            CompletableFuture.completedFuture(Set.of("foo")));
+        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
+        when(plugin.deleteTopology("foo")).thenReturn(CompletableFuture.completedFuture(null));
+        StreamsGroupTopologyDescriptionManager manager = newStartedManager(plugin, runtime);
+
+        manager.runCleanupCycle().join();
+
+        verify(plugin, times(1)).deleteTopology("foo");
+        assertEquals(Set.of("foo"), runtime.finalizeAfterDeleteBatchGroupIds);
+    }
+
+    @Test
+    public void testRunCleanupCycleRecordsCycleAndDeleteSensors() {
+        MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
+        runtime.listGroupsNeedingCleanupBatchesResult = List.of(CompletableFuture.completedFuture(Set.of("foo", "bar")));
+        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
+        when(plugin.deleteTopology(anyString())).thenReturn(CompletableFuture.completedFuture(null));
+        GroupCoordinatorMetrics metrics = mock(GroupCoordinatorMetrics.class);
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(plugin), runtime, metrics);
+        manager.startCleanupCycle(new MockTimer(), 1000L, manager::runCleanupCycle);
+
+        manager.runCleanupCycle().join();
+
+        verify(metrics).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_CLEANUP_CYCLE_RUNS_SENSOR_NAME);
+        verify(metrics).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_CLEANUP_ELIGIBLE_GROUPS_SENSOR_NAME, 2);
+        verify(metrics).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_DELETE_SUCCESS_SENSOR_NAME, 2);
+        verify(metrics, never()).recordSensor(eq(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_DELETE_ERROR_SENSOR_NAME), anyDouble());
     }
 
     @Test
@@ -1294,6 +1426,43 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         assertFalse(manager.cleanupTopologyBeforeConversion("g").join());
 
         verify(plugin, never()).deleteTopology(any());
+    }
+
+    @Test
+    public void testCleanupTopologyBeforeConversionRecordsDeleteErrorSensor() {
+        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
+        when(plugin.deleteTopology("g")).thenReturn(CompletableFuture.failedFuture(new RuntimeException("boom")));
+        GroupCoordinatorMetrics metrics = mock(GroupCoordinatorMetrics.class);
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(plugin), new MockTopologyDescriptionRuntime(), metrics);
+
+        manager.cleanupTopologyBeforeConversion("g").join();
+
+        verify(metrics).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_DELETE_ERROR_SENSOR_NAME, 1);
+        verify(metrics, never()).recordSensor(eq(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_DELETE_SUCCESS_SENSOR_NAME), anyDouble());
+    }
+
+    @Test
+    public void testFinalizeAfterDeleteWritesSingleGroupBatch() {
+        MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
+        StreamsGroupTopologyDescriptionManager manager = newManager(
+            Optional.of(mock(StreamsGroupTopologyDescriptionPlugin.class)), runtime);
+
+        manager.finalizeAfterDelete("g").join();
+
+        assertEquals(Set.of("g"), runtime.finalizeAfterDeleteBatchGroupIds);
+    }
+
+    @Test
+    public void testFinalizeAfterDeleteSwallowsWriteFailure() {
+        MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
+        runtime.finalizeAfterDeleteBatchResult = CompletableFuture.failedFuture(Errors.NOT_COORDINATOR.exception());
+        StreamsGroupTopologyDescriptionManager manager = newManager(
+            Optional.of(mock(StreamsGroupTopologyDescriptionPlugin.class)), runtime);
+
+        CompletableFuture<Void> result = manager.finalizeAfterDelete("g");
+
+        assertNull(result.join());
+        assertFalse(result.isCompletedExceptionally());
     }
 
     private static StreamsGroupTopologyDescriptionManager newManager(
