@@ -640,11 +640,13 @@ public class ConfigDef {
         ConfigValue config = configs.get(name);
 
         Object value = null;
+        boolean parseFailed = false;
         if (props.containsKey(key.name)) {
             try {
                 value = parseType(key.name, props.get(key.name), key.type);
             } catch (ConfigException e) {
                 config.addErrorMessage(e.getMessage());
+                parseFailed = true;
             }
         } else if (NO_DEFAULT_VALUE.equals(key.defaultValue)) {
             config.addErrorMessage("Missing required configuration \"" + key.name + "\" which has no default value.");
@@ -652,7 +654,7 @@ public class ConfigDef {
             value = key.defaultValue;
         }
 
-        if (key.validator != null) {
+        if (!parseFailed && key.validator != null) {
             try {
                 key.validator.ensureValid(key.name, value);
             } catch (ConfigException e) {
