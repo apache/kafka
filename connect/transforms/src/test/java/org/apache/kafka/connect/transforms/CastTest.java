@@ -19,6 +19,7 @@ package org.apache.kafka.connect.transforms;
 
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.utils.internals.AppInfoParser;
+import org.apache.kafka.connect.data.ConnectSchema;
 import org.apache.kafka.connect.data.Decimal;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.data.Schema.Type;
@@ -273,6 +274,58 @@ public class CastTest {
 
         assertEquals(Schema.Type.STRING, transformed.valueSchema().type());
         assertEquals(Values.dateFormatFor(timestamp).format(timestamp), transformed.value());
+    }
+
+    public static Stream<Arguments> wholeLogicalValueCasts() {
+        Date timestamp = new Date(MILLIS_PER_DAY + 1);
+        Date date = new Date(MILLIS_PER_DAY);
+        Date time = new Date(MILLIS_PER_HOUR);
+        return Stream.of(
+                Arguments.of(Decimal.schema(2), new BigDecimal("12.34"), "string", "12.34"),
+                Arguments.of(Decimal.schema(2), new BigDecimal("12.34"), "float64", 12.34),
+                Arguments.of(Timestamp.SCHEMA, timestamp, "int64", MILLIS_PER_DAY + 1),
+                Arguments.of(Timestamp.SCHEMA, timestamp, "string", Values.dateFormatFor(timestamp).format(timestamp)),
+                Arguments.of(org.apache.kafka.connect.data.Date.SCHEMA, date, "int32", 1),
+                Arguments.of(Time.SCHEMA, time, "int32", (int) MILLIS_PER_HOUR)
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource("wholeLogicalValueCasts")
+    public void castWholeLogicalValueDropsLogicalSchemaName(Schema schema, Object value, String targetType, Object expected) {
+        xformValue.configure(Map.of(Cast.SPEC_CONFIG, targetType));
+        SourceRecord transformed = xformValue.apply(new SourceRecord(null, null, "topic", 0, schema, value));
+
+        assertEquals(expected, transformed.value());
+        // The cast value is a primitive, so the new schema must accept it, or converters reject the record
+        ConnectSchema.validateValue(transformed.valueSchema(), transformed.value());
+        assertNull(transformed.valueSchema().name());
+        assertNull(transformed.valueSchema().parameters());
+    }
+
+    @Test
+    public void castWholeLogicalKeyDropsLogicalSchemaName() {
+        Date timestamp = new Date(MILLIS_PER_DAY + 1);
+        xformKey.configure(Map.of(Cast.SPEC_CONFIG, "int64"));
+        SourceRecord transformed = xformKey.apply(new SourceRecord(null, null, "topic", 0,
+                Timestamp.SCHEMA, timestamp, Schema.STRING_SCHEMA, "value"));
+
+        assertEquals(MILLIS_PER_DAY + 1, transformed.key());
+        ConnectSchema.validateValue(transformed.keySchema(), transformed.key());
+        assertNull(transformed.keySchema().name());
+    }
+
+    @Test
+    public void castWholeLogicalValueWithDefault() {
+        Schema schema = Timestamp.builder().optional().defaultValue(new Date(MILLIS_PER_DAY)).build();
+        xformValue.configure(Map.of(Cast.SPEC_CONFIG, "int64"));
+        SourceRecord transformed = xformValue.apply(new SourceRecord(null, null, "topic", 0,
+                schema, new Date(MILLIS_PER_DAY + 1)));
+
+        assertEquals(MILLIS_PER_DAY + 1, transformed.value());
+        assertNull(transformed.valueSchema().name());
+        assertTrue(transformed.valueSchema().isOptional());
+        assertEquals(MILLIS_PER_DAY, transformed.valueSchema().defaultValue());
     }
 
     @Test
