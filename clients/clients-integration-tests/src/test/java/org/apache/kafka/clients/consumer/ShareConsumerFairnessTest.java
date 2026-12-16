@@ -227,12 +227,8 @@ public class ShareConsumerFairnessTest extends ShareConsumerTestBase {
                 verifySharePartitionLag(admin, groupId, secondPartition, 0L);
             }
 
-            for (int i = 0; i < highBacklog; i++) {
-                producer.send(new ProducerRecord<>(topic, 0, null, new byte[1]));
-            }
-            for (int i = 0; i < lowBacklog; i++) {
-                producer.send(new ProducerRecord<>(topic, 1, null, new byte[1]));
-            }
+            sendBacklog(producer, topic, 0, highBacklog);
+            sendBacklog(producer, topic, 1, lowBacklog);
             producer.flush();
 
             List<Long> highBacklogOffsets = new ArrayList<>();
@@ -304,6 +300,12 @@ public class ShareConsumerFairnessTest extends ShareConsumerTestBase {
             assertEquals(lowBacklog + 1, Set.copyOf(lowBacklogOffsets).size());
             assertTrue(pollSizes.stream().allMatch(size -> size <= maxPollRecords));
             assertTrue(commitErrors.isEmpty(), () -> "Failed acknowledgements: " + commitErrors);
+        }
+    }
+
+    private void sendBacklog(Producer<byte[], byte[]> producer, String topic, int partition, int count) {
+        for (int i = 0; i < count; i++) {
+            producer.send(new ProducerRecord<>(topic, partition, null, new byte[1]));
         }
     }
 
