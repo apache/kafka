@@ -291,7 +291,7 @@ public class StreamsGroupTest {
 
         // A member that rejoins with the removed member's ID within the epoch must not get the removed member's
         // intermediate assignment. Every other member's entry is left as derived.
-        assertEquals(Map.of("other-member-id", otherMemberTasks), streamsGroup.refinedAssignment(5));
+        assertEquals(Map.of("other-member-id", otherMemberTasks), streamsGroup.refinedAssignment(5, streamsGroup.targetAssignment()));
     }
 
     @Test
@@ -308,7 +308,7 @@ public class StreamsGroupTest {
         streamsGroup.updateMember(new StreamsGroupMember.Builder("new-member-id").build());
         streamsGroup.removeMember("old-member-id");
 
-        assertEquals(Map.of("new-member-id", memberTasks), streamsGroup.refinedAssignment(5));
+        assertEquals(Map.of("new-member-id", memberTasks), streamsGroup.refinedAssignment(5, streamsGroup.targetAssignment()));
     }
 
     @Test

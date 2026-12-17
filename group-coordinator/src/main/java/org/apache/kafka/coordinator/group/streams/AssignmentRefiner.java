@@ -58,7 +58,9 @@ import java.util.SortedMap;
 public interface AssignmentRefiner {
 
     /**
-     * Derives the intermediate assignment for all members of the group.
+     * Derives the intermediate assignment for all members of the group. Should return the passed-in
+     * {@code targetAssignment} object unmodified (ie, same reference, not a copy) if no refinements are applied,
+     * to keep a stable heartbeat cheap.
      *
      * @param members
      *        All members of the group, with their current assignments, the tasks they are still to revoke, and
@@ -91,7 +93,9 @@ public interface AssignmentRefiner {
      *
      * @return The intermediate assignment, keyed by member ID. It must hand out the same active tasks as the target
      *         assignment, only possibly to different members; an implementation that drops or duplicates one is
-     *         ignored in favour of the target assignment (see {@link #preservesActiveTaskCount}).
+     *         ignored in favor of the target assignment (see {@link #preservesActiveTaskCount}). An intermediate
+     *         assignment that equals the target assignment should be {@code targetAssignment} itself, not an equal
+     *         copy, which keeps a stable heartbeat cheap.
      */
     Map<String, TasksTuple> refine(
         Map<String, StreamsGroupMember> members,

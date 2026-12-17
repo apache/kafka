@@ -5328,8 +5328,8 @@ public class GroupMetadataManager {
         final StreamsGroup group
     ) {
         if (refinedAssignment == targetAssignment) {
-            // The group counts the members whose assigned tasks are their target assignment, so no member has to be
-            // compared.
+            // The refiner returned the target assignment unchanged. The group tracks which members' assigned tasks are
+            // their target assignment, so no member has to be compared.
             return !group.allMembersOnTargetAssignment();
         }
         for (final StreamsGroupMember member : group.members().values()) {

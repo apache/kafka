@@ -83,8 +83,10 @@ import java.util.concurrent.TimeUnit;
  *     the default ratio of that interval (60 s) to {@code group.streams.heartbeat.interval.ms} (5 s). The members
  *     report in different rounds, like clients whose timers are not aligned. A member reports no offsets for an
  *     active task it processes, so without standby replicas the report is empty.</li>
- *     <li>{@code replayGroupRecords}: replaying all records that built the stable group into a new coordinator, as
- *     when the coordinator loads the group.</li>
+ *     <li>{@code replayGroupRecords}: the in-memory replay of all records that built the stable group into a new
+ *     coordinator shard. A real load also reads and deserializes the records from the log, and then runs
+ *     {@code onLoaded}. {@link GroupCoordinatorShardLoadingBenchmark} measures reading and replaying records through
+ *     the coordinator loader, for offset commit records.</li>
  * </ul>
  * The group is built through the coordinator itself: every member joins with a heartbeat, the initial rebalance
  * computes the target assignment for all of them at once, and the members heartbeat, acknowledging the tasks they are

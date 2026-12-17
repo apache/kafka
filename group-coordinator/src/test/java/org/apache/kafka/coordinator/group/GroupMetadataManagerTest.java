@@ -24146,9 +24146,9 @@ public class GroupMetadataManagerTest {
         assertEquals(12, group.groupEpoch());
         assertEquals(
             mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks("subtopology1", 0, 1, 2)),
-            group.refinedAssignment(12).get(memberA)
+            group.refinedAssignment(12, group.targetAssignment()).get(memberA)
         );
-        assertEquals(TasksTuple.EMPTY, group.refinedAssignment(12).get(memberB));
+        assertEquals(TasksTuple.EMPTY, group.refinedAssignment(12, group.targetAssignment()).get(memberB));
     }
 
     /**

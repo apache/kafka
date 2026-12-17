@@ -735,9 +735,7 @@ public class StreamsGroup implements Group {
      * The given map is copied, so that the cached assignment is genuinely fixed for its epoch rather than tracking
      * whatever the caller hands over. An intermediate assignment that is the target assignment itself is cached with
      * {@link #setRefinedAssignmentToTargetAssignment} instead, which does not copy it. Only the map itself is copied --
-     * a {@link TasksTuple} already owns its task sets, so there is nothing else that could change underneath. The copy
-     * is free once the refiner returns a map it built itself, because {@link Map#copyOf} hands back an
-     * already-immutable map unchanged.
+     * a {@link TasksTuple} already owns its task sets, so there is nothing else that could change underneath.
      *
      * @param assignmentEpoch    The assignment epoch the intermediate assignment was derived for.
      * @param refinedAssignment  The intermediate assignment keyed by member ID.
@@ -757,7 +755,9 @@ public class StreamsGroup implements Group {
      * <p>
      * Within an assignment epoch, the target assignment only changes when a static member replaces another, which
      * relabels the replaced member's target assignment the same way {@link #relabelRefinedAssignment} relabels a cached
-     * copy, and when a member is removed, whose intermediate assignment is then no longer read.
+     * copy, and when a member is removed, which {@link #removeMember} removes from the target assignment and from a
+     * cached copy alike. A member that rejoins with the removed member's ID within the epoch therefore gets an empty
+     * intermediate assignment either way.
      *
      * @param assignmentEpoch The assignment epoch whose intermediate assignment is its target assignment.
      */
@@ -813,7 +813,7 @@ public class StreamsGroup implements Group {
         final Map<String, TasksTuple> remaining = new HashMap<>(cached.assignment());
         remaining.remove(memberId);
         this.refinedAssignment.set(
-            new RefinedAssignment(cached.assignmentEpoch(), Collections.unmodifiableMap(remaining))
+            new RefinedAssignment(cached.assignmentEpoch(), Collections.unmodifiableMap(remaining), cached.isTargetAssignment())
         );
     }
 
