@@ -21,6 +21,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.MockShareConsumer;
 import org.apache.kafka.clients.consumer.ShareConsumer;
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Utils;
@@ -39,9 +40,11 @@ import java.nio.file.Path;
 import java.text.SimpleDateFormat;
 import java.time.Duration;
 import java.util.Properties;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ShareConsumerPerformanceTest {
@@ -298,6 +301,50 @@ public class ShareConsumerPerformanceTest {
             assertEquals("30", lines[1].split(",\\s")[5]);
         });
         assertTrue(Utils.isBlank(err), "Should be no stderr message, but was \"" + err + "\"");
+    }
+
+    @Test
+    public void testFailureOfLaterShareConsumerStopsTheOthers() {
+        // Share consumer 1 gets no records and MockTime never moves, so it never stops by itself.
+        // Share consumer 2 fails at its first poll. The tool must stop share consumer 1 and exit 1
+        // instead of waiting for it.
+        MockTime time = new MockTime();
+        String[] args = new String[]{
+            "--bootstrap-server", "localhost:9092",
+            "--topic", "test",
+            "--num-records", "1",
+            "--threads", "2"
+        };
+
+        AtomicInteger created = new AtomicInteger();
+        Function<Properties, ShareConsumer<byte[], byte[]>> shareConsumerCreator = properties -> {
+            if (created.getAndIncrement() == 0) {
+                return new MockShareConsumer<>() {
+                    @Override
+                    public synchronized ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
+                        // Sleeps so that this poll loop does not spin, and so that it can be interrupted.
+                        try {
+                            Thread.sleep(1);
+                        } catch (InterruptedException e) {
+                            throw new InterruptException(e);
+                        }
+                        return super.poll(timeout);
+                    }
+                };
+            }
+            return new MockShareConsumer<>() {
+                @Override
+                public synchronized ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
+                    throw new KafkaException("share consumer 2 failed");
+                }
+            };
+        };
+
+        String err = ToolsTestUtils.captureStandardErr(() -> assertTimeoutPreemptively(Duration.ofSeconds(30),
+            () -> ShareConsumerPerformance.run(args, shareConsumerCreator, time)));
+        assertTrue(exitProcedure.hasExited());
+        assertEquals(1, exitProcedure.statusCode());
+        assertTrue(err.contains("share consumer 2 failed"), "Expected the failure of share consumer 2, but was \"" + err + "\"");
     }
 
     private void testHeaderMatchContent(int expectedOutputLineCount, Runnable runnable) {

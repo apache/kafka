@@ -44,12 +44,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 
 import joptsimple.OptionException;
 import joptsimple.OptionSpec;
@@ -132,7 +131,7 @@ public class ShareConsumerPerformance {
                                 AtomicLong totalBytesRead,
                                 long startMs,
                                 List<String> clientIds,
-                                Time time) throws ExecutionException, InterruptedException {
+                                Time time) {
         long numRecords = options.numRecords();
         long recordFetchTimeoutMs = options.recordFetchTimeoutMs();
         shareConsumers.forEach(shareConsumer -> shareConsumer.subscribe(options.topic()));
@@ -143,32 +142,23 @@ public class ShareConsumerPerformance {
         List<ShareConsumerConsumption> shareConsumersConsumptionDetails = new ArrayList<>();
 
 
-        ExecutorService executorService = Executors.newFixedThreadPool(shareConsumers.size());
-        List<Future<?>> futures = new ArrayList<>();
-        for (int i = 0; i < shareConsumers.size(); i++) {
-            final int index = i;
-            ShareConsumerConsumption shareConsumerConsumption = new ShareConsumerConsumption(0, 0);
-            futures.add(executorService.submit(() -> {
-                try {
-                    consumeRecordsForSingleShareConsumer(shareConsumers.get(index), recordsRead, bytesRead, options,
-                        shareConsumerConsumption, index + 1, time);
-                } catch (InterruptedException e) {
-                    throw new RuntimeException(e);
-                }
-            }));
-            shareConsumersConsumptionDetails.add(shareConsumerConsumption);
-        }
-        executorService.shutdown();
-
-        // Each task stops by itself once it reads numRecords or gets no records for recordFetchTimeoutMs,
-        // so wait for all of them without a total time limit.
+        shareConsumers.forEach(c -> shareConsumersConsumptionDetails.add(new ShareConsumerConsumption(0, 0)));
+        var executor = Executors.newFixedThreadPool(shareConsumers.size());
         try {
-            for (Future<?> future : futures) {
-                future.get();
-            }
+            var futures = IntStream.range(0, shareConsumers.size())
+                    .mapToObj(index -> CompletableFuture.runAsync(() -> consumeRecordsForSingleShareConsumer(shareConsumers.get(index),
+                            recordsRead, bytesRead, options, shareConsumersConsumptionDetails.get(index), index + 1, time), executor))
+                    .toList();
+            // join() waits in submission order, so a failed task would be seen only after the tasks submitted
+            // before it finish. Fail "all" as soon as any task fails instead.
+            var all = CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new));
+            futures.forEach(future -> future.whenComplete((ignored, e) -> {
+                if (e != null)
+                    all.completeExceptionally(e);
+            }));
+            all.join();
         } finally {
-            // Stops the other tasks if one of them failed.
-            executorService.shutdownNow();
+            executor.shutdownNow();
         }
 
         if (options.showShareConsumerStats()) {
@@ -197,7 +187,7 @@ public class ShareConsumerPerformance {
                                                               ShareConsumerPerfOptions options,
                                                               ShareConsumerConsumption shareConsumerConsumption,
                                                               int index,
-                                                              Time time) throws InterruptedException {
+                                                              Time time) {
         SimpleDateFormat dateFormat = options.dateFormat();
         long currentTimeMs = time.milliseconds();
         long lastConsumedTimeMs = currentTimeMs;
