@@ -2017,10 +2017,8 @@ public final class Worker {
             if (groupProtocol != null && GroupProtocol.CONSUMER.name().equalsIgnoreCase(groupProtocol.toString())) {
                 log.warn("Sink task {} uses group.protocol=CONSUMER, which has not been fully tested for production use with Kafka Connect.", id);
             }
-            Object autoOffsetReset = consumerProps.get(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG);
-            AutoOffsetResetStrategy autoOffsetResetStrategy = autoOffsetReset != null
-                    ? AutoOffsetResetStrategy.fromString(autoOffsetReset.toString().trim())
-                    : AutoOffsetResetStrategy.EARLIEST;
+            AutoOffsetResetStrategy autoOffsetResetStrategy = AutoOffsetResetStrategy.fromString(
+                    new ConsumerConfig(consumerProps).getString(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG));
             KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(consumerProps);
 
             return new WorkerSinkTask(id, (SinkTask) task, statusListener, initialState, config, configState, metrics, keyConverterPlugin,
