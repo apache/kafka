@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.streams.processor.internals;
 
+import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.streams.processor.StateStore;
 import org.apache.kafka.streams.processor.internals.AbstractReadWriteDecorator.KeyValueStoreReadWriteDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadWriteDecorator.SessionStoreReadWriteDecorator;
@@ -25,6 +26,7 @@ import org.apache.kafka.streams.processor.internals.AbstractReadWriteDecorator.T
 import org.apache.kafka.streams.processor.internals.AbstractReadWriteDecorator.TimestampedWindowStoreReadWriteDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadWriteDecorator.TimestampedWindowStoreWithHeadersReadWriteDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadWriteDecorator.VersionedKeyValueStoreReadWriteDecorator;
+import org.apache.kafka.streams.processor.internals.AbstractReadWriteDecorator.VersionedKeyValueStoreWithHeadersReadWriteDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadWriteDecorator.WindowStoreReadWriteDecorator;
 import org.apache.kafka.streams.state.KeyValueStore;
 import org.apache.kafka.streams.state.SessionStore;
@@ -33,7 +35,10 @@ import org.apache.kafka.streams.state.TimestampedKeyValueStore;
 import org.apache.kafka.streams.state.TimestampedKeyValueStoreWithHeaders;
 import org.apache.kafka.streams.state.TimestampedWindowStore;
 import org.apache.kafka.streams.state.TimestampedWindowStoreWithHeaders;
+import org.apache.kafka.streams.state.ValueTimestampHeaders;
 import org.apache.kafka.streams.state.VersionedKeyValueStore;
+import org.apache.kafka.streams.state.VersionedKeyValueStoreWithHeaders;
+import org.apache.kafka.streams.state.VersionedRecordWithHeaders;
 import org.apache.kafka.streams.state.WindowStore;
 
 import org.junit.jupiter.api.Test;
@@ -48,6 +53,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 public class AbstractReadWriteDecoratorTest {
 
@@ -58,6 +64,7 @@ public class AbstractReadWriteDecoratorTest {
         return Stream.of(
             Arguments.of(TimestampedKeyValueStoreWithHeaders.class, TimestampedKeyValueStoreReadWriteDecoratorWithHeaders.class),
             Arguments.of(TimestampedKeyValueStore.class, TimestampedKeyValueStoreReadWriteDecorator.class),
+            Arguments.of(VersionedKeyValueStoreWithHeaders.class, VersionedKeyValueStoreWithHeadersReadWriteDecorator.class),
             Arguments.of(VersionedKeyValueStore.class, VersionedKeyValueStoreReadWriteDecorator.class),
             Arguments.of(KeyValueStore.class, KeyValueStoreReadWriteDecorator.class),
             Arguments.of(TimestampedWindowStoreWithHeaders.class, TimestampedWindowStoreWithHeadersReadWriteDecorator.class),
@@ -79,6 +86,26 @@ public class AbstractReadWriteDecoratorTest {
     public void shouldReturnUnknownStoreTypeUnwrapped() {
         final StateStore store = mock(StateStore.class);
         assertSame(store, wrapWithReadWriteStore(store));
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    public void shouldDelegateVersionedKeyValueStoreWithHeadersOperations() {
+        final VersionedKeyValueStoreWithHeaders<String, String> inner = mock(VersionedKeyValueStoreWithHeaders.class);
+        final ValueTimestampHeaders<String> value = ValueTimestampHeaders.make("v", 10L, new RecordHeaders());
+        final VersionedRecordWithHeaders<String> record = new VersionedRecordWithHeaders<>("v", 10L, new RecordHeaders());
+        when(inner.put("k", value)).thenReturn(20L);
+        when(inner.get("k")).thenReturn(record);
+        when(inner.get("k", 15L)).thenReturn(record);
+        when(inner.delete("k", 30L)).thenReturn(record);
+
+        final VersionedKeyValueStoreWithHeaders<String, String> store =
+            (VersionedKeyValueStoreWithHeaders<String, String>) wrapWithReadWriteStore(inner);
+
+        assertEquals(20L, store.put("k", value));
+        assertSame(record, store.get("k"));
+        assertSame(record, store.get("k", 15L));
+        assertSame(record, store.delete("k", 30L));
     }
 
     // init/close are covered by ProcessorContextImplTest's local*StoreShouldNotAllowInitOrClose tests;

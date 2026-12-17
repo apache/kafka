@@ -30,6 +30,7 @@ import org.apache.kafka.streams.state.internals.RocksDBKeyValueHeadersBytesStore
 import org.apache.kafka.streams.state.internals.RocksDbSessionBytesStoreSupplier;
 import org.apache.kafka.streams.state.internals.RocksDbSessionHeadersBytesStoreSupplier;
 import org.apache.kafka.streams.state.internals.RocksDbVersionedKeyValueBytesStoreSupplier;
+import org.apache.kafka.streams.state.internals.RocksDbVersionedKeyValueHeadersBytesStoreSupplier;
 import org.apache.kafka.streams.state.internals.RocksDbWindowBytesStoreSupplier;
 import org.apache.kafka.streams.state.internals.RocksDbWindowHeadersBytesStoreSupplier;
 import org.apache.kafka.streams.state.internals.SessionStoreBuilder;
@@ -39,6 +40,7 @@ import org.apache.kafka.streams.state.internals.TimestampedKeyValueStoreBuilderW
 import org.apache.kafka.streams.state.internals.TimestampedWindowStoreBuilder;
 import org.apache.kafka.streams.state.internals.TimestampedWindowStoreWithHeadersBuilder;
 import org.apache.kafka.streams.state.internals.VersionedKeyValueStoreBuilder;
+import org.apache.kafka.streams.state.internals.VersionedKeyValueStoreWithHeadersBuilder;
 import org.apache.kafka.streams.state.internals.WindowStoreBuilder;
 
 import java.time.Duration;
@@ -229,6 +231,90 @@ public final class Stores {
             throw new IllegalArgumentException("segmentInterval cannot be zero or negative");
         }
         return new RocksDbVersionedKeyValueBytesStoreSupplier(name, historyRetentionMs, segmentIntervalMs);
+    }
+
+    /**
+     * Create a persistent versioned key-value store {@link VersionedBytesStoreSupplier}
+     * that stores record headers along with each record version.
+     * <p>
+     * This store supplier can be passed into a
+     * {@link #versionedKeyValueStoreWithHeadersBuilder(VersionedBytesStoreSupplier, Serde, Serde)}
+     * to build a {@link VersionedKeyValueStoreWithHeaders}.
+     * <p>
+     * Note that it is not safe to change the value of {@code historyRetention} between
+     * application restarts without clearing local state from application instances,
+     * as this may cause incorrect values to be read from the state store if it impacts
+     * the underlying storage format.
+     *
+     * @param name             name of the store (cannot be {@code null})
+     * @param historyRetention length of time that old record versions are available for query
+     *                         (cannot be negative). If a timestamp bound provided to
+     *                         {@link VersionedKeyValueStoreWithHeaders#get(Object, long)} is older than this
+     *                         specified history retention, then the get operation will not return data.
+     *                         This parameter also determines the "grace period" after which
+     *                         out-of-order writes will no longer be accepted.
+     * @return an instance of {@link VersionedBytesStoreSupplier}
+     * @throws IllegalArgumentException if {@code historyRetention} can't be represented as {@code long milliseconds}
+     */
+    public static VersionedBytesStoreSupplier persistentVersionedKeyValueStoreWithHeaders(
+        final String name,
+        final Duration historyRetention
+    ) {
+        Objects.requireNonNull(name, "name cannot be null");
+        final String hrMsgPrefix = prepareMillisCheckFailMsgPrefix(historyRetention, "historyRetention");
+        final long historyRetentionMs = validateMillisecondDuration(historyRetention, hrMsgPrefix);
+        if (historyRetentionMs < 0L) {
+            throw new IllegalArgumentException("historyRetention cannot be negative");
+        }
+        return new RocksDbVersionedKeyValueHeadersBytesStoreSupplier(name, historyRetentionMs);
+    }
+
+    /**
+     * Create a persistent versioned key-value store {@link VersionedBytesStoreSupplier}
+     * that stores record headers along with each record version.
+     * <p>
+     * This store supplier can be passed into a
+     * {@link #versionedKeyValueStoreWithHeadersBuilder(VersionedBytesStoreSupplier, Serde, Serde)}
+     * to build a {@link VersionedKeyValueStoreWithHeaders}.
+     * <p>
+     * Note that it is not safe to change the value of {@code segmentInterval} between
+     * application restarts without clearing local state from application instances,
+     * as this may cause incorrect values to be read from the state store otherwise.
+     *
+     * @param name             name of the store (cannot be {@code null})
+     * @param historyRetention length of time that old record versions are available for query
+     *                         (cannot be negative). If a timestamp bound provided to
+     *                         {@link VersionedKeyValueStoreWithHeaders#get(Object, long)} is older than this
+     *                         specified history retention, then the get operation will not return data.
+     *                         This parameter also determines the "grace period" after which
+     *                         out-of-order writes will no longer be accepted.
+     * @param segmentInterval  size of segments for storing old record versions (must be positive). Old record versions
+     *                         for the same key in a single segment are stored (updated and accessed) together.
+     *                         The only impact of this parameter is performance. If segments are large
+     *                         and a workload results in many record versions for the same key being collected
+     *                         in a single segment, performance may degrade as a result. On the other hand,
+     *                         historical reads (which access older segments) and out-of-order writes may
+     *                         slow down if there are too many segments.
+     * @return an instance of {@link VersionedBytesStoreSupplier}
+     * @throws IllegalArgumentException if {@code historyRetention} or {@code segmentInterval} can't be represented as {@code long milliseconds}
+     */
+    public static VersionedBytesStoreSupplier persistentVersionedKeyValueStoreWithHeaders(
+        final String name,
+        final Duration historyRetention,
+        final Duration segmentInterval
+    ) {
+        Objects.requireNonNull(name, "name cannot be null");
+        final String hrMsgPrefix = prepareMillisCheckFailMsgPrefix(historyRetention, "historyRetention");
+        final long historyRetentionMs = validateMillisecondDuration(historyRetention, hrMsgPrefix);
+        if (historyRetentionMs < 0L) {
+            throw new IllegalArgumentException("historyRetention cannot be negative");
+        }
+        final String siMsgPrefix = prepareMillisCheckFailMsgPrefix(segmentInterval, "segmentInterval");
+        final long segmentIntervalMs = validateMillisecondDuration(segmentInterval, siMsgPrefix);
+        if (segmentIntervalMs < 1L) {
+            throw new IllegalArgumentException("segmentInterval cannot be zero or negative");
+        }
+        return new RocksDbVersionedKeyValueHeadersBytesStoreSupplier(name, historyRetentionMs, segmentIntervalMs);
     }
 
     /**
@@ -626,6 +712,27 @@ public final class Stores {
     ) {
         Objects.requireNonNull(supplier, "supplier cannot be null");
         return new VersionedKeyValueStoreBuilder<>(supplier, keySerde, valueSerde, Time.SYSTEM);
+    }
+
+    /**
+     * Creates a {@link StoreBuilder} that can be used to build a {@link VersionedKeyValueStoreWithHeaders}.
+     *
+     * @param supplier   a {@link VersionedBytesStoreSupplier} whose store keeps record headers, such as one from
+     *                   {@link #persistentVersionedKeyValueStoreWithHeaders(String, Duration)} (cannot be {@code null})
+     * @param keySerde   the key serde to use
+     * @param valueSerde the value serde to use; if the serialized bytes is {@code null} for put operations,
+     *                   it is treated as a deletion
+     * @param <K>        key type
+     * @param <V>        value type
+     * @return an instance of a {@link StoreBuilder} that can build a {@link VersionedKeyValueStoreWithHeaders}
+     */
+    public static <K, V> StoreBuilder<VersionedKeyValueStoreWithHeaders<K, V>> versionedKeyValueStoreWithHeadersBuilder(
+        final VersionedBytesStoreSupplier supplier,
+        final Serde<K> keySerde,
+        final Serde<V> valueSerde
+    ) {
+        Objects.requireNonNull(supplier, "supplier cannot be null");
+        return new VersionedKeyValueStoreWithHeadersBuilder<>(supplier, keySerde, valueSerde, Time.SYSTEM);
     }
 
     /**
