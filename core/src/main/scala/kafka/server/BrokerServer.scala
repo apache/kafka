@@ -204,7 +204,7 @@ class BrokerServer(
 
       info("Starting broker")
 
-      val clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin()
+      val clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin(time)
 
       config.dynamicConfig.initialize(Some(clientTelemetryExporterPlugin))
       QuotaConfig.BROKER_QUOTA_CONFIGS.asScala.foreach { configName =>
