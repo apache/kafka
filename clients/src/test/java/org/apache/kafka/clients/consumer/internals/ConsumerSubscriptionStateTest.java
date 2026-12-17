@@ -621,8 +621,8 @@ public class ConsumerSubscriptionStateTest {
 
     @Test
     public void testSubscribeWithoutListenerKeepsSetterListenerThatOverrodeDeprecatedSubscribe() {
-        RebalanceListener subscribeListener = mock(RebalanceListener.class);
-        RebalanceListener setterListener = mock(RebalanceListener.class);
+        var subscribeListener = mock(RebalanceListener.class);
+        var setterListener = mock(RebalanceListener.class);
         state.setRebalanceListenerFromSubscribe(subscribeListener, consumer);
         state.setRebalanceListener(setterListener, consumer);
         state.setRebalanceListenerFromSubscribe(null, consumer);
