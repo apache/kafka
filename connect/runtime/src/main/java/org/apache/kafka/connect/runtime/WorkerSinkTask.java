@@ -70,7 +70,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -162,7 +161,7 @@ class WorkerSinkTask extends WorkerTask<ConsumerRecord<byte[], byte[]>, SinkReco
         this.taskStopped = false;
         this.workerErrantRecordReporter = workerErrantRecordReporter;
         this.version = task.version();
-        this.autoOffsetResetStrategy = Objects.requireNonNull(autoOffsetResetStrategy, "autoOffsetResetStrategy must not be null");
+        this.autoOffsetResetStrategy = autoOffsetResetStrategy;
     }
 
     @Override
@@ -745,7 +744,7 @@ class WorkerSinkTask extends WorkerTask<ConsumerRecord<byte[], byte[]>, SinkReco
         Map<TopicPartition, OffsetAndMetadata> committed = consumer.committed(Set.copyOf(partitions));
         Duration resetDuration = autoOffsetResetStrategy.duration().orElseThrow();
         long nowMs = time.milliseconds();
-        long targetTimestamp = nowMs <= 0L || resetDuration.compareTo(Duration.ofMillis(nowMs)) >= 0
+        long targetTimestamp = resetDuration.compareTo(Duration.ofMillis(nowMs)) >= 0
                 ? 0L
                 : nowMs - resetDuration.toMillis();
 

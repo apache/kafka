@@ -151,6 +151,7 @@ public class WorkerSinkTaskTest {
     private final ConnectorTaskId taskId = new ConnectorTaskId("job", 0);
     private final ConnectorTaskId taskId1 = new ConnectorTaskId("job", 1);
     private final TargetState initialState = TargetState.STARTED;
+    private AutoOffsetResetStrategy autoOffsetResetStrategy = AutoOffsetResetStrategy.EARLIEST;
     private MockTime time;
     private WorkerSinkTask workerTask;
     @Mock
@@ -198,14 +199,7 @@ public class WorkerSinkTaskTest {
     }
 
     private void createTask(TargetState initialState) {
-        createTask(initialState, AutoOffsetResetStrategy.EARLIEST);
-    }
-
-    private void createTask(TargetState initialState, AutoOffsetResetStrategy autoOffsetResetStrategy) {
-        createTask(taskId, sinkTask, statusListener, initialState, workerConfig, metrics,
-                keyConverter, valueConverter, errorHandlingMetrics, headerConverter,
-                transformationChain, consumer, pluginLoader, time,
-                RetryWithToleranceOperatorTest.noneOperator(), statusBackingStore, List::of, autoOffsetResetStrategy);
+        createTask(initialState, keyConverter, valueConverter, headerConverter);
     }
 
     private void createTask(TargetState initialState, TransformationChain<ConsumerRecord<byte[], byte[]>, SinkRecord> transformationChain, RetryWithToleranceOperator<ConsumerRecord<byte[], byte[]>> toleranceOperator) {
@@ -234,21 +228,6 @@ public class WorkerSinkTaskTest {
                             RetryWithToleranceOperator<ConsumerRecord<byte[], byte[]>> retryWithToleranceOperator,
                             StatusBackingStore statusBackingStore,
                             Supplier<List<ErrorReporter<ConsumerRecord<byte[], byte[]>>>> errorReportersSupplier) {
-        createTask(taskId, task, statusListener, initialState, workerConfig, connectMetrics,
-                keyConverter, valueConverter, errorMetrics, headerConverter, transformationChain,
-                consumer, loader, time, retryWithToleranceOperator, statusBackingStore,
-                errorReportersSupplier, AutoOffsetResetStrategy.EARLIEST);
-    }
-
-    private void createTask(ConnectorTaskId taskId, SinkTask task, TaskStatus.Listener statusListener, TargetState initialState,
-                            WorkerConfig workerConfig, ConnectMetrics connectMetrics, Converter keyConverter, Converter valueConverter,
-                            ErrorHandlingMetrics errorMetrics, HeaderConverter headerConverter,
-                            TransformationChain<ConsumerRecord<byte[], byte[]>, SinkRecord> transformationChain,
-                            Consumer<byte[], byte[]> consumer, ClassLoader loader, Time time,
-                            RetryWithToleranceOperator<ConsumerRecord<byte[], byte[]>> retryWithToleranceOperator,
-                            StatusBackingStore statusBackingStore,
-                            Supplier<List<ErrorReporter<ConsumerRecord<byte[], byte[]>>>> errorReportersSupplier,
-                            AutoOffsetResetStrategy autoOffsetResetStrategy) {
         Plugin<Converter> keyConverterPlugin = connectMetrics.wrap(keyConverter, taskId, true);
         Plugin<Converter> valueConverterPlugin = connectMetrics.wrap(valueConverter, taskId, false);
         Plugin<HeaderConverter> headerConverterPlugin = connectMetrics.wrap(headerConverter, taskId);
@@ -268,7 +247,8 @@ public class WorkerSinkTaskTest {
 
     @Test
     public void testByDurationNoMatchingRecordSeeksToEnd() {
-        createTask(initialState, AutoOffsetResetStrategy.fromString("by_duration:PT15M"));
+        autoOffsetResetStrategy = AutoOffsetResetStrategy.fromString("by_duration:PT15M");
+        createTask(initialState);
         long nowMs = time.milliseconds();
         long expectedTargetMs = nowMs - Duration.ofMinutes(15).toMillis();
 
@@ -306,7 +286,8 @@ public class WorkerSinkTaskTest {
 
     @Test
     public void testByDurationMatchingRecordSeeksToMatchedOffset() {
-        createTask(initialState, AutoOffsetResetStrategy.fromString("by_duration:PT15M"));
+        autoOffsetResetStrategy = AutoOffsetResetStrategy.fromString("by_duration:PT15M");
+        createTask(initialState);
         long nowMs = time.milliseconds();
         long expectedTargetMs = nowMs - Duration.ofMinutes(15).toMillis();
 
@@ -345,7 +326,8 @@ public class WorkerSinkTaskTest {
 
     @Test
     public void testByDurationWithCommittedOffsetsSkipsOffsetsForTimes() {
-        createTask(initialState, AutoOffsetResetStrategy.fromString("by_duration:PT15M"));
+        autoOffsetResetStrategy = AutoOffsetResetStrategy.fromString("by_duration:PT15M");
+        createTask(initialState);
 
         when(consumer.committed(INITIAL_ASSIGNMENT)).thenReturn(Map.of(
                 TOPIC_PARTITION, new OffsetAndMetadata(FIRST_OFFSET),
@@ -367,7 +349,8 @@ public class WorkerSinkTaskTest {
 
     @Test
     public void testByDurationExtremeDurationClampsTimestampToZero() {
-        createTask(initialState, AutoOffsetResetStrategy.fromString("by_duration:P999999999999D"));
+        autoOffsetResetStrategy = AutoOffsetResetStrategy.fromString("by_duration:P999999999999D");
+        createTask(initialState);
 
         Map<TopicPartition, OffsetAndMetadata> noCommitted = new HashMap<>();
         noCommitted.put(TOPIC_PARTITION, null);
