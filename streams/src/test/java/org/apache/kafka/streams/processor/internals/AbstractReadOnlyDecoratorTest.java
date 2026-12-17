@@ -19,9 +19,11 @@ package org.apache.kafka.streams.processor.internals;
 import org.apache.kafka.streams.processor.StateStore;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.KeyValueStoreReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.SessionStoreReadOnlyDecorator;
+import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.SessionStoreWithHeadersReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.TimestampedKeyValueStoreReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.TimestampedKeyValueStoreReadOnlyDecoratorWithHeaders;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.TimestampedWindowStoreReadOnlyDecorator;
+import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.TimestampedWindowStoreWithHeadersReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.VersionedKeyValueStoreReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.WindowStoreReadOnlyDecorator;
 import org.apache.kafka.streams.state.KeyValueStore;
@@ -43,7 +45,7 @@ import java.util.stream.Stream;
 
 import static org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.getReadOnlyStore;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
@@ -53,14 +55,18 @@ public class AbstractReadOnlyDecoratorTest {
     // Dispatch tests pin getReadOnlyStore to the exact decorator per store type. Because the
     // *WithHeaders interfaces extend their base store interface, a reordered/removed instanceof check
     // would silently fall through to the base decorator; asserting the exact class catches that.
+    // The instance-of check guards the other half: a decorator that stops implementing the store
+    // interface it wraps makes callers casting to that interface fail with ClassCastException.
     private static Stream<Arguments> storeTypes() {
         return Stream.of(
             Arguments.of(TimestampedKeyValueStoreWithHeaders.class, TimestampedKeyValueStoreReadOnlyDecoratorWithHeaders.class),
             Arguments.of(TimestampedKeyValueStore.class, TimestampedKeyValueStoreReadOnlyDecorator.class),
             Arguments.of(VersionedKeyValueStore.class, VersionedKeyValueStoreReadOnlyDecorator.class),
             Arguments.of(KeyValueStore.class, KeyValueStoreReadOnlyDecorator.class),
+            Arguments.of(TimestampedWindowStoreWithHeaders.class, TimestampedWindowStoreWithHeadersReadOnlyDecorator.class),
             Arguments.of(TimestampedWindowStore.class, TimestampedWindowStoreReadOnlyDecorator.class),
             Arguments.of(WindowStore.class, WindowStoreReadOnlyDecorator.class),
+            Arguments.of(SessionStoreWithHeaders.class, SessionStoreWithHeadersReadOnlyDecorator.class),
             Arguments.of(SessionStore.class, SessionStoreReadOnlyDecorator.class)
         );
     }
@@ -69,27 +75,9 @@ public class AbstractReadOnlyDecoratorTest {
     @MethodSource("storeTypes")
     public void shouldWrapWithMatchingDecorator(final Class<? extends StateStore> storeType,
                                                 final Class<? extends StateStore> expectedDecorator) {
-        assertEquals(expectedDecorator, getReadOnlyStore(mock(storeType)).getClass());
-    }
-
-    // Pins a known gap, not intended behavior: unlike wrapWithReadWriteStore, getReadOnlyStore has no
-    // branch for the window/session headers stores, so a global store of either type falls through to
-    // the base decorator, which does not implement the headers interface. KAFKA-21521 adds the missing
-    // read-only headers decorators; once it lands, move these cases into storeTypes() above.
-    private static Stream<Arguments> headersStoreTypesWithoutReadOnlyDecorator() {
-        return Stream.of(
-            Arguments.of(TimestampedWindowStoreWithHeaders.class, WindowStoreReadOnlyDecorator.class),
-            Arguments.of(SessionStoreWithHeaders.class, SessionStoreReadOnlyDecorator.class)
-        );
-    }
-
-    @ParameterizedTest(name = "{0} -> {1}")
-    @MethodSource("headersStoreTypesWithoutReadOnlyDecorator")
-    public void shouldFallBackToBaseDecoratorForHeadersStore(final Class<? extends StateStore> storeType,
-                                                             final Class<? extends StateStore> expectedDecorator) {
         final StateStore decorated = getReadOnlyStore(mock(storeType));
         assertEquals(expectedDecorator, decorated.getClass());
-        assertFalse(storeType.isInstance(decorated));
+        assertInstanceOf(storeType, decorated);
     }
 
     @Test

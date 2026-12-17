@@ -49,7 +49,9 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
         @ClusterConfigProperty(id = 0, key = "broker.rack", value = "rack0"),
         @ClusterConfigProperty(id = 1, key = "broker.rack", value = "rack1"),
         @ClusterConfigProperty(id = 2, key = "broker.rack", value = "rack2"),
-        @ClusterConfigProperty(key = GroupCoordinatorConfig.SHARE_GROUP_ASSIGNORS_CONFIG, value = "org.apache.kafka.clients.consumer.RackAwareTestAssignor")
+        @ClusterConfigProperty(key = GroupCoordinatorConfig.SHARE_GROUP_ASSIGNORS_CONFIG, value = "org.apache.kafka.clients.consumer.RackAwareTestAssignor"),
+        @ClusterConfigProperty(key = GroupCoordinatorConfig.SHARE_GROUP_HEARTBEAT_INTERVAL_MS_CONFIG, value = "1000"),
+        @ClusterConfigProperty(key = GroupCoordinatorConfig.SHARE_GROUP_MIN_HEARTBEAT_INTERVAL_MS_CONFIG, value = "1000")
     }
 )
 public class ShareConsumerRackAwareTest {

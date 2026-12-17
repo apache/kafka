@@ -21,6 +21,7 @@ import kafka.network.{DataPlaneAcceptor, SocketServer}
 import kafka.utils.TestUtils
 import org.apache.kafka.common.acl.{AclBinding, AclBindingFilter}
 import org.apache.kafka.common.config.{ConfigException, SslConfigs}
+import org.apache.kafka.common.config.internals.BrokerSecurityConfigs
 import org.apache.kafka.common.internals.Plugin
 import org.apache.kafka.common.metrics.{JmxReporter, KafkaMetric, Metrics, MetricsReporter}
 import org.apache.kafka.common.network.ListenerName
@@ -31,7 +32,7 @@ import org.apache.kafka.network.{SocketServerConfigs, SocketServer => JSocketSer
 import org.apache.kafka.raft.{KRaftConfigs, QuorumConfig}
 import org.apache.kafka.server.DynamicThreadPool
 import org.apache.kafka.server.authorizer._
-import org.apache.kafka.server.config.{ReplicationConfigs, ServerConfigs, ServerLogConfigs}
+import org.apache.kafka.server.config.{AbstractKafkaConfig, BrokerReconfigurable, DynamicRemoteLogConfig, ReplicationConfigs, ServerConfigs, ServerLogConfigs}
 import org.apache.kafka.server.log.remote.storage.{RemoteLogManager, RemoteLogManagerConfig}
 import org.apache.kafka.server.metrics.{ClientTelemetryExporterPlugin, KafkaYammerMetrics, MetricConfigs}
 import org.apache.kafka.server.quota.QuotaFactory
@@ -193,13 +194,10 @@ class DynamicBrokerConfigTest {
     assertEquals(RemoteLogManagerConfig.DEFAULT_REMOTE_LOG_READER_THREADS, config.remoteLogManagerConfig.remoteLogReaderThreads())
     assertEquals(RemoteLogManagerConfig.DEFAULT_REMOTE_LOG_MANAGER_FOLLOWER_THREAD_POOL_SIZE, config.remoteLogManagerConfig.remoteLogManagerFollowerThreadPoolSize())
 
-    val serverMock = mock(classOf[KafkaBroker])
     val remoteLogManager = mock(classOf[RemoteLogManager])
-    when(serverMock.config).thenReturn(config)
-    when(serverMock.remoteLogManagerOpt).thenReturn(Some(remoteLogManager))
 
     config.dynamicConfig.initialize(None)
-    config.dynamicConfig.addBrokerReconfigurable(new DynamicRemoteLogConfig(serverMock))
+    config.dynamicConfig.addBrokerReconfigurable(new DynamicRemoteLogConfig(() => config, Optional.of(remoteLogManager)))
 
     // Test dynamic update with valid values
     val props = new Properties()
@@ -236,13 +234,10 @@ class DynamicBrokerConfigTest {
     val origProps = TestUtils.createBrokerConfig(0, port = 8181)
     val config = KafkaConfig(origProps)
 
-    val serverMock = mock(classOf[KafkaBroker])
     val remoteLogManager = mock(classOf[RemoteLogManager])
-    when(serverMock.config).thenReturn(config)
-    when(serverMock.remoteLogManagerOpt).thenReturn(Some(remoteLogManager))
 
     config.dynamicConfig.initialize(None)
-    config.dynamicConfig.addBrokerReconfigurable(new DynamicRemoteLogConfig(serverMock))
+    config.dynamicConfig.addBrokerReconfigurable(new DynamicRemoteLogConfig(() => config, Optional.of(remoteLogManager)))
 
     // Test dynamic update with invalid values
     val props = new Properties()
@@ -279,13 +274,10 @@ class DynamicBrokerConfigTest {
     origProps.put(RemoteLogManagerConfig.REMOTE_LOG_MANAGER_THREAD_POOL_SIZE_PROP, "10")
     val config = KafkaConfig(origProps)
 
-    val serverMock = mock(classOf[KafkaBroker])
     val remoteLogManager = mock(classOf[RemoteLogManager])
-    when(serverMock.config).thenReturn(config)
-    when(serverMock.remoteLogManagerOpt).thenReturn(Some(remoteLogManager))
 
     config.dynamicConfig.initialize(None)
-    config.dynamicConfig.addBrokerReconfigurable(new DynamicRemoteLogConfig(serverMock))
+    config.dynamicConfig.addBrokerReconfigurable(new DynamicRemoteLogConfig(() => config, Optional.of(remoteLogManager)))
 
     val props = new Properties()
     props.put(RemoteLogManagerConfig.REMOTE_LOG_MANAGER_FOLLOWER_THREAD_POOL_SIZE_PROP, "2")
@@ -340,8 +332,8 @@ class DynamicBrokerConfigTest {
 
     val brokerReconfigurable = new BrokerReconfigurable {
       override def reconfigurableConfigs: util.Set[String] = util.Set.of(CleanerConfig.LOG_CLEANER_THREADS_PROP)
-      override def validateReconfiguration(newConfig: KafkaConfig): Unit = validateLogCleanerConfig(newConfig.originals)
-      override def reconfigure(oldConfig: KafkaConfig, newConfig: KafkaConfig): Unit = {}
+      override def validateReconfiguration(newConfig: AbstractKafkaConfig): Unit = validateLogCleanerConfig(newConfig.originals)
+      override def reconfigure(oldConfig: AbstractKafkaConfig, newConfig: AbstractKafkaConfig): Unit = {}
     }
     config.dynamicConfig.addBrokerReconfigurable(brokerReconfigurable)
     verifyConfigUpdateWithInvalidConfig(config, origProps, validProps, invalidProps)
@@ -365,8 +357,8 @@ class DynamicBrokerConfigTest {
 
     def createBrokerReconfigurable(configs: Set[String]) = new BrokerReconfigurable {
       override def reconfigurableConfigs: util.Set[String] = configs.asJava
-      override def validateReconfiguration(newConfig: KafkaConfig): Unit = {}
-      override def reconfigure(oldConfig: KafkaConfig, newConfig: KafkaConfig): Unit = {}
+      override def validateReconfiguration(newConfig: AbstractKafkaConfig): Unit = {}
+      override def reconfigure(oldConfig: AbstractKafkaConfig, newConfig: AbstractKafkaConfig): Unit = {}
     }
     assertThrows(classOf[IllegalArgumentException], () => config.dynamicConfig.addBrokerReconfigurable(createBrokerReconfigurable(invalidReconfigurableProps)))
     config.dynamicConfig.addBrokerReconfigurable(createBrokerReconfigurable(validReconfigurableProps))
@@ -407,6 +399,22 @@ class DynamicBrokerConfigTest {
     val listenerMaxConnectionsProp = s"listener.name.external.${SocketServerConfigs.MAX_CONNECTIONS_CONFIG}"
     verifyConfigUpdate(listenerMaxConnectionsProp, "10", perBrokerConfig = true, expectFailure = false)
     verifyConfigUpdate(listenerMaxConnectionsProp, "10", perBrokerConfig = false, expectFailure = false)
+  }
+
+  @Test
+  def testPostHandshakeLimitConfigs(): Unit = {
+    // The limits on TLS post-handshake messages are read by SslTransportLayer, not the SSL engine factory, so unlike
+    // the keystore and truststore configs in DYNAMIC_SECURITY_CONFIGS, and like max.connections, they can be updated
+    // without a listener prefix and at the default cluster level, as well as per listener.
+    val name = BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG
+    Seq(name, s"listener.name.external.$name").foreach { prop =>
+      verifyConfigUpdate(prop, "65536", perBrokerConfig = true, expectFailure = false)
+      verifyConfigUpdate(prop, "65536", perBrokerConfig = false, expectFailure = false)
+      verifyConfigUpdate(prop, "65535", perBrokerConfig = true, expectFailure = true)
+      verifyConfigUpdate(prop, "65535", perBrokerConfig = false, expectFailure = true)
+      verifyConfigUpdate(prop, "1048577", perBrokerConfig = true, expectFailure = true)
+      verifyConfigUpdate(prop, "1048577", perBrokerConfig = false, expectFailure = true)
+    }
   }
 
   @Test
@@ -474,6 +482,9 @@ class DynamicBrokerConfigTest {
     when(kafkaServer.config).thenReturn(oldConfig)
 
     props.put(SocketServerConfigs.LISTENERS_CONFIG, "PLAINTEXT://hostname:9092")
+    new DynamicListenerConfig(kafkaServer).validateReconfiguration(KafkaConfig(props))
+
+    props.put(s"listener.name.plaintext.${BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG}", "65536")
     new DynamicListenerConfig(kafkaServer).validateReconfiguration(KafkaConfig(props))
 
     // it is illegal to update non-reconfigurable configs of existent listeners
@@ -749,12 +760,9 @@ class DynamicBrokerConfigTest {
   def testDynamicRemoteFetchMaxWaitMsConfig(): Unit = {
     val props = TestUtils.createBrokerConfig(0, port = 8181)
     val config = KafkaConfig(props)
-    val kafkaBroker = mock(classOf[KafkaBroker])
-    when(kafkaBroker.config).thenReturn(config)
-    when(kafkaBroker.remoteLogManagerOpt).thenReturn(None)
     assertEquals(500, config.remoteLogManagerConfig.remoteFetchMaxWaitMs)
 
-    val dynamicRemoteLogConfig = new DynamicRemoteLogConfig(kafkaBroker)
+    val dynamicRemoteLogConfig = new DynamicRemoteLogConfig(() => config, Optional.empty())
     config.dynamicConfig.initialize(None)
     config.dynamicConfig.addBrokerReconfigurable(dynamicRemoteLogConfig)
 
@@ -783,13 +791,10 @@ class DynamicBrokerConfigTest {
   def testDynamicRemoteListOffsetsRequestTimeoutMsConfig(): Unit = {
     val props = TestUtils.createBrokerConfig(0, port = 8181)
     val config = KafkaConfig(props)
-    val kafkaBroker = mock(classOf[KafkaBroker])
-    when(kafkaBroker.config).thenReturn(config)
-    when(kafkaBroker.remoteLogManagerOpt).thenReturn(None)
     assertEquals(RemoteLogManagerConfig.DEFAULT_REMOTE_LIST_OFFSETS_REQUEST_TIMEOUT_MS,
       config.remoteLogManagerConfig.remoteListOffsetsRequestTimeoutMs)
 
-    val dynamicRemoteLogConfig = new DynamicRemoteLogConfig(kafkaBroker)
+    val dynamicRemoteLogConfig = new DynamicRemoteLogConfig(() => config, Optional.empty())
     config.dynamicConfig.initialize(None)
     config.dynamicConfig.addBrokerReconfigurable(dynamicRemoteLogConfig)
 
@@ -820,14 +825,10 @@ class DynamicBrokerConfigTest {
     origProps.put(RemoteLogManagerConfig.REMOTE_LOG_INDEX_FILE_CACHE_TOTAL_SIZE_BYTES_PROP, "2")
 
     val config = KafkaConfig(origProps)
-    val serverMock = Mockito.mock(classOf[KafkaBroker])
     val remoteLogManager = Mockito.mock(classOf[RemoteLogManager])
 
-    Mockito.when(serverMock.config).thenReturn(config)
-    Mockito.when(serverMock.remoteLogManagerOpt).thenReturn(Some(remoteLogManager))
-
     config.dynamicConfig.initialize(None)
-    config.dynamicConfig.addBrokerReconfigurable(new DynamicRemoteLogConfig(serverMock))
+    config.dynamicConfig.addBrokerReconfigurable(new DynamicRemoteLogConfig(() => config, Optional.of(remoteLogManager)))
 
     val props = new Properties()
 
@@ -843,14 +844,10 @@ class DynamicBrokerConfigTest {
   def testRemoteLogManagerCopyQuotaUpdates(): Unit = {
     val props = TestUtils.createBrokerConfig(0, port = 9092)
     val config = KafkaConfig.fromProps(props)
-    val serverMock: KafkaBroker = mock(classOf[KafkaBroker])
     val remoteLogManager = mock(classOf[RemoteLogManager])
 
-    Mockito.when(serverMock.config).thenReturn(config)
-    Mockito.when(serverMock.remoteLogManagerOpt).thenReturn(Some(remoteLogManager))
-
     config.dynamicConfig.initialize(None)
-    config.dynamicConfig.addBrokerReconfigurable(new DynamicRemoteLogConfig(serverMock))
+    config.dynamicConfig.addBrokerReconfigurable(new DynamicRemoteLogConfig(() => config, Optional.of(remoteLogManager)))
 
     assertEquals(RemoteLogManagerConfig.DEFAULT_REMOTE_LOG_MANAGER_COPY_MAX_BYTES_PER_SECOND,
       config.remoteLogManagerConfig.remoteLogManagerCopyMaxBytesPerSecond())
@@ -874,14 +871,10 @@ class DynamicBrokerConfigTest {
   def testRemoteLogManagerFetchQuotaUpdates(): Unit = {
     val props = TestUtils.createBrokerConfig(0, port = 9092)
     val config = KafkaConfig.fromProps(props)
-    val serverMock: KafkaBroker = mock(classOf[KafkaBroker])
     val remoteLogManager = mock(classOf[RemoteLogManager])
 
-    Mockito.when(serverMock.config).thenReturn(config)
-    Mockito.when(serverMock.remoteLogManagerOpt).thenReturn(Some(remoteLogManager))
-
     config.dynamicConfig.initialize(None)
-    config.dynamicConfig.addBrokerReconfigurable(new DynamicRemoteLogConfig(serverMock))
+    config.dynamicConfig.addBrokerReconfigurable(new DynamicRemoteLogConfig(() => config, Optional.of(remoteLogManager)))
 
     assertEquals(RemoteLogManagerConfig.DEFAULT_REMOTE_LOG_MANAGER_FETCH_MAX_BYTES_PER_SECOND,
       config.remoteLogManagerConfig.remoteLogManagerFetchMaxBytesPerSecond())
@@ -909,14 +902,10 @@ class DynamicBrokerConfigTest {
 
     val props = TestUtils.createBrokerConfig(0, port = 9092)
     val config = KafkaConfig.fromProps(props)
-    val serverMock: KafkaBroker = mock(classOf[KafkaBroker])
     val remoteLogManager = Mockito.mock(classOf[RemoteLogManager])
 
-    Mockito.when(serverMock.config).thenReturn(config)
-    Mockito.when(serverMock.remoteLogManagerOpt).thenReturn(Some(remoteLogManager))
-
     config.dynamicConfig.initialize(None)
-    config.dynamicConfig.addBrokerReconfigurable(new DynamicRemoteLogConfig(serverMock))
+    config.dynamicConfig.addBrokerReconfigurable(new DynamicRemoteLogConfig(() => config, Optional.of(remoteLogManager)))
 
     // Default values
     assertEquals(RemoteLogManagerConfig.DEFAULT_REMOTE_LOG_INDEX_FILE_CACHE_TOTAL_SIZE_BYTES,
@@ -994,23 +983,56 @@ class DynamicBrokerConfigTest {
 
     // Reporter implementing only ClientTelemetryExporterProvider
     updateReporter(classOf[TestExporterOnly])
-    verify(telemetryPlugin, Mockito.times(1)).add(ArgumentMatchers.any(classOf[ClientTelemetryExporter]))
+    verify(telemetryPlugin, Mockito.times(1)).add(ArgumentMatchers.eq(classOf[TestExporterOnly].getName), ArgumentMatchers.any(classOf[ClientTelemetryExporter]))
     Mockito.reset(telemetryPlugin)
 
     // Reporter implementing only ClientTelemetryReceiver (deprecated)
     updateReporter(classOf[TestReceiverOnly])
-    verify(telemetryPlugin, Mockito.times(1)).add(ArgumentMatchers.any(classOf[ClientTelemetryReceiver]))
+    verify(telemetryPlugin, Mockito.times(1)).add(ArgumentMatchers.eq(classOf[TestReceiverOnly].getName), ArgumentMatchers.any(classOf[ClientTelemetryReceiver]))
     Mockito.reset(telemetryPlugin)
 
     // Reporter implementing both interfaces => only exporter should be used
     updateReporter(classOf[TestReceiverAndExporter])
-    verify(telemetryPlugin, Mockito.times(1)).add(ArgumentMatchers.any(classOf[ClientTelemetryExporter]))
-    verify(telemetryPlugin, Mockito.never()).add(ArgumentMatchers.any(classOf[ClientTelemetryReceiver]))
+    verify(telemetryPlugin, Mockito.times(1)).add(ArgumentMatchers.eq(classOf[TestReceiverAndExporter].getName), ArgumentMatchers.any(classOf[ClientTelemetryExporter]))
+    verify(telemetryPlugin, Mockito.never()).add(ArgumentMatchers.anyString(), ArgumentMatchers.any(classOf[ClientTelemetryReceiver]))
     Mockito.reset(telemetryPlugin)
 
     // Reporter implementing neither interface => nothing should be added
     updateReporter(classOf[MockMetricsReporter])
-    verifyNoMoreInteractions(telemetryPlugin)
+    verify(telemetryPlugin, Mockito.never()).add(ArgumentMatchers.anyString(), ArgumentMatchers.any(classOf[ClientTelemetryExporter]))
+    verify(telemetryPlugin, Mockito.never()).add(ArgumentMatchers.anyString(), ArgumentMatchers.any(classOf[ClientTelemetryReceiver]))
+  }
+
+  @Test
+  def testClientTelemetryExporterIsRemovedWithReporter(): Unit = {
+    val brokerId = 0
+    val origProps = TestUtils.createBrokerConfig(brokerId, port = 8181)
+    val config = KafkaConfig(origProps)
+    val metrics = mock(classOf[Metrics])
+    val telemetryPlugin = new ClientTelemetryExporterPlugin()
+
+    config.dynamicConfig.initialize(Some(telemetryPlugin))
+    val m = new DynamicMetricsReporters(brokerId, config, metrics, "clusterId")
+    config.dynamicConfig.addReconfigurable(m)
+
+    def updateReporter(reporterClass: Class[_]): Unit = {
+      val props = new Properties()
+      props.put(MetricConfigs.METRIC_REPORTER_CLASSES_CONFIG, reporterClass.getName)
+      config.dynamicConfig.updateDefaultConfig(props)
+    }
+
+    updateReporter(classOf[TestExporterOnly])
+    assertFalse(telemetryPlugin.isEmpty)
+
+    // Replacing the exporter with a reporter that does not support client telemetry must unregister the exporter.
+    updateReporter(classOf[MockMetricsReporter])
+    assertTrue(telemetryPlugin.isEmpty)
+
+    updateReporter(classOf[TestReceiverOnly])
+    assertFalse(telemetryPlugin.isEmpty)
+
+    updateReporter(classOf[MockMetricsReporter])
+    assertTrue(telemetryPlugin.isEmpty)
   }
 
   @Test
@@ -1074,6 +1096,18 @@ class DynamicBrokerConfigTest {
     config.dynamicConfig.updateDefaultConfig(props)
     assertEquals(5 * 1024 * 1024, config.shareCoordinatorConfig.shareCoordinatorCachedBufferMaxBytes())
   }
+
+  @Test
+  def testKafkaConfigForwardsReconfigurablesToDynamicConfig(): Unit = {
+    val config = KafkaConfig(TestUtils.createBrokerConfig(0, port = 8181))
+    val reconfigurable: Reconfigurable = mock(classOf[Reconfigurable])
+
+    config.addReconfigurable(reconfigurable)
+    assertTrue(config.dynamicConfig.reconfigurables.contains(reconfigurable))
+
+    config.removeReconfigurable(reconfigurable)
+    assertFalse(config.dynamicConfig.reconfigurables.contains(reconfigurable))
+  }
 }
 
 class TestDynamicThreadPool extends BrokerReconfigurable {
@@ -1082,7 +1116,7 @@ class TestDynamicThreadPool extends BrokerReconfigurable {
     DynamicThreadPool.RECONFIGURABLE_CONFIGS
   }
 
-  override def reconfigure(oldConfig: KafkaConfig, newConfig: KafkaConfig): Unit = {
+  override def reconfigure(oldConfig: AbstractKafkaConfig, newConfig: AbstractKafkaConfig): Unit = {
     assertEquals(ServerConfigs.NUM_IO_THREADS_DEFAULT, oldConfig.numIoThreads)
     assertEquals(ServerConfigs.BACKGROUND_THREADS_DEFAULT, oldConfig.backgroundThreads)
 
@@ -1090,7 +1124,7 @@ class TestDynamicThreadPool extends BrokerReconfigurable {
     assertEquals(100, newConfig.backgroundThreads)
   }
 
-  override def validateReconfiguration(newConfig: KafkaConfig): Unit = {
+  override def validateReconfiguration(newConfig: AbstractKafkaConfig): Unit = {
     assertEquals(10, newConfig.numIoThreads)
     assertEquals(100, newConfig.backgroundThreads)
   }

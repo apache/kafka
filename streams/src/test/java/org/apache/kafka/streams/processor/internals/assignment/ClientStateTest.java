@@ -282,7 +282,7 @@ public class ClientStateTest {
     public void shouldAddTasksWithLatestOffsetToPrevActiveTasks() {
         final Map<TaskId, Long> taskOffsetSums = Map.of(TASK_0_1, Task.LATEST_OFFSET);
         client.addPreviousTasksAndOffsetSums("c1", taskOffsetSums);
-        client.initializePrevTasks(Map.of(), false);
+        client.initializePrevTasks(Map.of());
         assertEquals(Set.of(TASK_0_1), client.prevActiveTasks());
         assertEquals(Set.of(TASK_0_1), client.previousAssignedTasks());
         assertTrue(client.prevStandbyTasks().isEmpty());
@@ -293,18 +293,7 @@ public class ClientStateTest {
         final Map<TopicPartition, TaskId> taskForPartitionMap = Map.of(TP_0_1, TASK_0_1);
         client.addOwnedPartitions(Set.of(TP_0_0), "c1");
         client.addPreviousTasksAndOffsetSums("c1", Map.of());
-        assertThrows(IllegalStateException.class, () -> client.initializePrevTasks(taskForPartitionMap, false));
-    }
-
-    @Test
-    public void shouldFilterOutUnrecognizedPartitionsAndInitializePrevTasksWhenUsingNamedTopologies() {
-        final Map<TopicPartition, TaskId> taskForPartitionMap = Map.of(TP_0_1, TASK_0_1);
-        client.addOwnedPartitions(Set.of(TP_0_0), "c1");
-        client.addPreviousTasksAndOffsetSums("c1", Map.of());
-        client.initializePrevTasks(taskForPartitionMap, true);
-        assertTrue(client.prevActiveTasks().isEmpty());
-        assertTrue(client.previousAssignedTasks().isEmpty());
-        assertTrue(client.prevStandbyTasks().isEmpty());
+        assertThrows(IllegalStateException.class, () -> client.initializePrevTasks(taskForPartitionMap));
     }
 
     @Test
@@ -316,7 +305,7 @@ public class ClientStateTest {
         client.addPreviousTasksAndOffsetSums("c2", Map.of(TASK_0_2, 0L));
         client.addPreviousTasksAndOffsetSums("c3", Map.of());
 
-        client.initializePrevTasks(Map.of(), false);
+        client.initializePrevTasks(Map.of());
 
         assertEquals(Set.of(TASK_0_0, TASK_0_1), client.prevOwnedStatefulTasksByConsumer("c1"));
         assertEquals(Set.of(TASK_0_2), client.prevOwnedStatefulTasksByConsumer("c2"));
@@ -334,8 +323,7 @@ public class ClientStateTest {
                 mkEntry(TP_0_2, TASK_0_2),
                 mkEntry(TP_1_0, TASK_0_0),
                 mkEntry(TP_1_1, TASK_0_1),
-                mkEntry(TP_1_2, TASK_0_2)),
-            false
+                mkEntry(TP_1_2, TASK_0_2))
         );
 
         client.addPreviousTasksAndOffsetSums("c1", mkMap(
@@ -393,7 +381,7 @@ public class ClientStateTest {
             mkEntry(TASK_0_2, 100L)
         );
         client.addPreviousTasksAndOffsetSums("c1", taskOffsetSums);
-        client.initializePrevTasks(Map.of(), false);
+        client.initializePrevTasks(Map.of());
         assertEquals(Set.of(TASK_0_1, TASK_0_2), client.prevStandbyTasks());
         assertEquals(Set.of(TASK_0_1, TASK_0_2), client.previousAssignedTasks());
         assertTrue(client.prevActiveTasks().isEmpty());
@@ -488,7 +476,7 @@ public class ClientStateTest {
     @Test
     public void shouldThrowIllegalStateExceptionIfAttemptingToInitializeNonEmptyPrevTaskSets() {
         client.addPreviousActiveTasks(Set.of(TASK_0_1));
-        assertThrows(IllegalStateException.class, () -> client.initializePrevTasks(Map.of(), false));
+        assertThrows(IllegalStateException.class, () -> client.initializePrevTasks(Map.of()));
     }
 
     @Test

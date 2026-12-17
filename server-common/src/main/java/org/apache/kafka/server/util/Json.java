@@ -24,24 +24,11 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.MissingNode;
 
-import java.util.Optional;
-
 /**
  * Provides methods for parsing and encoding JSON with Jackson.
  */
 public final class Json {
     private static final ObjectMapper MAPPER = new ObjectMapper();
-
-    /**
-     * Parse a JSON string into a JsonValue if possible. {@link Optional#empty()} is returned if `input` is not valid JSON.
-     */
-    public static Optional<JsonValue> parseFull(String input) {
-        try {
-            return Optional.of(tryParseFull(input));
-        } catch (JsonProcessingException e) {
-            return Optional.empty();
-        }
-    }
 
     /**
      * Parse a JSON string into a generic type T, or throw JsonProcessingException in the case of

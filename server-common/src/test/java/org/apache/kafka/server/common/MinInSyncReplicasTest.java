@@ -14,26 +14,24 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+package org.apache.kafka.server.common;
 
-package org.apache.kafka.streams.errors;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
-import org.apache.kafka.common.annotation.InterfaceAudience;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
-/**
- * Indicates that the named topology being
- * looked up does not exist in this application
- */
-@InterfaceAudience.Public
-public class UnknownTopologyException extends StreamsException {
-    private static final long serialVersionUID = 1L;
+class MinInSyncReplicasTest {
 
-    public UnknownTopologyException(final String message, final String namedTopology) {
-        super(message + " due to being unable to locate a Topology named " + namedTopology);
+    @ParameterizedTest
+    @CsvSource({
+        // minInSyncReplicas, replicaCount, expected
+        "2, 3, 2",
+        "3, 3, 3",
+        "3, 2, 2",
+        "2, 1, 1"
+    })
+    public void testEffectiveMinIsr(int minInSyncReplicas, int replicaCount, int expected) {
+        assertEquals(expected, MinInSyncReplicas.effectiveMinIsr(minInSyncReplicas, replicaCount));
     }
-
-    @SuppressWarnings("unused")
-    public UnknownTopologyException(final String message, final Throwable throwable, final String namedTopology) {
-        super(message + " due to being unable to locate a Topology named " + namedTopology, throwable);
-    }
-
 }

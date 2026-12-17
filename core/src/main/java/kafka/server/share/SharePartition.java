@@ -39,6 +39,7 @@ import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.BufferSupplier;
 import org.apache.kafka.coordinator.group.ShareGroupAutoOffsetResetStrategy;
 import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfigProvider;
 import org.apache.kafka.server.share.PartitionMetadataProvider;
@@ -2165,6 +2166,15 @@ public class SharePartition implements AutoCloseable {
                     // then post acquisition lock timeout the cache will have data from only from 10 to 15.
                     // Hence, we need to fetch the floor entry from start offset.
                     floorOffset = cachedState.floorEntry(startOffset);
+                    // No cached batch sits at or below the start offset, for example the cache is
+                    // empty as all records up to the start offset are acknowledged. The offsets from
+                    // the start offset onwards are then not acquired, hence fail the batch as not found.
+                    if (floorOffset == null) {
+                        log.debug("Batch record {} not found from start offset {} from share-partition: {}-{}",
+                            batch, startOffset, groupId, topicIdPartition);
+                        throw new InvalidRecordStateException(
+                            "Batch record not found. The request batch offsets are not found in the cache.");
+                    }
                 } else {
                     log.debug("Batch record {} not found for share partition: {}-{}", batch, groupId,
                         topicIdPartition);
@@ -3421,12 +3431,13 @@ public class SharePartition implements AutoCloseable {
         if (!batch.isControlBatch())
             return false;
 
-        Iterator<Record> batchIterator = batch.iterator();
-        if (!batchIterator.hasNext())
-            return false;
+        try (var batchIterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+            if (!batchIterator.hasNext())
+                return false;
 
-        Record firstRecord = batchIterator.next();
-        return ControlRecordType.ABORT == ControlRecordType.parse(firstRecord.key());
+            Record firstRecord = batchIterator.next();
+            return ControlRecordType.ABORT == ControlRecordType.parse(firstRecord.key());
+        }
     }
 
     // Visible for testing. Should only be used for testing purposes.
