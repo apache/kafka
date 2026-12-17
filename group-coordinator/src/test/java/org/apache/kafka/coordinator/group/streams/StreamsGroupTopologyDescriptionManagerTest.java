@@ -289,6 +289,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         ).join();
 
         assertEquals(Errors.STREAMS_TOPOLOGY_DESCRIPTION_UPDATE_FAILED.code(), response.errorCode());
+        assertEquals("transient boom", response.errorMessage());
         assertFalse(runtime.setStoredTopologyEpochCalled);
         assertFalse(runtime.setFailedTopologyEpochCalled);
         assertTrue(manager.backoff().isActive("group", 5));
@@ -541,6 +542,8 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
         when(plugin.setTopology(anyString(), anyInt(), any())).thenReturn(CompletableFuture.completedFuture(null));
         StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(plugin), runtime);
+        manager.armBackoff("foo", 3);
+        StreamsGroupTopologyDescriptionBackoff.Entry entryBeforePush = manager.backoff().entry("foo");
 
         CompletableFuture<StreamsGroupTopologyDescriptionUpdateResponseData> result = manager.pushTopology(
             "foo", "member", 3, new StreamsGroupTopologyDescriptionUpdateRequestData.TopologyDescription());
@@ -548,7 +551,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         CompletionException thrown = assertThrows(CompletionException.class, result::join);
         assertInstanceOf(NotCoordinatorException.class, thrown.getCause());
         verify(plugin, times(1)).setTopology(eq("foo"), eq(3), any());
-        assertFalse(manager.backoff().isActive("foo", 3));
+        assertSame(entryBeforePush, manager.backoff().entry("foo"));
     }
 
     @Test
@@ -563,6 +566,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
         when(plugin.setTopology(anyString(), anyInt(), any())).thenReturn(CompletableFuture.completedFuture(null));
         StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(plugin), runtime);
+        manager.armBackoff("foo", 3);
 
         CompletableFuture<StreamsGroupTopologyDescriptionUpdateResponseData> result = manager.pushTopology(
             "foo", "member", 3, new StreamsGroupTopologyDescriptionUpdateRequestData.TopologyDescription());
@@ -570,7 +574,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         CompletionException thrown = assertThrows(CompletionException.class, result::join);
         assertInstanceOf(GroupIdNotFoundException.class, thrown.getCause());
         verify(plugin, times(1)).setTopology(eq("foo"), eq(3), any());
-        assertFalse(manager.backoff().isActive("foo", 3));
+        assertNull(manager.backoff().entry("foo"));
     }
 
     @Test
