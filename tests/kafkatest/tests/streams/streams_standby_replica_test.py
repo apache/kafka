@@ -46,7 +46,7 @@ class StreamsStandbyTask(BaseStreamsTest):
                                                                                  'replication-factor': 1}
                                                  })
 
-    @cluster(num_nodes=10)
+    @cluster(num_nodes=9)
     @matrix(metadata_quorum=[quorum.combined_kraft],
             group_protocol=["classic", "streams"],
             enable_assignment_batching=[True],

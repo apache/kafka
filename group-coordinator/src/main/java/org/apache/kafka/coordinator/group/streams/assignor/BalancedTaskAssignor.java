@@ -86,8 +86,11 @@ public class BalancedTaskAssignor implements TaskAssignor {
     private static final String BALANCED_ASSIGNOR_NAME = "balanced";
     private static final Logger log = LoggerFactory.getLogger(BalancedTaskAssignor.class);
 
-    private static final Comparator<ProcessTasks> BY_ASSIGNED_LOAD =
-        Comparator.comparingDouble(ProcessTasks::assignedTaskLoad).thenComparing(ProcessTasks::processId);
+    /** By assigned task load, then by process ID. Written as one lambda to keep heap operations cheap. */
+    private static final Comparator<ProcessTasks> BY_ASSIGNED_LOAD = (process1, process2) -> {
+        final int byLoad = Double.compare(process1.assignedTaskLoad(), process2.assignedTaskLoad());
+        return byLoad != 0 ? byLoad : process1.processId().compareTo(process2.processId());
+    };
 
     @Override
     public String name() {

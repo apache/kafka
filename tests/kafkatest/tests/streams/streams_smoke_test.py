@@ -40,14 +40,14 @@ class StreamsSmokeTest(BaseStreamsTest):
             'dif' : { 'partitions': 5, 'replication-factor': 1 },
             'cnt' : { 'partitions': 5, 'replication-factor': 1 },
             'avg' : { 'partitions': 5, 'replication-factor': 1 },
-            'wcnt' : { 'partitions': 5, 'replication-factor': 1 },
-            'tagg' : { 'partitions': 5, 'replication-factor': 1 }
+            'tagg' : { 'partitions': 5, 'replication-factor': 1 },
+            'fk' : { 'partitions': 5, 'replication-factor': 1 }
         })
 
         self.test_context = test_context
         self.driver = StreamsSmokeTestDriverService(test_context, self.kafka)
 
-    @cluster(num_nodes=8)
+    @cluster(num_nodes=7)
     @matrix(processing_guarantee=['exactly_once_v2', 'at_least_once'],
             crash=[True, False],
             metadata_quorum=[quorum.combined_kraft],

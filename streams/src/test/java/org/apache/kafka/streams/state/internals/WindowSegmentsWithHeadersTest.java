@@ -14,11 +14,15 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+package org.apache.kafka.streams.state.internals;
 
-package org.apache.kafka.common.test.api;
+public class WindowSegmentsWithHeadersTest extends AbstractSegmentsTest<WindowSegmentsWithHeaders> {
+    private static final long SEGMENT_INTERVAL = 100L;
+    private static final long RETENTION_PERIOD = 4 * SEGMENT_INTERVAL;
+    private static final String METRICS_SCOPE = "test-state-id";
 
-public enum AutoStart {
-    YES,
-    NO,
-    DEFAULT
+    @Override
+    WindowSegmentsWithHeaders getSegments() {
+        return new WindowSegmentsWithHeaders("test", METRICS_SCOPE, RETENTION_PERIOD, SEGMENT_INTERVAL);
+    }
 }
