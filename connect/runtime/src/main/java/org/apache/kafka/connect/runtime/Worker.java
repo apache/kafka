@@ -39,6 +39,7 @@ import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.MetricNameTemplate;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.config.AbstractConfig;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.common.config.ConfigValue;
 import org.apache.kafka.common.config.provider.ConfigProvider;
@@ -2018,7 +2019,7 @@ public final class Worker {
                 log.warn("Sink task {} uses group.protocol=CONSUMER, which has not been fully tested for production use with Kafka Connect.", id);
             }
             AutoOffsetResetStrategy autoOffsetResetStrategy = AutoOffsetResetStrategy.fromString(
-                    new ConsumerConfig(consumerProps).getString(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG));
+                    new AbstractConfig(ConsumerConfig.configDef(), consumerProps, false).getString(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG));
             KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(consumerProps);
 
             return new WorkerSinkTask(id, (SinkTask) task, statusListener, initialState, config, configState, metrics, keyConverterPlugin,
