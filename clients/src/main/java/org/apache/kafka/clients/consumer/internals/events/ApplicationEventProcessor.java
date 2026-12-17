@@ -633,7 +633,7 @@ public class ApplicationEventProcessor implements EventProcessor<ApplicationEven
      */
     private void process(final ShareAcknowledgeOnCloseEvent event) {
         if (requestManagers.shareConsumeRequestManager.isEmpty()) {
-            KafkaException error = new KafkaException("Group membership manager not present when processing an acknowledge-on-close event");
+            KafkaException error = new KafkaException("Share consume request manager not present when processing an acknowledge-on-close event");
             event.future().completeExceptionally(error);
             return;
         }
