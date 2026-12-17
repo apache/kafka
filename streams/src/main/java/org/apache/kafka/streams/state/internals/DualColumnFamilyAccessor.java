@@ -270,6 +270,11 @@ class DualColumnFamilyAccessor extends AbstractColumnFamilyAccessor {
         return oldColumnFamily;
     }
 
+    @Override
+    public List<ColumnFamilyHandle> dataColumnFamilies() {
+        return List.of(oldColumnFamily, newColumnFamily);
+    }
+
     // Visible for testing
     ColumnFamilyHandle newColumnFamily() {
         return newColumnFamily;

@@ -53,6 +53,11 @@ abstract class AbstractColumnFamilyAccessor implements RocksDBStore.ColumnFamily
     }
 
     @Override
+    public ColumnFamilyHandle offsetsColumnFamily() {
+        return offsetColumnFamilyHandle;
+    }
+
+    @Override
     public final void commit(final RocksDBStore.DBAccessor accessor, final Map<TopicPartition, Long> changelogOffsets) throws RocksDBException {
         if (changelogOffsets.isEmpty()) {
             wipeOffsets(accessor);
