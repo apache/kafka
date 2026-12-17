@@ -18,6 +18,7 @@ package kafka.server.share;
 
 import kafka.server.ReplicaManager;
 
+import org.apache.kafka.clients.consumer.AcknowledgeType;
 import org.apache.kafka.common.TopicIdPartition;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.FencedStateEpochException;
@@ -377,7 +378,17 @@ public class SharePartitionManager implements AutoCloseable {
                         if (batch.acknowledgeTypes().size() == 1) {
                             shareGroupMetrics.recordAcknowledgement(batch.acknowledgeTypes().get(0), batch.lastOffset() - batch.firstOffset() + 1);
                         } else {
-                            batch.acknowledgeTypes().forEach(shareGroupMetrics::recordAcknowledgement);
+                            // Tally the acknowledge types so that each meter is marked once per batch
+                            // rather than once per offset. Index 0 is the gap type, which is not recorded.
+                            long[] counts = new long[AcknowledgeType.values().length + 1];
+                            for (byte ackType : batch.acknowledgeTypes()) {
+                                counts[ackType]++;
+                            }
+                            for (byte ackType = 1; ackType < counts.length; ackType++) {
+                                if (counts[ackType] > 0) {
+                                    shareGroupMetrics.recordAcknowledgement(ackType, counts[ackType]);
+                                }
+                            }
                         }
                     });
                     future.complete(null);
