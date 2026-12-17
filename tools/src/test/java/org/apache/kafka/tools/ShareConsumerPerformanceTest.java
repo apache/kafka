@@ -40,6 +40,9 @@ import java.nio.file.Path;
 import java.text.SimpleDateFormat;
 import java.time.Duration;
 import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
@@ -304,10 +307,10 @@ public class ShareConsumerPerformanceTest {
     }
 
     @Test
-    public void testFailureOfLaterShareConsumerStopsTheOthers() {
+    public void testFailureOfLaterShareConsumerStopsTheOthers() throws InterruptedException {
         // Share consumer 1 gets no records and MockTime never moves, so it never stops by itself.
-        // Share consumer 2 fails at its first poll. The tool must stop share consumer 1 and exit 1
-        // instead of waiting for it.
+        // Share consumer 2 fails once share consumer 1 is polling. The tool must interrupt share
+        // consumer 1 and exit 1 instead of waiting for it.
         MockTime time = new MockTime();
         String[] args = new String[]{
             "--bootstrap-server", "localhost:9092",
@@ -317,17 +320,26 @@ public class ShareConsumerPerformanceTest {
         };
 
         AtomicInteger created = new AtomicInteger();
+        CountDownLatch firstPolling = new CountDownLatch(1);
+        CountDownLatch firstInterrupted = new CountDownLatch(1);
+        AtomicBoolean testDone = new AtomicBoolean(false);
         Function<Properties, ShareConsumer<byte[], byte[]>> shareConsumerCreator = properties -> {
             if (created.getAndIncrement() == 0) {
                 return new MockShareConsumer<>() {
                     @Override
                     public synchronized ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
+                        firstPolling.countDown();
                         // Sleeps so that this poll loop does not spin, and so that it can be interrupted.
                         try {
                             Thread.sleep(1);
                         } catch (InterruptedException e) {
+                            firstInterrupted.countDown();
                             throw new InterruptException(e);
                         }
+                        // If the tool did not interrupt this consumer, one record ends its loop, so that
+                        // no thread keeps running after the test.
+                        if (testDone.get())
+                            addRecord(new ConsumerRecord<>("test", 0, 0, null, new byte[1]));
                         return super.poll(timeout);
                     }
                 };
@@ -335,16 +347,26 @@ public class ShareConsumerPerformanceTest {
             return new MockShareConsumer<>() {
                 @Override
                 public synchronized ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
+                    try {
+                        firstPolling.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        throw new InterruptException(e);
+                    }
                     throw new KafkaException("share consumer 2 failed");
                 }
             };
         };
 
-        String err = ToolsTestUtils.captureStandardErr(() -> assertTimeoutPreemptively(Duration.ofSeconds(30),
-            () -> ShareConsumerPerformance.run(args, shareConsumerCreator, time)));
-        assertTrue(exitProcedure.hasExited());
-        assertEquals(1, exitProcedure.statusCode());
-        assertTrue(err.contains("share consumer 2 failed"), "Expected the failure of share consumer 2, but was \"" + err + "\"");
+        try {
+            String err = ToolsTestUtils.captureStandardErr(() -> assertTimeoutPreemptively(Duration.ofSeconds(30),
+                () -> ShareConsumerPerformance.run(args, shareConsumerCreator, time)));
+            assertTrue(exitProcedure.hasExited());
+            assertEquals(1, exitProcedure.statusCode());
+            assertTrue(err.contains("share consumer 2 failed"), "Expected the failure of share consumer 2, but was \"" + err + "\"");
+            assertTrue(firstInterrupted.await(30, TimeUnit.SECONDS), "Share consumer 1 was not interrupted");
+        } finally {
+            testDone.set(true);
+        }
     }
 
     private void testHeaderMatchContent(int expectedOutputLineCount, Runnable runnable) {
