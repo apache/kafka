@@ -68,7 +68,9 @@ public final class MirrorPartitionFSM {
     private MirrorPartitionFSM() { }
 
     /**
-     * Checks whether the edge from {@code currentState} to {@code targetState} exists in the transition graph,
+     * Defines the mirror partition state graph. Answers the question is this edge legal?
+     *
+     * <p>Checks whether the edge from {@code currentState} to {@code targetState} exists in the transition graph,
      * i.e. whether the transition is valid. Enforced by the coordinator when writing a transition (through
      * {@link MirrorPartitionMetadata#applyStateTransition}) and by the broker when validating admin requests,
      * so the two cannot drift apart.
@@ -142,11 +144,14 @@ public final class MirrorPartitionFSM {
     }
 
     /**
-     * Returns the transition that moves a partition towards the desired state of its topic, or empty if the
-     * partition is already there or no valid transition exists from the current state. It routes over the
-     * graph defined by {@link #isValidTransition}, but adds policy on top: the broker leading the partition
-     * uses it for reconciliation, both when the desired state changes and whenever the partition reaches a
-     * state from which a parked request can be applied.
+     * Adds a policy on top of the state graph. Answers the question: given everything we know, which legal edge
+     * should we take, and should we take one at all?
+     *
+     * <p>Returns the transition that moves a partition towards the desired state of its topic, or empty if the
+     * partition is already there or no valid transition exists from the current state. It routes over the state
+     * graph defined by {@link #isValidTransition}, but adds policies on top: the broker leading the partition uses
+     * it for reconciliation, both when the desired state changes and whenever the partition reaches a state from
+     * which a parked request can be applied.
      *
      * <p>The desired state is the intent of the last admin request (start, stop, pause, resume), recorded durably
      * by the controller, while the current state is where the partition is. Both are needed because the next step
