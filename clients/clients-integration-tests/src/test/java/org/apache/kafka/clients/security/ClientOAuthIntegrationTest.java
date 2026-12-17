@@ -54,6 +54,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Disabled;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.interfaces.RSAPublicKey;
@@ -119,8 +121,24 @@ public class ClientOAuthIntegrationTest {
     }
 
     static List<ClusterConfig> generator() {
+        return List.of(clusterConfig(""));
+    }
+
+    // The JWKS endpoint of the mock server is plain HTTP, so these ssl.* options are never used to build
+    // an SSL socket factory; they only exercise the broker's tokenless login path (KAFKA-21143).
+    static List<ClusterConfig> jaasSslOptionsGenerator() {
+        try {
+            File truststore = TestUtils.tempFile();
+            return List.of(clusterConfig("ssl.truststore.location=\"" + truststore.getAbsolutePath() + "\" " +
+                "ssl.truststore.type=\"PKCS12\" ssl.truststore.password=\"changeit\""));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static ClusterConfig clusterConfig(String brokerJaasOptions) {
         String prefix = "listener.name." + TestKitDefaults.DEFAULT_BROKER_LISTENER_NAME.toLowerCase(Locale.ROOT) + ".oauthbearer.";
-        return List.of(ClusterConfig.defaultBuilder()
+        return ClusterConfig.defaultBuilder()
             .setTypes(Set.of(Type.KRAFT))
             .setBrokers(3)
             .setBrokerSecurityProtocol(SecurityProtocol.SASL_PLAINTEXT)
@@ -131,18 +149,23 @@ public class ClientOAuthIntegrationTest {
                 BrokerSecurityConfigs.SASL_MECHANISM_INTER_BROKER_PROTOCOL_CONFIG, "PLAIN",
                 // The test kit enables an ACL authorizer for PLAIN, but the OAuth principals have no ACLs.
                 ServerConfigs.AUTHORIZER_CLASS_NAME_CONFIG, "",
-                prefix + SaslConfigs.SASL_JAAS_CONFIG, OAuthBearerLoginModule.class.getName() + " required ;",
+                prefix + SaslConfigs.SASL_JAAS_CONFIG, OAuthBearerLoginModule.class.getName() + " required " + brokerJaasOptions + ";",
                 prefix + SaslConfigs.SASL_OAUTHBEARER_EXPECTED_AUDIENCE, ISSUER_ID,
                 prefix + SaslConfigs.SASL_OAUTHBEARER_EXPECTED_ISSUER, mockOAuthServer.issuerUrl(ISSUER_ID).toString(),
                 prefix + SaslConfigs.SASL_OAUTHBEARER_JWKS_ENDPOINT_URL, jwksUrl(),
                 prefix + BrokerSecurityConfigs.SASL_SERVER_CALLBACK_HANDLER_CLASS_CONFIG, OAuthBearerValidatorCallbackHandler.class.getName()
             ))
-            .build());
+            .build();
     }
 
     @ClusterTemplate("generator")
     public void testBasicClientCredentials() {
         assertClientsCreated(clientCredentialsConfigs());
+    }
+
+    @ClusterTemplate("jaasSslOptionsGenerator")
+    public void testBrokerStartsWithJaasSslOptionsForJwks() throws Exception {
+        assertProduceConsume("jaas-ssl-options-test", clientCredentialsConfigs());
     }
 
     @ClusterTemplate("generator")
