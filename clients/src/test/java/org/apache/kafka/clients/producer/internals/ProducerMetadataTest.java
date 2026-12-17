@@ -304,6 +304,7 @@ public class ProducerMetadataTest {
         assertNull(result.cluster());
         assertNull(result.partitionsCount());
         assertTrue(metadata.updateRequested());
+        assertEquals(metadata.updateVersion(), result.version());
 
         // Once metadata arrives, the recheck returns the usable cluster and does not
         // request another update.
@@ -320,6 +321,7 @@ public class ProducerMetadataTest {
         assertFalse(result.isUsable());
         assertEquals(1, result.partitionsCount());
         assertTrue(metadata.updateRequested());
+        assertEquals(metadata.updateVersion(), result.version());
     }
 
     @Test
