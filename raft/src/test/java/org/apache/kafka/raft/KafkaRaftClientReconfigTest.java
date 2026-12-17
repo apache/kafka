@@ -531,7 +531,7 @@ public class KafkaRaftClientReconfigTest {
         ReplicaKey local = replicaKey(randomReplicaId(), true);
         ReplicaKey follower = replicaKey(local.id() + 1, true);
         VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower));
-        // If registered, the controller only has an endpoint on a listener other than the
+        // If registered, the node only has an endpoint on a listener other than the
         // default listener, which is a configuration problem. Otherwise, it has not
         // registered yet.
         Endpoints registeredEndpoints = registered ?
@@ -571,15 +571,15 @@ public class KafkaRaftClientReconfigTest {
         context.pollUntilResponse();
         String expectedMessage = registered ?
             String.format(
-                "Voter %d is registered with %s, but has no endpoint for the default " +
-                    "listener %s. Check the listener configuration of the controller.",
+                "Node %d is registered with %s, but has no endpoint for the default " +
+                    "listener %s. Check the listener configuration of the node.",
                 newVoter.id(),
                 registeredEndpoints,
                 context.channel.listenerName()
             ) :
             String.format(
-                "Could not find any registered endpoints for voter %d. Ensure the " +
-                    "controller is running and has registered, then retry.",
+                "Could not find any registered endpoints for node %d. Ensure the " +
+                    "node is running and has registered, then retry.",
                 newVoter.id()
             );
         assertEquals(
