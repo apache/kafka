@@ -23,6 +23,8 @@ import java.util.Locale;
  * whether the record was consumed successfully.
  */
 public enum AcknowledgeType {
+    // These values are expected to start at 1 and be contiguous.
+
     /** The record was consumed successfully. */
     ACCEPT((byte) 1),
 
