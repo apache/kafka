@@ -24,6 +24,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ProcessStateTest {
@@ -63,6 +64,27 @@ public class ProcessStateTest {
 
         processState.addTask("member2", new TaskId("id1", 1), true, true);
         assertEquals(1.0, processState.load());
+    }
+
+    @Test
+    void shouldReturnLeastLoadedMember() {
+        ProcessState processState = new ProcessState("process1");
+        processState.addMember("member1");
+        processState.addMember("member2");
+        processState.addMember("member3");
+
+        processState.addTask("member1", new TaskId("id1", 0), true, true);
+        processState.addTask("member1", new TaskId("id1", 1), true, true);
+        processState.addTask("member2", new TaskId("id1", 2), false, true);
+        processState.addTask("member3", new TaskId("id1", 3), true, true);
+        processState.addTask("member3", new TaskId("id1", 4), true, true);
+
+        assertEquals("member2", processState.leastLoadedMember());
+    }
+
+    @Test
+    void shouldReturnNullAsLeastLoadedMemberWithoutMembers() {
+        assertNull(new ProcessState("process1").leastLoadedMember());
     }
 
     @Test
