@@ -470,7 +470,8 @@ class RequestQuotaTest extends BaseRequestTest {
           )
 
         case ApiKeys.WRITE_TXN_MARKERS =>
-          new WriteTxnMarkersRequest.Builder(java.util.List.of[WriteTxnMarkersRequest.TxnMarkerEntry])
+          new WriteTxnMarkersRequest.Builder(java.util.List.of[WriteTxnMarkersRequest.TxnMarkerEntry],
+            ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion))
 
         case ApiKeys.TXN_OFFSET_COMMIT =>
           TxnOffsetCommitRequest.Builder.forTopicNames(
@@ -658,10 +659,10 @@ class RequestQuotaTest extends BaseRequestTest {
               .setPartitionIndexes(util.List.of[Integer](1, 2, 3))))))
 
         case ApiKeys.BROKER_REGISTRATION =>
-          new BrokerRegistrationRequest.Builder(new BrokerRegistrationRequestData())
+          new BrokerRegistrationRequest.Builder(new BrokerRegistrationRequestData(), true)
 
         case ApiKeys.BROKER_HEARTBEAT =>
-          new BrokerHeartbeatRequest.Builder(new BrokerHeartbeatRequestData())
+          new BrokerHeartbeatRequest.Builder(new BrokerHeartbeatRequestData(), true)
 
         case ApiKeys.UNREGISTER_BROKER =>
           new UnregisterBrokerRequest.Builder(new UnregisterBrokerRequestData())
