@@ -2564,6 +2564,7 @@ kafka.server.share.SharePartitionTest:
 - single
 - testAckTypeToRecordStateMapping
 - testAcknowledgeAfterAcquisitionLockTimeout
+- testAcknowledgeBatchAcrossStartOffsetWithEmptyCache
 - testAcknowledgeBatchAndOffsetPostLsoMovement
 - testAcknowledgeBatchPostLsoMovement
 - testAcknowledgeBatchWithWriteShareGroupStateFailure
