@@ -33,12 +33,24 @@ public record ShareAcknowledgementBatch(
     long lastOffset,
     List<Byte> acknowledgeTypes
 ) {
+    // Limit the number of acknowledge types included in the string representation.
+    private static final int MAX_ACKNOWLEDGE_TYPES_IN_STRING = 32;
+
     @Override
     public String toString() {
+        String acknowledgeTypesString;
+        if (acknowledgeTypes == null) {
+            acknowledgeTypesString = "";
+        } else if (acknowledgeTypes.size() <= MAX_ACKNOWLEDGE_TYPES_IN_STRING) {
+            acknowledgeTypesString = acknowledgeTypes.toString();
+        } else {
+            acknowledgeTypesString = "[" + acknowledgeTypes.size() + " entries]";
+        }
+
         return "ShareAcknowledgementBatch(" +
             "firstOffset=" + firstOffset +
             ", lastOffset=" + lastOffset +
-            ", acknowledgeTypes=" + ((acknowledgeTypes == null) ? "" : acknowledgeTypes) +
+            ", acknowledgeTypes=" + acknowledgeTypesString +
             ")";
     }
 }
