@@ -863,14 +863,17 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
 
     @SuppressWarnings("removal")
     private void updateGroupMetadata(final Optional<Integer> memberEpoch, final String memberId) {
-        memberEpoch.ifPresent(epoch -> groupMetadata.updateAndGet(
-                oldGroupMetadataOptional -> oldGroupMetadataOptional.map(
-                    oldGroupMetadata -> new ConsumerGroupMetadata(
-                        oldGroupMetadata.groupId(),
-                        memberEpoch.orElse(oldGroupMetadata.generationId()),
-                        memberId,
-                        oldGroupMetadata.groupInstanceId()
-                    )
+        // An empty epoch means the member is not part of the group anymore (e.g. fenced, left on
+        // poll timeout or failed with a fatal error), so the generation is unknown. Keeping the last
+        // positive epoch would make close() revoke partitions the member does not own anymore.
+        final int generationId = memberEpoch.orElse(JoinGroupRequest.UNKNOWN_GENERATION_ID);
+        groupMetadata.updateAndGet(
+            oldGroupMetadataOptional -> oldGroupMetadataOptional.map(
+                oldGroupMetadata -> new ConsumerGroupMetadata(
+                    oldGroupMetadata.groupId(),
+                    generationId,
+                    memberId,
+                    oldGroupMetadata.groupInstanceId()
                 )
             )
         );
