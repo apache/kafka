@@ -75,7 +75,6 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -983,6 +982,19 @@ public class SharePartition implements AutoCloseable {
         log.trace("Acknowledgement batch request for share partition: {}-{}", groupId, topicIdPartition);
 
         CompletableFuture<Void> future = new CompletableFuture<>();
+        // The acknowledge types depend only on the request, so validate them before taking the
+        // lock. No state has been changed at this point, hence there is nothing to roll back.
+        for (ShareAcknowledgementBatch batch : acknowledgementBatches) {
+            try {
+                validateAckTypesForBatch(batch);
+            } catch (IllegalArgumentException e) {
+                log.debug("Invalid acknowledge type in acknowledgement batch {} for share partition: {}-{} : {}",
+                    batch, groupId, topicIdPartition, e.getMessage());
+                future.completeExceptionally(new InvalidRequestException("Invalid acknowledge type in batch with first offset " + batch.firstOffset()));
+                return future;
+            }
+        }
+
         Throwable throwable = null;
         List<PersisterBatch> persisterBatches = new ArrayList<>();
         lock.writeLock().lock();
@@ -990,18 +1002,6 @@ public class SharePartition implements AutoCloseable {
             // Avoided using enhanced for loop as need to check if the last batch have offsets
             // in the range.
             for (ShareAcknowledgementBatch batch : acknowledgementBatches) {
-                // Client can either send a single entry in acknowledgeTypes which represents the state
-                // of the complete batch or can send individual offsets state.
-                Map<Long, Byte> ackTypeMap;
-                try {
-                    ackTypeMap = fetchAckTypeMapForBatch(batch);
-                } catch (IllegalArgumentException e) {
-                    log.debug("Invalid acknowledge type: {} for share partition: {}-{}",
-                        batch.acknowledgeTypes(), groupId, topicIdPartition);
-                    throwable = new InvalidRequestException("Invalid acknowledge type: " + batch.acknowledgeTypes());
-                    break;
-                }
-
                 if (batch.lastOffset() < startOffset) {
                     log.trace("All offsets in the acknowledgement batch {} are already archived: {}-{}",
                         batch, groupId, topicIdPartition);
@@ -1022,7 +1022,6 @@ public class SharePartition implements AutoCloseable {
                 Optional<Throwable> ackThrowable = acknowledgeBatchRecords(
                     memberId,
                     batch,
-                    ackTypeMap,
                     subMap,
                     persisterBatches
                 );
@@ -2084,22 +2083,32 @@ public class SharePartition implements AutoCloseable {
     }
 
     // Visibility for test
-    static Map<Long, Byte> fetchAckTypeMapForBatch(ShareAcknowledgementBatch batch) {
+    static void validateAckTypesForBatch(ShareAcknowledgementBatch batch) {
         // Client can either send a single entry in acknowledgeTypes which represents the state
-        // of the complete batch or can send individual offsets state. Construct a map with record state
-        // for each offset in the batch, if single acknowledge type is sent, the map will have only one entry.
-        Map<Long, Byte> ackTypeMap = new HashMap<>();
-        for (int index = 0; index < batch.acknowledgeTypes().size(); index++) {
-            byte ackType = batch.acknowledgeTypes().get(index);
+        // of the complete batch or can send individual offsets state. The acknowledge types are
+        // validated in place and later looked up by index.
+        for (byte ackType : batch.acknowledgeTypes()) {
             // Validate ackType except values 0, since 0 stands for gap.
             if (ackType != 0) {
                 AcknowledgeType.forId(ackType);
             }
-            ackTypeMap.put(batch.firstOffset() + index, ackType);
         }
-        return ackTypeMap;
     }
 
+    /*
+     * Returns the acknowledge type for the given offset in the acknowledgement batch. If the client
+     * sent a single acknowledge type then it applies to the complete batch, else the list holds one
+     * entry per offset starting at the first offset of the batch.
+     * <p>
+     * The {@link #acknowledge(String, List)} method expects that the batch is already validated
+     * for either a single acknowledge type or the length aligns with the first and last offset of the
+     * batch. Hence, this method does not perform validation.
+     */
+    private static byte ackTypeForOffset(ShareAcknowledgementBatch batch, long offset) {
+        List<Byte> ackTypes = batch.acknowledgeTypes();
+        return ackTypes.size() > 1 ? ackTypes.get((int) (offset - batch.firstOffset())) : ackTypes.get(0);
+    }
+    
     private NavigableMap<Long, InFlightBatch> fetchSubMapForAcknowledgementBatch(
         ShareAcknowledgementBatch batch
     ) {
@@ -2161,7 +2170,6 @@ public class SharePartition implements AutoCloseable {
     private Optional<Throwable> acknowledgeBatchRecords(
         String memberId,
         ShareAcknowledgementBatch batch,
-        Map<Long, Byte> ackTypeMap,
         NavigableMap<Long, InFlightBatch> subMap,
         List<PersisterBatch> persisterBatches
     ) {
@@ -2224,12 +2232,11 @@ public class SharePartition implements AutoCloseable {
                         inFlightBatch.maybeInitializeOffsetStateUpdate();
                     }
 
-                    throwable = acknowledgePerOffsetBatchRecords(memberId, batch, inFlightBatch,
-                        ackTypeMap, persisterBatches);
+                    throwable = acknowledgePerOffsetBatchRecords(memberId, batch, inFlightBatch, persisterBatches);
                 } else {
                     // The in-flight batch is a full match hence change the state of the complete batch.
                     throwable = acknowledgeCompleteBatch(batch, inFlightBatch,
-                        ackTypeMap.get(batch.firstOffset()), persisterBatches, memberId);
+                        batch.acknowledgeTypes().get(0), persisterBatches, memberId);
                 }
 
                 if (throwable.isPresent()) {
@@ -2265,7 +2272,6 @@ public class SharePartition implements AutoCloseable {
         String memberId,
         ShareAcknowledgementBatch batch,
         InFlightBatch inFlightBatch,
-        Map<Long, Byte> ackTypeMap,
         List<PersisterBatch> persisterBatches
     ) {
         lock.writeLock().lock();
@@ -2309,8 +2315,7 @@ public class SharePartition implements AutoCloseable {
                         new InvalidRecordStateException("Member is not the owner of offset"));
                 }
 
-                // In case of 0 size ackTypeMap, we have already validated the batch.acknowledgeTypes.
-                byte ackType = ackTypeMap.size() > 1 ? ackTypeMap.get(offsetState.getKey()) : batch.acknowledgeTypes().get(0);
+                byte ackType = ackTypeForOffset(batch, offsetState.getKey());
 
                 if (ackType == AcknowledgeType.RENEW.id) {
                     // If RENEW, renew the acquisition lock timer for this offset and continue without changing state.
