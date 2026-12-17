@@ -781,23 +781,14 @@ public class ApplicationEventProcessor implements EventProcessor<ApplicationEven
         // so the application thread poll loop can safely continue progress now (fetching)
         event.markReconciliationCheckComplete();
 
-        if (requestManagers.commitRequestManager.isPresent()) {
-            CommitRequestManager commitRequestManager = requestManagers.commitRequestManager.get();
-            commitRequestManager.updateTimerAndMaybeCommit(event.pollTimeMs());
-
-            requestManagers.consumerHeartbeatRequestManager.ifPresent(hrm -> {
-                ConsumerMembershipManager membershipManager = hrm.membershipManager();
-                maybeUpdatePatternSubscription(membershipManager::onSubscriptionUpdated);
-                membershipManager.onConsumerPoll();
-                hrm.resetPollTimer(event.pollTimeMs());
-            });
-            requestManagers.streamsGroupHeartbeatRequestManager.ifPresent(hrm -> {
-                StreamsMembershipManager membershipManager = hrm.membershipManager();
-                maybeUpdatePatternSubscription(membershipManager::onSubscriptionUpdated);
-                membershipManager.onConsumerPoll();
-                hrm.resetPollTimer(event.pollTimeMs());
-            });
-        }
+        requestManagers.consumerMembershipManager.ifPresent(membershipManager -> {
+            maybeUpdatePatternSubscription(membershipManager::onSubscriptionUpdated);
+            membershipManager.onConsumerPoll();
+        });
+        requestManagers.streamsMembershipManager.ifPresent(membershipManager -> {
+            maybeUpdatePatternSubscription(membershipManager::onSubscriptionUpdated);
+            membershipManager.onConsumerPoll();
+        });
 
         CompletableFuture<Void> updatePositionsFuture = requestManagers.offsetsRequestManager.updateFetchPositions(event.deadlineMs());
         event.markValidatePositionsComplete();
@@ -816,9 +807,13 @@ public class ApplicationEventProcessor implements EventProcessor<ApplicationEven
     }
 
     private void process(final ResetPollTimerEvent event) {
-        requestManagers.commitRequestManager.ifPresent(manager -> manager.updateTimerAndMaybeCommit(event.pollTimeMs()));
-        requestManagers.consumerHeartbeatRequestManager.ifPresent(hrm -> hrm.resetPollTimer(event.pollTimeMs()));
-        requestManagers.streamsGroupHeartbeatRequestManager.ifPresent(hrm -> hrm.resetPollTimer(event.pollTimeMs()));
+        try {
+            requestManagers.commitRequestManager.ifPresent(manager -> manager.updateTimerAndMaybeCommit(event.pollTimeMs()));
+            requestManagers.consumerHeartbeatRequestManager.ifPresent(hrm -> hrm.resetPollTimer(event.pollTimeMs()));
+            requestManagers.streamsGroupHeartbeatRequestManager.ifPresent(hrm -> hrm.resetPollTimer(event.pollTimeMs()));
+        } finally {
+            event.markComplete();
+        }
     }
 
     /**
