@@ -94,6 +94,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -1666,13 +1667,17 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
             .build();
 
         StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
-        // Populate the cache with a regular heartbeat before the static member temporarily leaves.
-        context.streamsGroupHeartbeat(staticHeartbeat(groupId, oldMemberId, instanceId, epoch));
+        // Cache a copy of the intermediate assignment: the no-op refiner caches the target assignment itself, which
+        // the records of a static replacement relabel, so only a copy shows whether the cache was relabeled.
+        group.setRefinedAssignment(epoch, Map.of(oldMemberId, assignment));
         context.streamsGroupHeartbeat(staticHeartbeat(groupId, oldMemberId, instanceId, LEAVE_GROUP_STATIC_MEMBER_EPOCH));
-        assertEquals(
-            Map.of(oldMemberId, assignment),
-            group.refinedAssignment(epoch)
+        Map<String, TasksTuple> targetAssignment = group.targetAssignment();
+        assertNotSame(
+            targetAssignment,
+            group.refinedAssignment(epoch, targetAssignment),
+            "the cache must hold a copy, not the target assignment itself"
         );
+        assertEquals(Map.of(oldMemberId, assignment), group.refinedAssignment(epoch, targetAssignment));
 
         Topology differentTopology = topic.topology().duplicate();
         differentTopology.subtopologies().get(0).setSourceTopics(List.of("foo", "bar"));
@@ -1681,14 +1686,14 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
         assertThrows(StreamsInvalidTopologyEpochException.class, () -> context.streamsGroupHeartbeat(
             staticJoinHeartbeat(groupId, rejectedMemberId, instanceId, topic).setTopology(differentTopology)
         ));
-        assertEquals(Map.of(oldMemberId, assignment), group.refinedAssignment(epoch));
+        assertEquals(Map.of(oldMemberId, assignment), group.refinedAssignment(epoch, group.targetAssignment()));
 
         StreamsGroupHeartbeatResponseData response = context.streamsGroupHeartbeat(
             staticJoinHeartbeat(groupId, retryMemberId, instanceId, topic)
         ).response().data();
         assertEquals(topic.responseTasks(0), response.activeTasks());
         assertEquals(epoch, response.memberEpoch());
-        assertEquals(Map.of(retryMemberId, assignment), group.refinedAssignment(epoch));
+        assertEquals(Map.of(retryMemberId, assignment), group.refinedAssignment(epoch, group.targetAssignment()));
     }
 
     @Test
