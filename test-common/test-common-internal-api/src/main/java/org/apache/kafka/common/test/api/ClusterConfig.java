@@ -47,7 +47,6 @@ public class ClusterConfig {
     private final int brokers;
     private final int controllers;
     private final int disksPerBroker;
-    private final boolean autoStart;
     private final SecurityProtocol brokerSecurityProtocol;
     private final ListenerName brokerListenerName;
     private final SecurityProtocol controllerSecurityProtocol;
@@ -63,7 +62,7 @@ public class ClusterConfig {
     private final boolean skipJaasFileSetup;
 
     @SuppressWarnings("checkstyle:ParameterNumber")
-    private ClusterConfig(Set<Type> types, int brokers, int controllers, int disksPerBroker, boolean autoStart,
+    private ClusterConfig(Set<Type> types, int brokers, int controllers, int disksPerBroker,
                   SecurityProtocol brokerSecurityProtocol, ListenerName brokerListenerName,
                   SecurityProtocol controllerSecurityProtocol, ListenerName controllerListenerName, File trustStoreFile,
                   MetadataVersion metadataVersion, Map<String, String> serverProperties,
@@ -78,7 +77,6 @@ public class ClusterConfig {
         this.brokers = brokers;
         this.controllers = controllers;
         this.disksPerBroker = disksPerBroker;
-        this.autoStart = autoStart;
         this.brokerSecurityProtocol = Objects.requireNonNull(brokerSecurityProtocol);
         this.brokerListenerName = Objects.requireNonNull(brokerListenerName);
         this.controllerSecurityProtocol = Objects.requireNonNull(controllerSecurityProtocol);
@@ -107,10 +105,6 @@ public class ClusterConfig {
 
     public int numDisksPerBroker() {
         return disksPerBroker;
-    }
-
-    public boolean isAutoStart() {
-        return autoStart;
     }
 
     public Map<String, String> serverProperties() {
@@ -177,7 +171,6 @@ public class ClusterConfig {
                 .setBrokers(1)
                 .setControllers(1)
                 .setDisksPerBroker(1)
-                .setAutoStart(true)
                 .setBrokerSecurityProtocol(DEFAULT_BROKER_SECURITY_PROTOCOL)
                 .setBrokerListenerName(ListenerName.normalised(DEFAULT_BROKER_LISTENER_NAME))
                 .setControllerSecurityProtocol(DEFAULT_CONTROLLER_SECURITY_PROTOCOL)
@@ -195,7 +188,6 @@ public class ClusterConfig {
                 .setBrokers(clusterConfig.brokers)
                 .setControllers(clusterConfig.controllers)
                 .setDisksPerBroker(clusterConfig.disksPerBroker)
-                .setAutoStart(clusterConfig.autoStart)
                 .setBrokerSecurityProtocol(clusterConfig.brokerSecurityProtocol)
                 .setBrokerListenerName(clusterConfig.brokerListenerName)
                 .setControllerSecurityProtocol(clusterConfig.controllerSecurityProtocol)
@@ -215,7 +207,6 @@ public class ClusterConfig {
         private int brokers;
         private int controllers;
         private int disksPerBroker;
-        private boolean autoStart;
         private SecurityProtocol brokerSecurityProtocol;
         private ListenerName brokerListenerName;
         private SecurityProtocol controllerSecurityProtocol;
@@ -248,11 +239,6 @@ public class ClusterConfig {
 
         public Builder setDisksPerBroker(int disksPerBroker) {
             this.disksPerBroker = disksPerBroker;
-            return this;
-        }
-
-        public Builder setAutoStart(boolean autoStart) {
-            this.autoStart = autoStart;
             return this;
         }
 
@@ -319,7 +305,7 @@ public class ClusterConfig {
         }
 
         public ClusterConfig build() {
-            return new ClusterConfig(types, brokers, controllers, disksPerBroker, autoStart,
+            return new ClusterConfig(types, brokers, controllers, disksPerBroker,
                     brokerSecurityProtocol, brokerListenerName, controllerSecurityProtocol, controllerListenerName,
                     trustStoreFile, metadataVersion, serverProperties, perServerProperties, tags, features, standalone,
                     skipJaasFileSetup);

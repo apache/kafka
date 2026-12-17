@@ -53,7 +53,7 @@ public class NodeToControllerRequestThread extends InterBrokerSendThread {
 
     private final Time time;
     private final long retryTimeoutMs;
-    private final Supplier<ControllerInformation> controllerNodeProvider;
+    private final Supplier<Optional<Node>> controllerNodeProvider;
     private final ManualMetadataUpdater metadataUpdater;
 
     // Used for testing
@@ -64,7 +64,7 @@ public class NodeToControllerRequestThread extends InterBrokerSendThread {
 
     public NodeToControllerRequestThread(KafkaClient initialNetworkClient,
                                          ManualMetadataUpdater metadataUpdater,
-                                         Supplier<ControllerInformation> controllerNodeProvider,
+                                         Supplier<Optional<Node>> controllerNodeProvider,
                                          int controllerSocketTimeoutMs,
                                          Time time,
                                          String threadName,
@@ -172,8 +172,7 @@ public class NodeToControllerRequestThread extends InterBrokerSendThread {
             super.pollOnce(Long.MAX_VALUE);
         } else {
             log.debug("Controller isn't cached, looking for local metadata changes");
-            final ControllerInformation controllerInformation = controllerNodeProvider.get();
-            Optional<Node> nodeOptional = controllerInformation.node();
+            Optional<Node> nodeOptional = controllerNodeProvider.get();
             if (nodeOptional.isPresent()) {
                 Node controllerNode = nodeOptional.get();
                 log.info("Recorded new KRaft controller, from now on will use node {}", controllerNode);

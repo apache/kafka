@@ -18,7 +18,6 @@
 package org.apache.kafka.common.network;
 
 import org.apache.kafka.common.config.SslConfigs;
-import org.apache.kafka.common.test.api.Flaky;
 import org.apache.kafka.test.TestSslUtils;
 import org.apache.kafka.test.TestUtils;
 
@@ -47,13 +46,6 @@ public class Tls13SelectorTest extends SslSelectorTest {
         return configs;
     }
 
-    @Flaky(value = "KAFKA-14249", comment = "Copied from base class. Remove this override once the flakiness has been resolved.")
-    @Test
-    @Override
-    public void testCloseOldestConnection() throws Exception {
-        super.testCloseOldestConnection();
-    }
-
     /**
      * TLS 1.3 has a post-handshake key and IV update, which will update the sending and receiving keys
      * for one side of the connection.
@@ -72,7 +64,7 @@ public class Tls13SelectorTest extends SslSelectorTest {
         String node = "0";
         // create connections
         InetSocketAddress addr = new InetSocketAddress("localhost", server.port);
-        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, addr, BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
         NetworkTestUtils.waitForChannelReady(selector, node);
 
         // send echo requests and receive responses

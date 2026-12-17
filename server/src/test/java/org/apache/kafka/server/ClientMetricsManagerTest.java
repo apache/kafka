@@ -287,7 +287,7 @@ public class ClientMetricsManagerTest {
     public void testPushTelemetryV1UsesClientInstanceIdFromRequestHeader() throws Exception {
         clientMetricsManager.updateSubscription("sub-1", ClientMetricsTestUtils.defaultTestProperties());
         ClientMetricsTestUtils.TestClientTelemetryExporter exporter = new ClientMetricsTestUtils.TestClientTelemetryExporter();
-        clientTelemetryExporterPlugin.add(exporter);
+        clientTelemetryExporterPlugin.add("exporter", exporter);
         Uuid clientInstanceId = Uuid.randomUuid();
 
         GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
