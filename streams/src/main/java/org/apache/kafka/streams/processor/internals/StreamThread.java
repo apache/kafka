@@ -1609,18 +1609,18 @@ public class StreamThread extends Thread implements ProcessingThread {
     }
 
     /**
-     * Sets the end offset of each partition this poll returned records for, or advanced the position of, to the main
-     * consumer's position plus its current lag: the high watermark, or the last stable offset under read_committed, of
-     * the partition's latest fetch response. The position can pass the last returned record, as control records and
-     * aborted transactions are skipped.
+     * Sets the end offset of each partition in {@link ConsumerRecords#nextOffsets()} to its next offset plus the main
+     * consumer's current lag: the high watermark, or the last stable offset under read_committed, of the partition's
+     * latest fetch response. The next offset can pass the last returned record, as control records and aborted
+     * transactions are skipped. {@link Consumer#position(TopicPartition)} is not usable here: it blocks while the
+     * position is validated after a leader change, and throws if that validation times out.
      */
     private void updateTaskEndOffsets(final ConsumerRecords<byte[], byte[]> records) {
-        final Set<TopicPartition> partitions = new HashSet<>(records.partitions());
-        partitions.addAll(records.nextOffsets().keySet());
-        for (final TopicPartition partition : partitions) {
+        for (final Map.Entry<TopicPartition, OffsetAndMetadata> nextOffset : records.nextOffsets().entrySet()) {
+            final TopicPartition partition = nextOffset.getKey();
             final OptionalLong lag = mainConsumer.currentLag(partition);
             if (lag.isPresent()) {
-                taskManager.updateTaskEndMetadata(partition, mainConsumer.position(partition) + lag.getAsLong());
+                taskManager.updateTaskEndMetadata(partition, nextOffset.getValue().offset() + lag.getAsLong());
             }
         }
     }
