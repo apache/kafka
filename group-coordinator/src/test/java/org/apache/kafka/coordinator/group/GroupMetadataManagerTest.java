@@ -19132,6 +19132,14 @@ public class GroupMetadataManagerTest {
         // A rebalance is triggered.
         ClassicGroup classicGroup = context.groupMetadataManager.getOrMaybeCreateClassicGroup(groupId, false);
         assertTrue(classicGroup.isInState(PREPARING_REBALANCE));
+
+        // Member 1 is still at the previous epoch and is rejected with ILLEGAL_GENERATION.
+        assertThrows(IllegalGenerationException.class, () -> context.sendClassicGroupHeartbeat(
+            new HeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId1)
+                .setGenerationId(9)
+        ));
     }
 
     @Test
