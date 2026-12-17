@@ -555,6 +555,8 @@ public class ApplicationEventProcessor implements EventProcessor<ApplicationEven
      */
     private void process(final ShareAcknowledgeSyncEvent event) {
         if (requestManagers.shareConsumeRequestManager.isEmpty()) {
+            KafkaException error = new KafkaException("Share consume request manager not present when processing an acknowledge-sync event");
+            event.future().completeExceptionally(error);
             return;
         }
 
