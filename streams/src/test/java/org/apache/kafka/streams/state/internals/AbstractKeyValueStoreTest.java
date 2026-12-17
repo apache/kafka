@@ -19,6 +19,7 @@ package org.apache.kafka.streams.state.internals;
 import org.apache.kafka.common.serialization.IntegerSerializer;
 import org.apache.kafka.common.serialization.Serdes;
 import org.apache.kafka.common.serialization.Serializer;
+import org.apache.kafka.common.serialization.ShortSerializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.common.utils.LogCaptureAppender;
@@ -650,5 +651,33 @@ public abstract class AbstractKeyValueStoreTest {
                 iter.next();
             }
         }
-    }                  
+    }
+
+    @Test
+    public void prefixScanShouldReturnAllKeysWithPrefixWhenPrefixHasNoUpperBound() {
+        store.put(-1, "a");       // FF FF FF FF
+        store.put(-65536, "b");   // FF FF 00 00
+        store.put(-65537, "c");   // FF FE FF FF
+        store.put(5, "d");        // 00 00 00 05
+
+        final List<KeyValue<Integer, String>> result =
+            toListAndCloseIterator(store.prefixScan((short) -1, new ShortSerializer()));
+
+        assertEquals(Arrays.asList(KeyValue.pair(-65536, "b"), KeyValue.pair(-1, "a")), result);
+    }
+
+    @Test
+    public void prefixScanShouldReturnAllKeysWhenPrefixIsEmpty() {
+        store.put(-1, "a");       // FF FF FF FF
+        store.put(-65536, "b");   // FF FF 00 00
+        store.put(5, "d");        // 00 00 00 05
+
+        final List<KeyValue<Integer, String>> result =
+            toListAndCloseIterator(store.prefixScan("", new StringSerializer()));
+
+        assertEquals(
+            Arrays.asList(KeyValue.pair(5, "d"), KeyValue.pair(-65536, "b"), KeyValue.pair(-1, "a")),
+            result
+        );
+    }
 }
