@@ -496,7 +496,8 @@ public class PartitionGroupTest {
             new PartitionGroup(
                 logContext,
                 mkMap(
-                    mkEntry(partition1, queue1)
+                    mkEntry(partition1, queue1),
+                    mkEntry(partition2, queue2)
                 ),
                 tp -> OptionalLong.of(0L),
                 getValueSensor(metrics, lastLatenessValue),
@@ -1088,7 +1089,8 @@ public class PartitionGroupTest {
         final PartitionGroup group = new PartitionGroup(
             logContext,
             mkMap(
-                mkEntry(partition1, queue1)
+                mkEntry(partition1, queue1),
+                mkEntry(partition2, queue2)
             ),
             tp -> lags.getOrDefault(tp, OptionalLong.empty()),
             getValueSensor(metrics, lastLatenessValue),
@@ -1119,6 +1121,53 @@ public class PartitionGroupTest {
         group.updateLags();
 
         hasNoFetchedLag(group, partition1);
+    }
+
+    @Test
+    public void shouldNotFetchLagForSingleInputPartition() {
+        final AtomicInteger lagLookups = new AtomicInteger();
+        final PartitionGroup group = new PartitionGroup(
+            logContext,
+            mkMap(mkEntry(partition1, queue1)),
+            tp -> {
+                lagLookups.incrementAndGet();
+                return OptionalLong.of(0L);
+            },
+            getValueSensor(metrics, lastLatenessValue),
+            enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
+            0L
+        );
+
+        group.updateLags();
+
+        assertEquals(0, lagLookups.get());
+    }
+
+    @Test
+    public void shouldBeReadyExactlyWhenSingleInputPartitionHasBufferedRecords() {
+        final PartitionGroup group = new PartitionGroup(
+            logContext,
+            mkMap(mkEntry(partition1, queue1)),
+            tp -> OptionalLong.empty(),
+            getValueSensor(metrics, lastLatenessValue),
+            enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
+            0L
+        );
+
+        final AbstractPartitionGroup.ReadyToProcessResult empty = group.readyToProcess(0L);
+        assertFalse(empty.isReady());
+        assertTrue(empty.isNormalIdling());
+        assertEquals(
+            "Partition topic-1 is the only input partition and has no data buffered locally.",
+            empty.getLogMessage().orElseThrow());
+
+        group.addRawRecords(partition1, List.of(new ConsumerRecord<>("topic", 1, 1L, recordKey, recordValue)));
+        assertTrue(group.readyToProcess(0L).isReady());
+
+        assertNotNull(group.nextRecord(new RecordInfo(), 0L));
+        assertFalse(group.readyToProcess(0L).isReady());
     }
 
     @Test
