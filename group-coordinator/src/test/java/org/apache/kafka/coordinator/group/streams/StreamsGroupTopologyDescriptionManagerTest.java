@@ -38,6 +38,7 @@ import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -190,6 +191,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
     /** Plugin whose {@code deleteTopology} fails for exactly the given group ids, and succeeds for every other. */
     private static final class MockDeleteTopologyPlugin implements StreamsGroupTopologyDescriptionPlugin {
         private final Set<String> failingGroupIds;
+        private final Set<String> deletedGroupIds = new HashSet<>();
 
         private MockDeleteTopologyPlugin(Set<String> failingGroupIds) {
             this.failingGroupIds = failingGroupIds;
@@ -207,6 +209,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
 
         @Override
         public CompletableFuture<Void> deleteTopology(String groupId) {
+            deletedGroupIds.add(groupId);
             return failingGroupIds.contains(groupId)
                 ? CompletableFuture.failedFuture(new RuntimeException("plugin delete failed"))
                 : CompletableFuture.completedFuture(null);
@@ -348,8 +351,9 @@ public class StreamsGroupTopologyDescriptionManagerTest {
     public void testRunCleanupCycleMarksDeletesAndFinalizesEligibleGroup() {
         MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
         runtime.listGroupsNeedingCleanupBatchesResult = List.of(CompletableFuture.completedFuture(Set.of("g1")));
+        MockDeleteTopologyPlugin plugin = new MockDeleteTopologyPlugin(Set.of());
         StreamsGroupTopologyDescriptionManager manager = new StreamsGroupTopologyDescriptionManager(
-            new LogContext(), Optional.of(new MockDeleteTopologyPlugin(Set.of())),
+            new LogContext(), Optional.of(plugin),
             new MockTime(), new GroupCoordinatorMetrics(), runtime);
         // Only startCleanupCycle's running flag matters here; the timer never advances so the
         // task it schedules never fires, and this test drives runCleanupCycle directly instead.
@@ -358,6 +362,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         manager.runCleanupCycle().join();
 
         assertEquals(Set.of("g1"), runtime.markTopologyUncertainBatchGroupIds);
+        assertEquals(Set.of("g1"), plugin.deletedGroupIds);
         assertEquals(Set.of("g1"), runtime.finalizeAfterDeleteBatchGroupIds);
     }
 
@@ -775,6 +780,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
 
         manager.deleteTopologiesForDeleteGroups(List.of("foo")).join();
 
+        verify(plugin, times(1)).deleteTopology("foo");
         assertTrue(manager.backoff().isActive("foo", 4));
     }
 
@@ -897,6 +903,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
 
         manager.runCleanupCycle().join();
 
+        verify(plugin, times(1)).deleteTopology("foo");
         assertTrue(manager.backoff().isActive("foo", 4));
     }
 
