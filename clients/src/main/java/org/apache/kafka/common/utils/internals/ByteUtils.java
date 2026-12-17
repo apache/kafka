@@ -67,15 +67,13 @@ public final class ByteUtils {
     }
 
     /**
-     * Same as {@link #increment(Bytes)} but {@code null} is returned instead of throwing
-     * {@code IndexOutOfBoundsException} in the event of overflow, which happens when every byte is
-     * {@code 0xFF} or the input is empty.
+     * Increment the underlying byte array by adding 1, returning {@code null} instead of throwing on overflow.
      *
-     * @param input bytes to increment
-     * @return A new copy of the incremented byte array, or {@code null} if incrementing would
-     *         result in overflow.
+     * @param input - The byte array to increment
+     * @return A new copy of the incremented byte array, or {@code null} if incrementing causes the underlying
+     *         input byte array to overflow, i.e. every byte is {@code 0xFF} or the input is empty
      */
-    public static Bytes incrementWithoutOverflow(final Bytes input) {
+    public static Bytes incrementWithoutOverflow(Bytes input) {
         try {
             return increment(input);
         } catch (final IndexOutOfBoundsException e) {

@@ -660,10 +660,24 @@ public abstract class AbstractKeyValueStoreTest {
         store.put(-65537, "c");   // FF FE FF FF
         store.put(5, "d");        // 00 00 00 05
 
+        // prefix: FF FF
         final List<KeyValue<Integer, String>> result =
             toListAndCloseIterator(store.prefixScan((short) -1, new ShortSerializer()));
 
         assertEquals(Arrays.asList(KeyValue.pair(-65536, "b"), KeyValue.pair(-1, "a")), result);
+    }
+
+    @Test
+    public void prefixScanShouldIncludeKeyEqualToPrefixWhenPrefixHasNoUpperBound() {
+        store.put(-1, "a");       // FF FF FF FF
+        store.put(-2, "b");       // FF FF FF FE
+        store.put(5, "d");        // 00 00 00 05
+
+        // prefix: FF FF FF FF
+        final List<KeyValue<Integer, String>> result =
+            toListAndCloseIterator(store.prefixScan(-1, new IntegerSerializer()));
+
+        assertEquals(Collections.singletonList(KeyValue.pair(-1, "a")), result);
     }
 
     @Test
@@ -672,6 +686,7 @@ public abstract class AbstractKeyValueStoreTest {
         store.put(-65536, "b");   // FF FF 00 00
         store.put(5, "d");        // 00 00 00 05
 
+        // prefix: empty
         final List<KeyValue<Integer, String>> result =
             toListAndCloseIterator(store.prefixScan("", new StringSerializer()));
 
