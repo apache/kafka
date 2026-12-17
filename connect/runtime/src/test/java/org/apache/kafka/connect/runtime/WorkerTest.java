@@ -29,6 +29,7 @@ import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsOptions;
 import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsResult;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.clients.consumer.internals.AutoOffsetResetStrategy;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerConfig;
@@ -249,6 +250,7 @@ public class WorkerTest {
     private MockedConstruction<WorkerSourceTask> sourceTaskMockedConstruction;
     private MockedConstruction<ExactlyOnceWorkerSourceTask> eosSourceTaskMockedConstruction;
     private MockedConstruction<WorkerSinkTask> sinkTaskMockedConstruction;
+    private AutoOffsetResetStrategy lastSinkTaskAutoOffsetResetStrategy;
     private MockitoSession mockitoSession;
 
 
@@ -312,7 +314,14 @@ public class WorkerTest {
         sinkTaskMockedConstruction = Mockito.mockConstruction(
                 WorkerSinkTask.class,
                 context -> Mockito.withSettings().defaultAnswer(this::workerTaskMethod),
-                WorkerTest::workerTaskConstructor);
+                (mock, context) -> {
+                    workerTaskConstructor(mock, context);
+                    for (Object argument : context.arguments()) {
+                        if (argument instanceof AutoOffsetResetStrategy) {
+                            lastSinkTaskAutoOffsetResetStrategy = (AutoOffsetResetStrategy) argument;
+                        }
+                    }
+                });
     }
 
     @AfterEach
@@ -753,6 +762,21 @@ public class WorkerTest {
         );
         assertTrue(worker.startSinkTask(TASK_ID, configState, connectorConfigs, origProps, taskStatusListener, TargetState.STARTED));
         return task;
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testSinkTaskAutoOffsetResetStrategyFromConnectorOverride(boolean enableTopicCreation) {
+        setup(enableTopicCreation);
+        Map<String, String> props = new HashMap<>(workerProps);
+        props.put("consumer." + ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        config = new StandaloneConfig(props);
+
+        startTestSinkTask(
+                Map.of(ConnectorConfig.CONNECTOR_CLIENT_CONSUMER_OVERRIDES_PREFIX + ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, " by_duration:PT30M "),
+                allConnectorClientConfigOverridePolicy);
+
+        assertEquals(AutoOffsetResetStrategy.fromString("by_duration:PT30M"), lastSinkTaskAutoOffsetResetStrategy);
     }
 
     @ParameterizedTest
