@@ -573,10 +573,6 @@ public class SharePartitionManager implements AutoCloseable {
                 ShareSessionKey responseShareSessionKey;
                 synchronized (cache) {
                     maybeThrowIfConnectionUsedByAnotherSession(groupId, memberId, clientConnectionId);
-                    ShareSession existingSession = cache.get(key);
-                    if (existingSession != null) {
-                        throwIfSessionNotOwnedByConnection(existingSession, clientConnectionId);
-                    }
                     if (cache.remove(key) != null) {
                         log.debug("Removed share session with key {}", key);
                     }
