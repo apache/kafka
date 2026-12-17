@@ -37,6 +37,7 @@ import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.record.internal.RemoteLogInputStream;
 import org.apache.kafka.common.record.internal.SimpleRecord;
 import org.apache.kafka.common.requests.FetchRequest;
+import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
@@ -49,6 +50,7 @@ import org.apache.kafka.server.log.remote.storage.RemoteLogSegmentMetadata.Custo
 import org.apache.kafka.server.log.remote.storage.RemoteStorageManager.IndexType;
 import org.apache.kafka.server.metrics.KafkaMetricsGroup;
 import org.apache.kafka.server.storage.log.FetchIsolation;
+import org.apache.kafka.server.storage.log.RemoteFetchRequester;
 import org.apache.kafka.server.util.MockScheduler;
 import org.apache.kafka.storage.internals.checkpoint.LeaderEpochCheckpointFile;
 import org.apache.kafka.storage.internals.epoch.LeaderEpochFileCache;
@@ -4032,6 +4034,47 @@ public class RemoteLogManagerTest {
         assertEquals(100L, rlmFetchQuotaManagerConfig.quotaBytesPerSecond());
         assertEquals(31, rlmFetchQuotaManagerConfig.numQuotaSamples());
         assertEquals(1, rlmFetchQuotaManagerConfig.quotaWindowSizeSeconds());
+    }
+
+    @Test
+    public void testRemoteFetchPrincipalMetricsAreDisabledByDefaultAndCanBeToggled() {
+        TopicIdPartition topicIdPartition = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("attributed", 0));
+        RemoteStorageFetchInfo fetchInfo = new RemoteStorageFetchInfo(1024, false, topicIdPartition, null, null,
+            Optional.of(new RemoteFetchRequester(new KafkaPrincipal(KafkaPrincipal.USER_TYPE, "alice"), "client")));
+        Supplier<Long> principalMetrics = () -> metrics.metrics().keySet().stream()
+            .filter(name -> RemoteFetchPrincipalMetrics.GROUP.equals(name.group())).count();
+
+        remoteLogManager.recordRemoteFetchRequest(fetchInfo).recordBytes(100);
+        assertEquals(0L, principalMetrics.get());
+
+        remoteLogManager.updateFetchPrincipalMetricsEnabled(true);
+        remoteLogManager.recordRemoteFetchRequest(fetchInfo).recordBytes(100);
+        Map<String, String> tags = Map.of("user", "alice");
+        assertEquals(100.0, metrics.metric(metrics.metricName(RemoteFetchPrincipalMetrics.BYTE_TOTAL, RemoteFetchPrincipalMetrics.GROUP, "", tags)).metricValue());
+        assertEquals(1.0, metrics.metric(metrics.metricName(RemoteFetchPrincipalMetrics.REQUEST_TOTAL, RemoteFetchPrincipalMetrics.GROUP, "", tags)).metricValue());
+
+        remoteLogManager.updateFetchPrincipalMetricsEnabled(false);
+        assertEquals(0L, principalMetrics.get());
+    }
+
+    @Test
+    public void testRemoteFetchPrincipalMetricsLimitsCanBeUpdated() {
+        remoteLogManager.updateFetchPrincipalMetricsEnabled(true);
+        remoteLogManager.updateFetchPrincipalMetricsMaxKeys(1);
+        remoteLogManager.updateFetchPrincipalMetricsTtlMs(1000);
+        TopicIdPartition topicIdPartition = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("attributed", 0));
+        for (String user : List.of("alice", "bob")) {
+            RemoteStorageFetchInfo fetchInfo = new RemoteStorageFetchInfo(1024, false, topicIdPartition, null, null,
+                Optional.of(new RemoteFetchRequester(new KafkaPrincipal(KafkaPrincipal.USER_TYPE, user), "client")));
+            remoteLogManager.recordRemoteFetchRequest(fetchInfo);
+        }
+        // only the first key fits under the new limit
+        assertEquals(4L, metrics.metrics().keySet().stream()
+            .filter(name -> RemoteFetchPrincipalMetrics.GROUP.equals(name.group()))
+            .filter(name -> "alice".equals(name.tags().get("user"))).count());
+        assertEquals(0L, metrics.metrics().keySet().stream()
+            .filter(name -> RemoteFetchPrincipalMetrics.GROUP.equals(name.group()))
+            .filter(name -> "bob".equals(name.tags().get("user"))).count());
     }
 
     @Test
