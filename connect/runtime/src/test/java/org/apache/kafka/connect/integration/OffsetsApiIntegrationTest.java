@@ -83,6 +83,9 @@ public class OffsetsApiIntegrationTest {
 
     private static final long OFFSET_COMMIT_INTERVAL_MS = 500L;
     private static final long OFFSET_READ_TIMEOUT_MS = TimeUnit.SECONDS.toMillis(60);
+    // A sink task that outlives the worker's 5-second graceful shutdown timeout may be abandoned while its consumer
+    // is still in the group, and the broker can take up to the consumer's session timeout (45 seconds by default) to evict it.
+    private static final long OFFSET_MODIFICATION_RETRY_TIMEOUT_MS = TimeUnit.SECONDS.toMillis(60);
     private static final int NUM_WORKERS = 3;
     private static final int NUM_TASKS = 2;
     private static final int NUM_RECORDS_PER_PARTITION = 10;
@@ -190,7 +193,6 @@ public class OffsetsApiIntegrationTest {
         }
     }
 
-    @Flaky("KAFKA-14956")
     @Test
     public void testGetSinkConnectorOffsetsDifferentKafkaClusterTargeted() throws Exception {
         EmbeddedKafkaCluster kafkaCluster = new EmbeddedKafkaCluster(1, new Properties());
@@ -347,7 +349,6 @@ public class OffsetsApiIntegrationTest {
         }
     }
 
-    @Flaky("KAFKA-16492")
     @Test
     public void testAlterSinkConnectorOffsetsDifferentKafkaClusterTargeted() throws Exception {
         EmbeddedKafkaCluster kafkaCluster = new EmbeddedKafkaCluster(1, new Properties());
@@ -969,7 +970,7 @@ public class OffsetsApiIntegrationTest {
                         throw new NoRetryException(t);
                     }
                 },
-                30_000,
+                OFFSET_MODIFICATION_RETRY_TIMEOUT_MS,
                 conditionDetails
         );
         return responseReference.get();
