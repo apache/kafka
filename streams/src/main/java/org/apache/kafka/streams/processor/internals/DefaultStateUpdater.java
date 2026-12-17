@@ -254,16 +254,18 @@ public class DefaultStateUpdater implements StateUpdater {
         }
 
         private void resumeTasks() {
-            if (isTopologyResumed.compareAndSet(true, false) && !topologyMetadata.isPaused()) {
+            if (isTopologyResumed.compareAndSet(true, false)) {
                 for (final Task task : pausedTasks.values()) {
-                    resumeTask(task);
+                    if (!topologyMetadata.isPaused(task.id().topologyName())) {
+                        resumeTask(task);
+                    }
                 }
             }
         }
 
         private void pauseTasks() {
-            if (topologyMetadata.isPaused()) {
-                for (final Task task : updatingTasks.values()) {
+            for (final Task task : updatingTasks.values()) {
+                if (topologyMetadata.isPaused(task.id().topologyName())) {
                     pauseTask(task);
                 }
             }
@@ -589,7 +591,7 @@ public class DefaultStateUpdater implements StateUpdater {
             if (isStateless(task)) {
                 addToRestoredTasks((StreamTask) task);
                 log.info("Stateless active task " + taskId + " was added to the restored tasks of the state updater");
-            } else if (topologyMetadata.isPaused()) {
+            } else if (topologyMetadata.isPaused(taskId.topologyName())) {
                 pausedTasks.put(taskId, task);
                 changelogReader.register(task.changelogPartitions(), task.stateManager());
                 log.debug((task.isActive() ? "Active" : "Standby")
