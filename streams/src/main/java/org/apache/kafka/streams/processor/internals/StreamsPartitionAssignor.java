@@ -212,6 +212,7 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
     private PartitionGrouper partitionGrouper;
     private AtomicInteger assignmentErrorCode;
     private AtomicLong nextScheduledRebalanceMs;
+    private Queue<StreamsException> nonFatalExceptionsToHandle;
     private Time time;
 
     // since live upgrades from 2.3 (or earlier) to 4.0 or above are no longer supported, we can always
@@ -250,6 +251,7 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
         streamsMetadataState = Objects.requireNonNull(referenceContainer.streamsMetadataState, "StreamsMetadataState was not specified");
         assignmentErrorCode = referenceContainer.assignmentErrorCode;
         nextScheduledRebalanceMs = referenceContainer.nextScheduledRebalanceMs;
+        nonFatalExceptionsToHandle = referenceContainer.nonFatalExceptionsToHandle;
         time = Objects.requireNonNull(referenceContainer.time, "Time was not specified");
         assignmentConfigs = assignorConfiguration.assignmentConfigs();
         partitionGrouper = new PartitionGrouper();
@@ -550,7 +552,7 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
             Function.identity(),
             taskId -> {
                 final Set<String> stateStoreNames = topologyMetadata
-                    .stateStoreNamesForSubtopology(taskId.subtopology());
+                    .stateStoreNamesForSubtopology(taskId.topologyName(), taskId.subtopology());
                 final Set<TaskTopicPartition> topicPartitions = topicPartitionsForTask.get(taskId);
                 return new DefaultTaskInfo(
                     taskId,
@@ -652,11 +654,15 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
             logPrefix
         );
         repartitionTopics.setup();
-        final boolean isMissingInputTopics = !repartitionTopics.missingSourceTopics().isEmpty();
+        final boolean isMissingInputTopics = !repartitionTopics.missingSourceTopicExceptions().isEmpty();
         if (isMissingInputTopics) {
-            final String errorMsg = String.format("Missing source topics. %s", repartitionTopics.missingSourceTopics());
-            log.error(errorMsg);
-            throw new MissingSourceTopicException(errorMsg);
+            if (!taskManager.topologyMetadata().hasNamedTopologies()) {
+                final String errorMsg = String.format("Missing source topics. %s", repartitionTopics.missingSourceTopics());
+                log.error(errorMsg);
+                throw new MissingSourceTopicException(errorMsg);
+            } else {
+                nonFatalExceptionsToHandle.addAll(repartitionTopics.missingSourceTopicExceptions());
+            }
         }
         return repartitionTopics;
     }

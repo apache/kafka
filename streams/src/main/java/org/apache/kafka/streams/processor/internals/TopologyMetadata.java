@@ -33,18 +33,26 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentNavigableMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 public class TopologyMetadata {
     private Logger log;
 
+    // the "__" (double underscore) string is not allowed for topology names, so it's safe to use to indicate
+    // that it's not a named topology
+    public static final String UNNAMED_TOPOLOGY = "__UNNAMED_TOPOLOGY__";
     private static final Pattern EMPTY_ZERO_LENGTH_PATTERN = Pattern.compile("");
 
     private final StreamsConfig config;
@@ -52,7 +60,7 @@ public class TopologyMetadata {
     private final TaskExecutionMetadata taskExecutionMetadata;
     private final AtomicBoolean paused = new AtomicBoolean(false);
 
-    private final InternalTopologyBuilder builder;
+    private final ConcurrentNavigableMap<String, InternalTopologyBuilder> builders; // Keep sorted by topology name for readability
 
     private ProcessorTopology globalTopology;
     private final Map<String, StateStore> globalStateStores = new HashMap<>();
@@ -62,7 +70,9 @@ public class TopologyMetadata {
         this.processingMode = StreamsConfigUtils.processingMode(config);
         this.config = config;
         this.log = LoggerFactory.getLogger(getClass());
-        this.builder = builder;
+
+        builders = new ConcurrentSkipListMap<>();
+        builders.put(UNNAMED_TOPOLOGY, builder);
         this.taskExecutionMetadata = new TaskExecutionMetadata(paused, processingMode);
     }
 
@@ -77,6 +87,10 @@ public class TopologyMetadata {
 
     public boolean streamsProtocolEnabled() {
         return StreamsConfigUtils.streamsProtocolEnabled(config);
+    }
+
+    public Collection<String> sourceTopicsForTopology(final String name) {
+        return builders.get(name).fullSourceTopicNames();
     }
 
     public TaskExecutionMetadata taskExecutionMetadata() {
@@ -96,16 +110,25 @@ public class TopologyMetadata {
     }
 
     public TaskConfig taskConfig() {
-        return builder.topologyConfigs().getTaskConfig();
+        return builders.get(UNNAMED_TOPOLOGY).topologyConfigs().getTaskConfig();
     }
 
     public void buildAndRewriteTopology() {
+        applyToEachBuilder(this::buildAndVerifyTopology);
+    }
+
+    private void buildAndVerifyTopology(final InternalTopologyBuilder builder) {
         builder.rewriteTopology(config);
         builder.buildTopology();
 
-        globalTopology = builder.buildGlobalStateTopology();
+        final ProcessorTopology globalTopology = builder.buildGlobalStateTopology();
         if (globalTopology != null) {
-            globalStateStores.putAll(builder.globalStateStores());
+            if (this.globalTopology != null) {
+                throw new TopologyException("Topology builder had global state, but global topology has already been set");
+            } else {
+                this.globalTopology = globalTopology;
+                globalStateStores.putAll(builder.globalStateStores());
+            }
         }
     }
 
@@ -129,57 +152,106 @@ public class TopologyMetadata {
     }
 
     /**
-     * @return true iff the topology has a global topology
+     * @return true iff the app is using named topologies
      */
-    public boolean hasGlobalTopology() {
-        return builder.hasGlobalStores();
+    public boolean hasNamedTopologies() {
+        return !builders.containsKey(UNNAMED_TOPOLOGY);
+    }
+
+    public Set<String> namedTopologiesView() {
+        return hasNamedTopologies() ? Collections.unmodifiableSet(builders.keySet()) : Set.of();
     }
 
     /**
-     * @return true iff the topology has no local (aka non-global) topology
+     * @return true iff any of the topologies have a global topology
+     */
+    public boolean hasGlobalTopology() {
+        return evaluateConditionIsTrueForAnyBuilders(InternalTopologyBuilder::hasGlobalStores);
+    }
+
+    /**
+     * @return true iff any of the topologies have no local (aka non-global) topology
      */
     public boolean hasNoLocalTopology() {
-        return builder.hasNoLocalTopology();
+        return evaluateConditionIsTrueForAnyBuilders(InternalTopologyBuilder::hasNoLocalTopology);
     }
 
     public boolean hasPersistentStores() {
-        return builder.hasPersistentStores();
+        // If the app is using named topologies, there may not be any persistent state when it first starts up
+        // but a new NamedTopology may introduce it later, so we must return true
+        if (hasNamedTopologies()) {
+            return true;
+        }
+        return evaluateConditionIsTrueForAnyBuilders(InternalTopologyBuilder::hasPersistentStores);
     }
 
     public boolean hasStore(final String name) {
-        return builder.hasStore(name);
+        return evaluateConditionIsTrueForAnyBuilders(b -> b.hasStore(name));
     }
 
     public boolean hasOffsetResetOverrides() {
-        return builder.hasOffsetResetOverrides();
+        return evaluateConditionIsTrueForAnyBuilders(InternalTopologyBuilder::hasOffsetResetOverrides);
     }
 
     public Optional<AutoOffsetResetStrategy> offsetResetStrategy(final String topic) {
-        return Optional.ofNullable(builder.offsetResetStrategy(topic));
+        for (final InternalTopologyBuilder builder : builders.values()) {
+            if (builder.containsTopic(topic)) {
+                return Optional.ofNullable(builder.offsetResetStrategy(topic));
+            }
+        }
+        log.warn("Unable to look up offset reset strategy for topic {} " +
+            "as this topic does not appear in the sources of any of the current topologies: {}\n " +
+                "This may be due to natural race condition when removing a topology but it should not " +
+                "persist or appear frequently.",
+            topic, namedTopologiesView()
+        );
+        // returning `null` for an Optional return type triggers spotbugs
+        // we added an exception for NP_OPTIONAL_RETURN_NULL for this method
+        // when we remove NamedTopologies, we can remove this exception
+        return null;
     }
 
     public Collection<String> allFullSourceTopicNames() {
-        return new ArrayList<>(builder.fullSourceTopicNames());
+        final List<String> sourceTopics = new ArrayList<>();
+        applyToEachBuilder(b -> sourceTopics.addAll(b.fullSourceTopicNames()));
+        return sourceTopics;
     }
 
     Pattern sourceTopicPattern() {
-        final String patternString = builder.sourceTopicPatternString();
-        return patternString.isEmpty() ? EMPTY_ZERO_LENGTH_PATTERN : Pattern.compile(patternString);
+        final StringBuilder patternBuilder = new StringBuilder();
+
+        applyToEachBuilder(b -> {
+            final String patternString = b.sourceTopicPatternString();
+            if (!patternString.isEmpty()) {
+                patternBuilder.append(patternString).append("|");
+            }
+        });
+
+        if (patternBuilder.length() > 0) {
+            patternBuilder.setLength(patternBuilder.length() - 1);
+            return Pattern.compile(patternBuilder.toString());
+        } else {
+            return EMPTY_ZERO_LENGTH_PATTERN;
+        }
     }
 
     public boolean usesPatternSubscription() {
-        return builder.usesPatternSubscription();
+        return evaluateConditionIsTrueForAnyBuilders(InternalTopologyBuilder::usesPatternSubscription);
     }
 
     public String topologyDescriptionString() {
-        return builder.describe().toString();
+        final StringBuilder sb = new StringBuilder();
+
+        applyToEachBuilder(b -> sb.append(b.describe().toString()));
+
+        return sb.toString();
     }
 
     /**
      * @return the {@link ProcessorTopology subtopology} built for this task, guaranteed to be non-null
      */
     public ProcessorTopology buildSubtopology(final TaskId task) {
-        return builder.buildSubtopology(task.subtopology());
+        return builders.get(UNNAMED_TOPOLOGY).buildSubtopology(task.subtopology());
     }
 
     public ProcessorTopology globalTaskTopology() {
@@ -190,18 +262,22 @@ public class TopologyMetadata {
         return globalStateStores;
     }
 
-    public Set<String> stateStoreNamesForSubtopology(final int subtopologyId) {
-        return builder.stateStoreNamesForSubtopology(subtopologyId);
+    public Set<String> stateStoreNamesForSubtopology(final String topologyName, final int subtopologyId) {
+        return lookupBuilderForNamedTopology(topologyName).stateStoreNamesForSubtopology(subtopologyId);
     }
 
     public Map<String, List<String>> stateStoreNameToSourceTopics() {
-        return builder.stateStoreNameToFullSourceTopicNames();
+        final Map<String, List<String>> stateStoreNameToSourceTopics = new HashMap<>();
+        applyToEachBuilder(b -> stateStoreNameToSourceTopics.putAll(b.stateStoreNameToFullSourceTopicNames()));
+        return stateStoreNameToSourceTopics;
     }
 
     public String storeForChangelogTopic(final String topicName) {
-        final String store = builder.storeForChangelogTopic(topicName);
-        if (store != null) {
-            return store;
+        for (final InternalTopologyBuilder builder : builders.values()) {
+            final String store = builder.storeForChangelogTopic(topicName);
+            if (store != null) {
+                return store;
+            }
         }
         log.warn("Unable to locate any store for topic {}", topicName);
         return "";
@@ -212,34 +288,63 @@ public class TopologyMetadata {
      * @return topics subscribed from source processors that are connected to these state stores
      */
     public Collection<String> sourceTopicsForStore(final String storeName) {
-        return builder.sourceTopicsForStore(storeName);
+        return builders.get(UNNAMED_TOPOLOGY).sourceTopicsForStore(storeName);
+    }
+
+    public static String getTopologyNameOrElseUnnamed(final String topologyName) {
+        return topologyName == null ? UNNAMED_TOPOLOGY : topologyName;
     }
 
     /**
      * @return    map of all subtopologies to topics info
      */
     public Map<Subtopology, TopicsInfo> subtopologyTopicsInfoMap() {
-        return builder.subtopologyToTopicsInfo();
+        final Map<Subtopology, TopicsInfo> subtopologyTopicsInfo = new HashMap<>();
+        applyToEachBuilder(b -> subtopologyTopicsInfo.putAll(b.subtopologyToTopicsInfo()));
+        return subtopologyTopicsInfo;
     }
 
     public Map<String, List<String>> nodeToSourceTopics() {
-        return builder.nodeToSourceTopics();
+        return builders.get(UNNAMED_TOPOLOGY).nodeToSourceTopics();
     }
 
     void addSubscribedTopicsFromMetadata(final Set<String> topics, final String logPrefix) {
-        builder.addSubscribedTopicsFromMetadata(topics, logPrefix);
+        applyToEachBuilder(b -> b.addSubscribedTopicsFromMetadata(topics, logPrefix));
     }
 
     void addSubscribedTopicsFromAssignment(final Set<TopicPartition> partitions, final String logPrefix) {
-        builder.addSubscribedTopicsFromAssignment(partitions, logPrefix);
+        applyToEachBuilder(b -> b.addSubscribedTopicsFromAssignment(partitions, logPrefix));
     }
 
     public Collection<Set<String>> copartitionGroups() {
-        return builder.copartitionGroups();
+        final List<Set<String>> copartitionGroups = new ArrayList<>();
+        applyToEachBuilder(b -> copartitionGroups.addAll(b.copartitionGroups()));
+        return copartitionGroups;
     }
 
-    public InternalTopologyBuilder builder() {
-        return builder;
+
+    /**
+     * @return the InternalTopologyBuilder for the NamedTopology with the given {@code topologyName}
+     *         or the builder for a regular Topology if {@code topologyName} is {@code null},
+     *         else returns {@code null} if {@code topologyName} is non-null but no such NamedTopology exists
+     */
+    public InternalTopologyBuilder lookupBuilderForNamedTopology(final String topologyName) {
+        return builders.get(getTopologyNameOrElseUnnamed(topologyName));
+    }
+
+    private boolean evaluateConditionIsTrueForAnyBuilders(final Function<InternalTopologyBuilder, Boolean> condition) {
+        for (final InternalTopologyBuilder builder : builders.values()) {
+            if (condition.apply(builder)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void applyToEachBuilder(final Consumer<InternalTopologyBuilder> function) {
+        for (final InternalTopologyBuilder builder : builders.values()) {
+            function.accept(builder);
+        }
     }
 
     public static class Subtopology implements Comparable<Subtopology> {

@@ -143,6 +143,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
 import static java.util.Collections.emptyMap;
@@ -212,7 +213,7 @@ public class StreamThreadTest {
     @Mock
     private RebalanceConsumer rebalanceConsumer;
 
-    private static final java.util.function.Consumer<Throwable> HANDLER = e -> {
+    private static final BiConsumer<Throwable, Boolean> HANDLER = (e, b) -> {
         if (e instanceof RuntimeException) {
             throw (RuntimeException) e;
         } else if (e instanceof Error) {
@@ -671,7 +672,7 @@ public class StreamThreadTest {
             new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime),
             topologyMetadata,
             PROCESS_ID, CLIENT_ID, new LogContext(""),
-            new AtomicInteger(), new AtomicLong(Long.MAX_VALUE),
+            new AtomicInteger(), new AtomicLong(Long.MAX_VALUE), new LinkedList<>(),
             null, HANDLER, null, Long.MAX_VALUE,
             Optional.of(streamsRebalanceData), mock(StreamsMetadataState.class), null, -1L
         ).updateThreadMetadata(adminClientId(CLIENT_ID));
@@ -822,7 +823,7 @@ public class StreamThreadTest {
             new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime),
             topologyMetadata,
             PROCESS_ID, CLIENT_ID, new LogContext(""),
-            new AtomicInteger(), new AtomicLong(Long.MAX_VALUE),
+            new AtomicInteger(), new AtomicLong(Long.MAX_VALUE), new LinkedList<>(),
             null, HANDLER, null, Long.MAX_VALUE,
             Optional.of(streamsRebalanceData), mock(StreamsMetadataState.class), null, maxUncommittedBytesPerThread
         ).updateThreadMetadata(adminClientId(CLIENT_ID));
@@ -1241,7 +1242,7 @@ public class StreamThreadTest {
             new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
         );
         @SuppressWarnings("unchecked")
-        final java.util.function.Consumer<Throwable> mockExceptionHandler = mock(java.util.function.Consumer.class);
+        final BiConsumer<Throwable, Boolean> mockExceptionHandler = mock(BiConsumer.class);
         thread = StreamThread.create(
             topologyMetadata,
             config,
@@ -2058,7 +2059,7 @@ public class StreamThreadTest {
             interruptedDuringShutdown.set(Thread.currentThread().isInterrupted());
             return null;
         }).when(taskManager).shutdown(false);
-        thread = streamThreadFailingOnInit(taskManager, true, e -> { });
+        thread = streamThreadFailingOnInit(taskManager, true, (e, b) -> { });
 
         try {
             thread.run();
@@ -2076,7 +2077,7 @@ public class StreamThreadTest {
         thread = streamThreadFailingOnInit(
             mockTaskManager(),
             true,
-            e -> interruptedInHandler.set(Thread.currentThread().isInterrupted())
+            (e, b) -> interruptedInHandler.set(Thread.currentThread().isInterrupted())
         );
 
         try {
@@ -2096,7 +2097,7 @@ public class StreamThreadTest {
             interruptedDuringShutdown.set(Thread.currentThread().isInterrupted());
             return null;
         }).when(taskManager).shutdown(false);
-        thread = streamThreadFailingOnInit(taskManager, false, e -> Thread.currentThread().interrupt());
+        thread = streamThreadFailingOnInit(taskManager, false, (e, b) -> Thread.currentThread().interrupt());
 
         try {
             thread.run();
@@ -2110,7 +2111,7 @@ public class StreamThreadTest {
 
     @Test
     public void shouldRestoreInterruptStatusWhenShutdownThrows() {
-        thread = streamThreadFailingOnInit(mockTaskManager(), true, e -> { });
+        thread = streamThreadFailingOnInit(mockTaskManager(), true, (e, b) -> { });
         thread.setStateListener((t, newState, oldState) -> {
             if (newState == StreamThread.State.DEAD) {
                 throw new IllegalStateException("state listener failed");
@@ -2130,7 +2131,7 @@ public class StreamThreadTest {
      */
     private StreamThread streamThreadFailingOnInit(final TaskManager taskManager,
                                                    final boolean interrupted,
-                                                   final java.util.function.Consumer<Throwable> handler) {
+                                                   final BiConsumer<Throwable, Boolean> handler) {
         doAnswer(invocation -> {
             throw interrupted ? new InterruptException("interrupted") : new RuntimeException("run loop failed");
         }).when(taskManager).init();
@@ -2195,6 +2196,7 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
+            new LinkedList<>(),
             null,
             HANDLER,
             null,
@@ -2296,7 +2298,7 @@ public class StreamThreadTest {
             new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime),
             new TopologyMetadata(internalTopologyBuilder, config),
             PROCESS_ID, CLIENT_ID, new LogContext(""),
-            null, new AtomicLong(Long.MAX_VALUE),
+            null, new AtomicLong(Long.MAX_VALUE), new LinkedList<>(),
             null, HANDLER, null, Long.MAX_VALUE,
             Optional.of(streamsRebalanceData), null, null, -1L
         ).updateThreadMetadata(adminClientId(CLIENT_ID));
@@ -2329,7 +2331,7 @@ public class StreamThreadTest {
             new StreamsMetricsImpl(metrics, CLIENT_ID, mockTime),
             new TopologyMetadata(internalTopologyBuilder, config),
             PROCESS_ID, CLIENT_ID, new LogContext(""),
-            null, new AtomicLong(Long.MAX_VALUE),
+            null, new AtomicLong(Long.MAX_VALUE), new LinkedList<>(),
             null, HANDLER, null, Long.MAX_VALUE,
             Optional.of(streamsRebalanceData), null, null, -1L
         ).updateThreadMetadata(adminClientId(CLIENT_ID));
@@ -2384,7 +2386,7 @@ public class StreamThreadTest {
             new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
         );
         @SuppressWarnings("unchecked")
-        final java.util.function.Consumer<Throwable> mockExceptionHandler = mock(java.util.function.Consumer.class);
+        final BiConsumer<Throwable, Boolean> mockExceptionHandler = mock(BiConsumer.class);
         thread = StreamThread.create(
             topologyMetadata,
             config,
@@ -3427,6 +3429,7 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
+            new LinkedList<>(),
             null,
             HANDLER,
             null,
@@ -3491,6 +3494,7 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
+            new LinkedList<>(),
             null,
             HANDLER,
             null,
@@ -3514,7 +3518,7 @@ public class StreamThreadTest {
 
         final AtomicBoolean exceptionHandlerInvoked = new AtomicBoolean(false);
 
-        thread.setStreamsUncaughtExceptionHandler(e -> exceptionHandlerInvoked.set(true));
+        thread.setStreamsUncaughtExceptionHandler((e, b) -> exceptionHandlerInvoked.set(true));
         thread.run();
 
         assertTrue(exceptionHandlerInvoked.get());
@@ -3563,6 +3567,7 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
+            new LinkedList<>(),
             null,
             HANDLER,
             null,
@@ -3632,6 +3637,7 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
+            new LinkedList<>(),
             null,
             HANDLER,
             null,
@@ -3707,6 +3713,7 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
+            new LinkedList<>(),
             null,
             HANDLER,
             null,
@@ -3775,6 +3782,7 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
+            new LinkedList<>(),
             null,
             HANDLER,
             null,
@@ -4010,6 +4018,7 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
+            new LinkedList<>(),
             null,
             HANDLER,
             null,
@@ -4071,8 +4080,9 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
+            new LinkedList<>(),
             null,
-            e -> { },
+            (e, b) -> { },
             null,
             Long.MAX_VALUE,
             Optional.empty(),
@@ -4635,6 +4645,7 @@ public class StreamThreadTest {
             new LogContext(""),
             null,
             new AtomicLong(Long.MAX_VALUE),
+            new LinkedList<>(),
             shutdownErrorHook,
             HANDLER,
             null,
@@ -4696,6 +4707,7 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
+            new LinkedList<>(),
             mock(Runnable.class),
             HANDLER,
             null,
@@ -4744,6 +4756,7 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
+            new LinkedList<>(),
             mock(Runnable.class),
             HANDLER,
             null,
@@ -4790,6 +4803,7 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
+            new LinkedList<>(),
             mock(Runnable.class),
             HANDLER,
             null,
@@ -4853,6 +4867,7 @@ public class StreamThreadTest {
                 new LogContext(""),
                 null,
                 new AtomicLong(Long.MAX_VALUE),
+                new LinkedList<>(),
                 shutdownErrorHook,
                 HANDLER,
                 null,
@@ -4926,6 +4941,7 @@ public class StreamThreadTest {
                 new LogContext(""),
                 null,
                 new AtomicLong(Long.MAX_VALUE),
+                new LinkedList<>(),
                 shutdownErrorHook,
                 HANDLER,
                 null,
@@ -4990,6 +5006,7 @@ public class StreamThreadTest {
             new LogContext(""),
             null,
             new AtomicLong(Long.MAX_VALUE),
+            new LinkedList<>(),
             shutdownErrorHook,
             HANDLER,
             null,
@@ -5054,6 +5071,7 @@ public class StreamThreadTest {
                 new LogContext(""),
                 null,
                 new AtomicLong(Long.MAX_VALUE),
+                new LinkedList<>(),
                 shutdownErrorHook,
                 HANDLER,
                 null,
@@ -5127,6 +5145,7 @@ public class StreamThreadTest {
                 new LogContext(""),
                 null,
                 new AtomicLong(Long.MAX_VALUE),
+                new LinkedList<>(),
                 shutdownErrorHook,
                 HANDLER,
                 null,
@@ -5295,6 +5314,7 @@ public class StreamThreadTest {
             new LogContext(),
             null,
             null,
+            new LinkedList<>(),
             null,
             null,
             null,
@@ -5537,6 +5557,7 @@ public class StreamThreadTest {
             new LogContext(""),
             new AtomicInteger(),
             new AtomicLong(Long.MAX_VALUE),
+            new LinkedList<>(),
             null,
             HANDLER,
             null,
