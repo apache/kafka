@@ -65,6 +65,7 @@ import org.apache.kafka.clients.consumer.internals.events.PartitionsAssignedEven
 import org.apache.kafka.clients.consumer.internals.events.PartitionsRemovedEvent;
 import org.apache.kafka.clients.consumer.internals.events.PausePartitionsEvent;
 import org.apache.kafka.clients.consumer.internals.events.ResetOffsetEvent;
+import org.apache.kafka.clients.consumer.internals.events.ResetPollTimerEvent;
 import org.apache.kafka.clients.consumer.internals.events.ResumePartitionsEvent;
 import org.apache.kafka.clients.consumer.internals.events.SeekUnvalidatedEvent;
 import org.apache.kafka.clients.consumer.internals.events.StopFindCoordinatorOnCloseEvent;
@@ -866,14 +867,17 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
 
     @SuppressWarnings("removal")
     private void updateGroupMetadata(final Optional<Integer> memberEpoch, final String memberId) {
-        memberEpoch.ifPresent(epoch -> groupMetadata.updateAndGet(
-                oldGroupMetadataOptional -> oldGroupMetadataOptional.map(
-                    oldGroupMetadata -> new ConsumerGroupMetadata(
-                        oldGroupMetadata.groupId(),
-                        memberEpoch.orElse(oldGroupMetadata.generationId()),
-                        memberId,
-                        oldGroupMetadata.groupInstanceId()
-                    )
+        // An empty epoch means the member is not part of the group anymore (e.g. fenced, left on
+        // poll timeout or failed with a fatal error), so the generation is unknown. Keeping the last
+        // positive epoch would make close() revoke partitions the member does not own anymore.
+        final int generationId = memberEpoch.orElse(JoinGroupRequest.UNKNOWN_GENERATION_ID);
+        groupMetadata.updateAndGet(
+            oldGroupMetadataOptional -> oldGroupMetadataOptional.map(
+                oldGroupMetadata -> new ConsumerGroupMetadata(
+                    oldGroupMetadata.groupId(),
+                    generationId,
+                    memberId,
+                    oldGroupMetadata.groupInstanceId()
                 )
             )
         );
@@ -991,7 +995,8 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
      * stays in flight. If the completed event left records buffered no new
      * event is submitted here (it would gate those records behind a fresh validate-positions stage).
      * Instead the buffered records are returned and the next fetch is pipelined by {@link #poll(Duration)} via
-     * {@link #sendPrefetches(Timer)}.
+     * {@link #sendPrefetches(Timer)}. Because no new poll event tells the background thread about this iteration,
+     * a {@link ResetPollTimerEvent} is submitted to reset the poll timer and run the auto-commit check.
      */
     private void checkInflightPoll(Timer timer, boolean firstPass) {
         // Clear the current inflight poll if we can, so a new one (and a new fetch) is submitted below.
@@ -1058,6 +1063,13 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
                     // no blocking, and effectively a 0 wait, the data in the fetch buffer is continuously ignored
                     // leading to no data ever being returned from poll().
                     log.trace("Previous inflight event {} completed and filled the buffer, not clearing", inflightPoll);
+
+                    // This iteration keeps a completed event instead of submitting a new AsyncPollEvent. Notify the
+                    // background thread separately so that retaining buffered records does not skip the poll timer
+                    // reset and the auto-commit check. An event that is still in flight is not covered here.
+                    if (groupMetadata.get().isPresent()) {
+                        applicationEventHandler.add(new ResetPollTimerEvent(time.milliseconds()));
+                    }
                 }
             }
         } else if (inflightPoll.isExpired(time) && inflightPoll.isValidatePositionsComplete()) {
