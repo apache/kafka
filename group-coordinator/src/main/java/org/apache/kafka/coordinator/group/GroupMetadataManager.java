@@ -6694,6 +6694,9 @@ public class GroupMetadataManager {
             }
 
             consumerGroup.removeMember(memberId);
+            if (consumerGroup.isEmpty()) {
+                consumerGroup.setEmptyStateTimestamp(time.milliseconds());
+            }
         }
 
         updateGroupsByTopics(groupId, oldSubscribedTopicNames, consumerGroup.subscribedTopicNames().keySet());

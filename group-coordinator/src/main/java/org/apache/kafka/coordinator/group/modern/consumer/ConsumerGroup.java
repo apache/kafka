@@ -151,6 +151,13 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
 
     private final TimelineObject<Boolean> hasSubscriptionMetadataRecord;
 
+    /**
+     * The time at which the group became empty, or empty if the group is not empty or the time is unknown.
+     * It is not persisted, so a coordinator that loads the group sets it when it replays the removal of
+     * the last member. That restarts the offset retention period, which only keeps offsets for longer.
+     */
+    private final TimelineObject<Optional<Long>> emptyStateTimestamp;
+
     public ConsumerGroup(
         LogContext logContext,
         SnapshotRegistry snapshotRegistry,
@@ -168,6 +175,7 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
         this.subscribedRegularExpressions = new TimelineHashMap<>(snapshotRegistry, 0);
         this.resolvedRegularExpressions = new TimelineHashMap<>(snapshotRegistry, 0);
         this.hasSubscriptionMetadataRecord = new TimelineObject<>(snapshotRegistry, false);
+        this.emptyStateTimestamp = new TimelineObject<>(snapshotRegistry, Optional.empty());
     }
 
     /**
@@ -861,7 +869,20 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
      */
     @Override
     public Optional<OffsetExpirationCondition> offsetExpirationCondition() {
-        return Optional.of(new OffsetExpirationConditionImpl(offsetAndMetadata -> offsetAndMetadata.commitTimestampMs));
+        // Like classic groups, the retention period of an empty group starts when it became empty.
+        long emptyTimestampMs = isEmpty() ? emptyStateTimestamp.get().orElse(0L) : 0L;
+        return Optional.of(new OffsetExpirationConditionImpl(
+            offsetAndMetadata -> Math.max(offsetAndMetadata.commitTimestampMs, emptyTimestampMs))
+        );
+    }
+
+    /**
+     * Records the time at which the group became empty. It is cleared when a member joins again.
+     *
+     * @param timestampMs The time at which the group became empty.
+     */
+    public void setEmptyStateTimestamp(long timestampMs) {
+        emptyStateTimestamp.set(Optional.of(timestampMs));
     }
 
     @Override
@@ -1010,6 +1031,9 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
             }
         }
 
+        if (newState != EMPTY && emptyStateTimestamp.get().isPresent()) {
+            emptyStateTimestamp.set(Optional.empty());
+        }
         state.set(newState);
     }
 

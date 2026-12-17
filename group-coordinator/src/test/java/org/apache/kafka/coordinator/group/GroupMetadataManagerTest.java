@@ -209,6 +209,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -5780,6 +5782,155 @@ public class GroupMetadataManagerTest {
 
         // Verify image.
         assertEquals(new KRaftCoordinatorMetadataImage(image), context.groupMetadataManager.image());
+    }
+
+    @Test
+    public void testCleanupExpiredOffsetsOfConsumerGroupAfterItBecomesEmpty() {
+        String groupId = "group-id";
+        String memberId = Uuid.randomUuid().toString();
+        Uuid fooTopicId = Uuid.randomUuid();
+        MockPartitionAssignor assignor = new MockPartitionAssignor("range");
+        GroupMetadataManagerTestContext groupContext = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNORS_CONFIG, List.of(assignor))
+            .withMetadataImage(new KRaftCoordinatorMetadataImage(new MetadataImageBuilder()
+                .addTopic(fooTopicId, "foo", 1)
+                .addRacks()
+                .build()))
+            .build();
+        OffsetMetadataManager offsetMetadataManager = newOffsetMetadataManagerWithOneMinuteRetention(groupContext);
+        assignor.prepareGroupAssignment(new GroupAssignment(
+            Map.of(memberId, new MemberAssignmentImpl(mkAssignment(mkTopicAssignment(fooTopicId, 0))))
+        ));
+
+        // The member joins with the consumer protocol (heartbeat) and commits an offset.
+        int memberEpoch = groupContext.consumerGroupHeartbeat(
+            new ConsumerGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId)
+                .setMemberEpoch(0)
+                .setRebalanceTimeoutMs(90000)
+                .setSubscribedTopicNames(List.of("foo"))
+                .setTopicPartitions(List.of())
+        ).response().memberEpoch();
+        replayOffsetCommit(groupContext, offsetMetadataManager, groupId, "foo", 0);
+
+        // The member keeps heartbeating for longer than the offsets retention. The group is subscribed
+        // to foo, so the offset must not be expired.
+        for (int i = 0; i < 2; i++) {
+            groupContext.sleep(35_000);
+            memberEpoch = groupContext.consumerGroupHeartbeat(
+                new ConsumerGroupHeartbeatRequestData()
+                    .setGroupId(groupId)
+                    .setMemberId(memberId)
+                    .setMemberEpoch(memberEpoch)
+            ).response().memberEpoch();
+        }
+        List<CoordinatorRecord> records = new ArrayList<>();
+        assertFalse(offsetMetadataManager.cleanupExpiredOffsets(groupId, records));
+        assertEquals(List.of(), records);
+
+        // The last member leaves. The group becomes empty now, so the retention period starts now
+        // (like classic groups, see the test below) and the offset must still be there.
+        groupContext.consumerGroupHeartbeat(
+            new ConsumerGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId)
+                .setMemberEpoch(LEAVE_GROUP_MEMBER_EPOCH)
+        );
+        assertEquals(ConsumerGroup.ConsumerGroupState.EMPTY, groupContext.consumerGroupState(groupId));
+
+        records = new ArrayList<>();
+        boolean allOffsetsExpired = offsetMetadataManager.cleanupExpiredOffsets(groupId, records);
+        assertEquals(List.of(), records);
+        assertFalse(allOffsetsExpired);
+
+        // The offset expires once the retention period has passed since the group became empty.
+        groupContext.sleep(60_000);
+        records = new ArrayList<>();
+        assertTrue(offsetMetadataManager.cleanupExpiredOffsets(groupId, records));
+        assertEquals(List.of(GroupCoordinatorRecordHelpers.newOffsetCommitTombstoneRecord(groupId, "foo", 0)), records);
+    }
+
+    @Test
+    public void testCleanupExpiredOffsetsOfClassicGroupAfterItBecomesEmpty() throws Exception {
+        String groupId = "group-id";
+        GroupMetadataManagerTestContext groupContext = new GroupMetadataManagerTestContext.Builder().build();
+        OffsetMetadataManager offsetMetadataManager = newOffsetMetadataManagerWithOneMinuteRetention(groupContext);
+
+        // The member joins with the consumer protocol (subscribed to foo) and commits an offset.
+        JoinGroupResponseData joinResponse = groupContext.joinClassicGroupAsDynamicMemberAndCompleteRebalance(groupId);
+        replayOffsetCommit(groupContext, offsetMetadataManager, groupId, "foo", 0);
+
+        // The member keeps heartbeating for longer than the offsets retention. The group is subscribed
+        // to foo, so the offset must not be expired.
+        for (int i = 0; i < 24; i++) {
+            groupContext.sleep(3_000);
+            groupContext.sendClassicGroupHeartbeat(
+                new HeartbeatRequestData()
+                    .setGroupId(groupId)
+                    .setMemberId(joinResponse.memberId())
+                    .setGenerationId(joinResponse.generationId())
+            );
+        }
+        List<CoordinatorRecord> records = new ArrayList<>();
+        assertFalse(offsetMetadataManager.cleanupExpiredOffsets(groupId, records));
+        assertEquals(List.of(), records);
+
+        // The last member leaves. The retention period starts now and the offset must still be there.
+        groupContext.sendClassicGroupLeave(
+            new LeaveGroupRequestData()
+                .setGroupId(groupId)
+                .setMembers(List.of(new MemberIdentity().setMemberId(joinResponse.memberId())))
+        );
+        assertEquals(ClassicGroupState.EMPTY, groupContext.createClassicGroup(groupId).currentState());
+
+        records = new ArrayList<>();
+        boolean allOffsetsExpired = offsetMetadataManager.cleanupExpiredOffsets(groupId, records);
+        assertEquals(List.of(), records);
+        assertFalse(allOffsetsExpired);
+
+        // The offset expires once the retention period has passed since the group became empty.
+        groupContext.sleep(60_000);
+        records = new ArrayList<>();
+        assertTrue(offsetMetadataManager.cleanupExpiredOffsets(groupId, records));
+        assertEquals(List.of(GroupCoordinatorRecordHelpers.newOffsetCommitTombstoneRecord(groupId, "foo", 0)), records);
+    }
+
+    private static OffsetMetadataManager newOffsetMetadataManagerWithOneMinuteRetention(
+        GroupMetadataManagerTestContext groupContext
+    ) {
+        return new OffsetMetadataManager.Builder()
+            .withTime(groupContext.time)
+            .withLogContext(new LogContext())
+            .withSnapshotRegistry(groupContext.snapshotRegistry)
+            .withGroupMetadataManager(groupContext.groupMetadataManager)
+            .withGroupCoordinatorConfig(GroupCoordinatorConfigTest.createGroupCoordinatorConfig(4096, 60000L, 1))
+            .withGroupCoordinatorMetricsShard(groupContext.metrics)
+            .build();
+    }
+
+    private static void replayOffsetCommit(
+        GroupMetadataManagerTestContext groupContext,
+        OffsetMetadataManager offsetMetadataManager,
+        String groupId,
+        String topic,
+        int partition
+    ) {
+        CoordinatorRecord record = GroupCoordinatorRecordHelpers.newOffsetCommitRecord(
+            groupId,
+            topic,
+            partition,
+            new OffsetAndMetadata(100L, OptionalInt.of(0), "", groupContext.time.milliseconds(), OptionalLong.empty(), Uuid.ZERO_UUID)
+        );
+        offsetMetadataManager.replay(
+            groupContext.lastWrittenOffset,
+            RecordBatch.NO_PRODUCER_ID,
+            (OffsetCommitKey) record.key(),
+            (OffsetCommitValue) record.value().message()
+        );
+        groupContext.lastWrittenOffset++;
+        groupContext.snapshotRegistry.idempotentCreateSnapshot(groupContext.lastWrittenOffset);
     }
 
     @Test
