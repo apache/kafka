@@ -475,6 +475,47 @@ public class NetworkClientTest {
         assertEquals(Collections.emptySet(), nodes.stream().filter(node -> !client.connectionFailed(node)).collect(Collectors.toSet()));
     }
 
+    @Test
+    public void testRebootstrapDisconnectsConnectionsOutsideMetadata() {
+        long refreshBackoffMs = 50;
+        // Shorter than the request timeout so that the in-flight request is aborted by the rebootstrap
+        long rebootstrapTriggerMs = 100;
+        Metadata metadata = new Metadata(refreshBackoffMs, refreshBackoffMs, 5000, new LogContext(), new ClusterResourceListeners());
+        metadata.bootstrap(Collections.singletonList(new InetSocketAddress("localhost", 9999)));
+        NetworkClient client = new NetworkClient(selector, metadata, "mock", Integer.MAX_VALUE,
+                reconnectBackoffMsTest, 0, 64 * 1024, 64 * 1024,
+                defaultRequestTimeoutMs, connectionSetupTimeoutMsTest, connectionSetupTimeoutMaxMsTest, time, false, new ApiVersions(), new LogContext(),
+                rebootstrapTriggerMs, MetadataRecoveryStrategy.REBOOTSTRAP, bootstrapConfiguration, true);
+        client.poll(0, time.milliseconds());
+
+        MetadataResponse metadataResponse = RequestTestUtils.metadataUpdateWith(2, Collections.emptyMap());
+        metadata.updateWithCurrentRequestVersion(metadataResponse, false, time.milliseconds());
+        Node brokerNode = metadata.fetch().nodes().get(0);
+        // The group coordinator connection is keyed by a different id than the broker, so it is not tracked by metadata
+        Node coordinatorNode = new Node(brokerNode.id(), brokerNode.host(), brokerNode.port(), null, false, "+" + brokerNode.id()) { };
+        awaitReady(client, brokerNode);
+        awaitReady(client, coordinatorNode);
+
+        sendEmptyProduceRequest(client, coordinatorNode.idString());
+        assertEquals(0, client.poll(0, time.milliseconds()).size());
+        assertEquals(1, client.inFlightRequestCount());
+
+        // Trigger rebootstrap
+        metadata.requestUpdate(true);
+        time.sleep(refreshBackoffMs);
+        client.poll(0, time.milliseconds());
+        time.sleep(rebootstrapTriggerMs + 1);
+        List<ClientResponse> responses = client.poll(0, time.milliseconds());
+
+        // The in-flight request on the coordinator connection is aborted and the connection is closed
+        assertEquals(1, responses.size());
+        assertEquals(PRODUCE, responses.get(0).requestHeader().apiKey());
+        assertTrue(responses.get(0).wasDisconnected());
+        assertEquals(0, client.inFlightRequestCount());
+        assertTrue(client.connectionFailed(brokerNode));
+        assertTrue(client.connectionFailed(coordinatorNode));
+    }
+
     private void checkSimpleRequestResponse(NetworkClient networkClient) {
         awaitReady(networkClient, node); // has to be before creating any request, as it may send ApiVersionsRequest and its response is mocked with correlation id 0
         short requestVersion = PRODUCE.latestVersion();

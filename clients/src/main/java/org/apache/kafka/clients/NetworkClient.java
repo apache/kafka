@@ -1193,14 +1193,7 @@ public class NetworkClient implements KafkaClient {
         if (apiVersionsResponse.data().errorCode() != Errors.NONE.code()) {
             if (metadataRecoveryStrategy == MetadataRecoveryStrategy.REBOOTSTRAP && apiVersionsResponse.data().errorCode() == Errors.REBOOTSTRAP_REQUIRED.code()) {
                 log.info("Rebootstrap requested by server due to cluster metadata mismatch for cluster {} and node {}.", this.metadataUpdater.clusterId(), node);
-                this.metadataUpdater.fetchNodes().forEach(nodeToClose -> {
-                    String nodeToCloseId = nodeToClose.idString();
-                    this.selector.close(nodeToCloseId);
-                    if (connectionStates.isConnecting(nodeToCloseId) || connectionStates.isConnected(nodeToCloseId)) {
-                        log.info("Disconnecting from node {} due to client rebootstrap.", nodeToCloseId);
-                        processDisconnection(responses, nodeToCloseId, now, ChannelState.LOCAL_CLOSE);
-                    }
-                });
+                disconnectAllForRebootstrap(responses, now);
                 metadataUpdater.rebootstrap(now);
             } else if (req.request.version() == ApiVersionsRequest.FALLBACK_VERSION || apiVersionsResponse.data().errorCode() != Errors.UNSUPPORTED_VERSION.code()) {
                 log.warn("Received error {} from node {} when making an ApiVersionsRequest with correlation id {}. Disconnecting.",
@@ -1308,15 +1301,20 @@ public class NetworkClient implements KafkaClient {
 
     private void handleRebootstrap(List<ClientResponse> responses, long now) {
         if (metadataRecoveryStrategy == MetadataRecoveryStrategy.REBOOTSTRAP && metadataUpdater.needsRebootstrap(now, rebootstrapTriggerMs)) {
-            this.metadataUpdater.fetchNodes().forEach(node -> {
-                String nodeId = node.idString();
-                this.selector.close(nodeId);
-                if (connectionStates.isConnecting(nodeId) || connectionStates.isConnected(nodeId)) {
-                    log.info("Disconnecting from node {} due to client rebootstrap.", nodeId);
-                    processDisconnection(responses, nodeId, now, ChannelState.LOCAL_CLOSE);
-                }
-            });
+            disconnectAllForRebootstrap(responses, now);
             metadataUpdater.rebootstrap(now);
+        }
+    }
+
+    /**
+     * Close every connection, not only the ones to nodes in the cluster metadata. Connections such as the one
+     * to the group coordinator are not part of the metadata, but they would keep pointing at the old cluster.
+     */
+    private void disconnectAllForRebootstrap(List<ClientResponse> responses, long now) {
+        for (String nodeId : connectionStates.connectingOrConnectedIds()) {
+            this.selector.close(nodeId);
+            log.info("Disconnecting from node {} due to client rebootstrap.", nodeId);
+            processDisconnection(responses, nodeId, now, ChannelState.LOCAL_CLOSE);
         }
     }
 
