@@ -25,6 +25,7 @@ import kafka.server.share.SharePartitionManager
 import kafka.utils.Logging
 import org.apache.kafka.clients.CommonClientConfigs
 import org.apache.kafka.clients.admin.EndpointType
+import org.apache.kafka.clients.consumer.internals.ShareAcquireMode
 import org.apache.kafka.common.acl.AclOperation
 import org.apache.kafka.common.acl.AclOperation._
 import org.apache.kafka.common.config.ConfigResource
@@ -3343,6 +3344,15 @@ class KafkaApis(val requestChannel: RequestChannel,
     // acknowledgements or share session changes.
     if (shareFetchRequest.version >= 1 && shareFetchRequest.data.maxRecords < 0) {
       val errorMsg = s"maxRecords must not be negative, but found ${shareFetchRequest.data.maxRecords}."
+      error(errorMsg)
+      requestHelper.sendMaybeThrottle(request, shareFetchRequest.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, Errors.INVALID_REQUEST.exception(errorMsg)))
+      return CompletableFuture.completedFuture[Unit](())
+    }
+
+    // The shareAcquireMode is available from version 2 and must be the id of a known ShareAcquireMode.
+    val shareAcquireMode = shareFetchRequest.data.shareAcquireMode
+    if (!ShareAcquireMode.values.exists(_.id == shareAcquireMode)) {
+      val errorMsg = s"Unknown share acquire mode $shareAcquireMode."
       error(errorMsg)
       requestHelper.sendMaybeThrottle(request, shareFetchRequest.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, Errors.INVALID_REQUEST.exception(errorMsg)))
       return CompletableFuture.completedFuture[Unit](())
