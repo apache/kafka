@@ -1301,6 +1301,50 @@ public class AsyncKafkaConsumerTest {
     }
 
     @Test
+    public void testCloseInvokesOnPartitionsLostAfterMemberLeftGroup() {
+        final String topicName = "topic";
+        final Set<TopicPartition> partitions = singleton(new TopicPartition(topicName, 0));
+        final AtomicReference<Set<TopicPartition>> lostPartitions = new AtomicReference<>();
+
+        final RebalanceListener listener = new RebalanceListener() {
+            @Override
+            public void onPartitionsRevoked(final Collection<TopicPartition> partitions, final RebalanceConsumer rebalanceConsumer) {
+                fail("Expected assigned partitions to be lost on close, the member is not in the group");
+            }
+
+            @Override
+            public void onPartitionsAssigned(final Collection<TopicPartition> partitions, final RebalanceConsumer rebalanceConsumer) {
+                // no-op
+            }
+
+            @Override
+            public void onPartitionsLost(final Collection<TopicPartition> partitions, final RebalanceConsumer rebalanceConsumer) {
+                lostPartitions.set(Set.copyOf(partitions));
+            }
+        };
+
+        try (final MockedStatic<RequestManagers> requestManagers = mockStatic(RequestManagers.class)) {
+            consumer = newConsumer(requiredConsumerConfigAndGroupId("consumerGroup"));
+            completeTopicSubscriptionChangeEventSuccessfully();
+            consumer.setRebalanceListener(listener);
+            consumer.subscribe(singletonList(topicName));
+            consumer.subscriptions().assignFromSubscribed(partitions);
+            consumer.setGroupAssignmentSnapshot(partitions);
+
+            final MemberStateListener groupMetadataUpdateListener = captureGroupMetadataUpdateListener(requestManagers);
+            groupMetadataUpdateListener.onMemberEpochUpdated(Optional.of(5), "memberId");
+            // The membership manager notifies an empty epoch when the member leaves the group without
+            // revoking its partitions (fenced, poll timer expired or fatal error)
+            groupMetadataUpdateListener.onMemberEpochUpdated(Optional.empty(), "memberId");
+
+            consumer.close(CloseOptions.timeout(Duration.ZERO));
+        }
+
+        assertEquals(partitions, lostPartitions.get());
+        verify(applicationEventHandler).addAndGet(ArgumentMatchers.isA(LeaveGroupOnCloseEvent.class));
+    }
+
+    @Test
     public void testCloseLeavesGroupDespiteOnPartitionsLostError() {
         // If rebalance listener failed to execute during close, we still send the leave group,
         // and proceed with closing the consumer.
@@ -2041,6 +2085,25 @@ public class AsyncKafkaConsumerTest {
             assertEquals(expectedMemberId, newGroupMetadata.memberId());
             assertEquals(expectedMemberEpoch, newGroupMetadata.generationId());
             assertEquals(oldGroupMetadata.groupInstanceId(), newGroupMetadata.groupInstanceId());
+        }
+    }
+
+    @Test
+    public void testGroupMetadataGenerationIsResetWhenMemberEpochIsEmpty() {
+        final String groupId = "consumerGroupA";
+        try (final MockedStatic<RequestManagers> requestManagers = mockStatic(RequestManagers.class)) {
+            consumer = newConsumer(requiredConsumerConfigAndGroupId(groupId));
+            final MemberStateListener groupMetadataUpdateListener = captureGroupMetadataUpdateListener(requestManagers);
+            final String memberId = "memberId";
+            groupMetadataUpdateListener.onMemberEpochUpdated(Optional.of(42), memberId);
+            assertEquals(42, consumer.groupMetadata().generationId());
+
+            groupMetadataUpdateListener.onMemberEpochUpdated(Optional.empty(), memberId);
+
+            final ConsumerGroupMetadata groupMetadata = consumer.groupMetadata();
+            assertEquals(JoinGroupRequest.UNKNOWN_GENERATION_ID, groupMetadata.generationId());
+            assertEquals(memberId, groupMetadata.memberId());
+            assertEquals(groupId, groupMetadata.groupId());
         }
     }
 
@@ -3094,6 +3157,29 @@ public class AsyncKafkaConsumerTest {
         }
     }
     
+    @Test
+    public void testCloseInvokesStreamsRebalanceListenerOnAllTasksLostAfterMemberLeftGroup() {
+        final String groupId = "streamsGroup";
+        final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), () -> StreamsRebalanceData.TaskOffsetSums.EMPTY);
+
+        try (final MockedStatic<RequestManagers> requestManagers = mockStatic(RequestManagers.class)) {
+            consumer = newConsumerWithStreamRebalanceData(requiredConsumerConfigAndGroupId(groupId), streamsRebalanceData);
+            StreamsRebalanceListener mockStreamsListener = mock(StreamsRebalanceListener.class);
+            consumer.subscribe(singletonList("topic"), mockStreamsListener);
+            final MemberStateListener groupMetadataUpdateListener = captureGroupMetadataUpdateListener(requestManagers);
+            final String memberId = "memberId";
+            groupMetadataUpdateListener.onMemberEpochUpdated(Optional.of(42), memberId);
+            // The membership manager notifies an empty epoch when the member leaves the group without
+            // revoking its tasks (fenced, poll timer expired or fatal error)
+            groupMetadataUpdateListener.onMemberEpochUpdated(Optional.empty(), memberId);
+
+            consumer.close(CloseOptions.timeout(Duration.ZERO));
+
+            verify(mockStreamsListener).onAllTasksLost();
+            verify(mockStreamsListener, never()).onTasksRevoked(any());
+        }
+    }
+
     @Test
     public void testCloseWrapsStreamsRebalanceListenerException() {
         final String groupId = "streamsGroup";
