@@ -58,12 +58,13 @@ class DockerSanityTest(unittest.TestCase):
         self.update_file(filename, f"image: {self.IMAGE}", "image: {$IMAGE}")
         self.update_file(f"{self.FIXTURES_DIR}/{constants.SSL_CLIENT_CONFIG}", self.FIXTURES_DIR, "{$DIR}")
 
-    def create_topic(self, topic, topic_config):
+    def create_topic(self, topic, command_config, create_options=()):
         command = [f"{self.FIXTURES_DIR}/{constants.KAFKA_TOPICS}", "--create", "--topic", topic]
-        command.extend(topic_config)
+        command.extend(command_config)
+        command.extend(create_options)
         subprocess.run(command)
         check_command = [f"{self.FIXTURES_DIR}/{constants.KAFKA_TOPICS}", "--list"]
-        check_command.extend(topic_config)
+        check_command.extend(command_config)
         output = subprocess.check_output(check_command)
         if topic in output.decode("utf-8"):
             return True
@@ -235,14 +236,15 @@ class DockerSanityTest(unittest.TestCase):
         errors = []
         bootstrap_config = ["--bootstrap-server", "localhost:9092"]
         topic = constants.COMPRESSION_TOPIC
+        max_message_bytes = 1024
         try:
-            self.assertTrue(self.create_topic(topic, bootstrap_config))
+            self.assertTrue(self.create_topic(topic, bootstrap_config, create_options=["--config", f"max.message.bytes={max_message_bytes}"]))
             expected_messages = []
             for codec in constants.COMPRESSION_TYPES:
                 print(f"Running {constants.COMPRESSION_TESTS} for {codec}")
                 producer_config = bootstrap_config + ["--compression-codec", codec]
-                # Repeat the payload to make a single record more compressible.
-                value = f"message-{codec}" * 8
+                # Make the value twice the topic's size limit so the batch must be compressed to fit.
+                value = f"message-{codec}".ljust(max_message_bytes * 2, "x")
                 self.produce_message(topic, producer_config, "key", value)
                 expected_messages.append(f"key:{value}")
 
