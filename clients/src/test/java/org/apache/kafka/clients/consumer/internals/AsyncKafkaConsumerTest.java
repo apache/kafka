@@ -2523,6 +2523,63 @@ public class AsyncKafkaConsumerTest {
         verify(fetchBuffer, times(1)).awaitWakeup(any(Timer.class));
     }
 
+    @Test
+    public void testPollDoesNotBusyLoopWhenMaximumTimeToWaitIsZero() {
+        FetchBuffer fetchBuffer = mock(FetchBuffer.class);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        consumer = newConsumer(fetchBuffer, mock(ConsumerInterceptors.class),
+                mock(ConsumerRebalanceListenerInvoker.class), subscriptions, "group-id", false, 0L);
+
+        TopicPartition tp = new TopicPartition("topic1", 0);
+        subscriptions.assignFromUser(singleton(tp));
+        // With retry.backoff.ms set to 0, the request managers that wait a retry backoff report 0, for example
+        // HeartbeatRequestState#timeToNextHeartbeatMs() while a heartbeat is in flight and its timer has expired.
+        doReturn(0L).when(applicationEventHandler).maximumTimeToWait();
+        doReturn(Fetch.empty()).when(fetchCollector).collectFetch(any(FetchBuffer.class));
+
+        AtomicReference<Long> awaitTimerInitialMs = new AtomicReference<>();
+        doAnswer(invocation -> {
+            Timer pollTimer = invocation.getArgument(0, Timer.class);
+            awaitTimerInitialMs.compareAndSet(null, pollTimer.remainingMs());
+            time.sleep(500);
+            pollTimer.update();
+            return null;
+        }).when(fetchBuffer).awaitWakeup(any(Timer.class));
+
+        consumer.poll(Duration.ofMillis(500));
+
+        assertEquals(1L, awaitTimerInitialMs.get(),
+                "Expected a positive minimum wait when maximumTimeToWait() is 0");
+        verify(fetchBuffer, times(1)).awaitWakeup(any(Timer.class));
+    }
+
+    @Test
+    public void testPollWithZeroTimeoutDoesNotWaitWhenRetryBackoffIsZero() {
+        FetchBuffer fetchBuffer = mock(FetchBuffer.class);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        consumer = newConsumer(fetchBuffer, mock(ConsumerInterceptors.class),
+                mock(ConsumerRebalanceListenerInvoker.class), subscriptions, "group-id", false, 0L);
+
+        TopicPartition tp = new TopicPartition("topic1", 0);
+        subscriptions.assignFromUser(singleton(tp));
+        doReturn(0L).when(applicationEventHandler).maximumTimeToWait();
+        doReturn(Fetch.empty()).when(fetchCollector).collectFetch(any(FetchBuffer.class));
+
+        AtomicReference<Long> awaitTimerInitialMs = new AtomicReference<>();
+        doAnswer(invocation -> {
+            Timer pollTimer = invocation.getArgument(0, Timer.class);
+            awaitTimerInitialMs.compareAndSet(null, pollTimer.remainingMs());
+            return null;
+        }).when(fetchBuffer).awaitWakeup(any(Timer.class));
+
+        consumer.poll(Duration.ZERO);
+
+        // The minimum wait must not extend a poll whose own timeout is already exhausted.
+        assertEquals(0L, awaitTimerInitialMs.get(),
+                "Expected poll(Duration.ZERO) to return without waiting");
+        verify(fetchBuffer, times(1)).awaitWakeup(any(Timer.class));
+    }
+
     /**
      * Tests {@link AsyncKafkaConsumer#processBackgroundEvents(Future, Timer, Predicate, boolean) processBackgroundEvents}
      * handles the case where the {@link Future} takes a bit of time to complete, but does within the timeout.
