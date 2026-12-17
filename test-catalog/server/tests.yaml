@@ -207,11 +207,12 @@ org.apache.kafka.server.ClientMetricsManagerTest:
 - testPushTelemetryCompressionTypeInvalid
 - testPushTelemetryConcurrentRequestAfterSubscriptionUpdate
 - testPushTelemetryConcurrentRequestNewClientInstance
+- testPushTelemetryExporterFailureIsIsolated
+- testPushTelemetryMalformedPayload
 - testPushTelemetryMetricsTooLarge
 - testPushTelemetryNextRequestPostTerminatingFlag
 - testPushTelemetryNullMetricsData
 - testPushTelemetryOnNewServer
-- testPushTelemetryPluginException
 - testPushTelemetryPluginTooLargeException
 - testPushTelemetrySubscriptionIdInvalid
 - testPushTelemetryTerminatingFlag
@@ -522,6 +523,9 @@ org.apache.kafka.server.metrics.ClientMetricsInstanceTest:
 - testMaybeUpdatePushRequestWithImmediateRetryFail
 - testMaybeUpdateRequestTimestampValid
 org.apache.kafka.server.metrics.ClientMetricsTelemetryPluginTest:
+- testExportErrorLogIsRateLimitedPerExporter
+- testExportMetricsIsolatesReceiverAndExporterFailures
+- testExportMetricsReturnsZeroWithoutFailures
 - testExportMetricsWithBothReceiverAndExporter
 - testExportMetricsWithDeprecatedReceiver
 - testExportMetricsWithDualImplementation
@@ -802,6 +806,7 @@ org.apache.kafka.server.share.fetch.ShareFetchTest:
 - testMaybeCompleteWithExceptionWithExistingErroneousTopicPartition
 - testMaybeCompleteWithPartialErroneousTopicPartitions
 org.apache.kafka.server.share.session.ShareSessionCacheTest:
+- testConnectionShareSessionKey
 - testMemberLeaveNotificationDoesNotEvictSessionReplacedDuringNotification
 - testNoShareGroupListenerRegistered
 - testRemoveAllSessions

@@ -489,6 +489,7 @@ org.apache.kafka.clients.admin.KafkaAdminClientTransactionTest:
 - testForceTerminateTransactionWithCustomTimeout
 - testForceTerminateTransactionWithError
 - testListTransactions
+- testListTransactionsWhenBrokerIsMissingFromCachedMetadata
 - testRetryDescribeTransactionsAfterNotCoordinatorError
 org.apache.kafka.clients.admin.ListConsumerGroupsOptionsTest:
 - testState
@@ -602,6 +603,7 @@ org.apache.kafka.clients.admin.internals.AllBrokersStrategyIntegrationTest:
 - testMultiBrokerCompletion
 - testRetryFulfillmentAfterDisconnect
 - testRetryLookupAfterDisconnect
+- testRetryLookupIsNoOpForDiscoveredBrokerKey
 org.apache.kafka.clients.admin.internals.AllBrokersStrategyTest:
 - testBuildRequest
 - testBuildRequestWithInvalidLookupKeys

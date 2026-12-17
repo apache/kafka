@@ -1726,6 +1726,7 @@ kafka.server.KafkaApisTest:
 - testHandleShareFetchRequestInvalidRequestOnFinalEpoch
 - testHandleShareFetchRequestInvalidRequestOnInitialEpoch
 - testHandleShareFetchRequestInvalidShareSessionError
+- testHandleShareFetchRequestKnownShareAcquireMode
 - testHandleShareFetchRequestNegativeMaxRecords
 - testHandleShareFetchRequestPropagatesAcknowledgementErrorMessage
 - testHandleShareFetchRequestQuotaTagsVerification
@@ -1738,6 +1739,7 @@ kafka.server.KafkaApisTest:
 - testHandleShareFetchRequestSuccessWithoutAcknowledgements
 - testHandleShareFetchRequestSuccessfulShareSessionLifecycle
 - testHandleShareFetchRequestTopicDeletedDuringFetch
+- testHandleShareFetchRequestUnknownShareAcquireMode
 - testHandleShareFetchRequestUnknownTopicIdInShareSessionWithAuthorizer
 - testHandleShareFetchRequestUnknownTopicIdWithAuthorizer
 - testHandleShareFetchRequestWhenShareSessionCacheIsFull
@@ -2261,6 +2263,7 @@ kafka.server.ShareFetchAcknowledgeRequestTest:
 - testShareSessionCloseWithShareAcknowledge
 - testShareSessionCloseWithShareFetch
 - testShareSessionEvictedOnConnectionDrop
+- testShareSessionRequestsFromAnotherConnection
 kafka.server.ShareGroupDescribeRequestTest:
 - testShareGroupDescribe
 - testShareGroupDescribeIsInAccessibleWhenConfigsDisabled
@@ -2529,6 +2532,7 @@ kafka.server.share.SharePartitionManagerTest:
 - testPendingInitializationShouldCompleteFetchRequest
 - testReleaseSessionCompletesDelayedShareFetchRequest
 - testReleaseSessionDoesNotCompleteDelayedShareFetchRequest
+- testReleaseSessionFromAnotherConnection
 - testReleaseSessionSuccess
 - testReleaseSessionWithEmptyTopicPartitions
 - testReleaseSessionWithIncorrectGroupId
@@ -2551,6 +2555,9 @@ kafka.server.share.SharePartitionManagerTest:
 - testSharePartitionListenerOnDeleted
 - testSharePartitionListenerOnFailed
 - testSharePartitionPartialInitializationFailure
+- testShareSessionRequestFromAnotherConnection
+- testShareSessionRequestWithAnotherMemberIdAfterSessionReleased
+- testShareSessionRequestWithAnotherMemberIdOnSameConnection
 - testShareSessionUpdateTopicIdsBrokerSide
 - testSubsequentShareSession
 - testSubsequentShareSessionPartitionOrder
@@ -2703,7 +2710,6 @@ kafka.server.share.SharePartitionTest:
 - testDynamicPartitionMaxRecordLocksRemoveGroupConfig
 - testFetchAbortedTransactionRecordBatchesForAbortedAndCommittedTransactions
 - testFetchAbortedTransactionRecordBatchesForOnlyAbortedTransactions
-- testFetchAckTypeMapForBatch
 - testFetchLockReleasedByDifferentId
 - testFilterRecordBatchesFromAcquiredRecords
 - testInvalidAcknowledgeTypeInBatchAcknowledgement
@@ -2838,6 +2844,7 @@ kafka.server.share.SharePartitionTest:
 - testTerminalRecordsUpdatedWhenAbortedTransactionBatchesAreArchived
 - testTerminalRecordsUpdatedWhenAbortedTransactionOffsetsAreArchived
 - testThrottleRecordsWhenPendingDeliveriesExist
+- testValidateAckTypesForBatch
 - testWriteShareGroupState
 - testWriteShareGroupStateFailure
 - testWriteShareGroupStateWithEqualButDistinctTopicIdResponse
