@@ -40,9 +40,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentNavigableMap;
 import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -58,7 +58,7 @@ public class TopologyMetadata {
     private final StreamsConfig config;
     private final ProcessingMode processingMode;
     private final TaskExecutionMetadata taskExecutionMetadata;
-    private final Set<String> pausedTopologies;
+    private final AtomicBoolean paused = new AtomicBoolean(false);
 
     private final ConcurrentNavigableMap<String, InternalTopologyBuilder> builders; // Keep sorted by topology name for readability
 
@@ -70,11 +70,10 @@ public class TopologyMetadata {
         this.processingMode = StreamsConfigUtils.processingMode(config);
         this.config = config;
         this.log = LoggerFactory.getLogger(getClass());
-        this.pausedTopologies = ConcurrentHashMap.newKeySet();
 
         builders = new ConcurrentSkipListMap<>();
         builders.put(UNNAMED_TOPOLOGY, builder);
-        this.taskExecutionMetadata = new TaskExecutionMetadata(pausedTopologies, processingMode);
+        this.taskExecutionMetadata = new TaskExecutionMetadata(paused, processingMode);
     }
 
     // Need to (re)set the log here to pick up the `processId` part of the clientId in the prefix
@@ -98,29 +97,16 @@ public class TopologyMetadata {
         return taskExecutionMetadata;
     }
 
-    /**
-     * Pauses a topology by name
-     * @param topologyName Name of the topology to pause
-     */
-    public void pauseTopology(final String topologyName) {
-        pausedTopologies.add(topologyName);
+    public void pause() {
+        paused.set(true);
     }
 
-    /**
-     * Checks if a given topology is paused.
-     * @param topologyName If null, assume that we are checking the `UNNAMED_TOPOLOGY`.
-     * @return A boolean indicating if the topology is paused.
-     */
-    public boolean isPaused(final String topologyName) {
-        return pausedTopologies.contains(getTopologyNameOrElseUnnamed(topologyName));
+    public boolean isPaused() {
+        return paused.get();
     }
 
-    /**
-     * Resumes a topology by name
-     * @param topologyName Name of the topology to resume
-     */
-    public void resumeTopology(final String topologyName) {
-        pausedTopologies.remove(topologyName);
+    public void resume() {
+        paused.set(false);
     }
 
     public TaskConfig taskConfig() {
@@ -149,20 +135,11 @@ public class TopologyMetadata {
     public int numStreamThreads(final StreamsConfig config) {
         final int configuredNumStreamThreads = config.getInt(StreamsConfig.NUM_STREAM_THREADS_CONFIG);
 
-        // If there are named topologies but some are empty, this indicates a bug in user code
-        if (hasNamedTopologies()) {
-            if (hasNoLocalTopology()) {
-                log.error("Detected a named topology with no input topics, a named topology may not be empty.");
-                throw new TopologyException("Topology has no stream threads and no global threads, " +
-                                                "must subscribe to at least one source topic or pattern.");
-            }
-        } else {
-            // If both the global and non-global topologies are empty, this indicates a bug in user code
-            if (hasNoLocalTopology() && !hasGlobalTopology()) {
-                log.error("Topology with no input topics will create no stream threads and no global thread.");
-                throw new TopologyException("Topology has no stream threads and no global threads, " +
-                                                "must subscribe to at least one source topic or global table.");
-            }
+        // If both the global and non-global topologies are empty, this indicates a bug in user code
+        if (hasNoLocalTopology() && !hasGlobalTopology()) {
+            log.error("Topology with no input topics will create no stream threads and no global thread.");
+            throw new TopologyException("Topology has no stream threads and no global threads, " +
+                                            "must subscribe to at least one source topic or global table.");
         }
 
         // Lastly we check for an empty non-global topology and override the threads to zero if set otherwise
@@ -213,8 +190,7 @@ public class TopologyMetadata {
     }
 
     public boolean hasOffsetResetOverrides() {
-        // Return true if using named topologies, as there may be named topologies added later which do have overrides
-        return hasNamedTopologies() || evaluateConditionIsTrueForAnyBuilders(InternalTopologyBuilder::hasOffsetResetOverrides);
+        return evaluateConditionIsTrueForAnyBuilders(InternalTopologyBuilder::hasOffsetResetOverrides);
     }
 
     public Optional<AutoOffsetResetStrategy> offsetResetStrategy(final String topic) {
@@ -279,9 +255,6 @@ public class TopologyMetadata {
     }
 
     public ProcessorTopology globalTaskTopology() {
-        if (hasNamedTopologies()) {
-            throw new IllegalStateException("Global state stores are not supported with Named Topologies");
-        }
         return globalTopology;
     }
 

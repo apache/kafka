@@ -94,7 +94,6 @@ import java.util.stream.Collectors;
 
 import static java.util.Collections.unmodifiableSet;
 import static java.util.Map.Entry.comparingByKey;
-import static org.apache.kafka.common.utils.Utils.filterMap;
 import static org.apache.kafka.streams.processor.internals.ClientUtils.fetchCommittedOffsets;
 import static org.apache.kafka.streams.processor.internals.ClientUtils.fetchEndOffsetsResult;
 import static org.apache.kafka.streams.processor.internals.assignment.StreamsAssignmentProtocolVersions.EARLIEST_PROBEABLE_VERSION;
@@ -286,19 +285,12 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
         handleRebalanceStart(topics);
         uniqueField++;
 
-        final Set<String> currentNamedTopologies = taskManager.topologyMetadata().namedTopologiesView();
-
-        // If using NamedTopologies, filter out any that are no longer recognized/have been removed
-        final Map<TaskId, Long> taskOffsetSums = taskManager.topologyMetadata().hasNamedTopologies() ?
-            filterMap(taskManager.taskOffsetSums(), t -> currentNamedTopologies.contains(t.getKey().topologyName())) :
-            taskManager.taskOffsetSums();
-
         return new SubscriptionInfo(
             usedSubscriptionMetadataVersion,
             LATEST_SUPPORTED_VERSION,
             taskManager.processId(),
             userEndPoint,
-            taskOffsetSums,
+            taskManager.taskOffsetSums(),
             uniqueField,
             assignmentErrorCode.get(),
             clientTags
@@ -916,7 +908,7 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
         for (final Map.Entry<ProcessId, ClientMetadata> entry : clientMetadataMap.entrySet()) {
             final ProcessId processId = entry.getKey();
             final ClientState state = entry.getValue().state;
-            state.initializePrevTasks(taskForPartition, taskManager.topologyMetadata().hasNamedTopologies());
+            state.initializePrevTasks(taskForPartition);
 
             state.computeTaskLags(processId, allTaskEndOffsetSums);
             clientStates.put(processId, state);

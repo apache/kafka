@@ -120,7 +120,6 @@ import static org.apache.kafka.streams.internals.ApiUtils.validateMillisecondDur
 import static org.apache.kafka.streams.internals.StreamsConfigUtils.getInputBufferMaxBytes;
 import static org.apache.kafka.streams.internals.StreamsConfigUtils.totalCacheSize;
 import static org.apache.kafka.streams.processor.internals.ClientUtils.fetchEndOffsets;
-import static org.apache.kafka.streams.processor.internals.TopologyMetadata.UNNAMED_TOPOLOGY;
 
 /**
  * A Kafka client that allows for performing continuous computation on input coming from one or more input topics and
@@ -2004,21 +2003,21 @@ public class KafkaStreams implements AutoCloseable {
      *  in a manner where the processing is paused as described, but the consumers are started up.
      */
     public void pause() {
-        topologyMetadata.pauseTopology(UNNAMED_TOPOLOGY);
+        topologyMetadata.pause();
     }
 
     /**
      * @return true when the KafkaStreams instance has its processing paused.
      */
     public boolean isPaused() {
-        return topologyMetadata.isPaused(UNNAMED_TOPOLOGY);
+        return topologyMetadata.isPaused();
     }
 
     /**
      * This method resumes processing for the KafkaStreams instance.
      */
     public void resume() {
-        topologyMetadata.resumeTopology(UNNAMED_TOPOLOGY);
+        topologyMetadata.resume();
         threads.forEach(StreamThread::signalResume);
     }
 
