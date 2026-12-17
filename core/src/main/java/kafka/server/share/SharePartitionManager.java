@@ -566,14 +566,14 @@ public class SharePartitionManager implements AutoCloseable {
             if (shareSessionEpoch == ShareRequestMetadata.FINAL_EPOCH) {
                 ShareSession shareSession = cache.get(key);
                 if (shareSession == null) {
-                    log.error("Share session error for {}: no such share session found", key);
+                    log.info("Share session error for {}: no such share session found", key);
                     throw Errors.SHARE_SESSION_NOT_FOUND.exception();
                 }
                 throwIfSessionNotOwnedByConnection(shareSession, clientConnectionId);
                 context = new FinalContext();
             } else {
                 if (isAcknowledgeDataPresent) {
-                    log.error("Acknowledge data present in Initial Fetch Request for group {} member {}", groupId, memberId);
+                    log.info("Acknowledge data present in Initial Fetch Request for group {} member {}", groupId, memberId);
                     throw Errors.INVALID_REQUEST.exception();
                 }
                 ImplicitLinkedHashCollection<CachedSharePartition> cachedSharePartitions = new
@@ -583,7 +583,7 @@ public class SharePartitionManager implements AutoCloseable {
                 // The remove and the subsequent create must happen atomically under the cache's lock.
                 ShareSessionKey responseShareSessionKey;
                 synchronized (cache) {
-                    maybeThrowIfConnectionUsedByAnotherSession(groupId, memberId, clientConnectionId);
+                    maybeThrowIfConnectionUsedByAnotherSession(key, clientConnectionId);
                     if (cache.remove(key) != null) {
                         log.debug("Removed share session with key {}", key);
                     }
@@ -606,7 +606,7 @@ public class SharePartitionManager implements AutoCloseable {
                 ShareSessionKey key = shareSessionKey(groupId, memberId);
                 ShareSession shareSession = cache.get(key);
                 if (shareSession == null) {
-                    log.error("Share session error for {}: no such share session found", key);
+                    log.info("Share session error for {}: no such share session found", key);
                     throw Errors.SHARE_SESSION_NOT_FOUND.exception();
                 }
                 throwIfSessionNotOwnedByConnection(shareSession, clientConnectionId);
@@ -675,8 +675,7 @@ public class SharePartitionManager implements AutoCloseable {
         }
     }
 
-    private void maybeThrowIfConnectionUsedByAnotherSession(String groupId, String memberId, String clientConnectionId) {
-        ShareSessionKey key = shareSessionKey(groupId, memberId);
+    private void maybeThrowIfConnectionUsedByAnotherSession(ShareSessionKey key, String clientConnectionId) {
         ShareSessionKey connectionKey = cache.connectionShareSessionKey(clientConnectionId);
         if (connectionKey != null && !connectionKey.equals(key)) {
             log.debug("Share session error for {}: the connection {} is used by share session {}", key, clientConnectionId, connectionKey);
@@ -704,24 +703,6 @@ public class SharePartitionManager implements AutoCloseable {
     // Visible for testing.
     public ShareSessionCache shareSessionCache() {
         return cache;
-    }
-
-    /**
-     * The cachedTopicIdPartitionsInShareSession method is used to get the cached topic-partitions in the share session.
-     *
-     * @param groupId The group id in the share fetch request.
-     * @param memberId The member id in the share fetch request.
-     *
-     * @return The list of cached topic-partitions in the share session if present, otherwise an empty list.
-     */
-    // Visible for testing.
-    List<TopicIdPartition> cachedTopicIdPartitionsInShareSession(String groupId, String memberId) {
-        ShareSessionKey key = shareSessionKey(groupId, memberId);
-        ShareSession shareSession = cache.get(key);
-        if (shareSession == null) {
-            return List.of();
-        }
-        return topicIdPartitions(shareSession);
     }
 
     private static List<TopicIdPartition> topicIdPartitions(ShareSession shareSession) {
