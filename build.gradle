@@ -1250,9 +1250,6 @@ project(':core') {
       testRuntimeOnly.exclude module: 'api-ldap-schema-data'
       testCompileClasspath.exclude group: 'org.bouncycastle', module: 'bcprov-jdk15on'
       testRuntimeClasspath.exclude group: 'org.bouncycastle', module: 'bcprov-jdk15on'
-      // JUnit 4 is a transitive runtime dependency of mock-oauth2-server (via okhttp3 mockwebserver),
-      // keep it off the compile classpath so tests can't accidentally use JUnit 4 APIs.
-      testCompileClasspath.exclude group: 'junit', module: 'junit'
     }
 
     testRuntimeOnly(libs.apacheda) {
@@ -2293,6 +2290,9 @@ project(':clients:clients-integration-tests') {
     testImplementation.exclude module: 'api-ldap-schema-data'
     testCompileClasspath.exclude group: 'org.bouncycastle', module: 'bcprov-jdk15on'
     testRuntimeClasspath.exclude group: 'org.bouncycastle', module: 'bcprov-jdk15on'
+    // JUnit 4 is a transitive runtime dependency of mock-oauth2-server (via okhttp3 mockwebserver),
+    // keep it off the compile classpath so tests can't accidentally use JUnit 4 APIs.
+    testCompileClasspath.exclude group: 'junit', module: 'junit'
   }
 
   dependencies {
