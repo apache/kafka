@@ -197,7 +197,7 @@ public class StreamsGroupHeartbeatBenchmark {
 
         @Setup(Level.Invocation)
         public void setupInvocation() {
-            shard = newShard(shape, new MockTime(), new MapCoordinatorTimer());
+            shard = newShard(shape, new MockTime(), new MapCoordinatorTimer(), new MockCoordinatorExecutor<>());
         }
     }
 
@@ -250,7 +250,12 @@ public class StreamsGroupHeartbeatBenchmark {
         }
     }
 
-    private static GroupCoordinatorShard newShard(GroupShape shape, MockTime time, MapCoordinatorTimer timer) {
+    private static GroupCoordinatorShard newShard(
+        GroupShape shape,
+        MockTime time,
+        MapCoordinatorTimer timer,
+        MockCoordinatorExecutor<CoordinatorRecord> executor
+    ) {
         Map<String, Object> props = new HashMap<>();
         props.put(GroupCoordinatorConfig.STREAMS_GROUP_NUM_STANDBY_REPLICAS_CONFIG, shape.standbyReplicas());
         props.put(
@@ -267,7 +272,7 @@ public class StreamsGroupHeartbeatBenchmark {
             .withSnapshotRegistry(new SnapshotRegistry(logContext))
             .withTime(time)
             .withTimer(timer)
-            .withExecutor(new MockCoordinatorExecutor<>())
+            .withExecutor(executor)
             .withCoordinatorMetrics(new GroupCoordinatorMetrics(new MetricsRegistry(), new Metrics()))
             .withTopicPartition(new TopicPartition(Topic.GROUP_METADATA_TOPIC_NAME, 0))
             .build();
@@ -281,6 +286,7 @@ public class StreamsGroupHeartbeatBenchmark {
 
         private final MockTime time = new MockTime();
         private final MapCoordinatorTimer timer = new MapCoordinatorTimer();
+        private final MockCoordinatorExecutor<CoordinatorRecord> executor = new MockCoordinatorExecutor<>();
         private final GroupShape shape;
         private final GroupCoordinatorShard shard;
         private final RequestContext context = new RequestContext(
@@ -298,7 +304,7 @@ public class StreamsGroupHeartbeatBenchmark {
 
         Coordinator(GroupShape shape) {
             this.shape = shape;
-            this.shard = newShard(shape, time, timer);
+            this.shard = newShard(shape, time, timer, executor);
             CoordinatorMetadataImage image = new MetadataImageBuilder()
                 .addTopic(Uuid.randomUuid(), SOURCE_TOPIC, shape.numTasks())
                 .addTopic(Uuid.randomUuid(), CHANGELOG_TOPIC, shape.numTasks())
@@ -320,6 +326,15 @@ public class StreamsGroupHeartbeatBenchmark {
                 throw new IllegalStateException("A heartbeat of the settled group wrote records.");
             }
             return request;
+        }
+
+        /**
+         * Runs the assignor runs that the shard offloaded to the executor and replays their records.
+         */
+        private void runOffloadedAssignments() {
+            for (MockCoordinatorExecutor.ExecutorResult<CoordinatorRecord> result : executor.poll()) {
+                replay(result.result().records());
+            }
         }
 
         private void replay(List<CoordinatorRecord> records) {
@@ -363,12 +378,14 @@ public class StreamsGroupHeartbeatBenchmark {
             // The joins are coalesced by the initial rebalance delay, so the assignor runs once for all members.
             time.sleep(GroupCoordinatorConfig.STREAMS_GROUP_INITIAL_REBALANCE_DELAY_MS_DEFAULT);
             replay(timer.fire(StreamsGroup.initialRebalanceTimeoutKey(GROUP_ID)));
+            runOffloadedAssignments();
 
             for (int round = 0; round < MAX_SETTLING_ROUNDS; round++) {
                 int recordsBefore = replayedRecords.size();
                 for (SimulatedMember member : members) {
                     member.handle(heartbeat(member.heartbeat()).response().data());
                 }
+                runOffloadedAssignments();
                 if (replayedRecords.size() == recordsBefore) {
                     int assignedActiveTasks = 0;
                     int assignedStandbyTasks = 0;
