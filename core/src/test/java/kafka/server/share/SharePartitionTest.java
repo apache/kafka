@@ -119,17 +119,16 @@ import static org.apache.kafka.server.share.fetch.ShareFetchTestUtils.memoryReco
 import static org.apache.kafka.server.util.ServerTestUtils.clearYammerMetrics;
 import static org.apache.kafka.server.util.ServerTestUtils.yammerMetricValue;
 import static org.apache.kafka.test.TestUtils.assertFutureThrows;
+import static org.apache.kafka.test.TestUtils.assertFutureThrowsWithMessageContaining;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -10435,13 +10434,7 @@ public class SharePartitionTest {
         CompletableFuture<Void> future = sharePartition.acknowledge(MEMBER_ID, List.of(new ShareAcknowledgementBatch(0, 0, List.of(AcknowledgeType.RENEW.id))));
 
         assertTrue(future.isCompletedExceptionally());
-        try {
-            future.get();
-            fail("No exception thrown");
-        } catch (Exception e) {
-            assertNotNull(e);
-            assertInstanceOf(InvalidRecordStateException.class, e.getCause());
-        }
+        assertFutureThrows(InvalidRecordStateException.class, future);
         assertTrue(taskOrig.isCancelled()); // Original acq lock cancelled.
         assertNotEquals(taskOrig, batch.batchAcquisitionLockTimeoutTask()); // Lock changes.
         assertEquals(0, sharePartition.timer().size()); // Timer jobs
@@ -10693,14 +10686,8 @@ public class SharePartitionTest {
             List.of(new ShareAcknowledgementBatch(0, 0, List.of(AcknowledgeType.RENEW.id))));
 
         assertTrue(future.isCompletedExceptionally());
-        try {
-            future.get();
-            fail("No exception thrown");
-        } catch (Exception e) {
-            assertNotNull(e);
-            assertInstanceOf(InvalidRecordStateException.class, e.getCause());
-            assertTrue(e.getCause().getMessage().contains("Renewing acquisition locks is not enabled for the group."));
-        }
+        assertFutureThrowsWithMessageContaining(InvalidRecordStateException.class, future,
+            "Renewing acquisition locks is not enabled for the group.");
 
         // The batch should still be in ACQUIRED state since the renew was rejected.
         InFlightBatch batch = sharePartition.cachedState().get(0L);
@@ -10728,14 +10715,8 @@ public class SharePartitionTest {
                 List.of(AcknowledgeType.RENEW.id, AcknowledgeType.ACCEPT.id))));
 
         assertTrue(future.isCompletedExceptionally());
-        try {
-            future.get();
-            fail("No exception thrown");
-        } catch (Exception e) {
-            assertNotNull(e);
-            assertInstanceOf(InvalidRecordStateException.class, e.getCause());
-            assertTrue(e.getCause().getMessage().contains("Renewing acquisition locks is not enabled for the group."));
-        }
+        assertFutureThrowsWithMessageContaining(InvalidRecordStateException.class, future,
+            "Renewing acquisition locks is not enabled for the group.");
 
         // The offsets should still be in ACQUIRED state since the renew was rejected
         // at the first offset. The batch has per-offset state at this point because the
