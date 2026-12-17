@@ -38,14 +38,7 @@ public class ConsumerProtocolUtils {
         out.writeInt(taskId.subtopology());
         out.writeInt(taskId.partition());
         if (version >= MIN_NAMED_TOPOLOGY_VERSION) {
-            if (taskId.topologyName() != null) {
-                out.writeInt(taskId.topologyName().length());
-                out.writeChars(taskId.topologyName());
-            } else {
-                out.writeInt(0);
-            }
-        } else if (taskId.topologyName() != null) {
-            throw new TaskAssignmentException("Named topologies are not compatible with protocol version " + version);
+            out.writeInt(0);
         }
     }
 
@@ -55,60 +48,32 @@ public class ConsumerProtocolUtils {
     public static TaskId readTaskIdFrom(final DataInputStream in, final int version) throws IOException {
         final int subtopology = in.readInt();
         final int partition = in.readInt();
-        final String namedTopology;
         if (version >= MIN_NAMED_TOPOLOGY_VERSION) {
             final int numNamedTopologyChars = in.readInt();
-            final StringBuilder namedTopologyBuilder = new StringBuilder();
-            for (int i = 0; i < numNamedTopologyChars; ++i) {
-                namedTopologyBuilder.append(in.readChar());
+            if (numNamedTopologyChars != 0) {
+                throw new TaskAssignmentException("Named topologies are not supported");
             }
-            namedTopology = namedTopologyBuilder.toString();
-        } else {
-            namedTopology = null;
         }
-        return new TaskId(subtopology, partition, getNamedTopologyOrElseNull(namedTopology));
+        return new TaskId(subtopology, partition);
     }
 
     public static void writeTaskIdTo(final TaskId taskId, final ByteBuffer buf, final int version) {
         buf.putInt(taskId.subtopology());
         buf.putInt(taskId.partition());
         if (version >= MIN_NAMED_TOPOLOGY_VERSION) {
-            if (taskId.topologyName() != null) {
-                buf.putInt(taskId.topologyName().length());
-                for (final char c : taskId.topologyName().toCharArray()) {
-                    buf.putChar(c);
-                }
-            } else {
-                buf.putInt(0);
-            }
-        } else if (taskId.topologyName() != null) {
-            throw new TaskAssignmentException("Named topologies are not compatible with protocol version " + version);
+            buf.putInt(0);
         }
     }
     
     public static TaskId readTaskIdFrom(final ByteBuffer buf, final int version) {
         final int subtopology = buf.getInt();
         final int partition = buf.getInt();
-        final String namedTopology;
         if (version >= MIN_NAMED_TOPOLOGY_VERSION) {
             final int numNamedTopologyChars = buf.getInt();
-            final StringBuilder namedTopologyBuilder = new StringBuilder();
-            for (int i = 0; i < numNamedTopologyChars; ++i) {
-                namedTopologyBuilder.append(buf.getChar());
+            if (numNamedTopologyChars != 0) {
+                throw new TaskAssignmentException("Named topologies are not supported");
             }
-            namedTopology = namedTopologyBuilder.toString();
-        } else {
-            namedTopology = null;
         }
-        return new TaskId(subtopology, partition, getNamedTopologyOrElseNull(namedTopology));
-    }
-
-    /**
-     * @return the namedTopology name, or null if the passed in namedTopology is null or the empty string
-     */
-    private static String getNamedTopologyOrElseNull(final String namedTopology) {
-        return (namedTopology == null || namedTopology.length() == 0) ?
-                null :
-                namedTopology;
+        return new TaskId(subtopology, partition);
     }
 }

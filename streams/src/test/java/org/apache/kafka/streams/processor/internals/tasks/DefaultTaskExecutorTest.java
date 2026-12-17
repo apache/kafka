@@ -64,7 +64,7 @@ public class DefaultTaskExecutorTest {
         when(taskManager.assignNextTask(taskExecutor)).thenReturn(task).thenReturn(null);
         when(taskExecutionMetadata.canProcessTask(eq(task), anyLong())).thenReturn(true);
         when(task.isProcessable(anyLong())).thenReturn(true);
-        when(task.id()).thenReturn(new TaskId(0, 0, "A"));
+        when(task.id()).thenReturn(new TaskId(0, 0));
         when(task.process(anyLong())).thenReturn(true);
         when(task.prepareCommit(true)).thenReturn(Collections.emptyMap());
     }

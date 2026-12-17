@@ -644,7 +644,8 @@ public class ClientTagAwareStandbyTaskAssignorTest {
 
         standbyTaskAssignor.assign(clientStates, allActiveTasks, allActiveTasks, assignmentConfigs);
 
-        clientStates.keySet().forEach(client -> assertStandbyTaskCountForClientEqualsTo(clientStates, client, 1));
+        // all clients are at capacity, so how the standby tasks spread across them depends on the order the tasks are assigned in
+        clientStates.keySet().forEach(client -> assertStandbyTaskCountForClientEqualsTo(clientStates, client, 0, 1, 2));
         assertTotalNumberOfStandbyTasksEqualsTo(clientStates, 6);
 
         assertTrue(

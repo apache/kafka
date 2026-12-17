@@ -32,13 +32,6 @@ import java.util.Set;
 
 import static org.apache.kafka.common.utils.Utils.mkEntry;
 import static org.apache.kafka.common.utils.Utils.mkMap;
-import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.NAMED_TASK_T0_0_0;
-import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.NAMED_TASK_T0_0_1;
-import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.NAMED_TASK_T0_1_0;
-import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.NAMED_TASK_T1_0_0;
-import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.NAMED_TASK_T1_0_1;
-import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.NAMED_TASK_T2_0_0;
-import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.NAMED_TASK_T2_2_0;
 import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.TASK_0_0;
 import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.TASK_0_1;
 import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.TASK_1_0;
@@ -60,22 +53,6 @@ public class AssignmentInfoTest {
     private final Map<TaskId, Set<TopicPartition>> standbyTasks = mkMap(
         mkEntry(TASK_1_0, Set.of(new TopicPartition("t1", 0), new TopicPartition("t2", 0))),
         mkEntry(TASK_1_1, Set.of(new TopicPartition("t1", 1), new TopicPartition("t2", 1)))
-    );
-
-    private static final List<TaskId> NAMED_ACTIVE_TASKS = List.of(
-        NAMED_TASK_T0_0_1,
-        NAMED_TASK_T0_1_0,
-        NAMED_TASK_T0_1_0,
-        NAMED_TASK_T1_0_1,
-        NAMED_TASK_T1_0_1,
-        NAMED_TASK_T2_0_0,
-        NAMED_TASK_T2_2_0
-    );
-
-    private static final Map<TaskId, Set<TopicPartition>> NAMED_STANDBY_TASKS = mkMap(
-        mkEntry(NAMED_TASK_T0_0_0, Set.of(new TopicPartition("t0-1", 0), new TopicPartition("t0-2", 0))),
-        mkEntry(NAMED_TASK_T0_0_1, Set.of(new TopicPartition("t0-1", 1), new TopicPartition("t0-2", 1))),
-        mkEntry(NAMED_TASK_T1_0_0, Set.of(new TopicPartition("t1-1", 0), new TopicPartition("t1-2", 0)))
     );
 
     private final Map<HostInfo, Set<TopicPartition>> activeAssignment = mkMap(
@@ -199,17 +176,13 @@ public class AssignmentInfoTest {
     }
 
     @Test
-    public void shouldEncodeAndDecodeVersion10WithNamedTopologies() {
-        final AssignmentInfo info =
-            new AssignmentInfo(10, LATEST_SUPPORTED_VERSION, NAMED_ACTIVE_TASKS, NAMED_STANDBY_TASKS, activeAssignment, standbyAssignment, 2);
-        assertEquals(info, AssignmentInfo.decode(info.encode()));
-    }
-
-    @Test
-    public void shouldNotEncodeAndDecodeNamedTopologiesWithOlderVersion() {
-        final AssignmentInfo info =
-            new AssignmentInfo(MIN_NAMED_TOPOLOGY_VERSION - 1, LATEST_SUPPORTED_VERSION, NAMED_ACTIVE_TASKS, NAMED_STANDBY_TASKS, activeAssignment, standbyAssignment, 2);
-        assertThrows(TaskAssignmentException.class, () -> AssignmentInfo.decode(info.encode()));
+    public void shouldThrowOnDecodingNamedTopologyTask() {
+        final ByteBuffer encoded =
+            new AssignmentInfo(MIN_NAMED_TOPOLOGY_VERSION, List.of(TASK_0_0), Map.of(), Map.of(), Map.of(), 0).encode();
+        // used version, commonly supported version, active tasks count, subtopology and partition precede the topology name length
+        encoded.putInt(20, 1);
+        final TaskAssignmentException exception = assertThrows(TaskAssignmentException.class, () -> AssignmentInfo.decode(encoded));
+        assertEquals("Named topologies are not supported", exception.getMessage());
     }
 
     @Test

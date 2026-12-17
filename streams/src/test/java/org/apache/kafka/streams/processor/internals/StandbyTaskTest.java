@@ -88,7 +88,7 @@ public class StandbyTaskTest {
 
     private final String threadName = "threadName";
     private final String threadId = Thread.currentThread().getName();
-    private final TaskId taskId = new TaskId(0, 0, "My-Topology");
+    private final TaskId taskId = new TaskId(0, 0);
 
     private final String storeName1 = "store1";
     private final String storeName2 = "store2";

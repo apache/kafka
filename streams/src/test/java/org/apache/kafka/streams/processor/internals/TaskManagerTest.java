@@ -1646,7 +1646,7 @@ public class TaskManagerTest {
         verify(tasks).addFailedTask(statefulTask1);
         verify(stateUpdater).add(statefulTask2);
         assertEquals(Set.of(taskId00, taskId01), thrown.corruptedTasks());
-        assertEquals("Tasks [0_1, 0_0] are corrupted and hence need to be re-initialized", thrown.getMessage());
+        assertEquals("Tasks [0_0, 0_1] are corrupted and hence need to be re-initialized", thrown.getMessage());
     }
 
     @Test
@@ -2109,7 +2109,7 @@ public class TaskManagerTest {
         );
 
         assertEquals(Set.of(taskId00, taskId01), thrown.corruptedTasks());
-        assertEquals("Tasks [0_1, 0_0] are corrupted and hence need to be re-initialized", thrown.getMessage());
+        assertEquals("Tasks [0_0, 0_1] are corrupted and hence need to be re-initialized", thrown.getMessage());
     }
 
     @Test

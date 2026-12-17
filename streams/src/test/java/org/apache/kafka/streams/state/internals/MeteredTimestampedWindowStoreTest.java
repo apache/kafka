@@ -70,7 +70,7 @@ public class MeteredTimestampedWindowStoreTest {
     private static final int WINDOW_SIZE_MS = 10;
 
     private InternalMockProcessorContext<String, Long> context;
-    private final TaskId taskId = new TaskId(0, 0, "My-Topology");
+    private final TaskId taskId = new TaskId(0, 0);
     @Mock
     private WindowStore<Bytes, byte[]> innerStoreMock;
     private final Metrics metrics = new Metrics(new MetricConfig().recordLevel(Sensor.RecordingLevel.DEBUG));

@@ -108,7 +108,7 @@ public class MeteredSessionStoreTest {
     private static final int RETENTION_PERIOD = 100;
 
     private final String threadId = Thread.currentThread().getName();
-    private final TaskId taskId = new TaskId(0, 0, "My-Topology");
+    private final TaskId taskId = new TaskId(0, 0);
     private final Metrics metrics = new Metrics();
     private MockTime mockTime;
     private MeteredSessionStore<String, String> store;

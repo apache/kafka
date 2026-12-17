@@ -162,7 +162,8 @@ public class SubscriptionInfo {
             final TaskId task = t.getKey();
             taskOffsetSum.setTopicGroupId(task.subtopology());
             taskOffsetSum.setPartition(task.partition());
-            taskOffsetSum.setNamedTopology(task.topologyName());
+            // the generated default is the empty string, null keeps the encoding unchanged
+            taskOffsetSum.setNamedTopology(null);
             taskOffsetSum.setOffsetSum(t.getValue());
             return taskOffsetSum;
         }).collect(Collectors.toList()));
@@ -173,9 +174,6 @@ public class SubscriptionInfo {
         final Map<Integer, List<SubscriptionInfoData.PartitionToOffsetSum>> topicGroupIdToPartitionOffsetSum = new HashMap<>();
         for (final Map.Entry<TaskId, Long> taskEntry : taskOffsetSums.entrySet()) {
             final TaskId task = taskEntry.getKey();
-            if (task.topologyName() != null) {
-                throw new TaskAssignmentException("Named topologies are not compatible with older protocol versions");
-            }
             topicGroupIdToPartitionOffsetSum.computeIfAbsent(task.subtopology(), t -> new ArrayList<>()).add(
                 new SubscriptionInfoData.PartitionToOffsetSum()
                     .setPartition(task.partition())
@@ -196,9 +194,6 @@ public class SubscriptionInfo {
         final Set<TaskId> standbyTasks = new HashSet<>();
 
         for (final Map.Entry<TaskId, Long> taskOffsetSum : taskOffsetSums.entrySet()) {
-            if (taskOffsetSum.getKey().topologyName() != null) {
-                throw new TaskAssignmentException("Named topologies are not compatible with older protocol versions");
-            }
             if (taskOffsetSum.getValue() == Task.LATEST_OFFSET) {
                 prevTasks.add(taskOffsetSum.getKey());
             } else {
@@ -270,10 +265,11 @@ public class SubscriptionInfo {
             if (data.version() >= MIN_VERSION_OFFSET_SUM_SUBSCRIPTION) {
                 for (final TaskOffsetSum taskOffsetSum : data.taskOffsetSums()) {
                     if (data.version() >= MIN_NAMED_TOPOLOGY_VERSION) {
+                        if (taskOffsetSum.namedTopology() != null && !taskOffsetSum.namedTopology().isEmpty()) {
+                            throw new TaskAssignmentException("Named topologies are not supported");
+                        }
                         taskOffsetSumsCache.put(
-                            new TaskId(taskOffsetSum.topicGroupId(),
-                                       taskOffsetSum.partition(),
-                                       taskOffsetSum.namedTopology()),
+                            new TaskId(taskOffsetSum.topicGroupId(), taskOffsetSum.partition()),
                             taskOffsetSum.offsetSum());
                     } else {
                         for (final PartitionToOffsetSum partitionOffsetSum : taskOffsetSum.partitionToOffsetSum()) {

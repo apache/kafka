@@ -30,9 +30,9 @@ import java.util.TreeSet;
 import static org.apache.kafka.common.utils.Utils.mkEntry;
 import static org.apache.kafka.common.utils.Utils.mkMap;
 import static org.apache.kafka.common.utils.Utils.mkSortedSet;
-import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.NAMED_TASK_T0_0_0;
-import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.NAMED_TASK_T0_0_1;
-import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.NAMED_TASK_T0_1_0;
+import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.TASK_0_0;
+import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.TASK_0_1;
+import static org.apache.kafka.streams.processor.internals.assignment.AssignmentTestUtils.TASK_1_0;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -43,28 +43,28 @@ public class KafkaStreamsStateTest {
             ProcessId.randomProcessId(),
             10,
             mkMap(),
-            mkSortedSet(NAMED_TASK_T0_0_0, NAMED_TASK_T0_0_1),
+            mkSortedSet(TASK_0_0, TASK_0_1),
             mkSortedSet(),
             new TreeMap<>(mkMap(
-                mkEntry("c1", Set.of(NAMED_TASK_T0_0_0, NAMED_TASK_T0_0_1))
+                mkEntry("c1", Set.of(TASK_0_0, TASK_0_1))
             )),
             Optional.empty(),
             Optional.of(
                 mkMap(
-                    mkEntry(NAMED_TASK_T0_0_0, 2000L),
-                    mkEntry(NAMED_TASK_T0_0_1, 1000L)
+                    mkEntry(TASK_0_0, 2000L),
+                    mkEntry(TASK_0_1, 1000L)
                 )
             ),
             Optional.empty()
         );
 
-        assertThrows(IllegalStateException.class, () -> state.lagFor(NAMED_TASK_T0_1_0));
-        assertEquals(2000L, state.lagFor(NAMED_TASK_T0_0_0));
-        assertEquals(1000L, state.lagFor(NAMED_TASK_T0_0_1));
+        assertThrows(IllegalStateException.class, () -> state.lagFor(TASK_1_0));
+        assertEquals(2000L, state.lagFor(TASK_0_0));
+        assertEquals(1000L, state.lagFor(TASK_0_1));
 
         assertEquals(new TreeSet<>(), state.prevTasksByLag("c0"));
         assertEquals(
-            new TreeSet<>(List.of(NAMED_TASK_T0_0_1, NAMED_TASK_T0_0_0)),
+            new TreeSet<>(List.of(TASK_0_1, TASK_0_0)),
             state.prevTasksByLag("c1")
         );
     }
@@ -75,17 +75,17 @@ public class KafkaStreamsStateTest {
             ProcessId.randomProcessId(),
             10,
             mkMap(),
-            mkSortedSet(NAMED_TASK_T0_0_0, NAMED_TASK_T0_0_1),
+            mkSortedSet(TASK_0_0, TASK_0_1),
             mkSortedSet(),
             new TreeMap<>(mkMap(
-                mkEntry("c1", Set.of(NAMED_TASK_T0_0_0, NAMED_TASK_T0_0_1))
+                mkEntry("c1", Set.of(TASK_0_0, TASK_0_1))
             )),
             Optional.empty(),
             Optional.empty(),
             Optional.empty()
         );
 
-        assertThrows(UnsupportedOperationException.class, () -> state.lagFor(NAMED_TASK_T0_0_0));
+        assertThrows(UnsupportedOperationException.class, () -> state.lagFor(TASK_0_0));
         assertThrows(UnsupportedOperationException.class, () -> state.prevTasksByLag("c1"));
         assertThrows(UnsupportedOperationException.class, state::statefulTasksToLagSums);
     }
