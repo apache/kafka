@@ -1790,6 +1790,7 @@ org.apache.kafka.coordinator.group.streams.AssignmentRefinerTest:
 - shouldKeepFundingAWarmupThatIsAlreadyRestoring
 - shouldKeepTheActiveWithItsCurrentOwnerAndWithholdItFromTheTargetOwner
 - shouldKeepTheStandbyOfAVersion0TargetOwnerWhenActiveTasksHaveToStay
+- shouldLookUpStandbyHoldersOfMisplacedTasksOnly
 - shouldMoveASiblingStandbyOntoTheTargetOwnerAndBackfillTheRelocatedOne
 - shouldNeverPlaceATaskTwiceOnOneProcess
 - shouldNotBeCaughtUpWhenAnOffsetSumOverflowed
@@ -1827,6 +1828,7 @@ org.apache.kafka.coordinator.group.streams.AssignmentRefinerTest:
 - shouldNotWithholdARelocationWhenRuleOneAlreadyHoldsOneBack
 - shouldNotWithholdStandbysOfStatelessTasks
 - shouldParkTheMigrationsTheBudgetCannotCover
+- shouldPatchMembersWithoutChangingTheTargetAssignment
 - shouldPlaceEveryActiveTaskOnExactlyOneMember
 - shouldPlanNothingWhenTheWarmupBudgetIsZero
 - shouldPlantAWarmupOnTheTargetOwnerOfAStagedMigration
