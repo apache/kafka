@@ -22,8 +22,6 @@ import kafka.utils.Logging
 import org.apache.kafka.common.config.ConfigDef.ConfigKey
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs
 import org.apache.kafka.common.config.{ConfigDef, ConfigException}
-import org.apache.kafka.common.internals.Plugin
-import org.apache.kafka.common.metrics.Metrics
 import org.apache.kafka.common.network.ListenerName
 import org.apache.kafka.common.security.auth.{KafkaPrincipalSerde, SecurityProtocol}
 import org.apache.kafka.common.utils.Utils
@@ -33,16 +31,13 @@ import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfig
 import org.apache.kafka.coordinator.share.ShareCoordinatorConfig
 import org.apache.kafka.network.SocketServerConfigs
 import org.apache.kafka.raft.{KRaftConfigs, QuorumConfig}
-import org.apache.kafka.security.authorizer.AuthorizerUtils
 import org.apache.kafka.server.ProcessRole
-import org.apache.kafka.server.authorizer.Authorizer
 import org.apache.kafka.server.config.{AbstractKafkaConfig, QuotaConfig, ReplicationConfigs, ServerConfigs, ServerLogConfigs, DynamicBrokerConfig => JDynamicBrokerConfig}
 
 import java.util
 import java.util.Properties
-import scala.collection.{Map, Seq}
+import scala.collection.Map
 import scala.jdk.CollectionConverters._
-import scala.jdk.OptionConverters.{RichOption, RichOptional}
 
 object KafkaConfig extends Logging {
 
@@ -57,9 +52,9 @@ object KafkaConfig extends Logging {
 
   val configDef = AbstractKafkaConfig.CONFIG_DEF
 
-  def configNames: Seq[String] = configDef.names.asScala.toBuffer.sorted
+  def configNames: util.List[String] = configDef.names.asScala.toList.sorted.asJava
   private[server] def defaultValues: Map[String, _] = configDef.defaultValues.asScala
-  private[server] def configKeys: Map[String, ConfigKey] = configDef.configKeys.asScala
+  private[server] def configKeys: util.Map[String, ConfigKey] = configDef.configKeys
 
   def clampDynamicConfigs(props: java.util.Map[String, String]): Unit = {
     GroupCoordinatorConfig.clampDynamicConfigs(props)
@@ -92,13 +87,6 @@ object KafkaConfig extends Logging {
 
   def apply(props: java.util.Map[_, _], doLog: Boolean, enforceProviderAllowlist: Boolean): KafkaConfig =
     new KafkaConfig(doLog, AbstractKafkaConfig.populateSynonyms(props), enforceProviderAllowlist)
-
-  def configType(configName: String): Option[ConfigDef.Type] =
-    AbstractKafkaConfig.configType(configName).toScala
-
-  def maybeSensitive(configType: Option[ConfigDef.Type]): Boolean = {
-    AbstractKafkaConfig.maybeSensitive(configType.toJava)
-  }
 }
 
 /**
@@ -168,21 +156,11 @@ class KafkaConfig private(doLog: Boolean, val props: util.Map[_, _], enforceProv
   val controllerMaxRecordsPerBatch: Int = getInt(KRaftConfigs.CONTROLLER_MAX_RECORDS_PER_BATCH_CONFIG)
 
 
-  /************* Authorizer Configuration ***********/
-  def createNewAuthorizer(metrics: Metrics, role: String): Option[Plugin[Authorizer]] = {
-    val className = getString(ServerConfigs.AUTHORIZER_CLASS_NAME_CONFIG)
-    if (className == null || className.isEmpty)
-      None
-    else {
-      Some(AuthorizerUtils.createAuthorizer(className, originals, metrics, ServerConfigs.AUTHORIZER_CLASS_NAME_CONFIG, role))
-    }
-  }
-
-  val earlyStartListeners: Set[ListenerName] = {
+  val earlyStartListeners: util.Set[ListenerName] = {
     val listenersSet = listeners.asScala.map(l => ListenerName.normalised(l.listener)).toSet
     val controllerListenersSet = controllerListeners.asScala.map(l => ListenerName.normalised(l.listener)).toSet
     Option(getList(ServerConfigs.EARLY_START_LISTENERS_CONFIG)) match {
-      case None => controllerListenersSet
+      case None => controllerListenersSet.asJava
       case Some(list) =>
         list.asScala.map(_.trim()).filterNot(_.isEmpty).map { str =>
           val listenerName = new ListenerName(str)
@@ -191,7 +169,7 @@ class KafkaConfig private(doLog: Boolean, val props: util.Map[_, _], enforceProv
               s"listener ${listenerName.value()}, but this is not contained in " +
               s"${SocketServerConfigs.LISTENERS_CONFIG} or ${KRaftConfigs.CONTROLLER_LISTENER_NAMES_CONFIG}")
           listenerName
-        }.toSet
+        }.toSet.asJava
     }
   }
 
