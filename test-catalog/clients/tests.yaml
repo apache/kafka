@@ -5316,6 +5316,7 @@ org.apache.kafka.common.security.authenticator.CredentialCacheTest:
 org.apache.kafka.common.security.authenticator.LoginManagerTest:
 - testClientLoginManager
 - testLoginManagerWithDifferentConfigs
+- testLoginManagerWithDifferentContextClassLoaders
 - testServerLoginManager
 - testShouldReThrowExceptionOnErrorLoginAttempt
 org.apache.kafka.common.security.authenticator.SaslAuthenticatorFailureNoDelayTest:
