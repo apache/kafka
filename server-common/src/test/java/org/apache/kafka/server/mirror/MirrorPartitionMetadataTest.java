@@ -72,13 +72,13 @@ class MirrorPartitionMetadataTest {
     @Test
     void testBuilder() {
         MirrorPartitionMetadata metadata = new MirrorPartitionMetadata.Builder()
-                .withState(MirrorPartitionState.FAILED)
-                .withStateEpoch(7)
-                .withLastMirror(new LastMirror(4_294_967_313L, 42))
-                .withErrorMessage(Optional.of("error"))
-                .withRetryAttempt((short) 3)
-                .withPreviousState(MirrorPartitionState.MIRRORING)
-                .build();
+            .withState(MirrorPartitionState.FAILED)
+            .withStateEpoch(7)
+            .withLastMirror(new LastMirror(4_294_967_313L, 42))
+            .withErrorMessage(Optional.of("error"))
+            .withRetryAttempt((short) 3)
+            .withPreviousState(MirrorPartitionState.MIRRORING)
+            .build();
 
         assertEquals(MirrorPartitionState.FAILED, metadata.state());
         assertEquals(7, metadata.stateEpoch());
@@ -104,9 +104,9 @@ class MirrorPartitionMetadataTest {
     @Test
     void testPartialBuilderKeepsDefaults() {
         MirrorPartitionMetadata metadata = new MirrorPartitionMetadata.Builder()
-                .withState(MirrorPartitionState.MIRRORING)
-                .withStateEpoch(3)
-                .build();
+            .withState(MirrorPartitionState.MIRRORING)
+            .withStateEpoch(3)
+            .build();
 
         assertEquals(MirrorPartitionState.MIRRORING, metadata.state());
         assertEquals(3, metadata.stateEpoch());
@@ -119,10 +119,10 @@ class MirrorPartitionMetadataTest {
     @Test
     void testCopyBuilderChangesOnlyTheSetFields() {
         MirrorPartitionMetadata original = new MirrorPartitionMetadata.Builder()
-                .withState(MirrorPartitionState.MIRRORING)
-                .withStateEpoch(3)
-                .withLastMirror(new LastMirror(100L, 10))
-                .build();
+            .withState(MirrorPartitionState.MIRRORING)
+            .withStateEpoch(3)
+            .withLastMirror(new LastMirror(100L, 10))
+            .build();
 
         MirrorPartitionMetadata copy = new MirrorPartitionMetadata.Builder(original)
                 .withStateEpoch(4)
@@ -157,22 +157,22 @@ class MirrorPartitionMetadataTest {
     @Test
     void testEquality() {
         MirrorPartitionMetadata metadata = new MirrorPartitionMetadata.Builder()
-                .withState(MirrorPartitionState.FAILED)
-                .withStateEpoch(2)
-                .withLastMirror(new LastMirror(100L, 10))
-                .withErrorMessage(Optional.of("Error"))
-                .withRetryAttempt((short) 1)
-                .withPreviousState(MirrorPartitionState.MIRRORING)
-                .build();
+            .withState(MirrorPartitionState.FAILED)
+            .withStateEpoch(2)
+            .withLastMirror(new LastMirror(100L, 10))
+            .withErrorMessage(Optional.of("Error"))
+            .withRetryAttempt((short) 1)
+            .withPreviousState(MirrorPartitionState.MIRRORING)
+            .build();
 
         assertEquals(metadata, new MirrorPartitionMetadata.Builder()
-                .withState(MirrorPartitionState.FAILED)
-                .withStateEpoch(2)
-                .withLastMirror(new LastMirror(100L, 10))
-                .withErrorMessage(Optional.of("Error"))
-                .withRetryAttempt((short) 1)
-                .withPreviousState(MirrorPartitionState.MIRRORING)
-                .build());
+            .withState(MirrorPartitionState.FAILED)
+            .withStateEpoch(2)
+            .withLastMirror(new LastMirror(100L, 10))
+            .withErrorMessage(Optional.of("Error"))
+            .withRetryAttempt((short) 1)
+            .withPreviousState(MirrorPartitionState.MIRRORING)
+            .build());
 
         assertNotEquals(metadata,
                 new MirrorPartitionMetadata.Builder(metadata)
