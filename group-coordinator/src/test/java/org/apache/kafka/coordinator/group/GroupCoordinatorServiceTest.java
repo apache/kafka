@@ -3764,10 +3764,11 @@ public class GroupCoordinatorServiceTest {
         int partition = 1;
         DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup requestData = new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup()
             .setGroupId("share-group-id")
-            .setTopics(List.of(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
-                .setTopicName(TOPIC_NAME)
-                .setPartitions(List.of(partition))
-            ));
+            .setTopics(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopicCollection(List.of(
+                new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
+                    .setTopicName(TOPIC_NAME)
+                    .setPartitions(List.of(partition))
+            )));
 
         DescribeShareGroupOffsetsResponseData.DescribeShareGroupOffsetsResponseGroup responseData = new DescribeShareGroupOffsetsResponseData.DescribeShareGroupOffsetsResponseGroup()
             .setGroupId("share-group-id")
@@ -3810,10 +3811,11 @@ public class GroupCoordinatorServiceTest {
         int partition = 1;
         DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup requestData = new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup()
             .setGroupId("share-group-id")
-            .setTopics(List.of(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
-                .setTopicName(TOPIC_NAME)
-                .setPartitions(List.of(partition))
-            ));
+            .setTopics(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopicCollection(List.of(
+                new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
+                    .setTopicName(TOPIC_NAME)
+                    .setPartitions(List.of(partition))
+            )));
 
         ReadShareGroupStateSummaryRequestData readShareGroupStateSummaryRequestData = new ReadShareGroupStateSummaryRequestData()
             .setGroupId("share-group-id")
@@ -3872,10 +3874,11 @@ public class GroupCoordinatorServiceTest {
         int partition = 1;
         DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup requestData = new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup()
             .setGroupId("share-group-id")
-            .setTopics(List.of(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
-                .setTopicName("badtopic")
-                .setPartitions(List.of(partition))
-            ));
+            .setTopics(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopicCollection(List.of(
+                new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
+                    .setTopicName("badtopic")
+                    .setPartitions(List.of(partition))
+            )));
 
         DescribeShareGroupOffsetsResponseData.DescribeShareGroupOffsetsResponseGroup responseData = new DescribeShareGroupOffsetsResponseData.DescribeShareGroupOffsetsResponseGroup()
             .setGroupId("share-group-id")
@@ -3908,10 +3911,11 @@ public class GroupCoordinatorServiceTest {
         int partition = 1;
         DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup requestData = new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup()
             .setGroupId("share-group-id")
-            .setTopics(List.of(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
-                .setTopicName(TOPIC_NAME)
-                .setPartitions(List.of(partition))
-            ));
+            .setTopics(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopicCollection(List.of(
+                new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
+                    .setTopicName(TOPIC_NAME)
+                    .setPartitions(List.of(partition))
+            )));
 
         when(persister.readSummary(ArgumentMatchers.any()))
             .thenReturn(CompletableFuture.failedFuture(new Exception("Unable to validate read state summary request")));
@@ -3935,10 +3939,11 @@ public class GroupCoordinatorServiceTest {
         int partition = 1;
         DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup requestData = new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup()
             .setGroupId("share-group-id")
-            .setTopics(List.of(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
-                .setTopicName(TOPIC_NAME)
-                .setPartitions(List.of(partition))
-            ));
+            .setTopics(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopicCollection(List.of(
+                new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
+                    .setTopicName(TOPIC_NAME)
+                    .setPartitions(List.of(partition))
+            )));
 
         when(persister.readSummary(ArgumentMatchers.any()))
             .thenReturn(CompletableFuture.completedFuture(null));
@@ -3962,10 +3967,11 @@ public class GroupCoordinatorServiceTest {
         int partition = 1;
         DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup requestData = new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup()
             .setGroupId("share-group-id")
-            .setTopics(List.of(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
-                .setTopicName(TOPIC_NAME)
-                .setPartitions(List.of(partition))
-            ));
+            .setTopics(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopicCollection(List.of(
+                new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
+                    .setTopicName(TOPIC_NAME)
+                    .setPartitions(List.of(partition))
+            )));
 
         ReadShareGroupStateSummaryResult readShareGroupStateSummaryResult =
             new ReadShareGroupStateSummaryResult.Builder().setTopicsData(null).build();
@@ -3993,10 +3999,11 @@ public class GroupCoordinatorServiceTest {
         int partition = 1;
         DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup requestData = new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup()
             .setGroupId("share-group-id")
-            .setTopics(List.of(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
-                .setTopicName(TOPIC_NAME)
-                .setPartitions(List.of(partition))
-            ));
+            .setTopics(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopicCollection(List.of(
+                new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
+                    .setTopicName(TOPIC_NAME)
+                    .setPartitions(List.of(partition))
+            )));
 
         ReadShareGroupStateSummaryRequestData readShareGroupStateSummaryRequestData = new ReadShareGroupStateSummaryRequestData()
             .setGroupId("share-group-id")
@@ -4066,10 +4073,11 @@ public class GroupCoordinatorServiceTest {
         int partition = 1;
         DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup requestData = new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup()
             .setGroupId("share-group-id")
-            .setTopics(List.of(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
-                .setTopicName(TOPIC_NAME)
-                .setPartitions(List.of(partition))
-            ));
+            .setTopics(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopicCollection(List.of(
+                new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
+                    .setTopicName(TOPIC_NAME)
+                    .setPartitions(List.of(partition))
+            )));
 
         ReadShareGroupStateSummaryRequestData readShareGroupStateSummaryRequestData = new ReadShareGroupStateSummaryRequestData()
             .setGroupId("share-group-id")
@@ -4127,10 +4135,11 @@ public class GroupCoordinatorServiceTest {
         int partition = 1;
         DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup requestData = new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup()
             .setGroupId("share-group-id")
-            .setTopics(List.of(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
-                .setTopicName(TOPIC_NAME)
-                .setPartitions(List.of(partition))
-            ));
+            .setTopics(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopicCollection(List.of(
+                new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
+                    .setTopicName(TOPIC_NAME)
+                    .setPartitions(List.of(partition))
+            )));
 
         ReadShareGroupStateSummaryRequestData readShareGroupStateSummaryRequestData = new ReadShareGroupStateSummaryRequestData()
             .setGroupId("share-group-id")
@@ -4261,10 +4270,11 @@ public class GroupCoordinatorServiceTest {
         int partition = 1;
         DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup requestData = new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup()
             .setGroupId("share-group-id")
-            .setTopics(List.of(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
-                .setTopicName(TOPIC_NAME)
-                .setPartitions(List.of(partition))
-            ));
+            .setTopics(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopicCollection(List.of(
+                new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
+                    .setTopicName(TOPIC_NAME)
+                    .setPartitions(List.of(partition))
+            )));
 
         DescribeShareGroupOffsetsResponseData.DescribeShareGroupOffsetsResponseGroup responseData = new DescribeShareGroupOffsetsResponseData.DescribeShareGroupOffsetsResponseGroup()
             .setGroupId("share-group-id")
@@ -4290,10 +4300,11 @@ public class GroupCoordinatorServiceTest {
         int partition = 1;
         DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup requestData = new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup()
             .setGroupId("share-group-id")
-            .setTopics(List.of(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
-                .setTopicName(TOPIC_NAME)
-                .setPartitions(List.of(partition))
-            ));
+            .setTopics(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopicCollection(List.of(
+                new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
+                    .setTopicName(TOPIC_NAME)
+                    .setPartitions(List.of(partition))
+            )));
 
         DescribeShareGroupOffsetsResponseData.DescribeShareGroupOffsetsResponseGroup responseData = new DescribeShareGroupOffsetsResponseData.DescribeShareGroupOffsetsResponseGroup()
             .setGroupId("share-group-id")

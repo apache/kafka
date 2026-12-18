@@ -33,7 +33,7 @@
         "about": "The group identifier." },
       { "name": "Topics", "type": "[]DescribeShareGroupOffsetsRequestTopic", "versions": "0+", "nullableVersions": "0+",
         "about": "The topics to describe offsets for, or null for all topic-partitions.", "fields": [
-        { "name": "TopicName", "type": "string", "versions": "0+", "entityType": "topicName",
+        { "name": "TopicName", "type": "string", "versions": "0+", "entityType": "topicName", "mapKey": true,
           "about": "The topic name." },
         { "name": "Partitions", "type": "[]int32", "versions": "0+",
           "about": "The partitions." }
