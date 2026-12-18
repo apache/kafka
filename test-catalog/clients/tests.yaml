@@ -1285,6 +1285,8 @@ org.apache.kafka.clients.consumer.internals.AsyncKafkaConsumerTest:
 - testClearWakeupTriggerAfterPoll
 - testCloseAwaitPendingAsyncCommitComplete
 - testCloseAwaitPendingAsyncCommitIncomplete
+- testCloseInvokesOnPartitionsLostAfterMemberLeftGroup
+- testCloseInvokesStreamsRebalanceListenerOnAllTasksLostAfterMemberLeftGroup
 - testCloseInvokesStreamsRebalanceListenerOnAllTasksLostWhenMemberEpochZeroOrNegative
 - testCloseInvokesStreamsRebalanceListenerOnTasksRevokedWhenMemberEpochPositive
 - testCloseLeavesGroup
@@ -1319,6 +1321,7 @@ org.apache.kafka.clients.consumer.internals.AsyncKafkaConsumerTest:
 - testGroupMetadataAfterCreationWithGroupIdIsNotNull
 - testGroupMetadataAfterCreationWithGroupIdIsNotNullAndGroupInstanceIdSet
 - testGroupMetadataAfterCreationWithGroupIdIsNull
+- testGroupMetadataGenerationIsResetWhenMemberEpochIsEmpty
 - testGroupMetadataIsResetAfterUnsubscribe
 - testGroupMetadataUpdate
 - testGroupRemoteAssignorInClassicProtocol
@@ -1728,7 +1731,6 @@ org.apache.kafka.clients.consumer.internals.ConsumerSubscriptionStateTest:
 - testSeekUnvalidatedWithOffsetEpoch
 - testSeekValidatedShouldClearAwaitingValidation
 - testSetRebalanceListenerNullRemovesListener
-- testSingleArgSetRebalanceListenerRejectsNull
 - testSubscribeToRe2JPattern
 - testSubscriptionPattern
 - testTruncationDetectionUnknownDivergentOffsetWithResetPolicy
@@ -2830,8 +2832,10 @@ org.apache.kafka.clients.consumer.internals.StreamsGroupHeartbeatRequestManagerT
 - testMaximumTimeToWaitPollTimerExpired
 - testMaximumTimeToWaitSelectingMinimumWaitTime
 - testMaximumTimeToWaitWhenCoordinatorUnknownDoesNotSpin
+- testMaximumTimeToWaitWhenHeartbeatIsSkippedDoesNotSpin
 - testMaximumTimeToWaitWhenHeartbeatShouldBeNotSentImmediately
 - testMaximumTimeToWaitWhenHeartbeatShouldBeSentImmediately
+- testMaximumTimeToWaitWhenNoHeartbeatCanBeSent
 - testMissingClientTagsStatusLogsWarningOnlyOnce
 - testNoHeartbeatIfCoordinatorUnknown
 - testNoHeartbeatIfHeartbeatSkipped

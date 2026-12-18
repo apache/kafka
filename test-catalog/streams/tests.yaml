@@ -2021,6 +2021,7 @@ org.apache.kafka.streams.processor.internals.GlobalProcessorContextImplTest:
 - shouldReturnGlobalOrNullStore
 - shouldThrowOnCurrentStreamTime
 org.apache.kafka.streams.processor.internals.GlobalStateManagerImplTest:
+- shouldAbortRestoreWhenSupplierFlipsToShutdown
 - shouldAggregateApproximateNumUncommittedBytesAcrossRegisteredStores
 - shouldAttemptToCloseAllStoresEvenWhenSomeException
 - shouldCheckpointOffsets
@@ -2029,6 +2030,8 @@ org.apache.kafka.streams.processor.internals.GlobalStateManagerImplTest:
 - shouldCommitStateStores
 - shouldConvertValuesIfInnerStoreImplementsTimestampedBytesStore
 - shouldConvertValuesIfStoreImplementsTimestampedBytesStore
+- shouldExitCleanlyOnWakeupDuringBootstrapWhenShuttingDown
+- shouldExitCleanlyOnWakeupDuringReprocessingWhenShuttingDown
 - shouldFailOnDeserializationErrorsWhenReprocessing
 - shouldInitializeStateStores
 - shouldListenForRestoreEvents
@@ -2045,6 +2048,7 @@ org.apache.kafka.streams.processor.internals.GlobalStateManagerImplTest:
 - shouldNotRetryWhenPartitionsForThrowsTimeoutExceptionAndTaskTimeoutIsZero
 - shouldNotRetryWhenPositionThrowsTimeoutExceptionAndTaskTimeoutIsZero
 - shouldNotWriteDowngradeCheckpointOnCloseWhenUpgradeFromIsNull
+- shouldPropagateWakeupDuringBootstrapWhenNotShuttingDown
 - shouldReadCheckpointOffsets
 - shouldReportLargestStoreUncommittedBytes
 - shouldReportZeroApproximateNumUncommittedBytesBeforeStoresAreRegistered
@@ -2059,6 +2063,7 @@ org.apache.kafka.streams.processor.internals.GlobalStateManagerImplTest:
 - shouldRetryWhenPartitionsForThrowsTimeoutExceptionUntilTaskTimeoutExpires
 - shouldRetryWhenPositionThrowsTimeoutExceptionUntilTaskTimeoutExpired
 - shouldReturnInitializedStoreNames
+- shouldSkipCommitForRegisteredStoreWithoutMetadataAfterWakeupDuringRegistration
 - shouldSkipGlobalInMemoryStoreOffsetsToFile
 - shouldSkipNullKeysWhenRestoring
 - shouldSkipOnDeserializationErrorsWhenReprocessing
@@ -2094,6 +2099,8 @@ org.apache.kafka.streams.processor.internals.GlobalStateTaskTest:
 - shouldThrowStreamsExceptionWhenKeyDeserializationFails
 - shouldThrowStreamsExceptionWhenValueDeserializationFails
 - shouldWipeGlobalStateDirectory
+org.apache.kafka.streams.processor.internals.GlobalStateUpdateTaskTest:
+- shouldSkipTopologyAndProcessorInitWhenBootstrapInterrupted
 org.apache.kafka.streams.processor.internals.GlobalStreamThreadTest:
 - shouldAllowResizingMaxUncommittedBytesBeforeStart
 - shouldAllowResizingMaxUncommittedBytesWhileRunning
@@ -2111,11 +2118,13 @@ org.apache.kafka.streams.processor.internals.GlobalStreamThreadTest:
 - shouldGetGlobalConsumerClientInstanceIdWithInternalTimeoutException
 - shouldReturnErrorIfInstanceIdNotInitialized
 - shouldReturnNullIfTelemetryDisabled
+- shouldShutdownDuringBootstrap
 - shouldStayDeadAfterTwoCloses
 - shouldStopRunningWhenClosedByUser
 - shouldThrowStreamsExceptionOnStartupIfExceptionOccurred
 - shouldThrowStreamsExceptionOnStartupIfThereIsAStreamsException
 - shouldThrowStreamsExceptionOnStartupIfThrowableOccurred
+- shouldThrowStreamsExceptionOnStartupIfWakeupOccursWithoutShutdown
 - shouldTimeOutOnGlobalConsumerInstanceId
 - shouldTransitionToRunningOnStart
 org.apache.kafka.streams.processor.internals.HighAvailabilityStreamsPartitionAssignorTest:
