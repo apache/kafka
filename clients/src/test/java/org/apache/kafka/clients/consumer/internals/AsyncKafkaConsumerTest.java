@@ -1251,6 +1251,8 @@ public class AsyncKafkaConsumerTest {
             // The membership manager notifies an empty epoch when the member leaves the group without
             // revoking its partitions (fenced, poll timer expired or fatal error)
             groupMetadataUpdateListener.onMemberEpochUpdated(Optional.empty(), "memberId");
+            // The group metadata keeps the last generation, the close decision does not rely on it
+            assertEquals(5, consumer.groupMetadata().generationId());
 
             consumer.close(CloseOptions.timeout(Duration.ZERO));
         }
@@ -2003,7 +2005,7 @@ public class AsyncKafkaConsumerTest {
     }
 
     @Test
-    public void testGroupMetadataGenerationIsResetWhenMemberEpochIsEmpty() {
+    public void testGroupMetadataKeepsLastGenerationWhenMemberEpochIsEmpty() {
         final String groupId = "consumerGroupA";
         try (final MockedStatic<RequestManagers> requestManagers = mockStatic(RequestManagers.class)) {
             consumer = newConsumer(requiredConsumerConfigAndGroupId(groupId));
@@ -2012,10 +2014,13 @@ public class AsyncKafkaConsumerTest {
             groupMetadataUpdateListener.onMemberEpochUpdated(Optional.of(42), memberId);
             assertEquals(42, consumer.groupMetadata().generationId());
 
+            // The member left the group (fenced, poll timer expired or fatal error). The group metadata keeps
+            // the last generation, as the classic consumer does, so that a transactional offset commit with it
+            // is fenced by the broker. With UNKNOWN_GENERATION_ID it would be accepted if the group is empty.
             groupMetadataUpdateListener.onMemberEpochUpdated(Optional.empty(), memberId);
 
             final ConsumerGroupMetadata groupMetadata = consumer.groupMetadata();
-            assertEquals(JoinGroupRequest.UNKNOWN_GENERATION_ID, groupMetadata.generationId());
+            assertEquals(42, groupMetadata.generationId());
             assertEquals(memberId, groupMetadata.memberId());
             assertEquals(groupId, groupMetadata.groupId());
         }
