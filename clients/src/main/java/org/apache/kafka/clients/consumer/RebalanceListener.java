@@ -275,23 +275,16 @@ public interface RebalanceListener {
      *
      * <ul>
      *   <li>{@link RebalanceConsumer#position(org.apache.kafka.common.TopicPartition) position()} and
-     *       {@link RebalanceConsumer#seek(org.apache.kafka.common.TopicPartition, long) seek()} can
-     *       still be used for the lost partitions since they are still in the assignment.
-     *       If a lost partition does not have a position yet, {@code position()} may block until the
-     *       timeout and throw a {@link org.apache.kafka.common.errors.TimeoutException}. Calling
-     *       {@code seek()} first avoids this.</li>
+     *       {@link RebalanceConsumer#seek(org.apache.kafka.common.TopicPartition, long) seek()} should not be
+     *       relied on for the lost partitions: the partitions are removed from the assignment as soon as this
+     *       callback completes, and another consumer may already own them. {@code position()} may also time
+     *       out if a lost partition does not have a position yet.</li>
      *   <li>{@link RebalanceConsumer#commitSync() commitSync()}/{@link RebalanceConsumer#commitAsync() commitAsync()}
      *       and {@link RebalanceConsumer#commitSync(java.util.Map) commitSync(offsets)}
      *       /{@link RebalanceConsumer#commitAsync(java.util.Map, OffsetCommitCallback) commitAsync(offsets)}
      *       will usually be rejected with a {@link CommitFailedException}, since the consumer is no
      *       longer an active member of the group. {@code commitSync()} throws the exception, and
-     *       {@code commitAsync()} passes it to the {@link OffsetCommitCallback}.
-     *       <ul>
-     *         <li>Classic protocol: rejected on the client.</li>
-     *         <li>Consumer protocol: rejected by the broker, unless no other members remain in the
-     *             group, in which case the commit succeeds.</li>
-     *       </ul>
-     *   </li>
+     *       {@code commitAsync()} passes it to the {@link OffsetCommitCallback}.</li>
      * </ul>
      * <p>
      * The {@link RebalanceConsumer} does not prevent commits for lost partitions. Users should not

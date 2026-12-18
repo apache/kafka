@@ -446,7 +446,7 @@ public class PlaintextConsumerCallbackTest {
 
     private void testConsumerAwareSeekAndPositionOnPartitionsLost(GroupProtocol groupProtocol) throws InterruptedException {
         sendRecords(cluster, tp, 10);
-        triggerOnPartitionsLost(tp, groupProtocol, (rebalanceConsumer, partitions) -> {
+        triggerOnPartitionsLost(tp, groupProtocol, false, (rebalanceConsumer, partitions) -> {
             assertTrue(rebalanceConsumer.assignment().contains(tp));
             rebalanceConsumer.seek(tp, 3L);
             assertEquals(3L, rebalanceConsumer.position(tp));
@@ -456,7 +456,7 @@ public class PlaintextConsumerCallbackTest {
     @ClusterTest
     public void testAsyncConsumerAwarePositionWithoutInitialPositionOnPartitionsLost() throws InterruptedException {
         sendRecords(cluster, tp, 10);
-        triggerOnPartitionsLost(tp, CONSUMER, (rebalanceConsumer, partitions) ->
+        triggerOnPartitionsLost(tp, CONSUMER, false, (rebalanceConsumer, partitions) ->
             assertThrows(TimeoutException.class, () -> rebalanceConsumer.position(tp, Duration.ofSeconds(1))));
     }
 
@@ -471,14 +471,14 @@ public class PlaintextConsumerCallbackTest {
     }
 
     private void testConsumerAwarePositionOnPartitionsLost(GroupProtocol groupProtocol) throws InterruptedException {
-        triggerOnPartitionsLostWithPosition(tp, groupProtocol, "group-" + groupProtocol, null,
-            (rebalanceConsumer, partitions) ->
-                assertEquals(0L, rebalanceConsumer.position(tp, Duration.ofSeconds(5))));
+        sendRecords(cluster, tp, 10);
+        triggerOnPartitionsLost(tp, groupProtocol, true, (rebalanceConsumer, partitions) ->
+            assertEquals(10L, rebalanceConsumer.position(tp, Duration.ofSeconds(5))));
     }
 
     @ClusterTest
     public void testClassicConsumerAwareCommitOnPartitionsLost() throws InterruptedException {
-        triggerOnPartitionsLostWithPosition(tp, CLASSIC, "group-classic", null, (rebalanceConsumer, partitions) -> {
+        triggerOnPartitionsLost(tp, CLASSIC, true, (rebalanceConsumer, partitions) -> {
             assertThrows(CommitFailedException.class, rebalanceConsumer::commitSync);
             assertThrows(CommitFailedException.class,
                 () -> rebalanceConsumer.commitSync(Map.of(tp, new OffsetAndMetadata(3L))));
@@ -487,24 +487,25 @@ public class PlaintextConsumerCallbackTest {
 
     @ClusterTest
     public void testAsyncConsumerAwareCommitOnPartitionsLostWithOtherMembers() throws InterruptedException {
-        var groupId = "group-consumer";
+        var groupId = "group-" + CONSUMER;
         try (Consumer<byte[], byte[]> otherMember = createOtherMember(groupId)) {
-            triggerOnPartitionsLostWithPosition(tp, CONSUMER, groupId, otherMember, (rebalanceConsumer, partitions) -> {
-                assertThrows(CommitFailedException.class, rebalanceConsumer::commitSync);
-                assertThrows(CommitFailedException.class,
-                    () -> rebalanceConsumer.commitSync(Map.of(tp, new OffsetAndMetadata(3L))));
-            });
+            triggerOnPartitionsLost(tp, CONSUMER, groupId, true, otherMember, () -> true,
+                (rebalanceConsumer, partitions) -> {
+                    assertThrows(CommitFailedException.class, rebalanceConsumer::commitSync);
+                    assertThrows(CommitFailedException.class,
+                        () -> rebalanceConsumer.commitSync(Map.of(tp, new OffsetAndMetadata(3L))));
+                });
         }
     }
 
     @ClusterTest
     public void testClassicConsumerAwareCommitAsyncOnPartitionsLost() throws InterruptedException {
-        testConsumerAwareCommitAsyncOnPartitionsLost(CLASSIC, "group-classic", null);
+        testConsumerAwareCommitAsyncOnPartitionsLost(CLASSIC, "group-" + CLASSIC, null);
     }
 
     @ClusterTest
     public void testAsyncConsumerAwareCommitAsyncOnPartitionsLostWithOtherMembers() throws InterruptedException {
-        var groupId = "group-consumer";
+        var groupId = "group-" + CONSUMER;
         try (Consumer<byte[], byte[]> otherMember = createOtherMember(groupId)) {
             testConsumerAwareCommitAsyncOnPartitionsLost(CONSUMER, groupId, otherMember);
         }
@@ -516,7 +517,7 @@ public class PlaintextConsumerCallbackTest {
             Consumer<byte[], byte[]> otherMember
     ) throws InterruptedException {
         var commitErrors = new CopyOnWriteArrayList<Exception>();
-        triggerOnPartitionsLostWithPosition(tp, groupProtocol, groupId, otherMember, () -> commitErrors.size() == 2,
+        triggerOnPartitionsLost(tp, groupProtocol, groupId, true, otherMember, () -> commitErrors.size() == 2,
             (rebalanceConsumer, partitions) -> {
                 rebalanceConsumer.commitAsync((offsets, exception) -> commitErrors.add(exception));
                 rebalanceConsumer.commitAsync(Map.of(tp, new OffsetAndMetadata(3L)),
@@ -528,8 +529,8 @@ public class PlaintextConsumerCallbackTest {
 
     @ClusterTest
     public void testAsyncConsumerAwareCommitOnPartitionsLostWithoutOtherMembers() throws Exception {
-        var groupId = "group-consumer";
-        triggerOnPartitionsLostWithPosition(tp, CONSUMER, groupId, null, (rebalanceConsumer, partitions) ->
+        var groupId = "group-" + CONSUMER;
+        triggerOnPartitionsLost(tp, CONSUMER, groupId, true, null, () -> true, (rebalanceConsumer, partitions) ->
             rebalanceConsumer.commitSync(Map.of(tp, new OffsetAndMetadata(3L))));
         try (Admin admin = cluster.admin()) {
             var committed = admin.listConsumerGroupOffsets(groupId).partitionsToOffsetAndMetadata().get();
@@ -787,30 +788,10 @@ public class PlaintextConsumerCallbackTest {
     private void triggerOnPartitionsLost(
             TopicPartition tp,
             GroupProtocol protocol,
+            boolean initializePosition,
             BiConsumer<RebalanceConsumer, Collection<TopicPartition>> execute
     ) throws InterruptedException {
-        triggerOnPartitionsLostInternal(tp, protocol, "group-" + protocol, false, null, () -> true, execute);
-    }
-
-    private void triggerOnPartitionsLostWithPosition(
-            TopicPartition tp,
-            GroupProtocol protocol,
-            String groupId,
-            Consumer<byte[], byte[]> otherMember,
-            BiConsumer<RebalanceConsumer, Collection<TopicPartition>> execute
-    ) throws InterruptedException {
-        triggerOnPartitionsLostWithPosition(tp, protocol, groupId, otherMember, () -> true, execute);
-    }
-
-    private void triggerOnPartitionsLostWithPosition(
-            TopicPartition tp,
-            GroupProtocol protocol,
-            String groupId,
-            Consumer<byte[], byte[]> otherMember,
-            Supplier<Boolean> afterLostCondition,
-            BiConsumer<RebalanceConsumer, Collection<TopicPartition>> execute
-    ) throws InterruptedException {
-        triggerOnPartitionsLostInternal(tp, protocol, groupId, true, otherMember, afterLostCondition, execute);
+        triggerOnPartitionsLost(tp, protocol, "group-" + protocol, initializePosition, null, () -> true, execute);
     }
 
     private Consumer<byte[], byte[]> createOtherMember(String groupId) {
@@ -820,7 +801,7 @@ public class PlaintextConsumerCallbackTest {
                 ENABLE_AUTO_COMMIT_CONFIG, "false"));
     }
 
-    private void triggerOnPartitionsLostInternal(
+    private void triggerOnPartitionsLost(
             TopicPartition tp,
             GroupProtocol protocol,
             String groupId,
@@ -863,6 +844,7 @@ public class PlaintextConsumerCallbackTest {
                     "Timed out before expected rebalance completed"
             );
             if (initializePosition) {
+                consumer.seekToEnd(List.of(tp));
                 consumer.position(tp);
             }
             if (otherMember != null) {
