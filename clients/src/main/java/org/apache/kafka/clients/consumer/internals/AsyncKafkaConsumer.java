@@ -2065,8 +2065,9 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
             long timeoutMs = inflightPoll.deadlineMs() - time.milliseconds();
             if (timeoutMs > 0) {
                 try {
-                    wakeupTrigger.setActiveTask(inflightPoll.reconciliationCheckFuture());
-                    ConsumerUtils.getResult(inflightPoll.reconciliationCheckFuture(), timeoutMs);
+                    final CompletableFuture<Void> futureToAwait = inflightPoll.reconciliationCheckFuture().copy();
+                    wakeupTrigger.setActiveTask(futureToAwait);
+                    ConsumerUtils.getResult(futureToAwait, timeoutMs);
                 } catch (TimeoutException e) {
                     return Fetch.empty();
                 } finally {
