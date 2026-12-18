@@ -299,6 +299,38 @@ public class RetryWithToleranceOperatorTest {
     }
 
     @Test
+    public void testRetriableErrorIsRetriedWithZeroMaxDelayToleranceAll() throws Exception {
+        testRetriableErrorIsRetriedWithoutDelay(0, ALL);
+    }
+
+    @Test
+    public void testRetriableErrorIsRetriedWithZeroMaxDelayToleranceNone() throws Exception {
+        testRetriableErrorIsRetriedWithoutDelay(0, NONE);
+    }
+
+    @Test
+    public void testRetriableErrorIsRetriedWithNegativeMaxDelay() throws Exception {
+        testRetriableErrorIsRetriedWithoutDelay(-1, ALL);
+    }
+
+    private void testRetriableErrorIsRetriedWithoutDelay(long maxDelayMs, ToleranceType toleranceType) throws Exception {
+        MockTime time = new MockTime(0, 0, 0);
+        CountDownLatch exitLatch = mock(CountDownLatch.class);
+        RetryWithToleranceOperator<ConsumerRecord<byte[], byte[]>> retryWithToleranceOperator = new RetryWithToleranceOperator<>(6000, maxDelayMs, toleranceType, time, errorHandlingMetrics, exitLatch);
+
+        when(mockOperation.call()).thenThrow(new RetriableException("Test")).thenReturn("Success");
+
+        ProcessingContext<ConsumerRecord<byte[], byte[]>> context = new ProcessingContext<>(consumerRecord);
+        String result = retryWithToleranceOperator.execute(context, mockOperation, Stage.TRANSFORMATION, SinkTask.class);
+
+        assertFalse(context.failed());
+        assertEquals("Success", result);
+        verify(mockOperation, times(2)).call();
+        // a max delay of 0 or less means retrying without waiting
+        verify(exitLatch).await(0, TimeUnit.MILLISECONDS);
+    }
+
+    @Test
     public void testExitLatch() throws Exception {
         MockTime time = new MockTime(0, 0, 0);
         CountDownLatch exitLatch = mock(CountDownLatch.class);
