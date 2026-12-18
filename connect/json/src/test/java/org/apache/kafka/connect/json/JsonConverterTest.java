@@ -37,6 +37,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
@@ -118,6 +119,44 @@ public class JsonConverterTest {
     public void longToConnect() {
         assertEquals(new SchemaAndValue(Schema.INT64_SCHEMA, 12L), converter.toConnectData(TOPIC, "{ \"schema\": { \"type\": \"int64\" }, \"payload\": 12 }".getBytes()));
         assertEquals(new SchemaAndValue(Schema.INT64_SCHEMA, 4398046511104L), converter.toConnectData(TOPIC, "{ \"schema\": { \"type\": \"int64\" }, \"payload\": 4398046511104 }".getBytes()));
+    }
+
+    @Test
+    public void integerBoundsToConnect() {
+        assertEquals(new SchemaAndValue(Schema.INT8_SCHEMA, Byte.MAX_VALUE), converter.toConnectData(TOPIC, "{ \"schema\": { \"type\": \"int8\" }, \"payload\": 127 }".getBytes()));
+        assertEquals(new SchemaAndValue(Schema.INT8_SCHEMA, Byte.MIN_VALUE), converter.toConnectData(TOPIC, "{ \"schema\": { \"type\": \"int8\" }, \"payload\": -128 }".getBytes()));
+        assertEquals(new SchemaAndValue(Schema.INT16_SCHEMA, Short.MAX_VALUE), converter.toConnectData(TOPIC, "{ \"schema\": { \"type\": \"int16\" }, \"payload\": 32767 }".getBytes()));
+        assertEquals(new SchemaAndValue(Schema.INT16_SCHEMA, Short.MIN_VALUE), converter.toConnectData(TOPIC, "{ \"schema\": { \"type\": \"int16\" }, \"payload\": -32768 }".getBytes()));
+        assertEquals(new SchemaAndValue(Schema.INT32_SCHEMA, Integer.MAX_VALUE), converter.toConnectData(TOPIC, "{ \"schema\": { \"type\": \"int32\" }, \"payload\": 2147483647 }".getBytes()));
+        assertEquals(new SchemaAndValue(Schema.INT32_SCHEMA, Integer.MIN_VALUE), converter.toConnectData(TOPIC, "{ \"schema\": { \"type\": \"int32\" }, \"payload\": -2147483648 }".getBytes()));
+        assertEquals(new SchemaAndValue(Schema.INT64_SCHEMA, Long.MAX_VALUE), converter.toConnectData(TOPIC, "{ \"schema\": { \"type\": \"int64\" }, \"payload\": 9223372036854775807 }".getBytes()));
+        assertEquals(new SchemaAndValue(Schema.INT64_SCHEMA, Long.MIN_VALUE), converter.toConnectData(TOPIC, "{ \"schema\": { \"type\": \"int64\" }, \"payload\": -9223372036854775808 }".getBytes()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "int8, 128", "int8, -129", "int8, 300",
+        "int16, 32768", "int16, -32769",
+        "int32, 2147483648", "int32, -2147483649", "int32, 1e12",
+        "int64, 9223372036854775808", "int64, -9223372036854775809"
+    })
+    public void outOfRangeIntegerToConnect(String type, String payload) {
+        byte[] json = ("{ \"schema\": { \"type\": \"" + type + "\" }, \"payload\": " + payload + " }").getBytes();
+        assertThrows(DataException.class, () -> converter.toConnectData(TOPIC, json));
+    }
+
+    @Test
+    public void outOfRangeIntegerInStructToConnect() {
+        byte[] json = ("{ \"schema\": { \"type\": \"struct\", \"fields\": [{ \"field\": \"count\", \"type\": \"int8\" }] }, " +
+            "\"payload\": { \"count\": 300 } }").getBytes();
+        assertThrows(DataException.class, () -> converter.toConnectData(TOPIC, json));
+    }
+
+    @Test
+    public void outOfRangeTimestampToConnect() {
+        byte[] json = ("{ \"schema\": { \"type\": \"int64\", \"name\": \"org.apache.kafka.connect.data.Timestamp\", \"version\": 1 }, " +
+            "\"payload\": 9223372036854775808 }").getBytes();
+        assertThrows(DataException.class, () -> converter.toConnectData(TOPIC, json));
     }
 
     @Test
