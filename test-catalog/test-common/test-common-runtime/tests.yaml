@@ -45,3 +45,5 @@ org.apache.kafka.common.test.junit.ClusterTestExtensionsTest:
 - testSupportedNewGroupProtocols
 org.apache.kafka.common.test.junit.ClusterTestExtensionsUnitTest:
 - testProcessClusterTemplate
+org.apache.kafka.common.test.junit.ClusterTestStartFailureTest:
+- testClusterIsClosedWhenStartFails

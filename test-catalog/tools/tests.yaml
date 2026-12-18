@@ -1095,13 +1095,28 @@ org.apache.kafka.tools.streams.ListStreamsGroupTest:
 - testListWithUnrecognizedNewOption
 org.apache.kafka.tools.streams.ResetStreamsGroupOffsetTest:
 - testConsumerGroupCommandRejectsEmptyStreamsGroup
+- testImportOffsetsBeforeGroupStarts
+- testImportRejectsConsumerGroup
+- testInternalTopicDeletionBeforeFirstStart
+- testRepeatResetBeforeFirstStart
+- testResetAllInputTopicsWithDeletedSourceTopic
+- testResetAllInputTopicsWithNewPartition
+- testResetExplicitRepartitionTopic
+- testResetInputTopicBeforeGroupStarts
+- testResetInputTopicRejectsConsumerGroup
+- testResetInputTopicToCurrentBeforeGroupStarts
+- testResetInputTopicWithNewPartition
 - testResetOffset
 - testResetOffsetsWithDeleteAllInternalTopics
 - testResetOffsetsWithDeleteInternalTopicsOption
 - testResetOffsetsWithDeleteSpecifiedInternalTopics
 - testResetOffsetsWithoutDryRunOrExecuteOption
 - testResetOffsetsWithoutGroupOption
+- testResetRejectsActiveGroup
+- testResetRejectsUnrelatedInputTopic
 - testResetWithUnrecognizedOption
+- testShiftInputTopicBeforeGroupStarts
+- testShiftSkipsUncommittedInputPartitions
 org.apache.kafka.tools.streams.StreamsGroupCommandTest:
 - testAdminRequestsForResetOffsets
 - testDeleteNonStreamsGroup
@@ -1119,11 +1134,20 @@ org.apache.kafka.tools.streams.StreamsGroupCommandTest:
 - testGetCommittedOffsetsIncludesRepartitionTopics
 - testGetCommittedOffsetsWithMultipleSubtopologies
 - testGroupStatesFromString
+- testImportAllInputsDoesNotReadCommittedOffsets
 - testListStreamsGroups
 - testListStreamsGroupsWithStates
 - testListWithUnrecognizedOption
 - testPrintEmptyGroupState
+- testResetAllGroupsDoesNotInitializeAGroupThatDisappeared
+- testResetAllInputsBeforeFirstStartIsRejected
+- testResetAllInputsToCurrentUsesOneCommittedSnapshot
+- testResetAllInputsWithoutCommittedSourceOffsets
+- testResetOffsetsHelp
 - testResetOffsetsWithPartitionNotExist
+- testResetRejectsConflictingInputSelectorsBeforeCreatingAdmin
+- testResetReusesStreamsGroupDescription
+- testResetWhenNoStreamsGroupsExist
 - testRetrieveInternalTopics
 org.apache.kafka.tools.streams.TopologyDescriptionFormatterTest:
 - testFormatEmptyTopologyHasNoTrailingSpace

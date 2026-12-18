@@ -457,6 +457,7 @@ org.apache.kafka.coordinator.group.GroupMetadataManagerTest:
 - testClassicGroupOnUnloadedEmptyAndPreparingRebalance
 - testClassicGroupSyncOnShareGroup
 - testClassicGroupSyncOnStreamsGroup
+- testClassicGroupSyncToConsumerGroupAfterUpgrade
 - testClassicGroupSyncToConsumerGroupDuringAssignmentDelay
 - testClassicGroupSyncToConsumerGroupRebalanceInProgress
 - testClassicGroupSyncToConsumerGroupWithAllConsumerProtocolVersions
@@ -1571,12 +1572,15 @@ org.apache.kafka.coordinator.group.modern.consumer.ClassicGroupConverterTest:
 - testBuild
 - testBuildAfterTopicRecreatedWithFewerPartitions
 - testBuildDropsReportedPartitionsThatDoNotExist
+- testBuildStoresSelectedProtocolFirst
 - testBuildWithOwnedPartitionAssignedToAnotherMember
 - testBuildWithOwnedPartitionReportedByTwoMembers
 - testBuildWithOwnedPartitionsInNoAssignment
 - testBuildWithPartitionAssignedToTwoMembers
+- testBuildWithProtocolsWithDifferentSubscriptions
 - testBuildWithSubscribedPartitionsInNoAssignment
 - testBuildWithTopicListedTwiceInAssignment
+- testBuildWithoutSelectedProtocol
 org.apache.kafka.coordinator.group.modern.consumer.ConsumerGroupMemberTest:
 - testAsConsumerGroupDescribeMember
 - testAsConsumerGroupDescribeMemberWithSameTopicPendingRevocation
