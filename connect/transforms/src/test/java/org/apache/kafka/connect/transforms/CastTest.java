@@ -35,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
@@ -74,9 +75,13 @@ public class CastTest {
         assertThrows(ConfigException.class, () -> xformKey.configure(Map.of(Cast.SPEC_CONFIG, "")));
     }
 
-    @Test
-    public void testConfigInvalidSchemaType() {
-        assertThrows(ConfigException.class, () -> xformKey.configure(Map.of(Cast.SPEC_CONFIG, "foo:faketype")));
+    @ParameterizedTest
+    @ValueSource(strings = {"faketype", "foo:faketype"})
+    public void testConfigInvalidSchemaType(String spec) {
+        ConfigException exception = assertThrows(ConfigException.class,
+                () -> xformKey.configure(Map.of(Cast.SPEC_CONFIG, spec)));
+        assertEquals("Invalid value " + spec + " for configuration spec: Invalid type found in casting spec: faketype",
+                exception.getMessage());
     }
 
     @Test
@@ -98,6 +103,22 @@ public class CastTest {
     @Test
     public void testConfigMixWholeAndFieldTransformation() {
         assertThrows(ConfigException.class, () -> xformKey.configure(Map.of(Cast.SPEC_CONFIG, "foo:int8,int32")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {":", "::", ":int8", "int8:", "int8::"})
+    public void testConfigBlankPartInMapping(String spec) {
+        assertThrows(ConfigException.class, () -> xformKey.configure(Map.of(Cast.SPEC_CONFIG, spec)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"foo:int8:", "foo:int8::"})
+    public void testConfigTrailingSeparatorInMapping(String spec) {
+        xformValue.configure(Map.of(Cast.SPEC_CONFIG, spec));
+        SourceRecord transformed = xformValue.apply(new SourceRecord(null, null, "topic", 0,
+                null, Map.of("foo", 42)));
+
+        assertEquals((byte) 42, ((Map<?, ?>) transformed.value()).get("foo"));
     }
 
     @Test
