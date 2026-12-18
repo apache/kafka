@@ -569,7 +569,7 @@ public class ImplicitLinkedHashCollection<E extends ImplicitLinkedHashCollection
      */
     @Override
     public final void clear() {
-        clear(elements.length);
+        clear(elements.length / 2);
     }
 
     /**

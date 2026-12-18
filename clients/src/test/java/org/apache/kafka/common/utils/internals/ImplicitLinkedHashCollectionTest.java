@@ -18,6 +18,8 @@ package org.apache.kafka.common.utils.internals;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -131,6 +133,84 @@ public class ImplicitLinkedHashCollectionTest {
         assertEquals(2, coll.size());
         coll.clear();
         assertEquals(0, coll.size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 5})
+    public void testClearEmptyCollectionPreservesCapacity(int expectedNumElements) {
+        ImplicitLinkedHashCollection<TestElement> coll = new ImplicitLinkedHashCollection<>(expectedNumElements);
+        int numSlots = coll.numSlots();
+        for (int i = 0; i < 3; i++) {
+            coll.clear();
+            assertEquals(numSlots, coll.numSlots());
+            assertEquals(0, coll.size());
+            expectTraversal(coll.iterator());
+        }
+    }
+
+    @Test
+    public void testClearPopulatedCollectionPreservesCapacity() {
+        ImplicitLinkedHashCollection<TestElement> coll = new ImplicitLinkedHashCollection<>(5);
+        int numSlots = coll.numSlots();
+        for (int i = 0; i < 3; i++) {
+            assertTrue(coll.add(new TestElement(1)));
+            assertTrue(coll.add(new TestElement(2)));
+            expectTraversal(coll.iterator(), 1, 2);
+            coll.clear();
+            assertEquals(numSlots, coll.numSlots());
+            assertEquals(0, coll.size());
+            assertFalse(coll.contains(new TestElement(1)));
+            expectTraversal(coll.iterator());
+        }
+    }
+
+    @Test
+    public void testClearAfterEnlargementPreservesCapacity() {
+        ImplicitLinkedHashCollection<TestElement> coll = new ImplicitLinkedHashCollection<>(5);
+        for (int i = 0; i < 6; i++) {
+            assertTrue(coll.add(new TestElement(i)));
+        }
+        int numSlots = coll.numSlots();
+        assertEquals(23, numSlots);
+        coll.clear();
+        assertEquals(numSlots, coll.numSlots());
+        assertEquals(0, coll.size());
+        expectTraversal(coll.iterator());
+        TestElement element = new TestElement(10);
+        assertTrue(coll.add(element));
+        assertSame(element, coll.find(new TestElement(10)));
+        expectTraversal(coll.iterator(), 10);
+        assertTrue(coll.remove(element));
+        assertTrue(coll.isEmpty());
+    }
+
+    @Test
+    public void testClearSetViewPreservesCapacity() {
+        ImplicitLinkedHashCollection<TestElement> coll = new ImplicitLinkedHashCollection<>(5);
+        Set<TestElement> set = coll.valuesSet();
+        int numSlots = coll.numSlots();
+        for (int i = 0; i < 3; i++) {
+            assertTrue(set.add(new TestElement(i)));
+            set.clear();
+            assertEquals(numSlots, coll.numSlots());
+            assertEquals(0, coll.size());
+            assertTrue(set.isEmpty());
+            expectTraversal(coll.iterator());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 5})
+    public void testClearWithExpectedSizeResetsCapacity(int expectedNumElements) {
+        ImplicitLinkedHashCollection<TestElement> coll = new ImplicitLinkedHashCollection<>(10);
+        int expectedSlots = new ImplicitLinkedHashCollection<>(expectedNumElements).numSlots();
+        for (int i = 0; i < 3; i++) {
+            assertTrue(coll.add(new TestElement(i)));
+            coll.clear(expectedNumElements);
+            assertEquals(expectedSlots, coll.numSlots());
+            assertEquals(0, coll.size());
+            expectTraversal(coll.iterator());
+        }
     }
 
     static void expectTraversal(Iterator<TestElement> iterator, Integer... sequence) {
