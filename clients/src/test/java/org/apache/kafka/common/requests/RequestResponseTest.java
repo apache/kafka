@@ -3987,12 +3987,15 @@ public class RequestResponseTest {
     }
 
     private DescribeShareGroupOffsetsRequest createDescribeShareGroupOffsetsRequest(short version) {
+        DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopicCollection topics =
+            new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopicCollection();
+        topics.add(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
+            .setTopicName("topic-1")
+            .setPartitions(Collections.singletonList(0)));
         DescribeShareGroupOffsetsRequestData data = new DescribeShareGroupOffsetsRequestData()
             .setGroups(Collections.singletonList(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestGroup()
                 .setGroupId("group")
-                .setTopics(Collections.singletonList(new DescribeShareGroupOffsetsRequestData.DescribeShareGroupOffsetsRequestTopic()
-                    .setTopicName("topic-1")
-                    .setPartitions(Collections.singletonList(0))))));
+                .setTopics(topics)));
         return new DescribeShareGroupOffsetsRequest.Builder(data).build(version);
     }
 

@@ -86,16 +86,15 @@ public class ListShareGroupOffsetsHandler extends AdminApiHandler.Batched<Coordi
                 .setGroupId(groupId);
 
             if (spec.topicPartitions() != null) {
-                Map<String, DescribeShareGroupOffsetsRequestTopic> requestTopics = new HashMap<>();
                 for (TopicPartition tp : spec.topicPartitions()) {
-                    requestTopics.computeIfAbsent(tp.topic(), t ->
-                            new DescribeShareGroupOffsetsRequestTopic()
-                                .setTopicName(tp.topic())
-                                .setPartitions(new ArrayList<>()))
-                        .partitions()
-                        .add(tp.partition());
+                    DescribeShareGroupOffsetsRequestTopic requestTopic = requestGroup.topics().find(tp.topic());
+                    if (requestTopic == null) {
+                        requestTopic = new DescribeShareGroupOffsetsRequestTopic()
+                            .setTopicName(tp.topic());
+                        requestGroup.topics().add(requestTopic);
+                    }
+                    requestTopic.partitions().add(tp.partition());
                 }
-                requestGroup.setTopics(new ArrayList<>(requestTopics.values()));
             } else {
                 requestGroup.setTopics(null);
             }
