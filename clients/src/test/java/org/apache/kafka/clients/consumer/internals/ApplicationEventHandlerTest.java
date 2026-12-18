@@ -16,11 +16,13 @@
  */
 package org.apache.kafka.clients.consumer.internals;
 
+import org.apache.kafka.clients.consumer.CloseOptions;
 import org.apache.kafka.clients.consumer.internals.events.ApplicationEvent;
 import org.apache.kafka.clients.consumer.internals.events.ApplicationEventHandler;
 import org.apache.kafka.clients.consumer.internals.events.ApplicationEventProcessor;
 import org.apache.kafka.clients.consumer.internals.events.AsyncPollEvent;
 import org.apache.kafka.clients.consumer.internals.events.CompletableEventReaper;
+import org.apache.kafka.clients.consumer.internals.events.LeaveGroupOnCloseEvent;
 import org.apache.kafka.clients.consumer.internals.metrics.AsyncConsumerMetrics;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.errors.InterruptException;
@@ -130,6 +132,29 @@ public class ApplicationEventHandlerTest {
             KafkaException error = assertThrows(KafkaException.class,
                 () -> handler.add(new AsyncPollEvent(time.milliseconds() + 10, time.milliseconds())));
             assertTrue(error.getMessage().contains("background thread is not running"));
+        }
+    }
+
+    @Test
+    public void testHandlerTimeOut() {
+        try (Metrics metrics = new Metrics();
+             AsyncConsumerMetrics asyncConsumerMetrics = spy(new AsyncConsumerMetrics(metrics, "test-group"));
+             ApplicationEventHandler handler = new ApplicationEventHandler(
+                     new LogContext(),
+                     time,
+                     initializationTimeoutMs,
+                     applicationEventsQueue,
+                     applicationEventReaper,
+                     () -> applicationEventProcessor,
+                     () -> networkClientDelegate,
+                     () -> requestManagers,
+                     asyncConsumerMetrics
+             )) {
+
+
+            KafkaException error = assertThrows(KafkaException.class,
+                    () -> handler.addAndGet(new LeaveGroupOnCloseEvent(time.milliseconds() + 30000, CloseOptions.GroupMembershipOperation.LEAVE_GROUP)));
+            assertTrue(error.getMessage().contains("TimeoutException"));
         }
     }
 
