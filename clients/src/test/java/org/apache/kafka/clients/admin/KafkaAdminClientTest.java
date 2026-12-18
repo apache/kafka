@@ -735,6 +735,50 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
     }
 
     @Test
+    public void testDescribeMetadataQuorumAfterNoActiveControllerWithBootstrapControllers() throws Exception {
+        try (final AdminClientUnitTestEnv env = mockClientEnv(AdminClientConfig.BOOTSTRAP_CONTROLLERS_CONFIG, "dummy")) {
+            env.kafkaClient().setNodeApiVersions(NodeApiVersions.create(ApiKeys.DESCRIBE_QUORUM.id,
+                ApiKeys.DESCRIBE_QUORUM.oldestVersion(),
+                ApiKeys.DESCRIBE_QUORUM.latestVersion()));
+
+            // The controller is no longer the leader, so the Admin clears the controller and refreshes the metadata
+            env.kafkaClient().prepareResponse(
+                body -> body instanceof DescribeQuorumRequest,
+                prepareDescribeQuorumResponse(Errors.NONE, Errors.NOT_LEADER_OR_FOLLOWER, false, false, false, false, false));
+
+            // The refresh lands during the election, so no controller is the leader
+            env.kafkaClient().prepareResponse(
+                body -> body instanceof DescribeClusterRequest,
+                prepareDescribeClusterResponse(0,
+                    env.cluster().nodes(),
+                    env.cluster().clusterResource().clusterId(),
+                    MetadataResponse.NO_CONTROLLER_ID,
+                    MetadataResponse.AUTHORIZED_OPERATIONS_OMITTED,
+                    true));
+
+            // The next refresh finds the new leader
+            env.kafkaClient().prepareResponse(
+                body -> body instanceof DescribeClusterRequest,
+                prepareDescribeClusterResponse(0,
+                    env.cluster().nodes(),
+                    env.cluster().clusterResource().clusterId(),
+                    1,
+                    MetadataResponse.AUTHORIZED_OPERATIONS_OMITTED,
+                    true));
+
+            env.kafkaClient().prepareResponse(
+                body -> body instanceof DescribeQuorumRequest,
+                prepareDescribeQuorumResponse(Errors.NONE, Errors.NONE, false, false, false, false, false));
+
+            // metadata.max.age.ms is 5 minutes, so the call completes in time only if the Admin
+            // asks for new metadata by itself when it knows no controller
+            KafkaFuture<QuorumInfo> future = env.adminClient().describeMetadataQuorum(
+                new DescribeMetadataQuorumOptions().timeoutMs(10_000)).quorumInfo();
+            assertEquals(defaultQuorumInfo(false), future.get());
+        }
+    }
+
+    @Test
     public void testDescribeMetadataQuorumFailure() {
         try (final AdminClientUnitTestEnv env = mockClientEnv()) {
             env.kafkaClient().setNodeApiVersions(NodeApiVersions.create(ApiKeys.DESCRIBE_QUORUM.id,
