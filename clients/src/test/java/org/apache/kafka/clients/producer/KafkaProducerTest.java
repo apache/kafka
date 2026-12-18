@@ -1509,6 +1509,7 @@ public class KafkaProducerTest {
                 any(),
                 any(),
                 any(),
+                anyInt(),
                 any(),
                 anyLong(),
                 anyLong(),
@@ -2934,13 +2935,14 @@ public class KafkaProducerTest {
             eq(serializedKey),                               // 3
             eq(serializedValue),                             // 4
             eq(Record.EMPTY_HEADERS),                        // 5
-            any(RecordAccumulator.AppendCallbacks.class),    // 6 <--
+            anyInt(),                                        // 6
+            any(RecordAccumulator.AppendCallbacks.class),    // 7 <--
             anyLong(),
             anyLong(),
             any()
         )).thenAnswer(invocation -> {
             RecordAccumulator.AppendCallbacks callbacks =
-                (RecordAccumulator.AppendCallbacks) invocation.getArguments()[6];
+                (RecordAccumulator.AppendCallbacks) invocation.getArguments()[7];
             callbacks.setPartition(initialSelectedPartition.partition());
             return RecordAccumulator.RecordAppendResult.appended(
                 futureRecordMetadata,

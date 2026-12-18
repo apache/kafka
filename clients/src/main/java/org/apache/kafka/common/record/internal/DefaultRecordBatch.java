@@ -544,6 +544,14 @@ public class DefaultRecordBatch extends AbstractRecordBatch implements MutableRe
         return RECORD_BATCH_OVERHEAD + DefaultRecord.recordSizeUpperBound(key, value, headers);
     }
 
+    /**
+     * Same as {@link #estimateBatchSizeUpperBound(ByteBuffer, ByteBuffer, Header[])}, given the record's
+     * precomputed {@link DefaultRecord#sizeOfKeyValueAndHeaders}.
+     */
+    static int estimateBatchSizeUpperBound(int keyValueAndHeadersSize) {
+        return RECORD_BATCH_OVERHEAD + DefaultRecord.recordSizeUpperBound(keyValueAndHeadersSize);
+    }
+
     public static int incrementSequence(int sequence, int increment) {
         if (sequence > Integer.MAX_VALUE - increment)
             return increment - (Integer.MAX_VALUE - sequence) - 1;

@@ -463,6 +463,17 @@ public class MemoryRecordsBuilder implements AutoCloseable {
      */
     private void appendWithOffset(long offset, boolean isControlRecord, long timestamp, ByteBuffer key,
                                   ByteBuffer value, Header[] headers) {
+        appendWithOffset(offset, isControlRecord, timestamp, key, value, headers, -1);
+    }
+
+    /**
+     * Append a new record at the given offset.
+     *
+     * @param keyValueAndHeadersSize the record's precomputed {@link DefaultRecord#sizeOfKeyValueAndHeaders}, or -1
+     *                               to have it computed when the record is written
+     */
+    private void appendWithOffset(long offset, boolean isControlRecord, long timestamp, ByteBuffer key,
+                                  ByteBuffer value, Header[] headers, int keyValueAndHeadersSize) {
         try {
             if (isControlRecord != isControlBatch)
                 throw new IllegalArgumentException("Control records can only be appended to control batches");
@@ -481,7 +492,7 @@ public class MemoryRecordsBuilder implements AutoCloseable {
                 baseTimestamp = timestamp;
 
             if (magic > RecordBatch.MAGIC_VALUE_V1) {
-                appendDefaultRecord(offset, timestamp, key, value, headers);
+                appendDefaultRecord(offset, timestamp, key, value, headers, keyValueAndHeadersSize);
             } else {
                 appendLegacyRecord(offset, timestamp, key, value, magic);
             }
@@ -602,6 +613,21 @@ public class MemoryRecordsBuilder implements AutoCloseable {
      */
     public void append(long timestamp, byte[] key, byte[] value, Header[] headers) {
         append(timestamp, wrapNullable(key), wrapNullable(value), headers);
+    }
+
+    /**
+     * Append a new record at the next sequential offset, given the record's precomputed
+     * {@link DefaultRecord#sizeOfKeyValueAndHeaders}, so for magic v2 the headers are not walked to size the
+     * record. The size is not used below v2, whose records have no headers.
+     * @param timestamp The record timestamp
+     * @param key The record key
+     * @param value The record value
+     * @param headers The record headers if there are any
+     * @param keyValueAndHeadersSize The record's {@link DefaultRecord#sizeOfKeyValueAndHeaders}
+     */
+    public void append(long timestamp, byte[] key, byte[] value, Header[] headers, int keyValueAndHeadersSize) {
+        appendWithOffset(nextSequentialOffset(), false, timestamp, wrapNullable(key), wrapNullable(value), headers,
+                keyValueAndHeadersSize);
     }
 
     /**
@@ -762,11 +788,13 @@ public class MemoryRecordsBuilder implements AutoCloseable {
     }
 
     private void appendDefaultRecord(long offset, long timestamp, ByteBuffer key, ByteBuffer value,
-                                     Header[] headers) throws IOException {
+                                     Header[] headers, int keyValueAndHeadersSize) throws IOException {
         ensureOpenForRecordAppend();
         int offsetDelta = (int) (offset - baseOffset);
         long timestampDelta = timestamp - baseTimestamp;
-        int sizeInBytes = DefaultRecord.writeTo(appendStream, offsetDelta, timestampDelta, key, value, headers);
+        int sizeInBytes = keyValueAndHeadersSize < 0
+                ? DefaultRecord.writeTo(appendStream, offsetDelta, timestampDelta, key, value, headers)
+                : DefaultRecord.writeTo(appendStream, offsetDelta, timestampDelta, key, value, headers, keyValueAndHeadersSize);
         recordWritten(offset, timestamp, sizeInBytes);
     }
 
@@ -841,13 +869,16 @@ public class MemoryRecordsBuilder implements AutoCloseable {
 
     /**
      * Projected value of {@link #estimatedBytesWritten} after appending one more records with the
-     * given fields, using the same per-record size as {@link #hasRoomFor(long, byte[], byte[], Header[])}:
+     * given fields, using the same per-record size as {@link #hasRoomFor(long, byte[], byte[], int)}:
      * the size the record will have as the next record of this batch. The two therefore agree on whether
      * a record fits, and a record that {@hasRoomFor} accepts never extends past the write limit.
      * Used by the incremental strategy to size mid-batch chunk extensions.
+     *
+     * @param keyValueAndHeadersSize the record's precomputed {@link DefaultRecord#sizeOfKeyValueAndHeaders};
+     *                               not used below magic v2, whose records have no headers
      */
-    public int estimatedBytesWrittenAfter(long timestamp, byte[] key, byte[] value, Header[] headers) {
-        final int recordSize = nextRecordSizeInBytes(timestamp, wrapNullable(key), wrapNullable(value), headers);
+    public int estimatedBytesWrittenAfter(long timestamp, byte[] key, byte[] value, int keyValueAndHeadersSize) {
+        final int recordSize = nextRecordSizeInBytes(timestamp, key, value, keyValueAndHeadersSize);
         return estimatedBytesWritten(uncompressedRecordsSizeInBytes + recordSize);
     }
 
@@ -861,6 +892,21 @@ public class MemoryRecordsBuilder implements AutoCloseable {
             final int nextOffsetDelta = lastOffset == null ? 0 : (int) (lastOffset - baseOffset + 1);
             final long timestampDelta = baseTimestamp == null ? 0 : timestamp - baseTimestamp;
             return DefaultRecord.sizeInBytes(nextOffsetDelta, timestampDelta, keyBuffer, valueBuffer, headers);
+        }
+    }
+
+    /**
+     * Same as {@link #nextRecordSizeInBytes(long, ByteBuffer, ByteBuffer, Header[])}, given the record's
+     * precomputed {@link DefaultRecord#sizeOfKeyValueAndHeaders}, so for magic v2 the headers are not walked
+     * again. The size is not used below v2, whose records have no headers.
+     */
+    private int nextRecordSizeInBytes(long timestamp, byte[] key, byte[] value, int keyValueAndHeadersSize) {
+        if (magic < RecordBatch.MAGIC_VALUE_V2) {
+            return Records.LOG_OVERHEAD + LegacyRecord.recordSize(magic, wrapNullable(key), wrapNullable(value));
+        } else {
+            final int nextOffsetDelta = lastOffset == null ? 0 : (int) (lastOffset - baseOffset + 1);
+            final long timestampDelta = baseTimestamp == null ? 0 : timestamp - baseTimestamp;
+            return DefaultRecord.sizeInBytes(nextOffsetDelta, timestampDelta, keyValueAndHeadersSize);
         }
     }
 
@@ -888,6 +934,22 @@ public class MemoryRecordsBuilder implements AutoCloseable {
      * re-allocation in the underlying byte buffer stream.
      */
     public boolean hasRoomFor(long timestamp, ByteBuffer key, ByteBuffer value, Header[] headers) {
+        return hasRoomForNextRecord(nextRecordSizeInBytes(timestamp, key, value, headers));
+    }
+
+    /**
+     * Same as {@link #hasRoomFor(long, byte[], byte[], Header[])}, given the record's precomputed
+     * {@link DefaultRecord#sizeOfKeyValueAndHeaders}, so for magic v2 the headers are not walked again.
+     * The size is not used below v2, whose records have no headers.
+     */
+    public boolean hasRoomFor(long timestamp, byte[] key, byte[] value, int keyValueAndHeadersSize) {
+        return hasRoomForNextRecord(nextRecordSizeInBytes(timestamp, key, value, keyValueAndHeadersSize));
+    }
+
+    /**
+     * Check if we have room for a new record whose size, as the next record of this batch, is {@code nextRecordSize}.
+     */
+    private boolean hasRoomForNextRecord(int nextRecordSize) {
         if (isFull())
             return false;
 
@@ -896,7 +958,7 @@ public class MemoryRecordsBuilder implements AutoCloseable {
             return true;
 
         // Be conservative and not take compression of the new record into consideration.
-        return this.writeLimit >= estimatedBytesWritten() + nextRecordSizeInBytes(timestamp, key, value, headers);
+        return this.writeLimit >= estimatedBytesWritten() + nextRecordSize;
     }
 
     /**

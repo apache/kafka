@@ -25,6 +25,7 @@ import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.record.internal.CompressionType;
+import org.apache.kafka.common.record.internal.DefaultRecord;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.MemoryRecordsBuilder;
 import org.apache.kafka.common.record.internal.Record;
@@ -66,7 +67,7 @@ public class ProducerBatchTest {
     public void testBatchAbort() throws Exception {
         ProducerBatch batch = new ProducerBatch(new TopicPartition("topic", 1), memoryRecordsBuilder, now);
         MockCallback callback = new MockCallback();
-        FutureRecordMetadata future = batch.tryAppend(now, null, new byte[10], Record.EMPTY_HEADERS, callback, now);
+        FutureRecordMetadata future = tryAppend(batch, now, null, new byte[10], Record.EMPTY_HEADERS, callback, now);
 
         KafkaException exception = new KafkaException();
         batch.abort(exception);
@@ -93,7 +94,7 @@ public class ProducerBatchTest {
     public void testBatchCannotAbortTwice() throws Exception {
         ProducerBatch batch = new ProducerBatch(new TopicPartition("topic", 1), memoryRecordsBuilder, now);
         MockCallback callback = new MockCallback();
-        FutureRecordMetadata future = batch.tryAppend(now, null, new byte[10], Record.EMPTY_HEADERS, callback, now);
+        FutureRecordMetadata future = tryAppend(batch, now, null, new byte[10], Record.EMPTY_HEADERS, callback, now);
         KafkaException exception = new KafkaException();
         batch.abort(exception);
         assertEquals(1, callback.invocations);
@@ -116,7 +117,7 @@ public class ProducerBatchTest {
     public void testBatchCannotCompleteTwice() throws Exception {
         ProducerBatch batch = new ProducerBatch(new TopicPartition("topic", 1), memoryRecordsBuilder, now);
         MockCallback callback = new MockCallback();
-        FutureRecordMetadata future = batch.tryAppend(now, null, new byte[10], Record.EMPTY_HEADERS, callback, now);
+        FutureRecordMetadata future = tryAppend(batch, now, null, new byte[10], Record.EMPTY_HEADERS, callback, now);
         batch.complete(500L, 10L);
         assertEquals(1, callback.invocations);
         assertNull(callback.exception);
@@ -140,7 +141,7 @@ public class ProducerBatchTest {
             Header header = new RecordHeader("header-key", "header-value".getBytes());
 
             while (true) {
-                FutureRecordMetadata future = batch.tryAppend(
+                FutureRecordMetadata future = tryAppend(batch,
                         now, "hi".getBytes(), "there".getBytes(),
                         new Header[]{header}, null, now);
                 if (future == null) {
@@ -175,7 +176,7 @@ public class ProducerBatchTest {
 
                 ProducerBatch batch = new ProducerBatch(new TopicPartition("topic", 1), builder, now);
                 while (true) {
-                    FutureRecordMetadata future = batch.tryAppend(now, "hi".getBytes(), "there".getBytes(),
+                    FutureRecordMetadata future = tryAppend(batch, now, "hi".getBytes(), "there".getBytes(),
                             Record.EMPTY_HEADERS, null, now);
                     if (future == null)
                         break;
@@ -228,12 +229,12 @@ public class ProducerBatchTest {
     @Test
     public void testShouldNotAttemptAppendOnceRecordsBuilderIsClosedForAppends() {
         ProducerBatch batch = new ProducerBatch(new TopicPartition("topic", 1), memoryRecordsBuilder, now);
-        FutureRecordMetadata result0 = batch.tryAppend(now, null, new byte[10], Record.EMPTY_HEADERS, null, now);
+        FutureRecordMetadata result0 = tryAppend(batch, now, null, new byte[10], Record.EMPTY_HEADERS, null, now);
         assertNotNull(result0);
         assertTrue(memoryRecordsBuilder.hasRoomFor(now, null, new byte[10], Record.EMPTY_HEADERS));
         memoryRecordsBuilder.closeForRecordAppends();
         assertFalse(memoryRecordsBuilder.hasRoomFor(now, null, new byte[10], Record.EMPTY_HEADERS));
-        assertNull(batch.tryAppend(now + 1, null, new byte[10], Record.EMPTY_HEADERS, null, now + 1));
+        assertNull(tryAppend(batch, now + 1, null, new byte[10], Record.EMPTY_HEADERS, null, now + 1));
     }
 
     @Test
@@ -323,6 +324,12 @@ public class ProducerBatchTest {
         assertEquals(1, batch.attemptsWhenLeaderLastChanged());
     }
 
+    private static FutureRecordMetadata tryAppend(ProducerBatch batch, long timestamp, byte[] key, byte[] value,
+                                                  Header[] headers, Callback callback, long now) {
+        return batch.tryAppend(timestamp, key, value, headers, DefaultRecord.sizeOfKeyValueAndHeaders(key, value, headers),
+                callback, now);
+    }
+
     private void testCompleteExceptionally(
         int recordCount,
         RuntimeException topLevelException,
@@ -336,7 +343,7 @@ public class ProducerBatchTest {
 
         List<FutureRecordMetadata> futures = new ArrayList<>(recordCount);
         for (int i = 0; i < recordCount; i++) {
-            futures.add(batch.tryAppend(now, null, new byte[10], Record.EMPTY_HEADERS, null, now));
+            futures.add(tryAppend(batch, now, null, new byte[10], Record.EMPTY_HEADERS, null, now));
         }
         assertEquals(recordCount, batch.recordCount);
 

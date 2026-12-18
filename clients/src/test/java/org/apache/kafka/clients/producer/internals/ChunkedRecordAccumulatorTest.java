@@ -58,6 +58,7 @@ import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static org.apache.kafka.clients.producer.internals.ProducerTestUtils.append;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -109,7 +110,7 @@ public class ChunkedRecordAccumulatorTest {
         ChunkedRecordAccumulator accum = newAccumulator(1024, chunkSize, 16L * chunkSize, Compression.NONE);
 
         byte[] value = new byte[64];
-        accum.append(topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null,
+        append(accum, topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null,
                 maxBlockTimeMs, time.milliseconds(), cluster);
 
         Deque<ProducerBatch> dq = batchesFor(accum, tp1);
@@ -125,9 +126,9 @@ public class ChunkedRecordAccumulatorTest {
         int chunkSize = 256;
         ChunkedRecordAccumulator accum = newAccumulator(1024, chunkSize, 16L * chunkSize, Compression.NONE);
 
-        accum.append(topic, partition1, 0L, key, new byte[16], Record.EMPTY_HEADERS, null,
+        append(accum, topic, partition1, 0L, key, new byte[16], Record.EMPTY_HEADERS, null,
                 maxBlockTimeMs, time.milliseconds(), cluster);
-        accum.append(topic, partition1, 0L, key, new byte[16], Record.EMPTY_HEADERS, null,
+        append(accum, topic, partition1, 0L, key, new byte[16], Record.EMPTY_HEADERS, null,
                 maxBlockTimeMs, time.milliseconds(), cluster);
 
         Deque<ProducerBatch> dq = batchesFor(accum, tp1);
@@ -147,7 +148,7 @@ public class ChunkedRecordAccumulatorTest {
         ChunkedRecordAccumulator accum = newAccumulator(8192, chunkSize, 16L * chunkSize, Compression.NONE);
 
         // First record fits in 1 chunk (~64+overhead).
-        accum.append(topic, partition1, 0L, key, new byte[32], Record.EMPTY_HEADERS, null,
+        append(accum, topic, partition1, 0L, key, new byte[32], Record.EMPTY_HEADERS, null,
                 maxBlockTimeMs, time.milliseconds(), cluster);
 
         Deque<ProducerBatch> dq = batchesFor(accum, tp1);
@@ -157,7 +158,7 @@ public class ChunkedRecordAccumulatorTest {
         assertEquals(1, initialRecordCount);
 
         // Second record big enough to require an extra chunk.
-        accum.append(topic, partition1, 0L, key, new byte[200], Record.EMPTY_HEADERS, null,
+        append(accum, topic, partition1, 0L, key, new byte[200], Record.EMPTY_HEADERS, null,
                 maxBlockTimeMs, time.milliseconds(), cluster);
 
         // Same batch, now with the second record.
@@ -180,11 +181,11 @@ public class ChunkedRecordAccumulatorTest {
         ChunkedRecordAccumulator accum = newAccumulator(chunkSize, chunkSize, chunkSize, Compression.NONE);
         try {
             // 61 bytes of batch header and a 74 byte record.
-            accum.append(topic, partition1, 0L, key, new byte[64], Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, new byte[64], Record.EMPTY_HEADERS, null,
                 maxBlockTimeMs, time.milliseconds(), cluster);
             // A 120 byte record, taking the batch to 255 bytes: within the chunk, though the record's
             // worst-case size estimate (136 bytes) would not be.
-            accum.append(topic, partition1, 0L, key, new byte[110], Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, new byte[110], Record.EMPTY_HEADERS, null,
                 /* maxTimeToBlock */ 0L, time.milliseconds(), cluster);
 
             Deque<ProducerBatch> dq = batchesFor(accum, tp1);
@@ -211,7 +212,7 @@ public class ChunkedRecordAccumulatorTest {
                 List<ByteBuffer> chunks = super.allocateChunks(totalSize, maxTimeToBlockMs);
                 ChunkedRecordAccumulator toInject = injectAppendOnce.getAndSet(null);
                 if (toInject != null)
-                    toInject.append(topic, partition1, 0L, key, injectedValue, Record.EMPTY_HEADERS, null,
+                    append(toInject, topic, partition1, 0L, key, injectedValue, Record.EMPTY_HEADERS, null,
                             maxBlockTimeMs, time.milliseconds(), cluster);
                 return chunks;
             }
@@ -237,7 +238,7 @@ public class ChunkedRecordAccumulatorTest {
         ChunkedRecordAccumulator accum = newAccumulator(8192, Compression.NONE, pool);
         try {
             // Tiny first record opens the batch, both racing records extend.
-            accum.append(topic, partition1, 0L, key, new byte[1], Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, new byte[1], Record.EMPTY_HEADERS, null,
                     maxBlockTimeMs, time.milliseconds(), cluster);
 
             // This append sizes its gap, then the injected append wins the race while the gap
@@ -245,7 +246,7 @@ public class ChunkedRecordAccumulatorTest {
             // against. Even with the over-allocation, this append shouldn't write past the stream's
             // chunk capacity.
             injectAppendOnce.set(accum);
-            accum.append(topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null,
                     maxBlockTimeMs, time.milliseconds(), cluster);
 
             Deque<ProducerBatch> dq = batchesFor(accum, tp1);
@@ -280,7 +281,7 @@ public class ChunkedRecordAccumulatorTest {
                 List<ByteBuffer> chunks = super.allocateChunks(totalSize, maxTimeToBlockMs);
                 ChunkedRecordAccumulator toInject = injectAppendOnce.getAndSet(null);
                 if (toInject != null)
-                    toInject.append(topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null,
+                    append(toInject, topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null,
                             maxBlockTimeMs, time.milliseconds(), cluster);
                 return chunks;
             }
@@ -297,7 +298,7 @@ public class ChunkedRecordAccumulatorTest {
                 /* transactionManager */ null, pool);
         try {
             // Open the batch with a tiny record; both racing records will extend it.
-            accum.append(topic, partition1, 0L, key, new byte[1], Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, new byte[1], Record.EMPTY_HEADERS, null,
                     maxBlockTimeMs, time.milliseconds(), cluster);
             int deallocsAfterOpen = chunkDeallocations.get();
 
@@ -305,7 +306,7 @@ public class ChunkedRecordAccumulatorTest {
             // chunks are held off-lock. The retry finds the batch over its batch-size limit, so
             // the record must roll to a new batch despite the attached (over-reserved) capacity.
             injectAppendOnce.set(accum);
-            accum.append(topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null,
                     maxBlockTimeMs, time.milliseconds(), cluster);
 
             Deque<ProducerBatch> dq = batchesFor(accum, tp1);
@@ -374,13 +375,13 @@ public class ChunkedRecordAccumulatorTest {
         try {
             // Warmup: tiny first record establishes an open batch (first-record path, blocking
             // allocate — does not flag extensionAllocated).
-            accum.append(topic, partition1, 0L, key, new byte[1], Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, new byte[1], Record.EMPTY_HEADERS, null,
                     maxBlockTimeMs, time.milliseconds(), cluster);
             int deallocBeforeExtend = chunkDeallocations.get();
 
             // Second record overflows the chunk → extension allocated off-lock → injected switch
             // fires in the second sync block with those chunks held.
-            accum.append(topic, partition1, 0L, key, new byte[200], Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, new byte[200], Record.EMPTY_HEADERS, null,
                     maxBlockTimeMs, time.milliseconds(), cluster);
 
             assertTrue(switchFired.get(), "the injected partition switch should have fired");
@@ -411,7 +412,7 @@ public class ChunkedRecordAccumulatorTest {
 
         // A record large enough that allocateChunks reserves multiple chunks (K > 1).
         byte[] value = new byte[400];
-        accum.append(topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null,
+        append(accum, topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null,
                 maxBlockTimeMs, time.milliseconds(), cluster);
 
         Deque<ProducerBatch> dq = batchesFor(accum, tp1);
@@ -491,13 +492,13 @@ public class ChunkedRecordAccumulatorTest {
         };
         try {
             // First record establishes an open batch (blocking first-record acquire).
-            accum.append(topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
                     maxBlockTimeMs, time.milliseconds(), cluster);
 
             // Second record overflows the batch's chunk so it needs extension; the injected
             // exhaustion fails the non-blocking acquire, the batch is closed, and the record
             // must go straight to the blocking new-batch path.
-            RecordAccumulator.RecordAppendResult result = accum.append(topic, partition1, 0L, key,
+            RecordAccumulator.RecordAppendResult result = append(accum, topic, partition1, 0L, key,
                     new byte[100], Record.EMPTY_HEADERS, null, maxBlockTimeMs, time.milliseconds(), cluster);
 
             // Validate the expected call sequence: blocking (first batch), non-blocking (failed extension), blocking (new batch).
@@ -568,12 +569,12 @@ public class ChunkedRecordAccumulatorTest {
         accumRef.set(accum);
         try {
             // First record establishes the open batch the extension gap will be sized against.
-            accum.append(topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
                     maxBlockTimeMs, time.milliseconds(), cluster);
 
             // Second record overflows that batch's chunk, so it needs an extension. The injected
             // exhaustion fires after the batch has been replaced by the nested append's batch.
-            accum.append(topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
                     maxBlockTimeMs, time.milliseconds(), cluster);
 
             assertTrue(injected.get(), "the extension acquire must have been intercepted");
@@ -609,7 +610,7 @@ public class ChunkedRecordAccumulatorTest {
         }
         assertNotNull(drained, "there must be an open batch to drain");
         accum.deallocate(drained);
-        accum.append(topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
+        append(accum, topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
                 maxBlockTimeMs, time.milliseconds(), cluster);
         return drained;
     }
@@ -698,14 +699,14 @@ public class ChunkedRecordAccumulatorTest {
         try {
             KafkaMetric exhausted = metrics.metric(metrics.metricName("buffer-exhausted-total", "producer-metrics"));
 
-            accum.append(topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
                     maxBlockTimeMs, time.milliseconds(), cluster);
 
             // Needs an extension it never gets, on a batch that keeps being replaced: the first pass is
             // refused and spends the budget, so the retry gives up. The pass before it was denied memory, so
             // the failure carries the type, the metric and the diagnosis of an exhausted pool.
             BufferExhaustedException e = assertThrows(BufferExhaustedException.class,
-                    () -> accum.append(topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
+                    () -> append(accum, topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
                             maxBlockTimeMs, time.milliseconds(), cluster));
             // BufferPool's own exhaustion message also reports "Available memory", so match the wording only
             // the retry bound uses: the failure must come from it, not from the blocking new-batch acquire.
@@ -753,7 +754,7 @@ public class ChunkedRecordAccumulatorTest {
                         extensionAcquires.incrementAndGet();
                         // Takes the capacity this acquire was sized against, so the attach that follows is
                         // too small and the append has to come back for more.
-                        accumRef.get().append(topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null,
+                        append(accumRef.get(), topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null,
                                 maxBlockTimeMs, time.milliseconds(), cluster);
                         // Leave the append with no max.block.ms left, so its retry is refused.
                         time.sleep(maxBlockTimeMs + 1);
@@ -768,13 +769,13 @@ public class ChunkedRecordAccumulatorTest {
         accumRef.set(accum);
         try {
             // Tiny first record opens the batch.
-            accum.append(topic, partition1, 0L, key, new byte[1], Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, new byte[1], Record.EMPTY_HEADERS, null,
                     maxBlockTimeMs, time.milliseconds(), cluster);
 
             KafkaMetric exhausted = metrics.metric(metrics.metricName("buffer-exhausted-total", "producer-metrics"));
 
             TimeoutException e = assertThrows(TimeoutException.class,
-                    () -> accum.append(topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null,
+                    () -> append(accum, topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null,
                             maxBlockTimeMs, time.milliseconds(), cluster));
             // BufferExhaustedException extends TimeoutException, so assertThrows above would accept it too.
             assertEquals(TimeoutException.class, e.getClass(),
@@ -826,12 +827,12 @@ public class ChunkedRecordAccumulatorTest {
         };
         ChunkedRecordAccumulator accum = newAccumulator(8192, Compression.NONE, pool);
         try {
-            accum.append(topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
                     maxBlockTimeMs, time.milliseconds(), cluster);
 
             // Needs an extension; the failed acquire burns part of max.block.ms before the batch is
             // closed and the record retries on the blocking path.
-            accum.append(topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
                     maxBlockTimeMs, time.milliseconds(), cluster);
 
             assertEquals(maxBlockTimeMs - spentInExtensionMs, blockingAcquireTimeout.get(),
@@ -875,7 +876,7 @@ public class ChunkedRecordAccumulatorTest {
             BufferExhaustedException e = null;
             for (int i = 0; i < 50 && refusals.get() == 0; i++) {
                 try {
-                    accum.append(topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
+                    append(accum, topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
                             maxTimeToBlock, time.milliseconds(), cluster);
                 } catch (BufferExhaustedException thrown) {
                     e = thrown;
@@ -914,7 +915,7 @@ public class ChunkedRecordAccumulatorTest {
             KafkaMetric exhausted = metrics.metric(metrics.metricName("buffer-exhausted-total", "producer-metrics"));
 
             // First record fills the one available chunk (pool now empty), opening the batch.
-            accum.append(topic, partition1, 0L, key, new byte[150], Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, new byte[150], Record.EMPTY_HEADERS, null,
                     maxBlockTimeMs, time.milliseconds(), cluster);
             assertEquals(0.0, (double) exhausted.metricValue());
 
@@ -924,7 +925,7 @@ public class ChunkedRecordAccumulatorTest {
             // keeps the test fast (nothing frees memory during the wait). Both failed acquires must
             // count as a single dropped record.
             long newBatchBlockMs = 50L;
-            assertThrows(BufferExhaustedException.class, () -> accum.append(topic, partition1, 0L, key,
+            assertThrows(BufferExhaustedException.class, () -> append(accum, topic, partition1, 0L, key,
                     new byte[150], Record.EMPTY_HEADERS, null, newBatchBlockMs, time.milliseconds(), cluster));
             assertEquals(1.0, (double) exhausted.metricValue(),
                     "the dropped record must be counted once, not once per failed acquire");
@@ -948,7 +949,7 @@ public class ChunkedRecordAccumulatorTest {
 
         // A small record fits in a single chunk, so exactly one (data-bearing) chunk is reserved.
         byte[] value = new byte[64];
-        accum.append(topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null,
+        append(accum, topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null,
                 maxBlockTimeMs, time.milliseconds(), cluster);
 
         Deque<ProducerBatch> dq = batchesFor(accum, tp1);
@@ -991,7 +992,7 @@ public class ChunkedRecordAccumulatorTest {
 
         byte[] smallValue = new byte[24];
         for (int i = 0; i < 6; i++) {
-            accum.append(topic, partition1, 0L, key, smallValue, Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, smallValue, Record.EMPTY_HEADERS, null,
                     maxBlockTimeMs, time.milliseconds(), cluster);
         }
 
@@ -1033,7 +1034,7 @@ public class ChunkedRecordAccumulatorTest {
         // uncompressed bytes to the cumulative target; the batch header is NOT re-counted.
         byte[] smallValue = new byte[8];
         for (int i = 0; i < 4; i++) {
-            accum.append(topic, partition1, 0L, key, smallValue, Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, smallValue, Record.EMPTY_HEADERS, null,
                     maxBlockTimeMs, time.milliseconds(), cluster);
         }
 
@@ -1103,14 +1104,14 @@ public class ChunkedRecordAccumulatorTest {
                 /* transactionManager */ null, pool);
         try {
             // First record opens the batch with a single chunk.
-            accum.append(topic, partition1, 0L, key, new byte[32], Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, new byte[32], Record.EMPTY_HEADERS, null,
                     maxBlockTimeMs, time.milliseconds(), cluster);
             Deque<ProducerBatch> dq = batchesFor(accum, tp1);
             assertEquals(1, dq.size());
             dqRef.set(dq);
 
             // Second record needs an extension; the batch is closed for appends mid-window.
-            RecordAccumulator.RecordAppendResult result = accum.append(topic, partition1, 0L, key,
+            RecordAccumulator.RecordAppendResult result = append(accum, topic, partition1, 0L, key,
                     new byte[300], Record.EMPTY_HEADERS, null, maxBlockTimeMs, time.milliseconds(), cluster);
 
             assertTrue(result.newBatchCreated, "record must land in a new batch, not the closed one");
@@ -1165,7 +1166,7 @@ public class ChunkedRecordAccumulatorTest {
         };
         try {
             TimeoutException e = assertThrows(TimeoutException.class,
-                    () -> accum.append(topic, RecordMetadata.UNKNOWN_PARTITION, 0L, key, new byte[100],
+                    () -> append(accum, topic, RecordMetadata.UNKNOWN_PARTITION, 0L, key, new byte[100],
                             Record.EMPTY_HEADERS, null, maxBlockTimeMs, time.milliseconds(), cluster));
             // BufferExhaustedException extends TimeoutException, so assertThrows above would accept it too.
             assertEquals(TimeoutException.class, e.getClass(),
@@ -1191,11 +1192,11 @@ public class ChunkedRecordAccumulatorTest {
         ChunkedRecordAccumulator accum = newAccumulator(8192, chunkSize, 16L * chunkSize, Compression.NONE);
         try {
             // First record creates the batch; the acquire is non-blocking but the memory is there.
-            accum.append(topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
                     /* maxTimeToBlock */ 0L, time.milliseconds(), cluster);
             // Second record overflows the batch's chunk, so it needs an extension — also non-blocking, also
             // satisfiable right away.
-            accum.append(topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
+            append(accum, topic, partition1, 0L, key, new byte[100], Record.EMPTY_HEADERS, null,
                     /* maxTimeToBlock */ 0L, time.milliseconds(), cluster);
 
             Deque<ProducerBatch> dq = batchesFor(accum, tp1);
@@ -1235,7 +1236,7 @@ public class ChunkedRecordAccumulatorTest {
                 /* maxRetries */ 2);
         try {
             TimeoutException e = assertThrows(TimeoutException.class,
-                    () -> accum.append(topic, RecordMetadata.UNKNOWN_PARTITION, 0L, key, new byte[100],
+                    () -> append(accum, topic, RecordMetadata.UNKNOWN_PARTITION, 0L, key, new byte[100],
                             Record.EMPTY_HEADERS, null, maxBlockTimeMs, time.milliseconds(), cluster));
             // BufferExhaustedException extends TimeoutException, so assertThrows above would accept it too.
             assertEquals(TimeoutException.class, e.getClass(),
@@ -1275,11 +1276,11 @@ public class ChunkedRecordAccumulatorTest {
         accumRef.set(accum);
         try {
             KafkaMetric exhausted = metrics.metric(metrics.metricName("buffer-exhausted-total", "producer-metrics"));
-            accum.append(topic, RecordMetadata.UNKNOWN_PARTITION, 0L, key, new byte[100], Record.EMPTY_HEADERS,
+            append(accum, topic, RecordMetadata.UNKNOWN_PARTITION, 0L, key, new byte[100], Record.EMPTY_HEADERS,
                     null, maxBlockTimeMs, time.milliseconds(), cluster);
 
             TimeoutException e = assertThrows(TimeoutException.class,
-                    () -> accum.append(topic, RecordMetadata.UNKNOWN_PARTITION, 0L, key, new byte[100],
+                    () -> append(accum, topic, RecordMetadata.UNKNOWN_PARTITION, 0L, key, new byte[100],
                             Record.EMPTY_HEADERS, null, maxBlockTimeMs, time.milliseconds(), cluster));
 
             assertEquals(1, refusals.get(), "the extension acquire must have been refused once");

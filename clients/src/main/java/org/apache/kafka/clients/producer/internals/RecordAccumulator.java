@@ -35,6 +35,7 @@ import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.record.internal.AbstractRecords;
 import org.apache.kafka.common.record.internal.CompressionRatioEstimator;
+import org.apache.kafka.common.record.internal.DefaultRecord;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.MemoryRecordsBuilder;
 import org.apache.kafka.common.record.internal.Record;
@@ -277,6 +278,8 @@ public class RecordAccumulator {
      * @param key The key for the record
      * @param value The value for the record
      * @param headers the Headers for the record
+     * @param keyValueAndHeadersSize The record's precomputed {@link DefaultRecord#sizeOfKeyValueAndHeaders}, which
+     *                               the append path sizes the record from rather than walking its headers again
      * @param callbacks The callbacks to execute
      * @param maxTimeToBlock The maximum time in milliseconds to block for buffer memory to be available
      * @param nowMs The current time, in milliseconds
@@ -288,6 +291,7 @@ public class RecordAccumulator {
                                      byte[] key,
                                      byte[] value,
                                      Header[] headers,
+                                     int keyValueAndHeadersSize,
                                      AppendCallbacks callbacks,
                                      long maxTimeToBlock,
                                      long nowMs,
@@ -327,14 +331,15 @@ public class RecordAccumulator {
                     if (partitionChanged(topic, topicInfo, partitionInfo, dq, nowMs, cluster))
                         continue;
 
-                    RecordAppendResult appendResult = tryAppend(timestamp, key, value, headers, callbacks, dq, nowMs);
+                    RecordAppendResult appendResult = tryAppend(timestamp, key, value, headers, keyValueAndHeadersSize,
+                            callbacks, dq, nowMs);
                     if (appendResult.appended())
                         return updatePartitionInfoOnAppend(appendResult, topicInfo, partitionInfo, dq, cluster);
                 }
 
                 if (buffer == null) {
                     int size = Math.max(this.batchSize, AbstractRecords.estimateSizeInBytesUpperBound(
-                            RecordBatch.CURRENT_MAGIC_VALUE, compression.type(), key, value, headers));
+                            RecordBatch.CURRENT_MAGIC_VALUE, compression.type(), key, value, keyValueAndHeadersSize));
                     log.trace("Allocating a new {} byte message buffer for topic {} partition {} with remaining timeout {}ms", size, topic, effectivePartition, maxTimeToBlock);
                     // This call may block if we exhausted buffer space.
                     buffer = free.allocate(size, maxTimeToBlock);
@@ -350,7 +355,8 @@ public class RecordAccumulator {
                         continue;
 
                     final ByteBuffer batchBuffer = buffer;
-                    RecordAppendResult appendResult = appendNewBatch(tp, dq, timestamp, key, value, headers, callbacks,
+                    RecordAppendResult appendResult = appendNewBatch(tp, dq, timestamp, key, value, headers,
+                            keyValueAndHeadersSize, callbacks,
                             () -> MemoryRecords.builder(batchBuffer, RecordBatch.CURRENT_MAGIC_VALUE, compression, TimestampType.CREATE_TIME, 0L),
                             nowMs);
                     // Set buffer to null, so that deallocate doesn't return it back to free pool, since it's used in the batch.
@@ -455,6 +461,7 @@ public class RecordAccumulator {
      * @param key The key for the record
      * @param value The value for the record
      * @param headers the Headers for the record
+     * @param keyValueAndHeadersSize The record's {@link DefaultRecord#sizeOfKeyValueAndHeaders}
      * @param callbacks The callbacks to execute
      * @param recordsBuilderSupplier Supplies the {@link MemoryRecordsBuilder} for the new
      *        batch. Invoked lazily, only when a new batch is actually created. The chunked
@@ -473,12 +480,14 @@ public class RecordAccumulator {
                                                 byte[] key,
                                                 byte[] value,
                                                 Header[] headers,
+                                                int keyValueAndHeadersSize,
                                                 AppendCallbacks callbacks,
                                                 Supplier<MemoryRecordsBuilder> recordsBuilderSupplier,
                                                 long nowMs) {
         assert tp.partition() != RecordMetadata.UNKNOWN_PARTITION;
 
-        RecordAppendResult appendResult = tryAppend(timestamp, key, value, headers, callbacks, dq, nowMs);
+        RecordAppendResult appendResult = tryAppend(timestamp, key, value, headers, keyValueAndHeadersSize,
+                callbacks, dq, nowMs);
         if (!appendResult.needsNewBatch()) {
             // Propagate without creating a new batch: either another thread already made us a batch
             // (success), or — incremental strategy — a concurrent appender created an extendable open batch
@@ -490,7 +499,7 @@ public class RecordAccumulator {
         MemoryRecordsBuilder recordsBuilder = recordsBuilderSupplier.get();
         ProducerBatch batch = createProducerBatch(tp, recordsBuilder, nowMs);
         FutureRecordMetadata future = Objects.requireNonNull(batch.tryAppend(timestamp, key, value, headers,
-                callbacks, nowMs));
+                keyValueAndHeadersSize, callbacks, nowMs));
 
         dq.addLast(batch);
         incomplete.add(batch);
@@ -530,13 +539,15 @@ public class RecordAccumulator {
      * when the open batch is within its batch-size limit but its chunks lack capacity for the record.
      */
     protected RecordAppendResult tryAppend(long timestamp, byte[] key, byte[] value, Header[] headers,
-                                           Callback callback, Deque<ProducerBatch> deque, long nowMs) {
+                                           int keyValueAndHeadersSize, Callback callback,
+                                           Deque<ProducerBatch> deque, long nowMs) {
         if (closed)
             throw new KafkaException("Producer closed while send in progress");
         ProducerBatch last = deque.peekLast();
         if (last != null) {
             int initialBytes = last.estimatedSizeInBytes();
-            FutureRecordMetadata future = last.tryAppend(timestamp, key, value, headers, callback, nowMs);
+            FutureRecordMetadata future = last.tryAppend(timestamp, key, value, headers, keyValueAndHeadersSize,
+                    callback, nowMs);
             if (future == null) {
                 last.closeForRecordAppends();
             } else {

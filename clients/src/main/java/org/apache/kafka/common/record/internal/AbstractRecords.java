@@ -143,6 +143,18 @@ public abstract class AbstractRecords implements Records {
     }
 
     /**
+     * Same as {@link #estimateSizeInBytesUpperBound(byte, CompressionType, byte[], byte[], Header[])}, given the
+     * record's precomputed {@link DefaultRecord#sizeOfKeyValueAndHeaders}, so for magic v2 the headers are not
+     * walked again. The size is not used below v2, whose records have no headers.
+     */
+    public static int estimateSizeInBytesUpperBound(byte magic, CompressionType compressionType, byte[] key, byte[] value,
+                                                    int keyValueAndHeadersSize) {
+        if (magic >= RecordBatch.MAGIC_VALUE_V2)
+            return DefaultRecordBatch.estimateBatchSizeUpperBound(keyValueAndHeadersSize);
+        return legacyRecordSizeUpperBound(magic, compressionType, Utils.wrapNullable(key), Utils.wrapNullable(value));
+    }
+
+    /**
      * Get an upper bound estimate on the batch size needed to hold a record with the given fields. This is only
      * an estimate because it does not take into account overhead from the compression algorithm.
      */
@@ -150,7 +162,12 @@ public abstract class AbstractRecords implements Records {
                                                     ByteBuffer value, Header[] headers) {
         if (magic >= RecordBatch.MAGIC_VALUE_V2)
             return DefaultRecordBatch.estimateBatchSizeUpperBound(key, value, headers);
-        else if (compressionType != CompressionType.NONE)
+        else
+            return legacyRecordSizeUpperBound(magic, compressionType, key, value);
+    }
+
+    private static int legacyRecordSizeUpperBound(byte magic, CompressionType compressionType, ByteBuffer key, ByteBuffer value) {
+        if (compressionType != CompressionType.NONE)
             return Records.LOG_OVERHEAD + LegacyRecord.recordOverhead(magic) + LegacyRecord.recordSize(magic, key, value);
         else
             return Records.LOG_OVERHEAD + LegacyRecord.recordSize(magic, key, value);

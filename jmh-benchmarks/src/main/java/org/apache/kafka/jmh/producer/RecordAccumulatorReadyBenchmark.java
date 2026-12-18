@@ -27,6 +27,8 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.record.internal.DefaultRecord;
+import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.requests.MetadataResponse.PartitionMetadata;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.internals.LogContext;
@@ -153,11 +155,13 @@ public class RecordAccumulatorReadyBenchmark {
         // ready() takes its early-exit path for them, matching the common case.
         byte[] key = "key".getBytes(StandardCharsets.UTF_8);
         byte[] value = new byte[100];
+        int keyValueAndHeadersSize = DefaultRecord.sizeOfKeyValueAndHeaders(key, value, Record.EMPTY_HEADERS);
         long nowMs = Time.SYSTEM.milliseconds();
         for (int i = 0; i < partitionsWithPendingBatch; i++) {
             String topic = topics.get(i / PARTITIONS_PER_TOPIC);
             int partition = i % PARTITIONS_PER_TOPIC;
-            accumulator.append(topic, partition, 0L, key, value, null, null, 0L, nowMs, cluster);
+            accumulator.append(topic, partition, 0L, key, value, Record.EMPTY_HEADERS, keyValueAndHeadersSize, null, 0L,
+                    nowMs, cluster);
         }
     }
 

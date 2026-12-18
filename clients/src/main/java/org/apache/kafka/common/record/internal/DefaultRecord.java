@@ -171,7 +171,23 @@ public class DefaultRecord implements Record {
                               ByteBuffer key,
                               ByteBuffer value,
                               Header[] headers) throws IOException {
-        int sizeInBytes = sizeOfBodyInBytes(offsetDelta, timestampDelta, key, value, headers);
+        int keySize = key == null ? -1 : key.remaining();
+        int valueSize = value == null ? -1 : value.remaining();
+        return writeTo(out, offsetDelta, timestampDelta, key, value, headers, sizeOf(keySize, valueSize, headers));
+    }
+
+    /**
+     * Write the record to `out` and return its size, given the record's precomputed
+     * {@link #sizeOfKeyValueAndHeaders}, so the headers are not walked to size the record.
+     */
+    public static int writeTo(DataOutputStream out,
+                              int offsetDelta,
+                              long timestampDelta,
+                              ByteBuffer key,
+                              ByteBuffer value,
+                              Header[] headers,
+                              int keyValueAndHeadersSize) throws IOException {
+        int sizeInBytes = sizeOfBodyInBytes(offsetDelta, timestampDelta, keyValueAndHeadersSize);
         ByteUtils.writeVarint(sizeInBytes, out);
 
         byte attributes = 0; // there are no used record attributes at the moment
@@ -521,6 +537,16 @@ public class DefaultRecord implements Record {
         return bodySize + ByteUtils.sizeOfVarint(bodySize);
     }
 
+    /**
+     * The record's size in bytes, given its precomputed {@link #sizeOfKeyValueAndHeaders}.
+     */
+    public static int sizeInBytes(int offsetDelta,
+                                  long timestampDelta,
+                                  int keyValueAndHeadersSize) {
+        int bodySize = sizeOfBodyInBytes(offsetDelta, timestampDelta, keyValueAndHeadersSize);
+        return bodySize + ByteUtils.sizeOfVarint(bodySize);
+    }
+
     private static int sizeOfBodyInBytes(int offsetDelta,
                                          long timestampDelta,
                                          ByteBuffer key,
@@ -536,11 +562,27 @@ public class DefaultRecord implements Record {
                                         int keySize,
                                         int valueSize,
                                         Header[] headers) {
+        return sizeOfBodyInBytes(offsetDelta, timestampDelta, sizeOf(keySize, valueSize, headers));
+    }
+
+    private static int sizeOfBodyInBytes(int offsetDelta,
+                                         long timestampDelta,
+                                         int keyValueAndHeadersSize) {
         int size = 1; // always one byte for attributes
         size += ByteUtils.sizeOfVarint(offsetDelta);
         size += ByteUtils.sizeOfVarlong(timestampDelta);
-        size += sizeOf(keySize, valueSize, headers);
+        size += keyValueAndHeadersSize;
         return size;
+    }
+
+    /**
+     * The size of the record's key, value and headers, the only part of its size that depends on its
+     * contents. Every other part of the record's size follows from it with no further walk of the headers, so
+     * it can be computed once and passed to the overloads that take it (e.g.
+     * {@link #sizeInBytes(int, long, int)}, {@link #writeTo(DataOutputStream, int, long, ByteBuffer, ByteBuffer, Header[], int)}).
+     */
+    public static int sizeOfKeyValueAndHeaders(byte[] key, byte[] value, Header[] headers) {
+        return sizeOf(key == null ? -1 : key.length, value == null ? -1 : value.length, headers);
     }
 
     private static int sizeOf(int keySize, int valueSize, Header[] headers) {
@@ -581,5 +623,9 @@ public class DefaultRecord implements Record {
         int keySize = key == null ? -1 : key.remaining();
         int valueSize = value == null ? -1 : value.remaining();
         return MAX_RECORD_OVERHEAD + sizeOf(keySize, valueSize, headers);
+    }
+
+    static int recordSizeUpperBound(int keyValueAndHeadersSize) {
+        return MAX_RECORD_OVERHEAD + keyValueAndHeadersSize;
     }
 }
