@@ -32,6 +32,7 @@ import org.apache.kafka.connect.runtime.SessionKey;
 import org.apache.kafka.connect.runtime.SinkConnectorConfig;
 import org.apache.kafka.connect.runtime.SourceConnectorConfig;
 import org.apache.kafka.connect.runtime.TargetState;
+import org.apache.kafka.connect.runtime.TooManyTasksException;
 import org.apache.kafka.connect.runtime.Worker;
 import org.apache.kafka.connect.runtime.rest.InternalRequestSignature;
 import org.apache.kafka.connect.runtime.rest.entities.ConfigInfos;
@@ -304,12 +305,16 @@ public final class StandaloneHerder extends AbstractHerder {
                 }
 
                 requestExecutorService.submit(() -> {
-                    updateConnectorTasks(connName);
-                    ConnectorInfo info = createConnectorInfo(connName);
-                    if (offsetsStatus != null) {
-                        info = info.withOffsetsStatus(offsetsStatus);
+                    try {
+                        updateConnectorTasks(connName);
+                        ConnectorInfo info = createConnectorInfo(connName);
+                        if (offsetsStatus != null) {
+                            info = info.withOffsetsStatus(offsetsStatus);
+                        }
+                        callback.onCompletion(null, new Created<>(created, info));
+                    } catch (Throwable t) {
+                        callback.onCompletion(t, null);
                     }
-                    callback.onCompletion(null, new Created<>(created, info));
                 });
             });
         } catch (Throwable t) {
@@ -410,10 +415,14 @@ public final class StandaloneHerder extends AbstractHerder {
         worker.stopAndAwaitConnector(connName);
 
         startConnector(connName, (error, targetState) -> {
-            if (targetState == TargetState.STARTED) {
-                requestTaskReconfiguration(connName);
+            try {
+                if (targetState == TargetState.STARTED) {
+                    requestTaskReconfiguration(connName);
+                }
+                cb.onCompletion(error, null);
+            } catch (Throwable t) {
+                cb.onCompletion(t, null);
             }
-            cb.onCompletion(error, null);
         });
     }
 
@@ -530,7 +539,16 @@ public final class StandaloneHerder extends AbstractHerder {
             new SinkConnectorConfig(plugins(), config) :
             new SourceConnectorConfig(plugins(), config, worker.isTopicCreationEnabled());
 
-        return worker.connectorTaskConfigs(connName, connConfig);
+        // Log as well as rethrow: some callers have no callback, and a REST caller may already have timed out.
+        // The worker has already logged a TooManyTasksException when it failed the connector.
+        try {
+            return worker.connectorTaskConfigs(connName, connConfig);
+        } catch (TooManyTasksException e) {
+            throw e;
+        } catch (Throwable t) {
+            log.error("Failed to reconfigure connector's tasks ({})", connName, t);
+            throw t;
+        }
     }
 
     private void createConnectorTasks(String connName) {
