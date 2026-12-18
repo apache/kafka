@@ -7351,6 +7351,66 @@ public class GroupMetadataManagerTest {
     }
 
     @Test
+    public void testStaticMembersAreNotKickedOutWhenRejoiningGroupWithMaxSize() {
+        int groupMaxSize = 10;
+
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.GROUP_MAX_SIZE_CONFIG, groupMaxSize)
+            .withConfig(GroupCoordinatorConfig.GROUP_INITIAL_REBALANCE_DELAY_MS_CONFIG, 50)
+            .build();
+
+        // Create a group and add static members that exceed the group max size.
+        ClassicGroup group = context.createClassicGroup("group-id");
+
+        List<String> groupInstanceIds = IntStream.range(0, groupMaxSize + 2)
+            .mapToObj(i -> "instance-id-" + i)
+            .toList();
+
+        List<String> memberIds = groupInstanceIds.stream()
+            .map(groupInstanceId -> group.generateMemberId("client-id", Optional.of(groupInstanceId)))
+            .toList();
+
+        IntStream.range(0, groupMaxSize + 2).forEach(i -> group.add(
+            new ClassicGroupMember(
+                memberIds.get(i),
+                Optional.of(groupInstanceIds.get(i)),
+                "client-id",
+                "client-host",
+                10000,
+                5000,
+                "consumer",
+                GroupMetadataManagerTestContext.toProtocols("range")
+            )
+        ));
+
+        context.groupMetadataManager.prepareRebalance(group, "test");
+
+        List<GroupMetadataManagerTestContext.JoinResult> joinResults = IntStream.range(0, groupMaxSize + 2).mapToObj(i -> context.sendClassicGroupJoin(
+            new GroupMetadataManagerTestContext.JoinGroupRequestBuilder()
+                .withGroupId("group-id")
+                .withGroupInstanceId(groupInstanceIds.get(i))
+                .withMemberId(memberIds.get(i))
+                .withDefaultProtocolTypeAndProtocols()
+                .withRebalanceTimeoutMs(10000)
+                .build()
+        )).toList();
+
+        assertEquals(groupMaxSize + 2, group.numMembers());
+        assertEquals(groupMaxSize + 2, group.numAwaitingJoinResponse());
+        assertTrue(group.isInState(PREPARING_REBALANCE));
+
+        // Advance clock by rebalance timeout to complete join phase.
+        GroupMetadataManagerTestContext.assertNoOrEmptyResult(context.sleep(10000));
+
+        verifyClassicGroupJoinResponses(joinResults, groupMaxSize + 2, Errors.GROUP_MAX_SIZE_REACHED);
+
+        assertEquals(groupMaxSize + 2, group.numMembers());
+        assertTrue(group.isInState(COMPLETING_REBALANCE));
+
+        memberIds.forEach(memberId -> assertTrue(group.hasMember(memberId)));
+    }
+
+    @Test
     public void testJoinPhaseCompletesWhenLastRejoiningMembersAreRejectedWithGroupMaxSize() {
         GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
             .withConfig(GroupCoordinatorConfig.GROUP_MAX_SIZE_CONFIG, 2)
@@ -8852,6 +8912,174 @@ public class GroupMetadataManagerTest {
         assertEquals(1, group.numMembers());
         assertEquals(2, group.generationId());
         assertTrue(group.isInState(COMPLETING_REBALANCE));
+    }
+
+    @Test
+    public void testStaticMemberCanRejoinWhenClassicGroupIsFullInStableState() throws Exception {
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.GROUP_MAX_SIZE_CONFIG, 2)
+            .build();
+
+        GroupMetadataManagerTestContext.RebalanceResult rebalanceResult = context.staticMembersJoinAndRebalance(
+            "group-id",
+            "leader-instance-id",
+            "follower-instance-id"
+        );
+        ClassicGroup group = context.groupMetadataManager.getOrMaybeCreateClassicGroup("group-id", false);
+
+        // The group is full. The static follower rejoins with UNKNOWN_MEMBER_ID and replaces its old member.
+        JoinGroupRequestData request = new GroupMetadataManagerTestContext.JoinGroupRequestBuilder()
+            .withGroupId("group-id")
+            .withGroupInstanceId("follower-instance-id")
+            .withMemberId(UNKNOWN_MEMBER_ID)
+            .withProtocolSuperset()
+            .build();
+
+        GroupMetadataManagerTestContext.JoinResult followerJoinResult = context.sendClassicGroupJoin(
+            request,
+            true,
+            true
+        );
+
+        assertEquals(
+            List.of(GroupCoordinatorRecordHelpers.newGroupMetadataRecord(group, group.groupAssignment())),
+            followerJoinResult.records
+        );
+        // Simulate a successful write to log.
+        followerJoinResult.appendFuture.complete(null);
+
+        assertTrue(followerJoinResult.joinFuture.isDone());
+
+        JoinGroupResponseData expectedFollowerResponse = new JoinGroupResponseData()
+            .setErrorCode(Errors.NONE.code())
+            .setGenerationId(rebalanceResult.generationId) // The group has not changed.
+            .setMemberId(followerJoinResult.joinFuture.get().memberId())
+            .setLeader(rebalanceResult.leaderId)
+            .setProtocolName("range")
+            .setProtocolType("consumer")
+            .setSkipAssignment(false)
+            .setMembers(List.of());
+
+        checkJoinGroupResponse(
+            expectedFollowerResponse,
+            followerJoinResult.joinFuture.get(),
+            group,
+            STABLE,
+            Set.of()
+        );
+        assertNotEquals(rebalanceResult.followerId, followerJoinResult.joinFuture.get().memberId());
+        assertEquals(2, group.numMembers());
+    }
+
+    @Test
+    public void testStaticMemberCanRejoinWhenClassicGroupIsFullInPreparingRebalanceState() throws Exception {
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.GROUP_MAX_SIZE_CONFIG, 2)
+            .withConfig(GroupCoordinatorConfig.GROUP_INITIAL_REBALANCE_DELAY_MS_CONFIG, 50)
+            .build();
+        ClassicGroup group = context.createClassicGroup("group-id");
+
+        JoinGroupRequestData request = new GroupMetadataManagerTestContext.JoinGroupRequestBuilder()
+            .withGroupId("group-id")
+            .withMemberId(UNKNOWN_MEMBER_ID)
+            .withDefaultProtocolTypeAndProtocols()
+            .build();
+
+        // The leader and follower join, filling the group during the initial rebalance delay.
+        GroupMetadataManagerTestContext.JoinResult leaderJoinResult = context.sendClassicGroupJoin(request.setGroupInstanceId("leader-instance-id"));
+        GroupMetadataManagerTestContext.JoinResult followerJoinResult = context.sendClassicGroupJoin(request.setGroupInstanceId("follower-instance-id"));
+
+        assertEquals(2, group.numMembers());
+        assertEquals(2, group.numAwaitingJoinResponse());
+        assertTrue(group.isInState(PREPARING_REBALANCE));
+
+        // Before the delay expires, the follower rejoins with the same instance id and UNKNOWN_MEMBER_ID.
+        GroupMetadataManagerTestContext.JoinResult restartedFollowerJoinResult = context.sendClassicGroupJoin(request.setGroupInstanceId("follower-instance-id"));
+
+        assertTrue(followerJoinResult.joinFuture.isDone());
+        assertEquals(Errors.FENCED_INSTANCE_ID.code(), followerJoinResult.joinFuture.get().errorCode());
+        assertFalse(restartedFollowerJoinResult.joinFuture.isDone());
+        assertEquals(2, group.numMembers());
+        assertEquals(2, group.numAwaitingJoinResponse());
+        assertTrue(group.isInState(PREPARING_REBALANCE));
+
+        // Advance clock by group initial rebalance delay to complete first initial delayed join.
+        // This will extend the initial rebalance as new members have joined.
+        GroupMetadataManagerTestContext.assertNoOrEmptyResult(context.sleep(50));
+        // Advance clock by group initial rebalance delay to complete second initial delayed join.
+        GroupMetadataManagerTestContext.assertNoOrEmptyResult(context.sleep(50));
+
+        assertTrue(leaderJoinResult.joinFuture.isDone());
+        assertEquals(Errors.NONE.code(), leaderJoinResult.joinFuture.get().errorCode());
+        assertTrue(restartedFollowerJoinResult.joinFuture.isDone());
+        assertEquals(Errors.NONE.code(), restartedFollowerJoinResult.joinFuture.get().errorCode());
+        assertEquals(2, group.numMembers());
+        assertEquals(1, group.generationId());
+        assertTrue(group.isInState(COMPLETING_REBALANCE));
+    }
+
+    @Test
+    public void testStaticMemberRejoinWithOldMemberIdIsFencedWhenClassicGroupIsFull() throws Exception {
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.GROUP_MAX_SIZE_CONFIG, 2)
+            .build();
+
+        GroupMetadataManagerTestContext.RebalanceResult rebalanceResult = context.staticMembersJoinAndRebalance(
+            "group-id",
+            "leader-instance-id",
+            "follower-instance-id"
+        );
+        ClassicGroup group = context.groupMetadataManager.getOrMaybeCreateClassicGroup("group-id", false);
+
+        // Known leader rejoins will trigger rebalance.
+        JoinGroupRequestData request = new GroupMetadataManagerTestContext.JoinGroupRequestBuilder()
+            .withGroupId("group-id")
+            .withGroupInstanceId("leader-instance-id")
+            .withMemberId(rebalanceResult.leaderId)
+            .withDefaultProtocolTypeAndProtocols()
+            .withRebalanceTimeoutMs(10000)
+            .build();
+
+        GroupMetadataManagerTestContext.JoinResult leaderJoinResult = context.sendClassicGroupJoin(request);
+
+        assertTrue(leaderJoinResult.records.isEmpty());
+        assertFalse(leaderJoinResult.joinFuture.isDone());
+        assertTrue(group.isInState(PREPARING_REBALANCE));
+
+        // Duplicate follower joins group will trigger member id replacement.
+        GroupMetadataManagerTestContext.JoinResult duplicateFollowerJoinResult = context.sendClassicGroupJoin(
+            request
+                .setMemberId(UNKNOWN_MEMBER_ID)
+                .setGroupInstanceId("follower-instance-id")
+        );
+
+        assertTrue(duplicateFollowerJoinResult.records.isEmpty());
+        assertTrue(duplicateFollowerJoinResult.joinFuture.isDone());
+
+        // The group is full. Old follower rejoins group will fail because member id is already updated.
+        GroupMetadataManagerTestContext.JoinResult oldFollowerJoinResult = context.sendClassicGroupJoin(
+            request.setMemberId(rebalanceResult.followerId)
+        );
+
+        assertTrue(oldFollowerJoinResult.records.isEmpty());
+        assertTrue(oldFollowerJoinResult.joinFuture.isDone());
+
+        JoinGroupResponseData expectedOldFollowerResponse = new JoinGroupResponseData()
+            .setErrorCode(Errors.FENCED_INSTANCE_ID.code())
+            .setGenerationId(-1)
+            .setMemberId(rebalanceResult.followerId)
+            .setLeader(UNKNOWN_MEMBER_ID)
+            .setProtocolName(null)
+            .setProtocolType(null)
+            .setMembers(List.of());
+
+        checkJoinGroupResponse(
+            expectedOldFollowerResponse,
+            oldFollowerJoinResult.joinFuture.get(),
+            group,
+            COMPLETING_REBALANCE,
+            Set.of()
+        );
     }
 
     @Test
