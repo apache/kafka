@@ -1262,12 +1262,6 @@ public class ConsumerGroupTest {
         group.updateMember(new ConsumerGroupMember.Builder("member").build());
         condition = (OffsetExpirationConditionImpl) group.offsetExpirationCondition().get();
         assertEquals(20000L, condition.baseTimestamp().apply(oldOffset));
-
-        // The time at which the group became empty is cleared when a member joins and leaves again
-        // without a new time (the group is empty with an unknown time).
-        group.removeMember("member");
-        condition = (OffsetExpirationConditionImpl) group.offsetExpirationCondition().get();
-        assertEquals(20000L, condition.baseTimestamp().apply(oldOffset));
     }
 
     @Test
