@@ -64,7 +64,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 
-import static org.apache.kafka.test.TestUtils.waitForCondition;
+import static org.apache.kafka.test.TestUtils.retryOnExceptionWithTimeout;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -305,10 +305,14 @@ public class GroupCoordinatorRequestHelper {
         // Send the request until receiving a successful response. There is a delay
         // here because the group coordinator is loaded in the background.
         AtomicReference<ConsumerGroupHeartbeatResponse> consumerGroupHeartbeatResponse = new AtomicReference<>();
-        waitForCondition(() -> {
+        retryOnExceptionWithTimeout(() -> {
             consumerGroupHeartbeatResponse.set(connectAndReceive(consumerGroupHeartbeatRequest));
-            return consumerGroupHeartbeatResponse.get().data().errorCode() == Errors.NONE.code();
-        }, () -> "Could not heartbeat successfully. Last response " + consumerGroupHeartbeatResponse.get() + ".");
+            assertEquals(
+                Errors.NONE.code(),
+                consumerGroupHeartbeatResponse.get().data().errorCode(),
+                "Could not heartbeat successfully. Last response " + consumerGroupHeartbeatResponse.get() + "."
+            );
+        });
 
         return consumerGroupHeartbeatResponse.get().data();
     }
