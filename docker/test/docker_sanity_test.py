@@ -249,7 +249,7 @@ class DockerSanityTest(unittest.TestCase):
                 expected_messages.append(f"key:{value}")
 
             messages = self.consume_message(topic, bootstrap_config, max_messages=len(expected_messages))
-            self.assertCountEqual(messages.splitlines(), expected_messages)
+            self.assertEqual(messages.splitlines(), expected_messages)
         except (AssertionError, subprocess.CalledProcessError) as e:
             errors.append(f"{constants.COMPRESSION_ERROR_PREFIX} {e}")
 
