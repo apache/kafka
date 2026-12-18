@@ -221,6 +221,59 @@ class DelayedFetchTest {
     }
   }
 
+  @ParameterizedTest(name = "testAccumulatedBytesAboveIntMaxValue minBytes={0}")
+  @ValueSource(ints = Array(1, Int.MaxValue))
+  def testAccumulatedBytesAboveIntMaxValue(minBytes: Int): Unit = {
+    // 2 x 1.5 GiB on the active segment: the sum does not fit in an int.
+    assertTryCompleteWithBytesAvailable(bytesPerPartition = 3 << 29, minBytes, expectComplete = true)
+  }
+
+  @Test
+  def testAccumulatedBytesBelowMinBytes(): Unit = {
+    // 2 x 0.5 GiB is still below minBytes.
+    assertTryCompleteWithBytesAvailable(bytesPerPartition = 1 << 29, minBytes = Int.MaxValue, expectComplete = false)
+  }
+
+  private def assertTryCompleteWithBytesAvailable(bytesPerPartition: Int, minBytes: Int, expectComplete: Boolean): Unit = {
+    val topicId = Uuid.randomUuid()
+    val fetchOffset = 500L
+    val currentLeaderEpoch = Optional.of[Integer](10)
+    // KafkaApis caps minBytes at the request maxBytes, so the request allows Int.MaxValue bytes here.
+    val fetchParams = buildFollowerFetchParams(replicaId = 1, maxWaitMs = 500, minBytes = minBytes,
+      requestMaxBytes = Int.MaxValue)
+
+    val fetchPartitionStatus = new util.LinkedHashMap[TopicIdPartition, FetchPartitionStatus]
+    val readPartitionInfo = new util.LinkedHashMap[TopicIdPartition, FetchRequest.PartitionData]
+    val fetchPartitionDataMap = new util.LinkedHashMap[TopicIdPartition, FetchPartitionData]
+    for (partitionIndex <- 0 until 2) {
+      val topicIdPartition = new TopicIdPartition(topicId, partitionIndex, "topic")
+      val fetchInfo = new FetchRequest.PartitionData(topicId, fetchOffset, 0L, Int.MaxValue, currentLeaderEpoch)
+      fetchPartitionStatus.put(topicIdPartition, new FetchPartitionStatus(new LogOffsetMetadata(fetchOffset, 0L, 0), fetchInfo))
+      readPartitionInfo.put(topicIdPartition, fetchInfo)
+      fetchPartitionDataMap.put(topicIdPartition, buildReadResult(Errors.NONE).toFetchPartitionData(false))
+
+      // The log end is on the same segment as the fetch offset, bytesPerPartition bytes later.
+      val partition: Partition = mock(classOf[Partition])
+      when(replicaManager.getPartitionOrException(topicIdPartition.topicPartition)).thenReturn(partition)
+      val endOffsetMetadata = new LogOffsetMetadata(fetchOffset + 100, 0L, bytesPerPartition)
+      when(partition.fetchOffsetSnapshot(currentLeaderEpoch, fetchOnlyFromLeader = true))
+        .thenReturn(new LogOffsetSnapshot(0L, endOffsetMetadata, endOffsetMetadata, endOffsetMetadata))
+    }
+    when(replicaManager.isAddingReplica(any(), anyInt())).thenReturn(false)
+    when(replicaManager.readFromLogByPurgatory(fetchParams, readPartitionInfo, replicaQuota)).thenReturn(fetchPartitionDataMap)
+
+    var fetchResultOpt: Option[Seq[(TopicIdPartition, FetchPartitionData)]] = None
+    val delayedFetch = buildDelayedFetch(fetchParams, fetchPartitionStatus, responses => fetchResultOpt = Some(responses))
+
+    assertEquals(expectComplete, delayedFetch.tryComplete())
+    assertEquals(expectComplete, delayedFetch.isCompleted)
+    if (expectComplete) {
+      assertEquals(Seq(Errors.NONE, Errors.NONE), fetchResultOpt.get.map(_._2.error))
+    } else {
+      assertEquals(None, fetchResultOpt)
+    }
+  }
+
 
   private def buildDelayedFetch(
     fetchParams: FetchParams,
@@ -240,13 +293,14 @@ class DelayedFetchTest {
     replicaId: Int,
     maxWaitMs: Int,
     minBytes: Int = 1,
+    requestMaxBytes: Int = maxBytes,
   ): FetchParams = {
     new FetchParams(
       replicaId,
       1,
       maxWaitMs,
       minBytes,
-      maxBytes,
+      requestMaxBytes,
       FetchIsolation.LOG_END,
       Optional.empty()
     )
