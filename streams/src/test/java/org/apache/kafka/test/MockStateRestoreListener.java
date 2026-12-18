@@ -31,9 +31,8 @@ public class MockStateRestoreListener implements StateRestoreListener {
     public final Map<String, String> storeNameCalledStates = new HashMap<>();
     public long restoreStartOffset;
     public long restoreEndOffset;
-    public long restoredBatchOffset;
     public long numBatchRestored;
-    public final List<Long> batchEndOffsets = new ArrayList<>();
+    public final List<Long> lastBatchOffsets = new ArrayList<>();
     public long totalNumRestored;
     public TopicPartition restoreTopicPartition;
 
@@ -60,9 +59,8 @@ public class MockStateRestoreListener implements StateRestoreListener {
                                 final long numRestored) {
         restoreTopicPartition = topicPartition;
         storeNameCalledStates.put(RESTORE_BATCH, storeName);
-        restoredBatchOffset = lastBatchOffset;
         numBatchRestored = numRestored;
-        batchEndOffsets.add(batchEndOffset);
+        lastBatchOffsets.add(lastBatchOffset);
     }
 
     @Override
@@ -89,7 +87,7 @@ public class MockStateRestoreListener implements StateRestoreListener {
                "storeNameCalledStates=" + storeNameCalledStates +
                ", restoreStartOffset=" + restoreStartOffset +
                ", restoreEndOffset=" + restoreEndOffset +
-               ", restoredBatchOffset=" + restoredBatchOffset +
+               ", lastBatchOffsets=" + lastBatchOffsets +
                ", numBatchRestored=" + numBatchRestored +
                ", totalNumRestored=" + totalNumRestored +
                ", restoreTopicPartition=" + restoreTopicPartition +
