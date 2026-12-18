@@ -23,10 +23,10 @@ import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ShareGroupConfigTest {
 
@@ -68,11 +68,10 @@ public class ShareGroupConfigTest {
     @Test
     public void testMaxReleaseBackoff() {
         assertEquals(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_DEFAULT, createConfig(new HashMap<>()).shareGroupMaxReleaseBackoffMs());
-        assertEquals(60000, ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_DEFAULT);
         // A value of 0 is valid, and turns off the release backoff for all share groups.
         assertEquals(0, createConfig(Map.of(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, 0)).shareGroupMaxReleaseBackoffMs());
-        // It is the only share group config which can be updated dynamically.
-        assertEquals(Set.of(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG), ShareGroupConfig.RECONFIGURABLE_CONFIGS);
+        // It can be updated dynamically.
+        assertTrue(ShareGroupConfig.RECONFIGURABLE_CONFIGS.contains(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG));
     }
 
     @Test

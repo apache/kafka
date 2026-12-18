@@ -579,7 +579,7 @@ public final class GroupConfig extends AbstractConfig {
             groupCoordinatorConfig,
             shareGroupConfig
         );
-        validateReleaseBackoffValues(
+        validateShareGroupReleaseBackoffValues(
             parsed,
             newGroupConfig,
             existingGroupConfig,
@@ -603,7 +603,7 @@ public final class GroupConfig extends AbstractConfig {
      * @param existingGroupConfig    The existing unparsed group config overrides.
      * @param shareGroupConfig       The share group config.
      */
-    private static void validateReleaseBackoffValues(
+    private static void validateShareGroupReleaseBackoffValues(
         Map<String, Object> parsed,
         Map<String, String> newGroupConfig,
         Map<String, String> existingGroupConfig,

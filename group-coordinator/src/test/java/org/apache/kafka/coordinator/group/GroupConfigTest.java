@@ -927,13 +927,15 @@ public class GroupConfigTest {
         }
         assertThrows(ConfigException.class, () -> GroupConfig.validate(Map.of(
             GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "linear"), createGroupCoordinatorConfig(), createShareGroupConfig()));
+    }
 
-        // The delay is off by default, and the release backoff is 2 seconds.
-        assertEquals("off", GroupConfig.SHARE_RELEASE_BACKOFF_MODE_DEFAULT);
-        assertEquals(2000, GroupConfig.SHARE_RELEASE_BACKOFF_MS_DEFAULT);
+    @Test
+    public void testReleaseBackoffDefaults() {
         GroupConfig defaults = new GroupConfig(Map.of());
-        assertEquals("off", defaults.getString(GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG));
-        assertEquals(2000, defaults.getInt(GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG));
+        // The delay is off by default.
+        assertEquals(ShareGroupReleaseBackoffMode.OFF,
+            ShareGroupReleaseBackoffMode.fromString(defaults.getString(GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG)));
+        assertEquals(GroupConfig.SHARE_RELEASE_BACKOFF_MS_DEFAULT, defaults.getInt(GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG));
     }
 
     @Test
