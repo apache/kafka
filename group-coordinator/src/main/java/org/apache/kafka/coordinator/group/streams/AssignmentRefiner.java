@@ -114,8 +114,9 @@ public interface AssignmentRefiner {
      * Whether the refined assignment holds the same members as the target assignment and hands out the same active
      * tasks, each to exactly one member. The target assignment hands out every active task to exactly one member, so
      * for every active task the members that gain it in the refined assignment must balance the members that lose it:
-     * plus one per gain, minus one per loss, zero in total. A member whose refined tasks are the target assignment's
-     * own {@link TasksTuple} gains and loses nothing and is skipped.
+     * plus one per gain, minus one per loss, zero in total. A task a member holds in both assignments is neither
+     * gained nor lost, so a member's tasks, active tasks, or partitions of one subtopology that are the target
+     * assignment's own object are skipped.
      *
      * @param targetAssignment  All members' target assignments.
      * @param refinedAssignment The intermediate assignment derived from {@code targetAssignment}.
@@ -139,9 +140,11 @@ public interface AssignmentRefiner {
             if (targetTasks == null) {
                 return false;
             }
-            if (refined.getValue() != targetTasks) {
-                addActiveTasks(activeTaskDelta, refined.getValue(), 1);
-                addActiveTasks(activeTaskDelta, targetTasks, -1);
+            Map<String, Set<Integer>> refinedActiveTasks = refined.getValue().activeTasks();
+            Map<String, Set<Integer>> targetActiveTasks = targetTasks.activeTasks();
+            if (refined.getValue() != targetTasks && refinedActiveTasks != targetActiveTasks) {
+                addActiveTasksMissingFrom(activeTaskDelta, refinedActiveTasks, targetActiveTasks, 1);
+                addActiveTasksMissingFrom(activeTaskDelta, targetActiveTasks, refinedActiveTasks, -1);
             }
         }
         for (int delta : activeTaskDelta.values()) {
@@ -152,10 +155,25 @@ public interface AssignmentRefiner {
         return true;
     }
 
-    private static void addActiveTasks(Map<TaskId, Integer> activeTaskDelta, TasksTuple tasks, int delta) {
-        for (Map.Entry<String, Set<Integer>> subtopology : tasks.activeTasks().entrySet()) {
+    /**
+     * Adds {@code delta} for every task of {@code activeTasks} that {@code otherActiveTasks} does not hold, skipping a
+     * subtopology whose partitions are the same object in both.
+     */
+    private static void addActiveTasksMissingFrom(
+        Map<TaskId, Integer> activeTaskDelta,
+        Map<String, Set<Integer>> activeTasks,
+        Map<String, Set<Integer>> otherActiveTasks,
+        int delta
+    ) {
+        for (Map.Entry<String, Set<Integer>> subtopology : activeTasks.entrySet()) {
+            Set<Integer> otherPartitionIds = otherActiveTasks.get(subtopology.getKey());
+            if (subtopology.getValue() == otherPartitionIds) {
+                continue;
+            }
             for (int partitionId : subtopology.getValue()) {
-                activeTaskDelta.merge(new TaskId(subtopology.getKey(), partitionId), delta, Integer::sum);
+                if (otherPartitionIds == null || !otherPartitionIds.contains(partitionId)) {
+                    activeTaskDelta.merge(new TaskId(subtopology.getKey(), partitionId), delta, Integer::sum);
+                }
             }
         }
     }
