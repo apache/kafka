@@ -23,25 +23,21 @@ import org.apache.kafka.metadata.BrokerState;
 
 import org.junit.jupiter.api.BeforeEach;
 
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ClusterTestBeforeEachTest {
     private final ClusterInstance clusterInstance;
 
-    ClusterTestBeforeEachTest(ClusterInstance clusterInstance) {     // Constructor injections
+    ClusterTestBeforeEachTest(ClusterInstance clusterInstance) {
         this.clusterInstance = clusterInstance;
     }
 
     @BeforeEach
     void before() {
-        assertNotNull(clusterInstance);
         assertTrue(clusterInstance.brokers().values().stream().allMatch(broker -> broker.brokerState() == BrokerState.RUNNING));
     }
 
     @ClusterTest
     public void testDefault() {
-        assertTrue(true);
-        assertNotNull(clusterInstance);
     }
 }
