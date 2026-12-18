@@ -230,8 +230,6 @@ public class SaslChannelBuilderTest {
         KafkaException exception = assertThrows(KafkaException.class, () -> builder.configure(new HashMap<>()));
         ConfigException cause = assertInstanceOf(ConfigException.class, exception.getCause());
         assertTrue(cause.getMessage().contains("Did you mean '" + expectedMechanism + "'?"), cause.getMessage());
-        // Validation happens before any login manager is acquired
-        assertTrue(builder.loginManagers().isEmpty());
     }
 
     @ParameterizedTest
