@@ -18,7 +18,6 @@ package org.apache.kafka.server.log.remote.storage;
 
 import org.apache.kafka.common.Endpoint;
 import org.apache.kafka.common.InvalidRecordException;
-import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicIdPartition;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
@@ -95,7 +94,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -111,6 +109,7 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -206,7 +205,7 @@ public class RemoteLogManagerTest {
     private final TopicIdPartition leaderTopicIdPartition = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("Leader", 0));
     private final String leaderTopic = "Leader";
     private final TopicIdPartition followerTopicIdPartition = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("Follower", 0));
-    private final Map<String, Uuid> topicIds = new HashMap<>();
+    private final Map<TopicPartition, UnifiedLog> localLogs = new ConcurrentHashMap<>();
     private final TopicPartition tp = new TopicPartition("TestTopic", 5);
     private final TopicIdPartition tpId = new TopicIdPartition(Uuid.randomUuid(), tp);
     private final EpochEntry epochEntry0 = new EpochEntry(0, 0);
@@ -228,15 +227,15 @@ public class RemoteLogManagerTest {
     @BeforeEach
     void setUp() throws Exception {
         checkpoint = new LeaderEpochCheckpointFile(TestUtils.tempFile(), new LogDirFailureChannel(1));
-        topicIds.put(leaderTopicIdPartition.topicPartition().topic(), leaderTopicIdPartition.topicId());
-        topicIds.put(followerTopicIdPartition.topicPartition().topic(), followerTopicIdPartition.topicId());
+        localLogs.put(leaderTopicIdPartition.topicPartition(), mockLog);
+        localLogs.put(followerTopicIdPartition.topicPartition(), mockPartition(followerTopicIdPartition).unifiedLog().orElseThrow());
         Properties props = new Properties();
         appendRLMConfig(props);
         config = configs(props);
         brokerTopicStats = new BrokerTopicStats(config.isRemoteStorageSystemEnabled());
 
         remoteLogManager = new RemoteLogManager(config, brokerId, logDir, clusterId, time,
-                tp -> Optional.of(mockLog),
+                tp -> Optional.ofNullable(localLogs.get(tp)),
                 (topicPartition, offset) -> currentLogStartOffset.set(offset),
                 brokerTopicStats, metrics, endPoint) {
             @Override
@@ -262,6 +261,7 @@ public class RemoteLogManagerTest {
         };
         doReturn(true).when(remoteLogMetadataManager).isReady(any(TopicIdPartition.class));
         when(mockLog.config()).thenReturn(new LogConfig(new Properties()));
+        when(mockLog.topicId()).thenReturn(Optional.of(leaderTopicIdPartition.topicId()));
     }
 
     private RemoteLogManagerConfig configs(Properties props) {
@@ -949,7 +949,7 @@ public class RemoteLogManagerTest {
         assertEquals(0, safeLongYammerMetricValue("RemoteLogSizeBytes,topic=" + leaderTopic));
         assertEquals(0, safeLongYammerMetricValue("RemoteLogMetadataCount"));
         assertEquals(0, safeLongYammerMetricValue("RemoteLogSizeBytes"));
-        remoteLogManager.onLeadershipChange(Set.of(mockLeaderPartition), Set.of(mockFollowerPartition), topicIds);
+        remoteLogManager.onLeadershipChange(Set.of(mockLeaderPartition), Set.of(mockFollowerPartition));
         assertTrue((double) yammerMetricValue("RemoteLogManagerTasksAvgIdlePercent") < 1.0);
 
         copyLogSegmentLatch.countDown();
@@ -1057,7 +1057,7 @@ public class RemoteLogManagerTest {
         when(remoteLogMetadataManager.listRemoteLogSegments(leaderTopicIdPartition, 2)).thenReturn(metadataList.iterator());
 
         // leadership change to log in dir1
-        remoteLogManager.onLeadershipChange(Set.of(mockLeaderPartition), Set.of(), topicIds);
+        remoteLogManager.onLeadershipChange(Set.of(mockLeaderPartition), Set.of());
 
         TestUtils.waitForCondition(() -> {
             ArgumentCaptor<Long> argument = ArgumentCaptor.forClass(Long.class);
@@ -1069,12 +1069,15 @@ public class RemoteLogManagerTest {
         Mockito.clearInvocations(oldMockLog);
         // simulate altering log dir completes, and the new partition leader changes to the same broker in different log dir (dir2)
         mockLog = mock(UnifiedLog.class);
+        when(mockLog.topicPartition()).thenReturn(leaderTopicIdPartition.topicPartition());
+        when(mockLog.topicId()).thenReturn(Optional.of(leaderTopicIdPartition.topicId()));
         when(mockLog.parentDir()).thenReturn("dir2");
         when(mockLog.leaderEpochCache()).thenReturn(cache);
         when(mockLog.config()).thenReturn(logConfig);
         when(mockLog.logEndOffset()).thenReturn(500L);
+        localLogs.put(leaderTopicIdPartition.topicPartition(), mockLog);
 
-        remoteLogManager.onLeadershipChange(Set.of(mockLeaderPartition), Set.of(), topicIds);
+        remoteLogManager.onLeadershipChange(Set.of(mockLeaderPartition), Set.of());
 
         // after copyLogSegment completes for log (in dir1), updateHighestOffsetInRemoteStorage will be triggered with new offset
         // even though the leader replica has changed to log in dir2
@@ -1209,7 +1212,7 @@ public class RemoteLogManagerTest {
         assertEquals(0L, yammerMetricValue("RemoteCopyLagSegments"));
         assertEquals(0L, yammerMetricValue("RemoteLogSizeComputationTime"));
 
-        remoteLogManager.onLeadershipChange(Set.of(mockLeaderPartition), Set.of(), topicIds);
+        remoteLogManager.onLeadershipChange(Set.of(mockLeaderPartition), Set.of());
         TestUtils.waitForCondition(
                 () -> 75 == safeLongYammerMetricValue("RemoteCopyLagBytes") && 75 == safeLongYammerMetricValue("RemoteCopyLagBytes,topic=" + leaderTopic),
                 String.format("Expected to find 75 for RemoteCopyLagBytes metric value, but found %d for topic 'Leader' and %d for all topics.",
@@ -1436,47 +1439,12 @@ public class RemoteLogManagerTest {
         }
     }
 
-    private void verifyInCache(TopicIdPartition... topicIdPartitions) {
-        Arrays.stream(topicIdPartitions).forEach(topicIdPartition ->
-            assertDoesNotThrow(() -> remoteLogManager.fetchRemoteLogSegmentMetadata(topicIdPartition.topicPartition(), 0, 0L))
-        );
-    }
 
-    private void verifyNotInCache(TopicIdPartition... topicIdPartitions) {
-        Arrays.stream(topicIdPartitions).forEach(topicIdPartition ->
-            assertThrows(KafkaException.class, () ->
-                remoteLogManager.fetchRemoteLogSegmentMetadata(topicIdPartition.topicPartition(), 0, 0L))
-        );
-    }
-
-    @Test
-    void testTopicIdCacheUpdates() throws RemoteStorageException {
-        TopicPartitionLog mockLeaderPartition = mockPartition(leaderTopicIdPartition);
-        TopicPartitionLog mockFollowerPartition = mockPartition(followerTopicIdPartition);
-
-        when(remoteLogMetadataManager.remoteLogSegmentMetadata(any(TopicIdPartition.class), anyInt(), anyLong()))
-            .thenReturn(Optional.empty());
-        verifyNotInCache(followerTopicIdPartition, leaderTopicIdPartition);
-        // Load topicId cache
-        remoteLogManager.onLeadershipChange(Set.of(mockLeaderPartition), Set.of(mockFollowerPartition), topicIds);
-        verify(remoteLogMetadataManager, times(1))
-            .onPartitionLeadershipChanges(Set.of(leaderTopicIdPartition), Set.of(followerTopicIdPartition));
-        verifyInCache(followerTopicIdPartition, leaderTopicIdPartition);
-
-        // Evicts from topicId cache
-        remoteLogManager.stopPartitions(Set.of(new StopPartition(leaderTopicIdPartition.topicPartition(), true, true, true)), (tp, ex) -> { });
-        verifyNotInCache(leaderTopicIdPartition);
-        verifyInCache(followerTopicIdPartition);
-
-        // Evicts from topicId cache
-        remoteLogManager.stopPartitions(Set.of(new StopPartition(followerTopicIdPartition.topicPartition(), true, true, true)), (tp, ex) -> { });
-        verifyNotInCache(leaderTopicIdPartition, followerTopicIdPartition);
-    }
 
     @Test
     void testFetchRemoteLogSegmentMetadata() throws RemoteStorageException {
         remoteLogManager.onLeadershipChange(
-            Set.of(mockPartition(leaderTopicIdPartition)), Set.of(mockPartition(followerTopicIdPartition)), topicIds);
+            Set.of(mockPartition(leaderTopicIdPartition)), Set.of(mockPartition(followerTopicIdPartition)));
         remoteLogManager.fetchRemoteLogSegmentMetadata(leaderTopicIdPartition.topicPartition(), 10, 100L);
         remoteLogManager.fetchRemoteLogSegmentMetadata(followerTopicIdPartition.topicPartition(), 20, 200L);
 
@@ -1489,7 +1457,7 @@ public class RemoteLogManagerTest {
     @Test
     public void testFetchNextSegmentWithTxnIndex() throws RemoteStorageException {
         remoteLogManager.onLeadershipChange(
-            Set.of(mockPartition(leaderTopicIdPartition)), Set.of(mockPartition(followerTopicIdPartition)), topicIds);
+            Set.of(mockPartition(leaderTopicIdPartition)), Set.of(mockPartition(followerTopicIdPartition)));
         remoteLogManager.fetchNextSegmentWithTxnIndex(leaderTopicIdPartition.topicPartition(), 10, 100L);
         remoteLogManager.fetchNextSegmentWithTxnIndex(followerTopicIdPartition.topicPartition(), 20, 200L);
 
@@ -1521,7 +1489,7 @@ public class RemoteLogManagerTest {
                 });
 
         remoteLogManager.onLeadershipChange(
-                Set.of(mockPartition(leaderTopicIdPartition)), Set.of(mockPartition(followerTopicIdPartition)), topicIds);
+                Set.of(mockPartition(leaderTopicIdPartition)), Set.of(mockPartition(followerTopicIdPartition)));
 
         // For offset-10, epoch is 0.
         remoteLogManager.findNextSegmentWithTxnIndex(leaderTopicIdPartition.topicPartition(), 10, cache);
@@ -1555,7 +1523,7 @@ public class RemoteLogManagerTest {
                 });
 
         remoteLogManager.onLeadershipChange(
-                Set.of(mockPartition(leaderTopicIdPartition)), Set.of(mockPartition(followerTopicIdPartition)), topicIds);
+                Set.of(mockPartition(leaderTopicIdPartition)), Set.of(mockPartition(followerTopicIdPartition)));
 
         // For offset-10, epoch is 0.
         //  1. For epoch 0 and 1, it returns empty and
@@ -1573,13 +1541,13 @@ public class RemoteLogManagerTest {
     void testOnLeadershipChangeWillInvokeHandleLeaderOrFollowerPartitions() {
         RemoteLogManager spyRemoteLogManager = spy(remoteLogManager);
         spyRemoteLogManager.onLeadershipChange(
-            Set.of(), Set.of(mockPartition(followerTopicIdPartition)), topicIds);
+            Set.of(), Set.of(mockPartition(followerTopicIdPartition)));
         verify(spyRemoteLogManager).doHandleFollowerPartition(eq(followerTopicIdPartition));
 
         Mockito.reset(spyRemoteLogManager);
 
         spyRemoteLogManager.onLeadershipChange(
-            Set.of(mockPartition(leaderTopicIdPartition)), Set.of(), topicIds);
+            Set.of(mockPartition(leaderTopicIdPartition)), Set.of());
         verify(spyRemoteLogManager).doHandleLeaderPartition(eq(leaderTopicIdPartition), eq(false));
     }
 
@@ -1751,7 +1719,7 @@ public class RemoteLogManagerTest {
         when(remoteLogMetadataManager.listRemoteLogSegments(leaderTopicIdPartition, leaderEpoch))
                 .thenAnswer(invocation -> List.of(metadata, laterMetadata).iterator());
         when(mockLog.logEndOffset()).thenReturn(3L);
-        remoteLogManager.onLeadershipChange(Set.of(), Set.of(mockPartition(leaderTopicIdPartition)), topicIds);
+        remoteLogManager.onLeadershipChange(Set.of(), Set.of(mockPartition(leaderTopicIdPartition)));
 
         try (LogSegment firstSegment = spy(LogSegment.open(new File(logDir), 0L, mockLog.config(), time, 0, false));
              LogSegment laterSegment = LogSegment.open(new File(logDir), 2L, mockLog.config(), time, 0, false)) {
@@ -1791,7 +1759,7 @@ public class RemoteLogManagerTest {
         when(remoteLogMetadataManager.listRemoteLogSegments(leaderTopicIdPartition, leaderEpoch))
                 .thenAnswer(invocation -> List.of(metadata).iterator());
         when(mockLog.logEndOffset()).thenReturn(2L);
-        remoteLogManager.onLeadershipChange(Set.of(), Set.of(mockPartition(leaderTopicIdPartition)), topicIds);
+        remoteLogManager.onLeadershipChange(Set.of(), Set.of(mockPartition(leaderTopicIdPartition)));
 
         try (LogSegment firstSegment = LogSegment.open(new File(logDir), 0L, mockLog.config(), time, 0, false);
              LogSegment laterSegment = LogSegment.open(new File(logDir), 1L, mockLog.config(), time, 0, false)) {
@@ -1864,7 +1832,7 @@ public class RemoteLogManagerTest {
 
         when(mockLog.logEndOffset()).thenReturn(600L);
 
-        remoteLogManager.onLeadershipChange(Set.of(mockPartition(leaderTopicIdPartition)), Set.of(), topicIds);
+        remoteLogManager.onLeadershipChange(Set.of(mockPartition(leaderTopicIdPartition)), Set.of());
         return segmentMetadata;
     }
 
@@ -1872,8 +1840,7 @@ public class RemoteLogManagerTest {
     void testFetchOffsetByTimestampWithTieredStorageDoesNotFetchIndexWhenExistsLocally() throws Exception {
         TopicPartition tp = new TopicPartition("sample", 0);
         TopicIdPartition tpId = new TopicIdPartition(Uuid.randomUuid(), tp);
-        Map<String, Uuid> topicIds = Map.of(tp.topic(), tpId.topicId());
-
+        when(mockLog.topicId()).thenReturn(Optional.of(tpId.topicId()));
         List<EpochEntry> epochEntries = new ArrayList<>();
         epochEntries.add(new EpochEntry(0, 0L));
         epochEntries.add(new EpochEntry(1, 20L));
@@ -1949,7 +1916,7 @@ public class RemoteLogManagerTest {
                 return Optional.of(expectedRemoteResult);
             }
         };
-        remoteLogManager.onLeadershipChange(Set.of(), Set.of(mockFollowerPartition), topicIds);
+        remoteLogManager.onLeadershipChange(Set.of(), Set.of(mockFollowerPartition));
 
         // Read the offset from the remote storage, since the local-log starts from offset 50L and the message with `timestamp` does not exist in the local log
         assertEquals(Optional.of(expectedRemoteResult), remoteLogManager.findOffsetByTimestamp(tp, timestamp, 0L, cache));
@@ -2556,10 +2523,10 @@ public class RemoteLogManagerTest {
     public void testStopPartitionsWithoutDeletion() throws RemoteStorageException {
         BiConsumer<TopicPartition, Throwable> errorHandler = (topicPartition, throwable) -> fail("shouldn't be called");
         Set<StopPartition> partitions = new HashSet<>();
-        partitions.add(new StopPartition(leaderTopicIdPartition.topicPartition(), true, false, false));
-        partitions.add(new StopPartition(followerTopicIdPartition.topicPartition(), true, false, false));
+        partitions.add(new StopPartition(leaderTopicIdPartition, true, false, false));
+        partitions.add(new StopPartition(followerTopicIdPartition, true, false, false));
         remoteLogManager.onLeadershipChange(Set.of(mockPartition(leaderTopicIdPartition)),
-                Set.of(mockPartition(followerTopicIdPartition)), topicIds);
+                Set.of(mockPartition(followerTopicIdPartition)));
         assertNotNull(remoteLogManager.leaderCopyTask(leaderTopicIdPartition));
         assertNotNull(remoteLogManager.leaderExpirationTask(leaderTopicIdPartition));
         assertNotNull(remoteLogManager.followerTask(followerTopicIdPartition));
@@ -2574,12 +2541,27 @@ public class RemoteLogManagerTest {
     }
 
     @Test
+    public void testStopPartitionsUsesProvidedTopicIdPartition() throws RemoteStorageException {
+        when(remoteLogMetadataManager.listRemoteLogSegments(leaderTopicIdPartition))
+            .thenReturn(Collections.emptyIterator());
+
+        remoteLogManager.stopPartitions(
+            Set.of(new StopPartition(leaderTopicIdPartition, true, true, true)),
+            (topicPartition, throwable) -> fail("shouldn't be called"));
+
+        verify(remoteLogMetadataManager, times(1)).listRemoteLogSegments(leaderTopicIdPartition);
+        verify(remoteLogMetadataManager, times(1)).onStopPartitions(Set.of(leaderTopicIdPartition));
+        verify(remoteStorageManager, never()).deleteLogSegmentData(any());
+        verify(remoteLogMetadataManager, never()).updateRemoteLogSegmentMetadata(any());
+    }
+
+    @Test
     public void testStopPartitionsWithDeletion() throws RemoteStorageException {
         BiConsumer<TopicPartition, Throwable> errorHandler =
                 (topicPartition, ex) -> fail("shouldn't be called: " + ex);
         Set<StopPartition> partitions = new HashSet<>();
-        partitions.add(new StopPartition(leaderTopicIdPartition.topicPartition(), true, true, true));
-        partitions.add(new StopPartition(followerTopicIdPartition.topicPartition(), true, true, true));
+        partitions.add(new StopPartition(leaderTopicIdPartition, true, true, true));
+        partitions.add(new StopPartition(followerTopicIdPartition, true, true, true));
 
         when(remoteLogMetadataManager.listRemoteLogSegments(eq(leaderTopicIdPartition)))
             .thenAnswer(invocation -> listRemoteLogSegmentMetadata(leaderTopicIdPartition, 5, 100, 1024, RemoteLogSegmentState.DELETE_SEGMENT_FINISHED).iterator());
@@ -2591,7 +2573,7 @@ public class RemoteLogManagerTest {
                 .thenReturn(dummyFuture);
 
         remoteLogManager.onLeadershipChange(Set.of(mockPartition(leaderTopicIdPartition)),
-                Set.of(mockPartition(followerTopicIdPartition)), topicIds);
+                Set.of(mockPartition(followerTopicIdPartition)));
         assertNotNull(remoteLogManager.leaderCopyTask(leaderTopicIdPartition));
         assertNotNull(remoteLogManager.leaderExpirationTask(leaderTopicIdPartition));
         assertNotNull(remoteLogManager.followerTask(followerTopicIdPartition));
@@ -3250,7 +3232,7 @@ public class RemoteLogManagerTest {
         verify(remoteStorageManager, never()).deleteLogSegmentData(metadataList.get(1));
 
         // test that the 2nd log segment will be deleted by the new leader
-        RemoteLogManager.RLMExpirationTask newLeaderTask = remoteLogManager.new RLMExpirationTask(followerTopicIdPartition);
+        RemoteLogManager.RLMExpirationTask newLeaderTask = remoteLogManager.new RLMExpirationTask(leaderTopicIdPartition);
 
         Iterator<RemoteLogSegmentMetadata> firstIterator = metadataList.iterator();
         firstIterator.next();
@@ -3259,9 +3241,9 @@ public class RemoteLogManagerTest {
         Iterator<RemoteLogSegmentMetadata> thirdIterator = metadataList.iterator();
         thirdIterator.next();
 
-        when(remoteLogMetadataManager.listRemoteLogSegments(followerTopicIdPartition))
+        when(remoteLogMetadataManager.listRemoteLogSegments(leaderTopicIdPartition))
                 .thenReturn(firstIterator);
-        when(remoteLogMetadataManager.listRemoteLogSegments(followerTopicIdPartition, 0))
+        when(remoteLogMetadataManager.listRemoteLogSegments(leaderTopicIdPartition, 0))
                 .thenReturn(secondIterator)
                 .thenReturn(thirdIterator);
 
@@ -4104,7 +4086,7 @@ public class RemoteLogManagerTest {
     public void testRLMShutdownDuringQuotaExceededScenario() throws Exception {
         setupRLMTask(true);
         remoteLogManager.onLeadershipChange(
-            Set.of(mockPartition(leaderTopicIdPartition)), Set.of(), topicIds);
+            Set.of(mockPartition(leaderTopicIdPartition)), Set.of());
         // Ensure the copy operation is waiting for quota to be available
         TestUtils.waitForCondition(() -> {
             verify(rlmCopyQuotaManager, atLeast(1)).getThrottleTimeMs();
@@ -4263,7 +4245,7 @@ public class RemoteLogManagerTest {
     @Test
     public void testTierLagResetsToZeroOnBecomingFollower() {
         remoteLogManager.onLeadershipChange(
-                Set.of(mockPartition(leaderTopicIdPartition)), Set.of(), topicIds);
+                Set.of(mockPartition(leaderTopicIdPartition)), Set.of());
         RemoteLogManager.RLMCopyTask rlmTask = (RemoteLogManager.RLMCopyTask) remoteLogManager.rlmCopyTask(leaderTopicIdPartition);
         assertNotNull(rlmTask);
         rlmTask.recordLagStats(1024, 2);
@@ -4271,7 +4253,7 @@ public class RemoteLogManagerTest {
         assertEquals(2, brokerTopicStats.topicStats(leaderTopicIdPartition.topic()).remoteCopyLagSegments());
         // The same node becomes follower now which was the previous leader
         remoteLogManager.onLeadershipChange(Set.of(),
-                Set.of(mockPartition(leaderTopicIdPartition)), topicIds);
+                Set.of(mockPartition(leaderTopicIdPartition)));
         assertEquals(0, brokerTopicStats.topicStats(leaderTopicIdPartition.topic()).remoteCopyLagBytes());
         assertEquals(0, brokerTopicStats.topicStats(leaderTopicIdPartition.topic()).remoteCopyLagSegments());
 
@@ -4284,7 +4266,7 @@ public class RemoteLogManagerTest {
     @Test
     public void testRemoteDeleteLagResetsToZeroOnBecomingFollower() {
         remoteLogManager.onLeadershipChange(
-                Set.of(mockPartition(leaderTopicIdPartition)), Set.of(), topicIds);
+                Set.of(mockPartition(leaderTopicIdPartition)), Set.of());
         RemoteLogManager.RLMExpirationTask rlmTask = remoteLogManager.rlmExpirationTask(leaderTopicIdPartition);
         assertNotNull(rlmTask);
         rlmTask.updateRemoteDeleteLagWith(2, 1024);
@@ -4292,7 +4274,7 @@ public class RemoteLogManagerTest {
         assertEquals(2, brokerTopicStats.topicStats(leaderTopicIdPartition.topic()).remoteDeleteLagSegments());
         // The same node becomes follower now which was the previous leader
         remoteLogManager.onLeadershipChange(Set.of(),
-                Set.of(mockPartition(leaderTopicIdPartition)), topicIds);
+                Set.of(mockPartition(leaderTopicIdPartition)));
         assertEquals(0, brokerTopicStats.topicStats(leaderTopicIdPartition.topic()).remoteDeleteLagBytes());
         assertEquals(0, brokerTopicStats.topicStats(leaderTopicIdPartition.topic()).remoteDeleteLagSegments());
 
@@ -4313,7 +4295,7 @@ public class RemoteLogManagerTest {
         when(mockLog.onlyLocalLogSegmentsCount()).thenReturn(1L);
 
         remoteLogManager.onLeadershipChange(
-                Set.of(mockPartition(leaderTopicIdPartition)), Set.of(), topicIds);
+                Set.of(mockPartition(leaderTopicIdPartition)), Set.of());
         RemoteLogManager.RLMCopyTask rlmTask = (RemoteLogManager.RLMCopyTask) remoteLogManager.rlmCopyTask(leaderTopicIdPartition);
         assertNotNull(rlmTask);
 
@@ -4332,7 +4314,7 @@ public class RemoteLogManagerTest {
         when(mockLog.onlyLocalLogSegmentsCount()).thenReturn(3L);
 
         remoteLogManager.onLeadershipChange(
-                Set.of(mockPartition(leaderTopicIdPartition)), Set.of(), topicIds);
+                Set.of(mockPartition(leaderTopicIdPartition)), Set.of());
         RemoteLogManager.RLMCopyTask rlmTask = (RemoteLogManager.RLMCopyTask) remoteLogManager.rlmCopyTask(leaderTopicIdPartition);
         assertNotNull(rlmTask);
 
@@ -4359,7 +4341,7 @@ public class RemoteLogManagerTest {
         when(mockLog.onlyLocalLogSegmentsCount()).thenReturn(0L);
 
         remoteLogManager.onLeadershipChange(
-                Set.of(mockPartition(leaderTopicIdPartition)), Set.of(), topicIds);
+                Set.of(mockPartition(leaderTopicIdPartition)), Set.of());
         RemoteLogManager.RLMCopyTask rlmTask = (RemoteLogManager.RLMCopyTask) remoteLogManager.rlmCopyTask(leaderTopicIdPartition);
         assertNotNull(rlmTask);
 
@@ -4406,7 +4388,7 @@ public class RemoteLogManagerTest {
             }
         }) {
             remoteLogManager.onLeadershipChange(
-                    Set.of(mockPartition(leaderTopicIdPartition)), Set.of(), topicIds);
+                    Set.of(mockPartition(leaderTopicIdPartition)), Set.of());
 
             long fetchOffset = 10;
             FetchRequest.PartitionData partitionData = new FetchRequest.PartitionData(
@@ -4468,9 +4450,7 @@ public class RemoteLogManagerTest {
                 });
         remoteLogManager.onLeadershipChange(
                 Set.of(mockPartition(leaderTopicIdPartition)),
-                Set.of(mockPartition(followerTopicIdPartition)),
-                topicIds
-        );
+                Set.of(mockPartition(followerTopicIdPartition)));
         assertNotNull(remoteLogManager.rlmCopyTask(leaderTopicIdPartition));
         assertNotNull(remoteLogManager.leaderExpirationTask(leaderTopicIdPartition));
         assertNotNull(remoteLogManager.followerTask(followerTopicIdPartition));
@@ -4485,18 +4465,6 @@ public class RemoteLogManagerTest {
         verifyNoMoreInteractions(remoteLogMetadataManager);
         verify(remoteStorageManager).configure(anyMap());
         verifyNoMoreInteractions(remoteStorageManager);
-    }
-
-    @Test
-    public void testIsPartitionReady() throws InterruptedException {
-        assertFalse(remoteLogManager.isPartitionReady(leaderTopicIdPartition.topicPartition()));
-        remoteLogManager.onLeadershipChange(
-                Set.of(mockPartition(leaderTopicIdPartition)),
-                Set.of(mockPartition(followerTopicIdPartition)),
-                topicIds
-        );
-        assertTrue(remoteLogManager.isPartitionReady(leaderTopicIdPartition.topicPartition()));
-        assertTrue(remoteLogManager.isPartitionReady(followerTopicIdPartition.topicPartition()));
     }
 
     @Test
@@ -4568,6 +4536,7 @@ public class RemoteLogManagerTest {
         TopicPartitionLog partition = mock(TopicPartitionLog.class);
         UnifiedLog log = mock(UnifiedLog.class);
         when(partition.topicPartition()).thenReturn(tp);
+        when(log.topicId()).thenReturn(Optional.of(topicIdPartition.topicId()));
         when(log.remoteLogEnabled()).thenReturn(true);
         when(partition.unifiedLog()).thenReturn(Optional.of(log));
         when(log.config()).thenReturn(new LogConfig(new Properties()));
