@@ -20,6 +20,7 @@ import org.apache.kafka.common.Node;
 import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.protocol.ApiMessage;
 
+import java.net.InetAddress;
 import java.util.Objects;
 
 public abstract class RaftRequest implements RaftMessage {
@@ -50,9 +51,11 @@ public abstract class RaftRequest implements RaftMessage {
     public static final class Inbound extends RaftRequest {
         private final short apiVersion;
         private final ListenerName listenerName;
+        private final InetAddress clientAddress;
 
         public Inbound(
             ListenerName listenerName,
+            InetAddress clientAddress,
             int correlationId,
             short apiVersion,
             ApiMessage data,
@@ -61,6 +64,7 @@ public abstract class RaftRequest implements RaftMessage {
             super(correlationId, data, createdTimeMs);
 
             this.listenerName = listenerName;
+            this.clientAddress = clientAddress;
             this.apiVersion = apiVersion;
         }
 
@@ -72,12 +76,17 @@ public abstract class RaftRequest implements RaftMessage {
             return listenerName;
         }
 
+        public InetAddress clientAddress() {
+            return clientAddress;
+        }
+
         @Override
         public String toString() {
             return String.format(
-                "InboundRequest(listenerName=%s, correlationId=%d, apiVersion=%d, data=%s, " +
+                "InboundRequest(listenerName=%s, clientAddress=%s, correlationId=%d, apiVersion=%d, data=%s, " +
                 "createdTimeMs=%d)",
                 listenerName,
+                clientAddress,
                 correlationId(),
                 apiVersion,
                 data(),

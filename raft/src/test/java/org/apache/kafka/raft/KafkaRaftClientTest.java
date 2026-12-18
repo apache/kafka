@@ -53,6 +53,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -4809,8 +4810,9 @@ class KafkaRaftClientTest {
     }
 
     static String clusterIdWarning(ApiKeys apiKey, String senderId, String requestClusterId, String localClusterId) {
-        return ("Rejected %s request from node %s with INCONSISTENT_CLUSTER_ID: request cluster ID \"%s\""
-            + " does not match local cluster ID \"%s\"").formatted(apiKey, senderId, requestClusterId, localClusterId);
+        return ("Rejected %s request from node %s (%s) with INCONSISTENT_CLUSTER_ID: request cluster ID \"%s\""
+            + " does not match local cluster ID \"%s\"").formatted(
+                apiKey, senderId, InetAddress.getLoopbackAddress().getHostAddress(), requestClusterId, localClusterId);
     }
 
     static ReplicaKey replicaKey(int id, boolean withDirectoryId) {

@@ -846,7 +846,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         VoteRequestData.PartitionData partitionRequest =
             request.topics().get(0).partitions().get(0);
 
-        if (!hasValidClusterId(ApiKeys.VOTE, request.clusterId(), partitionRequest.replicaId())) {
+        if (!hasValidClusterId(requestMetadata, request.clusterId(), partitionRequest.replicaId())) {
             return new VoteResponseData().setErrorCode(Errors.INCONSISTENT_CLUSTER_ID.code());
         }
 
@@ -1112,7 +1112,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         BeginQuorumEpochRequestData.PartitionData partitionRequest =
             request.topics().get(0).partitions().get(0);
 
-        if (!hasValidClusterId(ApiKeys.BEGIN_QUORUM_EPOCH, request.clusterId(), partitionRequest.leaderId())) {
+        if (!hasValidClusterId(requestMetadata, request.clusterId(), partitionRequest.leaderId())) {
             return new BeginQuorumEpochResponseData().setErrorCode(Errors.INCONSISTENT_CLUSTER_ID.code());
         }
 
@@ -1268,7 +1268,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         EndQuorumEpochRequestData.PartitionData partitionRequest =
             request.topics().get(0).partitions().get(0);
 
-        if (!hasValidClusterId(ApiKeys.END_QUORUM_EPOCH, request.clusterId(), partitionRequest.leaderId())) {
+        if (!hasValidClusterId(requestMetadata, request.clusterId(), partitionRequest.leaderId())) {
             return new EndQuorumEpochResponseData().setErrorCode(Errors.INCONSISTENT_CLUSTER_ID.code());
         }
 
@@ -1462,7 +1462,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         );
     }
 
-    private boolean hasValidClusterId(ApiKeys apiKey, String requestClusterId, int senderId) {
+    private boolean hasValidClusterId(RaftRequest.Inbound requestMetadata, String requestClusterId, int senderId) {
         // We don't enforce the cluster id if it is not provided.
         if (requestClusterId == null) {
             return true;
@@ -1470,9 +1470,11 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         if (clusterId.equals(requestClusterId)) {
             return true;
         }
+        ApiKeys apiKey = ApiKeys.forId(requestMetadata.data().apiKey());
         logger.warn(
-            "Rejected {} request from node {} with {}: request cluster ID \"{}\" does not match local cluster ID \"{}\"",
-            apiKey, senderId < 0 ? "unknown" : senderId, Errors.INCONSISTENT_CLUSTER_ID, requestClusterId, clusterId
+            "Rejected {} request from node {} ({}) with {}: request cluster ID \"{}\" does not match local cluster ID \"{}\"",
+            apiKey, senderId < 0 ? "unknown" : senderId, requestMetadata.clientAddress().getHostAddress(),
+            Errors.INCONSISTENT_CLUSTER_ID, requestClusterId, clusterId
         );
         return false;
     }
@@ -1499,7 +1501,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         FetchRequestData request = (FetchRequestData) requestMetadata.data();
 
         int replicaId = FetchRequest.replicaId(request);
-        if (!hasValidClusterId(ApiKeys.FETCH, request.clusterId(), replicaId)) {
+        if (!hasValidClusterId(requestMetadata, request.clusterId(), replicaId)) {
             return completedFuture(new FetchResponseData().setErrorCode(Errors.INCONSISTENT_CLUSTER_ID.code()));
         }
 
@@ -1935,7 +1937,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
     ) {
         FetchSnapshotRequestData data = (FetchSnapshotRequestData) requestMetadata.data();
 
-        if (!hasValidClusterId(ApiKeys.FETCH_SNAPSHOT, data.clusterId(), data.replicaId())) {
+        if (!hasValidClusterId(requestMetadata, data.clusterId(), data.replicaId())) {
             return new FetchSnapshotResponseData().setErrorCode(Errors.INCONSISTENT_CLUSTER_ID.code());
         }
 
@@ -2263,7 +2265,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
     ) {
         AddRaftVoterRequestData data = (AddRaftVoterRequestData) requestMetadata.data();
 
-        if (!hasValidClusterId(ApiKeys.ADD_RAFT_VOTER, data.clusterId(), UNKNOWN_SENDER_ID)) {
+        if (!hasValidClusterId(requestMetadata, data.clusterId(), UNKNOWN_SENDER_ID)) {
             return completedFuture(
                 new AddRaftVoterResponseData()
                     .setErrorCode(Errors.INCONSISTENT_CLUSTER_ID.code())
@@ -2420,7 +2422,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
     ) {
         RemoveRaftVoterRequestData data = (RemoveRaftVoterRequestData) requestMetadata.data();
 
-        if (!hasValidClusterId(ApiKeys.REMOVE_RAFT_VOTER, data.clusterId(), UNKNOWN_SENDER_ID)) {
+        if (!hasValidClusterId(requestMetadata, data.clusterId(), UNKNOWN_SENDER_ID)) {
             return completedFuture(
                 new RemoveRaftVoterResponseData()
                     .setErrorCode(Errors.INCONSISTENT_CLUSTER_ID.code())
@@ -2503,7 +2505,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
     ) {
         UpdateRaftVoterRequestData data = (UpdateRaftVoterRequestData) requestMetadata.data();
 
-        if (!hasValidClusterId(ApiKeys.UPDATE_RAFT_VOTER, data.clusterId(), data.voterId())) {
+        if (!hasValidClusterId(requestMetadata, data.clusterId(), data.voterId())) {
             return completedFuture(
                 RaftUtil.updateVoterResponse(
                     Errors.INCONSISTENT_CLUSTER_ID,

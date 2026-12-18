@@ -80,6 +80,7 @@ import org.mockito.Mockito;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -988,6 +989,7 @@ public final class RaftClientTestContext {
         ApiMessage versionedRequest = roundTripApiMessage(request, version);
         RaftRequest.Inbound inboundRequest = new RaftRequest.Inbound(
             channel.listenerName(),
+            InetAddress.getLoopbackAddress(),
             channel.newCorrelationId(),
             version,
             versionedRequest,
