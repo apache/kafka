@@ -18,6 +18,7 @@ package org.apache.kafka.coordinator.group.streams;
 
 import org.apache.kafka.common.errors.GroupIdNotFoundException;
 import org.apache.kafka.common.errors.NotCoordinatorException;
+import org.apache.kafka.common.errors.UnknownMemberIdException;
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopic;
 import org.apache.kafka.common.message.StreamsGroupHeartbeatResponseData;
 import org.apache.kafka.common.message.StreamsGroupTopologyDescriptionUpdateRequestData;
@@ -313,16 +314,18 @@ public class StreamsGroupTopologyDescriptionManagerTest {
     @Test
     public void testPushTopologyValidateFailureShortCircuitsBeforePluginCall() {
         MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
-        runtime.validateSetTopologyResult = CompletableFuture.failedFuture(new GroupIdNotFoundException("no such group"));
+        runtime.validateSetTopologyResult = CompletableFuture.failedFuture(new UnknownMemberIdException("Member fenced from the group."));
         StreamsGroupTopologyDescriptionManager manager = new StreamsGroupTopologyDescriptionManager(
             new LogContext(), Optional.of(new MockUnreachablePlugin()), new MockTime(), new GroupCoordinatorMetrics(), runtime);
+        manager.armBackoff("group", 5);
+        StreamsGroupTopologyDescriptionBackoff.Entry entryBeforePush = manager.backoff().entry("group");
 
         CompletableFuture<StreamsGroupTopologyDescriptionUpdateResponseData> result = manager.pushTopology(
             "group", "member", 5, new StreamsGroupTopologyDescriptionUpdateRequestData.TopologyDescription());
 
         CompletionException thrown = assertThrows(CompletionException.class, result::join);
-        assertInstanceOf(GroupIdNotFoundException.class, thrown.getCause());
-        assertFalse(manager.backoff().isActive("group", 5));
+        assertInstanceOf(UnknownMemberIdException.class, thrown.getCause());
+        assertSame(entryBeforePush, manager.backoff().entry("group"));
     }
 
     @Test
