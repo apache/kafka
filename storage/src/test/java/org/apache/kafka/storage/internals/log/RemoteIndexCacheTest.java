@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.storage.internals.log;
 
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicIdPartition;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
@@ -39,10 +40,12 @@ import org.mockito.invocation.InvocationOnMock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.PrintWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -1422,6 +1425,34 @@ public class RemoteIndexCacheTest {
             assertEquals(0, ttlCache.internalCache().estimatedSize(),
                     "Time-based eviction should remove all expired entries");
         }
+    }
+
+    @Test
+    public void testRemoteIndexFileSizeIsBounded() throws IOException, RemoteStorageException {
+        Path target = new File(logDir, "bounded-copy").toPath();
+        RemoteIndexCache.copyIndexFile(new ByteArrayInputStream(new byte[16]), target, "bounded-copy", 16);
+        assertEquals(16, Files.size(target));
+        assertThrows(IOException.class, () -> RemoteIndexCache.copyIndexFile(new ByteArrayInputStream(new byte[17]), target, "bounded-copy", 16));
+
+        when(rsm.fetchIndex(any(RemoteLogSegmentMetadata.class), any(IndexType.class))).thenAnswer(ans -> new InputStream() {
+            private boolean sent = false;
+
+            @Override
+            public int read() throws IOException {
+                if (sent)
+                    throw new IOException("Failed to read the remote index");
+                sent = true;
+                return 0;
+            }
+        });
+        assertThrows(KafkaException.class, () -> cache.getIndexEntry(rlsMetadata));
+        assertTrue(getIndexFileFromDisk(".tmp").isEmpty());
+
+        RemoteIndexCache.Entry largeEntry = mock(RemoteIndexCache.Entry.class);
+        when(largeEntry.entrySizeBytes()).thenReturn(4L * 1024 * 1024 * 1024);
+        cache.internalCache().put(Uuid.randomUuid(), largeEntry);
+        cache.internalCache().cleanUp();
+        assertEquals(0, cache.internalCache().estimatedSize());
     }
 
     static class FakeTicker implements com.github.benmanes.caffeine.cache.Ticker {
