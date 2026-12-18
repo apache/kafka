@@ -409,7 +409,7 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
 
     private final PositionsValidator positionsValidator;
     private AsyncPollEvent inflightPoll;
-    private ResetPollTimerEvent inflightResetPollTimer;
+    private ResetPollTimerEvent pendingResetPollTimer;
     private final WakeupTrigger wakeupTrigger = new WakeupTrigger();
     private final OffsetCommitCallbackInvoker offsetCommitCallbackInvoker;
     private final ConsumerRebalanceListenerInvoker rebalanceListenerInvoker;
@@ -1031,10 +1031,12 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
     }
 
     private boolean submitPollEvents(Timer timer) {
-        if (groupMetadata.get().isPresent() && (inflightResetPollTimer == null || inflightResetPollTimer.isComplete())) {
+        // The reset event is queued ahead of a new AsyncPollEvent, so the auto-commit check runs before
+        // positions are updated: allConsumed() only covers partitions with a valid position.
+        if (groupMetadata.get().isPresent() && (pendingResetPollTimer == null || pendingResetPollTimer.isComplete())) {
             ResetPollTimerEvent resetEvent = new ResetPollTimerEvent(time.milliseconds());
             applicationEventHandler.add(resetEvent);
-            inflightResetPollTimer = resetEvent;
+            pendingResetPollTimer = resetEvent;
         }
 
         if (inflightPoll == null) {
