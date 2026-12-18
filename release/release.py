@@ -43,6 +43,9 @@ release.py stage-docs [kafka-site-path]
   With no arguments this script assumes you have the Kafka repository and kafka-site repository checked out side-by-side, but
   you can specify a full path to the kafka-site repository if this is not the case.
 
+  Links to source files on the trunk branch of the GitHub repository (https://github.com/apache/kafka/blob/trunk/...)
+  are rewritten to point to the release branch (e.g. https://github.com/apache/kafka/blob/4.3/...).
+
 release.py release-email
 
   Generates the email content/template for sending release announcement email.
@@ -67,6 +70,7 @@ from runtime import (
     repo_dir,
 )
 import contributors
+import docs_links
 import git
 import gh_actions
 import gpg
@@ -155,6 +159,12 @@ def command_stage_docs():
     # The contents of the docs jar are site-docs/<docs dir>. We need to get rid of the site-docs prefix and dump everything
     # inside it into the docs version subdirectory in the kafka-site repo
     cmd("Extracting site-docs", f"tar xf {docs_tar} --strip-components 1", cwd=content_docs_path)
+
+    # The docs link to source files on GitHub using the trunk branch. Point them at the release branch instead, so the
+    # staged docs show the source code matching the release.
+    source_branch = docs_links.release_branch(gradle_version_override)
+    changed_files = docs_links.pin_source_links_in_dir(content_docs_path, source_branch)
+    print(f"Pinned GitHub source links to branch {source_branch} in {len(changed_files)} files under {content_docs_path}")
 
     # Images come bundled in the tar, but belong under static/<version>, not
     # content/en/<version>. Move them out after extraction.
