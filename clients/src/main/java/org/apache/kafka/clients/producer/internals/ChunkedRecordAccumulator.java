@@ -184,20 +184,20 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                 } else if (appendResult.needsNewBatch() && newBatch == null) {
                     // The open batch is done (e.g., full, closed) so start a new one, with chunks for this first
                     // record only (not a whole batch.size).
-                    int firstRecordSize = firstRecordSizeInBytes(topic, key, value, headers);
-                    int newBatchChunkBytes = newBatchChunkBytes(firstRecordSize);
+                    int estimatedSingleRecordBatchSize = estimateSingleRecordBatchSize(topic, key, value, headers);
+                    int newBatchAllocationSize = newBatchAllocationSize(estimatedSingleRecordBatchSize);
                     long remainingTimeToBlock = remainingTimeToBlockMs(deadlineMs);
                     log.trace("Allocating {} byte chunked buffer ({} byte chunks, first record size {} bytes) for topic {} partition {} with remaining timeout {}ms",
-                            newBatchChunkBytes, chunkedFree.poolableSize(), firstRecordSize, topic, effectivePartition, remainingTimeToBlock);
+                            newBatchAllocationSize, chunkedFree.poolableSize(), estimatedSingleRecordBatchSize, topic, effectivePartition, remainingTimeToBlock);
                     List<ByteBuffer> initialChunks;
                     try {
-                        initialChunks = chunkedFree.allocateChunks(newBatchChunkBytes, remainingTimeToBlock);
+                        initialChunks = chunkedFree.allocateChunks(newBatchAllocationSize, remainingTimeToBlock);
                     } finally {
                         nowMs = time.milliseconds();
                     }
                     newBatch = new NewBatchBuffer(new ChunkedByteBufferOutputStream(initialChunks,
                             chunkedFree, compression.type() != CompressionType.NONE),
-                            firstRecordSize);
+                            estimatedSingleRecordBatchSize);
                 }
 
                 synchronized (dq) {
@@ -282,10 +282,10 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
      * for data that compresses. This is only an estimate, so a compressor overshoot is absorbed by the
      * growable stream growing mid-write.
      * <p>
-     * This size determines the new batch's chunks (see {@link #newBatchChunkBytes}) and bounds its write limit
+     * This size determines the new batch's chunks (see {@link #newBatchAllocationSize}) and bounds its write limit
      * (see {@link #chunkedRecordsBuilder}).
      */
-    private int firstRecordSizeInBytes(String topic, byte[] key, byte[] value, Header[] headers) {
+    private int estimateSingleRecordBatchSize(String topic, byte[] key, byte[] value, Header[] headers) {
         int batchHeaderSize = AbstractRecords.recordBatchHeaderSizeInBytes(RecordBatch.CURRENT_MAGIC_VALUE, compression.type());
         int recordUpperBound = DefaultRecord.recordSizeUpperBound(Utils.wrapNullable(key), Utils.wrapNullable(value), headers);
         if (compression.type() == CompressionType.NONE)
@@ -296,7 +296,7 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
 
     /**
      * Bytes of chunk capacity to allocate for a new batch's first record (see the new-batch path in
-     * {@link #append}), given that record's size from {@link #firstRecordSizeInBytes}.
+     * {@link #append}), given that record's size from {@link #estimateSingleRecordBatchSize}.
      * <p>
      * Uncompressed, this is that size (the batch header plus the record's upper bound), which the bytes written
      * never exceed. An uncompressed batch's stream is not growable (see {@link NewBatchBuffer}), so its chunks
@@ -310,12 +310,12 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
      * request up to whole chunks and {@code buffer.memory} need not be a multiple of the chunk size, so the
      * cap is rounded down to whole chunks. The stream is growable, so the cap is safe.
      *
-     * @param firstRecordSize the first record's size from {@link #firstRecordSizeInBytes}
+     * @param estimatedSingleRecordBatchSize the first record's size from {@link #estimateSingleRecordBatchSize}
      */
-    private int newBatchChunkBytes(int firstRecordSize) {
+    private int newBatchAllocationSize(int estimatedSingleRecordBatchSize) {
         if (compression.type() == CompressionType.NONE)
-            return firstRecordSize;
-        return (int) Math.min(firstRecordSize, chunkedFree.chunkAlignedTotalMemory());
+            return estimatedSingleRecordBatchSize;
+        return (int) Math.min(estimatedSingleRecordBatchSize, chunkedFree.chunkAlignedTotalMemory());
     }
 
     /**
@@ -412,13 +412,14 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
     /**
      * Build a {@link MemoryRecordsBuilder} backed by the chunked stream.
      *
-     * @param bufferStream    the chunked stream backing the batch
-     * @param firstRecordSize the first record's size (see {@link #firstRecordSizeInBytes}). The builder's write limit,
-     *                        used by {@code hasRoomFor}/{@code isFull}, is the larger of this and {@code batch.size}
+     * @param bufferStream                   the chunked stream backing the batch
+     * @param estimatedSingleRecordBatchSize the first record's size (see {@link #estimateSingleRecordBatchSize}). The
+     *                                       builder's write limit, used by {@code hasRoomFor}/{@code isFull}, is the
+     *                                       larger of this and {@code batch.size}
      */
     private MemoryRecordsBuilder chunkedRecordsBuilder(ChunkedByteBufferOutputStream bufferStream,
-                                                       int firstRecordSize) {
-        int writeLimit = Math.max(batchSize, firstRecordSize);
+                                                       int estimatedSingleRecordBatchSize) {
+        int writeLimit = Math.max(batchSize, estimatedSingleRecordBatchSize);
         return new MemoryRecordsBuilder(bufferStream, RecordBatch.CURRENT_MAGIC_VALUE, compression,
                 TimestampType.CREATE_TIME, 0L, RecordBatch.NO_TIMESTAMP, RecordBatch.NO_PRODUCER_ID,
                 RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, false,
@@ -427,8 +428,8 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
 
     /**
      * A buffer stream allocated to back a new batch, with chunks sized for the batch's first record (see
-     * {@link #newBatchChunkBytes}), paired with {@code firstAppendSize}, that record's size from
-     * {@link #firstRecordSizeInBytes}. That size, not the chunk capacity, bounds the batch's write limit (see
+     * {@link #newBatchAllocationSize}), paired with {@code firstAppendSize}, that record's size from
+     * {@link #estimateSingleRecordBatchSize}. That size, not the chunk capacity, bounds the batch's write limit (see
      * {@link #chunkedRecordsBuilder}). The two are always set and cleared together in {@link #append},
      * including across retries.
      * <p>
