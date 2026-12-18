@@ -705,6 +705,26 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
 
   @ClusterTest(
     serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "bidirectional"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.GROUP_MAX_SIZE_CONFIG, value = "1")
+    )
+  )
+  def testNoDowngradeWhenStaticMemberIsReplacedAndGroupSizeExceedsGroupMaxSize(): Unit = {
+    testStaticMemberReplacementWithGroupMaxSize(expectDowngrade = false)
+  }
+
+  @ClusterTest(
+    serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "bidirectional"),
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.GROUP_MAX_SIZE_CONFIG, value = "2")
+    )
+  )
+  def testDowngradeWhenStaticMemberIsReplacedAndGroupSizeDoesNotExceedGroupMaxSize(): Unit = {
+    testStaticMemberReplacementWithGroupMaxSize(expectDowngrade = true)
+  }
+
+  @ClusterTest(
+    serverProperties = Array(
       new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "disabled")
     )
   )
@@ -1200,9 +1220,9 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
    *
    * No generation has completed, so like a new group, the upgraded group starts with an empty target
    * assignment at epoch 1 and no member gets epoch 0, which is reserved for joining members. The
-   * classic group is rebalancing, so the upgraded group epoch is bumped to 2. Neither the join nor
-   * the resolution of the regex bumps the group epoch. No protocol has been selected yet, so the
-   * classic members take their subscriptions from their first protocol.
+   * classic group is rebalancing, so the upgraded group epoch is bumped to 2. The join does not bump
+   * the group epoch, but the first resolution of the regex does. No protocol has been selected yet,
+   * so the classic members take their subscriptions from their first protocol.
    *
    * @see testUpgradeFromClassicGroupAtGenerationZero
    * @see GroupMetadataManagerTest#testConsumerGroupHeartbeatWithClassicGroupAtGenerationZeroFromNewMemberWithEmptyResolvedRegex()
@@ -1259,18 +1279,17 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
     )
     assertEquals(if (isConsumerAssignorOffloadEnabled) 1 else 2, response.memberEpoch)
 
-    // When assignor offload is enabled, the initial assignment is available in a later heartbeat.
-    if (isConsumerAssignorOffloadEnabled) {
-      TestUtils.waitUntilTrue(() => {
-        response = consumerGroupHeartbeat(
-          groupId = groupId,
-          memberId = memberId2,
-          memberEpoch = response.memberEpoch,
-          expectedError = Errors.NONE
-        )
-        response.memberEpoch > 1
-      }, msg = s"Did not receive initial assignment. Last response $response.")
-    }
+    // Wait for the first regex resolution and reconcile to the new epoch, even when no topics match.
+    TestUtils.waitUntilTrue(() => {
+      response = consumerGroupHeartbeat(
+        groupId = groupId,
+        memberId = memberId2,
+        memberEpoch = response.memberEpoch,
+        topicPartitions = List.empty,
+        expectedError = Errors.NONE
+      )
+      response.memberEpoch == 3
+    }, msg = s"Could not reconcile after the initial regex resolution. Last response $response.")
 
     // The pending join request of the classic member is asked to rejoin.
     assertEquals(Errors.REBALANCE_IN_PROGRESS.code, Await.result(joinFuture1, Duration.Inf).errorCode)
@@ -1759,6 +1778,112 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
         typesFilter = List(Group.GroupType.CONSUMER.toString)
       )
     )
+  }
+
+  /**
+   * The test method checks the following scenario:
+   * 1. Creating a classic group with member 1.
+   * 2. Static member 2 using consumer protocol joins. The group is upgraded and has two members.
+   * 3. A static member using classic protocol joins with the instance id of member 2 and replaces it.
+   *    All the members use classic protocol. The group is downgraded unless it has more members
+   *    than group.max.size.
+   *
+   * @param expectDowngrade A boolean indicating whether group.max.size allows the group to be downgraded.
+   */
+  private def testStaticMemberReplacementWithGroupMaxSize(expectDowngrade: Boolean): Unit = {
+    // Creates the __consumer_offsets topics because it won't be created automatically
+    // in this test because it does not use FindCoordinator API.
+    createOffsetsTopic()
+
+    // Create the topic.
+    createTopic(
+      topic = "foo",
+      numPartitions = 3
+    )
+
+    val groupId = "grp"
+    val instanceId = "instance-id"
+
+    // Classic member 1 joins the classic group.
+    val (memberId1, _) = joinDynamicConsumerGroupWithOldProtocol(
+      groupId = groupId,
+      metadata = metadata(List.empty),
+      assignment = assignment(List(0, 1, 2))
+    )
+
+    // Static member 2 using the consumer protocol joins. The group is upgraded to a consumer group,
+    // which is not limited by group.max.size, and has two members.
+    val memberId2 = Uuid.randomUuid.toString
+    var consumerGroupHeartbeatResponse = consumerGroupHeartbeat(
+      groupId = groupId,
+      memberId = memberId2,
+      instanceId = instanceId,
+      rebalanceTimeoutMs = 5 * 60 * 1000,
+      subscribedTopicNames = List("foo"),
+      topicPartitions = List.empty,
+      expectedError = Errors.NONE
+    )
+
+    // When assignor offload is enabled, the initial assignment is available in a later heartbeat.
+    if (isConsumerAssignorOffloadEnabled) {
+      TestUtils.waitUntilTrue(() => {
+        consumerGroupHeartbeatResponse = consumerGroupHeartbeat(
+          groupId = groupId,
+          memberId = memberId2,
+          memberEpoch = consumerGroupHeartbeatResponse.memberEpoch,
+          instanceId = instanceId,
+          expectedError = Errors.NONE
+        )
+        consumerGroupHeartbeatResponse.memberEpoch > 1
+      }, msg = s"Did not receive initial assignment. Last response $consumerGroupHeartbeatResponse.")
+    }
+
+    // Static member clients don't send explicit leave request when they are shutdown for
+    // downgrade, so member 2 is replaced by a new static member joining with old protocol
+    // and the same instance id.
+    val joinGroupResponseData = sendJoinRequest(
+      groupId = groupId,
+      groupInstanceId = instanceId,
+      metadata = metadata(List.empty)
+    )
+    assertEquals(Errors.NONE.code, joinGroupResponseData.errorCode)
+    val memberId3 = joinGroupResponseData.memberId
+
+    // The group is downgraded to a classic group unless it has more members than group.max.size.
+    assertEquals(
+      List(
+        new ListGroupsResponseData.ListedGroup()
+          .setGroupId(groupId)
+          .setProtocolType("consumer")
+          .setGroupState(
+            if (expectDowngrade)
+              ClassicGroupState.STABLE.toString
+            else
+              ConsumerGroupState.RECONCILING.toString
+          )
+          .setGroupType(
+            if (expectDowngrade)
+              Group.GroupType.CLASSIC.toString
+            else
+              Group.GroupType.CONSUMER.toString
+          )
+      ),
+      listGroups(
+        statesFilter = List.empty,
+        typesFilter = List.empty
+      )
+    )
+
+    if (!expectDowngrade) {
+      // Member 2 has been replaced by member 3, so all the members use the classic protocol,
+      // i.e. their member type is 0.
+      assertEquals(
+        Map(memberId1 -> 0.toByte, memberId3 -> 0.toByte),
+        consumerGroupDescribe(List(groupId)).head.members.asScala.map { member =>
+          member.memberId -> member.memberType
+        }.toMap
+      )
+    }
   }
 
   /**

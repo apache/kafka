@@ -997,7 +997,7 @@ public class RequestResponseTest {
     @Test
     public void testApiVersionResponseParsingFallback() {
         for (short version : API_VERSIONS.allVersions()) {
-            ByteBufferAccessor readable = defaultApiVersionsResponse().serialize((short) 0);
+            ByteBufferAccessor readable = defaultApiVersionsResponse().serialize(ApiVersionsRequest.FALLBACK_VERSION);
             ApiVersionsResponse response = ApiVersionsResponse.parse(readable, version);
             assertEquals(Errors.NONE.code(), response.data().errorCode());
         }
@@ -1599,14 +1599,14 @@ public class RequestResponseTest {
     private ShareAcknowledgeRequest createShareAcknowledgeRequest(short version) {
         ShareAcknowledgeRequestData data = new ShareAcknowledgeRequestData()
                 .setMemberId(Uuid.randomUuid().toString())
-                .setTopics(new ShareAcknowledgeRequestData.AcknowledgeTopicCollection(List.of(new ShareAcknowledgeRequestData.AcknowledgeTopic()
+                .setTopics(List.of(new ShareAcknowledgeRequestData.AcknowledgeTopic()
                         .setTopicId(Uuid.randomUuid())
-                        .setPartitions(new ShareAcknowledgeRequestData.AcknowledgePartitionCollection(List.of(new ShareAcknowledgeRequestData.AcknowledgePartition()
+                        .setPartitions(List.of(new ShareAcknowledgeRequestData.AcknowledgePartition()
                                 .setPartitionIndex(0)
                                 .setAcknowledgementBatches(singletonList(new ShareAcknowledgeRequestData.AcknowledgementBatch()
                                         .setFirstOffset(0)
                                         .setLastOffset(0)
-                                        .setAcknowledgeTypes(Collections.singletonList((byte) 0))))))))));
+                                        .setAcknowledgeTypes(Collections.singletonList((byte) 0))))))));
         return new ShareAcknowledgeRequest.Builder(data).build(version);
     }
 
@@ -1668,7 +1668,7 @@ public class RequestResponseTest {
                                 .setCurrentLeaderEpoch(1)))))
                 .setMaxBytes(1000)
                 .setReplicaId(2);
-        return new FetchSnapshotRequest.Builder(data).build(version);
+        return new FetchSnapshotRequest.Builder(data, true).build(version);
     }
 
     private FetchSnapshotResponse createFetchSnapshotResponse() {
@@ -1764,7 +1764,7 @@ public class RequestResponseTest {
                                 .setPartitionIndex(2)
                                 .setPreferredSuccessors(asList(0, 1, 2))))
                         .setTopicName("topic1")));
-        return new EndQuorumEpochRequest.Builder(data).build(version);
+        return new EndQuorumEpochRequest.Builder(data, true).build(version);
     }
 
     private EndQuorumEpochResponse createEndQuorumEpochResponse(short version) {
@@ -1797,7 +1797,7 @@ public class RequestResponseTest {
                                 .setLeaderEpoch(0)
                                 .setLeaderId(1)
                                 .setPartitionIndex(2)))));
-        return new BeginQuorumEpochRequest.Builder(data).build(version);
+        return new BeginQuorumEpochRequest.Builder(data, true).build(version);
     }
 
     private BeginQuorumEpochResponse createBeginQuorumEpochResponse(short version) {
@@ -1838,7 +1838,7 @@ public class RequestResponseTest {
                 .setTopics(singletonList(new VoteRequestData.TopicData()
                         .setPartitions(singletonList(partitionData))
                         .setTopicName("topic1")));
-        return new VoteRequest.Builder(data).build(version);
+        return new VoteRequest.Builder(data, true).build(version);
     }
 
     private VoteResponse createVoteResponse(short version) {
@@ -3011,7 +3011,7 @@ public class RequestResponseTest {
     private WriteTxnMarkersRequest createWriteTxnMarkersRequest(short version) {
         List<TopicPartition> partitions = singletonList(new TopicPartition("topic", 73));
         WriteTxnMarkersRequest.TxnMarkerEntry txnMarkerEntry = new WriteTxnMarkersRequest.TxnMarkerEntry(21L, (short) 42, 73, TransactionResult.ABORT, partitions, (short) 0);
-        return new WriteTxnMarkersRequest.Builder(singletonList(txnMarkerEntry)).build(version);
+        return new WriteTxnMarkersRequest.Builder(singletonList(txnMarkerEntry), ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(version)).build(version);
     }
 
     private WriteTxnMarkersResponse createWriteTxnMarkersResponse() {
@@ -3701,7 +3701,7 @@ public class RequestResponseTest {
                 .setCurrentMetadataOffset(1)
                 .setWantFence(false)
                 .setWantShutDown(false);
-        return new BrokerHeartbeatRequest.Builder(data).build(v);
+        return new BrokerHeartbeatRequest.Builder(data, true).build(v);
     }
 
     private BrokerHeartbeatResponse createBrokerHeartbeatResponse() {
@@ -3724,7 +3724,7 @@ public class RequestResponseTest {
                 .setIncarnationId(Uuid.randomUuid())
                 .setLogDirs(singletonList(Uuid.fromString("qaJjNJ05Q36kEgeTBDcj0Q")))
                 .setPreviousBrokerEpoch(123L);
-        return new BrokerRegistrationRequest.Builder(data).build(v);
+        return new BrokerRegistrationRequest.Builder(data, true).build(v);
     }
 
     private BrokerRegistrationResponse createBrokerRegistrationResponse() {

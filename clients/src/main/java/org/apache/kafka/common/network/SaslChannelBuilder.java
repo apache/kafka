@@ -20,7 +20,6 @@ import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.SaslConfigs;
-import org.apache.kafka.common.config.SslConfigs;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
 import org.apache.kafka.common.memory.MemoryPool;
 import org.apache.kafka.common.requests.ApiVersionsResponse;
@@ -99,6 +98,7 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
 
     private SslFactory sslFactory;
     private Map<String, ?> configs;
+    private volatile SslTransportLayer.Limits limits;
     private KerberosShortNamer kerberosShortNamer;
 
     public SaslChannelBuilder(ConnectionMode connectionMode,
@@ -177,6 +177,7 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
                     maybeAddNativeGssapiCredentials(subject);
             }
             if (this.securityProtocol == SecurityProtocol.SASL_SSL) {
+                this.limits = SslTransportLayer.Limits.fromConfigs(connectionMode, configs);
                 // Disable SSL client authentication as we are using SASL authentication
                 this.sslFactory = new SslFactory(connectionMode, sslClientAuthOverride, isInterBrokerListener);
                 this.sslFactory.configure(configs);
@@ -189,23 +190,26 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
 
     @Override
     public Set<String> reconfigurableConfigs() {
-        return securityProtocol == SecurityProtocol.SASL_SSL ? SslConfigs.RECONFIGURABLE_CONFIGS : Set.of();
+        return securityProtocol == SecurityProtocol.SASL_SSL ? SslChannelBuilder.RECONFIGURABLE_CONFIGS : Set.of();
     }
 
     @Override
     public void validateReconfiguration(Map<String, ?> configs) throws ConfigException {
-        if (this.securityProtocol == SecurityProtocol.SASL_SSL)
+        if (this.securityProtocol == SecurityProtocol.SASL_SSL) {
             try {
                 sslFactory.validateReconfiguration(configs);
             } catch (IllegalStateException e) {
                 throw new ConfigException("SASL reconfiguration failed due to " + e);
             }
+        }
     }
 
     @Override
     public void reconfigure(Map<String, ?> configs) {
-        if (this.securityProtocol == SecurityProtocol.SASL_SSL)
+        if (this.securityProtocol == SecurityProtocol.SASL_SSL) {
             sslFactory.reconfigure(configs);
+            this.limits = SslTransportLayer.Limits.fromConfigs(connectionMode, configs);
+        }
     }
 
     @Override
@@ -266,9 +270,8 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
     protected TransportLayer buildTransportLayer(String id, SelectionKey key, SocketChannel socketChannel,
                                                  ChannelMetadataRegistry metadataRegistry) throws IOException {
         if (this.securityProtocol == SecurityProtocol.SASL_SSL) {
-            return SslTransportLayer.create(id, key,
-                sslFactory.createSslEngine(socketChannel.socket()),
-                metadataRegistry);
+            return SslTransportLayer.create(id, key, sslFactory.createSslEngine(socketChannel.socket()),
+                metadataRegistry, limits);
         } else {
             return new PlaintextTransportLayer(key);
         }
