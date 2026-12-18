@@ -1669,7 +1669,7 @@ public class RequestResponseTest {
                                 .setCurrentLeaderEpoch(1)))))
                 .setMaxBytes(1000)
                 .setReplicaId(2);
-        return new FetchSnapshotRequest.Builder(data).build(version);
+        return new FetchSnapshotRequest.Builder(data, true).build(version);
     }
 
     private FetchSnapshotResponse createFetchSnapshotResponse() {
@@ -1765,7 +1765,7 @@ public class RequestResponseTest {
                                 .setPartitionIndex(2)
                                 .setPreferredSuccessors(asList(0, 1, 2))))
                         .setTopicName("topic1")));
-        return new EndQuorumEpochRequest.Builder(data).build(version);
+        return new EndQuorumEpochRequest.Builder(data, true).build(version);
     }
 
     private EndQuorumEpochResponse createEndQuorumEpochResponse(short version) {
@@ -1798,7 +1798,7 @@ public class RequestResponseTest {
                                 .setLeaderEpoch(0)
                                 .setLeaderId(1)
                                 .setPartitionIndex(2)))));
-        return new BeginQuorumEpochRequest.Builder(data).build(version);
+        return new BeginQuorumEpochRequest.Builder(data, true).build(version);
     }
 
     private BeginQuorumEpochResponse createBeginQuorumEpochResponse(short version) {
@@ -1839,7 +1839,7 @@ public class RequestResponseTest {
                 .setTopics(singletonList(new VoteRequestData.TopicData()
                         .setPartitions(singletonList(partitionData))
                         .setTopicName("topic1")));
-        return new VoteRequest.Builder(data).build(version);
+        return new VoteRequest.Builder(data, true).build(version);
     }
 
     private VoteResponse createVoteResponse(short version) {

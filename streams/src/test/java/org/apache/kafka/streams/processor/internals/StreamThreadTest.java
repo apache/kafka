@@ -66,6 +66,7 @@ import org.apache.kafka.streams.CloseOptions;
 import org.apache.kafka.streams.GroupProtocol;
 import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.StreamsConfig.InternalConfig;
+import org.apache.kafka.streams.TaskMetadata;
 import org.apache.kafka.streams.ThreadMetadata;
 import org.apache.kafka.streams.errors.LogAndContinueExceptionHandler;
 import org.apache.kafka.streams.errors.MissingSourceTopicException;
@@ -2832,6 +2833,36 @@ public class StreamThreadTest {
         assertTrue(producer.transactionCommitted());
         assertFalse(producer.closed());
         assertEquals(1, thread.readOnlyActiveTasks().size());
+    }
+
+    @Test
+    public void shouldReportEndOffsetOfPartitionInsteadOfLastPolledOffset() {
+        internalTopologyBuilder.addSource(null, "source1", null, null, null, topic1);
+        thread = createStreamThread(CLIENT_ID, false);
+
+        thread.setState(StreamThread.State.STARTING);
+        thread.taskManager().init();
+        thread.setState(StreamThread.State.PARTITIONS_REVOKED);
+
+        final Set<TopicPartition> assignedPartitions = Collections.singleton(t1p1);
+        thread.taskManager().handleAssignment(Collections.singletonMap(task1, assignedPartitions), emptyMap());
+
+        final MockConsumer<byte[], byte[]> mockConsumer = (MockConsumer<byte[], byte[]>) thread.mainConsumer();
+        mockConsumer.assign(assignedPartitions);
+        mockConsumer.updateBeginningOffsets(Collections.singletonMap(t1p1, 0L));
+        mockConsumer.updateEndOffsets(Collections.singletonMap(t1p1, 10L));
+        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions, rebalanceConsumer);
+        runOnce(false);
+
+        // the poll returns the record at offset 0 only, so the consumer position is 1 and its lag is 9
+        addRecord(mockConsumer, 0L);
+        runOnce(false);
+
+        final TaskMetadata taskMetadata = thread.threadMetadata().activeTasks().stream()
+            .filter(metadata -> metadata.taskId().equals(task1))
+            .findFirst()
+            .orElseThrow();
+        assertEquals(10L, taskMetadata.endOffsets().get(t1p1));
     }
 
     @ParameterizedTest

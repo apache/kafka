@@ -34,6 +34,11 @@ public class AddRaftVoterRequest extends AbstractRequest {
             this.data = data;
         }
 
+        public Builder(AddRaftVoterRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.ADD_RAFT_VOTER, enableUnstableLastVersion);
+            this.data = data;
+        }
+
         @Override
         public AddRaftVoterRequest build(short version) {
             if (version < 2 && data.voterDirectoryId().equals(Uuid.ZERO_UUID)) {
