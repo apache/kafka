@@ -22,7 +22,6 @@ import org.apache.kafka.clients.consumer.CloseOptions;
 import org.apache.kafka.clients.consumer.CloseOptions.GroupMembershipOperation;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
-import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.InvalidOffsetException;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
@@ -85,11 +84,11 @@ import org.slf4j.LoggerFactory;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -1576,13 +1575,7 @@ public class StreamThread extends Thread implements ProcessingThread {
 
         final int numRecords = records.count();
 
-        for (final TopicPartition topicPartition: records.partitions()) {
-            records
-                .records(topicPartition)
-                .stream()
-                .max(Comparator.comparing(ConsumerRecord::offset))
-                .ifPresent(t -> taskManager.updateTaskEndMetadata(topicPartition, t.offset()));
-        }
+        updateTaskEndOffsets(records);
 
         log.debug("Main Consumer poll completed in {} ms and fetched {} records from partitions {}",
             pollLatency, numRecords, records.partitions());
@@ -1613,6 +1606,23 @@ public class StreamThread extends Thread implements ProcessingThread {
             }
         }
         return pollLatency;
+    }
+
+    /**
+     * Sets the end offset of each partition in {@link ConsumerRecords#nextOffsets()} to its next offset plus the main
+     * consumer's current lag: the high watermark, or the last stable offset under read_committed, of the partition's
+     * latest fetch response. The next offset can pass the last returned record, as control records and aborted
+     * transactions are skipped. {@link Consumer#position(TopicPartition)} is not usable here: it blocks while the
+     * position is validated after a leader change, and throws if that validation times out.
+     */
+    private void updateTaskEndOffsets(final ConsumerRecords<byte[], byte[]> records) {
+        for (final Map.Entry<TopicPartition, OffsetAndMetadata> nextOffset : records.nextOffsets().entrySet()) {
+            final TopicPartition partition = nextOffset.getKey();
+            final OptionalLong lag = mainConsumer.currentLag(partition);
+            if (lag.isPresent()) {
+                taskManager.updateTaskEndMetadata(partition, nextOffset.getValue().offset() + lag.getAsLong());
+            }
+        }
     }
 
     /**
