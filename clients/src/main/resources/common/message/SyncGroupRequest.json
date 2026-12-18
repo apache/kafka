@@ -27,11 +27,15 @@
   // Starting from version 5, the client sends the Protocol Type and the Protocol Name
   // to the broker (KIP-559). The broker will reject the request if they are inconsistent
   // with the Type and Name known by the broker.
-  "validVersions": "0-5",
+  //
+  // Version 6 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-6",
   "flexibleVersions": "4+",
   "headerVersions": {
     "0-3": "1",
-    "4+": "2"
+    "4-5": "2",
+    "6+": "3"
   },
   "fields": [
     { "name": "GroupId", "type": "string", "versions": "0+", "entityType": "groupId",

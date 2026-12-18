@@ -18,11 +18,14 @@
   "type": "request",
   "listeners": ["broker"],
   "name": "MetadataRequest",
-  "validVersions": "0-13",
+  // Version 14 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-14",
   "flexibleVersions": "9+",
   "headerVersions": {
     "0-8": "1",
-    "9+": "2"
+    "9-13": "2",
+    "14+": "3"
   },
   "fields": [
     // In version 0, an empty array indicates "request metadata for all topics."  In version 1 and

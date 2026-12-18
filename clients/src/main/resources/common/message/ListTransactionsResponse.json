@@ -20,7 +20,8 @@
   // Version 1 is the same as version 0 (KIP-994).
 
   // This API can return InvalidRegularExpression (KIP-1152).
-  "validVersions": "0-2",
+  // Version 3 is the same as version 2 (KIP-1313).
+  "validVersions": "0-3",
   "flexibleVersions": "0+",
   "headerVersions": {
     "0+": "1"

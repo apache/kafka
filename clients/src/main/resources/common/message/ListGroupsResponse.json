@@ -29,7 +29,9 @@
   // Version 5 adds the GroupType field (KIP-848).
   //
   // Version 6 is the same as version 5 (KIP-1388).
-  "validVersions": "0-6",
+  //
+  // Version 7 is the same as version 6 (KIP-1313).
+  "validVersions": "0-7",
   "flexibleVersions": "3+",
   "headerVersions": {
     "0-2": "0",

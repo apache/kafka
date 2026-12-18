@@ -18,12 +18,15 @@
   "type": "request",
   "listeners": ["broker", "controller"],
   "name": "AlterClientQuotasRequest",
-  "validVersions": "0-1",
+  // Version 2 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-2",
   // Version 1 enables flexible versions.
   "flexibleVersions": "1+",
   "headerVersions": {
     "0": "1",
-    "1+": "2"
+    "1": "2",
+    "2+": "3"
   },
   "fields": [
     { "name": "Entries", "type": "[]EntryData", "versions": "0+",

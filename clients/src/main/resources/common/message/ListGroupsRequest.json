@@ -27,11 +27,15 @@
   // Version 5 adds the TypesFilter field (KIP-848).
   //
   // Version 6 adds the RequireCommittedOffsets field (KIP-1388).
-  "validVersions": "0-6",
+  //
+  // Version 7 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-7",
   "flexibleVersions": "3+",
   "headerVersions": {
     "0-2": "1",
-    "3+": "2"
+    "3-6": "2",
+    "7+": "3"
   },
   "fields": [
     { "name": "StatesFilter", "type": "[]string", "versions": "4+",

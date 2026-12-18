@@ -17,7 +17,8 @@
   "type": "response",
   "name": "DescribeClientQuotasResponse",
   // Version 1 enables flexible versions.
-  "validVersions": "0-1",
+  // Version 2 is the same as version 1 (KIP-1313).
+  "validVersions": "0-2",
   "flexibleVersions": "1+",
   "headerVersions": {
     "0": "0",

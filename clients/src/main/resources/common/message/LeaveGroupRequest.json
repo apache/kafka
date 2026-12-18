@@ -25,11 +25,15 @@
   // Version 4 is the first flexible version.
   //
   // Version 5 adds the Reason field (KIP-800).
-  "validVersions": "0-5",
+  //
+  // Version 6 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-6",
   "flexibleVersions": "4+",
   "headerVersions": {
     "0-3": "1",
-    "4+": "2"
+    "4-5": "2",
+    "6+": "3"
   },
   "fields": [
     { "name": "GroupId", "type": "string", "versions": "0+", "entityType": "groupId",

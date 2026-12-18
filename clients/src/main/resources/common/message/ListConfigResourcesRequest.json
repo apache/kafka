@@ -20,10 +20,13 @@
   "name": "ListConfigResourcesRequest",
   // Version 0 is used as ListClientMetricsResourcesRequest which only lists client metrics resources.
   // Version 1 adds ResourceTypes field (KIP-1142). If there is no specified ResourceTypes, it should return all configuration resources.
-  "validVersions": "0-1",
+  // Version 2 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-2",
   "flexibleVersions": "0+",
   "headerVersions": {
-    "0+": "2"
+    "0-1": "2",
+    "2+": "3"
   },
   "fields": [
     { "name": "ResourceTypes", "type": "[]int8", "versions": "1+",
