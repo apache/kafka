@@ -41,4 +41,14 @@ public class NoOpAssignmentRefiner implements AssignmentRefiner {
     ) {
         return targetAssignment;
     }
+
+    @Override
+    public boolean isAffectedByTaskOffsetsChange(
+        MemberTaskOffsets previous,
+        MemberTaskOffsets current,
+        long acceptableRecoveryLag
+    ) {
+        // The no-op refiner returns the target assignment and does not read the task offsets.
+        return false;
+    }
 }

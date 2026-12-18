@@ -250,6 +250,86 @@ public class AssignmentRefinerTest {
     }
 
     // ---------------------------------------------------------------------------------------------------------------
+    // isAffectedByTaskOffsetsChange
+    // ---------------------------------------------------------------------------------------------------------------
+
+    @Test
+    public void shouldNotBeAffectedWhenNoTaskCatchesUpOrFallsBehind() {
+        final AssignmentRefinerImpl refiner = new AssignmentRefinerImpl();
+
+        assertFalse(refiner.isAffectedByTaskOffsetsChange(
+            offsets(1000L, 1500L),
+            offsets(1100L, 1700L),
+            ACCEPTABLE_RECOVERY_LAG
+        ));
+        assertFalse(refiner.isAffectedByTaskOffsetsChange(
+            offsets(1000L, 1050L),
+            offsets(1100L, 1150L),
+            ACCEPTABLE_RECOVERY_LAG
+        ));
+    }
+
+    @Test
+    public void shouldNotBeAffectedWhenOnlyTheEndOffsetWasReported() {
+        assertFalse(new AssignmentRefinerImpl().isAffectedByTaskOffsetsChange(
+            new MemberTaskOffsets(Map.of(), Map.of(STATEFUL, Map.of(0, 1000L))),
+            new MemberTaskOffsets(Map.of(), Map.of(STATEFUL, Map.of(0, 2000L))),
+            ACCEPTABLE_RECOVERY_LAG
+        ));
+    }
+
+    @Test
+    public void shouldBeAffectedWhenATaskCatchesUpOrFallsBehind() {
+        final AssignmentRefinerImpl refiner = new AssignmentRefinerImpl();
+
+        assertTrue(refiner.isAffectedByTaskOffsetsChange(
+            offsets(1000L, 1500L),
+            offsets(1450L, 1500L),
+            ACCEPTABLE_RECOVERY_LAG
+        ));
+        assertTrue(refiner.isAffectedByTaskOffsetsChange(
+            offsets(1000L, 1050L),
+            offsets(1000L, 1500L),
+            ACCEPTABLE_RECOVERY_LAG
+        ));
+    }
+
+    @Test
+    public void shouldBeAffectedWhenATaskStartsToRestore() {
+        assertTrue(new AssignmentRefinerImpl().isAffectedByTaskOffsetsChange(
+            offsets(0L, 1500L),
+            offsets(10L, 1500L),
+            ACCEPTABLE_RECOVERY_LAG
+        ));
+    }
+
+    @Test
+    public void shouldBeAffectedWhenATaskOffsetIsAddedOrRemoved() {
+        final AssignmentRefinerImpl refiner = new AssignmentRefinerImpl();
+
+        // With an offset of 0, the task is restoring but has restored nothing and is not caught up.
+        assertTrue(refiner.isAffectedByTaskOffsetsChange(
+            MemberTaskOffsets.EMPTY,
+            offsets(0L, 1500L),
+            ACCEPTABLE_RECOVERY_LAG
+        ));
+        assertTrue(refiner.isAffectedByTaskOffsetsChange(
+            offsets(0L, 1500L),
+            MemberTaskOffsets.EMPTY,
+            ACCEPTABLE_RECOVERY_LAG
+        ));
+    }
+
+    @Test
+    public void noOpRefinerShouldNotBeAffectedByTaskOffsets() {
+        assertFalse(new NoOpAssignmentRefiner().isAffectedByTaskOffsetsChange(
+            MemberTaskOffsets.EMPTY,
+            offsets(1000L, 1500L),
+            ACCEPTABLE_RECOVERY_LAG
+        ));
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
     // misplacedTasks
     // ---------------------------------------------------------------------------------------------------------------
 

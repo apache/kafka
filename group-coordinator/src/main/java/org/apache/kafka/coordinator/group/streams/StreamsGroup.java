@@ -304,7 +304,8 @@ public class StreamsGroup implements Group {
 
     /**
      * The number of changes to the inputs of the {@link AssignmentRefiner} that the group holds: the members, the
-     * target assignment, the configured topology, the task offsets and the heartbeat versions.
+     * target assignment, the configured topology, the task offsets and the heartbeat versions. A change to the
+     * task offsets counts only if it can change the intermediate assignment.
      * <p>
      * Unlike {@link #refinedAssignment} it is not kept in a timeline container. The task offsets and the heartbeat
      * versions are not rolled back when a write fails, so a number that was rolled back could match an intermediate
@@ -701,12 +702,16 @@ public class StreamsGroup implements Group {
     /**
      * Updates the latest per-task changelog offsets reported by a member. These are transient and not persisted.
      *
-     * @param memberId        The member ID.
-     * @param memberOffsets   The reported task offsets and end-offsets.
+     * @param memberId           The member ID.
+     * @param memberOffsets      The reported task offsets and end-offsets.
+     * @param affectsRefinement  Whether the reported task offsets can change the intermediate assignment that the
+     *                           {@link AssignmentRefiner} derives.
      */
-    public void updateTaskOffsets(String memberId, MemberTaskOffsets memberOffsets) {
+    public void updateTaskOffsets(String memberId, MemberTaskOffsets memberOffsets, boolean affectsRefinement) {
         taskOffsets.put(memberId, memberOffsets);
-        refinerInputsVersion++;
+        if (affectsRefinement) {
+            refinerInputsVersion++;
+        }
     }
 
     /**

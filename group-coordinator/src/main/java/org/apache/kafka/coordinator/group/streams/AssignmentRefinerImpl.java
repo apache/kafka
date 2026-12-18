@@ -110,6 +110,48 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
     }
 
     /**
+     * Returns {@code true} if, for some task, {@link #isRestoring}, {@link #hasRestoredSomething} or
+     * {@link #isCaughtUp} gives a different result for the previous and for the current task offsets. These three
+     * results are all that the refiner derives from a member's task offsets.
+     */
+    @Override
+    public boolean isAffectedByTaskOffsetsChange(
+        final MemberTaskOffsets previous,
+        final MemberTaskOffsets current,
+        final long acceptableRecoveryLag
+    ) {
+        // For a task without an offset all three results are false, so only the tasks with an offset in the previous
+        // or in the current task offsets are compared.
+        return differForAnyTask(current.taskOffsets(), previous, current, acceptableRecoveryLag)
+            || differForAnyTask(previous.taskOffsets(), previous, current, acceptableRecoveryLag);
+    }
+
+    /**
+     * Returns {@code true} if, for some task with an offset in {@code offsets}, {@link #isRestoring},
+     * {@link #hasRestoredSomething} or {@link #isCaughtUp} gives a different result for the previous and for the
+     * current task offsets.
+     */
+    private static boolean differForAnyTask(
+        final Map<String, Map<Integer, Long>> offsets,
+        final MemberTaskOffsets previous,
+        final MemberTaskOffsets current,
+        final long acceptableRecoveryLag
+    ) {
+        for (final Map.Entry<String, Map<Integer, Long>> subtopologyOffsets : offsets.entrySet()) {
+            final String subtopologyId = subtopologyOffsets.getKey();
+            for (final Integer partitionId : subtopologyOffsets.getValue().keySet()) {
+                final TaskId task = new TaskId(subtopologyId, partitionId);
+                if (isRestoring(previous, task) != isRestoring(current, task)
+                    || hasRestoredSomething(previous, task) != hasRestoredSomething(current, task)
+                    || isCaughtUp(previous, task, acceptableRecoveryLag) != isCaughtUp(current, task, acceptableRecoveryLag)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
      * Returns the stateful active tasks which are not held by their target owner yet.
      *
      * @param members
