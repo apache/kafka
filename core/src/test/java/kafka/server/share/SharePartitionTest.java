@@ -10358,10 +10358,10 @@ public class SharePartitionTest {
     }
 
     @Test
-    public void testFetchAckTypeMapForBatch() {
+    public void testValidateAckTypesForBatch() {
         ShareAcknowledgementBatch batch = mock(ShareAcknowledgementBatch.class);
         when(batch.acknowledgeTypes()).thenReturn(List.of((byte) -1));
-        assertThrows(IllegalArgumentException.class, () -> SharePartition.fetchAckTypeMapForBatch(batch));
+        assertThrows(IllegalArgumentException.class, () -> SharePartition.validateAckTypesForBatch(batch));
     }
 
     @Test

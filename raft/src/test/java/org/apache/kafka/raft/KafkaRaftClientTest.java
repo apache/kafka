@@ -2493,7 +2493,7 @@ class KafkaRaftClientTest {
 
         // Now we will advance the high watermark with a follower fetch request.
         FetchRequestData fetchRequestData = context.fetchRequest(epoch, otherNodeKey, 1L, epoch, 0);
-        FetchRequestData request = new FetchRequest.SimpleBuilder(fetchRequestData).build(version).data();
+        FetchRequestData request = new FetchRequest.SimpleBuilder(fetchRequestData, true).build(version).data();
         assertEquals((version < 15) ? otherNodeId : -1, fetchRequestData.replicaId());
         assertEquals((version < 15) ? -1 : otherNodeId, fetchRequestData.replicaState().replicaId());
         context.deliverRequest(request, version);

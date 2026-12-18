@@ -32,6 +32,11 @@ public class RemoveRaftVoterRequest extends AbstractRequest {
             this.data = data;
         }
 
+        public Builder(RemoveRaftVoterRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.REMOVE_RAFT_VOTER, enableUnstableLastVersion);
+            this.data = data;
+        }
+
         @Override
         public RemoveRaftVoterRequest build(short version) {
             return new RemoveRaftVoterRequest(data, version);
