@@ -555,6 +555,7 @@ org.apache.kafka.streams.integration.TaskAssignorIntegrationTest:
 org.apache.kafka.streams.integration.TaskMetadataIntegrationTest:
 - shouldReportCorrectCommittedOffsetInformation
 - shouldReportCorrectEndOffsetInformation
+- shouldReportEndOffsetPastTransactionMarker
 org.apache.kafka.streams.integration.TimeWindowedKStreamIntegrationTest:
 - shouldAggregateWindowedWithGrace
 - shouldAggregateWindowedWithNoGrace

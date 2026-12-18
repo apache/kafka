@@ -101,6 +101,7 @@ org.apache.kafka.raft.FollowerStateTest:
 org.apache.kafka.raft.KafkaNetworkChannelTest:
 - testFetchRequestDowngrade
 - testInboundResponseRequiresSource
+- testLatestRequestVersionsFollowEnableUnstableLastVersion
 - testOutboundRequestRequiresDestination
 - testSendAndDisconnect
 - testSendAndFailAuthentication

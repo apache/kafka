@@ -1321,8 +1321,8 @@ org.apache.kafka.clients.consumer.internals.AsyncKafkaConsumerTest:
 - testGroupMetadataAfterCreationWithGroupIdIsNotNull
 - testGroupMetadataAfterCreationWithGroupIdIsNotNullAndGroupInstanceIdSet
 - testGroupMetadataAfterCreationWithGroupIdIsNull
-- testGroupMetadataGenerationIsResetWhenMemberEpochIsEmpty
 - testGroupMetadataIsResetAfterUnsubscribe
+- testGroupMetadataKeepsLastGenerationWhenMemberEpochIsEmpty
 - testGroupMetadataUpdate
 - testGroupRemoteAssignorInClassicProtocol
 - testGroupRemoteAssignorUnusedIfGroupIdUndefined
