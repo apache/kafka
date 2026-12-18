@@ -134,9 +134,14 @@ public abstract class AbstractStickyAssignor extends AbstractPartitionAssignor {
                                           Map<String, Subscription> subscriptions,
                                           Map<String, List<TopicPartition>> consumerToOwnedPartitions,
                                           Set<TopicPartition> partitionsWithMultiplePreviousOwners) {
-        boolean isAllSubscriptionsEqual = true;
+        if (subscriptions.isEmpty()) {
+            return true;
+        }
 
-        Set<String> subscribedTopics = new HashSet<>();
+        boolean allSubscriptionsEqual = true;
+
+        // subscription used as reference for comparison. Pick the first one (even if empty), all others will compare against it.
+        Set<String> subscribedTopics = new HashSet<>(subscriptions.values().iterator().next().topics());
 
         // keep track of all previously owned partitions so we can invalidate them if invalid input is
         // detected, eg two consumers somehow claiming the same partition in the same/current generation
@@ -146,12 +151,10 @@ public abstract class AbstractStickyAssignor extends AbstractPartitionAssignor {
             final String consumer = subscriptionEntry.getKey();
             final Subscription subscription = subscriptionEntry.getValue();
 
-            // initialize the subscribed topics set if this is the first subscription
-            if (subscribedTopics.isEmpty()) {
-                subscribedTopics.addAll(subscription.topics());
-            } else if (isAllSubscriptionsEqual && !(subscription.topics().size() == subscribedTopics.size()
-                && subscribedTopics.containsAll(subscription.topics()))) {
-                isAllSubscriptionsEqual = false;
+            if (allSubscriptionsEqual
+                    && !(subscription.topics().size() == subscribedTopics.size()
+                    && subscribedTopics.containsAll(subscription.topics()))) {
+                allSubscriptionsEqual = false;
             }
 
             MemberData memberData = memberData(subscription);
@@ -161,8 +164,8 @@ public abstract class AbstractStickyAssignor extends AbstractPartitionAssignor {
             List<TopicPartition> ownedPartitions = new ArrayList<>();
             consumerToOwnedPartitions.put(consumer, ownedPartitions);
 
-            // the member has a valid generation, so we can consider its owned partitions if it has the highest
-            // generation amongst
+            // a partition claimed by several members goes to the newest generation, as older claims are stale;
+            // a tie is invalid input, so no one keeps it
             for (final TopicPartition tp : memberData.partitions) {
                 if (allTopics.contains(tp.topic())) {
                     String otherConsumer = allPreviousPartitionsToOwner.get(tp);
@@ -207,7 +210,7 @@ public abstract class AbstractStickyAssignor extends AbstractPartitionAssignor {
                 }
             }
         }
-        return isAllSubscriptionsEqual;
+        return allSubscriptionsEqual;
     }
 
     public boolean isSticky() {

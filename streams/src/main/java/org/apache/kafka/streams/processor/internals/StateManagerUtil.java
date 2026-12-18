@@ -47,6 +47,7 @@ import static org.apache.kafka.streams.state.internals.RecordConverters.identity
 import static org.apache.kafka.streams.state.internals.RecordConverters.rawValueToHeadersValue;
 import static org.apache.kafka.streams.state.internals.RecordConverters.rawValueToSessionHeadersValue;
 import static org.apache.kafka.streams.state.internals.RecordConverters.rawValueToTimestampedValue;
+import static org.apache.kafka.streams.state.internals.RecordConverters.rawValueToVersionedHeadersValue;
 import static org.apache.kafka.streams.state.internals.WrappedStateStore.isHeadersAware;
 import static org.apache.kafka.streams.state.internals.WrappedStateStore.isTimestamped;
 import static org.apache.kafka.streams.state.internals.WrappedStateStore.isVersioned;
@@ -100,6 +101,9 @@ final class StateManagerUtil {
         if (isHeadersAware(store)) {
             if (store instanceof SessionStore) {
                 return rawValueToSessionHeadersValue();
+            }
+            if (isVersioned(store)) {
+                return rawValueToVersionedHeadersValue();
             }
             return rawValueToHeadersValue();
         } else if (isTimestamped(store) && !isVersioned(store)) {
@@ -241,12 +245,11 @@ final class StateManagerUtil {
     }
 
     /**
-     *  Parse the task directory name (of the form topicGroupId_partition) and construct the TaskId with the
-     *  optional namedTopology (may be null)
+     *  Parse the task directory name (of the form topicGroupId_partition) and construct the TaskId
      *
      *  @throws TaskIdFormatException if the taskIdStr is not a valid {@link TaskId}
      */
-    static TaskId parseTaskDirectoryName(final String taskIdStr, final String namedTopology) {
+    static TaskId parseTaskDirectoryName(final String taskIdStr) {
         final int index = taskIdStr.indexOf('_');
         if (index <= 0 || index + 1 >= taskIdStr.length()) {
             throw new TaskIdFormatException(taskIdStr);
@@ -256,7 +259,7 @@ final class StateManagerUtil {
             final int topicGroupId = Integer.parseInt(taskIdStr.substring(0, index));
             final int partition = Integer.parseInt(taskIdStr.substring(index + 1));
 
-            return new TaskId(topicGroupId, partition, namedTopology);
+            return new TaskId(topicGroupId, partition);
         } catch (final Exception e) {
             throw new TaskIdFormatException(taskIdStr, e);
         }
