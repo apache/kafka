@@ -512,11 +512,7 @@ public class StreamsGroupCommand {
         Map<TopicPartition, OffsetAndMetadata> getCommittedOffsets(StreamsGroupDescription description) {
             try {
                 var groupId = description.groupId();
-                var sourceTopics = description.subtopologies().stream()
-                    .flatMap(subtopology -> Stream.concat(
-                        subtopology.sourceTopics().stream(),
-                        subtopology.repartitionSourceTopics().keySet().stream()))
-                    .collect(Collectors.toSet());
+                var sourceTopics = sourceAndRepartitionTopics(description);
 
                 var allTopicPartitions = adminClient.listStreamsGroupOffsets(
                     Map.of(groupId, new ListStreamsGroupOffsetsSpec()),
@@ -557,6 +553,14 @@ public class StreamsGroupCommand {
         private static Set<String> inputTopics(StreamsGroupDescription description) {
             return description.subtopologies().stream()
                 .flatMap(subtopology -> subtopology.sourceTopics().stream())
+                .collect(Collectors.toSet());
+        }
+
+        private static Set<String> sourceAndRepartitionTopics(StreamsGroupDescription description) {
+            return description.subtopologies().stream()
+                .flatMap(subtopology -> Stream.concat(
+                    subtopology.sourceTopics().stream(),
+                    subtopology.repartitionSourceTopics().keySet().stream()))
                 .collect(Collectors.toSet());
         }
 
@@ -1095,7 +1099,7 @@ public class StreamsGroupCommand {
                 List<TopicPartition> partitions = groupOffsetsResetter.parseTopicPartitionsToReset(topics);
                 groupOffsetsResetter.checkAllTopicPartitionsValid(partitions);
                 if (description.isPresent()) {
-                    Set<String> sourceTopics = inputTopics(description.get());
+                    Set<String> sourceTopics = sourceAndRepartitionTopics(description.get());
                     if (partitions.stream().anyMatch(partition -> !sourceTopics.contains(partition.topic()))) {
                         printError("One or more topics are not part of the group '" + groupId + "'.", Optional.empty());
                         return List.of();

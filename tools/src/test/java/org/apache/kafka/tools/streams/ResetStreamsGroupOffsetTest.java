@@ -585,6 +585,37 @@ public class ResetStreamsGroupOffsetTest {
     }
 
     @ClusterTest
+    public void testResetExplicitRepartitionTopic(ClusterInstance cluster) throws Exception {
+        String appId = generateRandomAppId();
+        produceConsumeShutdown(cluster, appId, generateRandomTopic(), generateRandomTopic(), RECORD_TOTAL * 4L);
+
+        try (Admin admin = cluster.admin()) {
+            String topic = getInternalTopics(admin, appId).stream()
+                .filter(name -> name.endsWith("-repartition"))
+                .findFirst().orElseThrow();
+            Map<TopicPartition, Long> original = committedOffsets(admin, List.of(topic), appId);
+            TopicPartition partition = original.keySet().iterator().next();
+            // Leave room to shift forward without reaching the log end, even if Streams purged the consumed records.
+            StreamsGroupCommandTestUtils.produce(cluster, topic, Optional.of(partition.partition()),
+                List.of(new KeyValueTimestamp<>("key", "first", 0), new KeyValueTimestamp<>("key", "second", 1)));
+
+            String[] args = {"--bootstrap-server", cluster.bootstrapServers(), "--reset-offsets", "--group", appId, "--input-topic"};
+            String selectedPartition = topic + ":" + partition.partition();
+            Map<TopicPartition, Long> expected = new HashMap<>(original);
+            expected.put(partition, original.get(partition) + 1);
+            assertEquals(0, StreamsGroupCommand.execute(addTo(args, selectedPartition, "--shift-by", "1", "--execute")));
+            assertEquals(expected, committedOffsets(admin, List.of(topic), appId));
+            resetOffsetsAndAssert(admin, addTo(args, topic, "--to-current", "--dry-run"),
+                appId, List.of(topic), expected, expected);
+
+            admin.deleteStreamsGroupOffsets(appId, Set.of(partition)).all().get();
+            long target = expected.remove(partition);
+            resetOffsetsAndAssert(admin, addTo(args, selectedPartition, "--to-offset", Long.toString(target), "--dry-run"),
+                appId, List.of(topic), Map.of(partition, target), expected);
+        }
+    }
+
+    @ClusterTest
     public void testResetOffset(ClusterInstance cluster) throws Exception {
         final String appId = generateRandomAppId();
         final String topic1 = generateRandomTopic();
