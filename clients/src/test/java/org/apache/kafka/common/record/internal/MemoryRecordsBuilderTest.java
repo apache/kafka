@@ -22,7 +22,6 @@ import org.apache.kafka.common.message.LeaderChangeMessage.Voter;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.BufferSupplier;
-import org.apache.kafka.common.utils.internals.ByteBufferOutputStream;
 import org.apache.kafka.common.utils.internals.CloseableIterator;
 import org.apache.kafka.common.utils.internals.SingleByteBufferOutputStream;
 import org.apache.kafka.test.TestUtils;
@@ -600,7 +599,7 @@ public class MemoryRecordsBuilderTest {
         long deleteHorizon = 100;
         int payloadLen = 1024 * 1024;
         ByteBuffer buffer = ByteBuffer.allocate(payloadLen * 2);
-        ByteBufferOutputStream byteBufferOutputStream = new SingleByteBufferOutputStream(buffer);
+        SingleByteBufferOutputStream byteBufferOutputStream = new SingleByteBufferOutputStream(buffer);
         MemoryRecordsBuilder builder = new MemoryRecordsBuilder(byteBufferOutputStream, args.magic, args.compression,
                 TimestampType.CREATE_TIME, 0L, 0L, RecordBatch.NO_PRODUCER_ID,
                 RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, false,
@@ -622,6 +621,32 @@ public class MemoryRecordsBuilderTest {
         record = recordIterator.next();
         assertEquals(150L, record.timestamp());
         recordIterator.close();
+    }
+
+    @Test
+    public void testChecksumIsValidForHeapAndDirectBuffersAtAnOffset() {
+        int bufferOffset = 15;
+        ByteBuffer heapBuffer = ByteBuffer.allocate(512);
+        heapBuffer.position(bufferOffset);
+        ByteBuffer directBuffer = ByteBuffer.allocateDirect(512);
+        directBuffer.position(bufferOffset);
+
+        MemoryRecords heapRecords = buildV2Records(heapBuffer);
+        MemoryRecords directRecords = buildV2Records(directBuffer);
+
+        heapRecords.batches().iterator().next().ensureValid();
+        directRecords.batches().iterator().next().ensureValid();
+        assertEquals(heapRecords.buffer(), directRecords.buffer());
+    }
+
+    private static MemoryRecords buildV2Records(ByteBuffer buffer) {
+        MemoryRecordsBuilder builder = new MemoryRecordsBuilder(buffer, MAGIC_VALUE_V2, Compression.NONE,
+                TimestampType.CREATE_TIME, 0L, 0L, RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_EPOCH,
+                RecordBatch.NO_SEQUENCE, false, false, RecordBatch.NO_PARTITION_LEADER_EPOCH, buffer.capacity());
+        builder.append(10L, "a".getBytes(), "1".getBytes());
+        builder.append(11L, "b".getBytes(), "2".getBytes());
+        builder.append(12L, "c".getBytes(), "3".getBytes());
+        return builder.build();
     }
 
     private static class V2MemoryRecordsBuilderArgumentsProvider implements ArgumentsProvider {

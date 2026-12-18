@@ -36,7 +36,6 @@ import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.record.internal.RecordVersion;
 import org.apache.kafka.common.record.internal.SimpleRecord;
 import org.apache.kafka.common.utils.Time;
-import org.apache.kafka.common.utils.internals.ByteBufferOutputStream;
 import org.apache.kafka.common.utils.internals.PrimitiveRef;
 import org.apache.kafka.common.utils.internals.SingleByteBufferOutputStream;
 import org.apache.kafka.server.common.RequestLocal;
@@ -1721,7 +1720,7 @@ public class LogValidatorTest {
     // Writes the records by hand because MemoryRecordsBuilder rejects non-increasing offsets. The header is
     // self-consistent (lastOffsetDelta == count - 1, valid CRC), so only the per-record deltas are malformed.
     private static MemoryRecords createRecordsWithOffsetDeltas(Compression compression, int... offsetDeltas) throws IOException {
-        ByteBufferOutputStream bufferStream = new SingleByteBufferOutputStream(512);
+        SingleByteBufferOutputStream bufferStream = new SingleByteBufferOutputStream(512);
         bufferStream.position(DefaultRecordBatch.RECORD_BATCH_OVERHEAD);
         try (DataOutputStream out = new DataOutputStream(compression.wrapForOutput(bufferStream, RecordBatch.MAGIC_VALUE_V2))) {
             for (int i = 0; i < offsetDeltas.length; i++)
