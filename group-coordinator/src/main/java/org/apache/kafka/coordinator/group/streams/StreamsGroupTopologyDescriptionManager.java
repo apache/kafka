@@ -265,7 +265,7 @@ public class StreamsGroupTopologyDescriptionManager implements AutoCloseable {
      * from the supplier releases the flag before propagating so the next tick can run.
      */
     // Visible for testing.
-    public void runOnce(Supplier<CompletableFuture<?>> cycleSupplier) {
+    void runOnce(Supplier<CompletableFuture<?>> cycleSupplier) {
         if (!cycleInFlight.compareAndSet(false, true)) {
             log.warn("Topology-description cleanup cycle skipped: previous cycle is still in flight.");
             return;
@@ -539,7 +539,7 @@ public class StreamsGroupTopologyDescriptionManager implements AutoCloseable {
      * Arm or extend the back-off window for a group at the given topology epoch.
      * Delegates to {@link StreamsGroupTopologyDescriptionBackoff#armOrExtend}.
      */
-    public void armBackoff(String groupId, int topologyEpoch) {
+    void armBackoff(String groupId, int topologyEpoch) {
         backoff.armOrExtend(groupId, topologyEpoch);
     }
 
