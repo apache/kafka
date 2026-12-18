@@ -774,6 +774,9 @@ class RequestQuotaTest extends BaseRequestTest {
         case ApiKeys.DELETE_SHARE_GROUP_OFFSETS =>
           new DeleteShareGroupOffsetsRequest.Builder(new DeleteShareGroupOffsetsRequestData())
 
+        case ApiKeys.PAUSE_MIRROR_TOPICS =>
+          new PauseMirrorTopicsRequest.Builder(new PauseMirrorTopicsRequestData().setMirrorName("mirror-a"), true)
+
         case _ =>
           throw new IllegalArgumentException("Unsupported API key " + apiKey)
     }

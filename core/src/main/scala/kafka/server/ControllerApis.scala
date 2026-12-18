@@ -54,7 +54,7 @@ import org.apache.kafka.metadata.{BrokerHeartbeatReply, BrokerRegistrationReply,
 import org.apache.kafka.network.Request
 import org.apache.kafka.raft.RaftManager
 import org.apache.kafka.security.DelegationTokenManager
-import org.apache.kafka.server.{ApiVersionManager, AuthHelper, EnvelopeUtils, ProcessRole}
+import org.apache.kafka.server.{ApiVersionManager, AuthHelper, EnvelopeUtils, MirrorApis, ProcessRole}
 import org.apache.kafka.server.authorizer.Authorizer
 import org.apache.kafka.server.common.{ApiMessageAndVersion, RequestLocal}
 import org.apache.kafka.server.logger.RuntimeLoggerManager
@@ -86,6 +86,7 @@ class ControllerApis(
   val requestHelper = new RequestHandlerHelper(requestChannel, quotas, time)
   val runtimeLoggerManager = new RuntimeLoggerManager(config.nodeId, logger.underlying)
   private val aclApis = new AclApis(authHelper, authorizerPlugin, requestHelper, ProcessRole.ControllerRole, config)
+  private val mirrorApis = new MirrorApis(authHelper, () => apiVersionManager.features, ProcessRole.ControllerRole, config.nodeId)
 
   def isClosed: Boolean = aclApis.isClosed
 
@@ -128,6 +129,7 @@ class ControllerApis(
         case ApiKeys.DELETE_ACLS => aclApis.handleDeleteAcls(request)
         case ApiKeys.ELECT_LEADERS => handleElectLeaders(request)
         case ApiKeys.UPDATE_FEATURES => handleUpdateFeatures(request)
+        case ApiKeys.PAUSE_MIRROR_TOPICS => handlePauseMirrorTopics(request)
         case ApiKeys.DESCRIBE_CLUSTER => handleDescribeCluster(request)
         case ApiKeys.CONTROLLER_REGISTRATION => handleControllerRegistration(request)
         case ApiKeys.ASSIGN_REPLICAS_TO_DIRS => handleAssignReplicasToDirs(request)
@@ -1078,6 +1080,31 @@ class ControllerApis(
           })
         }
       }
+  }
+
+  def handlePauseMirrorTopics(request: Request): CompletableFuture[Unit] = {
+    val data = request.body(classOf[PauseMirrorTopicsRequest]).data
+    mirrorApis.authorizeMirrorRequest(request, ALTER, data.mirrorName)
+    val notImplemented = new ApiError(UNSUPPORTED_VERSION, "PauseMirrorTopics is not implemented yet.")
+    val responseData = new PauseMirrorTopicsResponseData()
+    Option(data.topics).foreach { topics =>
+      val authorizedTopics = mirrorApis.authorizedTopics(request, topics,
+        (topic: PauseMirrorTopicsRequestData.TopicMetadata) => topic.topicName)
+      topics.forEach { topic =>
+        val error = if (authorizedTopics.contains(topic.topicName)) notImplemented
+                    else new ApiError(TOPIC_AUTHORIZATION_FAILED)
+        responseData.topics.add(new PauseMirrorTopicsResponseData.TopicResult()
+          .setTopicName(topic.topicName)
+          .setErrorCode(error.error.code)
+          .setErrorMessage(error.message))
+      }
+    }
+    if (responseData.topics.isEmpty) {
+      throw notImplemented.exception
+    }
+    requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
+      new PauseMirrorTopicsResponse(responseData.setThrottleTimeMs(requestThrottleMs)))
+    CompletableFuture.completedFuture[Unit](())
   }
 
   def handleUpdateFeatures(request: Request): CompletableFuture[Unit] = {
