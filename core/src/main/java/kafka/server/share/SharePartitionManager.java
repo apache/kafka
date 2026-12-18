@@ -648,7 +648,7 @@ public class SharePartitionManager implements AutoCloseable {
                 ShareSessionKey key = shareSessionKey(groupId, memberId);
                 ShareSession shareSession = cache.get(key);
                 if (shareSession == null) {
-                    log.debug("Share session error for {}: no such share session found", key);
+                    log.info("Share session error for {}: no such share session found", key);
                     throw Errors.SHARE_SESSION_NOT_FOUND.exception();
                 }
                 throwIfSessionNotOwnedByConnection(shareSession, clientConnectionId);
