@@ -5838,8 +5838,28 @@ public class GroupMetadataManagerTest {
         assertFalse(offsetMetadataManager.cleanupExpiredOffsets(groupId, records));
         assertEquals(List.of(), records);
 
+        // A member joins and leaves again later, so the retention starts again from the second time.
+        groupContext.sleep(30_000);
+        groupContext.consumerGroupHeartbeat(
+            new ConsumerGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId)
+                .setMemberEpoch(0)
+                .setRebalanceTimeoutMs(90000)
+                .setSubscribedTopicNames(List.of("foo"))
+                .setTopicPartitions(List.of()));
+        groupContext.consumerGroupHeartbeat(
+            new ConsumerGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId)
+                .setMemberEpoch(LEAVE_GROUP_MEMBER_EPOCH));
+        assertEquals(ConsumerGroup.ConsumerGroupState.EMPTY, groupContext.consumerGroupState(groupId));
+        groupContext.sleep(40_000);
+        assertFalse(offsetMetadataManager.cleanupExpiredOffsets(groupId, records));
+        assertEquals(List.of(), records);
+
         // The offset expires once the retention has passed since the group became empty.
-        groupContext.sleep(60_000);
+        groupContext.sleep(20_000);
         assertTrue(offsetMetadataManager.cleanupExpiredOffsets(groupId, records));
         assertEquals(List.of(GroupCoordinatorRecordHelpers.newOffsetCommitTombstoneRecord(groupId, "foo", 0)), records);
     }
@@ -5851,7 +5871,9 @@ public class GroupMetadataManagerTest {
         OffsetAndMetadata offset = new OffsetAndMetadata(100L, OptionalInt.empty(), "", 1000L, OptionalLong.empty(), Uuid.ZERO_UUID);
 
         // A coordinator that loads an empty group gets the time it became empty from the record.
-        context.replay(GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 10, 0, 5000L));
+        GroupCoordinatorRecordSerde serde = new GroupCoordinatorRecordSerde();
+        CoordinatorRecord record = GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 10, 0, 5000L);
+        context.replay(serde.deserialize(ByteBuffer.wrap(serde.serializeKey(record)), ByteBuffer.wrap(serde.serializeValue(record))));
         OffsetExpirationConditionImpl condition = (OffsetExpirationConditionImpl)
             context.groupMetadataManager.consumerGroup(groupId).offsetExpirationCondition().get();
         assertEquals(5000L, condition.baseTimestamp().apply(offset));
