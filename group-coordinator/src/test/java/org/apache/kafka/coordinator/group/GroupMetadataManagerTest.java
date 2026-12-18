@@ -23854,7 +23854,7 @@ public class GroupMetadataManagerTest {
                 memberA, mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks(subtopology1, 0, 1, 2)),
                 memberB, mkTasksTuple(TaskRole.WARMUP, TaskAssignmentTestUtil.mkTasks(subtopology1, 2))
             ),
-            group.refinedAssignment(group.assignmentEpoch())
+            group.refinedAssignment(group.assignmentEpoch(), group.targetAssignment())
         );
     }
 
@@ -23945,7 +23945,7 @@ public class GroupMetadataManagerTest {
                 memberB, mkTasksTuple(TaskRole.STANDBY, TaskAssignmentTestUtil.mkTasks(subtopology1, 0)),
                 memberC, TasksTuple.EMPTY
             ),
-            group.refinedAssignment(group.assignmentEpoch())
+            group.refinedAssignment(group.assignmentEpoch(), group.targetAssignment())
         );
     }
 

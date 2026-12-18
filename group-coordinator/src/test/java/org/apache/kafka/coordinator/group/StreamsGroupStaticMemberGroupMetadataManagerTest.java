@@ -1836,7 +1836,7 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
         // the task on the replaced member, which no client runs, and the replacing member gets nothing.
         StreamsGroup streamsGroup = context.groupMetadataManager.streamsGroup(groupId);
         assertEquals(mkResponseTasks("subtopology1", 0), result.response().data().activeTasks());
-        assertEquals(Map.of(rejoinMemberId, targetAssignment), streamsGroup.refinedAssignment(streamsGroup.assignmentEpoch()));
+        assertEquals(Map.of(rejoinMemberId, targetAssignment), streamsGroup.refinedAssignment(streamsGroup.assignmentEpoch(), streamsGroup.targetAssignment()));
     }
 
     @Test
@@ -1855,14 +1855,14 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
         // every active task has to stay with the member that holds it.
         context.groupMetadataManager.onLoaded();
         StreamsGroup streamsGroup = context.groupMetadataManager.streamsGroup(groupId);
-        assertNull(streamsGroup.refinedAssignment(DEFAULT_GROUP_EPOCH));
+        assertNull(streamsGroup.refinedAssignment(DEFAULT_GROUP_EPOCH, streamsGroup.targetAssignment()));
 
         CoordinatorResult<StreamsGroupHeartbeatResult, CoordinatorRecord> result = context.streamsGroupHeartbeat(
             staticJoinHeartbeat(groupId, rejoinMemberId, instanceId, DEFAULT_PROCESS_ID)
         );
 
         assertEquals(mkResponseTasks("subtopology1", 0), result.response().data().activeTasks());
-        assertEquals(Map.of(rejoinMemberId, targetAssignment), streamsGroup.refinedAssignment(DEFAULT_GROUP_EPOCH));
+        assertEquals(Map.of(rejoinMemberId, targetAssignment), streamsGroup.refinedAssignment(DEFAULT_GROUP_EPOCH, streamsGroup.targetAssignment()));
     }
 
     /**
