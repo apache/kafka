@@ -59,7 +59,7 @@ import java.util.concurrent.CompletionStage;
  *       actions performed by the request.</li>
  * </ol>
  *
- * Authorizer implementation class may optionally implement @{@link org.apache.kafka.common.Reconfigurable}
+ * Authorizer implementation class may optionally implement {@link org.apache.kafka.common.Reconfigurable}
  * to enable dynamic reconfiguration without restarting the broker.
  * <p>Authorizer implementation class may also optionally implement {@link org.apache.kafka.common.metrics.Monitorable}
  * to enable the authorizer to register metrics. The following tags are automatically added to all metrics registered:

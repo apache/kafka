@@ -30,7 +30,7 @@ import java.util.Map;
  * <p/>
  *
  * Both the {@link #header()} and {@link #payload()} APIs return a map of Objects. This because the
- * <a href="https://www.json.org/">JSON specification<a> allow values to be one of the following "types":
+ * <a href="https://www.json.org/">JSON specification</a> allow values to be one of the following "types":
  *
  * <ul>
  *   <li>object</li>
