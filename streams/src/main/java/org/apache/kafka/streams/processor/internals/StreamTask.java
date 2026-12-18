@@ -739,9 +739,6 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
         consumedOffsets.clear();
         // Clear so a revived task has no stale fallback for a partition it has not re-read.
         nextOffsetsAndMetadataToBeConsumed.clear();
-        // Drop schedules so a revived task's Processor#init() does not register duplicate punctuators.
-        streamTimePunctuationQueue.close();
-        systemTimePunctuationQueue.close();
 
         transitionTo(State.CLOSED);
     }
@@ -1560,6 +1557,10 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
     }
 
     private void transitToSuspend() {
+        // The topology is closed (or was never initialized), so drop its schedules: a resumed or
+        // revived task re-registers them in Processor#init() and must not punctuate twice.
+        streamTimePunctuationQueue.close();
+        systemTimePunctuationQueue.close();
         log.info("Suspended from {}", state());
         transitionTo(State.SUSPENDED);
         timeCurrentIdlingStarted = Optional.of(System.currentTimeMillis());
