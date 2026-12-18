@@ -16,8 +16,10 @@
  */
 package org.apache.kafka.coordinator.group.streams;
 
+import org.apache.kafka.coordinator.group.streams.assignor.TaskId;
 import org.apache.kafka.coordinator.group.streams.topics.ConfiguredSubtopology;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.SortedMap;
@@ -91,11 +93,11 @@ public interface AssignmentRefiner {
      * @param acceptableRecoveryLag
      *        The lag at or below which a warm-up task is considered caught up.
      *
-     * @return The intermediate assignment, keyed by member ID. It must hand out the same active tasks as the target
-     *         assignment, only possibly to different members; an implementation that drops or duplicates one is
-     *         ignored in favor of the target assignment (see {@link #preservesActiveTaskCount}). An intermediate
-     *         assignment that equals the target assignment should be {@code targetAssignment} itself, not an equal
-     *         copy, which keeps a stable heartbeat cheap.
+     * @return The intermediate assignment, keyed by member ID. It must hold the same members as the target assignment
+     *         and hand out the same active tasks, each to exactly one member, which may differ from the target owner;
+     *         an implementation that does not is ignored in favor of the target assignment (see
+     *         {@link #preservesMembersAndActiveTasks}). An intermediate assignment that equals the target assignment
+     *         should be {@code targetAssignment} itself, not an equal copy, which keeps a stable heartbeat cheap.
      */
     Map<String, TasksTuple> refine(
         Map<String, StreamsGroupMember> members,
@@ -108,21 +110,53 @@ public interface AssignmentRefiner {
         long acceptableRecoveryLag
     );
 
-    static boolean preservesActiveTaskCount(
+    /**
+     * Whether the refined assignment holds the same members as the target assignment and hands out the same active
+     * tasks, each to exactly one member. The target assignment hands out every active task to exactly one member, so
+     * for every active task the members that gain it in the refined assignment must balance the members that lose it:
+     * plus one per gain, minus one per loss, zero in total. A member whose refined tasks are the target assignment's
+     * own {@link TasksTuple} gains and loses nothing and is skipped.
+     *
+     * @param targetAssignment  All members' target assignments.
+     * @param refinedAssignment The intermediate assignment derived from {@code targetAssignment}.
+     *
+     * @return True if the refined assignment holds the same members and hands out the same active tasks.
+     */
+    static boolean preservesMembersAndActiveTasks(
         Map<String, TasksTuple> targetAssignment,
         Map<String, TasksTuple> refinedAssignment
     ) {
-        return targetAssignment == refinedAssignment
-            || countActiveTasks(targetAssignment) == countActiveTasks(refinedAssignment);
-    }
-
-    private static int countActiveTasks(Map<String, TasksTuple> assignment) {
-        int count = 0;
-        for (TasksTuple tasks : assignment.values()) {
-            for (Set<Integer> partitionIds : tasks.activeTasks().values()) {
-                count += partitionIds.size();
+        if (refinedAssignment == targetAssignment) {
+            return true;
+        }
+        // With the sizes equal, finding every refined member in the target assignment means the same members.
+        if (refinedAssignment.size() != targetAssignment.size()) {
+            return false;
+        }
+        Map<TaskId, Integer> activeTaskDelta = new HashMap<>();
+        for (Map.Entry<String, TasksTuple> refined : refinedAssignment.entrySet()) {
+            TasksTuple targetTasks = targetAssignment.get(refined.getKey());
+            if (targetTasks == null) {
+                return false;
+            }
+            if (refined.getValue() != targetTasks) {
+                addActiveTasks(activeTaskDelta, refined.getValue(), 1);
+                addActiveTasks(activeTaskDelta, targetTasks, -1);
             }
         }
-        return count;
+        for (int delta : activeTaskDelta.values()) {
+            if (delta != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void addActiveTasks(Map<TaskId, Integer> activeTaskDelta, TasksTuple tasks, int delta) {
+        for (Map.Entry<String, Set<Integer>> subtopology : tasks.activeTasks().entrySet()) {
+            for (int partitionId : subtopology.getValue()) {
+                activeTaskDelta.merge(new TaskId(subtopology.getKey(), partitionId), delta, Integer::sum);
+            }
+        }
     }
 }
