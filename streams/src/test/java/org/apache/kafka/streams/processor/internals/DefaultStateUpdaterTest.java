@@ -79,7 +79,9 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
@@ -162,10 +164,10 @@ class DefaultStateUpdaterTest {
         final StandbyTask standbyTask = standbyTask(TASK_0_2, Set.of(TOPIC_PARTITION_C_0)).inState(State.RUNNING).build();
         when(changelogReader.completedChangelogs()).thenReturn(Set.of(TOPIC_PARTITION_B_0));
         final TaskCorruptedException taskCorruptedException = new TaskCorruptedException(Set.of(TASK_1_1));
-        doThrow(taskCorruptedException).when(changelogReader).restore(mkMap(
+        doThrow(taskCorruptedException).when(changelogReader).restore(eq(mkMap(
             mkEntry(TASK_1_1, failedStatefulTask),
             mkEntry(TASK_0_2, standbyTask)
-        ));
+        )), anyLong());
         stateUpdater.add(statelessTask);
         stateUpdater.add(restoredStatefulTask);
         stateUpdater.add(failedStatefulTask);
@@ -242,7 +244,7 @@ class DefaultStateUpdaterTest {
     public void shouldThrowIfRestartedWithNonEmptyFailedTasks() throws Exception {
         final StreamTask failedTask = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
         final TaskCorruptedException taskCorruptedException = new TaskCorruptedException(Set.of(TASK_0_0));
-        doThrow(taskCorruptedException).when(changelogReader).restore(mkMap(mkEntry(TASK_0_0, failedTask)));
+        doThrow(taskCorruptedException).when(changelogReader).restore(eq(mkMap(mkEntry(TASK_0_0, failedTask))), anyLong());
         stateUpdater.start();
         stateUpdater.add(failedTask);
         verifyExceptionsAndFailedTasks(new ExceptionAndTask(taskCorruptedException, failedTask));
@@ -377,7 +379,7 @@ class DefaultStateUpdaterTest {
         verify(changelogReader).register(task.changelogPartitions(), task.stateManager());
         verify(changelogReader).unregister(task.changelogPartitions());
         verify(changelogReader).enforceRestoreActive();
-        verify(changelogReader, atLeast(3)).restore(anyMap());
+        verify(changelogReader, atLeast(3)).restore(anyMap(), anyLong());
         verify(changelogReader, never()).transitToUpdateStandby();
     }
 
@@ -414,7 +416,7 @@ class DefaultStateUpdaterTest {
         verify(changelogReader).unregister(task2.changelogPartitions());
         verify(changelogReader).unregister(task3.changelogPartitions());
         verify(changelogReader, times(3)).enforceRestoreActive();
-        verify(changelogReader, atLeast(4)).restore(anyMap());
+        verify(changelogReader, atLeast(4)).restore(anyMap(), anyLong());
         verify(changelogReader, never()).transitToUpdateStandby();
     }
 
@@ -491,7 +493,7 @@ class DefaultStateUpdaterTest {
         when(changelogReader.allChangelogsCompleted())
             .thenReturn(false);
         final TaskCorruptedException taskCorruptedException = new TaskCorruptedException(Set.of(task.id()));
-        doThrow(taskCorruptedException).when(changelogReader).restore(mkMap(mkEntry(TASK_0_0, task)));
+        doThrow(taskCorruptedException).when(changelogReader).restore(eq(mkMap(mkEntry(TASK_0_0, task))), anyLong());
         stateUpdater.start();
         stateUpdater.add(task);
         verifyRestoredActiveTasks();
@@ -611,7 +613,7 @@ class DefaultStateUpdaterTest {
             verify(changelogReader).register(task.changelogPartitions(), task.stateManager());
         }
         verify(changelogReader).transitToUpdateStandby();
-        verify(changelogReader, timeout(VERIFICATION_TIMEOUT).atLeast(1)).restore(anyMap());
+        verify(changelogReader, timeout(VERIFICATION_TIMEOUT).atLeast(1)).restore(anyMap(), anyLong());
         verify(changelogReader, never()).enforceRestoreActive();
     }
 
@@ -642,7 +644,7 @@ class DefaultStateUpdaterTest {
         verify(changelogReader).register(task2.changelogPartitions(), task2.stateManager());
         verify(changelogReader).register(task3.changelogPartitions(), task3.stateManager());
         verify(changelogReader).register(task4.changelogPartitions(), task4.stateManager());
-        verify(changelogReader, atLeast(3)).restore(anyMap());
+        verify(changelogReader, atLeast(3)).restore(anyMap(), anyLong());
         final InOrder orderVerifier = inOrder(changelogReader, task1, task2);
         orderVerifier.verify(changelogReader, times(2)).enforceRestoreActive();
         orderVerifier.verify(changelogReader).transitToUpdateStandby();
@@ -659,7 +661,7 @@ class DefaultStateUpdaterTest {
         when(task.changelogOffsets()).thenReturn(Map.of(TOPIC_PARTITION_A_0, 42L));
         when(changelogReader.logicalChangelogEndOffsets()).thenReturn(Map.of(TOPIC_PARTITION_A_0, 100L));
         when(changelogReader.allChangelogsCompleted()).thenReturn(false);
-        when(changelogReader.restore(anyMap())).thenReturn(1L);
+        when(changelogReader.restore(anyMap(), anyLong())).thenReturn(1L);
         stateUpdater.add(task);
         stateUpdater.start();
 
@@ -674,7 +676,7 @@ class DefaultStateUpdaterTest {
         when(task.changelogOffsets()).thenReturn(Map.of(TOPIC_PARTITION_A_0, 7L, TOPIC_PARTITION_A_1, 8L));
         when(changelogReader.logicalChangelogEndOffsets()).thenReturn(Map.of(TOPIC_PARTITION_A_0, 100L));
         when(changelogReader.allChangelogsCompleted()).thenReturn(false);
-        when(changelogReader.restore(anyMap())).thenReturn(1L);
+        when(changelogReader.restore(anyMap(), anyLong())).thenReturn(1L);
         stateUpdater.add(task);
         stateUpdater.start();
 
@@ -690,7 +692,7 @@ class DefaultStateUpdaterTest {
             TOPIC_PARTITION_A_1, 100L
         ));
         when(changelogReader.allChangelogsCompleted()).thenReturn(false);
-        when(changelogReader.restore(anyMap())).thenReturn(1L);
+        when(changelogReader.restore(anyMap(), anyLong())).thenReturn(1L);
         stateUpdater.add(task);
         stateUpdater.start();
 
@@ -708,7 +710,7 @@ class DefaultStateUpdaterTest {
             TOPIC_PARTITION_B_0, 200L
         ));
         when(changelogReader.allChangelogsCompleted()).thenReturn(false);
-        when(changelogReader.restore(anyMap())).thenReturn(1L);
+        when(changelogReader.restore(anyMap(), anyLong())).thenReturn(1L);
         stateUpdater.add(t1);
         stateUpdater.add(t2);
         stateUpdater.start();
@@ -831,7 +833,7 @@ class DefaultStateUpdaterTest {
             mkEntry(activeTask2.id(), activeTask2),
             mkEntry(standbyTask.id(), standbyTask)
         );
-        doThrow(taskCorruptedException).doReturn(0L).when(changelogReader).restore(updatingTasks1);
+        doThrow(taskCorruptedException).doReturn(0L).when(changelogReader).restore(eq(updatingTasks1), anyLong());
         when(changelogReader.allChangelogsCompleted()).thenReturn(false);
         stateUpdater.start();
 
@@ -858,7 +860,7 @@ class DefaultStateUpdaterTest {
         final TaskCorruptedException taskCorruptedException = new TaskCorruptedException(Set.of(task1.id()));
         final ExceptionAndTask expectedExceptionAndTasks = new ExceptionAndTask(taskCorruptedException, task1);
         when(changelogReader.allChangelogsCompleted()).thenReturn(false);
-        doThrow(taskCorruptedException).doReturn(0L).when(changelogReader).restore(updatingTasks);
+        doThrow(taskCorruptedException).doReturn(0L).when(changelogReader).restore(eq(updatingTasks), anyLong());
 
         stateUpdater.start();
         stateUpdater.add(task1);
@@ -874,7 +876,7 @@ class DefaultStateUpdaterTest {
         final TaskCorruptedException taskCorruptedException = new TaskCorruptedException(Set.of(task.id()));
         final Map<TaskId, Task> updatingTasks = Map.of(task.id(), task);
         when(changelogReader.allChangelogsCompleted()).thenReturn(false);
-        doThrow(taskCorruptedException).when(changelogReader).restore(updatingTasks);
+        doThrow(taskCorruptedException).when(changelogReader).restore(eq(updatingTasks), anyLong());
 
         stateUpdater.start();
         stateUpdater.add(task);
@@ -1147,7 +1149,7 @@ class DefaultStateUpdaterTest {
     public void shouldReportFatalExceptionWhenStateUpdaterThreadDied() throws Exception {
         final StreamTask task = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
         final RuntimeException fatalException = new RuntimeException("Something happened");
-        doThrow(fatalException).when(changelogReader).restore(mkMap(mkEntry(TASK_0_0, task)));
+        doThrow(fatalException).when(changelogReader).restore(eq(mkMap(mkEntry(TASK_0_0, task))), anyLong());
         assertEquals(Optional.empty(), stateUpdater.fatalException());
         stateUpdater.start();
         assertEquals(Optional.empty(), stateUpdater.fatalException());
@@ -1170,7 +1172,7 @@ class DefaultStateUpdaterTest {
     private void killStateUpdaterThread() throws Exception {
         final StreamTask task = statefulTask(TASK_0_0, Set.of(TOPIC_PARTITION_A_0)).inState(State.RESTORING).build();
         final RuntimeException fatalException = new RuntimeException("Something happened");
-        doThrow(fatalException).when(changelogReader).restore(mkMap(mkEntry(TASK_0_0, task)));
+        doThrow(fatalException).when(changelogReader).restore(eq(mkMap(mkEntry(TASK_0_0, task))), anyLong());
         stateUpdater.start();
         stateUpdater.add(task);
         verifyExceptionsAndFailedTasks(new ExceptionAndTask(fatalException, task));
@@ -1278,7 +1280,7 @@ class DefaultStateUpdaterTest {
         final Map<TaskId, Task> updatingTasks = mkMap(mkEntry(task.id(), task));
         doThrow(streamsException)
             .doReturn(0L)
-            .when(changelogReader).restore(updatingTasks);
+            .when(changelogReader).restore(eq(updatingTasks), anyLong());
         stateUpdater.start();
 
         stateUpdater.add(task);
@@ -1300,10 +1302,10 @@ class DefaultStateUpdaterTest {
         final StreamTask restoredTask = statefulTask(TASK_0_1, Set.of(TOPIC_PARTITION_B_0)).inState(State.RESTORING).build();
         final StreamTask failedTask = statefulTask(TASK_0_2, Set.of(TOPIC_PARTITION_C_0)).inState(State.RESTORING).build();
         final TaskCorruptedException taskCorruptedException = new TaskCorruptedException(Set.of(TASK_0_2));
-        doThrow(taskCorruptedException).when(changelogReader).restore(mkMap(
+        doThrow(taskCorruptedException).when(changelogReader).restore(eq(mkMap(
             mkEntry(TASK_0_0, updatingTask),
             mkEntry(TASK_0_2, failedTask)
-        ));
+        )), anyLong());
         when(changelogReader.completedChangelogs()).thenReturn(Set.of(TOPIC_PARTITION_B_0));
         when(changelogReader.allChangelogsCompleted()).thenReturn(false);
         stateUpdater.start();
@@ -1457,7 +1459,7 @@ class DefaultStateUpdaterTest {
         );
         doThrow(streamsException)
             .doReturn(0L)
-            .when(changelogReader).restore(updatingTasks);
+            .when(changelogReader).restore(eq(updatingTasks), anyLong());
         stateUpdater.start();
 
         stateUpdater.add(task);
@@ -1579,7 +1581,7 @@ class DefaultStateUpdaterTest {
         );
         doThrow(streamsException)
             .doReturn(0L)
-            .when(changelogReader).restore(updatingTasks);
+            .when(changelogReader).restore(eq(updatingTasks), anyLong());
         stateUpdater.start();
 
         stateUpdater.add(task);
@@ -1602,7 +1604,7 @@ class DefaultStateUpdaterTest {
             mkEntry(task1.id(), task1),
             mkEntry(task2.id(), task2)
         );
-        doReturn(0L).doThrow(streamsException).when(changelogReader).restore(updatingTasks);
+        doReturn(0L).doThrow(streamsException).when(changelogReader).restore(eq(updatingTasks), anyLong());
         stateUpdater.start();
 
         stateUpdater.add(task1);
@@ -1637,10 +1639,10 @@ class DefaultStateUpdaterTest {
         );
         doReturn(0L)
             .doThrow(streamsException1)
-            .when(changelogReader).restore(updatingTasksBeforeFirstThrow);
+            .when(changelogReader).restore(eq(updatingTasksBeforeFirstThrow), anyLong());
         doReturn(0L)
             .doThrow(streamsException2)
-            .when(changelogReader).restore(updatingTasksBeforeSecondThrow);
+            .when(changelogReader).restore(eq(updatingTasksBeforeSecondThrow), anyLong());
         stateUpdater.start();
 
         stateUpdater.add(task1);
@@ -1668,7 +1670,7 @@ class DefaultStateUpdaterTest {
             mkEntry(task2.id(), task2),
             mkEntry(task3.id(), task3)
         );
-        doReturn(0L).doThrow(taskCorruptedException).doReturn(0L).when(changelogReader).restore(updatingTasks);
+        doReturn(0L).doThrow(taskCorruptedException).doReturn(0L).when(changelogReader).restore(eq(updatingTasks), anyLong());
         stateUpdater.start();
 
         stateUpdater.add(task1);
@@ -1695,7 +1697,7 @@ class DefaultStateUpdaterTest {
             mkEntry(task1.id(), task1),
             mkEntry(task2.id(), task2)
         );
-        doThrow(illegalStateException).when(changelogReader).restore(updatingTasks);
+        doThrow(illegalStateException).when(changelogReader).restore(eq(updatingTasks), anyLong());
         stateUpdater.start();
 
         stateUpdater.add(task1);
@@ -1725,7 +1727,7 @@ class DefaultStateUpdaterTest {
             mkEntry(task1.id(), task1)
         );
         doThrow(streamsException1)
-            .when(changelogReader).restore(updatingTasks1);
+            .when(changelogReader).restore(eq(updatingTasks1), anyLong());
         final StreamsException streamsException2 = new StreamsException(exceptionMessage, task2.id());
         final StreamsException streamsException3 = new StreamsException(exceptionMessage, task3.id());
         final StreamsException streamsException4 = new StreamsException(exceptionMessage, task4.id());
@@ -1734,16 +1736,16 @@ class DefaultStateUpdaterTest {
             mkEntry(task3.id(), task3),
             mkEntry(task4.id(), task4)
         );
-        doThrow(streamsException2).when(changelogReader).restore(updatingTasks2);
+        doThrow(streamsException2).when(changelogReader).restore(eq(updatingTasks2), anyLong());
         final Map<TaskId, Task> updatingTasks3 = mkMap(
             mkEntry(task3.id(), task3),
             mkEntry(task4.id(), task4)
         );
-        doThrow(streamsException3).when(changelogReader).restore(updatingTasks3);
+        doThrow(streamsException3).when(changelogReader).restore(eq(updatingTasks3), anyLong());
         final Map<TaskId, Task> updatingTasks4 = mkMap(
             mkEntry(task4.id(), task4)
         );
-        doThrow(streamsException4).when(changelogReader).restore(updatingTasks4);
+        doThrow(streamsException4).when(changelogReader).restore(eq(updatingTasks4), anyLong());
         stateUpdater.start();
 
         stateUpdater.add(task1);
@@ -1922,11 +1924,11 @@ class DefaultStateUpdaterTest {
             mkEntry(standbyTask1.id(), standbyTask1),
             mkEntry(standbyTask2.id(), standbyTask2)
         );
-        doReturn(0L).doThrow(taskCorruptedException).doReturn(0L).when(changelogReader).restore(updatingTasks1);
+        doReturn(0L).doThrow(taskCorruptedException).doReturn(0L).when(changelogReader).restore(eq(updatingTasks1), anyLong());
         final Map<TaskId, Task> updatingTasks2 = mkMap(
             mkEntry(activeTask1.id(), activeTask1)
         );
-        doReturn(0L).doThrow(streamsException).doReturn(0L).when(changelogReader).restore(updatingTasks2);
+        doReturn(0L).doThrow(streamsException).doReturn(0L).when(changelogReader).restore(eq(updatingTasks2), anyLong());
         stateUpdater.start();
         stateUpdater.add(standbyTask1);
         stateUpdater.add(activeTask1);
@@ -1949,7 +1951,7 @@ class DefaultStateUpdaterTest {
         final StreamTask failedTask = statefulTask(TASK_1_0, Set.of(TOPIC_PARTITION_B_0)).inState(State.RESTORING).build();
         final StreamsException streamsException = new StreamsException("Something happened", failedTask.id());
         when(changelogReader.completedChangelogs()).thenReturn(Set.of(TOPIC_PARTITION_A_0));
-        doThrow(streamsException).when(changelogReader).restore(mkMap(mkEntry(TASK_1_0, failedTask)));
+        doThrow(streamsException).when(changelogReader).restore(eq(mkMap(mkEntry(TASK_1_0, failedTask))), anyLong());
         stateUpdater.start();
         // the restored task waits in the queue of restored tasks, the failed task in the queue of failed tasks
         stateUpdater.add(restoredTask);
@@ -2074,8 +2076,8 @@ class DefaultStateUpdaterTest {
         when(topologyMetadata.isPaused(standbyTask4.id().topologyName())).thenReturn(true);
         when(changelogReader.completedChangelogs()).thenReturn(Collections.emptySet());
         when(changelogReader.allChangelogsCompleted()).thenReturn(false);
-        when(changelogReader.restore(tasks1234)).thenReturn(1L);
-        when(changelogReader.restore(tasks13)).thenReturn(1L);
+        when(changelogReader.restore(eq(tasks1234), anyLong())).thenReturn(1L);
+        when(changelogReader.restore(eq(tasks13), anyLong())).thenReturn(1L);
         when(changelogReader.isRestoringActive()).thenReturn(true);
 
         stateUpdater.start();
@@ -2217,9 +2219,9 @@ class DefaultStateUpdaterTest {
         doThrow(processorStateException).when(failedStatefulTask).maybeCheckpoint();
 
         final TaskCorruptedException taskCorruptedException = new TaskCorruptedException(Set.of(TASK_0_2));
-        when(changelogReader.restore(Map.of(
+        when(changelogReader.restore(eq(Map.of(
                 TASK_0_0, activeTask1,
-                TASK_0_2, failedStatefulTask))
+                TASK_0_2, failedStatefulTask)), anyLong())
         ).thenThrow(taskCorruptedException);
 
         stateUpdater.add(failedStatefulTask);
