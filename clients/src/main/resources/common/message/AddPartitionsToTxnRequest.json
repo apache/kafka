@@ -30,7 +30,7 @@
   // Versions 3 and below will be exclusively used by clients and versions 4 and above will be used by brokers.
   //
   // Version 6 uses the v3 request header (KIP-1313).
-  "latestVersionUnstable": false,
+  "latestVersionUnstable": true,
   "validVersions": "0-6",
   "flexibleVersions": "3+",
   "headerVersions": {
