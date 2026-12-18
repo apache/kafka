@@ -5247,24 +5247,11 @@ kafka.streams:type=stream-task-metrics,thread-id=([-.\w]+),task-id=([-.\w]+)
 <tr>  
 <td>
 
-input-buffer-bytes-total
-</td>  
-<td>
-
-The total number of bytes accumulated by this task,
-</td>  
-<td>
-
-kafka.streams:type=stream-task-metrics,thread-id=([-.\w]+),task-id=([-.\w]+)
-</td> </tr>  
-<tr>  
-<td>
-
 cache-size-bytes-total
 </td>  
 <td>
 
-The cache size in bytes accumulated by this task.
+The total size in bytes of this task's cache.
 </td>  
 <td>
 
