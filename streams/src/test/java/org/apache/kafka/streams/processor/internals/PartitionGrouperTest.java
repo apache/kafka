@@ -21,7 +21,6 @@ import org.apache.kafka.common.Node;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.streams.processor.TaskId;
-import org.apache.kafka.streams.processor.internals.TopologyMetadata.Subtopology;
 
 import org.junit.jupiter.api.Test;
 
@@ -58,16 +57,16 @@ public class PartitionGrouperTest {
     public void shouldComputeGroupingForTwoGroups() {
         final PartitionGrouper grouper = new PartitionGrouper();
         final Map<TaskId, Set<TopicPartition>> expectedPartitionsForTask = new HashMap<>();
-        final Map<Subtopology, Set<String>> topicGroups = new HashMap<>();
+        final Map<Integer, Set<String>> topicGroups = new HashMap<>();
 
         topicGroups.put(SUBTOPOLOGY_0, Set.of("topic1"));
-        expectedPartitionsForTask.put(new TaskId(SUBTOPOLOGY_0.nodeGroupId, 0), Set.of(new TopicPartition("topic1", 0)));
-        expectedPartitionsForTask.put(new TaskId(SUBTOPOLOGY_0.nodeGroupId, 1), Set.of(new TopicPartition("topic1", 1)));
-        expectedPartitionsForTask.put(new TaskId(SUBTOPOLOGY_0.nodeGroupId, 2), Set.of(new TopicPartition("topic1", 2)));
+        expectedPartitionsForTask.put(new TaskId(SUBTOPOLOGY_0, 0), Set.of(new TopicPartition("topic1", 0)));
+        expectedPartitionsForTask.put(new TaskId(SUBTOPOLOGY_0, 1), Set.of(new TopicPartition("topic1", 1)));
+        expectedPartitionsForTask.put(new TaskId(SUBTOPOLOGY_0, 2), Set.of(new TopicPartition("topic1", 2)));
 
         topicGroups.put(SUBTOPOLOGY_1, Set.of("topic2"));
-        expectedPartitionsForTask.put(new TaskId(SUBTOPOLOGY_1.nodeGroupId, 0), Set.of(new TopicPartition("topic2", 0)));
-        expectedPartitionsForTask.put(new TaskId(SUBTOPOLOGY_1.nodeGroupId, 1), Set.of(new TopicPartition("topic2", 1)));
+        expectedPartitionsForTask.put(new TaskId(SUBTOPOLOGY_1, 0), Set.of(new TopicPartition("topic2", 0)));
+        expectedPartitionsForTask.put(new TaskId(SUBTOPOLOGY_1, 1), Set.of(new TopicPartition("topic2", 1)));
 
         assertEquals(expectedPartitionsForTask, grouper.partitionGroups(topicGroups, metadata));
     }
@@ -76,17 +75,17 @@ public class PartitionGrouperTest {
     public void shouldComputeGroupingForSingleGroupWithMultipleTopics() {
         final PartitionGrouper grouper = new PartitionGrouper();
         final Map<TaskId, Set<TopicPartition>> expectedPartitionsForTask = new HashMap<>();
-        final Map<Subtopology, Set<String>> topicGroups = new HashMap<>();
+        final Map<Integer, Set<String>> topicGroups = new HashMap<>();
 
         topicGroups.put(SUBTOPOLOGY_0, Set.of("topic1", "topic2"));
         expectedPartitionsForTask.put(
-            new TaskId(SUBTOPOLOGY_0.nodeGroupId, 0),
+            new TaskId(SUBTOPOLOGY_0, 0),
             Set.of(new TopicPartition("topic1", 0), new TopicPartition("topic2", 0)));
         expectedPartitionsForTask.put(
-            new TaskId(SUBTOPOLOGY_0.nodeGroupId, 1),
+            new TaskId(SUBTOPOLOGY_0, 1),
             Set.of(new TopicPartition("topic1", 1), new TopicPartition("topic2", 1)));
         expectedPartitionsForTask.put(
-                new TaskId(SUBTOPOLOGY_0.nodeGroupId, 2),
+                new TaskId(SUBTOPOLOGY_0, 2),
             Set.of(new TopicPartition("topic1", 2)));
 
         assertEquals(expectedPartitionsForTask, grouper.partitionGroups(topicGroups, metadata));
@@ -95,7 +94,7 @@ public class PartitionGrouperTest {
     @Test
     public void shouldNotCreateAnyTasksBecauseOneTopicHasUnknownPartitions() {
         final PartitionGrouper grouper = new PartitionGrouper();
-        final Map<Subtopology, Set<String>> topicGroups = new HashMap<>();
+        final Map<Integer, Set<String>> topicGroups = new HashMap<>();
     
         topicGroups.put(SUBTOPOLOGY_0, Set.of("topic1", "unknownTopic", "topic2"));
         assertThrows(RuntimeException.class, () -> grouper.partitionGroups(topicGroups, metadata));

@@ -23,7 +23,6 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.streams.errors.TaskAssignmentException;
 import org.apache.kafka.streams.processor.internals.InternalTopologyBuilder.TopicsInfo;
-import org.apache.kafka.streams.processor.internals.TopologyMetadata.Subtopology;
 import org.apache.kafka.streams.processor.internals.assignment.CopartitionedTopicsEnforcer;
 
 import org.slf4j.Logger;
@@ -45,7 +44,7 @@ public class RepartitionTopics {
     private final CopartitionedTopicsEnforcer copartitionedTopicsEnforcer;
     private final Logger log;
     private final Map<TopicPartition, PartitionInfo> topicPartitionInfos = new HashMap<>();
-    private final Map<Subtopology, Set<String>> missingInputTopicsBySubtopology = new HashMap<>();
+    private final Set<String> missingSourceTopics = new HashSet<>();
 
     public RepartitionTopics(final TopologyMetadata topologyMetadata,
                              final InternalTopicManager internalTopicManager,
@@ -64,11 +63,10 @@ public class RepartitionTopics {
         final Map<String, InternalTopicConfig> repartitionTopicMetadata = computeRepartitionTopicConfig(clusterMetadata);
 
         if (repartitionTopicMetadata.isEmpty()) {
-            if (missingInputTopicsBySubtopology.isEmpty()) {
+            if (missingSourceTopics.isEmpty()) {
                 log.info("Skipping the repartition topic validation since there are no repartition topics.");
             } else {
-                log.info("Skipping the repartition topic validation since all topologies containing repartition"
-                             + "topics are missing external user source topics and cannot be processed.");
+                log.info("Skipping the repartition topic validation since the topology is missing external user source topics.");
             }
         } else {
             // ensure the co-partitioning topics within the group have the same number of partitions,
@@ -97,10 +95,7 @@ public class RepartitionTopics {
     }
 
     public Set<String> missingSourceTopics() {
-        return missingInputTopicsBySubtopology.entrySet().stream()
-                .map(entry -> entry.getValue())
-                .flatMap(missingTopicSet -> missingTopicSet.stream())
-                .collect(Collectors.toSet());
+        return Collections.unmodifiableSet(missingSourceTopics);
     }
 
     public Map<TopicPartition, PartitionInfo> topicPartitionsInfo() {
@@ -113,40 +108,29 @@ public class RepartitionTopics {
     private Map<String, InternalTopicConfig> computeRepartitionTopicConfig(final Cluster clusterMetadata) {
         final Set<TopicsInfo> allTopicsInfo = new HashSet<>();
         final Map<String, InternalTopicConfig> allRepartitionTopicConfigs = new HashMap<>();
-        final Set<TopicsInfo> topicsInfoForTopology = new HashSet<>();
-        final Set<String> missingSourceTopicsForTopology = new HashSet<>();
-        final Map<String, InternalTopicConfig> repartitionTopicConfigsForTopology = new HashMap<>();
 
-        for (final Map.Entry<Subtopology, TopicsInfo> subtopologyEntry : topologyMetadata.subtopologyTopicsInfoMap().entrySet()) {
+        for (final Map.Entry<Integer, TopicsInfo> subtopologyEntry : topologyMetadata.subtopologyTopicsInfoMap().entrySet()) {
             final TopicsInfo topicsInfo = subtopologyEntry.getValue();
 
-            topicsInfoForTopology.add(topicsInfo);
-            repartitionTopicConfigsForTopology.putAll(
+            allTopicsInfo.add(topicsInfo);
+            allRepartitionTopicConfigs.putAll(
                 topicsInfo.repartitionSourceTopics
                     .values()
                     .stream()
                     .collect(Collectors.toMap(InternalTopicConfig::name, topicConfig -> topicConfig)));
 
             final Set<String> missingSourceTopicsForSubtopology = computeMissingExternalSourceTopics(topicsInfo, clusterMetadata);
-            missingSourceTopicsForTopology.addAll(missingSourceTopicsForSubtopology);
             if (!missingSourceTopicsForSubtopology.isEmpty()) {
-                final Subtopology subtopology = subtopologyEntry.getKey();
-                missingInputTopicsBySubtopology.put(subtopology, missingSourceTopicsForSubtopology);
-                log.error("Subtopology {} has missing source topics {} and will be excluded from the current assignment, "
-                    + "this can be due to the consumer client's metadata being stale or because they have "
-                    + "not been created yet. Please verify that you have created all input topics; if they "
-                    + "do exist, you just need to wait for the metadata to be updated, at which time a new "
-                    + "rebalance will be kicked off automatically and the topology will be retried at that time.",
-                    subtopology.nodeGroupId, missingSourceTopicsForSubtopology);
+                missingSourceTopics.addAll(missingSourceTopicsForSubtopology);
+                log.error("Subtopology {} has missing source topics {}, this can be due to the consumer client's metadata "
+                    + "being stale or because they have not been created yet. Please verify that you have created all input topics.",
+                    subtopologyEntry.getKey(), missingSourceTopicsForSubtopology);
             }
         }
 
-        if (missingSourceTopicsForTopology.isEmpty()) {
-            allRepartitionTopicConfigs.putAll(repartitionTopicConfigsForTopology);
-            allTopicsInfo.addAll(topicsInfoForTopology);
-        } else {
-            log.debug("Skipping repartition topic validation for entire topology due to missing source topics {}",
-                missingSourceTopicsForTopology);
+        if (!missingSourceTopics.isEmpty()) {
+            log.debug("Skipping repartition topic validation due to missing source topics {}", missingSourceTopics);
+            return Collections.emptyMap();
         }
         setRepartitionSourceTopicPartitionCount(allRepartitionTopicConfigs, allTopicsInfo, clusterMetadata);
 
