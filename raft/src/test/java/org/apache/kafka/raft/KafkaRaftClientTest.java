@@ -2594,18 +2594,6 @@ class KafkaRaftClientTest {
             context.pollUntilResponse();
             context.assertSentVoteResponse(Errors.INCONSISTENT_CLUSTER_ID);
 
-            VoteRequestData noTopics = context.voteRequest("missing-topic", epoch, otherNodeKey, 0, 0, false);
-            noTopics.setTopics(List.of());
-            context.deliverRequest(noTopics);
-            context.pollUntilResponse();
-            context.assertSentVoteResponse(Errors.INCONSISTENT_CLUSTER_ID);
-
-            VoteRequestData noPartitions = context.voteRequest("missing-partition", epoch, otherNodeKey, 0, 0, false);
-            noPartitions.topics().get(0).setPartitions(List.of());
-            context.deliverRequest(noPartitions);
-            context.pollUntilResponse();
-            context.assertSentVoteResponse(Errors.INCONSISTENT_CLUSTER_ID);
-
             VoteRequestData negativeSenderId = context.voteRequest("negative-sender", epoch, otherNodeKey, 0, 0, false);
             negativeSenderId.topics().get(0).partitions().get(0).setReplicaId(-1);
             context.deliverRequest(negativeSenderId);
@@ -2616,8 +2604,6 @@ class KafkaRaftClientTest {
             assertEquals(List.of(
                 clusterIdWarning(ApiKeys.VOTE, senderId, "", context.clusterId),
                 clusterIdWarning(ApiKeys.VOTE, senderId, "invalid-uuid", context.clusterId),
-                clusterIdWarning(ApiKeys.VOTE, "unknown", "missing-topic", context.clusterId),
-                clusterIdWarning(ApiKeys.VOTE, "unknown", "missing-partition", context.clusterId),
                 clusterIdWarning(ApiKeys.VOTE, "unknown", "negative-sender", context.clusterId)
             ), clusterIdWarnings(appender));
         }
