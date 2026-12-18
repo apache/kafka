@@ -1,10 +1,10 @@
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
- * contributor license agreements.  See the NOTICE file distributed with
+ * contributor license agreements. See the NOTICE file distributed with
  * this work for additional information regarding copyright ownership.
  * The ASF licenses this file to You under the Apache License, Version 2.0
  * (the "License"); you may not use this file except in compliance with
- * the License.  You may obtain a copy of the License at
+ * the License. You may obtain a copy of the License at
  *
  *    http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -38,6 +38,7 @@ import org.apache.kafka.server.common.MirrorVersion;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
@@ -75,14 +76,14 @@ public class MirrorApisTest {
         return request;
     }
 
-    private List<Action> mirrorAction() {
-        return List.of(new Action(AclOperation.ALTER,
+    private List<Action> mirrorAction(AclOperation operation) {
+        return List.of(new Action(operation,
             new ResourcePattern(ResourceType.CLUSTER_MIRROR, MIRROR_NAME, PatternType.LITERAL), 1, true, true));
     }
 
-    private Authorizer authorizer(AuthorizationResult result) {
+    private Authorizer authorizer(AclOperation operation, AuthorizationResult result) {
         Authorizer authorizer = mock(Authorizer.class);
-        when(authorizer.authorize(any(), eq(mirrorAction()))).thenReturn(List.of(result));
+        when(authorizer.authorize(any(), eq(mirrorAction(operation)))).thenReturn(List.of(result));
         return authorizer;
     }
 
@@ -97,11 +98,12 @@ public class MirrorApisTest {
         }
     }
 
-    @Test
-    public void testAuthorizeMirrorRequestPasses() {
-        Authorizer authorizer = authorizer(AuthorizationResult.ALLOWED);
-        mirrorApis(authorizer, true).authorizeMirrorRequest(request(true), MIRROR_NAME);
-        verify(authorizer).authorize(any(), eq(mirrorAction()));
+    @ParameterizedTest
+    @EnumSource(value = AclOperation.class, names = {"ALTER", "CREATE", "DESCRIBE"})
+    public void testAuthorizeMirrorRequestPasses(AclOperation operation) {
+        Authorizer authorizer = authorizer(operation, AuthorizationResult.ALLOWED);
+        mirrorApis(authorizer, true).authorizeMirrorRequest(request(true), operation, MIRROR_NAME);
+        verify(authorizer).authorize(any(), eq(mirrorAction(operation)));
         verifyNoMoreInteractions(authorizer);
     }
 
@@ -110,28 +112,29 @@ public class MirrorApisTest {
     public void testAuthorizeMirrorRequestChecksAuthorizationBeforeFeature(boolean enabled) {
         Request request = request(true);
         ClusterMirrorAuthorizationException error = assertThrows(ClusterMirrorAuthorizationException.class,
-            () -> mirrorApis(authorizer(AuthorizationResult.DENIED), enabled).authorizeMirrorRequest(request, MIRROR_NAME));
-        assertEquals("Request " + request + " needs ALTER permission on ClusterMirror:" + MIRROR_NAME + ".",
+            () -> mirrorApis(authorizer(AclOperation.CREATE, AuthorizationResult.DENIED), enabled)
+                .authorizeMirrorRequest(request, AclOperation.CREATE, MIRROR_NAME));
+        assertEquals("Request " + request + " needs CREATE permission on ClusterMirror:" + MIRROR_NAME + ".",
             error.getMessage());
     }
 
     @Test
     public void testAuthorizeMirrorRequestDisabled() {
         UnsupportedVersionException error = assertThrows(UnsupportedVersionException.class,
-            () -> mirrorApis(authorizer(AuthorizationResult.ALLOWED), false).authorizeMirrorRequest(request(true), MIRROR_NAME));
+            () -> mirrorApis(authorizer(AclOperation.ALTER, AuthorizationResult.ALLOWED), false).authorizeMirrorRequest(request(true), AclOperation.ALTER, MIRROR_NAME));
         assertEquals("Cluster Mirroring requires mirror.version >= 1.", error.getMessage());
     }
 
     @Test
     public void testAuthorizeMirrorRequestChecksFeatureBeforeForwarding() {
         assertThrows(UnsupportedVersionException.class,
-            () -> mirrorApis(authorizer(AuthorizationResult.ALLOWED), false).authorizeMirrorRequest(request(false), MIRROR_NAME));
+            () -> mirrorApis(authorizer(AclOperation.ALTER, AuthorizationResult.ALLOWED), false).authorizeMirrorRequest(request(false), AclOperation.ALTER, MIRROR_NAME));
     }
 
     @Test
     public void testAuthorizeMirrorRequestNotForwarded() {
         InvalidRequestException error = assertThrows(InvalidRequestException.class,
-            () -> mirrorApis(null, true).authorizeMirrorRequest(request(false), MIRROR_NAME));
+            () -> mirrorApis(null, true).authorizeMirrorRequest(request(false), AclOperation.ALTER, MIRROR_NAME));
         assertEquals("This request must be sent to a broker, not directly to the controller.", error.getMessage());
     }
 

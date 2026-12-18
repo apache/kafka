@@ -1,10 +1,10 @@
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
- * contributor license agreements.  See the NOTICE file distributed with
+ * contributor license agreements. See the NOTICE file distributed with
  * this work for additional information regarding copyright ownership.
  * The ASF licenses this file to You under the Apache License, Version 2.0
  * (the "License"); you may not use this file except in compliance with
- * the License.  You may obtain a copy of the License at
+ * the License. You may obtain a copy of the License at
  *
  *    http://www.apache.org/licenses/LICENSE-2.0
  *
@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.server;
 
+import org.apache.kafka.common.acl.AclOperation;
 import org.apache.kafka.common.errors.ClusterMirrorAuthorizationException;
 import org.apache.kafka.common.errors.InvalidRequestException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
@@ -33,14 +34,20 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-import static org.apache.kafka.common.acl.AclOperation.ALTER;
 import static org.apache.kafka.common.acl.AclOperation.ALTER_CONFIGS;
 import static org.apache.kafka.common.protocol.Errors.UNSUPPORTED_VERSION;
 import static org.apache.kafka.common.resource.ResourceType.CLUSTER_MIRROR;
 import static org.apache.kafka.common.resource.ResourceType.TOPIC;
 
 /**
- * Setup shared by the cluster mirroring requests of KIP-1279.
+ * Setup shared by the cluster mirroring requests of KIP-1279: the {@code mirror.version} feature
+ * check, authorization on the mirror itself, and authorization of the topics a request names.
+ *
+ * <p>The handlers stay in {@code KafkaApis} and {@code ControllerApis} and call in here, the way
+ * the share group requests call into their coordinators. A broker checks {@link #disabledError}
+ * and forwards the request when mirroring is on; the controller calls
+ * {@link #authorizeMirrorRequest} and then {@link #authorizedTopics} to decide which of the named
+ * topics the caller may change.
  */
 public class MirrorApis {
     static final ApiError MIRRORING_DISABLED =
@@ -71,22 +78,22 @@ public class MirrorApis {
     }
 
     /**
-     * Checks that the caller may alter the named mirror, that mirroring is enabled, and that a
-     * broker forwarded the request. Brokers resolve topic patterns into topic names before
-     * forwarding, so a request arriving straight at the controller has not been through that
-     * resolution.
+     * Checks that the caller may perform the given operation on the named mirror, that mirroring
+     * is enabled, and that a broker forwarded the request. Brokers resolve topic patterns into
+     * topic names before forwarding, so a request arriving straight at the controller has not been
+     * through that resolution.
      *
-     * @throws ClusterMirrorAuthorizationException if the caller lacks ALTER on the mirror.
+     * @throws ClusterMirrorAuthorizationException if the caller lacks the operation on the mirror.
      * @throws UnsupportedVersionException if mirroring is disabled.
      * @throws InvalidRequestException if the request was sent straight to the controller.
      */
-    public void authorizeMirrorRequest(Request request, String mirrorName) {
-        if (!authHelper.authorize(request.context(), ALTER, CLUSTER_MIRROR, mirrorName)) {
+    public void authorizeMirrorRequest(Request request, AclOperation operation, String mirrorName) {
+        if (!authHelper.authorize(request.context(), operation, CLUSTER_MIRROR, mirrorName)) {
             throw new ClusterMirrorAuthorizationException(
-                "Request " + request + " needs ALTER permission on ClusterMirror:" + mirrorName + ".");
+                "Request " + request + " needs " + operation + " permission on ClusterMirror:" + mirrorName + ".");
         }
         if (disabledError(request).isPresent()) {
-            throw new UnsupportedVersionException(MIRRORING_DISABLED.message());
+            throw MIRRORING_DISABLED.exception();
         }
         if (!request.isForwarded()) {
             throw new InvalidRequestException("This request must be sent to a broker, not directly to the controller.");
