@@ -283,20 +283,24 @@ public class StreamsGroup implements Group {
     /**
      * An intermediate assignment together with the assignment epoch and the refiner inputs it was derived for.
      *
-     * @param assignmentEpoch    The assignment epoch, or {@code -1} if nothing was derived yet.
-     * @param inputs             The refiner inputs the intermediate assignment was derived from.
-     * @param assignment         The intermediate assignment keyed by member ID, empty if {@code isTargetAssignment}.
-     * @param isTargetAssignment Whether the intermediate assignment is the target assignment of the epoch.
+     * @param assignmentEpoch       The assignment epoch, or {@code -1} if nothing was derived yet.
+     * @param inputs                The refiner inputs the intermediate assignment was derived from.
+     * @param matchesAssignedTasks  Whether the intermediate assignment is known to match the assigned tasks of every
+     *                              member.
+     * @param assignment            The intermediate assignment keyed by member ID, empty if {@code isTargetAssignment}.
+     * @param isTargetAssignment    Whether the intermediate assignment is the target assignment of the epoch.
      */
     private record RefinedAssignment(
         int assignmentEpoch,
         RefinerInputs inputs,
+        boolean matchesAssignedTasks,
         Map<String, TasksTuple> assignment,
         boolean isTargetAssignment
     ) {
         private static final RefinedAssignment NONE = new RefinedAssignment(
             -1,
             new RefinerInputs(-1L, false, -1, -1L),
+            false,
             Map.of(),
             false
         );
@@ -782,16 +786,16 @@ public class StreamsGroup implements Group {
     }
 
     /**
-     * Returns the intermediate assignment that was derived for the given assignment epoch from the given refiner
-     * inputs, if any. If that intermediate assignment is the target assignment, the given target assignment is
-     * returned.
+     * Returns the cached intermediate assignment if it was derived for the given assignment epoch from the given
+     * refiner inputs and was cached as matching the assigned tasks of every member. If that intermediate assignment is
+     * the target assignment, the given target assignment is returned.
      *
      * @param assignmentEpoch  The assignment epoch to return the intermediate assignment for.
      * @param inputs           The current refiner inputs.
      * @param targetAssignment All members' target assignments of that epoch.
      *
-     * @return The intermediate assignment keyed by member ID, or {@code null} if it was not derived for that epoch
-     *         from these refiner inputs.
+     * @return The intermediate assignment keyed by member ID, or {@code null} if the cached intermediate assignment
+     *         does not meet these conditions.
      */
     public Map<String, TasksTuple> refinedAssignmentIfInputsUnchanged(
         int assignmentEpoch,
@@ -799,7 +803,9 @@ public class StreamsGroup implements Group {
         Map<String, TasksTuple> targetAssignment
     ) {
         final RefinedAssignment cached = refinedAssignment.get();
-        if (cached.assignmentEpoch() == assignmentEpoch && cached.inputs().equals(inputs)) {
+        if (cached.assignmentEpoch() == assignmentEpoch
+            && cached.inputs().equals(inputs)
+            && cached.matchesAssignedTasks()) {
             return cached.isTargetAssignment() ? targetAssignment : cached.assignment();
         }
         return null;
@@ -825,18 +831,22 @@ public class StreamsGroup implements Group {
      * {@link #setRefinedAssignmentToTargetAssignment} instead, which does not copy it. Only the map itself is copied --
      * a {@link TasksTuple} already owns its task sets, so there is nothing else that could change underneath.
      *
-     * @param assignmentEpoch    The assignment epoch the intermediate assignment was derived for.
-     * @param inputs             The refiner inputs the intermediate assignment was derived from.
-     * @param refinedAssignment  The intermediate assignment keyed by member ID.
+     * @param assignmentEpoch       The assignment epoch the intermediate assignment was derived for.
+     * @param inputs                The refiner inputs the intermediate assignment was derived from.
+     * @param matchesAssignedTasks  Whether the intermediate assignment is known to match the assigned tasks of every
+     *                              member.
+     * @param refinedAssignment     The intermediate assignment keyed by member ID.
      */
     public void setRefinedAssignment(
         int assignmentEpoch,
         RefinerInputs inputs,
+        boolean matchesAssignedTasks,
         Map<String, TasksTuple> refinedAssignment
     ) {
         this.refinedAssignment.set(new RefinedAssignment(
             assignmentEpoch,
             Objects.requireNonNull(inputs),
+            matchesAssignedTasks,
             Map.copyOf(Objects.requireNonNull(refinedAssignment)),
             false
         ));
@@ -853,19 +863,27 @@ public class StreamsGroup implements Group {
      * cached copy alike. A member that rejoins with the removed member's ID within the epoch therefore gets an empty
      * intermediate assignment either way.
      *
-     * @param assignmentEpoch The assignment epoch whose intermediate assignment is its target assignment.
-     * @param inputs          The refiner inputs the intermediate assignment was derived from.
+     * @param assignmentEpoch       The assignment epoch whose intermediate assignment is its target assignment.
+     * @param inputs                The refiner inputs the intermediate assignment was derived from.
+     * @param matchesAssignedTasks  Whether the intermediate assignment is known to match the assigned tasks of every
+     *                              member.
      */
-    public void setRefinedAssignmentToTargetAssignment(int assignmentEpoch, RefinerInputs inputs) {
+    public void setRefinedAssignmentToTargetAssignment(
+        int assignmentEpoch,
+        RefinerInputs inputs,
+        boolean matchesAssignedTasks
+    ) {
         final RefinedAssignment cached = refinedAssignment.get();
         if (cached.isTargetAssignment()
             && cached.assignmentEpoch() == assignmentEpoch
-            && cached.inputs().equals(inputs)) {
+            && cached.inputs().equals(inputs)
+            && cached.matchesAssignedTasks() == matchesAssignedTasks) {
             return;
         }
         this.refinedAssignment.set(new RefinedAssignment(
             assignmentEpoch,
             Objects.requireNonNull(inputs),
+            matchesAssignedTasks,
             Map.of(),
             true
         ));
@@ -895,9 +913,14 @@ public class StreamsGroup implements Group {
         final Map<String, TasksTuple> relabeled = new HashMap<>(cached.assignment());
         relabeled.remove(oldMemberId);
         relabeled.put(newMemberId, refinedTasks);
-        this.refinedAssignment.set(
-            new RefinedAssignment(cached.assignmentEpoch(), cached.inputs(), Collections.unmodifiableMap(relabeled), false)
-        );
+        // The re-keyed intermediate assignment has not been compared with the assigned tasks of the new member.
+        this.refinedAssignment.set(new RefinedAssignment(
+            cached.assignmentEpoch(),
+            cached.inputs(),
+            false,
+            Collections.unmodifiableMap(relabeled),
+            false
+        ));
     }
 
     /**
@@ -914,14 +937,13 @@ public class StreamsGroup implements Group {
         }
         final Map<String, TasksTuple> remaining = new HashMap<>(cached.assignment());
         remaining.remove(memberId);
-        this.refinedAssignment.set(
-            new RefinedAssignment(
-                cached.assignmentEpoch(),
-                cached.inputs(),
-                Collections.unmodifiableMap(remaining),
-                cached.isTargetAssignment()
-            )
-        );
+        this.refinedAssignment.set(new RefinedAssignment(
+            cached.assignmentEpoch(),
+            cached.inputs(),
+            cached.matchesAssignedTasks(),
+            Collections.unmodifiableMap(remaining),
+            cached.isTargetAssignment()
+        ));
     }
 
     /**

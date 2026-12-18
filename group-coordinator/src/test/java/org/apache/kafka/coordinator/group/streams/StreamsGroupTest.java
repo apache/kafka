@@ -209,7 +209,7 @@ public class StreamsGroupTest {
         Map<String, TasksTuple> refinedAssignment = Map.of(
             "member-id", new TasksTuple(Map.of("sub-1", Set.of(0)), Map.of(), Map.of())
         );
-        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), refinedAssignment);
+        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), false, refinedAssignment);
 
         assertEquals(refinedAssignment, streamsGroup.refinedAssignment(5, streamsGroup.targetAssignment()));
         // An intermediate assignment derived for one assignment epoch must not be used for another one: a new epoch is
@@ -226,7 +226,7 @@ public class StreamsGroupTest {
         Map<String, TasksTuple> derived = new HashMap<>();
         derived.put("member-id", memberTasks);
 
-        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), derived);
+        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), false, derived);
 
         // The intermediate assignment of an epoch is fixed once derived, so the cache copies the map it is handed
         // rather than aliasing it.
@@ -245,7 +245,7 @@ public class StreamsGroupTest {
 
         TasksTuple oldMemberTasks = new TasksTuple(Map.of("sub-1", Set.of(0)), Map.of(), Map.of());
         TasksTuple otherMemberTasks = new TasksTuple(Map.of("sub-1", Set.of(1)), Map.of(), Map.of());
-        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), Map.of(
+        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), true, Map.of(
             "old-member-id", oldMemberTasks,
             "other-member-id", otherMemberTasks
         ));
@@ -260,6 +260,8 @@ public class StreamsGroupTest {
         );
         // Re-keying does not make the entry apply to a different epoch.
         assertNull(streamsGroup.refinedAssignment(6, streamsGroup.targetAssignment()));
+        // The re-keyed intermediate assignment has not been compared with the assigned tasks of the new member.
+        assertNull(streamsGroup.refinedAssignmentIfInputsUnchanged(5, streamsGroup.refinerInputs(2, 10_000L), Map.of()));
     }
 
     @Test
@@ -269,7 +271,7 @@ public class StreamsGroupTest {
         Map<String, TasksTuple> refinedAssignment = Map.of(
             "member-id", new TasksTuple(Map.of("sub-1", Set.of(0)), Map.of(), Map.of())
         );
-        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), refinedAssignment);
+        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), false, refinedAssignment);
 
         // Nothing was derived for that member, so there is nothing to re-key -- and in particular the cached
         // assignment of the epoch must not be disturbed.
@@ -286,7 +288,7 @@ public class StreamsGroupTest {
 
         TasksTuple removedMemberTasks = new TasksTuple(Map.of("sub-1", Set.of(0)), Map.of(), Map.of());
         TasksTuple otherMemberTasks = new TasksTuple(Map.of("sub-1", Set.of(1)), Map.of(), Map.of());
-        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), Map.of(
+        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), false, Map.of(
             "removed-member-id", removedMemberTasks,
             "other-member-id", otherMemberTasks
         ));
@@ -304,7 +306,7 @@ public class StreamsGroupTest {
         streamsGroup.updateMember(new StreamsGroupMember.Builder("old-member-id").build());
 
         TasksTuple memberTasks = new TasksTuple(Map.of("sub-1", Set.of(0)), Map.of(), Map.of());
-        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), Map.of("old-member-id", memberTasks));
+        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), false, Map.of("old-member-id", memberTasks));
 
         // A static replacement re-keys the cached entry on the heartbeat path, before the replaced member's tombstone
         // is replayed.
@@ -326,8 +328,8 @@ public class StreamsGroupTest {
             "member-id", new TasksTuple(Map.of("sub-1", Set.of(0, 1)), Map.of(), Map.of())
         );
 
-        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), refinedAssignmentOfEpoch5);
-        streamsGroup.setRefinedAssignment(6, streamsGroup.refinerInputs(2, 10_000L), refinedAssignmentOfEpoch6);
+        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), false, refinedAssignmentOfEpoch5);
+        streamsGroup.setRefinedAssignment(6, streamsGroup.refinerInputs(2, 10_000L), false, refinedAssignmentOfEpoch6);
 
         // The cache is a single slot, so deriving for a new epoch evicts the previous one rather than accumulating an
         // entry per epoch. Only the epoch the members are currently reconciling towards is ever asked for.
@@ -341,7 +343,7 @@ public class StreamsGroupTest {
         TasksTuple memberTasks = new TasksTuple(Map.of("sub-1", Set.of(0)), Map.of(), Map.of());
         streamsGroup.updateTargetAssignment("member-id", memberTasks);
 
-        streamsGroup.setRefinedAssignmentToTargetAssignment(5, streamsGroup.refinerInputs(2, 10_000L));
+        streamsGroup.setRefinedAssignmentToTargetAssignment(5, streamsGroup.refinerInputs(2, 10_000L), false);
 
         assertEquals(
             Map.of("member-id", memberTasks),
@@ -355,7 +357,7 @@ public class StreamsGroupTest {
         assertSame(targetAssignment, streamsGroup.refinedAssignment(5, targetAssignment));
         assertNull(streamsGroup.refinedAssignment(6, targetAssignment));
 
-        streamsGroup.setRefinedAssignmentToTargetAssignment(6, streamsGroup.refinerInputs(2, 10_000L));
+        streamsGroup.setRefinedAssignmentToTargetAssignment(6, streamsGroup.refinerInputs(2, 10_000L), false);
 
         assertEquals(
             Map.of("member-id", memberTasks),
@@ -369,7 +371,7 @@ public class StreamsGroupTest {
         StreamsGroup streamsGroup = createStreamsGroup("foo");
         TasksTuple memberTasks = new TasksTuple(Map.of("sub-1", Set.of(0)), Map.of(), Map.of());
         streamsGroup.updateTargetAssignment("old-member-id", memberTasks);
-        streamsGroup.setRefinedAssignmentToTargetAssignment(5, streamsGroup.refinerInputs(2, 10_000L));
+        streamsGroup.setRefinedAssignmentToTargetAssignment(5, streamsGroup.refinerInputs(2, 10_000L), false);
 
         // A static member replacing another relabels the target assignment, without a new assignment epoch, and
         // relabeling the intermediate assignment leaves nothing to re-key.
@@ -392,13 +394,13 @@ public class StreamsGroupTest {
         );
         streamsGroup.updateTargetAssignment("member-id", targetTasks);
 
-        streamsGroup.setRefinedAssignmentToTargetAssignment(5, streamsGroup.refinerInputs(2, 10_000L));
-        streamsGroup.setRefinedAssignment(6, streamsGroup.refinerInputs(2, 10_000L), refinedAssignment);
+        streamsGroup.setRefinedAssignmentToTargetAssignment(5, streamsGroup.refinerInputs(2, 10_000L), false);
+        streamsGroup.setRefinedAssignment(6, streamsGroup.refinerInputs(2, 10_000L), false, refinedAssignment);
 
         assertEquals(refinedAssignment, streamsGroup.refinedAssignment(6, streamsGroup.targetAssignment()));
         assertNull(streamsGroup.refinedAssignment(5, streamsGroup.targetAssignment()));
 
-        streamsGroup.setRefinedAssignmentToTargetAssignment(7, streamsGroup.refinerInputs(2, 10_000L));
+        streamsGroup.setRefinedAssignmentToTargetAssignment(7, streamsGroup.refinerInputs(2, 10_000L), false);
 
         assertEquals(
             Map.of("member-id", targetTasks),
@@ -414,10 +416,10 @@ public class StreamsGroupTest {
         Map<String, TasksTuple> refinedAssignment = Map.of(
             "member-id", new TasksTuple(Map.of("sub-1", Set.of(0)), Map.of(), Map.of())
         );
-        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), refinedAssignment);
+        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), false, refinedAssignment);
         snapshotRegistry.idempotentCreateSnapshot(0);
 
-        streamsGroup.setRefinedAssignmentToTargetAssignment(6, streamsGroup.refinerInputs(2, 10_000L));
+        streamsGroup.setRefinedAssignmentToTargetAssignment(6, streamsGroup.refinerInputs(2, 10_000L), false);
         snapshotRegistry.revertToSnapshot(0);
 
         assertEquals(refinedAssignment, streamsGroup.refinedAssignment(5, streamsGroup.targetAssignment()));
@@ -431,7 +433,7 @@ public class StreamsGroupTest {
         Map<String, TasksTuple> refinedAssignment = Map.of(
             "member-id", new TasksTuple(Map.of("sub-1", Set.of(0)), Map.of(), Map.of())
         );
-        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), refinedAssignment);
+        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), true, refinedAssignment);
 
         assertEquals(
             refinedAssignment,
@@ -453,14 +455,20 @@ public class StreamsGroupTest {
             Map.of()
         ));
 
+        // The intermediate assignment is not returned if it was not cached as matching the assigned tasks of every member.
+        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), false, refinedAssignment);
+        assertNull(streamsGroup.refinedAssignmentIfInputsUnchanged(5, streamsGroup.refinerInputs(2, 10_000L), Map.of()));
+
         // If the intermediate assignment is the target assignment, the given target assignment is returned.
         Map<String, TasksTuple> targetAssignment = Map.of("member-id", TasksTuple.EMPTY);
-        streamsGroup.setRefinedAssignmentToTargetAssignment(5, streamsGroup.refinerInputs(2, 10_000L));
+        streamsGroup.setRefinedAssignmentToTargetAssignment(5, streamsGroup.refinerInputs(2, 10_000L), true);
         assertSame(
             targetAssignment,
             streamsGroup.refinedAssignmentIfInputsUnchanged(5, streamsGroup.refinerInputs(2, 10_000L), targetAssignment)
         );
         assertNull(streamsGroup.refinedAssignmentIfInputsUnchanged(5, streamsGroup.refinerInputs(3, 10_000L), targetAssignment));
+        streamsGroup.setRefinedAssignmentToTargetAssignment(5, streamsGroup.refinerInputs(2, 10_000L), false);
+        assertNull(streamsGroup.refinedAssignmentIfInputsUnchanged(5, streamsGroup.refinerInputs(2, 10_000L), targetAssignment));
     }
 
     private static Stream<Arguments> refinerInputChanges() {
@@ -499,6 +507,7 @@ public class StreamsGroupTest {
         streamsGroup.setRefinedAssignment(
             5,
             streamsGroup.refinerInputs(2, 10_000L),
+            true,
             Map.of("member-id", TasksTuple.EMPTY)
         );
 
@@ -511,7 +520,7 @@ public class StreamsGroupTest {
     public void testRefinedAssignmentIsReusedAfterTaskOffsetsThatDoNotAffectRefinement() {
         StreamsGroup streamsGroup = createStreamsGroup("foo");
         Map<String, TasksTuple> refinedAssignment = Map.of("member-id", TasksTuple.EMPTY);
-        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), refinedAssignment);
+        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), true, refinedAssignment);
 
         MemberTaskOffsets offsets = new MemberTaskOffsets(
             Map.of("sub-1", Map.of(0, 10L)),
@@ -532,7 +541,7 @@ public class StreamsGroupTest {
         SnapshotRegistry snapshotRegistry = new SnapshotRegistry(LOG_CONTEXT);
         StreamsGroup streamsGroup = new StreamsGroup(LOG_CONTEXT, snapshotRegistry, "foo");
         Map<String, TasksTuple> derivedFromOldOffsets = Map.of("member-id", TasksTuple.EMPTY);
-        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), derivedFromOldOffsets);
+        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), true, derivedFromOldOffsets);
         snapshotRegistry.idempotentCreateSnapshot(1);
 
         // The task offsets are not kept in a timeline container, so the rollback below does not restore them.
@@ -540,7 +549,7 @@ public class StreamsGroupTest {
             Map.of("sub-1", Map.of(0, 10L)),
             Map.of("sub-1", Map.of(0, 20L))
         ), true);
-        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), Map.of(
+        streamsGroup.setRefinedAssignment(5, streamsGroup.refinerInputs(2, 10_000L), true, Map.of(
             "member-id", new TasksTuple(Map.of(), Map.of(), Map.of("sub-1", Set.of(0)))
         ));
         snapshotRegistry.revertToSnapshot(1);

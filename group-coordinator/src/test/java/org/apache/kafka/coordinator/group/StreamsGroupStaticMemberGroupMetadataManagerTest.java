@@ -1620,6 +1620,7 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
         streamsGroup.setRefinedAssignment(
             groupEpoch,
             streamsGroup.refinerInputs(2, 10_000L),
+            false,
             Map.of(oldMemberId, oldTargetAssignment)
         );
 
@@ -1673,7 +1674,7 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
         StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
         // Cache a copy of the intermediate assignment: the no-op refiner caches the target assignment itself, which
         // the records of a static replacement relabel, so only a copy shows whether the cache was relabeled.
-        group.setRefinedAssignment(epoch, group.refinerInputs(2, 10_000L), Map.of(oldMemberId, assignment));
+        group.setRefinedAssignment(epoch, group.refinerInputs(2, 10_000L), false, Map.of(oldMemberId, assignment));
         context.streamsGroupHeartbeat(staticHeartbeat(groupId, oldMemberId, instanceId, LEAVE_GROUP_STATIC_MEMBER_EPOCH));
         Map<String, TasksTuple> targetAssignment = group.targetAssignment();
         assertNotSame(
@@ -1747,7 +1748,7 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
             memberId1, targetAssignment1,
             memberId2, targetAssignment2
         );
-        streamsGroup.setRefinedAssignment(groupEpoch, streamsGroup.refinerInputs(2, 10_000L), refinedAssignment);
+        streamsGroup.setRefinedAssignment(groupEpoch, streamsGroup.refinerInputs(2, 10_000L), false, refinedAssignment);
 
         // Member 1 rejoins with its own member id and the released instance id 2. The join is
         // rejected and the cached intermediate assignment must be left untouched. In particular,
@@ -1806,7 +1807,7 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
             memberId1, targetAssignment1,
             memberId2, targetAssignment2
         );
-        streamsGroup.setRefinedAssignment(groupEpoch, streamsGroup.refinerInputs(2, 10_000L), refinedAssignment);
+        streamsGroup.setRefinedAssignment(groupEpoch, streamsGroup.refinerInputs(2, 10_000L), false, refinedAssignment);
 
         // Member 1 heartbeats with instance id 2, which is owned by member 2. The heartbeat is
         // fenced and the cached intermediate assignment must be left untouched.
