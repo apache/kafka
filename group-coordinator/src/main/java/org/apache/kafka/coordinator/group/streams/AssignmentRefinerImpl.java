@@ -45,7 +45,8 @@ import java.util.function.Consumer;
  * <p>{@link #refine} runs the derivation in five passes: index what the members hold today and how loaded their
  * processes are, decide per task whether its migration completes now or waits behind a warm-up task, spend the
  * warm-up budget on the migrations that wait, hold back the standby placements that collide with those decisions,
- * and assemble the result as the target assignment plus the patches all of that implies.
+ * and assemble the result as the target assignment plus the patches all of that implies. Whenever there is nothing to
+ * patch, {@link #refine} returns {@code targetAssignment} itself, as specified on {@link AssignmentRefiner#refine}.
  */
 public class AssignmentRefinerImpl implements AssignmentRefiner {
 
