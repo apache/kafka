@@ -404,15 +404,11 @@ public class ReconfigurableQuorumIntegrationTest {
     public void testAddVoterWithIncorrectEndpoint(ClusterInstance clusterInstance) throws Exception {
         try (Admin admin = clusterInstance.admin(Map.of(), true)) {
             QuorumInfo.ReplicaState observer = waitForControllerObserver(clusterInstance, admin);
-            // The directory ID is derived, but the given endpoint must be used as-is rather than
-            // replaced by the registered one. The leader sends API_VERSIONS to the unreachable
-            // endpoint, so the add voter operation fails with BROKER_NOT_AVAILABLE.
-            //
-            // Retry because the directory ID is only derived for nodes with registered endpoints,
-            // and the observer may be visible before the leader has seen its controller
-            // registration. Until then the request fails with INVALID_REQUEST ("Could not derive
-            // the directory ID of node ..."), regardless of the given endpoint.
             RaftVoterEndpoint wrongEndpoint = new RaftVoterEndpoint("CONTROLLER", "bar", 8000);
+            // The directory ID is only derived for registered nodes, so retry in case the
+            // controller hasn't registered yet. Once the directory ID is derived, the given
+            // endpoint is used as-is, so API_VERSIONS is sent to the unreachable endpoint and
+            // fails with BROKER_NOT_AVAILABLE.
             retryOnExceptionWithTimeout(30_000, 1_000, () ->
                 assertFutureThrowsWithMessageContaining(
                     TimeoutException.class,
@@ -427,7 +423,7 @@ public class ReconfigurableQuorumIntegrationTest {
     }
 
     @ClusterTest(types = {Type.KRAFT}, brokers = 1, controllers = 1, standalone = true)
-    public void testAddBrokerAsVoterWithoutDirectoryId(ClusterInstance clusterInstance)
+    public void testAddBrokerAsVoterWithoutDirectoryIdFails(ClusterInstance clusterInstance)
         throws Exception {
         int brokerId = clusterInstance.brokerIds().iterator().next();
         try (Admin admin = clusterInstance.admin(Map.of(), true)) {

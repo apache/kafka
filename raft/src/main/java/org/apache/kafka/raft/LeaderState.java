@@ -647,10 +647,6 @@ public final class LeaderState<T> implements EpochState {
     /**
      * Returns the observers with the given node id that fetched within the fetch timeout, each
      * mapped to the time in milliseconds since its last fetch.
-     * <p>
-     * Observers that stopped fetching, e.g. an offline node or the old directory id of a node
-     * that restarted with a new log directory, are excluded even if their observer session
-     * hasn't expired yet.
      *
      * @param nodeId the node id of the observers
      * @param currentTimeMs the current time in milliseconds

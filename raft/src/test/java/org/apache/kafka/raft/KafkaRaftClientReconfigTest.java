@@ -641,7 +641,7 @@ public class KafkaRaftClientReconfigTest {
         String errorMsg = context.assertSentAddVoterResponse(Errors.INVALID_REQUEST)
             .errorMessage();
         assertTrue(errorMsg.startsWith(
-            String.format("Multiple observers with node ID %d are fetching:", observerId)
+            String.format("Multiple observers with node ID %d fetched recently:", observerId)
         ), errorMsg);
         assertTrue(errorMsg.contains(String.format("%s (last fetched %d ms ago)",
             oldIncarnation,
@@ -652,7 +652,7 @@ public class KafkaRaftClientReconfigTest {
             0
         )), errorMsg);
         assertTrue(errorMsg.endsWith(
-            "Retry once the stale observer stops fetching, " +
+            "Retry after controller.quorum.fetch.timeout.ms has elapsed, " +
                 "or specify the voter directory ID explicitly."
         ), errorMsg);
 

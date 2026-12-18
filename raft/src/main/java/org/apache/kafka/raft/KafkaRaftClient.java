@@ -595,6 +595,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         this.addVoterHandler = new AddVoterHandler(
             partitionState,
             requestSender,
+            nodeEndpointProvider,
             time,
             logContext
         );
@@ -2283,10 +2284,6 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             );
         }
 
-        // Values included in the request are validated here, as before KIP-1141. Missing
-        // endpoints are derived here from the node's registration. A missing directory id
-        // is derived by the AddVoterHandler after its own checks, so that errors such as an
-        // unsupported kraft.version take precedence.
         short apiVersion = requestMetadata.apiVersion();
         boolean deriveDirectoryId = apiVersion >= 2 &&
             data.voterDirectoryId().equals(Uuid.ZERO_UUID);
@@ -2352,19 +2349,6 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
                                 "default listener %s",
                             newVoterEndpoints,
                             channel.listenerName()
-                        )
-                    )
-                );
-            }
-            if (deriveDirectoryId && nodeEndpointProvider.endpointsOf(data.voterId()).isEmpty()) {
-                return completedFuture(
-                    RaftUtil.addVoterResponse(
-                        Errors.INVALID_REQUEST,
-                        String.format(
-                            "Could not derive the directory ID of node %d because it has " +
-                                "no registered endpoints. Only registered nodes can be " +
-                                "added without an explicit directory ID.",
-                            data.voterId()
                         )
                     )
                 );
@@ -2505,9 +2489,6 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
             );
         }
 
-        // A directory id included in the request is validated here, as before KIP-1141. A
-        // missing directory id is derived by the RemoveVoterHandler after its own checks, so
-        // that errors such as an unsupported kraft.version take precedence.
         final Optional<Uuid> oldVoterDirectoryId;
         if (requestMetadata.apiVersion() < 1 || !data.voterDirectoryId().equals(Uuid.ZERO_UUID)) {
             Optional<ReplicaKey> oldVoter = RaftUtil.removeVoterRequestVoterKey(data)
