@@ -123,7 +123,9 @@ public class ProduceRequest extends AbstractRequest {
                             // TopicName will be empty string in versions >= 13 and topic id will be used as the main identifier.
                             tmpPartitionSizes.compute(new TopicIdPartition(topicData.topicId(), partitionData.index(), topicData.name()),
                                 (ignored, previousValue) ->
-                                    partitionData.records().sizeInBytes() + (previousValue == null ? 0 : previousValue))
+                                    // records are nullable in the schema
+                                    (partitionData.records() == null ? 0 : partitionData.records().sizeInBytes()) +
+                                        (previousValue == null ? 0 : previousValue))
                         )
                     );
                     partitionSizes = tmpPartitionSizes;
@@ -210,6 +212,10 @@ public class ProduceRequest extends AbstractRequest {
     }
 
     public static void validateRecords(short version, BaseRecords baseRecords) {
+        // records are nullable in the schema, but every partition of a produce request must carry some
+        if (baseRecords == null)
+            throw new InvalidRecordException("Produce requests with version " + version + " must not have null records");
+
         if (baseRecords instanceof Records) {
             Records records = (Records) baseRecords;
             Iterator<? extends RecordBatch> iterator = records.batches().iterator();
