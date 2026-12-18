@@ -1156,6 +1156,8 @@ public class Selector implements Selectable, AutoCloseable {
     class SelectorMetrics implements AutoCloseable {
         private final Metrics metrics;
         private final Map<String, String> metricTags;
+        // Node sensors are only registered and recorded when enabled. Their names don't include the metric group, so a
+        // shared registry may contain a same-name sensor, which a selector with per-connection metrics disabled ignores.
         private final boolean metricsPerConnection;
         private final String metricGrpName;
         private final String perConnectionMetricGrpName;
@@ -1369,7 +1371,7 @@ public class Selector implements Selectable, AutoCloseable {
 
         public void recordBytesSent(String connectionId, long bytes, long currentTimeMs) {
             this.bytesSent.record(bytes, currentTimeMs, false);
-            if (!connectionId.isEmpty()) {
+            if (metricsPerConnection && !connectionId.isEmpty()) {
                 String bytesSentName = "node-" + connectionId + ".bytes-sent";
                 Sensor bytesSent = this.metrics.getSensor(bytesSentName);
                 if (bytesSent != null)
@@ -1379,7 +1381,7 @@ public class Selector implements Selectable, AutoCloseable {
 
         public void recordCompletedSend(String connectionId, long totalBytes, long currentTimeMs) {
             requestsSent.record(totalBytes, currentTimeMs, false);
-            if (!connectionId.isEmpty()) {
+            if (metricsPerConnection && !connectionId.isEmpty()) {
                 String nodeRequestName = "node-" + connectionId + ".requests-sent";
                 Sensor nodeRequest = this.metrics.getSensor(nodeRequestName);
                 if (nodeRequest != null)
@@ -1389,7 +1391,7 @@ public class Selector implements Selectable, AutoCloseable {
 
         public void recordBytesReceived(String connectionId, long bytes, long currentTimeMs) {
             this.bytesReceived.record(bytes, currentTimeMs, false);
-            if (!connectionId.isEmpty()) {
+            if (metricsPerConnection && !connectionId.isEmpty()) {
                 String bytesReceivedName = "node-" + connectionId + ".bytes-received";
                 Sensor bytesReceived = this.metrics.getSensor(bytesReceivedName);
                 if (bytesReceived != null)
@@ -1399,7 +1401,7 @@ public class Selector implements Selectable, AutoCloseable {
 
         public void recordCompletedReceive(String connectionId, long totalBytes, long currentTimeMs) {
             responsesReceived.record(totalBytes, currentTimeMs, false);
-            if (!connectionId.isEmpty()) {
+            if (metricsPerConnection && !connectionId.isEmpty()) {
                 String nodeRequestName = "node-" + connectionId + ".responses-received";
                 Sensor nodeRequest = this.metrics.getSensor(nodeRequestName);
                 if (nodeRequest != null)

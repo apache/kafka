@@ -22,6 +22,7 @@ import org.apache.kafka.common.memory.MemoryPool;
 import org.apache.kafka.common.memory.SimpleMemoryPool;
 import org.apache.kafka.common.metrics.KafkaMetric;
 import org.apache.kafka.common.metrics.Metrics;
+import org.apache.kafka.common.metrics.stats.CumulativeCount;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
@@ -33,6 +34,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedConstruction;
 
 import java.io.ByteArrayOutputStream;
@@ -71,10 +74,13 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -86,6 +92,8 @@ public class SelectorTest {
     protected static final int BUFFER_SIZE = 4 * 1024;
     private static final String METRIC_GROUP = "MetricGroup";
     private static final long CONNECTION_MAX_IDLE_MS = 5_000;
+    private static final String SELECTOR_METRIC_GROUP = METRIC_GROUP + "-metrics";
+    private static final String NODE_METRIC_GROUP = METRIC_GROUP + "-node-metrics";
 
     protected EchoServer server;
     protected Time time;
@@ -316,6 +324,178 @@ public class SelectorTest {
 
         KafkaMetric responseTotal = findUntaggedMetricByName("response-total");
         assertEquals(1, ((Double) responseTotal.metricValue()).intValue());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testSelectorMetricsWithPartialSendsAndReceives(boolean metricsPerConnection) throws Exception {
+        Metrics selectorMetrics = spy(new Metrics());
+        Selector defaultSelector = selector;
+        // The default selector stays open until the end, so the shared channel builder isn't closed before use
+        selector = new Selector(NetworkReceive.UNLIMITED, CONNECTION_MAX_IDLE_MS, selectorMetrics, time, METRIC_GROUP,
+            Map.of(), metricsPerConnection, channelBuilder, new LogContext());
+        try {
+            String node = "0";
+            blockingConnect(node);
+            // The node sensors are registered once the selector processes the connection, before it writes the request
+            String small = "hello";
+            assertEquals(small, blockingRequest(node, small));
+            long smallSize = createSend(node, small).size();
+
+            // A large payload makes the send and the receive span several writes and reads
+            String payload = TestUtils.randomString(20 * BUFFER_SIZE);
+            ByteBufferSend largeSend = ByteBufferSend.sizePrefixed(ByteBuffer.wrap(payload.getBytes()));
+            long largeSize = largeSend.size();
+            selector.send(new NetworkSend(node, largeSend));
+            KafkaChannel channel = selector.channel(node);
+            Map<String, String> nodeTags = Map.of("node-id", "node-" + node);
+            waitForCondition(() -> {
+                long bytesSent = smallSize + largeSize - largeSend.remaining();
+                assertEquals(bytesSent, metricValue(selectorMetrics, "outgoing-byte-total", SELECTOR_METRIC_GROUP, Map.of()));
+                if (metricsPerConnection)
+                    assertEquals(bytesSent, metricValue(selectorMetrics, "outgoing-byte-total", NODE_METRIC_GROUP, nodeTags));
+                NetworkReceive currentReceive = channel.currentReceive();
+                if (currentReceive != null) {
+                    long bytesRead = smallSize + currentReceive.bytesRead();
+                    assertEquals(bytesRead, metricValue(selectorMetrics, "incoming-byte-total", SELECTOR_METRIC_GROUP, Map.of()));
+                    if (metricsPerConnection)
+                        assertEquals(bytesRead, metricValue(selectorMetrics, "incoming-byte-total", NODE_METRIC_GROUP, nodeTags));
+                }
+                selector.poll(50);
+                return !selector.completedReceives().isEmpty();
+            }, "Failed to receive expected response");
+
+            long totalBytes = smallSize + largeSize;
+            assertSelectorMetrics(selectorMetrics, SELECTOR_METRIC_GROUP, Map.of(), totalBytes, totalBytes, 2, 2);
+            if (metricsPerConnection) {
+                assertSelectorMetrics(selectorMetrics, NODE_METRIC_GROUP, nodeTags, totalBytes, totalBytes, 2, 2);
+            } else {
+                assertNoNodeMetrics(selectorMetrics);
+                verify(selectorMetrics, never()).getSensor(startsWith("node-"));
+            }
+            verifySelectorEmpty(selector);
+        } finally {
+            selector.close();
+            selector = defaultSelector;
+            selectorMetrics.close();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testSelectorMetricsWhenSendCompletesWithNoBytesWritten(boolean metricsPerConnection) throws Exception {
+        Metrics selectorMetrics = spy(new Metrics());
+        Selector defaultSelector = selector;
+        selector = new Selector(NetworkReceive.UNLIMITED, CONNECTION_MAX_IDLE_MS, selectorMetrics, time, METRIC_GROUP,
+            Map.of(), metricsPerConnection, channelBuilder, new LogContext());
+        try {
+            String node = "0";
+            blockingConnect(node);
+            // The node sensors are registered once the selector processes the connection, before it writes the request
+            String request = "hello";
+            assertEquals(request, blockingRequest(node, request));
+            long bytes = createSend(node, request).size();
+
+            // The final write may only flush bytes buffered by the transport layer, completing the send with no bytes written
+            KafkaChannel channel = mock(KafkaChannel.class);
+            when(channel.id()).thenReturn(node);
+            when(channel.write()).thenReturn(0L);
+            NetworkSend send = createSend(node, request);
+            when(channel.maybeCompleteSend()).thenReturn(send);
+            selector.write(channel);
+            assertEquals(List.of(send), selector.completedSends());
+
+            assertSelectorMetrics(selectorMetrics, SELECTOR_METRIC_GROUP, Map.of(), bytes, bytes, 2, 1);
+            if (metricsPerConnection) {
+                assertSelectorMetrics(selectorMetrics, NODE_METRIC_GROUP, Map.of("node-id", "node-" + node), bytes, bytes, 2, 1);
+            } else {
+                assertNoNodeMetrics(selectorMetrics);
+                verify(selectorMetrics, never()).getSensor(startsWith("node-"));
+            }
+            verifySelectorEmpty(selector);
+        } finally {
+            selector.close();
+            selector = defaultSelector;
+            selectorMetrics.close();
+        }
+    }
+
+    @Test
+    public void testNoNodeMetricsForEmptyConnectionId() throws Exception {
+        Metrics selectorMetrics = spy(new Metrics());
+        Selector defaultSelector = selector;
+        selector = new Selector(NetworkReceive.UNLIMITED, CONNECTION_MAX_IDLE_MS, selectorMetrics, time, METRIC_GROUP,
+            Map.of(), true, channelBuilder, new LogContext());
+        try {
+            String node = "";
+            blockingConnect(node);
+            String request = "hello";
+            assertEquals(request, blockingRequest(node, request));
+
+            long bytes = createSend(node, request).size();
+            assertSelectorMetrics(selectorMetrics, SELECTOR_METRIC_GROUP, Map.of(), bytes, bytes, 1, 1);
+            assertNoNodeMetrics(selectorMetrics);
+            verify(selectorMetrics, never()).getSensor(startsWith("node-"));
+            verifySelectorEmpty(selector);
+        } finally {
+            selector.close();
+            selector = defaultSelector;
+            selectorMetrics.close();
+        }
+    }
+
+    /**
+     * Node sensor names don't include the selector's metric group or tags, so a registry shared with another selector,
+     * or with a manually registered sensor, may contain a sensor with the name of a node sensor. A selector with
+     * per-connection metrics disabled doesn't record to such a sensor.
+     */
+    @Test
+    public void testDisabledPerConnectionMetricsDoNotRecordToSameNameSensors() throws Exception {
+        String node = "0";
+        String preRegisteredGroup = "pre-registered";
+        List<String> suffixes = List.of("bytes-sent", "requests-sent", "bytes-received", "responses-received");
+        for (String suffix : suffixes) {
+            metrics.sensor("node-" + node + "." + suffix)
+                .add(metrics.metricName(suffix + "-count", preRegisteredGroup), new CumulativeCount());
+        }
+        Selector defaultSelector = selector;
+        // Distinct tags keep the aggregate metrics apart from the default selector's in the shared registry
+        Map<String, String> tags = Map.of("selector", "disabled");
+        selector = new Selector(NetworkReceive.UNLIMITED, CONNECTION_MAX_IDLE_MS, metrics, time, METRIC_GROUP,
+            tags, false, channelBuilder, new LogContext());
+        try {
+            blockingConnect(node);
+            String request = "hello";
+            assertEquals(request, blockingRequest(node, request));
+
+            long bytes = createSend(node, request).size();
+            assertSelectorMetrics(metrics, SELECTOR_METRIC_GROUP, tags, bytes, bytes, 1, 1);
+            for (String suffix : suffixes)
+                assertEquals(0, metricValue(metrics, suffix + "-count", preRegisteredGroup, Map.of()), suffix);
+            verifySelectorEmpty(selector);
+        } finally {
+            selector.close();
+            selector = defaultSelector;
+        }
+    }
+
+    private static void assertSelectorMetrics(Metrics metrics, String group, Map<String, String> tags, long bytesSent,
+                                              long bytesReceived, int requests, int responses) {
+        assertEquals(bytesSent, metricValue(metrics, "outgoing-byte-total", group, tags));
+        assertEquals(bytesReceived, metricValue(metrics, "incoming-byte-total", group, tags));
+        assertEquals(requests, metricValue(metrics, "request-total", group, tags));
+        assertEquals(responses, metricValue(metrics, "response-total", group, tags));
+    }
+
+    private static void assertNoNodeMetrics(Metrics metrics) {
+        assertTrue(metrics.metrics().keySet().stream()
+            .noneMatch(name -> name.group().equals(NODE_METRIC_GROUP)));
+    }
+
+    private static double metricValue(Metrics metrics, String name, String group, Map<String, String> tags) {
+        KafkaMetric metric = metrics.metrics().get(new MetricName(name, group, "", tags));
+        assertNotNull(metric, "Metric " + name + " in group " + group + " with tags " + tags + " not found");
+        return (Double) metric.metricValue();
     }
 
     @Test
