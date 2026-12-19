@@ -25,6 +25,7 @@ org.apache.kafka.coordinator.group.GroupConfigTest:
 - testDLQTopicNameReservedPrefixReportedBeforeInvalidTopicName
 - testDLQTopicNameWithInvalidTopicName
 - testDLQTopicNameWithValidTopicName
+- testEvaluateDoesNotCapReleaseBackoff
 - testEvaluateDoesNotModifyInput
 - testEvaluateEmptyPropsReturnsEmpty
 - testEvaluateMaxBoundedValueAboveMaxIsCapped
@@ -36,6 +37,11 @@ org.apache.kafka.coordinator.group.GroupConfigTest:
 - testInvalidConfigName
 - testInvalidProps
 - testNotValidatedWhenNotConfigured
+- testReleaseBackoffDefaults
+- testReleaseBackoffModeValues
+- testReleaseBackoffSynonyms
+- testReleaseBackoffValidation
+- testReleaseBackoffValidationOnlyOfChangedValues
 - testStreamsAssignorNameEvaluateIsLenient
 - testStreamsAssignorNameSelectsCustomAssignor
 - testStreamsAssignorNameValidation
@@ -1681,6 +1687,14 @@ org.apache.kafka.coordinator.group.modern.share.ShareGroupAssignmentBuilderTest:
 - testStableToStableWithAssignmentTopicsNoLongerInSubscription
 - testStableToStableWithNewPartitions
 org.apache.kafka.coordinator.group.modern.share.ShareGroupConfigProviderTest:
+- all
+- broker
+- default
+- exponential
+- maximum
+- mode
+- none
+- release
 - testAutoOffsetResetWithGroupConfig
 - testAutoOffsetResetWithoutGroupConfig
 - testDeliveryCountLimitOrDefaultWithGroupConfig
@@ -1691,12 +1705,16 @@ org.apache.kafka.coordinator.group.modern.share.ShareGroupConfigProviderTest:
 - testPartitionMaxRecordLocksOrDefaultWithoutGroupConfig
 - testRecordLockDurationMsOrDefaultWithGroupConfig
 - testRecordLockDurationMsOrDefaultWithoutGroupConfig
+- testReleaseBackoffCappedToCurrentBrokerMaximum
+- testReleaseBackoffWithGroupConfigManagerAboveBrokerMaximum
+- testReleaseBackoffWithoutGroupConfig
 - testShareGroupDLQTopicWithGroupConfig
 - testShareGroupDLQTopicWithoutGroupConfig
 org.apache.kafka.coordinator.group.modern.share.ShareGroupConfigTest:
 - testConfigs
 - testDlqManagerFetcherThreadCountDefaultsToTwo
 - testInvalidConfigs
+- testMaxReleaseBackoff
 org.apache.kafka.coordinator.group.modern.share.ShareGroupMemberTest:
 - testAsShareGroupDescribeMember
 - testEquals
@@ -1997,6 +2015,13 @@ org.apache.kafka.coordinator.group.streams.StreamsGroupMemberTest:
 org.apache.kafka.coordinator.group.streams.StreamsGroupTest:
 - testAddTaskProcessIds
 - testAddingTaskProcessIdIsRevertedOnRollback
+- testAllMembersOnTargetAssignmentAfterRemovals
+- testAllMembersOnTargetAssignmentComparesStandbyAndWarmupTasks
+- testAllMembersOnTargetAssignmentIgnoresAssignmentEpochsOfActiveTasks
+- testAllMembersOnTargetAssignmentMatchesComparingEveryMember
+- testAllMembersOnTargetAssignmentRevertToSnapshot
+- testAllMembersOnTargetAssignmentWhenMemberIsReplayedFirst
+- testAllMembersOnTargetAssignmentWhenTargetAssignmentIsReplayedFirst
 - testAsDescribedGroup
 - testAsDescribedGroupFallbackToStreamsTopologyWhenConfiguredTopologyEmpty
 - testAsDescribedGroupPrefersConfiguredTopologyOverStreamsTopology
@@ -2027,6 +2052,10 @@ org.apache.kafka.coordinator.group.streams.StreamsGroupTest:
 - testNoStaticMember
 - testOffsetExpirationCondition
 - testRefinedAssignmentCacheHoldsOnlyTheLatestEpoch
+- testRefinedAssignmentIsTargetAssignment
+- testRefinedAssignmentIsTargetAssignmentFollowsTheTargetAssignment
+- testRefinedAssignmentIsTargetAssignmentRevertToSnapshot
+- testRefinedAssignmentReplacesRefinedAssignmentIsTargetAssignment
 - testRelabelRefinedAssignment
 - testRelabelRefinedAssignmentOfUnknownMemberIsANoOp
 - testRemoveMember
@@ -2166,7 +2195,30 @@ org.apache.kafka.coordinator.group.streams.assignor.AssignmentConfigsImplTest:
 - testToMap
 - testToMapWithoutRackAwareAssignmentTags
 - testWithers
-org.apache.kafka.coordinator.group.streams.assignor.BalancedTaskAssignorTest:
+org.apache.kafka.coordinator.group.streams.assignor.GroupSpecImplTest:
+- testConfigs
+- testMemberAssignmentState
+- testMemberIds
+- testMemberMetadata
+- testMemberNotFound
+- testMembersAndConfigsAreUnmodifiable
+org.apache.kafka.coordinator.group.streams.assignor.MemberMetadataAndStateImplTest:
+- testCollectionsAreDeeplyUnmodifiable
+- testTaskOffsetsAreDeeplyUnmodifiable
+org.apache.kafka.coordinator.group.streams.assignor.ProcessStateTest:
+- shouldAddActiveTaskToMember
+- shouldAddStandbyTaskToMember
+- shouldComputeLoadFromTaskCountAndCapacity
+- shouldReturnFalseIfTaskIsNotAssigned
+- shouldReturnTrueIfTaskIsAssigned
+org.apache.kafka.coordinator.group.streams.assignor.RackAwareStandbyPickerTest:
+- shouldGiveUpPriorityKeyOnceEveryValueIsUsed
+- shouldKeepLaterTagKeyAfterGivingUpAnEarlierOne
+- shouldMatchAScanOverAllProcesses
+- shouldOnlyPickEligibleProcessesWithNewValueForPriorityKey
+- shouldRankProcessesByNewValuesForLowerPriorityKeys
+- shouldStartOverForNextTask
+org.apache.kafka.coordinator.group.streams.assignor.SpreadTaskAssignorTest:
 - shouldAssignActiveStatefulTasksEvenlyOverMembersWhereNumberOfMembersIntegralDivisorOfNumberOfTasks
 - shouldAssignActiveStatefulTasksEvenlyOverProcessesWhereNumberOfProcessesIntegralDivisorOfNumberOfTasks
 - shouldAssignActiveStatefulTasksEvenlyOverProcessesWhereNumberOfProcessesNotIntegralDivisorOfNumberOfTasks
@@ -2193,29 +2245,6 @@ org.apache.kafka.coordinator.group.streams.assignor.BalancedTaskAssignorTest:
 - shouldSpreadTasksOfEachSubtopologyOverProcesses
 - shouldThrowWhenThereAreTasksButNoMembers
 - testToStringReturnsName
-org.apache.kafka.coordinator.group.streams.assignor.GroupSpecImplTest:
-- testConfigs
-- testMemberAssignmentState
-- testMemberIds
-- testMemberMetadata
-- testMemberNotFound
-- testMembersAndConfigsAreUnmodifiable
-org.apache.kafka.coordinator.group.streams.assignor.MemberMetadataAndStateImplTest:
-- testCollectionsAreDeeplyUnmodifiable
-- testTaskOffsetsAreDeeplyUnmodifiable
-org.apache.kafka.coordinator.group.streams.assignor.ProcessStateTest:
-- shouldAddActiveTaskToMember
-- shouldAddStandbyTaskToMember
-- shouldComputeLoadFromTaskCountAndCapacity
-- shouldReturnFalseIfTaskIsNotAssigned
-- shouldReturnTrueIfTaskIsAssigned
-org.apache.kafka.coordinator.group.streams.assignor.RackAwareStandbyPickerTest:
-- shouldGiveUpPriorityKeyOnceEveryValueIsUsed
-- shouldKeepLaterTagKeyAfterGivingUpAnEarlierOne
-- shouldMatchAScanOverAllProcesses
-- shouldOnlyPickEligibleProcessesWithNewValueForPriorityKey
-- shouldRankProcessesByNewValuesForLowerPriorityKeys
-- shouldStartOverForNextTask
 org.apache.kafka.coordinator.group.streams.assignor.StickyTaskAssignorTest:
 - shouldAssignActiveAndStandbyTasks
 - shouldAssignAtLeastOneTaskToEachClientIfPossible

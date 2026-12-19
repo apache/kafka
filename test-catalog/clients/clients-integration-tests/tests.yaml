@@ -498,6 +498,8 @@ org.apache.kafka.clients.consumer.ShareConsumerDeliveryTest:
 - testPollInRecordLimitMode
 - testReadCommittedIsolationLevel
 - testReadUncommittedIsolationLevel
+- testReleaseBackoffAboveBrokerMaximumIsRejected
+- testReleaseBackoffAboveDynamicBrokerMaximumIsRejected
 - testShareAutoOffsetResetByDuration
 - testShareAutoOffsetResetByDurationInvalidFormat
 - testShareAutoOffsetResetDefaultValue
