@@ -38,6 +38,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentMap;
 import java.util.stream.Collectors;
@@ -214,7 +215,7 @@ public class LogLoader {
             if (segments.isEmpty()) {
                 segments.add(LogSegment.open(dir, 0, config, time, config.initFileSize(), false));
             }
-            recoveryOffsets = new RecoveryOffsets(0L, 0L);
+            recoveryOffsets = new RecoveryOffsets(0L, 0L, OptionalLong.empty());
         }
 
         leaderEpochCache.truncateFromEndAsyncFlush(recoveryOffsets.nextOffset);
@@ -247,7 +248,8 @@ public class LogLoader {
         return new LoadedLogOffsets(
                 newLogStartOffset,
                 recoveryOffsets.newRecoveryPoint,
-                new LogOffsetMetadata(recoveryOffsets.nextOffset, activeSegment.baseOffset(), activeSegment.size()));
+                new LogOffsetMetadata(recoveryOffsets.nextOffset, activeSegment.baseOffset(), activeSegment.size()),
+                recoveryOffsets.unverifiedRecoveryStartOffset());
     }
 
     /**
@@ -438,7 +440,16 @@ public class LogLoader {
         return Optional.empty();
     }
 
-    record RecoveryOffsets(long newRecoveryPoint, long nextOffset) {
+    /**
+     * @param newRecoveryPoint the updated recovery point after recovery
+     * @param nextOffset the log end offset after recovery
+     * @param unverifiedRecoveryStartOffset if this log had an unclean shutdown and recovery kept data at or
+     *                                      after this offset, that tail was only validated structurally
+     *                                      (e.g. record CRCs) and has not yet been confirmed against any
+     *                                      leader. Empty if the log had a clean shutdown, or if recovery
+     *                                      found no such tail.
+     */
+    record RecoveryOffsets(long newRecoveryPoint, long nextOffset, OptionalLong unverifiedRecoveryStartOffset) {
     }
 
     /**
@@ -504,10 +515,18 @@ public class LogLoader {
         // skip recovery for unflushed segments if the broker crashed after we checkpoint the recovery
         // point and before we flush the segment.
         if (hadCleanShutdown && logEndOffsetOptional.isPresent()) {
-            return new RecoveryOffsets(logEndOffsetOptional.get(), logEndOffsetOptional.get());
+            return new RecoveryOffsets(logEndOffsetOptional.get(), logEndOffsetOptional.get(), OptionalLong.empty());
         } else {
             long logEndOffset = logEndOffsetOptional.orElse(segments.lastSegment().get().readNextOffset());
-            return new RecoveryOffsets(Math.min(recoveryPointCheckpoint, logEndOffset), logEndOffset);
+            // After an unclean shutdown, any data at or after the original recovery-point checkpoint was
+            // never confirmed as flushed/acknowledged before the crash. recoverSegment() above only checks
+            // structural validity (e.g. CRCs), not whether this data matches what any leader actually has.
+            // Flag this tail as unverified so the replication layer can safely reconcile it against the
+            // leader on first contact instead of treating a conflict as fatal (see Partition#appendRecordsToFollowerOrFutureReplica).
+            OptionalLong unverifiedRecoveryStartOffset = (!hadCleanShutdown && logEndOffset > recoveryPointCheckpoint)
+                    ? OptionalLong.of(recoveryPointCheckpoint)
+                    : OptionalLong.empty();
+            return new RecoveryOffsets(Math.min(recoveryPointCheckpoint, logEndOffset), logEndOffset, unverifiedRecoveryStartOffset);
         }
     }
 
