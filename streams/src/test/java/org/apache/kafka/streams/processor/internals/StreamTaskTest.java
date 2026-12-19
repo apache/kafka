@@ -2069,6 +2069,102 @@ public class StreamTaskTest {
     }
 
     @Test
+    public void shouldNotDuplicateSystemTimePunctuationAfterRevive() {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        task = createStatelessTask(createConfig("100"));
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        // closeDirtyAndRevive: suspend, close dirty, revive, then restore again
+        task.suspend();
+        task.closeDirty();
+        task.revive();
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        final long now = time.milliseconds();
+        time.sleep(10);
+        assertTrue(task.maybePunctuateSystemTime());
+
+        // the punctuator scheduled by Processor#init() must fire once per interval, not once per (re)init
+        processorSystemTime.mockProcessor.checkAndClearPunctuateResult(PunctuationType.WALL_CLOCK_TIME, now + 10);
+    }
+
+    @Test
+    public void shouldNotDuplicateStreamTimePunctuationAfterRevive() {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        task = createStatelessTask(createConfig());
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        // closeDirtyAndRevive: suspend, close dirty, revive, then restore again
+        task.suspend();
+        task.closeDirty();
+        task.revive();
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        task.resumePollingForPartitionsWithAvailableSpace();
+        task.addRecords(partition1, singletonList(getConsumerRecordWithOffsetAsTimestamp(partition1, 20)));
+        task.addRecords(partition2, singletonList(getConsumerRecordWithOffsetAsTimestamp(partition2, 25)));
+        task.updateLags();
+
+        assertTrue(task.process(0L));
+        assertTrue(task.maybePunctuateStreamTime());
+
+        // the punctuator scheduled by Processor#init() must fire once per interval, not once per (re)init
+        processorStreamTime.mockProcessor.checkAndClearPunctuateResult(PunctuationType.STREAM_TIME, 20);
+    }
+
+    @Test
+    public void shouldNotDuplicateSystemTimePunctuationAfterResume() {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        task = createStatelessTask(createConfig("100"));
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        // revoked then reassigned: suspend, resume, then restore again
+        task.suspend();
+        task.resume();
+        task.completeRestoration(noOpResetter -> { });
+
+        final long now = time.milliseconds();
+        time.sleep(10);
+        assertTrue(task.maybePunctuateSystemTime());
+
+        // the punctuator scheduled by Processor#init() must fire once per interval, not once per (re)init
+        processorSystemTime.mockProcessor.checkAndClearPunctuateResult(PunctuationType.WALL_CLOCK_TIME, now + 10);
+    }
+
+    @Test
+    public void shouldNotDuplicateStreamTimePunctuationAfterResume() {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        task = createStatelessTask(createConfig());
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        // revoked then reassigned: suspend, resume, then restore again
+        task.suspend();
+        task.resume();
+        task.completeRestoration(noOpResetter -> { });
+
+        task.resumePollingForPartitionsWithAvailableSpace();
+        task.addRecords(partition1, singletonList(getConsumerRecordWithOffsetAsTimestamp(partition1, 20)));
+        task.addRecords(partition2, singletonList(getConsumerRecordWithOffsetAsTimestamp(partition2, 25)));
+        task.updateLags();
+
+        assertTrue(task.process(0L));
+        assertTrue(task.maybePunctuateStreamTime());
+
+        // the punctuator scheduled by Processor#init() must fire once per interval, not once per (re)init
+        processorStreamTime.mockProcessor.checkAndClearPunctuateResult(PunctuationType.STREAM_TIME, 20);
+    }
+
+    @Test
     public void shouldNotPunctuateSystemTimeWhenIntervalNotElapsed() {
         when(stateManager.taskId()).thenReturn(taskId);
         when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
