@@ -25,14 +25,16 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
 
 /**
  * Marks a method that runs after the cluster of each cluster test invocation stops, after the {@code @AfterEach}
- * methods. It can stop a service started by a {@link BeforeClusterStart} method.
+ * methods. It can stop a service started by a {@link BeforeClusterStart} method. The service must be stopped here,
+ * and its threads must end before the method returns, or the thread leak check of the cluster test reports them.
  *
- * The method must not be static, takes no arguments and returns void. It also runs when the setup fails, for example when a
+ * The method must not be static, takes no arguments and returns void. It is checked before any
+ * {@link BeforeClusterStart} method runs. It also runs when the setup fails, for example when a
  * {@link BeforeClusterStart} method throws or the cluster fails to start, so it should handle a service that was never
  * started.
  *
  * The methods of a subclass run before the ones of a superclass. The order of the methods in the same class is not
- * guaranteed.
+ * guaranteed. The methods of the enclosing class of a {@code @Nested} test class are not called.
  *
  * @see BeforeClusterStart
  */

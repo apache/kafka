@@ -176,4 +176,79 @@ public class ClusterLifecycleHooksTest {
         // No method runs if one of them is invalid
         assertFalse(hook.started);
     }
+
+    static class InvalidAfterClusterStop {
+        boolean started = false;
+
+        @BeforeClusterStart
+        void start() {
+            started = true;
+        }
+
+        @AfterClusterStop
+        static void stop() {
+        }
+    }
+
+    @Test
+    void testRejectInvalidAfterClusterStopBeforeAnyMethodRuns() {
+        InvalidAfterClusterStop hook = new InvalidAfterClusterStop();
+        assertThrows(IllegalStateException.class,
+            () -> ClusterLifecycleHooks.beforeClusterStart(InvalidAfterClusterStop.class, hook));
+        // The service is not started, since the invalid method could not stop it
+        assertFalse(hook.started);
+    }
+
+    static class NonVoidAfterClusterStop {
+        @AfterClusterStop
+        String stop() {
+            return "";
+        }
+    }
+
+    @Test
+    void testRejectNonVoidAfterClusterStop() {
+        assertThrows(IllegalStateException.class,
+            () -> ClusterLifecycleHooks.beforeClusterStart(NonVoidAfterClusterStop.class, new NonVoidAfterClusterStop()));
+        assertThrows(IllegalStateException.class,
+            () -> ClusterLifecycleHooks.afterClusterStop(NonVoidAfterClusterStop.class, new NonVoidAfterClusterStop()));
+    }
+
+    static class NonStringConfig {
+        boolean called = false;
+
+        @BeforeClusterStart
+        Map<String, Object> configs() {
+            called = true;
+            return Map.of("a", 1);
+        }
+    }
+
+    @Test
+    void testRejectNonStringConfig() {
+        NonStringConfig hook = new NonStringConfig();
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+            () -> ClusterLifecycleHooks.beforeClusterStart(NonStringConfig.class, hook));
+        assertTrue(e.getMessage().contains("configs()"), e.getMessage());
+        // The return type is checked before the method runs
+        assertFalse(hook.called);
+    }
+
+    static class SameConfigHooks {
+        @BeforeClusterStart
+        Map<String, String> configs() {
+            return Map.of("a", "1");
+        }
+
+        @BeforeClusterStart
+        Map<String, String> moreConfigs() {
+            return Map.of("a", "2");
+        }
+    }
+
+    @Test
+    void testRejectSameConfigInSameClass() {
+        assertThrows(IllegalStateException.class,
+            () -> ClusterLifecycleHooks.beforeClusterStart(SameConfigHooks.class, new SameConfigHooks()));
+    }
 }

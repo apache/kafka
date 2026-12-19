@@ -27,14 +27,16 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
  * Marks a method that runs before the cluster of each cluster test invocation starts. It can start a service that
  * the cluster depends on, such as a mock OAuth server.
  *
- * The method must not be static, takes no arguments and returns either void or a {@code Map<String, String>}. It runs
+ * The method must not be static, takes no arguments and returns either void or a {@code Map<String, String>}. The
+ * methods, and the {@link AfterClusterStop} ones, are checked before any of them runs. It runs
  * on the test instance of the invocation, before the cluster is created, so it must not use the
  * {@code ClusterInstance}. The returned configs are added to the server properties of every node and are visible
  * through {@code ClusterInstance#config()}. They override the server properties given by the cluster config, but not
  * the per-server properties.
  *
- * The methods of a superclass run before the ones of a subclass. The order of the methods in the same class is not
- * guaranteed.
+ * The methods of a superclass run before the ones of a subclass, so a subclass can override a config returned by a
+ * superclass. The order of the methods in the same class is not guaranteed, so two of them must not return the same
+ * config. The methods of the enclosing class of a {@code @Nested} test class are not called.
  *
  * <pre>{@code
  * private MockOAuth2Server server;

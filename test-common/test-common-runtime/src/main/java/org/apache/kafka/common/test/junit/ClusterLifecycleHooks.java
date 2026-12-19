@@ -26,6 +26,9 @@ import org.junit.platform.commons.support.ReflectionSupport;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,22 +46,24 @@ final class ClusterLifecycleHooks {
      */
     @SuppressWarnings("unchecked")
     static Map<String, String> beforeClusterStart(Class<?> testClass, Object testInstance) {
-        // Like @BeforeEach, the methods of a superclass run first
         List<Method> methods = findMethods(testClass, BeforeClusterStart.class, HierarchyTraversalMode.TOP_DOWN);
-        // Validate all methods first, so that none of them starts a service if one is invalid
-        for (Method method : methods) {
-            Class<?> returnType = method.getReturnType();
-            if (returnType != void.class && !Map.class.isAssignableFrom(returnType)) {
-                throw new IllegalStateException("@BeforeClusterStart method " + method +
-                    " must return void or Map<String, String>");
-            }
-        }
+        // Validate the @AfterClusterStop methods too, so that no service is started if one of them is invalid
+        findMethods(testClass, AfterClusterStop.class, HierarchyTraversalMode.BOTTOM_UP);
         Map<String, String> serverProperties = new HashMap<>();
+        Map<String, Method> methodsByConfig = new HashMap<>();
         for (Method method : methods) {
-            Object result = ReflectionSupport.invokeMethod(method, testInstance);
-            if (result != null) {
-                serverProperties.putAll((Map<String, String>) result);
+            Map<String, String> configs = (Map<String, String>) ReflectionSupport.invokeMethod(method, testInstance);
+            if (configs == null) {
+                continue;
             }
+            for (String config : configs.keySet()) {
+                Method previous = methodsByConfig.put(config, method);
+                if (previous != null && previous.getDeclaringClass() == method.getDeclaringClass()) {
+                    throw new IllegalStateException("@BeforeClusterStart methods " + previous + " and " + method +
+                        " both return " + config);
+                }
+            }
+            serverProperties.putAll(configs);
         }
         return serverProperties;
     }
@@ -68,7 +73,6 @@ final class ClusterLifecycleHooks {
      */
     static void afterClusterStop(Class<?> testClass, Object testInstance) throws Exception {
         Throwable firstError = null;
-        // Like @AfterEach, the methods of a subclass run first
         for (Method method : findMethods(testClass, AfterClusterStop.class, HierarchyTraversalMode.BOTTOM_UP)) {
             try {
                 ReflectionSupport.invokeMethod(method, testInstance);
@@ -99,6 +103,17 @@ final class ClusterLifecycleHooks {
             if (method.getParameterCount() != 0) {
                 throw new IllegalStateException("@" + annotation.getSimpleName() + " method " + method +
                     " must not take any arguments");
+            }
+            Type returnType = method.getGenericReturnType();
+            if (annotation == BeforeClusterStart.class) {
+                if (returnType != void.class && !(returnType instanceof ParameterizedType type
+                        && type.getRawType() == Map.class
+                        && Arrays.equals(type.getActualTypeArguments(), new Type[] {String.class, String.class}))) {
+                    throw new IllegalStateException("@BeforeClusterStart method " + method +
+                        " must return void or Map<String, String>");
+                }
+            } else if (returnType != void.class) {
+                throw new IllegalStateException("@AfterClusterStop method " + method + " must return void");
             }
         }
         return methods;
