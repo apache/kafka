@@ -158,11 +158,6 @@ public class StandardAuthorizer implements ClusterMetadataAuthorizer, Monitorabl
     }
 
     @Override
-    public int aclCount() {
-        return data.aclCount();
-    }
-
-    @Override
     public void close() throws IOException {
         // Complete the initialLoadFuture, if it hasn't been completed already.
         initialLoadFuture.completeExceptionally(new TimeoutException("The authorizer was " +
@@ -241,7 +236,7 @@ public class StandardAuthorizer implements ClusterMetadataAuthorizer, Monitorabl
 
             metrics.addMetric(
                     metrics.metricName("acls-total-count", "The number of acls defined", new LinkedHashMap<>()),
-                    (Gauge<Integer>) (config, now) -> aclCount());
+                    (Gauge<Integer>) (config, now) -> data.aclCount());
         }
 
         private void recordAuthorizerMetrics(AuthorizationResult authorizationResult) {
