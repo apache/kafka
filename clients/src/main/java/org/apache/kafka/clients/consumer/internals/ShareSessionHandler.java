@@ -161,8 +161,13 @@ public class ShareSessionHandler {
         // The replaced topic-partitions need to be removed, and their replacements are already added
         removed.addAll(replaced);
 
+        var partitionsByTopic = new LinkedHashMap<Uuid, Map<Integer, ShareFetchRequestData.FetchPartition>>();
+        if (!nextMetadata.isFinalEpoch()) {
+            added.forEach(tip -> getOrCreatePartition(partitionsByTopic, tip));
+        }
+
         boolean hasRenewAcknowledgements = false;
-        Map<TopicIdPartition, List<ShareFetchRequestData.AcknowledgementBatch>> acknowledgementBatches = new HashMap<>();
+        boolean hasAcknowledgements = false;
         if (!nextAcknowledgements.isEmpty()) {
             for (Map.Entry<TopicIdPartition, Acknowledgements> partitionsAcks : nextAcknowledgements.entrySet()) {
                 TopicIdPartition tip = partitionsAcks.getKey();
@@ -171,7 +176,8 @@ public class ShareSessionHandler {
                     if (ackBatch.acknowledgeTypes().contains(AcknowledgeType.RENEW.id)) {
                         hasRenewAcknowledgements = true;
                     }
-                    acknowledgementBatches.computeIfAbsent(tip, k -> new ArrayList<>()).add(ackBatch.toShareFetchRequest());
+                    getOrCreatePartition(partitionsByTopic, tip).acknowledgementBatches().add(ackBatch.toShareFetchRequest());
+                    hasAcknowledgements = true;
                 }
 
                 // If the partition is only being included in the request to send acknowledgements, we need to
@@ -189,7 +195,7 @@ public class ShareSessionHandler {
         nextAcknowledgements = new LinkedHashMap<>();
 
         // If there are no changes to the share session and no acknowledgements, we can sometimes skip sending an empty request
-        if (added.isEmpty() && removed.isEmpty() && acknowledgementBatches.isEmpty() && !nextMetadata.isFinalEpoch()) {
+        if (added.isEmpty() && removed.isEmpty() && !hasAcknowledgements && !nextMetadata.isFinalEpoch()) {
             // If the share session is empty, there are no partitions to fetch from and we can always skip
             if (sessionPartitions.isEmpty()) {
                 log.debug("Skipping sending empty ShareFetch because share partitions empty");
@@ -211,6 +217,11 @@ public class ShareSessionHandler {
                 topicIdPartitionsToLogString(sessionPartitions.values()));
         }
 
+        var topics = partitionsByTopic.entrySet().stream()
+            .map(entry -> new ShareFetchRequestData.FetchTopic()
+                .setTopicId(entry.getKey())
+                .setPartitions(new ArrayList<>(entry.getValue().values())))
+            .collect(Collectors.toList());
         if (hasRenewAcknowledgements) {
             // If the request has renew acknowledgements, the ShareFetch is only used to send the acknowledgements
             // and potentially update the share session. The parameters for wait time, number of bytes and number of
@@ -219,7 +230,7 @@ public class ShareSessionHandler {
                 groupId, nextMetadata, 0,
                 0, 0, 0,
                 0, shareFetchConfig.shareAcquireMode.id, true,
-                added, removed, acknowledgementBatches);
+                topics, removed);
         } else if (canSkipIfRequestEmpty) {
             // The request contains changes to the share session or acknowledgements only. The parameters for wait time,
             // number of bytes and number of records are all zero.
@@ -227,14 +238,20 @@ public class ShareSessionHandler {
                 groupId, nextMetadata, 0,
                 0, 0, 0,
                 0, shareFetchConfig.shareAcquireMode.id, false,
-                added, removed, acknowledgementBatches);
+                topics, removed);
         } else {
             return ShareFetchRequest.Builder.forConsumer(
                 groupId, nextMetadata, shareFetchConfig.maxWaitMs,
                 shareFetchConfig.minBytes, shareFetchConfig.maxBytes, shareFetchConfig.maxPollRecords,
                 shareFetchConfig.maxPollRecords, shareFetchConfig.shareAcquireMode.id, false,
-                added, removed, acknowledgementBatches);
+                topics, removed);
         }
+    }
+
+    private static ShareFetchRequestData.FetchPartition getOrCreatePartition(
+        Map<Uuid, Map<Integer, ShareFetchRequestData.FetchPartition>> partitionsByTopic, TopicIdPartition tip) {
+        return partitionsByTopic.computeIfAbsent(tip.topicId(), k -> new LinkedHashMap<>())
+            .computeIfAbsent(tip.partition(), index -> new ShareFetchRequestData.FetchPartition().setPartitionIndex(index));
     }
 
     public ShareAcknowledgeRequest.Builder newShareAcknowledgeBuilder(String groupId) {
