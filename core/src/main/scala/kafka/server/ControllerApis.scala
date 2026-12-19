@@ -17,20 +17,14 @@
 
 package kafka.server
 
-import java.{lang, util}
-import java.nio.ByteBuffer
-import java.util.{Collections, OptionalLong}
-import java.util.Map.Entry
-import java.util.concurrent.CompletableFuture
-import java.util.function.Consumer
 import kafka.network.RequestChannel
-import org.apache.kafka.server.quota.QuotaFactory.QuotaManagers
 import kafka.utils.Logging
 import org.apache.kafka.clients.admin.{AlterConfigOp, EndpointType}
+import org.apache.kafka.common.Uuid
 import org.apache.kafka.common.Uuid.ZERO_UUID
-import org.apache.kafka.common.acl.AclOperation.{ALTER, ALTER_CONFIGS, CLUSTER_ACTION, CREATE, CREATE_TOKENS, DELETE, DESCRIBE, DESCRIBE_CONFIGS}
+import org.apache.kafka.common.acl.AclOperation._
 import org.apache.kafka.common.config.ConfigResource
-import org.apache.kafka.common.errors.{ApiException, ClusterAuthorizationException, InvalidRequestException, TopicDeletionDisabledException, UnsupportedVersionException}
+import org.apache.kafka.common.errors._
 import org.apache.kafka.common.internals.{FatalExitError, Plugin, Topic}
 import org.apache.kafka.common.message.AlterConfigsResponseData.{AlterConfigsResourceResponse => OldAlterConfigsResourceResponse}
 import org.apache.kafka.common.message.CreatePartitionsRequestData.CreatePartitionsTopic
@@ -43,10 +37,9 @@ import org.apache.kafka.common.protocol.Errors._
 import org.apache.kafka.common.protocol.{ApiKeys, ApiMessage, Errors}
 import org.apache.kafka.common.requests._
 import org.apache.kafka.common.resource.Resource.CLUSTER_NAME
-import org.apache.kafka.common.resource.ResourceType.{CLUSTER, GROUP, TOPIC, USER}
+import org.apache.kafka.common.resource.ResourceType._
 import org.apache.kafka.common.security.auth.{KafkaPrincipal, SecurityProtocol}
 import org.apache.kafka.common.utils.Time
-import org.apache.kafka.common.Uuid
 import org.apache.kafka.controller.ControllerRequestContext.requestTimeoutMsToDeadlineNs
 import org.apache.kafka.controller.{Controller, ControllerRequestContext}
 import org.apache.kafka.image.publisher.ControllerRegistrationsPublisher
@@ -54,14 +47,20 @@ import org.apache.kafka.metadata.{BrokerHeartbeatReply, BrokerRegistrationReply,
 import org.apache.kafka.network.Request
 import org.apache.kafka.raft.RaftManager
 import org.apache.kafka.security.DelegationTokenManager
-import org.apache.kafka.server.{ApiVersionManager, AuthHelper, EnvelopeUtils, ProcessRole}
 import org.apache.kafka.server.authorizer.Authorizer
-import org.apache.kafka.server.common.{ApiMessageAndVersion, RequestLocal}
+import org.apache.kafka.server.common.{ApiMessageAndVersion, MirrorVersion, RequestLocal}
 import org.apache.kafka.server.logger.RuntimeLoggerManager
 import org.apache.kafka.server.quota.ControllerMutationQuota
+import org.apache.kafka.server.quota.QuotaFactory.QuotaManagers
+import org.apache.kafka.server.{ApiVersionManager, AuthHelper, EnvelopeUtils, ProcessRole}
 
+import java.nio.ByteBuffer
+import java.util.Map.Entry
+import java.util.concurrent.CompletableFuture
+import java.util.function.Consumer
+import java.util.{Collections, OptionalLong}
+import java.{lang, util}
 import scala.jdk.javaapi.OptionConverters
-
 
 /**
  * Request handler for Controller APIs
@@ -128,6 +127,7 @@ class ControllerApis(
         case ApiKeys.DELETE_ACLS => aclApis.handleDeleteAcls(request)
         case ApiKeys.ELECT_LEADERS => handleElectLeaders(request)
         case ApiKeys.UPDATE_FEATURES => handleUpdateFeatures(request)
+        case ApiKeys.START_MIRROR_TOPICS => handleStartMirrorTopics(request)
         case ApiKeys.DESCRIBE_CLUSTER => handleDescribeCluster(request)
         case ApiKeys.CONTROLLER_REGISTRATION => handleControllerRegistration(request)
         case ApiKeys.ASSIGN_REPLICAS_TO_DIRS => handleAssignReplicasToDirs(request)
@@ -1094,6 +1094,43 @@ class ControllerApis(
             new UpdateFeaturesResponse(response.setThrottleTimeMs(requestThrottleMs)))
         }
       }
+  }
+
+  def handleStartMirrorTopics(request: Request): CompletableFuture[Unit] = {
+    val data = request.body(classOf[StartMirrorTopicsRequest]).data
+    if (!authHelper.authorize(request.context, ALTER, CLUSTER_MIRROR, data.mirrorName)) {
+      throw new ClusterMirrorAuthorizationException(s"Request $request needs ALTER permission on ClusterMirror:${data.mirrorName}.")
+    }
+    if (!MirrorVersion.isEnabled(apiVersionManager.features.finalizedFeatures)) {
+      throw new UnsupportedVersionException("Cluster Mirroring requires mirror.version >= 1.")
+    }
+    if (!request.isForwarded) {
+      throw new InvalidRequestException("This request must be sent to a broker, not directly to the controller.")
+    }
+
+    val notImplemented = new ApiError(UNSUPPORTED_VERSION, "StartMirrorTopics is not implemented yet.")
+    val responseData = new StartMirrorTopicsResponseData()
+    Option(data.topics).foreach { topics =>
+      val authorizedTopics = authHelper.filterByAuthorized(
+        request.context, ALTER_CONFIGS, TOPIC, topics, (t: StartMirrorTopicsRequestData.TopicMetadata) => t.topicName)
+      topics.forEach { topic =>
+        val error = if (authorizedTopics.contains(topic.topicName)) {
+          notImplemented
+        } else {
+          new ApiError(TOPIC_AUTHORIZATION_FAILED)
+        }
+        responseData.topics.add(new StartMirrorTopicsResponseData.TopicResult()
+          .setTopicName(topic.topicName)
+          .setErrorCode(error.error.code)
+          .setErrorMessage(error.message))
+      }
+    }
+    if (responseData.topics.isEmpty) {
+      throw notImplemented.exception
+    }
+    requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
+      new StartMirrorTopicsResponse(responseData.setThrottleTimeMs(requestThrottleMs)))
+    CompletableFuture.completedFuture[Unit](())
   }
 
   def handleDescribeCluster(request: Request): CompletableFuture[Unit] = {
