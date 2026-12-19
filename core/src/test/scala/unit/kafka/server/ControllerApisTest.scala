@@ -57,7 +57,7 @@ import org.apache.kafka.network.metrics.RequestChannelMetrics
 import org.apache.kafka.raft.{KRaftConfigs, QuorumConfig, RaftManager}
 import org.apache.kafka.server.SimpleApiVersionManager
 import org.apache.kafka.server.authorizer.{AclCreateResult, Action, AuthorizableRequestContext, AuthorizationResult, Authorizer}
-import org.apache.kafka.server.common.{ApiMessageAndVersion, FinalizedFeatures, KRaftVersion, MetadataVersion, ProducerIdsBlock, RequestLocal}
+import org.apache.kafka.server.common.{ApiMessageAndVersion, FinalizedFeatures, KRaftVersion, MetadataVersion, MirrorVersion, ProducerIdsBlock, RequestLocal}
 import org.apache.kafka.server.config.ServerConfigs
 import org.apache.kafka.server.quota.{ClientQuotaManager, ClientRequestQuotaManager, ControllerMutationQuota, ControllerMutationQuotaManager, ReplicationQuotaManager}
 import org.apache.kafka.storage.internals.log.CleanerConfig
@@ -159,7 +159,8 @@ class ControllerApisTest {
   private def createControllerApis(authorizer: Option[Plugin[Authorizer]],
                                    controller: Controller,
                                    props: Properties = new Properties(),
-                                   throttle: Boolean = false): ControllerApis = {
+                                   throttle: Boolean = false,
+                                   featureVersions: Map[String, java.lang.Short] = Map.empty): ControllerApis = {
     props.put(KRaftConfigs.NODE_ID_CONFIG, nodeId: java.lang.Integer)
     props.put(KRaftConfigs.PROCESS_ROLES_CONFIG, "controller")
     props.put(KRaftConfigs.CONTROLLER_LISTENER_NAMES_CONFIG, "CONTROLLER")
@@ -178,7 +179,8 @@ class ControllerApisTest {
       new SimpleApiVersionManager(
         ListenerType.CONTROLLER,
         true,
-        () => FinalizedFeatures.fromMetadataVersion(MetadataVersion.latestTesting())),
+        () => if (featureVersions.isEmpty) FinalizedFeatures.fromMetadataVersion(MetadataVersion.latestTesting())
+        else FinalizedFeatures.of(MetadataVersion.latestTesting(), featureVersions.asJava, 0)),
       metadataCache
     )
   }
@@ -445,6 +447,149 @@ class ControllerApisTest {
       controllerApis.handleUnregisterBroker(buildRequest(new UnregisterBrokerRequest.Builder(
         new UnregisterBrokerRequestData()).build(0)))
     })
+  }
+
+  @Test
+  def testStopMirrorTopicsDisabled(): Unit = {
+    val authorizer = mock(classOf[Authorizer])
+    val expectedActions = util.List.of(new Action(AclOperation.ALTER,
+      new ResourcePattern(ResourceType.CLUSTER_MIRROR, "mirror-a", PatternType.LITERAL), 1, true, true))
+    when(authorizer.authorize(any(), ArgumentMatchers.eq(expectedActions)))
+      .thenReturn(singletonList(AuthorizationResult.ALLOWED))
+    controllerApis = createControllerApis(Some(Plugin.wrapInstance(authorizer, null, "authorizer.class.name")),
+      new MockController.Builder().build())
+    val request = stopMirrorTopicsRequest(new StopMirrorTopicsRequestData().setMirrorName("mirror-a"))
+    val error = assertThrows(classOf[UnsupportedVersionException], () => controllerApis.handleStopMirrorTopics(request))
+    assertEquals("Cluster Mirroring requires mirror.version >= 1.", error.getMessage)
+    verify(authorizer).authorize(any(), ArgumentMatchers.eq(expectedActions))
+    verifyNoMoreInteractions(authorizer)
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = Array(false, true))
+  def testStopMirrorTopicsUnauthorized(mirroringEnabled: Boolean): Unit = {
+    val authorizer = mock(classOf[Authorizer])
+    val expectedActions = util.List.of(new Action(AclOperation.ALTER,
+      new ResourcePattern(ResourceType.CLUSTER_MIRROR, "mirror-a", PatternType.LITERAL), 1, true, true))
+    when(authorizer.authorize(any(), ArgumentMatchers.eq(expectedActions)))
+      .thenReturn(singletonList(AuthorizationResult.DENIED))
+    controllerApis = createControllerApis(Some(Plugin.wrapInstance(authorizer, null, "authorizer.class.name")),
+      new MockController.Builder().build(),
+      featureVersions = Map(MirrorVersion.FEATURE_NAME -> Short.box(
+        if (mirroringEnabled) MirrorVersion.MV_1.featureLevel() else MirrorVersion.MV_0.featureLevel())))
+    val request = stopMirrorTopicsRequest(new StopMirrorTopicsRequestData().setMirrorName("mirror-a"))
+    val error = assertThrows(classOf[ClusterMirrorAuthorizationException], () => controllerApis.handleStopMirrorTopics(request))
+    assertEquals(s"Request $request needs ALTER permission on ClusterMirror:mirror-a.", error.getMessage)
+    verify(authorizer).authorize(any(), ArgumentMatchers.eq(expectedActions))
+    verifyNoMoreInteractions(authorizer)
+    verifyNoInteractions(requestChannel)
+  }
+
+  @Test
+  def testStopMirrorTopicsAuthorized(): Unit = {
+    val authorizer = mock(classOf[Authorizer])
+    val expectedActions = util.List.of(new Action(AclOperation.ALTER,
+      new ResourcePattern(ResourceType.CLUSTER_MIRROR, "mirror-a", PatternType.LITERAL), 1, true, true))
+    when(authorizer.authorize(any(), ArgumentMatchers.eq(expectedActions)))
+      .thenReturn(singletonList(AuthorizationResult.ALLOWED))
+    val topicActions = util.List.of(new Action(AclOperation.ALTER_CONFIGS,
+      new ResourcePattern(ResourceType.TOPIC, "topic-a", PatternType.LITERAL), 1, true, true))
+    when(authorizer.authorize(any(), ArgumentMatchers.eq(topicActions)))
+      .thenReturn(singletonList(AuthorizationResult.ALLOWED))
+    controllerApis = createControllerApis(Some(Plugin.wrapInstance(authorizer, null, "authorizer.class.name")),
+      new MockController.Builder().build(),
+      featureVersions = Map(MirrorVersion.FEATURE_NAME -> Short.box(MirrorVersion.MV_1.featureLevel())))
+    val request = stopMirrorTopicsRequest(new StopMirrorTopicsRequestData().setMirrorName("mirror-a")
+      .setTopics(util.List.of(new StopMirrorTopicsRequestData.TopicMetadata().setTopicName("topic-a"))))
+    controllerApis.handleStopMirrorTopics(request).get()
+    val capturedResponse = ArgumentCaptor.forClass(classOf[AbstractResponse])
+    verify(requestChannel).sendResponse(ArgumentMatchers.eq(request), capturedResponse.capture())
+    val response = capturedResponse.getValue.asInstanceOf[StopMirrorTopicsResponse]
+    assertEquals(NONE.code, response.data.errorCode)
+    assertEquals(1, response.data.topics.size)
+    assertEquals(UNSUPPORTED_VERSION.code, response.data.topics.find("topic-a").errorCode)
+    assertEquals("StopMirrorTopics is not implemented yet.", response.data.topics.find("topic-a").errorMessage)
+    verify(authorizer).authorize(any(), ArgumentMatchers.eq(expectedActions))
+    verify(authorizer).authorize(any(), ArgumentMatchers.eq(topicActions))
+    verifyNoMoreInteractions(authorizer)
+  }
+
+  @Test
+  def testStopMirrorTopicsDirectControllerRequest(): Unit = {
+    controllerApis = createControllerApis(None, new MockController.Builder().build(),
+      featureVersions = Map(MirrorVersion.FEATURE_NAME -> Short.box(MirrorVersion.MV_1.featureLevel())))
+    val request = stopMirrorTopicsRequest(new StopMirrorTopicsRequestData().setMirrorName("mirror-a"), forwarded = false)
+    val error = assertThrows(classOf[InvalidRequestException], () => controllerApis.handleStopMirrorTopics(request))
+    assertEquals("This request must be sent to a broker, not directly to the controller.", error.getMessage)
+    verifyNoInteractions(requestChannel)
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = Array("topic-a", "topic-b", "all"))
+  def testStopMirrorTopicsUnauthorizedTopics(deniedTopic: String): Unit = {
+    val authorizer = mock(classOf[Authorizer])
+    val mirrorActions = util.List.of(new Action(AclOperation.ALTER,
+      new ResourcePattern(ResourceType.CLUSTER_MIRROR, "mirror-a", PatternType.LITERAL), 1, true, true))
+    val topicNames = util.List.of("topic-a", "topic-b")
+    val topicActions = topicNames.asScala.map { topicName =>
+      new Action(AclOperation.ALTER_CONFIGS,
+        new ResourcePattern(ResourceType.TOPIC, topicName, PatternType.LITERAL), 1, true, true)
+    }.toSet
+    when(authorizer.authorize(any(), any[util.List[Action]]())).thenAnswer { invocation =>
+      val actions = invocation.getArgument[util.List[Action]](1)
+      actions.asScala.map { action =>
+        if (action.resourcePattern.resourceType == ResourceType.TOPIC &&
+            (deniedTopic == "all" || deniedTopic == action.resourcePattern.name)) {
+          AuthorizationResult.DENIED
+        } else {
+          AuthorizationResult.ALLOWED
+        }
+      }.asJava
+    }
+    controllerApis = createControllerApis(Some(Plugin.wrapInstance(authorizer, null, "authorizer.class.name")),
+      new MockController.Builder().build(),
+      featureVersions = Map(MirrorVersion.FEATURE_NAME -> Short.box(MirrorVersion.MV_1.featureLevel())))
+    val request = stopMirrorTopicsRequest(new StopMirrorTopicsRequestData().setMirrorName("mirror-a")
+      .setTopics(util.List.of(
+        new StopMirrorTopicsRequestData.TopicMetadata().setTopicName("topic-a"),
+        new StopMirrorTopicsRequestData.TopicMetadata().setTopicName("topic-b"))))
+    controllerApis.handleStopMirrorTopics(request).get()
+    val capturedResponse = ArgumentCaptor.forClass(classOf[AbstractResponse])
+    verify(requestChannel).sendResponse(ArgumentMatchers.eq(request), capturedResponse.capture())
+    val response = capturedResponse.getValue.asInstanceOf[StopMirrorTopicsResponse]
+    assertEquals(NONE.code, response.data.errorCode)
+    assertEquals(2, response.data.topics.size)
+    topicNames.forEach { topicName =>
+      val error = if (deniedTopic == "all" || deniedTopic == topicName) TOPIC_AUTHORIZATION_FAILED else UNSUPPORTED_VERSION
+      assertEquals(error.code, response.data.topics.find(topicName).errorCode)
+    }
+    val capturedActions = ArgumentCaptor.forClass(classOf[util.List[Action]])
+    verify(authorizer, times(2)).authorize(any(), capturedActions.capture())
+    assertEquals(mirrorActions, capturedActions.getAllValues.get(0))
+    val capturedTopicActions = capturedActions.getAllValues.get(1)
+    assertEquals(topicNames.size, capturedTopicActions.size)
+    assertEquals(topicActions, capturedTopicActions.asScala.toSet)
+    verifyNoMoreInteractions(authorizer)
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = Array(false, true))
+  def testStopMirrorTopicsWithoutResolvedTopics(nullTopics: Boolean): Unit = {
+    controllerApis = createControllerApis(None, new MockController.Builder().build(),
+      featureVersions = Map(MirrorVersion.FEATURE_NAME -> Short.box(MirrorVersion.MV_1.featureLevel())))
+    val data = new StopMirrorTopicsRequestData().setMirrorName("mirror-a")
+      .setTopicPatterns(util.List.of("topic-.*"))
+    if (nullTopics) data.setTopics(null)
+    val request = stopMirrorTopicsRequest(data)
+    val error = assertThrows(classOf[UnsupportedVersionException], () => controllerApis.handleStopMirrorTopics(request))
+    assertEquals("StopMirrorTopics is not implemented yet.", error.getMessage)
+    verifyNoInteractions(requestChannel)
+  }
+
+  private def stopMirrorTopicsRequest(data: StopMirrorTopicsRequestData, forwarded: Boolean = true): Request = {
+    val request = spy(buildRequest(new StopMirrorTopicsRequest.Builder(data, true).build()))
+    when(request.isForwarded).thenReturn(forwarded)
+    request
   }
 
   @Test
