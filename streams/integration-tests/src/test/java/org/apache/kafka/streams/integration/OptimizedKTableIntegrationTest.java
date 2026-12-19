@@ -361,8 +361,8 @@ public class OptimizedKTableIntegrationTest {
 
             @Override
             public void onBatchLoaded(final TopicPartition topicPartition, final String storeName, final TaskId taskId,
-                                      final long batchEndOffset, final long batchSize, final long currentEndOffset) {
-                standbyNextOffset.accumulateAndGet(batchEndOffset + 1, Math::max);
+                                      final long lastBatchOffset, final long batchSize, final long currentEndOffset) {
+                standbyNextOffset.accumulateAndGet(lastBatchOffset + 1, Math::max);
             }
 
             @Override
