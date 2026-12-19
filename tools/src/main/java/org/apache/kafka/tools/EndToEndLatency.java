@@ -307,13 +307,10 @@ public class EndToEndLatency {
             return args;
         }
 
-        boolean hasRequiredNamedArgs = Arrays.stream(args).anyMatch(arg -> 
-            arg.equals("--bootstrap-server") || 
-            arg.equals("--topic") || 
-            arg.equals("--num-records") || 
-            arg.equals("--producer-acks") || 
-            arg.equals("--record-size"));
-        if (hasRequiredNamedArgs) {
+        boolean hasNamedArgs = Arrays.stream(args).anyMatch(Set.of(
+            "--help", "--version", "--bootstrap-server", "--topic",
+            "--num-records", "--producer-acks", "--record-size")::contains);
+        if (hasNamedArgs) {
             return args;
         }
 
