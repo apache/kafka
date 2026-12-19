@@ -126,15 +126,48 @@ For each generated test invocation we have the following lifecycle:
 
 * Static `@BeforeAll` methods are called
 * Test class is instantiated
+* Non-static `@BeforeClusterStart` methods are called
 * Kafka Cluster is started
 * Non-static `@BeforeEach` methods are called
 * Test method is invoked
 * Non-static `@AfterEach` methods are called
 * Kafka Cluster is stopped
+* Non-static `@AfterClusterStop` methods are called
 * Static `@AfterAll` methods are called
 
 `@BeforeEach` methods give an opportunity to set up additional test dependencies 
 after the cluster has started but before the test method is run.
+
+`@BeforeClusterStart` and `@AfterClusterStop` methods are for services the cluster depends on. A
+`@BeforeClusterStart` method can return a `Map<String, String>` of server properties, which are added
+to every node and override the server properties given by the cluster config, but not the per-server
+properties. `@AfterClusterStop` methods also run when the setup fails, for example when the cluster
+fails to start. A service must be stopped in an `@AfterClusterStop` method, and its threads must end
+before the method returns, or the thread leak check reports them. The methods of the enclosing class
+of a `@Nested` test class are not called.
+
+```java
+class SampleTest {
+    private JwksServer server;
+
+    @BeforeClusterStart
+    Map<String, String> startServer() {
+        server = JwksServer.start();
+        return Map.of("listener.name.external.oauthbearer.sasl.oauthbearer.jwks.endpoint.url", server.url());
+    }
+
+    @AfterClusterStop
+    void stopServer() throws Exception {
+        // close() returns after the threads of the server have ended
+        if (server != null) server.close();
+    }
+
+    @ClusterTest
+    void testOne(ClusterInstance cluster) {
+        // The cluster is configured with the server
+    }
+}
+```
 
 # Dependency Injection
 
