@@ -24,6 +24,7 @@ import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.common.config.TopicConfig;
 import org.apache.kafka.common.errors.CorruptRecordException;
 import org.apache.kafka.common.message.AbortedTxn;
+import org.apache.kafka.common.message.MirrorPidResetRecord;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.record.internal.CompressionType;
 import org.apache.kafka.common.record.internal.ControlRecordType;
@@ -1238,6 +1239,30 @@ public class LogCleanerTest {
         assertEquals(log.size(), stats.bytesWritten());
         assertEquals(0, stats.invalidMessagesRead());
         assertTrue(stats.endTime() >= stats.startTime());
+    }
+
+    @Test
+    public void testLogCleanerRetainsMirrorPidResetRecord() throws IOException, DigestException {
+        Cleaner cleaner = makeCleaner(10);
+        Properties logProps = new Properties();
+        logProps.put(LogConfig.INTERNAL_SEGMENT_BYTES_CONFIG, 1024);
+
+        UnifiedLog log = makeLog(LogConfig.fromProps(logConfig.originals(), logProps));
+        log.appendAsLeader(record(0, 0), 0); // offset 0
+        MemoryRecords mirrorPidReset = MemoryRecords.withMirrorPidResetRecord(0L, time.milliseconds(), 0,
+            ByteBuffer.allocate(256), new MirrorPidResetRecord());
+        log.appendAsLeader(mirrorPidReset, 0, AppendOrigin.COORDINATOR, RequestLocal.noCaching(),
+            VerificationGuard.SENTINEL, TransactionVersion.TV_UNKNOWN); // offset 1
+        log.appendAsLeader(record(0, 1), 0); // offset 2
+        log.appendAsLeader(record(1, 1), 0); // offset 3
+
+        // roll the segment, so we can clean the messages already appended
+        log.roll();
+
+        // the record must never be removed, as it is needed to rebuild the producer state from the log
+        runTwoPassClean(cleaner, new LogToClean(log, 0L, log.activeSegment().baseOffset(), false), largeTimestamp);
+        assertEquals(List.of(0L, 1L), LogTestUtils.keysInLog(log));
+        assertEquals(List.of(1L, 2L, 3L), offsetsInLog(log));
     }
 
     @Test
