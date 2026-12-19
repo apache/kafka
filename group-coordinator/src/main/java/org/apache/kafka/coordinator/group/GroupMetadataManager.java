@@ -5296,14 +5296,17 @@ public class GroupMetadataManager {
             numWarmupReplicas,
             streamsGroupAcceptableRecoveryLag(group.groupId())
         );
-        if (!AssignmentRefiner.preservesActiveTaskCount(targetAssignment, refinedAssignment)) {
+        if (!AssignmentRefiner.preservesMembersAndActiveTasks(targetAssignment, refinedAssignment)) {
             // Reconciling towards an intermediate assignment that lost or duplicated an active task would leave input
-            // partitions unprocessed or processed twice, so fall back to the target assignment. That is the same
-            // assignment the group reconciles towards with warm-up tasks disabled, so no further handling is needed --
-            // beyond that tasks now move without warming up, which the operator should know about.
-            log.error("[GroupId {}] The refined assignment does not hand out as many active tasks as the target " +
-                    "assignment. Reconciling towards the target assignment instead, so tasks that have to move do so " +
-                    "without warming up first. Target assignment: {}, refined assignment: {}.",
+            // partitions unprocessed or processed twice. The same holds for a task placed on a member the target
+            // assignment does not have: no such member heartbeats, so nobody runs the task. So fall back to the target
+            // assignment. That is the same assignment the group reconciles towards with warm-up tasks disabled, so no
+            // further handling is needed -- beyond that tasks now move without warming up, which the operator should
+            // know about.
+            log.error("[GroupId {}] The refined assignment does not hold the target assignment's members or does not " +
+                    "hand out the target assignment's active tasks. Reconciling towards the target assignment instead, " +
+                    "so tasks that have to move do so without warming up first. Target assignment: {}, refined " +
+                    "assignment: {}.",
                 group.groupId(), targetAssignment, refinedAssignment);
             return targetAssignment;
         }
