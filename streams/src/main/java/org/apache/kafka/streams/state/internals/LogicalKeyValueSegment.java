@@ -408,4 +408,22 @@ public class LogicalKeyValueSegment implements Segment, VersionedStoreSegment {
     private static byte[] serializeLongToBytes(final long l) {
         return ByteBuffer.allocate(Long.BYTES).putLong(l).array();
     }
+
+    /**
+     * Returns the key prefix of the segment with the given id.
+     * Every key that segment writes to the physical store starts with this prefix.
+     */
+    static Bytes segmentPrefix(final long segmentId) {
+        return Bytes.wrap(serializeLongToBytes(segmentId));
+    }
+
+    /**
+     * Returns the id of the segment that a key read from the physical store belongs to.
+     * The key must start with the segment's prefix: the id as an 8-byte big-endian long,
+     * as written by {@link #serializeLongToBytes(long)} and placed at the start of the key
+     * by {@link PrefixKeyFormatter#addPrefix(byte[])}.
+     */
+    static long extractSegmentId(final byte[] keyWithPrefix) {
+        return ByteBuffer.wrap(keyWithPrefix).getLong(0);
+    }
 }
