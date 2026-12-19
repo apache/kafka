@@ -53,7 +53,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -231,13 +230,9 @@ public class ConsumerNetworkClientTest {
     @Test
     public void testAuthenticationExceptionPropagatedFromMetadata() {
         metadata.fatalError(new AuthenticationException("Authentication failed"));
-        try {
-            consumerClient.poll(time.timer(Duration.ZERO));
-            fail("Expected authentication error thrown");
-        } catch (AuthenticationException e) {
-            // After the exception is raised, it should have been cleared
-            metadata.maybeThrowAnyException();
-        }
+        assertThrows(AuthenticationException.class, () -> consumerClient.poll(time.timer(Duration.ZERO)), "Expected authentication error thrown");
+        // After the exception is raised, it should have been cleared
+        metadata.maybeThrowAnyException();
     }
 
     @Test
