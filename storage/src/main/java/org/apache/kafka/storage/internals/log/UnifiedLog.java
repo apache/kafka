@@ -1488,8 +1488,21 @@ public class UnifiedLog implements AutoCloseable {
 
     private void validateCompressionType(CompressionType compressionType, String source) {
         if (config().disabledCompressionTypes.contains(compressionType)) {
-            throw new UnsupportedCompressionTypeException("Compression type " + compressionType + " used by the " + source +
-                    " is disabled for new client writes to " + topicPartition());
+            throw new DisabledCompressionTypeException(compressionType, source, topicPartition());
+        }
+    }
+
+    public static final class DisabledCompressionTypeException extends UnsupportedCompressionTypeException {
+        private static final long serialVersionUID = 1L;
+
+        public final CompressionType codec;
+        public final String source;
+
+        private DisabledCompressionTypeException(CompressionType codec, String source, TopicPartition partition) {
+            super("Compression type " + codec.name + " used by the " + source +
+                " is disabled by the broker for new client writes to " + partition);
+            this.codec = codec;
+            this.source = source;
         }
     }
 

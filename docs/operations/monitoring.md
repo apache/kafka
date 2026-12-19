@@ -193,6 +193,19 @@ kafka.server:type=BrokerTopicMetrics,name=FailedProduceRequestsPerSec,topic=([-.
 <td>
 
 Failed Produce request rate per topic. Omitting 'topic=(...)' will yield the all-topic rate.
+</td> </tr>
+<tr>
+<td>
+
+Produce requests rejected by compression policy
+</td>
+<td>
+
+kafka.server:type=BrokerTopicMetrics,name=CompressionRejectedProduceRequestsPerSec,compressionType=(gzip|snappy|lz4|zstd)
+</td>
+<td>
+
+Broker-wide rate of partition writes rejected by `compression.disabled.types`. Each rejected partition counts once per attempt, including writes with `acks=0`. If both codecs are disabled, the rejection counts against the producer codec. Rate-limited warnings include the principal, client ID, topic, partition, codec and whether the producer or broker selected it.
 </td> </tr>  
 <tr>  
 <td>
