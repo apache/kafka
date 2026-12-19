@@ -148,19 +148,18 @@ of a `@Nested` test class are not called.
 
 ```java
 class SampleTest {
-    private MockOAuth2Server server;
+    private JwksServer server;
 
     @BeforeClusterStart
     Map<String, String> startServer() {
-        server = new MockOAuth2Server();
-        server.start();
-        return Map.of("listener.name.external.oauthbearer.sasl.oauthbearer.jwks.endpoint.url",
-            server.jwksUrl("default").toString());
+        server = JwksServer.start();
+        return Map.of("listener.name.external.oauthbearer.sasl.oauthbearer.jwks.endpoint.url", server.url());
     }
 
     @AfterClusterStop
-    void stopServer() {
-        if (server != null) server.shutdown();
+    void stopServer() throws Exception {
+        // close() returns after the threads of the server have ended
+        if (server != null) server.close();
     }
 
     @ClusterTest

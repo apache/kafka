@@ -118,6 +118,20 @@ public class ClusterLifecycleHooksTest {
         assertInstanceOf(IllegalArgumentException.class, e.getSuppressed()[0]);
     }
 
+    static class ThrowableStop {
+        @AfterClusterStop
+        void stop() throws Throwable {
+            throw new Throwable("stop");
+        }
+    }
+
+    @Test
+    void testAfterClusterStopRethrowsThrowable() {
+        RuntimeException e = assertThrows(RuntimeException.class,
+            () -> ClusterLifecycleHooks.afterClusterStop(ThrowableStop.class, new ThrowableStop()));
+        assertEquals("stop", e.getCause().getMessage());
+    }
+
     static class StaticHook {
         @BeforeClusterStart
         static void start() {
@@ -225,7 +239,7 @@ public class ClusterLifecycleHooksTest {
     }
 
     @Test
-    void testRejectNonStringConfig() {
+    void testRejectNonStringMapReturnType() {
         NonStringConfig hook = new NonStringConfig();
         IllegalStateException e = assertThrows(IllegalStateException.class,
             () -> ClusterLifecycleHooks.beforeClusterStart(NonStringConfig.class, hook));

@@ -296,11 +296,9 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
         }
 
         public void start(Map<String, String> extraServerProperties) throws Exception {
-            if (!extraServerProperties.isEmpty()) {
-                Map<String, String> serverProperties = new HashMap<>(clusterConfig.serverProperties());
-                serverProperties.putAll(extraServerProperties);
-                clusterConfig = ClusterConfig.builder(clusterConfig).setServerProperties(serverProperties).build();
-            }
+            Map<String, String> serverProperties = new HashMap<>(clusterConfig.serverProperties());
+            serverProperties.putAll(extraServerProperties);
+            clusterConfig = ClusterConfig.builder(clusterConfig).setServerProperties(serverProperties).build();
 
             Map<String, Feature> nameToSupportedFeature = new TreeMap<>();
             Feature.PRODUCTION_FEATURES.forEach(feature -> nameToSupportedFeature.put(feature.featureName(), feature));

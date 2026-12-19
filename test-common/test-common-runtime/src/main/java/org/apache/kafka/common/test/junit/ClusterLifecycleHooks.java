@@ -44,7 +44,6 @@ final class ClusterLifecycleHooks {
     /**
      * Invoke the {@link BeforeClusterStart} methods and return the server properties they return, merged.
      */
-    @SuppressWarnings("unchecked")
     static Map<String, String> beforeClusterStart(Class<?> testClass, Object testInstance) {
         List<Method> methods = findMethods(testClass, BeforeClusterStart.class, HierarchyTraversalMode.TOP_DOWN);
         // Validate the @AfterClusterStop methods too, so that no service is started if one of them is invalid
@@ -52,6 +51,7 @@ final class ClusterLifecycleHooks {
         Map<String, String> serverProperties = new HashMap<>();
         Map<String, Method> methodsByConfig = new HashMap<>();
         for (Method method : methods) {
+            @SuppressWarnings("unchecked")
             Map<String, String> configs = (Map<String, String>) ReflectionSupport.invokeMethod(method, testInstance);
             if (configs == null) {
                 continue;
@@ -89,6 +89,9 @@ final class ClusterLifecycleHooks {
         }
         if (firstError instanceof Error e) {
             throw e;
+        }
+        if (firstError != null) {
+            throw new RuntimeException(firstError);
         }
     }
 
