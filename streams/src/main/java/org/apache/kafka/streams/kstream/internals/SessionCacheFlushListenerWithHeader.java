@@ -43,9 +43,7 @@ class SessionCacheFlushListenerWithHeader<KOut, VOut> implements CacheFlushListe
             final VOut newValue = AggregationWithHeaders.getAggregationOrNull(record.value().newValue);
             final VOut oldValue = AggregationWithHeaders.getAggregationOrNull(record.value().oldValue);
 
-            final Headers headers = record.value().newValue != null
-                ? record.value().newValue.headers()
-                : new RecordHeaders();
+            final Headers headers = record.headers() != null ? record.headers() : new RecordHeaders();
 
             context.forward(
                 record
