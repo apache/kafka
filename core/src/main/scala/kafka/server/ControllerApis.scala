@@ -782,6 +782,8 @@ class ControllerApis(
           val opType = AlterConfigOp.OpType.forId(config.configOperation)
           if (opType == null) {
             apiError = new ApiError(INVALID_REQUEST, s"Unknown operation type ${config.configOperation}")
+          } else if (opType != AlterConfigOp.OpType.DELETE && config.value == null) {
+            apiError = new ApiError(INVALID_REQUEST, s"Null value not supported for : ${config.name}")
           } else {
             altersByName.put(config.name, new util.AbstractMap.SimpleEntry[AlterConfigOp.OpType, String](
               opType, config.value))
