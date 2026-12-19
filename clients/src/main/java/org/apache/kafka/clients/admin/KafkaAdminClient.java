@@ -4156,7 +4156,7 @@ public class KafkaAdminClient extends AdminClient {
                 int expectedResponsesCount = topicsToReassignments.values().stream().mapToInt(Map::size).sum();
                 if (errors.values().stream().noneMatch(Objects::nonNull) && receivedResponsesCount != expectedResponsesCount) {
                     String quantifier = receivedResponsesCount > expectedResponsesCount ? "many" : "less";
-                    throw new UnknownServerException("The server returned too " + quantifier + " results." +
+                    throw new UnknownServerException("The server returned too " + quantifier + " results. " +
                         "Expected " + expectedResponsesCount + " but received " + receivedResponsesCount);
                 }
             }
