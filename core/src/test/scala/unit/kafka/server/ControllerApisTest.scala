@@ -46,6 +46,7 @@ import org.apache.kafka.common.resource.{PatternType, Resource, ResourcePattern,
 import org.apache.kafka.common.security.auth.{KafkaPrincipal, SecurityProtocol}
 import org.apache.kafka.common.test.MockController
 import org.apache.kafka.common.utils.MockTime
+import org.apache.kafka.common.utils.annotation.ApiKeyVersionsSource
 import org.apache.kafka.common.{ElectionType, Uuid}
 import org.apache.kafka.common.requests.RequestHeader
 import org.apache.kafka.controller.ControllerRequestContextUtil.ANONYMOUS_CONTEXT
@@ -1400,6 +1401,22 @@ class ControllerApisTest {
 
     assertEquals(UNSUPPORTED_VERSION, response.error.error)
     verify(authorizer, never()).acls(any())
+  }
+
+  @ParameterizedTest
+  @ApiKeyVersionsSource(apiKey = ApiKeys.CREATE_DELEGATION_TOKEN, fromVersion = 3)
+  def testCreateDelegationTokenWithNullOwnerPrincipalType(version: Short): Unit = {
+    val controller = mock(classOf[Controller])
+    controllerApis = createControllerApis(None, controller)
+    val request = new CreateDelegationTokenRequest.Builder(
+      new CreateDelegationTokenRequestData()
+        .setOwnerPrincipalName("foo")
+        .setOwnerPrincipalType(null)
+    ).build(version)
+
+    val response = handleRequest[CreateDelegationTokenResponse](request, controllerApis)
+    assertEquals(Errors.INVALID_PRINCIPAL_TYPE, response.error)
+    verifyNoInteractions(controller)
   }
 
   private def handleRequest[T <: AbstractResponse](
