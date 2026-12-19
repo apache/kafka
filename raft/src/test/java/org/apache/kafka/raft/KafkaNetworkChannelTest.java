@@ -62,8 +62,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.stream.Collectors;
@@ -400,15 +402,20 @@ public class KafkaNetworkChannelTest {
                 return RaftUtil.addVoterRequest(
                     clusterId,
                     requestTimeoutMs,
-                    ReplicaKey.of(1, ReplicaKey.NO_DIRECTORY_ID),
-                    Endpoints.empty(),
+                    ReplicaKey.of(1, Uuid.randomUuid()),
+                    Endpoints.fromInetSocketAddresses(
+                        Map.of(
+                            ListenerName.normalised("NAME"),
+                            InetSocketAddress.createUnresolved("localhost", 9990)
+                        )
+                    ),
                     true
                 );
 
             case REMOVE_RAFT_VOTER:
                 return RaftUtil.removeVoterRequest(
                     clusterId,
-                    ReplicaKey.of(1, ReplicaKey.NO_DIRECTORY_ID)
+                    ReplicaKey.of(1, Uuid.randomUuid())
                 );
 
             case API_VERSIONS:
