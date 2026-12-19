@@ -234,6 +234,45 @@ public class TransactionsCommandTest {
     }
 
     @Test
+    public void testListTransactionsShowsEachTransactionOnceWhenSeveralBrokersListIt() throws Exception {
+        String[] args = new String[] {
+            "--bootstrap-server",
+            "localhost:9092",
+            "list"
+        };
+
+        // "foo" is listed by brokers 0 and 2, and "baz" by brokers 1 and 2.
+        Map<Integer, Collection<TransactionListing>> transactions = new HashMap<>();
+        transactions.put(2, List.of(
+            new TransactionListing("foo", 12345L, TransactionState.ONGOING),
+            new TransactionListing("baz", 13579L, TransactionState.COMPLETE_COMMIT)
+        ));
+        transactions.put(0, List.of(
+            new TransactionListing("foo", 12345L, TransactionState.ONGOING),
+            new TransactionListing("bar", 98765L, TransactionState.PREPARE_ABORT)
+        ));
+        transactions.put(1, List.of(
+            new TransactionListing("baz", 13579L, TransactionState.COMPLETE_COMMIT)
+        ));
+        expectListTransactions(transactions);
+
+        execute(args);
+        assertNormalExit();
+
+        List<List<String>> table = readOutputAsTable();
+        assertEquals(4, table.size());
+        assertEquals(TransactionsCommand.ListTransactionsCommand.HEADERS, table.get(0));
+
+        // One row per transactional id, with the lowest broker id that listed it.
+        Set<List<String>> expectedRows = Set.of(
+            List.of("foo", "0", "12345", "Ongoing"),
+            List.of("bar", "0", "98765", "PrepareAbort"),
+            List.of("baz", "1", "13579", "CompleteCommit")
+        );
+        assertEquals(expectedRows, new HashSet<>(table.subList(1, table.size())));
+    }
+
+    @Test
     public void testForceTerminateTransaction() throws Exception {
         String transactionalId = "foo";
         String[] args = new String[] {
