@@ -490,12 +490,27 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
 
     public void fetch(Map<TopicIdPartition, NodeAcknowledgements> acknowledgementsMap) {
         if (!fetchMoreRecords) {
-            log.debug("Fetch more data");
-            fetchMoreRecords = true;
+            // The application requests more records when it finds the buffer empty, but the response to an earlier
+            // request can be buffered before that request is processed here. If that response contains an error which
+            // the application has not yet received, fetching does not resume until the application has polled it.
+            if (hasBufferedErrorReturnedToApplication()) {
+                log.debug("Not fetching more data until the buffered error has been returned to the application");
+            } else {
+                log.debug("Fetch more data");
+                fetchMoreRecords = true;
+            }
         }
 
         // Store the acknowledgements and send them in the next ShareFetch.
         processAcknowledgementsMap(acknowledgementsMap);
+    }
+
+    /**
+     * Returns whether the buffer contains a fetch whose error will be returned to the application as an exception.
+     */
+    private boolean hasBufferedErrorReturnedToApplication() {
+        return shareFetchBuffer.anyMatch(completedFetch ->
+            ShareFetchCollector.isErrorReturnedToApplication(Errors.forCode(completedFetch.partitionData.errorCode())));
     }
 
     private void processAcknowledgementsMap(Map<TopicIdPartition, NodeAcknowledgements> acknowledgementsMap) {
@@ -1052,7 +1067,7 @@ public class ShareConsumeRequestManager implements RequestManager, MemberStateLi
                         requestVersion)
                 );
 
-                if (!partitionData.acquiredRecords().isEmpty()) {
+                if (!partitionData.acquiredRecords().isEmpty() || ShareFetchCollector.isErrorReturnedToApplication(partitionError)) {
                     fetchMoreRecords = false;
                 }
             }
