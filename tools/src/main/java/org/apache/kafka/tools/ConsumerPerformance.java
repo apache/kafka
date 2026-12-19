@@ -159,6 +159,10 @@ public class ConsumerPerformance {
             }
         }
 
+        if (showDetailedStats && recordsRead > lastRecordsRead)
+            printConsumerProgress(0, bytesRead, lastBytesRead, recordsRead, lastRecordsRead,
+                lastReportTimeMs, currentTimeMs, dateFormat, listener.joinTimeMsInSingleRound());
+
         if (recordsRead < numRecords)
             System.out.printf("WARNING: Exiting before consuming the expected number of records: timeout (%d ms) exceeded. " +
                 "You can use the --timeout option to increase the timeout.%n", recordFetchTimeoutMs);
