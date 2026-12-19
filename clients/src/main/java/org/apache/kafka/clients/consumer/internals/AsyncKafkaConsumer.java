@@ -409,6 +409,7 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
 
     private final PositionsValidator positionsValidator;
     private AsyncPollEvent inflightPoll;
+    private ResetPollTimerEvent pendingResetPollTimer;
     private final WakeupTrigger wakeupTrigger = new WakeupTrigger();
     private final OffsetCommitCallbackInvoker offsetCommitCallbackInvoker;
     private final ConsumerRebalanceListenerInvoker rebalanceListenerInvoker;
@@ -1007,8 +1008,10 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
      * stays in flight. If the completed event left records buffered no new
      * event is submitted here (it would gate those records behind a fresh validate-positions stage).
      * Instead the buffered records are returned and the next fetch is pipelined by {@link #poll(Duration)} via
-     * {@link #sendPrefetches(Timer)}. Because no new poll event tells the background thread about this iteration,
-     * a {@link ResetPollTimerEvent} is submitted to reset the poll timer and run the auto-commit check.
+     * {@link #sendPrefetches(Timer)}. Independently of whether an {@link AsyncPollEvent} is submitted or reused,
+     * when a group ID is configured and no prior {@link ResetPollTimerEvent} is still pending, a
+     * {@link ResetPollTimerEvent} is submitted (before any new {@link AsyncPollEvent}) to reset the poll timer
+     * and run the periodic auto-commit check.
      */
     private void checkInflightPoll(Timer timer, boolean firstPass) {
         // Clear the current inflight poll if we can, so a new one (and a new fetch) is submitted below.
@@ -1019,14 +1022,7 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
             maybeClearPreviousInflightPoll();
         }
 
-        boolean newlySubmittedEvent = false;
-
-        if (inflightPoll == null) {
-            inflightPoll = new AsyncPollEvent(calculateDeadlineMs(timer), time.milliseconds());
-            newlySubmittedEvent = true;
-            log.trace("Inflight event {} submitted", inflightPoll);
-            applicationEventHandler.add(inflightPoll);
-        }
+        boolean newlySubmittedEvent = submitPollEvents(timer);
 
         try {
             // Note: this is calling user-supplied code, so make sure that any errors thrown here are caught and
@@ -1047,6 +1043,26 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
         if (inflightPoll != null) {
             maybeClearCurrentInflightPoll(newlySubmittedEvent);
         }
+    }
+
+    private boolean submitPollEvents(Timer timer) {
+        // The reset event is queued ahead of a new AsyncPollEvent, so the auto-commit check runs before
+        // positions are updated: allConsumed() only covers partitions with a valid position.
+        if (groupMetadata.get().isPresent() && (pendingResetPollTimer == null || pendingResetPollTimer.isComplete())) {
+            ResetPollTimerEvent resetEvent = new ResetPollTimerEvent(time.milliseconds());
+            applicationEventHandler.add(resetEvent);
+            pendingResetPollTimer = resetEvent;
+        }
+
+        if (inflightPoll == null) {
+            AsyncPollEvent newPollEvent = new AsyncPollEvent(calculateDeadlineMs(timer));
+            log.trace("Inflight event {} submitted", newPollEvent);
+            applicationEventHandler.add(newPollEvent);
+            inflightPoll = newPollEvent;
+            return true;
+        }
+
+        return false;
     }
 
     private void maybeClearPreviousInflightPoll() {
@@ -1075,13 +1091,6 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
                     // no blocking, and effectively a 0 wait, the data in the fetch buffer is continuously ignored
                     // leading to no data ever being returned from poll().
                     log.trace("Previous inflight event {} completed and filled the buffer, not clearing", inflightPoll);
-
-                    // This iteration keeps a completed event instead of submitting a new AsyncPollEvent. Notify the
-                    // background thread separately so that retaining buffered records does not skip the poll timer
-                    // reset and the auto-commit check. An event that is still in flight is not covered here.
-                    if (groupMetadata.get().isPresent()) {
-                        applicationEventHandler.add(new ResetPollTimerEvent(time.milliseconds()));
-                    }
                 }
             }
         } else if (inflightPoll.isExpired(time) && inflightPoll.isValidatePositionsComplete()) {

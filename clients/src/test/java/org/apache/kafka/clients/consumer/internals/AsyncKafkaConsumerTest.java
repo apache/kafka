@@ -553,12 +553,17 @@ public class AsyncKafkaConsumerTest {
         subscriptions.assignFromUser(singleton(tp));
         subscriptions.seek(tp, 0);
 
-        // Capture poll events without completing them here. They are completed later from awaitWakeup() instead.
+        // Capture poll and reset events without completing them here. They are completed later from awaitWakeup() instead.
         final List<AsyncPollEvent> submittedEvents = new ArrayList<>();
+        final List<ResetPollTimerEvent> resetEvents = new ArrayList<>();
         doAnswer(invocation -> {
             submittedEvents.add(invocation.getArgument(0));
             return null;
         }).when(applicationEventHandler).add(isA(AsyncPollEvent.class));
+        doAnswer(invocation -> {
+            resetEvents.add(invocation.getArgument(0));
+            return null;
+        }).when(applicationEventHandler).add(isA(ResetPollTimerEvent.class));
 
         doReturn(Fetch.empty()).when(fetchCollector).collectFetch(any(FetchBuffer.class));
         // The buffer is empty on every pass (the fetch responses are empty), so a completed poll must be
@@ -575,6 +580,7 @@ public class AsyncKafkaConsumerTest {
                     event.completeSuccessfully();
                 }
             });
+            resetEvents.forEach(ResetPollTimerEvent::markComplete);
             time.sleep(150);
             Timer pollTimer = invocation.getArgument(0);
             pollTimer.update();
@@ -583,10 +589,9 @@ public class AsyncKafkaConsumerTest {
 
         consumer.poll(Duration.ofMillis(200));
 
-        // A fresh poll event on each of the two passes; the bug submits only one (the second pass is starved).
+        // A fresh poll event and a ResetPollTimerEvent on each of the two passes.
         verify(applicationEventHandler, times(2)).add(isA(AsyncPollEvent.class));
-        // Each new poll event resets the poll timer, so the empty-buffer path needs no separate reset event.
-        verify(applicationEventHandler, never()).add(isA(ResetPollTimerEvent.class));
+        verify(applicationEventHandler, times(2)).add(isA(ResetPollTimerEvent.class));
     }
 
     /**
@@ -660,15 +665,15 @@ public class AsyncKafkaConsumerTest {
     }
 
     /**
-     * When {@link AsyncKafkaConsumer#poll(Duration)} keeps a completed poll event because it filled the fetch buffer,
-     * no new {@link AsyncPollEvent} tells the background thread about the call. A {@link ResetPollTimerEvent} must
-     * be submitted instead (if the consumer has a group), otherwise the poll timer is not reset and the member leaves
-     * the group although the application keeps polling within {@code max.poll.interval.ms}. Polls that only reuse an
-     * {@link AsyncPollEvent} that is still in flight must not submit a {@link ResetPollTimerEvent}.
+     * When the consumer has a group ID, {@link AsyncKafkaConsumer#poll(Duration)} submits a
+     * {@link ResetPollTimerEvent} independently of whether an {@link AsyncPollEvent} is newly submitted, kept
+     * completed, or still in flight — provided no earlier {@link ResetPollTimerEvent} is still pending in the
+     * background queue (to prevent unbounded queue growth in tight poll loops). Without a group ID, no
+     * {@link ResetPollTimerEvent} is submitted.
      */
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    public void testPollResetsPollTimerWhenCompletedPollEventIsKept(boolean withGroupId) {
+    public void testPollSubmitsResetPollTimerEvent(boolean withGroupId) {
         FetchBuffer fetchBuffer = mock(FetchBuffer.class);
         ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.EARLIEST);
         consumer = newConsumer(fetchBuffer, new ConsumerInterceptors<>(Collections.emptyList(), metrics),
@@ -677,7 +682,7 @@ public class AsyncKafkaConsumerTest {
         subscriptions.assignFromUser(singleton(tp));
         subscriptions.seek(tp, 0);
 
-        // Leave the poll events in flight (incomplete) until the test completes them.
+        // Leave events incomplete until the test marks them complete.
         final List<AsyncPollEvent> pollEvents = new ArrayList<>();
         final List<ResetPollTimerEvent> resetEvents = new ArrayList<>();
         doAnswer(invocation -> pollEvents.add(invocation.getArgument(0)))
@@ -686,42 +691,68 @@ public class AsyncKafkaConsumerTest {
             .when(applicationEventHandler).add(isA(ResetPollTimerEvent.class));
         doReturn(Fetch.empty()).when(fetchCollector).collectFetch(any(FetchBuffer.class));
 
-        // The first poll submits a poll event, which is the one that resets the poll timer in the background.
+        // The first poll submits both an AsyncPollEvent and (with a group ID) a ResetPollTimerEvent.
         consumer.poll(Duration.ZERO);
         assertEquals(1, pollEvents.size());
-        assertEquals(0, resetEvents.size());
+        assertResetEvents(resetEvents, withGroupId, 1, time.milliseconds());
 
-        // The poll event completes and its fetch filled the buffer with records.
+        // While the previous ResetPollTimerEvent is still unprocessed, repeated polls must not flood the queue.
+        for (int i = 0; i < 10; i++) {
+            time.sleep(1);
+            consumer.poll(Duration.ZERO);
+        }
+        assertEquals(1, pollEvents.size());
+        assertEquals(withGroupId ? 1 : 0, resetEvents.size());
+
+        // The background thread processes the reset event and completes the poll event with buffered records.
+        resetEvents.forEach(ResetPollTimerEvent::markComplete);
         pollEvents.get(0).markValidatePositionsComplete();
         pollEvents.get(0).completeSuccessfully();
         doReturn(false).when(fetchBuffer).isEmpty();
         doReturn(Fetch.forPartition(tp, List.of(new ConsumerRecord<>("topic1", 0, 2, "key", "value")), true,
             new OffsetAndMetadata(3, Optional.of(0), ""))).when(fetchCollector).collectFetch(any(FetchBuffer.class));
 
-        // The next poll returns the buffered records and keeps the completed event, so it submits no new poll
-        // event. The poll timer must still be reset, with the time of this poll() call.
+        // The next poll returns the buffered records and keeps the completed AsyncPollEvent, submitting a new
+        // ResetPollTimerEvent with the current poll timestamp.
         time.sleep(5000);
         assertEquals(1, consumer.poll(Duration.ZERO).count());
         assertEquals(1, pollEvents.size());
-        if (withGroupId) {
-            assertEquals(1, resetEvents.size());
-            assertEquals(time.milliseconds(), resetEvents.get(0).pollTimeMs());
-        } else {
-            assertEquals(0, resetEvents.size());
-        }
+        assertResetEvents(resetEvents, withGroupId, 2, time.milliseconds());
 
-        // The kept event was cleared, so the next poll submits a new poll event, which is left in flight.
-        // While it is, further polls submit neither a poll event nor a reset event.
+        // After the background thread processes the reset event, the next poll submits a new AsyncPollEvent (which
+        // stays in flight) and a ResetPollTimerEvent.
+        resetEvents.forEach(ResetPollTimerEvent::markComplete);
         time.sleep(1);
         consumer.poll(Duration.ZERO);
         assertEquals(2, pollEvents.size());
-        assertEquals(withGroupId ? 1 : 0, resetEvents.size());
+        assertResetEvents(resetEvents, withGroupId, 3, time.milliseconds());
+
+        // Pending reset event suppresses additional submissions during tight spinning.
         for (int i = 0; i < 100; i++) {
             time.sleep(1);
             consumer.poll(Duration.ZERO);
         }
         assertEquals(2, pollEvents.size());
-        assertEquals(withGroupId ? 1 : 0, resetEvents.size());
+        assertEquals(withGroupId ? 3 : 0, resetEvents.size());
+
+        // Once processed, the next poll submits a new ResetPollTimerEvent even though AsyncPollEvent is still in flight.
+        resetEvents.forEach(ResetPollTimerEvent::markComplete);
+        time.sleep(1);
+        consumer.poll(Duration.ZERO);
+        assertEquals(2, pollEvents.size());
+        assertResetEvents(resetEvents, withGroupId, 4, time.milliseconds());
+    }
+
+    private static void assertResetEvents(List<ResetPollTimerEvent> resetEvents,
+                                          boolean withGroupId,
+                                          int expectedWithGroupId,
+                                          long expectedLastPollTimeMs) {
+        if (withGroupId) {
+            assertEquals(expectedWithGroupId, resetEvents.size());
+            assertEquals(expectedLastPollTimeMs, resetEvents.get(resetEvents.size() - 1).pollTimeMs());
+        } else {
+            assertEquals(0, resetEvents.size());
+        }
     }
 
     /**
@@ -784,10 +815,11 @@ public class AsyncKafkaConsumerTest {
         };
         doReturn(Fetch.empty()).when(fetchCollector).collectFetch(any(FetchBuffer.class));
 
-        // t=0: the first poll submits a poll event, which resets the poll timer and completes in the background.
+        // t=0: the first poll submits a ResetPollTimerEvent followed by an AsyncPollEvent, processed in order.
         consumer.poll(Duration.ZERO);
-        assertEquals(1, submittedEvents.size());
-        assertInstanceOf(AsyncPollEvent.class, submittedEvents.get(0));
+        assertEquals(2, submittedEvents.size());
+        assertInstanceOf(ResetPollTimerEvent.class, submittedEvents.get(0));
+        assertInstanceOf(AsyncPollEvent.class, submittedEvents.get(1));
         runBackgroundThread.run();
         doReturn(false).when(fetchBuffer).isEmpty();
         doReturn(Fetch.forPartition(tp, List.of(new ConsumerRecord<>("topic1", 0, 2, "key", "value")), true,
@@ -809,6 +841,105 @@ public class AsyncKafkaConsumerTest {
         verify(membershipManager, never()).transitionToSendingLeaveGroup(anyBoolean());
 
         // The timer was last reset at t=7s, so it expires at t=17s and not before.
+        time.sleep(5999);
+        heartbeatRequestManager.poll(time.milliseconds());
+        verify(membershipManager, never()).transitionToSendingLeaveGroup(anyBoolean());
+        time.sleep(1);
+        heartbeatRequestManager.poll(time.milliseconds());
+        verify(membershipManager).transitionToSendingLeaveGroup(true);
+    }
+
+    /**
+     * When an {@link AsyncPollEvent} remains in flight across multiple {@code poll()} calls (for example, while
+     * {@code updateFetchPositions} is still pending), subsequent polls still submit {@link ResetPollTimerEvent}
+     * once the previous reset event has been processed, so neither the poll timer nor periodic auto-commit stalls.
+     */
+    @Test
+    public void testPollTimerDoesNotExpireWhileAsyncPollEventStaysInFlight() {
+        final int maxPollIntervalMs = 10_000;
+        FetchBuffer fetchBuffer = mock(FetchBuffer.class);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.EARLIEST);
+        consumer = newConsumer(fetchBuffer, new ConsumerInterceptors<>(Collections.emptyList(), metrics),
+            mock(ConsumerRebalanceListenerInvoker.class), subscriptions, "group-id", true);
+        final TopicPartition tp = new TopicPartition("topic1", 0);
+        subscriptions.subscribe(singleton(tp.topic()));
+        subscriptions.assignFromSubscribed(singleton(tp));
+        subscriptions.seek(tp, 0);
+
+        final Properties props = requiredConsumerConfig();
+        props.put(ConsumerConfig.GROUP_ID_CONFIG, "group-id");
+        props.put(ConsumerConfig.MAX_POLL_INTERVAL_MS_CONFIG, maxPollIntervalMs);
+        final ConsumerMembershipManager membershipManager = mock(ConsumerMembershipManager.class);
+        when(membershipManager.groupInstanceId()).thenReturn(Optional.empty());
+        when(membershipManager.serverAssignor()).thenReturn(Optional.empty());
+        when(membershipManager.rackId()).thenReturn(Optional.empty());
+        when(membershipManager.currentAssignment()).thenReturn(AbstractMembershipManager.LocalAssignment.NONE);
+        final CoordinatorRequestManager coordinatorRequestManager = mock(CoordinatorRequestManager.class);
+        when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(mock(Node.class)));
+        final ConsumerHeartbeatRequestManager heartbeatRequestManager = new ConsumerHeartbeatRequestManager(
+            new LogContext(), time, new ConsumerConfig(props), coordinatorRequestManager, subscriptions,
+            membershipManager, mock(BackgroundEventHandler.class), metrics);
+        final OffsetsRequestManager offsetsRequestManager = mock(OffsetsRequestManager.class);
+        final FetchRequestManager fetchRequestManager = mock(FetchRequestManager.class);
+        final CommitRequestManager commitRequestManager = mock(CommitRequestManager.class);
+        // Leave updateFetchPositions incomplete so the AsyncPollEvent remains in flight across polls.
+        doReturn(new CompletableFuture<Void>()).when(offsetsRequestManager).updateFetchPositions(anyLong());
+        final ApplicationEventProcessor processor = new ApplicationEventProcessor(
+            new LogContext(),
+            new RequestManagers(new LogContext(), offsetsRequestManager, mock(TopicMetadataRequestManager.class),
+                fetchRequestManager, Optional.of(coordinatorRequestManager), Optional.of(commitRequestManager),
+                Optional.of(heartbeatRequestManager), Optional.of(membershipManager), Optional.empty(),
+                Optional.empty(), Optional.empty()),
+            metadata,
+            subscriptions);
+
+        final List<ApplicationEvent> submittedEvents = new ArrayList<>();
+        final List<AsyncPollEvent> submittedPollEvents = new ArrayList<>();
+        doAnswer(invocation -> {
+            AsyncPollEvent e = invocation.getArgument(0);
+            submittedEvents.add(e);
+            submittedPollEvents.add(e);
+            return null;
+        }).when(applicationEventHandler).add(isA(AsyncPollEvent.class));
+        doAnswer(invocation -> submittedEvents.add(invocation.getArgument(0)))
+            .when(applicationEventHandler).add(isA(ResetPollTimerEvent.class));
+        final Runnable runBackgroundThread = () -> {
+            submittedEvents.forEach(processor::process);
+            submittedEvents.clear();
+        };
+        doReturn(Fetch.forPartition(tp, List.of(new ConsumerRecord<>("topic1", 0, 0, "key", "value")), true,
+            new OffsetAndMetadata(1, Optional.of(0), ""))).when(fetchCollector).collectFetch(any(FetchBuffer.class));
+        // While poll(30s) waits on the fetch buffer, the background thread processes the submitted events:
+        // ResetPollTimerEvent completes, and AsyncPollEvent marks validatePositionsComplete while staying in flight
+        // because updateFetchPositions' future is incomplete.
+        doAnswer(invocation -> {
+            assertEquals(2, submittedEvents.size());
+            assertInstanceOf(ResetPollTimerEvent.class, submittedEvents.get(0));
+            assertInstanceOf(AsyncPollEvent.class, submittedEvents.get(1));
+            runBackgroundThread.run();
+            return null;
+        }).when(fetchBuffer).awaitWakeup(any());
+
+        // t=0: first poll submits ResetPollTimerEvent + AsyncPollEvent with a 30s deadline so it stays in flight.
+        assertEquals(1, consumer.poll(Duration.ofSeconds(30)).count());
+        assertEquals(1, submittedPollEvents.size());
+        assertFalse(submittedPollEvents.get(0).isComplete());
+
+        // t=7s: second poll sees AsyncPollEvent still in flight, submits only a new ResetPollTimerEvent.
+        time.sleep(7000);
+        assertEquals(1, consumer.poll(Duration.ZERO).count());
+        assertEquals(1, submittedPollEvents.size());
+        assertEquals(1, submittedEvents.size());
+        assertInstanceOf(ResetPollTimerEvent.class, submittedEvents.get(0));
+        runBackgroundThread.run();
+        verify(commitRequestManager).updateTimerAndMaybeCommit(time.milliseconds());
+
+        // t=11s: poll timer was reset at t=7s, so it must not expire at t=11s.
+        time.sleep(4000);
+        heartbeatRequestManager.poll(time.milliseconds());
+        verify(membershipManager, never()).transitionToSendingLeaveGroup(anyBoolean());
+
+        // t=17s: expires exactly 10s after the t=7s reset.
         time.sleep(5999);
         heartbeatRequestManager.poll(time.milliseconds());
         verify(membershipManager, never()).transitionToSendingLeaveGroup(anyBoolean());
@@ -850,6 +981,7 @@ public class AsyncKafkaConsumerTest {
                     event.completeSuccessfully();
                 }
             });
+            resetEvents.forEach(ResetPollTimerEvent::markComplete);
             time.sleep(150);
             Timer pollTimer = invocation.getArgument(0);
             pollTimer.update();
@@ -859,11 +991,12 @@ public class AsyncKafkaConsumerTest {
         final long startMs = time.milliseconds();
         consumer.poll(Duration.ofMillis(200));
 
-        // The first pass submitted the poll event, which resets the poll timer in the background. The second pass
-        // kept the completed event and submitted a reset event instead of a new poll event.
+        // The first pass submitted an AsyncPollEvent and a ResetPollTimerEvent at startMs. The second pass
+        // kept the completed event and submitted a second ResetPollTimerEvent at startMs + 150.
         assertEquals(1, pollEvents.size());
-        assertEquals(1, resetEvents.size());
-        assertEquals(startMs + 150, resetEvents.get(0).pollTimeMs());
+        assertEquals(2, resetEvents.size());
+        assertEquals(startMs, resetEvents.get(0).pollTimeMs());
+        assertEquals(startMs + 150, resetEvents.get(1).pollTimeMs());
     }
 
     @Test
