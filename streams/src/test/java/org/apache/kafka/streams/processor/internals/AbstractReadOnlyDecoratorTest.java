@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.streams.processor.internals;
 
+import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.streams.processor.StateStore;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.KeyValueStoreReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.SessionStoreReadOnlyDecorator;
@@ -25,6 +26,7 @@ import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.Ti
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.TimestampedWindowStoreReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.TimestampedWindowStoreWithHeadersReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.VersionedKeyValueStoreReadOnlyDecorator;
+import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.VersionedKeyValueStoreWithHeadersReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.WindowStoreReadOnlyDecorator;
 import org.apache.kafka.streams.state.KeyValueStore;
 import org.apache.kafka.streams.state.SessionStore;
@@ -33,7 +35,10 @@ import org.apache.kafka.streams.state.TimestampedKeyValueStore;
 import org.apache.kafka.streams.state.TimestampedKeyValueStoreWithHeaders;
 import org.apache.kafka.streams.state.TimestampedWindowStore;
 import org.apache.kafka.streams.state.TimestampedWindowStoreWithHeaders;
+import org.apache.kafka.streams.state.ValueTimestampHeaders;
 import org.apache.kafka.streams.state.VersionedKeyValueStore;
+import org.apache.kafka.streams.state.VersionedKeyValueStoreWithHeaders;
+import org.apache.kafka.streams.state.VersionedRecordWithHeaders;
 import org.apache.kafka.streams.state.WindowStore;
 
 import org.junit.jupiter.api.Test;
@@ -49,6 +54,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 public class AbstractReadOnlyDecoratorTest {
 
@@ -61,6 +67,7 @@ public class AbstractReadOnlyDecoratorTest {
         return Stream.of(
             Arguments.of(TimestampedKeyValueStoreWithHeaders.class, TimestampedKeyValueStoreReadOnlyDecoratorWithHeaders.class),
             Arguments.of(TimestampedKeyValueStore.class, TimestampedKeyValueStoreReadOnlyDecorator.class),
+            Arguments.of(VersionedKeyValueStoreWithHeaders.class, VersionedKeyValueStoreWithHeadersReadOnlyDecorator.class),
             Arguments.of(VersionedKeyValueStore.class, VersionedKeyValueStoreReadOnlyDecorator.class),
             Arguments.of(KeyValueStore.class, KeyValueStoreReadOnlyDecorator.class),
             Arguments.of(TimestampedWindowStoreWithHeaders.class, TimestampedWindowStoreWithHeadersReadOnlyDecorator.class),
@@ -84,6 +91,24 @@ public class AbstractReadOnlyDecoratorTest {
     public void shouldReturnUnknownStoreTypeUnwrapped() {
         final StateStore store = mock(StateStore.class);
         assertSame(store, getReadOnlyStore(store));
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    public void shouldOnlyAllowReadsOnVersionedKeyValueStoreWithHeaders() {
+        final VersionedKeyValueStoreWithHeaders<String, String> inner = mock(VersionedKeyValueStoreWithHeaders.class);
+        final VersionedRecordWithHeaders<String> record = new VersionedRecordWithHeaders<>("v", 10L, new RecordHeaders());
+        when(inner.get("k")).thenReturn(record);
+        when(inner.get("k", 15L)).thenReturn(record);
+
+        final VersionedKeyValueStoreWithHeaders<String, String> store =
+            (VersionedKeyValueStoreWithHeaders<String, String>) getReadOnlyStore(inner);
+
+        assertSame(record, store.get("k"));
+        assertSame(record, store.get("k", 15L));
+        assertThrows(UnsupportedOperationException.class,
+            () -> store.put("k", ValueTimestampHeaders.make("v", 10L, new RecordHeaders())));
+        assertThrows(UnsupportedOperationException.class, () -> store.delete("k", 30L));
     }
 
     // flush/init/close and the KeyValueStore writes are covered by ProcessorContextImplTest's

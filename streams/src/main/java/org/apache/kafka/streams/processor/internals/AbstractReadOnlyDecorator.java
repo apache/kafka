@@ -34,7 +34,9 @@ import org.apache.kafka.streams.state.TimestampedWindowStoreWithHeaders;
 import org.apache.kafka.streams.state.ValueAndTimestamp;
 import org.apache.kafka.streams.state.ValueTimestampHeaders;
 import org.apache.kafka.streams.state.VersionedKeyValueStore;
+import org.apache.kafka.streams.state.VersionedKeyValueStoreWithHeaders;
 import org.apache.kafka.streams.state.VersionedRecord;
+import org.apache.kafka.streams.state.VersionedRecordWithHeaders;
 import org.apache.kafka.streams.state.WindowStore;
 import org.apache.kafka.streams.state.WindowStoreIterator;
 import org.apache.kafka.streams.state.internals.WrappedStateStore;
@@ -78,6 +80,8 @@ abstract class AbstractReadOnlyDecorator<T extends StateStore, K, V> extends Wra
             return new TimestampedKeyValueStoreReadOnlyDecoratorWithHeaders<>((TimestampedKeyValueStoreWithHeaders<?, ?>) global);
         } else if (global instanceof TimestampedKeyValueStore) {
             return new TimestampedKeyValueStoreReadOnlyDecorator<>((TimestampedKeyValueStore<?, ?>) global);
+        } else if (global instanceof VersionedKeyValueStoreWithHeaders) {
+            return new VersionedKeyValueStoreWithHeadersReadOnlyDecorator<>((VersionedKeyValueStoreWithHeaders<?, ?>) global);
         } else if (global instanceof VersionedKeyValueStore) {
             return new VersionedKeyValueStoreReadOnlyDecorator<>((VersionedKeyValueStore<?, ?>) global);
         } else if (global instanceof KeyValueStore) {
@@ -209,6 +213,35 @@ abstract class AbstractReadOnlyDecorator<T extends StateStore, K, V> extends Wra
 
         @Override
         public VersionedRecord<V> get(final K key, final long asOfTimestamp) {
+            return wrapped().get(key, asOfTimestamp);
+        }
+    }
+
+    static class VersionedKeyValueStoreWithHeadersReadOnlyDecorator<K, V>
+        extends AbstractReadOnlyDecorator<VersionedKeyValueStoreWithHeaders<K, V>, K, V>
+        implements VersionedKeyValueStoreWithHeaders<K, V> {
+
+        private VersionedKeyValueStoreWithHeadersReadOnlyDecorator(final VersionedKeyValueStoreWithHeaders<K, V> inner) {
+            super(inner);
+        }
+
+        @Override
+        public long put(final K key, final ValueTimestampHeaders<V> value) {
+            throw new UnsupportedOperationException(ERROR_MESSAGE);
+        }
+
+        @Override
+        public VersionedRecordWithHeaders<V> delete(final K key, final long timestamp) {
+            throw new UnsupportedOperationException(ERROR_MESSAGE);
+        }
+
+        @Override
+        public VersionedRecordWithHeaders<V> get(final K key) {
+            return wrapped().get(key);
+        }
+
+        @Override
+        public VersionedRecordWithHeaders<V> get(final K key, final long asOfTimestamp) {
             return wrapped().get(key, asOfTimestamp);
         }
     }
