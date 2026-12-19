@@ -1018,7 +1018,10 @@ private[kafka] class Processor(
                   if (apiVersionsRequest.isValid && !apiVersionsRequest.hasUnsupportedRequestVersion) {
                     channel.channelMetadataRegistry.registerClientInformation(new ClientInformation(
                       apiVersionsRequest.data.clientSoftwareName,
-                      apiVersionsRequest.data.clientSoftwareVersion))
+                      apiVersionsRequest.data.clientSoftwareVersion,
+                      Optional.ofNullable(apiVersionsRequest.data.clientFrameworkName),
+                      Optional.ofNullable(apiVersionsRequest.data.clientFrameworkVersion),
+                      Optional.ofNullable(apiVersionsRequest.data.clientFrameworkId)))
                   }
                 }
                 requestChannel.sendRequest(req)

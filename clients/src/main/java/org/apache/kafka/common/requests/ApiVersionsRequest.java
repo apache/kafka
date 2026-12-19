@@ -103,6 +103,7 @@ public class ApiVersionsRequest extends AbstractRequest {
 
     private static final Pattern SOFTWARE_NAME_VERSION_PATTERN = Pattern.compile("[a-zA-Z0-9](?:[a-zA-Z0-9\\-.]*[a-zA-Z0-9])?");
     private static final Pattern FRAMEWORK_NAME_VERSION_ID_PATTERN = SOFTWARE_NAME_VERSION_PATTERN;
+    private static final int MAX_FRAMEWORK_NAME_VERSION_ID_LENGTH = 249;
 
     private final Short unsupportedRequestVersion;
 
@@ -143,14 +144,14 @@ public class ApiVersionsRequest extends AbstractRequest {
 
     public boolean isValid() {
         if (version() >= 6) {
-            // All the client framework information is optional, but if specified, it must match the pattern.
-            if (data.clientFrameworkName() != null && !FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(data.clientFrameworkName()).matches()) {
+            // All the client framework information is optional, but if specified, it must match the pattern and not exceed 249 characters.
+            if (!isFrameworkInformationValid(data.clientFrameworkName())) {
                 return false;
             }
-            if (data.clientFrameworkVersion() != null && !FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(data.clientFrameworkVersion()).matches()) {
+            if (!isFrameworkInformationValid(data.clientFrameworkVersion())) {
                 return false;
             }
-            if (data.clientFrameworkId() != null && !FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(data.clientFrameworkId()).matches()) {
+            if (!isFrameworkInformationValid(data.clientFrameworkId())) {
                 return false;
             }
         }
@@ -168,6 +169,12 @@ public class ApiVersionsRequest extends AbstractRequest {
         } else {
             return true;
         }
+    }
+
+    private boolean isFrameworkInformationValid(String frameworkInfo) {
+        return frameworkInfo == null ||
+            (frameworkInfo.length() <= MAX_FRAMEWORK_NAME_VERSION_ID_LENGTH &&
+                FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(frameworkInfo).matches());
     }
 
     @Override

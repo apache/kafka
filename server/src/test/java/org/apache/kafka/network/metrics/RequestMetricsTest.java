@@ -23,6 +23,7 @@ import com.yammer.metrics.core.Meter;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -65,6 +66,24 @@ public class RequestMetricsTest {
             assertSame(meter, metrics.deprecatedRequestRateMeter((short) 0, new ClientInformation(name + "b", "1.0")));
             metrics.deprecatedRequestRateMeter((short) 0, new ClientInformation("client", version + "1"));
             assertEquals(Set.of(mBeanName(name, "1.0"), mBeanName("client", version)), deprecatedRequestRateMBeanNames());
+        } finally {
+            metrics.removeMetrics();
+        }
+        assertEquals(Set.of(), deprecatedRequestRateMBeanNames());
+    }
+
+    @Test
+    public void testDeprecatedRequestRateIgnoresFrameworkInformation() {
+        RequestMetrics metrics = new RequestMetrics(REQUEST_NAME);
+        try {
+            Meter meter = metrics.deprecatedRequestRateMeter((short) 0, new ClientInformation("client", "1.0"));
+            for (int i = 0; i < RequestMetrics.MAX_DEPRECATED_REQUEST_RATE_METERS; i++) {
+                assertSame(meter, metrics.deprecatedRequestRateMeter((short) 0, new ClientInformation("client", "1.0",
+                    Optional.of("framework"), Optional.of("1.0"), Optional.of("app-" + i))));
+            }
+            // The framework information did not use up the limit on the number of meters
+            assertNotSame(meter, metrics.deprecatedRequestRateMeter((short) 0, new ClientInformation("other", "1.0")));
+            assertEquals(Set.of(mBeanName("client", "1.0"), mBeanName("other", "1.0")), deprecatedRequestRateMBeanNames());
         } finally {
             metrics.removeMetrics();
         }

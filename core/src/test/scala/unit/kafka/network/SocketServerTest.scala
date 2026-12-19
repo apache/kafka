@@ -25,7 +25,7 @@ import kafka.utils.TestUtils
 import org.apache.kafka.common.Endpoint
 import org.apache.kafka.common.memory.MemoryPool
 import org.apache.kafka.common.message.ApiMessageType.ListenerType
-import org.apache.kafka.common.message.{ProduceRequestData, SaslAuthenticateRequestData, SaslHandshakeRequestData, VoteRequestData}
+import org.apache.kafka.common.message.{ApiVersionsRequestData, ProduceRequestData, SaslAuthenticateRequestData, SaslHandshakeRequestData, VoteRequestData}
 import org.apache.kafka.common.metrics.Metrics
 import org.apache.kafka.common.network.KafkaChannel.ChannelMuteState
 import org.apache.kafka.common.network._
@@ -313,6 +313,40 @@ class SocketServerTest {
       ClientInformation.UNKNOWN_NAME_OR_VERSION,
       ClientInformation.UNKNOWN_NAME_OR_VERSION
     )
+  }
+
+  @Test
+  def testClientInformationWithClientFrameworkInformation(): Unit = {
+    val plainSocket = connect()
+    val address = plainSocket.getLocalAddress
+    val clientId = "clientId"
+
+    // Send ApiVersionsRequest with the client framework name and version, but not the client framework ID
+    val version = ApiKeys.API_VERSIONS.latestVersion
+    val data = new ApiVersionsRequestData()
+      .setClientSoftwareName("apache-kafka-java")
+      .setClientSoftwareVersion("1.0")
+      .setClientFrameworkName("framework")
+      .setClientFrameworkVersion("2.0")
+    val request = new ApiVersionsRequest.Builder(data, version, version).build(version)
+    val header = new RequestHeader(ApiKeys.API_VERSIONS, request.version(), clientId, -1)
+    sendRequest(plainSocket, Utils.toArray(request.serializeWithHeader(header)))
+    var receivedReq = receiveRequest(server.dataPlaneRequestChannel)
+    assertEquals(ClientInformation.EMPTY, receivedReq.context.clientInformation)
+    server.dataPlaneRequestChannel.sendNoOpResponse(receivedReq)
+
+    // Send ProduceRequest - client info including the framework information expected
+    sendRequest(plainSocket, producerRequestBytes())
+    receivedReq = receiveRequest(server.dataPlaneRequestChannel)
+    assertEquals(new ClientInformation("apache-kafka-java", "1.0",
+      Optional.of("framework"), Optional.of("2.0"), Optional.empty[String]), receivedReq.context.clientInformation)
+    server.dataPlaneRequestChannel.sendNoOpResponse(receivedReq)
+
+    // Close the socket
+    plainSocket.setSoLinger(true, 0)
+    plainSocket.close()
+
+    TestUtils.waitUntilTrue(() => server.connectionCount(address) == 0, msg = "Connection not closed")
   }
 
   @Test
