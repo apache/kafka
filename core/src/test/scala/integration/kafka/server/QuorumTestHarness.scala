@@ -21,7 +21,7 @@ import java.io.File
 import java.net.InetSocketAddress
 import java.util
 import java.util.{Locale, Optional, OptionalInt, Properties, stream}
-import java.util.concurrent.{CompletableFuture, TimeUnit}
+import java.util.concurrent.TimeUnit
 import javax.security.auth.login.Configuration
 import kafka.utils.{Logging, TestInfoUtils, TestUtils}
 import org.apache.kafka.clients.admin.AdminClientUnitTestEnv
@@ -31,6 +31,7 @@ import org.apache.kafka.clients.producer.KafkaProducer
 import org.apache.kafka.common.metrics.Metrics
 import org.apache.kafka.common.security.JaasUtils
 import org.apache.kafka.common.security.auth.SecurityProtocol
+import org.apache.kafka.common.test.PreboundSocketFactoryManager
 import org.apache.kafka.common.utils.internals.Exit
 import org.apache.kafka.common.utils.{Time, Utils}
 import org.apache.kafka.common.{DirectoryId, Uuid}
@@ -70,7 +71,8 @@ class KRaftQuorumImplementation(
   val controllerServer: ControllerServer,
   val faultHandlerFactory: FaultHandlerFactory,
   val metadataDir: File,
-  val controllerQuorumVotersFuture: CompletableFuture[util.Map[Integer, InetSocketAddress]],
+  val controllerQuorumVoters: util.Map[Integer, InetSocketAddress],
+  val socketFactoryManager: PreboundSocketFactoryManager,
   val clusterId: String,
   val log: Logging,
   val faultHandler: FaultHandler
@@ -109,8 +111,8 @@ class KRaftQuorumImplementation(
       metaPropertiesEnsemble,
       time,
       new Metrics(),
-      controllerQuorumVotersFuture,
-      controllerQuorumVotersFuture.get().values(),
+      controllerQuorumVoters,
+      controllerQuorumVoters.values(),
       faultHandlerFactory,
       ServerSocketFactory.INSTANCE,
     )
@@ -130,6 +132,7 @@ class KRaftQuorumImplementation(
 
   override def shutdown(): Unit = {
     Utils.swallow(() => controllerServer.shutdown())
+    Utils.swallow(() => socketFactoryManager.close())
   }
 }
 
@@ -270,79 +273,75 @@ abstract class QuorumTestHarness extends Logging {
       if (listeners.isEmpty) "CONTROLLER://localhost:0" else s"CONTROLLER://localhost:0,$listeners")
     props.setProperty(KRaftConfigs.CONTROLLER_LISTENER_NAMES_CONFIG,
       if (listeners.isEmpty) "CONTROLLER" else s"CONTROLLER,$listenerNames")
-    props.setProperty(QuorumConfig.QUORUM_VOTERS_CONFIG, s"$nodeId@localhost:0")
     props.setProperty(ServerLogConfigs.LOG_DELETE_DELAY_MS_CONFIG, "1000")
-    val config = new KafkaConfig(props)
 
-    val formatter = new Formatter().
-      setClusterId(Uuid.randomUuid().toString).
-      setNodeId(nodeId)
-    formatter.addDirectory(metadataDir.getAbsolutePath)
-    formatter.setReleaseVersion(metadataVersion)
-    formatter.setUnstableFeatureVersionsEnabled(true)
-    formatter.setControllerListenerName(config.controllerListenerNames.get(0))
-    formatter.setMetadataLogDirectory(config.metadataLogDir)
-
-    val transactionVersion =
-      if (TestInfoUtils.isTransactionV2Enabled(testInfo)) {
-        TransactionVersion.TV_2.featureLevel()
-      } else TransactionVersion.TV_1.featureLevel()
-    formatter.setFeatureLevel(TransactionVersion.FEATURE_NAME, transactionVersion)
-
-    addFormatterSettings(formatter)
-    formatter.run()
-    val bootstrapMetadata = formatter.bootstrapMetadata()
-
-    val controllerQuorumVotersFuture = new CompletableFuture[util.Map[Integer, InetSocketAddress]]
-    val metaPropertiesEnsemble = new MetaPropertiesEnsemble.Loader().
-      addMetadataLogDir(metadataDir.getAbsolutePath).
-      load()
-    metaPropertiesEnsemble.verify(Optional.of(formatter.clusterId()),
-      OptionalInt.of(nodeId),
-      util.EnumSet.of(REQUIRE_AT_LEAST_ONE_VALID, REQUIRE_METADATA_LOG_DIR))
-    val sharedServer = new SharedServer(
-      config,
-      metaPropertiesEnsemble,
-      Time.SYSTEM,
-      new Metrics(),
-      controllerQuorumVotersFuture,
-      util.List.of,
-      faultHandlerFactory,
-      ServerSocketFactory.INSTANCE,
-    )
+    val socketFactoryManager = new PreboundSocketFactoryManager()
+    var sharedServer: SharedServer = null
     var controllerServer: ControllerServer = null
     try {
+      val controllerPort = socketFactoryManager.getOrCreatePortForListener(nodeId, "CONTROLLER")
+      props.setProperty(QuorumConfig.QUORUM_VOTERS_CONFIG, s"$nodeId@localhost:$controllerPort")
+      val config = new KafkaConfig(props)
+
+      val formatter = new Formatter().
+        setClusterId(Uuid.randomUuid().toString).
+        setNodeId(nodeId)
+      formatter.addDirectory(metadataDir.getAbsolutePath)
+      formatter.setReleaseVersion(metadataVersion)
+      formatter.setUnstableFeatureVersionsEnabled(true)
+      formatter.setControllerListenerName(config.controllerListenerNames.get(0))
+      formatter.setMetadataLogDirectory(config.metadataLogDir)
+
+      val transactionVersion =
+        if (TestInfoUtils.isTransactionV2Enabled(testInfo)) {
+          TransactionVersion.TV_2.featureLevel()
+        } else TransactionVersion.TV_1.featureLevel()
+      formatter.setFeatureLevel(TransactionVersion.FEATURE_NAME, transactionVersion)
+
+      addFormatterSettings(formatter)
+      formatter.run()
+      val bootstrapMetadata = formatter.bootstrapMetadata()
+
+      val metaPropertiesEnsemble = new MetaPropertiesEnsemble.Loader().
+        addMetadataLogDir(metadataDir.getAbsolutePath).
+        load()
+      metaPropertiesEnsemble.verify(Optional.of(formatter.clusterId()),
+        OptionalInt.of(nodeId),
+        util.EnumSet.of(REQUIRE_AT_LEAST_ONE_VALID, REQUIRE_METADATA_LOG_DIR))
+      val controllerQuorumVoters = QuorumConfig.parseVoterConnections(config.quorumConfig.voters)
+      sharedServer = new SharedServer(
+        config,
+        metaPropertiesEnsemble,
+        Time.SYSTEM,
+        new Metrics(),
+        controllerQuorumVoters,
+        util.List.of,
+        faultHandlerFactory,
+        socketFactoryManager.getOrCreateSocketFactory(nodeId),
+      )
       controllerServer = new ControllerServer(
         sharedServer,
         KafkaRaftServer.configSchema,
         bootstrapMetadata
       )
-      controllerServer.socketServerFirstBoundPortFuture.whenComplete((port, e) => {
-        if (e != null) {
-          error("Error completing controller socket server future", e)
-          controllerQuorumVotersFuture.completeExceptionally(e)
-        } else {
-          controllerQuorumVotersFuture.complete(
-            util.Map.of(nodeId, new InetSocketAddress("localhost", port))
-          )
-        }
-      })
       controllerServer.startup()
+      new KRaftQuorumImplementation(
+        controllerServer,
+        faultHandlerFactory,
+        metadataDir,
+        controllerQuorumVoters,
+        socketFactoryManager,
+        formatter.clusterId(),
+        this,
+        faultHandler
+      )
     } catch {
       case e: Throwable =>
         if (controllerServer != null) Utils.swallow(this.logger.underlying, () => controllerServer.shutdown())
-        Utils.swallow(this.logger.underlying, () => sharedServer.stopForController())
+        if (sharedServer != null) Utils.swallow(this.logger.underlying, () => sharedServer.stopForController())
+        Utils.swallow(this.logger.underlying, () => socketFactoryManager.close())
         throw e
     }
-    new KRaftQuorumImplementation(
-      controllerServer,
-      faultHandlerFactory,
-      metadataDir,
-      controllerQuorumVotersFuture,
-      formatter.clusterId(),
-      this,
-      faultHandler
-    )
   }
 
   @AfterEach
