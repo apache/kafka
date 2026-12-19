@@ -26,6 +26,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.stream.Collectors;
@@ -79,6 +80,10 @@ public class RecordHeadersTest {
         headers.remove("key");
 
         assertFalse(headers.iterator().hasNext());
+        // never-added and emptied headers hold different empty lists
+        assertEquals(new RecordHeaders(), headers);
+        assertEquals(headers, new RecordHeaders());
+        assertEquals(new RecordHeaders().hashCode(), headers.hashCode());
     }
 
     @Test
@@ -250,6 +255,46 @@ public class RecordHeadersTest {
         //Ensure new headers are modified
         assertHeader("key", "value2", newHeaders.lastHeader("key"));
         assertEquals(2, getCount(newHeaders));
+    }
+
+    @Test
+    public void testNewFromArrayAndIterable() {
+        Header header = new RecordHeader("key", "value".getBytes());
+
+        assertHeader("key", "value", new RecordHeaders(new Header[] {header}).lastHeader("key"));
+        assertHeader("key", "value", new RecordHeaders(List.of(header)).lastHeader("key"));
+    }
+
+    @Test
+    public void testNewFromNullArray() {
+        assertEquals(0, getCount(new RecordHeaders((Header[]) null)));
+    }
+
+    @Test
+    public void testCopyOfEmptiedHeadersDoesNotShareList() {
+        RecordHeaders headers = new RecordHeaders();
+        headers.add(new RecordHeader("key", "value".getBytes()));
+        headers.remove("key");
+
+        RecordHeaders newHeaders = new RecordHeaders(headers);
+        newHeaders.add(new RecordHeader("key", "value2".getBytes()));
+
+        assertEquals(0, getCount(headers));
+        assertEquals(1, getCount(newHeaders));
+    }
+
+    @Test
+    public void testAddToEmptyHeaders() {
+        // the consumer creates the headers of a record without headers from an empty array
+        RecordHeaders headers = new RecordHeaders(new Header[0]);
+        Iterable<Header> headersForKey = headers.headers("key");
+
+        headers.add(new RecordHeader("key", "value".getBytes()));
+
+        // the first add replaces the list, so the iterable must not capture it early
+        assertHeader("key", "value", headersForKey.iterator().next());
+        // empty headers share one list until the first add
+        assertEquals(0, getCount(new RecordHeaders()));
     }
 
     @Test
