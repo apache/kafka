@@ -22,6 +22,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.MockConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.clients.consumer.OffsetAndTimestamp;
 import org.apache.kafka.clients.consumer.OffsetCommitCallback;
 import org.apache.kafka.clients.consumer.RebalanceConsumer;
 import org.apache.kafka.clients.consumer.RebalanceListener;
@@ -66,6 +67,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -106,6 +108,8 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -147,6 +151,7 @@ public class WorkerSinkTaskTest {
     private final ConnectorTaskId taskId = new ConnectorTaskId("job", 0);
     private final ConnectorTaskId taskId1 = new ConnectorTaskId("job", 1);
     private final TargetState initialState = TargetState.STARTED;
+    private AutoOffsetResetStrategy autoOffsetResetStrategy = AutoOffsetResetStrategy.EARLIEST;
     private MockTime time;
     private WorkerSinkTask workerTask;
     @Mock
@@ -230,13 +235,143 @@ public class WorkerSinkTaskTest {
                 taskId, task, statusListener, initialState, workerConfig, ClusterConfigState.EMPTY, connectMetrics,
                 keyConverterPlugin, valueConverterPlugin, errorMetrics, headerConverterPlugin,
                 transformationChain, consumer, loader, time,
-                retryWithToleranceOperator, null, statusBackingStore, errorReportersSupplier, null, TestPlugins.noOpLoaderSwap());
+                retryWithToleranceOperator, null, statusBackingStore, errorReportersSupplier, null,
+                TestPlugins.noOpLoaderSwap(), autoOffsetResetStrategy);
     }
 
     @AfterEach
     public void tearDown() {
         if (metrics != null) metrics.stop();
         verifyNoInteractions(rebalanceConsumer);
+    }
+
+    @Test
+    public void testByDurationNoMatchingRecordSeeksToEnd() {
+        autoOffsetResetStrategy = AutoOffsetResetStrategy.fromString("by_duration:PT15M");
+        createTask(initialState);
+        long nowMs = time.milliseconds();
+        long expectedTargetMs = nowMs - Duration.ofMinutes(15).toMillis();
+
+        Map<TopicPartition, OffsetAndMetadata> noCommitted = new HashMap<>();
+        noCommitted.put(TOPIC_PARTITION, null);
+        noCommitted.put(TOPIC_PARTITION2, null);
+        when(consumer.committed(INITIAL_ASSIGNMENT)).thenReturn(noCommitted);
+
+        Map<TopicPartition, OffsetAndTimestamp> noMatches = new HashMap<>();
+        noMatches.put(TOPIC_PARTITION, null);
+        noMatches.put(TOPIC_PARTITION2, null);
+        when(consumer.offsetsForTimes(Map.of(TOPIC_PARTITION, expectedTargetMs, TOPIC_PARTITION2, expectedTargetMs)))
+                .thenReturn(noMatches);
+        expectPollInitialAssignment();
+
+        workerTask.initialize(TASK_CONFIG);
+        workerTask.initializeAndStart();
+        verifyInitializeTask();
+
+        workerTask.iteration();
+        verifyPollInitialAssignment();
+
+        InOrder order = inOrder(consumer);
+        order.verify(consumer).committed(INITIAL_ASSIGNMENT);
+        order.verify(consumer).offsetsForTimes(Map.of(TOPIC_PARTITION, expectedTargetMs, TOPIC_PARTITION2, expectedTargetMs));
+        order.verify(consumer).seekToEnd(INITIAL_ASSIGNMENT);
+        order.verify(consumer, times(2)).position(any(TopicPartition.class));
+        verify(consumer).position(TOPIC_PARTITION);
+        verify(consumer).position(TOPIC_PARTITION2);
+        assertEquals(Map.of(
+                TOPIC_PARTITION, new OffsetAndMetadata(FIRST_OFFSET),
+                TOPIC_PARTITION2, new OffsetAndMetadata(FIRST_OFFSET)
+        ), workerTask.currentOffsets());
+    }
+
+    @Test
+    public void testByDurationMatchingRecordSeeksToMatchedOffset() {
+        autoOffsetResetStrategy = AutoOffsetResetStrategy.fromString("by_duration:PT15M");
+        createTask(initialState);
+        long nowMs = time.milliseconds();
+        long expectedTargetMs = nowMs - Duration.ofMinutes(15).toMillis();
+
+        Map<TopicPartition, OffsetAndMetadata> noCommitted = new HashMap<>();
+        noCommitted.put(TOPIC_PARTITION, null);
+        noCommitted.put(TOPIC_PARTITION2, null);
+        when(consumer.committed(INITIAL_ASSIGNMENT)).thenReturn(noCommitted);
+
+        Map<TopicPartition, OffsetAndTimestamp> matched = new HashMap<>();
+        matched.put(TOPIC_PARTITION, new OffsetAndTimestamp(42L, expectedTargetMs + 1000L, Optional.of(3)));
+        matched.put(TOPIC_PARTITION2, null);
+        when(consumer.offsetsForTimes(Map.of(TOPIC_PARTITION, expectedTargetMs, TOPIC_PARTITION2, expectedTargetMs)))
+                .thenReturn(matched);
+        when(consumer.assignment()).thenReturn(INITIAL_ASSIGNMENT);
+        when(consumer.position(TOPIC_PARTITION)).thenReturn(42L);
+        when(consumer.position(TOPIC_PARTITION2)).thenReturn(100L);
+        when(consumer.poll(any(Duration.class))).thenAnswer(invocation -> {
+            rebalanceListener.getValue().onPartitionsAssigned(INITIAL_ASSIGNMENT, rebalanceConsumer);
+            return ConsumerRecords.empty();
+        });
+
+        workerTask.initialize(TASK_CONFIG);
+        workerTask.initializeAndStart();
+        verifyInitializeTask();
+
+        workerTask.iteration();
+        verifyPollInitialAssignment();
+
+        verify(consumer).seek(TOPIC_PARTITION, new OffsetAndMetadata(42L, Optional.of(3), ""));
+        verify(consumer).seekToEnd(Set.of(TOPIC_PARTITION2));
+        assertEquals(Map.of(
+                TOPIC_PARTITION, new OffsetAndMetadata(42L),
+                TOPIC_PARTITION2, new OffsetAndMetadata(100L)
+        ), workerTask.currentOffsets());
+    }
+
+    @Test
+    public void testByDurationWithCommittedOffsetsSkipsOffsetsForTimes() {
+        autoOffsetResetStrategy = AutoOffsetResetStrategy.fromString("by_duration:PT15M");
+        createTask(initialState);
+
+        when(consumer.committed(INITIAL_ASSIGNMENT)).thenReturn(Map.of(
+                TOPIC_PARTITION, new OffsetAndMetadata(FIRST_OFFSET),
+                TOPIC_PARTITION2, new OffsetAndMetadata(FIRST_OFFSET)
+        ));
+        expectPollInitialAssignment();
+
+        workerTask.initialize(TASK_CONFIG);
+        workerTask.initializeAndStart();
+        verifyInitializeTask();
+
+        workerTask.iteration();
+        verifyPollInitialAssignment();
+
+        verify(consumer).committed(INITIAL_ASSIGNMENT);
+        verify(consumer, never()).offsetsForTimes(anyMap());
+        verify(consumer, never()).seekToEnd(any());
+    }
+
+    @Test
+    public void testByDurationExtremeDurationClampsTimestampToZero() {
+        autoOffsetResetStrategy = AutoOffsetResetStrategy.fromString("by_duration:P999999999999D");
+        createTask(initialState);
+
+        Map<TopicPartition, OffsetAndMetadata> noCommitted = new HashMap<>();
+        noCommitted.put(TOPIC_PARTITION, null);
+        noCommitted.put(TOPIC_PARTITION2, null);
+        when(consumer.committed(INITIAL_ASSIGNMENT)).thenReturn(noCommitted);
+
+        Map<TopicPartition, OffsetAndTimestamp> noMatches = new HashMap<>();
+        noMatches.put(TOPIC_PARTITION, null);
+        noMatches.put(TOPIC_PARTITION2, null);
+        when(consumer.offsetsForTimes(Map.of(TOPIC_PARTITION, 0L, TOPIC_PARTITION2, 0L))).thenReturn(noMatches);
+        expectPollInitialAssignment();
+
+        workerTask.initialize(TASK_CONFIG);
+        workerTask.initializeAndStart();
+        verifyInitializeTask();
+
+        workerTask.iteration();
+        verifyPollInitialAssignment();
+
+        verify(consumer).offsetsForTimes(Map.of(TOPIC_PARTITION, 0L, TOPIC_PARTITION2, 0L));
+        verify(consumer).seekToEnd(INITIAL_ASSIGNMENT);
     }
 
     @Test
