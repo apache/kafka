@@ -791,7 +791,11 @@ public class NetworkClient implements KafkaClient {
         long updatedNow = this.time.milliseconds();
         List<ClientResponse> responses = new ArrayList<>();
         handleCompletedSends(responses, updatedNow);
-        handleCompletedReceives(responses, updatedNow);
+        boolean rebootstrapRequiredByServer = handleCompletedReceives(responses, updatedNow);
+        if (rebootstrapRequiredByServer) {
+            disconnectAllForRebootstrap(responses, updatedNow);
+            metadataUpdater.rebootstrap(updatedNow);
+        }
         handleDisconnections(responses, updatedNow);
         handleConnections();
         handleInitiateApiVersionsRequests(updatedNow);
@@ -1157,8 +1161,10 @@ public class NetworkClient implements KafkaClient {
      *
      * @param responses The list of responses to update
      * @param now The current time
+     * @return true if a server requested a rebootstrap, which the caller must perform once all receives are handled
      */
-    private void handleCompletedReceives(List<ClientResponse> responses, long now) {
+    private boolean handleCompletedReceives(List<ClientResponse> responses, long now) {
+        boolean rebootstrapRequired = false;
         for (NetworkReceive receive : this.selector.completedReceives()) {
             String source = receive.source();
             InFlightRequest req = inFlightRequests.completeNext(source);
@@ -1176,25 +1182,32 @@ public class NetworkClient implements KafkaClient {
             maybeThrottle(response, req.header.apiVersion(), req.destination, now);
             if (req.isInternalRequest && response instanceof MetadataResponse)
                 metadataUpdater.handleSuccessfulResponse(req.header, now, (MetadataResponse) response);
-            else if (req.isInternalRequest && response instanceof ApiVersionsResponse)
-                handleApiVersionsResponse(responses, req, now, (ApiVersionsResponse) response);
-            else if (req.isInternalRequest && response instanceof GetTelemetrySubscriptionsResponse)
+            else if (req.isInternalRequest && response instanceof ApiVersionsResponse) {
+                if (handleApiVersionsResponse(responses, req, now, (ApiVersionsResponse) response)) {
+                    rebootstrapRequired = true;
+                }
+            } else if (req.isInternalRequest && response instanceof GetTelemetrySubscriptionsResponse)
                 telemetrySender.handleResponse((GetTelemetrySubscriptionsResponse) response);
             else if (req.isInternalRequest && response instanceof PushTelemetryResponse)
                 telemetrySender.handleResponse((PushTelemetryResponse) response);
             else
                 responses.add(req.completed(response, now));
         }
+        return rebootstrapRequired;
     }
 
-    private void handleApiVersionsResponse(List<ClientResponse> responses,
-                                           InFlightRequest req, long now, ApiVersionsResponse apiVersionsResponse) {
+    /**
+     * @return true if the server requested a rebootstrap
+     */
+    private boolean handleApiVersionsResponse(List<ClientResponse> responses,
+                                              InFlightRequest req, long now, ApiVersionsResponse apiVersionsResponse) {
         final String node = req.destination;
         if (apiVersionsResponse.data().errorCode() != Errors.NONE.code()) {
             if (metadataRecoveryStrategy == MetadataRecoveryStrategy.REBOOTSTRAP && apiVersionsResponse.data().errorCode() == Errors.REBOOTSTRAP_REQUIRED.code()) {
                 log.info("Rebootstrap requested by server due to cluster metadata mismatch for cluster {} and node {}.", this.metadataUpdater.clusterId(), node);
-                disconnectAllForRebootstrap(responses, now);
-                metadataUpdater.rebootstrap(now);
+                // Defer the disconnection until all completed receives of this poll are handled. Closing the
+                // connections now would clear their in-flight requests while their responses are still queued.
+                return true;
             } else if (req.request.version() == ApiVersionsRequest.FALLBACK_VERSION || apiVersionsResponse.data().errorCode() != Errors.UNSUPPORTED_VERSION.code()) {
                 log.warn("Received error {} from node {} when making an ApiVersionsRequest with correlation id {}. Disconnecting.",
                         Errors.forCode(apiVersionsResponse.data().errorCode()), node, req.header.correlationId());
@@ -1213,7 +1226,7 @@ public class NetworkClient implements KafkaClient {
                 }
                 nodesNeedingApiVersionsFetch.put(node, new ApiVersionsRequest.Builder(maxApiVersion));
             }
-            return;
+            return false;
         }
         NodeApiVersions nodeVersionInfo = new NodeApiVersions(
             apiVersionsResponse.data().apiKeys(),
@@ -1225,6 +1238,7 @@ public class NetworkClient implements KafkaClient {
         log.debug("Node {} has finalized features epoch: {}, finalized features: {}, supported features: {}, API versions: {}.",
                 node, apiVersionsResponse.data().finalizedFeaturesEpoch(), apiVersionsResponse.data().finalizedFeatures(),
                 apiVersionsResponse.data().supportedFeatures(), nodeVersionInfo);
+        return false;
     }
 
     /**

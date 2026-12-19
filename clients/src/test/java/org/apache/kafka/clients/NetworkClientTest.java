@@ -425,6 +425,53 @@ public class NetworkClientTest {
     }
 
     @Test
+    public void testRebootstrapRequiredDoesNotBreakOtherReceivesInSamePoll() {
+        List<Node> nodes = TestUtils.clusterWith(2).nodes();
+        Node node0 = nodes.get(0);
+        Node node1 = nodes.get(1);
+        TestMetadataUpdater metadataUpdater = new TestMetadataUpdater(nodes);
+        NetworkClient client = new NetworkClient(selector, metadataUpdater, "mock", Integer.MAX_VALUE,
+            reconnectBackoffMsTest, reconnectBackoffMaxMsTest, 64 * 1024, 64 * 1024,
+            defaultRequestTimeoutMs, connectionSetupTimeoutMsTest, connectionSetupTimeoutMaxMsTest, time, true, new ApiVersions(), new LogContext(),
+            MetadataRecoveryStrategy.REBOOTSTRAP, BootstrapConfiguration.DISABLED, true);
+
+        // Make the first node ready and leave a produce request in flight on it
+        client.ready(node0, time.milliseconds());
+        client.poll(0, time.milliseconds());
+        delayedApiVersionsResponse(node0, 0, ApiKeys.API_VERSIONS.latestVersion(),
+            TestUtils.defaultApiVersionsResponse(ApiMessageType.ListenerType.BROKER));
+        client.poll(0, time.milliseconds());
+        selector.clear();
+        int produceCorrelationId = sendEmptyProduceRequest(client, node0.idString());
+        client.poll(0, time.milliseconds());
+        selector.clear();
+        assertTrue(client.hasInFlightRequests(node0.idString()));
+
+        // Leave an ApiVersionsRequest in flight on the second node
+        client.ready(node1, time.milliseconds());
+        client.poll(0, time.milliseconds());
+        selector.clear();
+        assertTrue(client.hasInFlightRequests(node1.idString()));
+
+        // Both responses complete in the same poll, the REBOOTSTRAP_REQUIRED one is handled first
+        selector.completeReceive(new NetworkReceive(node1.idString(), RequestTestUtils.serializeResponseWithHeader(
+            TestUtils.errorApiVersionsResponse(0, Errors.REBOOTSTRAP_REQUIRED, ApiMessageType.ListenerType.BROKER),
+            ApiKeys.API_VERSIONS.latestVersion(), produceCorrelationId + 1)));
+        selector.completeReceive(new NetworkReceive(node0.idString(), RequestTestUtils.serializeResponseWithHeader(
+            new ProduceResponse(new ProduceResponseData()), PRODUCE.latestVersion(), produceCorrelationId)));
+        List<ClientResponse> responses = client.poll(0, time.milliseconds());
+
+        // The queued produce response is still delivered, then every connection is closed
+        assertEquals(1, responses.size());
+        assertEquals(PRODUCE, responses.get(0).requestHeader().apiKey());
+        assertFalse(responses.get(0).wasDisconnected());
+        assertEquals(0, client.inFlightRequestCount());
+        assertTrue(client.connectionFailed(node0));
+        assertTrue(client.connectionFailed(node1));
+        assertEquals(1, metadataUpdater.getRebootstrapCount());
+    }
+
+    @Test
     public void testInflightRequestsDuringRebootstrap() {
         long refreshBackoffMs = 50;
         long rebootstrapTriggerMs = 1000;
