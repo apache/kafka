@@ -31,6 +31,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class RecordsDecodingStrategyTest {
@@ -69,6 +70,26 @@ final class RecordsDecodingStrategyTest {
         RecordsDecodingStrategy<String> strategy = RecordsDecodingStrategy.none();
         assertControlBatchSkipped(strategy.readBatch(controlBatch(), BufferSupplier.NO_CACHING));
         assertDataBatchSkipped(strategy.readBatch(dataBatch(), BufferSupplier.NO_CACHING));
+    }
+
+    @Test
+    void testDataBatchWithLargeDeclaredCount() {
+        TestBatch<String> testBatch = new TestBatch<>(DATA_BASE_OFFSET, 1, 100L, DATA_RECORDS);
+        var batch = withLargeDeclaredCount(RecordsIteratorTest.buildRecords(CompressionType.NONE, List.of(testBatch)));
+        var strategy = RecordsDecodingStrategy.dataAndControl(STRING_SERDE);
+        assertThrows(IllegalArgumentException.class, () -> strategy.readBatch(batch, BufferSupplier.NO_CACHING));
+    }
+
+    @Test
+    void testControlBatchWithLargeDeclaredCount() {
+        var batch = withLargeDeclaredCount(RecordsIteratorTest.buildControlRecords(ControlRecordType.KRAFT_VERSION));
+        var strategy = RecordsDecodingStrategy.dataAndControl(STRING_SERDE);
+        assertThrows(IllegalArgumentException.class, () -> strategy.readBatch(batch, BufferSupplier.NO_CACHING));
+    }
+
+    private static DefaultRecordBatch withLargeDeclaredCount(MemoryRecords records) {
+        records.buffer().putInt(DefaultRecordBatch.RECORDS_COUNT_OFFSET, Integer.MAX_VALUE);
+        return (DefaultRecordBatch) records.batches().iterator().next();
     }
 
     private static void assertControlBatchDecoded(Batch<String> batch) {

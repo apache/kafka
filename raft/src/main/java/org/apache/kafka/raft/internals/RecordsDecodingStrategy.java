@@ -113,7 +113,7 @@ public final class RecordsDecodingStrategy<T> {
     private static <T> Batch<T> readControlBatch(DefaultRecordBatch batch, BufferSupplier bufferSupplier, int numRecords) {
         InputStream input = batch.recordInputStream(bufferSupplier);
         try {
-            List<ControlRecord> records = new ArrayList<>(numRecords);
+            List<ControlRecord> records = new ArrayList<>();
             for (int i = 0; i < numRecords; i++) {
                 records.add(readRecord(input, batch.sizeInBytes(), bufferSupplier, RecordsDecodingStrategy::decodeControlRecord));
             }
@@ -132,7 +132,7 @@ public final class RecordsDecodingStrategy<T> {
     private static <T> Batch<T> readDataBatch(DefaultRecordBatch batch, RecordSerde<T> serde, BufferSupplier bufferSupplier, int numRecords) {
         InputStream input = batch.recordInputStream(bufferSupplier);
         try {
-            List<T> records = new ArrayList<>(numRecords);
+            List<T> records = new ArrayList<>();
             for (int i = 0; i < numRecords; i++) {
                 records.add(readRecord(input, batch.sizeInBytes(), bufferSupplier, (key, value) -> decodeDataRecord(key, value, serde)));
             }
