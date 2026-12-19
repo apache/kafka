@@ -17,8 +17,9 @@
   "apiKey": 59,
   "type": "response",
   "name": "FetchSnapshotResponse",
-  "validVersions": "0-1",
+  "validVersions": "0-2",
   // Version 1 adds leader endpoint (KIP-853)
+  // Version 2 is the same as version 1 (KIP-1313).
   "flexibleVersions": "0+",
   "headerVersions": {
     "0+": "1"

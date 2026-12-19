@@ -21,17 +21,20 @@ import kafka.network.{DataPlaneAcceptor, SocketServer}
 import kafka.utils.TestUtils
 import org.apache.kafka.common.acl.{AclBinding, AclBindingFilter}
 import org.apache.kafka.common.config.{ConfigException, SslConfigs}
+import org.apache.kafka.common.config.internals.BrokerSecurityConfigs
 import org.apache.kafka.common.internals.Plugin
 import org.apache.kafka.common.metrics.{JmxReporter, KafkaMetric, Metrics, MetricsReporter}
 import org.apache.kafka.common.network.ListenerName
+import org.apache.kafka.common.utils.Time
 import org.apache.kafka.common.{Endpoint, Reconfigurable}
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig
+import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfig
 import org.apache.kafka.coordinator.share.ShareCoordinatorConfig
 import org.apache.kafka.network.{SocketServerConfigs, SocketServer => JSocketServer}
 import org.apache.kafka.raft.{KRaftConfigs, QuorumConfig}
 import org.apache.kafka.server.DynamicThreadPool
 import org.apache.kafka.server.authorizer._
-import org.apache.kafka.server.config.{AbstractKafkaConfig, BrokerReconfigurable, DynamicRemoteLogConfig, ReplicationConfigs, ServerConfigs, ServerLogConfigs}
+import org.apache.kafka.server.config.{AbstractKafkaConfig, BrokerReconfigurable, DynamicRemoteLogConfig, ReplicationConfigs, ServerConfigs, ServerLogConfigs, DynamicBrokerConfig => JDynamicBrokerConfig}
 import org.apache.kafka.server.log.remote.storage.{RemoteLogManager, RemoteLogManagerConfig}
 import org.apache.kafka.server.metrics.{ClientTelemetryExporterPlugin, KafkaYammerMetrics, MetricConfigs}
 import org.apache.kafka.server.quota.QuotaFactory
@@ -401,6 +404,22 @@ class DynamicBrokerConfigTest {
   }
 
   @Test
+  def testPostHandshakeLimitConfigs(): Unit = {
+    // The limits on TLS post-handshake messages are read by SslTransportLayer, not the SSL engine factory, so unlike
+    // the keystore and truststore configs in DYNAMIC_SECURITY_CONFIGS, and like max.connections, they can be updated
+    // without a listener prefix and at the default cluster level, as well as per listener.
+    val name = BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG
+    Seq(name, s"listener.name.external.$name").foreach { prop =>
+      verifyConfigUpdate(prop, "65536", perBrokerConfig = true, expectFailure = false)
+      verifyConfigUpdate(prop, "65536", perBrokerConfig = false, expectFailure = false)
+      verifyConfigUpdate(prop, "65535", perBrokerConfig = true, expectFailure = true)
+      verifyConfigUpdate(prop, "65535", perBrokerConfig = false, expectFailure = true)
+      verifyConfigUpdate(prop, "1048577", perBrokerConfig = true, expectFailure = true)
+      verifyConfigUpdate(prop, "1048577", perBrokerConfig = false, expectFailure = true)
+    }
+  }
+
+  @Test
   def testConnectionRateQuota(): Unit = {
     verifyConfigUpdate(SocketServerConfigs.MAX_CONNECTION_CREATION_RATE_CONFIG, "110", perBrokerConfig = true, expectFailure = false)
     verifyConfigUpdate(SocketServerConfigs.MAX_CONNECTION_CREATION_RATE_CONFIG, "120", perBrokerConfig = false, expectFailure = false)
@@ -465,6 +484,9 @@ class DynamicBrokerConfigTest {
     when(kafkaServer.config).thenReturn(oldConfig)
 
     props.put(SocketServerConfigs.LISTENERS_CONFIG, "PLAINTEXT://hostname:9092")
+    new DynamicListenerConfig(kafkaServer).validateReconfiguration(KafkaConfig(props))
+
+    props.put(s"listener.name.plaintext.${BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG}", "65536")
     new DynamicListenerConfig(kafkaServer).validateReconfiguration(KafkaConfig(props))
 
     // it is illegal to update non-reconfigurable configs of existent listeners
@@ -989,7 +1011,7 @@ class DynamicBrokerConfigTest {
     val origProps = TestUtils.createBrokerConfig(brokerId, port = 8181)
     val config = KafkaConfig(origProps)
     val metrics = mock(classOf[Metrics])
-    val telemetryPlugin = new ClientTelemetryExporterPlugin()
+    val telemetryPlugin = new ClientTelemetryExporterPlugin(Time.SYSTEM)
 
     config.dynamicConfig.initialize(Some(telemetryPlugin))
     val m = new DynamicMetricsReporters(brokerId, config, metrics, "clusterId")
@@ -1059,6 +1081,33 @@ class DynamicBrokerConfigTest {
     assertEquals(true, config.groupCoordinatorConfig.shareGroupAssignorOffloadEnable())
     assertEquals(250, config.groupCoordinatorConfig.streamsGroupAssignmentIntervalMs())
     assertEquals(true, config.groupCoordinatorConfig.streamsGroupAssignorOffloadEnable())
+  }
+
+  @Test
+  def testDynamicShareGroupConfig(): Unit = {
+    assertTrue(JDynamicBrokerConfig.ALL_DYNAMIC_CONFIGS.contains(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG))
+    assertEquals("cluster-wide", JDynamicBrokerConfig.dynamicConfigUpdateModes().get(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG))
+
+    val origProps = TestUtils.createBrokerConfig(0, port = 8181)
+    origProps.put(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, "30000")
+    val config = KafkaConfig(origProps)
+    config.dynamicConfig.initialize(None)
+    assertEquals(30000, config.shareGroupConfig.shareGroupMaxReleaseBackoffMs())
+
+    // The maximum is read on each use, hence a dynamic update applies without a restart.
+    val props = new Properties()
+    props.put(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, "10000")
+    config.dynamicConfig.updateDefaultConfig(props)
+    assertEquals(10000, config.shareGroupConfig.shareGroupMaxReleaseBackoffMs())
+
+    // A maximum of 0 is valid, as it turns off the delay for all share groups.
+    props.put(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, "0")
+    config.dynamicConfig.updateDefaultConfig(props)
+    assertEquals(0, config.shareGroupConfig.shareGroupMaxReleaseBackoffMs())
+
+    // An invalid value is rejected.
+    props.put(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, "3600001")
+    assertThrows(classOf[ConfigException], () => config.dynamicConfig.validate(props, perBrokerConfig = false))
   }
 
   @Test

@@ -155,9 +155,10 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
                 data.setActiveTasks(fromStreamsToHeartbeatRequest(Set.of()));
                 data.setStandbyTasks(fromStreamsToHeartbeatRequest(Set.of()));
                 data.setWarmupTasks(fromStreamsToHeartbeatRequest(Set.of()));
-                // call both methods only once, as they invoke an expensive `supplier`
-                final Map<StreamsRebalanceData.TaskId, Long> taskOffsetSum = streamsRebalanceData.taskOffsetSum();
-                final Map<StreamsRebalanceData.TaskId, Long> taskEndOffsetSum = streamsRebalanceData.taskEndOffsetSum();
+                // call only once, as it invokes an expensive `supplier`
+                final StreamsRebalanceData.TaskOffsetSums taskOffsetSums = streamsRebalanceData.taskOffsetSums();
+                final Map<StreamsRebalanceData.TaskId, Long> taskOffsetSum = taskOffsetSums.taskOffsetSum();
+                final Map<StreamsRebalanceData.TaskId, Long> taskEndOffsetSum = taskOffsetSums.taskEndOffsetSum();
                 data.setTaskOffsets(convertToList(taskOffsetSum));
                 data.setTaskEndOffsets(convertToList(taskEndOffsetSum));
                 // Record what we sent so the first non-joining heartbeat does not redundantly resend unchanged offsets.
@@ -175,9 +176,10 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
                     lastSentFields.assignment = reconciledAssignment;
                 }
 
-                // call both method only once, as they invoke an expensive `supplier`
-                final Map<StreamsRebalanceData.TaskId, Long> taskOffsetSum = streamsRebalanceData.taskOffsetSum();
-                final Map<StreamsRebalanceData.TaskId, Long> taskEndOffsetSum = streamsRebalanceData.taskEndOffsetSum();
+                // call only once, as it invokes an expensive `supplier`
+                final StreamsRebalanceData.TaskOffsetSums taskOffsetSums = streamsRebalanceData.taskOffsetSums();
+                final Map<StreamsRebalanceData.TaskId, Long> taskOffsetSum = taskOffsetSums.taskOffsetSum();
+                final Map<StreamsRebalanceData.TaskId, Long> taskEndOffsetSum = taskOffsetSums.taskEndOffsetSum();
 
                 final long now = time.milliseconds();
                 if (assignmentChanged
@@ -188,7 +190,9 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
                 ) {
                     // Task offsets and end-offsets are reported independently. A null field means "unchanged since the
                     // last heartbeat", so we send each one only when its value actually changed and leave it null
-                    // otherwise. reset() clears the snapshot on any error/disconnect, forcing a full resend afterward.
+                    // otherwise. The broker pairs a sent field with the field it holds from an earlier heartbeat, which
+                    // is consistent because both maps come from one snapshot. reset() clears the snapshot on any
+                    // error/disconnect, forcing a full resend afterward.
                     if (!taskOffsetSum.equals(lastSentFields.taskOffsets)) {
                         data.setTaskOffsets(convertToList(taskOffsetSum));
                         lastSentFields.taskOffsets = taskOffsetSum;
@@ -571,12 +575,24 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
      * <p>Similarly, we may have to unblock the application thread to send a {@link AsyncPollEvent} to make sure
      * our poll timer will not expire while we are polling.
      *
-     * <p>In the event that heartbeats are currently being skipped, this still returns the next heartbeat
-     * delay rather than {@code Long.MAX_VALUE} so that the application thread remains responsive.
+     * <p>When the member is {@link MemberState#UNSUBSCRIBED} or {@link MemberState#FATAL}, no heartbeat will be
+     * sent, so this returns {@code Long.MAX_VALUE} and does not bound the application thread's wait. Otherwise, if
+     * the poll timer has expired this returns 0. If the coordinator is unknown or heartbeats are skipped (e.g.
+     * {@link MemberState#FENCED} or {@link MemberState#STALE}), this returns the retry backoff so the application
+     * thread stays responsive without busy-spinning.
      */
     @Override
     public long maximumTimeToWait(long currentTimeMs) {
         pollTimer.update(currentTimeMs);
+        MemberState state = membershipManager.state();
+        // No heartbeat can be sent in these states: UNSUBSCRIBED has nothing to heartbeat for,
+        // and FATAL is terminal. handleFatalFailure() enqueues the fatal error but does not wake the
+        // application thread, so if the error is enqueued after the application thread has drained
+        // the background events, it is surfaced on the next poll, consistent with
+        // AbstractHeartbeatRequestManager.
+        if (state == MemberState.UNSUBSCRIBED || state == MemberState.FATAL) {
+            return Long.MAX_VALUE;
+        }
         if (pollTimer.isExpired()) {
             return 0L;
         }

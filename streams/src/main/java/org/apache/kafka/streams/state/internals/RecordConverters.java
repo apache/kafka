@@ -105,6 +105,14 @@ public final class RecordConverters {
         return RAW_TO_SESSION_WITH_HEADERS_INSTANCE;
     }
 
+    /**
+     * Versioned stores keep the timestamp out of the value (it is passed separately to {@code put()}),
+     * so they use the same {@code [headersSize(varint)][headersBytes][value]} format as session stores.
+     */
+    public static RecordConverter rawValueToVersionedHeadersValue() {
+        return RAW_TO_SESSION_WITH_HEADERS_INSTANCE;
+    }
+
     // privatize the constructor so the class cannot be instantiated (only used for its static members)
     private RecordConverters() {}
 
