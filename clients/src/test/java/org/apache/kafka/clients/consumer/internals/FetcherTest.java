@@ -3490,6 +3490,21 @@ public class FetcherTest {
         assertThrows(KafkaException.class, this::fetchRecords);
     }
 
+    @Test
+    public void testStaleCorruptMessageErrorAfterSeek() {
+        buildFetcher();
+        assignFromUser(singleton(tp0));
+        subscriptions.seek(tp0, 0);
+
+        assertEquals(1, sendFetches());
+        client.prepareResponse(fullFetchResponse(tidp0, MemoryRecords.EMPTY, Errors.CORRUPT_MESSAGE, 100L, 0));
+        consumerClient.poll(time.timer(0));
+        assertTrue(fetcher.hasCompletedFetches());
+
+        subscriptions.seek(tp0, 2);
+        assertEmptyFetch("Should ignore a corrupt message error for the previous fetch position");
+    }
+
     /**
      * Test the scenario that FetchResponse returns with an error indicating leadership change for the partition, but it
      * does not contain new leader info(defined in KIP-951).

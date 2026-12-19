@@ -338,27 +338,34 @@ public class FetchCollector<K, V> {
         } else if (error == Errors.INCONSISTENT_TOPIC_ID) {
             log.warn("Received inconsistent topic ID error in fetch for partition {}", tp);
             requestMetadataUpdate(metadata, subscriptions, tp);
-        } else if (error == Errors.OFFSET_OUT_OF_RANGE) {
+        } else if (error == Errors.OFFSET_OUT_OF_RANGE || error == Errors.CORRUPT_MESSAGE) {
+            ConsumerSubscriptionState.FetchPosition position = subscriptions.positionOrNull(tp);
+            if (position == null || fetchOffset != position.offset) {
+                log.debug("Discarding stale fetch response for partition {} since the fetched offset {} " +
+                        "does not match the current offset {} or the partition has been unassigned", tp, fetchOffset, position);
+                return;
+            }
+
+            if (error == Errors.CORRUPT_MESSAGE) {
+                throw new KafkaException("Encountered corrupt message when fetching offset "
+                        + fetchOffset
+                        + " for topic-partition "
+                        + tp);
+            }
+
             Optional<Integer> clearedReplicaId = subscriptions.clearPreferredReadReplica(tp);
 
             if (clearedReplicaId.isEmpty()) {
                 // If there's no preferred replica to clear, we're fetching from the leader so handle this error normally
-                ConsumerSubscriptionState.FetchPosition position = subscriptions.positionOrNull(tp);
+                String errorMessage = "Fetch position " + position + " is out of range for partition " + tp;
 
-                if (position == null || fetchOffset != position.offset) {
-                    log.debug("Discarding stale fetch response for partition {} since the fetched offset {} " +
-                            "does not match the current offset {} or the partition has been unassigned", tp, fetchOffset, position);
+                if (subscriptions.hasDefaultOffsetResetPolicy()) {
+                    log.info("{}, resetting offset", errorMessage);
+                    subscriptions.requestOffsetResetIfPartitionAssigned(tp);
                 } else {
-                    String errorMessage = "Fetch position " + position + " is out of range for partition " + tp;
-
-                    if (subscriptions.hasDefaultOffsetResetPolicy()) {
-                        log.info("{}, resetting offset", errorMessage);
-                        subscriptions.requestOffsetResetIfPartitionAssigned(tp);
-                    } else {
-                        log.info("{}, raising error to the application since no reset policy is configured", errorMessage);
-                        throw new OffsetOutOfRangeException(errorMessage,
-                                Collections.singletonMap(tp, position.offset));
-                    }
+                    log.info("{}, raising error to the application since no reset policy is configured", errorMessage);
+                    throw new OffsetOutOfRangeException(errorMessage,
+                            Collections.singletonMap(tp, position.offset));
                 }
             } else {
                 log.debug("Unset the preferred read replica {} for partition {} since we got {} when fetching {}",
@@ -373,11 +380,6 @@ public class FetchCollector<K, V> {
         } else if (error == Errors.UNKNOWN_SERVER_ERROR) {
             log.warn("Unknown server error while fetching offset {} for topic-partition {}",
                     fetchOffset, tp);
-        } else if (error == Errors.CORRUPT_MESSAGE) {
-            throw new KafkaException("Encountered corrupt message when fetching offset "
-                    + fetchOffset
-                    + " for topic-partition "
-                    + tp);
         } else {
             throw new IllegalStateException("Unexpected error code "
                     + error.code()
