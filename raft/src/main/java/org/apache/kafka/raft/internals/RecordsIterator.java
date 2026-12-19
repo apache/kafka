@@ -58,7 +58,8 @@ public final class RecordsIterator<T> implements Iterator<Batch<T>>, AutoCloseab
      * @param records the records
      * @param decodingStrategy the strategy deciding which records to decode (control, data, or both)
      * @param bufferSupplier the buffer supplier implementation to allocate buffers when reading records. This must return ByteBuffer allocated on the heap
-     * @param batchSize the maximum batch size
+     * @param batchSize the maximum batch size. It is also the maximum size of a record, since the writer never
+     *                  appends a record larger than the maximum batch size
      */
     public RecordsIterator(
         Records records,
@@ -209,6 +210,6 @@ public final class RecordsIterator<T> implements Iterator<Batch<T>>, AutoCloseab
             batch.ensureValid();
         }
 
-        return decodingStrategy.readBatch(batch, bufferSupplier);
+        return decodingStrategy.readBatch(batch, bufferSupplier, batchSize);
     }
 }

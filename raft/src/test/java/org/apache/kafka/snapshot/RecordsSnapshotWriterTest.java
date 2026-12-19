@@ -17,9 +17,11 @@
 
 package org.apache.kafka.snapshot;
 
+import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.message.KRaftVersionRecord;
 import org.apache.kafka.common.message.SnapshotFooterRecord;
 import org.apache.kafka.common.message.SnapshotHeaderRecord;
+import org.apache.kafka.common.record.internal.CompressionType;
 import org.apache.kafka.common.record.internal.ControlRecordType;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.internals.BufferSupplier;
@@ -33,6 +35,8 @@ import org.apache.kafka.server.common.OffsetAndEpoch;
 import org.apache.kafka.server.common.serialization.RecordSerde;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.nio.ByteBuffer;
 import java.util.HashMap;
@@ -47,8 +51,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 final class RecordsSnapshotWriterTest {
     private static final RecordSerde<String> STRING_SERDE = new StringSerde();
 
-    @Test
-    void testBuilderKRaftVersion0() {
+    @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    void testBuilderKRaftVersion0(CompressionType compressionType) {
         OffsetAndEpoch snapshotId = new OffsetAndEpoch(100, 10);
         int maxBatchSizeBytes = 1024;
         AtomicReference<ByteBuffer> buffer = new AtomicReference<>(null);
@@ -56,6 +61,7 @@ final class RecordsSnapshotWriterTest {
             .setKraftVersion(KRaftVersion.KRAFT_VERSION_0)
             .setVoterSet(Optional.empty())
             .setTime(new MockTime())
+            .setCompression(Compression.of(compressionType).build())
             .setMaxBatchSizeBytes(maxBatchSizeBytes)
             .setRawSnapshotWriter(
                 new MockRawSnapshotWriter(snapshotId, buffer::set)
@@ -178,8 +184,9 @@ final class RecordsSnapshotWriterTest {
         }
     }
 
-    @Test
-    void testBuilderKRaftVersion1WithoutVoterSet() {
+    @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    void testBuilderKRaftVersion1WithoutVoterSet(CompressionType compressionType) {
         OffsetAndEpoch snapshotId = new OffsetAndEpoch(100, 10);
         int maxBatchSizeBytes = 1024;
         AtomicReference<ByteBuffer> buffer = new AtomicReference<>(null);
@@ -187,6 +194,7 @@ final class RecordsSnapshotWriterTest {
             .setKraftVersion(KRaftVersion.KRAFT_VERSION_1)
             .setVoterSet(Optional.empty())
             .setTime(new MockTime())
+            .setCompression(Compression.of(compressionType).build())
             .setMaxBatchSizeBytes(maxBatchSizeBytes)
             .setRawSnapshotWriter(
                 new MockRawSnapshotWriter(snapshotId, buffer::set)
