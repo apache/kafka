@@ -54,6 +54,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.StandardSocketOptions;
 import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.SelectionKey;
@@ -2479,6 +2480,10 @@ public class SslTransportLayerTest {
      */
     static class RawTlsConnection implements AutoCloseable {
         static final String SERVER_ID = "server";
+        // Some tests write about 115 KiB to the server before it reads any, and some have the server send about 95 KiB
+        // of KeyUpdates to a client that never reads them. The host's default socket buffers may not hold that, so
+        // the server sets its own.
+        static final int SERVER_SOCKET_BUFFER_BYTES = 256 * 1024;
 
         final AtomicBoolean blockServerWrites = new AtomicBoolean(false);
         final AtomicBoolean failServerWrites = new AtomicBoolean(false);
@@ -2557,11 +2562,13 @@ public class SslTransportLayerTest {
             serverSelector = new Selector(5000, new Metrics(), TIME, "ServerMetricGroup", serverChannelBuilder,
                 new LogContext());
             try {
+                serverSocket.setOption(StandardSocketOptions.SO_RCVBUF, SERVER_SOCKET_BUFFER_BYTES);
                 serverSocket.bind(new InetSocketAddress("localhost", 0));
                 String node = "0";
                 clientSelector.connect(node, new InetSocketAddress("localhost", serverSocket.socket().getLocalPort()),
                     BUFFER_SIZE, BUFFER_SIZE);
                 SocketChannel serverChannel = serverSocket.accept();
+                serverChannel.setOption(StandardSocketOptions.SO_SNDBUF, SERVER_SOCKET_BUFFER_BYTES);
                 serverChannel.configureBlocking(false);
                 serverSelector.register(SERVER_ID, serverChannel);
                 TestUtils.waitForCondition(() -> {
@@ -2633,7 +2640,9 @@ public class SslTransportLayerTest {
     }
 
     static void peerWrite(SocketChannel channel, ByteBuffer buffer) throws Exception {
-        while (buffer.hasRemaining())
+        long end = System.currentTimeMillis() + 10_000;
+        while (buffer.hasRemaining() && System.currentTimeMillis() < end)
             channel.write(buffer);
+        assertFalse(buffer.hasRemaining(), "No room in the socket buffers for the last " + buffer.remaining() + " bytes");
     }
 }
