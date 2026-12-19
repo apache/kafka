@@ -302,12 +302,12 @@ public class CommitRequestManager implements RequestManager, MemberStateListener
     }
 
     /**
-     * Reset auto-commit timer to retry with backoff if the future failed with a RetriableCommitFailedException.
+     * Reset auto-commit timer to retry with backoff if the future failed with a retriable error.
      */
     private void maybeResetTimerWithBackoff(final CompletableFuture<Map<TopicPartition, OffsetAndMetadata>> result) {
         result.whenComplete((offsets, error) -> {
             if (error != null) {
-                if (error instanceof RetriableCommitFailedException) {
+                if (error instanceof RetriableException) {
                     log.debug("Asynchronous auto-commit of offsets {} failed due to retriable error.", offsets, error);
                     resetAutoCommitTimer(retryBackoffMs);
                 } else {
@@ -392,7 +392,7 @@ public class CommitRequestManager implements RequestManager, MemberStateListener
             if (throwable == null) {
                 offsetCommitCallbackInvoker.enqueueInterceptorInvocation(allConsumedOffsets);
                 log.debug("Completed auto-commit of offsets {}", allConsumedOffsets);
-            } else if (throwable instanceof RetriableCommitFailedException) {
+            } else if (throwable instanceof RetriableException) {
                 log.debug("Auto-commit of offsets {} failed due to retriable error: {}",
                         allConsumedOffsets, throwable.getMessage());
             } else {
