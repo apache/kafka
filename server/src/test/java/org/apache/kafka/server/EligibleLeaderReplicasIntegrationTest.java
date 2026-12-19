@@ -55,6 +55,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 
@@ -387,6 +388,133 @@ public class EligibleLeaderReplicasIntegrationTest {
         }
     }
 
+    @ClusterTest(types = {Type.KRAFT}, metadataVersion = MetadataVersion.IBP_4_0_IV1)
+    public void testElrExcludesReplicasRemovedByReassignment() throws Exception {
+        try (var admin = clusterInstance.admin()) {
+            var testTopicName = "testElrExcludesReplicasRemovedByReassignment";
+            admin.updateFeatures(
+                Map.of(EligibleLeaderReplicasVersion.FEATURE_NAME,
+                    new FeatureUpdate(EligibleLeaderReplicasVersion.ELRV_1.featureLevel(), FeatureUpdate.UpgradeType.UPGRADE))).all().get();
+            clusterInstance.createTopicWithAssignment(testTopicName, Map.of(0, List.of(0, 1, 2)));
+            var configResource = new ConfigResource(ConfigResource.Type.TOPIC, testTopicName);
+            admin.incrementalAlterConfigs(Map.of(configResource, List.of(new AlterConfigOp(
+                new ConfigEntry(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, "3"), AlterConfigOp.OpType.SET)))).all().get();
+
+            // The ISR drops to {2}, below the min ISR, so brokers 0 and 1 join the ELR.
+            clusterInstance.shutdownBroker(0);
+            clusterInstance.shutdownBroker(1);
+            waitForIsrAndElr((isrSize, elrSize) -> isrSize == 1 && elrSize == 2, admin, testTopicName);
+
+            // Replace replica 2 with replica 3. The replication factor does not change, so the reassignment
+            // completes once replica 3 joins the ISR. The new ISR is {3}, still below the min ISR.
+            admin.alterPartitionReassignments(Map.of(new TopicPartition(testTopicName, 0),
+                Optional.of(new NewPartitionReassignment(List.of(0, 1, 3))))).all().get();
+            var partition = waitForReplicas(admin, testTopicName, Set.of(0, 1, 3));
+
+            // Broker 2 is no longer a replica, so it must not be in the ELR.
+            assertEquals(List.of(3), partition.isr().stream().map(Node::id).toList(), partition.toString());
+            assertEquals(Set.of(0, 1), partition.elr().stream().map(Node::id).collect(Collectors.toSet()),
+                partition.toString());
+        }
+    }
+
+    @ClusterTest(types = {Type.KRAFT}, metadataVersion = MetadataVersion.IBP_4_0_IV1)
+    public void testRemovedReplicaIsNotElectedAfterBeingAddedBack() throws Exception {
+        var testTopicName = "testRemovedReplicaIsNotElectedAfterBeingAddedBack";
+        var tp = new TopicPartition(testTopicName, 0);
+        try (var admin = clusterInstance.admin()) {
+            admin.updateFeatures(
+                Map.of(EligibleLeaderReplicasVersion.FEATURE_NAME,
+                    new FeatureUpdate(EligibleLeaderReplicasVersion.ELRV_1.featureLevel(), FeatureUpdate.UpgradeType.UPGRADE))).all().get();
+            clusterInstance.createTopicWithAssignment(testTopicName, Map.of(0, List.of(0, 1, 2)));
+            var configResource = new ConfigResource(ConfigResource.Type.TOPIC, testTopicName);
+            admin.incrementalAlterConfigs(Map.of(configResource, List.of(new AlterConfigOp(
+                new ConfigEntry(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, "3"), AlterConfigOp.OpType.SET)))).all().get();
+
+            // Commit 10 records while the ISR is {0, 1, 2}.
+            try (var producer = clusterInstance.producer(Map.of(
+                ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName(),
+                ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName(),
+                ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, clusterInstance.bootstrapServers(),
+                ProducerConfig.ACKS_CONFIG, "all"))) {
+                for (int i = 0; i < 10; i++) {
+                    producer.send(new ProducerRecord<>(testTopicName, String.valueOf(i), String.valueOf(i))).get();
+                }
+            }
+
+            // ISR = {2}, ELR = {0, 1}.
+            clusterInstance.shutdownBroker(0);
+            clusterInstance.shutdownBroker(1);
+            waitForIsrAndElr((isrSize, elrSize) -> isrSize == 1 && elrSize == 2, admin, testTopicName);
+
+            // Replace replica 2 with replica 3. The result is ISR = {3} and ELR = {0, 1}.
+            admin.alterPartitionReassignments(Map.of(tp,
+                Optional.of(new NewPartitionReassignment(List.of(0, 1, 3))))).all().get();
+            waitForReplicas(admin, testTopicName, Set.of(0, 1, 3));
+
+            // Broker 2 is no longer a replica, so it deletes its log.
+            var broker2 = clusterInstance.brokers().get(2);
+            TestUtils.waitForCondition(() -> broker2.logManager().getLog(tp).isEmpty(),
+                "Timed out waiting for broker 2 to delete its log");
+            clusterInstance.shutdownBroker(2);
+
+            // Add broker 2 back while it is offline, so it cannot copy any data.
+            admin.alterPartitionReassignments(Map.of(tp,
+                Optional.of(new NewPartitionReassignment(List.of(0, 1, 2))))).all().get();
+            waitForReplicas(admin, testTopicName, Set.of(0, 1, 2, 3));
+
+            // The ISR becomes empty and the partition has no leader.
+            clusterInstance.shutdownBroker(3);
+            waitForIsrAndElr((isrSize, elrSize) -> isrSize == 0, admin, testTopicName);
+
+            // Broker 2 comes back with an empty log. It is not in the ELR, so it must not be elected.
+            clusterInstance.startBroker(2);
+            TestUtils.waitForCondition(
+                () -> admin.describeCluster().nodes().get().stream().anyMatch(node -> node.id() == 2),
+                "Timed out waiting for broker 2 to be unfenced");
+
+            // Broker 0 is in the ELR and has all the committed records, so it is elected.
+            clusterInstance.startBroker(0);
+            TestUtils.waitForCondition(() -> partition(admin, testTopicName, 0).leader() != null,
+                "Timed out waiting for a leader");
+            var partitionInfo = partition(admin, testTopicName, 0);
+            assertEquals(0, partitionInfo.leader().id(), partitionInfo.toString());
+            assertEquals(10, clusterInstance.brokers().get(0).logManager().getLog(tp).orElseThrow().logEndOffset(),
+                partitionInfo.toString());
+        }
+    }
+
+    @ClusterTest(types = {Type.KRAFT}, metadataVersion = MetadataVersion.IBP_4_0_IV1)
+    public void testElrExcludesRemovedReplicaAlreadyInElr() throws Exception {
+        try (var admin = clusterInstance.admin()) {
+            var testTopicName = "testElrExcludesRemovedReplicaAlreadyInElr";
+            admin.updateFeatures(
+                Map.of(EligibleLeaderReplicasVersion.FEATURE_NAME,
+                    new FeatureUpdate(EligibleLeaderReplicasVersion.ELRV_1.featureLevel(), FeatureUpdate.UpgradeType.UPGRADE))).all().get();
+            clusterInstance.createTopicWithAssignment(testTopicName, Map.of(0, List.of(0, 1, 2)));
+            var configResource = new ConfigResource(ConfigResource.Type.TOPIC, testTopicName);
+            admin.incrementalAlterConfigs(Map.of(configResource, List.of(new AlterConfigOp(
+                new ConfigEntry(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, "3"), AlterConfigOp.OpType.SET)))).all().get();
+
+            // ISR = {2}, ELR = {0, 1}.
+            clusterInstance.shutdownBroker(0);
+            clusterInstance.shutdownBroker(1);
+            waitForIsrAndElr((isrSize, elrSize) -> isrSize == 1 && elrSize == 2, admin, testTopicName);
+
+            // Replace replica 1, which is already in the ELR, with replica 3. The reassignment completes once
+            // replica 3 joins the ISR. The new ISR is {2, 3}, still below the min ISR.
+            admin.alterPartitionReassignments(Map.of(new TopicPartition(testTopicName, 0),
+                Optional.of(new NewPartitionReassignment(List.of(0, 2, 3))))).all().get();
+            var partition = waitForReplicas(admin, testTopicName, Set.of(0, 2, 3));
+
+            // Broker 1 is no longer a replica, so it must not stay in the ELR.
+            assertEquals(Set.of(2, 3), partition.isr().stream().map(Node::id).collect(Collectors.toSet()),
+                partition.toString());
+            assertEquals(Set.of(0), partition.elr().stream().map(Node::id).collect(Collectors.toSet()),
+                partition.toString());
+        }
+    }
+
     void waitForIsrAndElr(BiFunction<Integer, Integer, Boolean> isIsrAndElrSizeSatisfied, Admin admin, String testTopicName) throws InterruptedException {
         waitForIsrAndElr(isIsrAndElrSizeSatisfied, admin, testTopicName, 0);
     }
@@ -410,5 +538,14 @@ public class EligibleLeaderReplicasIntegrationTest {
     private static TopicPartitionInfo partition(Admin admin, String topic, int partitionId) throws Exception {
         return admin.describeTopics(List.of(topic)).allTopicNames().get().get(topic).partitions().stream()
             .filter(p -> p.partition() == partitionId).findFirst().orElseThrow();
+    }
+
+    private static TopicPartitionInfo waitForReplicas(Admin admin, String topic, Set<Integer> expected) throws InterruptedException {
+        var partition = new AtomicReference<TopicPartitionInfo>();
+        TestUtils.waitForCondition(() -> {
+            partition.set(partition(admin, topic, 0));
+            return partition.get().replicas().stream().map(Node::id).collect(Collectors.toSet()).equals(expected);
+        }, DEFAULT_MAX_WAIT_MS, () -> "Timed out waiting for replicas " + expected + ", last seen: " + partition.get());
+        return partition.get();
     }
 }
