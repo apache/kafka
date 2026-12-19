@@ -48,6 +48,7 @@ import org.apache.kafka.common.message.ConsumerGroupHeartbeatResponseData;
 import org.apache.kafka.common.message.ConsumerProtocolAssignment;
 import org.apache.kafka.common.message.ConsumerProtocolSubscription;
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopic;
+import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopicCollection;
 import org.apache.kafka.common.message.DeleteShareGroupOffsetsRequestData;
 import org.apache.kafka.common.message.DeleteShareGroupOffsetsResponseData;
 import org.apache.kafka.common.message.DeleteShareGroupStateRequestData;
@@ -25262,6 +25263,49 @@ public class GroupMetadataManagerTest {
 
         assertEquals(StreamsGroupState.NOT_READY, context.streamsGroupState(groupId));
         assertRecordsEquals(expectedRecords, result.records());
+    }
+
+    @Test
+    public void testStreamsGroupHeartbeatRetriesMissingInternalTopicCreation() {
+        String groupId = "fooup";
+        String memberId = Uuid.randomUuid().toString();
+        String changelogTopic = "bar";
+        int numPartitions = 6;
+        StreamsTopicFixture topic = streamsTopicFixture("subtopology1", "foo", numPartitions);
+        topic.topology().subtopologies().get(0).setStateChangelogTopics(
+            List.of(
+                new TopicInfo().setName(changelogTopic)
+            )
+        );
+
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withMetadataImage(topic.metadataImage())
+            .withStreamsGroup(new StreamsGroupBuilder(groupId, 1)
+                .withMember(streamsGroupMemberBuilderWithDefaults(memberId).build())
+                .withTopology(StreamsTopology.fromHeartbeatRequest(topic.topology()))
+                .withMetadataHash(topic.metadataHash())
+                .withTargetAssignment(memberId, TasksTuple.EMPTY)
+                .withTargetAssignmentEpoch(1))
+            .build();
+
+        StreamsGroupHeartbeatRequestData heartbeat = new StreamsGroupHeartbeatRequestData()
+            .setGroupId(groupId)
+            .setMemberId(memberId)
+            .setMemberEpoch(1);
+        CreatableTopic expectedTopic = new CreatableTopic()
+            .setName(changelogTopic)
+            .setNumPartitions(numPartitions)
+            .setReplicationFactor((short) -1);
+
+        // Building the broker's CreateTopics request links each topic to its collection.
+        CreatableTopicCollection topics = new CreatableTopicCollection();
+        topics.addAll(context.streamsGroupHeartbeat(heartbeat).response().creatableTopics().values());
+        assertEquals(expectedTopic, topics.find(changelogTopic));
+
+        // With unchanged metadata, the cached topology must still yield a topic usable in a new request.
+        CreatableTopicCollection retryTopics = new CreatableTopicCollection();
+        retryTopics.addAll(context.streamsGroupHeartbeat(heartbeat).response().creatableTopics().values());
+        assertEquals(expectedTopic, retryTopics.find(changelogTopic));
     }
 
     @Test
