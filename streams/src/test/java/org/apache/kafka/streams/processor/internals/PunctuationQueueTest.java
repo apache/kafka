@@ -24,6 +24,8 @@ import org.apache.kafka.test.MockProcessorNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -31,6 +33,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class PunctuationQueueTest {
+
+    private static final Runnable NO_ACTION = () -> { };
 
     private final MockProcessorNode<String, String, ?, ?> node = new MockProcessorNode<>();
     private final PunctuationQueue queue = new PunctuationQueue();
@@ -46,35 +50,35 @@ public class PunctuationQueueTest {
 
         final ProcessorNodePunctuator processorNodePunctuator = (node, timestamp, type, punctuator) -> punctuator.punctuate(timestamp);
 
-        queue.maybePunctuate(now, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(now, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
         assertEquals(0, node.mockProcessor.punctuatedStreamTime().size());
         assertCanPunctuateAtPrecisely(now + 100L);
 
-        queue.maybePunctuate(now + 99L, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(now + 99L, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
         assertEquals(0, node.mockProcessor.punctuatedStreamTime().size());
         assertCanPunctuateAtPrecisely(now + 100L);
 
-        queue.maybePunctuate(now + 100L, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(now + 100L, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
         assertEquals(1, node.mockProcessor.punctuatedStreamTime().size());
         assertCanPunctuateAtPrecisely(now + 200L);
 
-        queue.maybePunctuate(now + 199L, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(now + 199L, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
         assertEquals(1, node.mockProcessor.punctuatedStreamTime().size());
         assertCanPunctuateAtPrecisely(now + 200L);
 
-        queue.maybePunctuate(now + 200L, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(now + 200L, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
         assertEquals(2, node.mockProcessor.punctuatedStreamTime().size());
         assertCanPunctuateAtPrecisely(now + 300L);
 
-        queue.maybePunctuate(now + 1001L, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(now + 1001L, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
         assertEquals(3, node.mockProcessor.punctuatedStreamTime().size());
         assertCanPunctuateAtPrecisely(now + 1100L);
 
-        queue.maybePunctuate(now + 1002L, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(now + 1002L, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
         assertEquals(3, node.mockProcessor.punctuatedStreamTime().size());
         assertCanPunctuateAtPrecisely(now + 1100L);
 
-        queue.maybePunctuate(now + 1100L, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(now + 1100L, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
         assertEquals(4, node.mockProcessor.punctuatedStreamTime().size());
         assertCanPunctuateAtPrecisely(now + 1200L);
     }
@@ -90,35 +94,35 @@ public class PunctuationQueueTest {
         final ProcessorNodePunctuator processorNodePunctuator =
             (node, timestamp, type, punctuator) -> punctuator.punctuate(timestamp);
 
-        queue.maybePunctuate(now, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(now, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
         assertEquals(0, node.mockProcessor.punctuatedStreamTime().size());
         assertCanPunctuateAtPrecisely(now + 50L);
 
-        queue.maybePunctuate(now + 49L, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(now + 49L, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
         assertEquals(0, node.mockProcessor.punctuatedStreamTime().size());
         assertCanPunctuateAtPrecisely(now + 50L);
 
-        queue.maybePunctuate(now + 50L, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(now + 50L, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
         assertEquals(1, node.mockProcessor.punctuatedStreamTime().size());
         assertCanPunctuateAtPrecisely(now + 150L);
 
-        queue.maybePunctuate(now + 149L, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(now + 149L, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
         assertEquals(1, node.mockProcessor.punctuatedStreamTime().size());
         assertCanPunctuateAtPrecisely(now + 150L);
 
-        queue.maybePunctuate(now + 150L, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(now + 150L, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
         assertEquals(2, node.mockProcessor.punctuatedStreamTime().size());
         assertCanPunctuateAtPrecisely(now + 250L);
 
-        queue.maybePunctuate(now + 1051L, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(now + 1051L, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
         assertEquals(3, node.mockProcessor.punctuatedStreamTime().size());
         assertCanPunctuateAtPrecisely(now + 1150L);
 
-        queue.maybePunctuate(now + 1052L, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(now + 1052L, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
         assertEquals(3, node.mockProcessor.punctuatedStreamTime().size());
         assertCanPunctuateAtPrecisely(now + 1150L);
 
-        queue.maybePunctuate(now + 1150L, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(now + 1150L, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
         assertEquals(4, node.mockProcessor.punctuatedStreamTime().size());
         assertCanPunctuateAtPrecisely(now + 1250L);
     }
@@ -137,15 +141,15 @@ public class PunctuationQueueTest {
             cancellable.cancel();
         };
 
-        queue.maybePunctuate(now, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(now, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
         assertEquals(0, node.mockProcessor.punctuatedStreamTime().size());
         assertCanPunctuateAtPrecisely(now + 100L);
 
-        queue.maybePunctuate(now + 100L, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(now + 100L, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
         assertEquals(1, node.mockProcessor.punctuatedStreamTime().size());
         assertFalse(queue.canPunctuate(Long.MAX_VALUE));
 
-        queue.maybePunctuate(now + 200L, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(now + 200L, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
         assertEquals(1, node.mockProcessor.punctuatedStreamTime().size());
         assertFalse(queue.canPunctuate(Long.MAX_VALUE));
     }
@@ -166,10 +170,59 @@ public class PunctuationQueueTest {
             punctuator.punctuate(timestamp);
         };
 
-        queue.maybePunctuate(Long.MAX_VALUE, PunctuationType.STREAM_TIME, processorNodePunctuator);
+        queue.maybePunctuate(Long.MAX_VALUE, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION);
 
         assertEquals(1, punctuateCount.get());
         assertFalse(queue.canPunctuate(Long.MAX_VALUE));
+    }
+
+    @Test
+    public void shouldCallBackAfterEachPunctuation() {
+        final List<String> events = new ArrayList<>();
+        queue.schedule(new PunctuationSchedule(node, 50L, 100L, timestamp -> events.add("first punctuator")));
+        queue.schedule(new PunctuationSchedule(node, 100L, 100L, timestamp -> events.add("second punctuator")));
+
+        final ProcessorNodePunctuator processorNodePunctuator = (node, timestamp, type, punctuator) -> punctuator.punctuate(timestamp);
+
+        assertTrue(queue.maybePunctuate(100L, PunctuationType.STREAM_TIME, processorNodePunctuator, () -> events.add("callback")));
+
+        assertEquals(List.of("first punctuator", "callback", "second punctuator", "callback"), events);
+    }
+
+    @Test
+    public void shouldNotPunctuateScheduleCancelledFromCallback() {
+        final List<String> events = new ArrayList<>();
+        queue.schedule(new PunctuationSchedule(node, 50L, 100L, timestamp -> events.add("first punctuator")));
+        final Cancellable second = queue.schedule(new PunctuationSchedule(node, 100L, 100L, timestamp -> events.add("second punctuator")));
+
+        final ProcessorNodePunctuator processorNodePunctuator = (node, timestamp, type, punctuator) -> punctuator.punctuate(timestamp);
+
+        // a commit from the callback flushes the caches, and a processor that receives a flushed record can cancel a schedule
+        assertTrue(queue.maybePunctuate(100L, PunctuationType.STREAM_TIME, processorNodePunctuator, second::cancel));
+        assertEquals(List.of("first punctuator"), events);
+
+        assertTrue(queue.maybePunctuate(200L, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION));
+        assertEquals(List.of("first punctuator", "first punctuator"), events);
+    }
+
+    @Test
+    public void shouldPunctuateScheduleAddedFromCallback() {
+        final List<String> events = new ArrayList<>();
+        queue.schedule(new PunctuationSchedule(node, 100L, 100L, timestamp -> events.add("first punctuator")));
+
+        final ProcessorNodePunctuator processorNodePunctuator = (node, timestamp, type, punctuator) -> punctuator.punctuate(timestamp);
+
+        // a commit from the callback flushes the caches, and a processor that receives a flushed record can add a schedule
+        assertTrue(queue.maybePunctuate(
+            100L,
+            PunctuationType.STREAM_TIME,
+            processorNodePunctuator,
+            () -> queue.schedule(new PunctuationSchedule(node, 150L, 100L, timestamp -> events.add("added punctuator")))
+        ));
+        assertEquals(List.of("first punctuator"), events);
+
+        assertTrue(queue.maybePunctuate(150L, PunctuationType.STREAM_TIME, processorNodePunctuator, NO_ACTION));
+        assertEquals(List.of("first punctuator", "added punctuator"), events);
     }
 
     private void assertCanPunctuateAtPrecisely(final long now) {
