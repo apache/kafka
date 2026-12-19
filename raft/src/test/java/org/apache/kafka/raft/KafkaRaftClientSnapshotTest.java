@@ -21,10 +21,12 @@ import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.message.FetchResponseData;
 import org.apache.kafka.common.message.FetchSnapshotRequestData;
 import org.apache.kafka.common.message.FetchSnapshotResponseData;
+import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.UnalignedMemoryRecords;
 import org.apache.kafka.common.requests.FetchSnapshotRequest;
+import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.raft.internals.StringSerde;
 import org.apache.kafka.server.common.OffsetAndEpoch;
 import org.apache.kafka.snapshot.RawSnapshotReader;
@@ -51,6 +53,9 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 
+import static org.apache.kafka.raft.KafkaRaftClientTest.captureClusterIdWarnings;
+import static org.apache.kafka.raft.KafkaRaftClientTest.clusterIdWarning;
+import static org.apache.kafka.raft.KafkaRaftClientTest.clusterIdWarnings;
 import static org.apache.kafka.raft.RaftClientTestContext.RaftProtocol.KIP_1186_PROTOCOL;
 import static org.apache.kafka.raft.RaftClientTestContext.RaftProtocol.KIP_853_PROTOCOL;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1996,65 +2001,75 @@ public final class KafkaRaftClientSnapshotTest {
         context.unattachedToLeader();
         int epoch = context.currentEpoch();
 
-        // valid cluster id is accepted
-        context.deliverRequest(
-            fetchSnapshotRequest(
-                context.clusterId,
-                otherNode,
-                context.metadataPartition,
-                epoch,
-                Snapshots.BOOTSTRAP_SNAPSHOT_ID,
-                Integer.MAX_VALUE,
-                0
-            )
-        );
-        context.pollUntilResponse();
-        context.assertSentFetchSnapshotResponse(context.metadataPartition);
+        try (LogCaptureAppender appender = captureClusterIdWarnings()) {
+            // valid cluster id is accepted
+            context.deliverRequest(
+                fetchSnapshotRequest(
+                    context.clusterId,
+                    otherNode,
+                    context.metadataPartition,
+                    epoch,
+                    Snapshots.BOOTSTRAP_SNAPSHOT_ID,
+                    Integer.MAX_VALUE,
+                    0
+                )
+            );
+            context.pollUntilResponse();
+            context.assertSentFetchSnapshotResponse(context.metadataPartition);
 
-        // null cluster id is accepted
-        context.deliverRequest(
-            fetchSnapshotRequest(
-                null,
-                otherNode,
-                context.metadataPartition,
-                epoch,
-                Snapshots.BOOTSTRAP_SNAPSHOT_ID,
-                Integer.MAX_VALUE,
-                0
-            )
-        );
-        context.pollUntilResponse();
-        context.assertSentFetchSnapshotResponse(context.metadataPartition);
+            // null cluster id is accepted
+            context.deliverRequest(
+                fetchSnapshotRequest(
+                    null,
+                    otherNode,
+                    context.metadataPartition,
+                    epoch,
+                    Snapshots.BOOTSTRAP_SNAPSHOT_ID,
+                    Integer.MAX_VALUE,
+                    0
+                )
+            );
+            context.pollUntilResponse();
+            context.assertSentFetchSnapshotResponse(context.metadataPartition);
 
-        // empty cluster id is rejected
-        context.deliverRequest(
-            fetchSnapshotRequest(
-                "",
-                otherNode,
-                context.metadataPartition,
-                epoch,
-                Snapshots.BOOTSTRAP_SNAPSHOT_ID,
-                Integer.MAX_VALUE,
-                0
-            )
-        );
-        context.pollUntilResponse();
-        context.assertSentFetchSnapshotResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            assertEquals(List.of(), clusterIdWarnings(appender));
 
-        // invalid cluster id is rejected
-        context.deliverRequest(
-            fetchSnapshotRequest(
-                "invalid-uuid",
-                otherNode,
-                context.metadataPartition,
-                epoch,
-                Snapshots.BOOTSTRAP_SNAPSHOT_ID,
-                Integer.MAX_VALUE,
-                0
-            )
-        );
-        context.pollUntilResponse();
-        context.assertSentFetchSnapshotResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            // empty cluster id is rejected
+            context.deliverRequest(
+                fetchSnapshotRequest(
+                    "",
+                    otherNode,
+                    context.metadataPartition,
+                    epoch,
+                    Snapshots.BOOTSTRAP_SNAPSHOT_ID,
+                    Integer.MAX_VALUE,
+                    0
+                )
+            );
+            context.pollUntilResponse();
+            context.assertSentFetchSnapshotResponse(Errors.INCONSISTENT_CLUSTER_ID);
+
+            // invalid cluster id is rejected
+            context.deliverRequest(
+                fetchSnapshotRequest(
+                    "invalid-uuid",
+                    otherNode,
+                    context.metadataPartition,
+                    epoch,
+                    Snapshots.BOOTSTRAP_SNAPSHOT_ID,
+                    Integer.MAX_VALUE,
+                    0
+                )
+            );
+            context.pollUntilResponse();
+            context.assertSentFetchSnapshotResponse(Errors.INCONSISTENT_CLUSTER_ID);
+
+            String senderId = Integer.toString(otherNode.id());
+            assertEquals(List.of(
+                clusterIdWarning(ApiKeys.FETCH_SNAPSHOT, senderId, "", context.clusterId),
+                clusterIdWarning(ApiKeys.FETCH_SNAPSHOT, senderId, "invalid-uuid", context.clusterId)
+            ), clusterIdWarnings(appender));
+        }
     }
 
     @ParameterizedTest
