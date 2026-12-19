@@ -398,13 +398,14 @@ public class KafkaOffsetBackingStore extends KafkaTopicBasedBackingStore impleme
 
         @Override
         public synchronized Void get(long timeout, TimeUnit unit) throws InterruptedException, ExecutionException, TimeoutException {
-            long started = System.currentTimeMillis();
-            long limit = started + unit.toMillis(timeout);
+            long started = Time.SYSTEM.nanoseconds();
+            long timeoutNs = unit.toNanos(timeout);
+            long remainingNs = timeoutNs;
             while (!completed) {
-                long leftMs = limit - System.currentTimeMillis();
-                if (leftMs < 0)
+                if (remainingNs <= 0)
                     throw new TimeoutException("KafkaOffsetBackingStore Future timed out.");
-                this.wait(leftMs);
+                TimeUnit.NANOSECONDS.timedWait(this, remainingNs);
+                remainingNs = timeoutNs - (Time.SYSTEM.nanoseconds() - started);
             }
             if (exception != null)
                 throw new ExecutionException(exception);

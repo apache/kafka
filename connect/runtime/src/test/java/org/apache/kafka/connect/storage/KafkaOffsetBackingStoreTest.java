@@ -35,6 +35,7 @@ import org.apache.kafka.connect.util.TopicAdmin;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
@@ -54,6 +55,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
@@ -419,6 +421,23 @@ public class KafkaOffsetBackingStoreTest {
         store.stop();
 
         verify(storeLog).stop();
+    }
+
+    @Test
+    @Timeout(5)
+    public void testSetFutureWithZeroTimeout() throws Exception {
+        setup(false);
+        store.configure(mockConfig(props));
+
+        Future<Void> future = store.set(Map.of(TP0_KEY, TP0_VALUE), (error, result) -> { });
+        ArgumentCaptor<org.apache.kafka.clients.producer.Callback> callback = ArgumentCaptor.forClass(org.apache.kafka.clients.producer.Callback.class);
+        verify(storeLog).send(aryEq(TP0_KEY.array()), aryEq(TP0_VALUE.array()), callback.capture());
+
+        assertThrows(TimeoutException.class, () -> future.get(0, TimeUnit.MILLISECONDS));
+        assertThrows(TimeoutException.class, () -> future.get(1, TimeUnit.NANOSECONDS));
+
+        callback.getValue().onCompletion(null, null);
+        assertNull(future.get(0, TimeUnit.MILLISECONDS));
     }
 
     @Test
