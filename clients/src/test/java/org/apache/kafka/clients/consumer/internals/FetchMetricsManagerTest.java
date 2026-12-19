@@ -38,6 +38,8 @@ import java.util.Set;
 import static org.apache.kafka.clients.consumer.internals.FetchMetricsManager.topicPartitionTags;
 import static org.apache.kafka.clients.consumer.internals.FetchMetricsManager.topicTags;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class FetchMetricsManagerTest {
@@ -157,6 +159,49 @@ public class FetchMetricsManagerTest {
     }
 
     @Test
+    public void testBytesFetchedTopicWithPeriodBeforeUnderscoreTopic() {
+        String dottedTopic = "my.topic";
+        String underscoreTopic = "my_topic";
+        Map<String, String> dottedTags = Map.of("topic", dottedTopic);
+        Map<String, String> underscoreTags = Map.of("topic", underscoreTopic);
+        int initialMetricsSize = metrics.metrics().size();
+
+        metricsManager.recordBytesFetched(dottedTopic, 1);
+        assertEquals(8, metrics.metrics().size() - initialMetricsSize);
+        assertNotNull(metrics.getSensor("topic.my.topic.bytes-fetched"));
+        assertNotNull(metrics.getSensor("topic.my_topic.bytes-fetched.deprecated"));
+        assertNull(metrics.getSensor("topic.my_topic.bytes-fetched"));
+
+        metricsManager.recordBytesFetched(underscoreTopic, 2);
+        assertEquals(8, metrics.metrics().size() - initialMetricsSize);
+        assertNotNull(metrics.getSensor("topic.my_topic.bytes-fetched"));
+        assertNull(metrics.getSensor("topic.my_topic.bytes-fetched.deprecated"));
+        assertEquals(1, metricValue(metricsRegistry.topicBytesConsumedTotal, dottedTags), EPSILON);
+        assertEquals(2, metricValue(metricsRegistry.topicBytesConsumedTotal, underscoreTags), EPSILON);
+    }
+
+    @Test
+    public void testBytesFetchedTopicWithUnderscoreBeforePeriodTopic() {
+        String dottedTopic = "my.topic";
+        String underscoreTopic = "my_topic";
+        Map<String, String> dottedTags = Map.of("topic", dottedTopic);
+        Map<String, String> underscoreTags = Map.of("topic", underscoreTopic);
+        int initialMetricsSize = metrics.metrics().size();
+
+        metricsManager.recordBytesFetched(underscoreTopic, 2);
+        assertEquals(4, metrics.metrics().size() - initialMetricsSize);
+        assertNotNull(metrics.getSensor("topic.my_topic.bytes-fetched"));
+        assertNull(metrics.getSensor("topic.my_topic.bytes-fetched.deprecated"));
+
+        metricsManager.recordBytesFetched(dottedTopic, 1);
+        assertEquals(8, metrics.metrics().size() - initialMetricsSize);
+        assertNotNull(metrics.getSensor("topic.my.topic.bytes-fetched"));
+        assertNull(metrics.getSensor("topic.my_topic.bytes-fetched.deprecated"));
+        assertEquals(1, metricValue(metricsRegistry.topicBytesConsumedTotal, dottedTags), EPSILON);
+        assertEquals(2, metricValue(metricsRegistry.topicBytesConsumedTotal, underscoreTags), EPSILON);
+    }
+
+    @Test
     public void testRecordsFetched() {
         metricsManager.recordRecordsFetched(3);
         time.sleep(metrics.config().timeWindowMs() + 1);
@@ -200,6 +245,88 @@ public class FetchMetricsManagerTest {
         assertEquals(3, metricValue(metricsRegistry.topicRecordsPerRequestAvg, deprecatedTags), EPSILON);
         assertTrue(metricValue(metricsRegistry.topicRecordsConsumedRate, deprecatedTags) > 0);
         assertEquals(6, metricValue(metricsRegistry.topicRecordsConsumedTotal, deprecatedTags), EPSILON);
+    }
+
+    @Test
+    public void testRecordsFetchedTopicWithPeriodBeforeUnderscoreTopic() {
+        String dottedTopic = "my.topic";
+        String underscoreTopic = "my_topic";
+        Map<String, String> dottedTags = Map.of("topic", dottedTopic);
+        Map<String, String> underscoreTags = Map.of("topic", underscoreTopic);
+        int initialMetricsSize = metrics.metrics().size();
+
+        metricsManager.recordRecordsFetched(dottedTopic, 1);
+        assertEquals(6, metrics.metrics().size() - initialMetricsSize);
+        assertNotNull(metrics.getSensor("topic.my.topic.records-fetched"));
+        assertNotNull(metrics.getSensor("topic.my_topic.records-fetched.deprecated"));
+        assertNull(metrics.getSensor("topic.my_topic.records-fetched"));
+
+        metricsManager.recordRecordsFetched(underscoreTopic, 2);
+        assertEquals(6, metrics.metrics().size() - initialMetricsSize);
+        assertNotNull(metrics.getSensor("topic.my_topic.records-fetched"));
+        assertNull(metrics.getSensor("topic.my_topic.records-fetched.deprecated"));
+        assertEquals(1, metricValue(metricsRegistry.topicRecordsConsumedTotal, dottedTags), EPSILON);
+        assertEquals(2, metricValue(metricsRegistry.topicRecordsConsumedTotal, underscoreTags), EPSILON);
+    }
+
+    @Test
+    public void testRecordsFetchedTopicWithUnderscoreBeforePeriodTopic() {
+        String dottedTopic = "my.topic";
+        String underscoreTopic = "my_topic";
+        Map<String, String> dottedTags = Map.of("topic", dottedTopic);
+        Map<String, String> underscoreTags = Map.of("topic", underscoreTopic);
+        int initialMetricsSize = metrics.metrics().size();
+
+        metricsManager.recordRecordsFetched(underscoreTopic, 2);
+        assertEquals(3, metrics.metrics().size() - initialMetricsSize);
+        assertNotNull(metrics.getSensor("topic.my_topic.records-fetched"));
+        assertNull(metrics.getSensor("topic.my_topic.records-fetched.deprecated"));
+
+        metricsManager.recordRecordsFetched(dottedTopic, 1);
+        assertEquals(6, metrics.metrics().size() - initialMetricsSize);
+        assertNotNull(metrics.getSensor("topic.my.topic.records-fetched"));
+        assertNull(metrics.getSensor("topic.my_topic.records-fetched.deprecated"));
+        assertEquals(1, metricValue(metricsRegistry.topicRecordsConsumedTotal, dottedTags), EPSILON);
+        assertEquals(2, metricValue(metricsRegistry.topicRecordsConsumedTotal, underscoreTags), EPSILON);
+    }
+
+    @Test
+    public void testRecordsFetchedTopicWithoutPeriodDoesNotRegisterDeprecatedSensor() {
+        String topicName = "my_topic";
+        Map<String, String> tags = Map.of("topic", topicName);
+        int initialMetricsSize = metrics.metrics().size();
+
+        metricsManager.recordRecordsFetched(topicName, 2);
+
+        assertEquals(3, metrics.metrics().size() - initialMetricsSize);
+        assertNotNull(metrics.getSensor("topic.my_topic.records-fetched"));
+        assertNull(metrics.getSensor("topic.my_topic.records-fetched.deprecated"));
+        assertEquals(2, metricValue(metricsRegistry.topicRecordsConsumedTotal, tags), EPSILON);
+    }
+
+    @Test
+    public void testRecordsFetchedDeprecatedTagsManyToOneMangle() {
+        String dottedTopic = "a.b.c";
+        String mixedTopic = "a_b.c";
+        String underscoreTopic = "a_b_c";
+        Map<String, String> dottedTags = Map.of("topic", dottedTopic);
+        Map<String, String> mixedTags = Map.of("topic", mixedTopic);
+        Map<String, String> underscoreTags = Map.of("topic", underscoreTopic);
+        int initialMetricsSize = metrics.metrics().size();
+
+        metricsManager.recordRecordsFetched(dottedTopic, 1);
+        metricsManager.recordRecordsFetched(mixedTopic, 2);
+        assertEquals(9, metrics.metrics().size() - initialMetricsSize);
+        assertNotNull(metrics.getSensor("topic.a_b_c.records-fetched.deprecated"));
+        assertNull(metrics.getSensor("topic.a_b_c.records-fetched"));
+
+        metricsManager.recordRecordsFetched(underscoreTopic, 4);
+        assertEquals(9, metrics.metrics().size() - initialMetricsSize);
+        assertNotNull(metrics.getSensor("topic.a_b_c.records-fetched"));
+        assertNull(metrics.getSensor("topic.a_b_c.records-fetched.deprecated"));
+        assertEquals(1, metricValue(metricsRegistry.topicRecordsConsumedTotal, dottedTags), EPSILON);
+        assertEquals(2, metricValue(metricsRegistry.topicRecordsConsumedTotal, mixedTags), EPSILON);
+        assertEquals(4, metricValue(metricsRegistry.topicRecordsConsumedTotal, underscoreTags), EPSILON);
     }
 
     @Test
@@ -295,6 +422,71 @@ public class FetchMetricsManagerTest {
         assertEquals(15, metricValue(metricsRegistry.partitionRecordsLead, deprecatedTags), EPSILON);
         assertEquals(12, metricValue(metricsRegistry.partitionRecordsLeadMin, deprecatedTags), EPSILON);
         assertEquals(15, metricValue(metricsRegistry.partitionRecordsLeadAvg, deprecatedTags), EPSILON);
+    }
+
+    @Test
+    public void testPartitionMetricsWithPeriodBeforeUnderscoreTopic() {
+        TopicPartition dottedTp = new TopicPartition("my.topic", 0);
+        TopicPartition underscoreTp = new TopicPartition("my_topic", 0);
+        Map<String, String> dottedTags = Map.of(
+            "topic", dottedTp.topic(),
+            "partition", String.valueOf(dottedTp.partition()));
+        Map<String, String> underscoreTags = Map.of(
+            "topic", underscoreTp.topic(),
+            "partition", String.valueOf(underscoreTp.partition()));
+        int initialMetricsSize = metrics.metrics().size();
+
+        metricsManager.recordPartitionLag(dottedTp, 4);
+        metricsManager.recordPartitionLead(dottedTp, 8);
+        assertEquals(12, metrics.metrics().size() - initialMetricsSize);
+        assertNotNull(metrics.getSensor("my.topic-0.records-lag"));
+        assertNotNull(metrics.getSensor("my_topic-0.records-lag.deprecated"));
+        assertNotNull(metrics.getSensor("my.topic-0.records-lead"));
+        assertNotNull(metrics.getSensor("my_topic-0.records-lead.deprecated"));
+
+        metricsManager.recordPartitionLag(underscoreTp, 2);
+        metricsManager.recordPartitionLead(underscoreTp, 6);
+        assertEquals(12, metrics.metrics().size() - initialMetricsSize);
+        assertNotNull(metrics.getSensor("my_topic-0.records-lag"));
+        assertNull(metrics.getSensor("my_topic-0.records-lag.deprecated"));
+        assertNotNull(metrics.getSensor("my_topic-0.records-lead"));
+        assertNull(metrics.getSensor("my_topic-0.records-lead.deprecated"));
+        assertEquals(4, metricValue(metricsRegistry.partitionRecordsLag, dottedTags), EPSILON);
+        assertEquals(2, metricValue(metricsRegistry.partitionRecordsLag, underscoreTags), EPSILON);
+        assertEquals(8, metricValue(metricsRegistry.partitionRecordsLead, dottedTags), EPSILON);
+        assertEquals(6, metricValue(metricsRegistry.partitionRecordsLead, underscoreTags), EPSILON);
+    }
+
+    @Test
+    public void testMaybeUpdateAssignmentWithPeriodBeforeUnderscoreTopic() {
+        TopicPartition dottedTp = new TopicPartition("my.topic", 0);
+        TopicPartition underscoreTp = new TopicPartition("my_topic", 0);
+        Map<String, String> dottedTags = Map.of(
+            "topic", dottedTp.topic(),
+            "partition", String.valueOf(dottedTp.partition()));
+        Map<String, String> underscoreTags = Map.of(
+            "topic", underscoreTp.topic(),
+            "partition", String.valueOf(underscoreTp.partition()));
+
+        ConsumerSubscriptionState subscriptionState = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        subscriptionState.assignFromUser(Set.of(dottedTp));
+        subscriptionState.updatePreferredReadReplica(dottedTp, 1, () -> 0L);
+        metricsManager.maybeUpdateAssignment(subscriptionState);
+        assertEquals(1, readReplicaMetricValue(metricsRegistry.partitionPreferredReadReplica, dottedTags), EPSILON);
+        assertEquals(1, readReplicaMetricValue(metricsRegistry.partitionPreferredReadReplica, underscoreTags), EPSILON);
+
+        subscriptionState.assignFromUser(Set.of(dottedTp, underscoreTp));
+        subscriptionState.updatePreferredReadReplica(underscoreTp, 2, () -> 0L);
+        metricsManager.maybeUpdateAssignment(subscriptionState);
+        assertEquals(1, readReplicaMetricValue(metricsRegistry.partitionPreferredReadReplica, dottedTags), EPSILON);
+        assertEquals(2, readReplicaMetricValue(metricsRegistry.partitionPreferredReadReplica, underscoreTags), EPSILON);
+
+        // Revoke the underscore topic so only the dotted topic remains. The deprecated
+        // preferred-read-replica series should come back for KIP-1109 compatibility.
+        subscriptionState.assignFromUser(Set.of(dottedTp));
+        metricsManager.maybeUpdateAssignment(subscriptionState);
+        assertEquals(1, readReplicaMetricValue(metricsRegistry.partitionPreferredReadReplica, dottedTags), EPSILON);
+        assertEquals(1, readReplicaMetricValue(metricsRegistry.partitionPreferredReadReplica, underscoreTags), EPSILON);
     }
 
     @Test
