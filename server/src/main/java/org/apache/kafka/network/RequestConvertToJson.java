@@ -150,6 +150,8 @@ import org.apache.kafka.common.message.OffsetFetchRequestDataJsonConverter;
 import org.apache.kafka.common.message.OffsetFetchResponseDataJsonConverter;
 import org.apache.kafka.common.message.OffsetForLeaderEpochRequestDataJsonConverter;
 import org.apache.kafka.common.message.OffsetForLeaderEpochResponseDataJsonConverter;
+import org.apache.kafka.common.message.PauseMirrorTopicsRequestDataJsonConverter;
+import org.apache.kafka.common.message.PauseMirrorTopicsResponseDataJsonConverter;
 import org.apache.kafka.common.message.ProduceRequestDataJsonConverter;
 import org.apache.kafka.common.message.ProduceResponseDataJsonConverter;
 import org.apache.kafka.common.message.PushTelemetryRequestDataJsonConverter;
@@ -336,6 +338,8 @@ import org.apache.kafka.common.requests.OffsetFetchRequest;
 import org.apache.kafka.common.requests.OffsetFetchResponse;
 import org.apache.kafka.common.requests.OffsetsForLeaderEpochRequest;
 import org.apache.kafka.common.requests.OffsetsForLeaderEpochResponse;
+import org.apache.kafka.common.requests.PauseMirrorTopicsRequest;
+import org.apache.kafka.common.requests.PauseMirrorTopicsResponse;
 import org.apache.kafka.common.requests.ProduceRequest;
 import org.apache.kafka.common.requests.ProduceResponse;
 import org.apache.kafka.common.requests.PushTelemetryRequest;
@@ -534,6 +538,8 @@ public class RequestConvertToJson {
                 OffsetFetchRequestDataJsonConverter.write(((OffsetFetchRequest) request).data(), request.version());
             case OFFSET_FOR_LEADER_EPOCH ->
                 OffsetForLeaderEpochRequestDataJsonConverter.write(((OffsetsForLeaderEpochRequest) request).data(), request.version());
+            case PAUSE_MIRROR_TOPICS ->
+                PauseMirrorTopicsRequestDataJsonConverter.write(((PauseMirrorTopicsRequest) request).data(), request.version());
             case PRODUCE ->
                 ProduceRequestDataJsonConverter.write(((ProduceRequest) request).data(), request.version(), false);
             case PUSH_TELEMETRY ->
@@ -717,6 +723,8 @@ public class RequestConvertToJson {
                 OffsetFetchResponseDataJsonConverter.write(((OffsetFetchResponse) response).data(), version);
             case OFFSET_FOR_LEADER_EPOCH ->
                 OffsetForLeaderEpochResponseDataJsonConverter.write(((OffsetsForLeaderEpochResponse) response).data(), version);
+            case PAUSE_MIRROR_TOPICS ->
+                PauseMirrorTopicsResponseDataJsonConverter.write(((PauseMirrorTopicsResponse) response).data(), version);
             case PRODUCE -> ProduceResponseDataJsonConverter.write(((ProduceResponse) response).data(), version);
             case PUSH_TELEMETRY ->
                 PushTelemetryResponseDataJsonConverter.write(((PushTelemetryResponse) response).data(), version);

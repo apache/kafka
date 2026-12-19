@@ -96,7 +96,7 @@ import org.apache.kafka.security.authorizer.AclEntry
 import org.apache.kafka.server.FetchContext.FullFetchContext
 import org.apache.kafka.server.{AutoTopicCreationManager, ClientMetricsManager, FetchManager, FetchSessionCacheShard, ForwardingManager, SimpleApiVersionManager}
 import org.apache.kafka.server.authorizer.{Action, AuthorizationResult, Authorizer}
-import org.apache.kafka.server.common.{FeatureVersion, FinalizedFeatures, GroupVersion, KRaftVersion, MetadataVersion, RequestLocal, ShareVersion, StreamsVersion, TransactionVersion}
+import org.apache.kafka.server.common.{FeatureVersion, FinalizedFeatures, GroupVersion, KRaftVersion, MetadataVersion, MirrorVersion, RequestLocal, ShareVersion, StreamsVersion, TransactionVersion}
 import org.apache.kafka.server.config.{QuotaConfig, ReplicationConfigs, ServerConfigs, ServerLogConfigs}
 import org.apache.kafka.server.logger.LoggingController
 import org.apache.kafka.server.metrics.{ClientMetricsTestUtils, KafkaYammerMetrics}
@@ -600,6 +600,27 @@ class KafkaApisTest extends Logging {
       ApiKeys.DESCRIBE_QUORUM,
       requestBuilder
     )
+  }
+
+  @Test
+  def testPauseMirrorTopicsDisabled(): Unit = {
+    metadataCache = mock(classOf[KRaftMetadataCache])
+    val request = buildRequest(new PauseMirrorTopicsRequest.Builder(
+      new PauseMirrorTopicsRequestData().setMirrorName("mirror-a"), true).build())
+    kafkaApis = createKafkaApis(featureVersions = Seq(MirrorVersion.MV_0))
+    kafkaApis.handle(request, RequestLocal.noCaching)
+    val response = verifyNoThrottling[PauseMirrorTopicsResponse](request)
+    assertEquals(Errors.UNSUPPORTED_VERSION.code(), response.data.errorCode())
+    assertEquals("Cluster Mirroring requires mirror.version >= 1.", response.data.errorMessage())
+    verifyNoInteractions(forwardingManager)
+  }
+
+  @Test
+  def testPauseMirrorTopicsForwarding(): Unit = {
+    metadataCache = mock(classOf[KRaftMetadataCache])
+    kafkaApis = createKafkaApis(featureVersions = Seq(MirrorVersion.MV_1))
+    testForwardableApi(kafkaApis, ApiKeys.PAUSE_MIRROR_TOPICS,
+      new PauseMirrorTopicsRequest.Builder(new PauseMirrorTopicsRequestData().setMirrorName("mirror-a"), true))
   }
 
   private def testKraftForwarding(
