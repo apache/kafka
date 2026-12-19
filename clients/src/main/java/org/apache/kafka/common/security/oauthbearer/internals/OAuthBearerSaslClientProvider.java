@@ -24,9 +24,10 @@ import java.security.Security;
 
 public final class OAuthBearerSaslClientProvider extends Provider {
     private static final long serialVersionUID = 1L;
+    public static final String NAME = "SASL/OAUTHBEARER Client Provider";
 
     private OAuthBearerSaslClientProvider() {
-        super("SASL/OAUTHBEARER Client Provider", "1.0", "SASL/OAUTHBEARER Client Provider for Kafka");
+        super(NAME, "1.0", "SASL/OAUTHBEARER Client Provider for Kafka");
         put("SaslClientFactory." + OAuthBearerLoginModule.OAUTHBEARER_MECHANISM,
                 OAuthBearerSaslClientFactory.class.getName());
     }
