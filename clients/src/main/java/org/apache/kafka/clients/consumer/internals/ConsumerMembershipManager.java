@@ -270,6 +270,15 @@ public class ConsumerMembershipManager extends AbstractMembershipManager<Consume
     }
 
     /**
+     * {@inheritDoc}
+     */
+    @Override
+    protected CompletableFuture<Void> signalPartitionsLostOnFenced(Set<TopicPartition> partitionsLost) {
+        markPendingRevocationToPauseFetching(partitionsLost);
+        return enqueueConsumerRebalanceListenerCallback(ON_PARTITIONS_LOST, partitionsLost);
+    }
+
+    /**
      * Release member assignment by calling the user defined callbacks for onPartitionsRevoked or
      * onPartitionsLost.
      * <ul>
@@ -473,6 +482,9 @@ public class ConsumerMembershipManager extends AbstractMembershipManager<Consume
      */
     public void applyAssignment(Set<TopicPartition> assignedPartitions, SortedSet<TopicPartition> addedPartitions) {
         subscriptions.assignFromSubscribedAwaitingCallback(assignedPartitions, addedPartitions);
+        if (state() == MemberState.FENCED) {
+            subscriptions.markPendingRevocation(assignedPartitions);
+        }
         notifyAssignmentChange(assignedPartitions);
     }
 

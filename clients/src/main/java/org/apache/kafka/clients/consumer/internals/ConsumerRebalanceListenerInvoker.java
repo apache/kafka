@@ -110,7 +110,7 @@ public class ConsumerRebalanceListenerInvoker {
         if (!lostPausedPartitions.isEmpty())
             log.info("The pause flag in partitions {} will be removed due to partition lost.", lostPausedPartitions);
 
-        if (subscriptions.hasRebalanceListener()) {
+        if (!lostPartitions.isEmpty() && subscriptions.hasRebalanceListener()) {
             try {
                 final long startMs = time.milliseconds();
                 subscriptions.onPartitionsLost(lostPartitions);
