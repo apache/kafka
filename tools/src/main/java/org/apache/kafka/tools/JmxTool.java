@@ -23,6 +23,7 @@ import org.apache.kafka.server.util.CommandLineUtils;
 
 import java.io.IOException;
 import java.net.MalformedURLException;
+import java.rmi.UnmarshalException;
 import java.text.DateFormat;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -30,6 +31,7 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -201,36 +203,26 @@ public class JmxTool {
                                                                       List<ObjectName> queries,
                                                                       Set<ObjectName> found) throws Exception {
         Map<ObjectName, Integer> result = new HashMap<>();
-        if (attributesInclude.isEmpty()) {
-            found.forEach(objectName -> {
-                try {
-                    MBeanInfo mBeanInfo = conn.getMBeanInfo(objectName);
-                    result.put(objectName, conn.getAttributes(objectName, attributesNames(mBeanInfo)).size());
-                } catch (Exception e) {
-                    throw new RuntimeException(e);
-                }
-            });
-        } else {
-            if (hasPatternQueries) {
-                found.forEach(objectName -> {
-                    try {
-                        MBeanInfo mBeanInfo = conn.getMBeanInfo(objectName);
-                        AttributeList attributes = conn.getAttributes(objectName, attributesNames(mBeanInfo));
-                        List<ObjectName> expectedAttributes = new ArrayList<>();
-                        attributes.asList().forEach(attribute -> {
-                            if (List.of(attributesInclude.get()).contains(attribute.getName())) {
-                                expectedAttributes.add(objectName);
-                            }
-                        });
-                        if (expectedAttributes.size() > 0) {
-                            result.put(objectName, expectedAttributes.size());
-                        }
-                    } catch (Exception e) {
-                        throw new RuntimeException(e);
+        for (Iterator<ObjectName> iterator = found.iterator(); iterator.hasNext(); ) {
+            ObjectName objectName = iterator.next();
+            try {
+                AttributeList attributes = readAttributes(conn, objectName);
+                if (attributesInclude.isEmpty()) {
+                    result.put(objectName, attributes.size());
+                } else if (hasPatternQueries) {
+                    List<String> included = List.of(attributesInclude.get());
+                    int matched = (int) attributes.asList().stream()
+                        .filter(attribute -> included.contains(attribute.getName()))
+                        .count();
+                    if (matched > 0) {
+                        result.put(objectName, matched);
                     }
-                });
-            } else {
-                found.forEach(objectName -> result.put(objectName, attributesInclude.get().length));
+                } else {
+                    result.put(objectName, attributesInclude.get().length);
+                }
+            } catch (UnmarshalException e) {
+                System.err.printf("Skipping MBean %s: %s%n", objectName, e.getMessage());
+                iterator.remove();
             }
         }
 
@@ -240,14 +232,16 @@ public class JmxTool {
         return result;
     }
 
+    private static AttributeList readAttributes(MBeanServerConnection conn, ObjectName objectName) throws Exception {
+        return conn.getAttributes(objectName, attributesNames(conn.getMBeanInfo(objectName)));
+    }
+
     private static Map<String, Object> queryAttributes(MBeanServerConnection conn,
                                                        Set<ObjectName> objectNames,
                                                        Optional<String[]> attributesInclude) throws Exception {
         Map<String, Object> result = new HashMap<>();
         for (ObjectName objectName : objectNames) {
-            MBeanInfo beanInfo = conn.getMBeanInfo(objectName);
-            AttributeList attributes = conn.getAttributes(objectName,
-                    Arrays.stream(beanInfo.getAttributes()).map(MBeanFeatureInfo::getName).toArray(String[]::new));
+            AttributeList attributes = readAttributes(conn, objectName);
             for (Attribute attribute : attributes.asList()) {
                 if (attributesInclude.isPresent()) {
                     if (List.of(attributesInclude.get()).contains(attribute.getName())) {
