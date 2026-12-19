@@ -244,7 +244,8 @@ The [Kafka Streams demo](/{version}/streams/quickstart) and the [app development
 Now that you reached the end of the quickstart, feel free to tear down the Kafka environment or continue playing around. 
 
   1. Stop the producer and consumer clients with `Ctrl-C`, if you haven't done so already. 
-  2. Stop the Kafka broker with `Ctrl-C`. 
+  2. If you started Kafka Connect in Step 6, press `Ctrl-C` in the terminal running `connect-standalone.sh` and wait for the worker to stop.
+  3. Stop the Kafka broker with `Ctrl-C`.
 
 
 
