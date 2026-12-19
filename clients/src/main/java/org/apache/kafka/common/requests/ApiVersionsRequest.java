@@ -142,23 +142,16 @@ public class ApiVersionsRequest extends AbstractRequest {
         return unsupportedRequestVersion != null;
     }
 
-    @SuppressWarnings({"NPathComplexity", "CyclomaticComplexity"})
     public boolean isValid() {
         if (version() >= 6) {
             // All the client framework information is optional, but if specified, it must match the pattern and not exceed 249 characters.
-            if (data.clientFrameworkName() != null &&
-                (data.clientFrameworkName().length() > MAX_FRAMEWORK_NAME_VERSION_ID_LENGTH ||
-                    !FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(data.clientFrameworkName()).matches())) {
+            if (!isFrameworkInformationValid(data.clientFrameworkName())) {
                 return false;
             }
-            if (data.clientFrameworkVersion() != null &&
-                (data.clientFrameworkVersion().length() > MAX_FRAMEWORK_NAME_VERSION_ID_LENGTH ||
-                    !FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(data.clientFrameworkVersion()).matches())) {
+            if (!isFrameworkInformationValid(data.clientFrameworkVersion())) {
                 return false;
             }
-            if (data.clientFrameworkId() != null &&
-                (data.clientFrameworkId().length() > MAX_FRAMEWORK_NAME_VERSION_ID_LENGTH ||
-                    !FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(data.clientFrameworkId()).matches())) {
+            if (!isFrameworkInformationValid(data.clientFrameworkId())) {
                 return false;
             }
         }
@@ -176,6 +169,12 @@ public class ApiVersionsRequest extends AbstractRequest {
         } else {
             return true;
         }
+    }
+
+    private boolean isFrameworkInformationValid(String frameworkInfo) {
+        return frameworkInfo == null ||
+            (frameworkInfo.length() <= MAX_FRAMEWORK_NAME_VERSION_ID_LENGTH &&
+                FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(frameworkInfo).matches());
     }
 
     @Override
