@@ -22,6 +22,8 @@ import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.errors.CorruptRecordException;
 import org.apache.kafka.common.errors.InvalidTimestampException;
 import org.apache.kafka.common.errors.UnsupportedForMessageFormatException;
+import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.record.internal.CompressionType;
 import org.apache.kafka.common.record.internal.ControlRecordType;
@@ -31,6 +33,7 @@ import org.apache.kafka.common.record.internal.EndTransactionMarker;
 import org.apache.kafka.common.record.internal.LegacyRecord;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.MemoryRecordsBuilder;
+import org.apache.kafka.common.record.internal.MutableRecordBatch;
 import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.record.internal.RecordVersion;
@@ -68,6 +71,7 @@ import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1685,6 +1689,104 @@ public class LogValidatorTest {
 
         assertInstanceOf(InvalidTimestampException.class, e.invalidException());
         assertEquals(LogValidator.MAX_RECORD_ERRORS_PER_BATCH, e.recordErrors().size());
+    }
+
+    // Uncompressed v2 records are validated in place if the target magic is v2, and converted otherwise.
+    // Each character of recordKinds is a record: V is valid, K has no key on a compacted topic, T has an
+    // out-of-range timestamp and B has both, in which case only the missing key is reported.
+    private static Stream<Arguments> uncompressedRecordErrors() {
+        return Stream.of(RecordBatch.MAGIC_VALUE_V2, RecordBatch.MAGIC_VALUE_V1).flatMap(toMagic ->
+            Stream.of("VKVVVV", "VBVVVV", "VTVVVV", "VKTVKV", "VKTVKT", "KKVKK").map(kinds -> Arguments.of(toMagic, kinds)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("uncompressedRecordErrors")
+    public void testUncompressedRecordErrors(byte toMagic, String recordKinds) {
+        MockTime mockTime = new MockTime(1_700_000_000_000L, 0L);
+        MemoryRecords records = createRecordsOfKinds(RecordBatch.MAGIC_VALUE_V2, recordKinds, false, mockTime.milliseconds());
+        LogValidator validator = new LogValidator(records, topicPartition, mockTime, CompressionType.NONE, Compression.NONE,
+            true, toMagic, TimestampType.CREATE_TIME, 5000L, 5000L, RecordBatch.NO_PARTITION_LEADER_EPOCH,
+            AppendOrigin.CLIENT);
+        PrimitiveRef.LongRef offsetCounter = PrimitiveRef.ofLong(1000L);
+
+        RecordValidationException e = assertThrows(RecordValidationException.class,
+            () -> validator.validateMessagesAndAssignOffsets(
+                offsetCounter, metricsRecorder, RequestLocal.withThreadConfinedCaching().bufferSupplier()));
+
+        List<Integer> invalidIndexes = IntStream.range(0, recordKinds.length())
+            .filter(i -> recordKinds.charAt(i) != 'V').boxed().toList();
+        List<Integer> reportedIndexes = invalidIndexes.subList(0,
+            Math.min(invalidIndexes.size(), LogValidator.MAX_RECORD_ERRORS_PER_BATCH));
+        assertEquals(reportedIndexes, e.recordErrors().stream().map(error -> error.batchIndex).toList());
+        for (int i = 0; i < reportedIndexes.size(); i++) {
+            String message = e.recordErrors().get(i).message;
+            if (recordKinds.charAt(reportedIndexes.get(i)) == 'T')
+                assertTrue(message.contains("is out of range"), message);
+            else
+                assertTrue(message.contains("Compacted topic cannot accept message without key"), message);
+        }
+        if (reportedIndexes.stream().anyMatch(i -> recordKinds.charAt(i) == 'T'))
+            assertInstanceOf(InvalidTimestampException.class, e.invalidException());
+        else
+            assertInstanceOf(InvalidRecordException.class, e.invalidException());
+
+        // Validation in place counts offsets up to the record reaching the error cap, while
+        // conversion only counts the records appended before the first error.
+        long countedRecords;
+        if (toMagic == RecordBatch.MAGIC_VALUE_V2)
+            countedRecords = invalidIndexes.size() >= LogValidator.MAX_RECORD_ERRORS_PER_BATCH
+                ? invalidIndexes.get(LogValidator.MAX_RECORD_ERRORS_PER_BATCH - 1) : recordKinds.length();
+        else
+            countedRecords = invalidIndexes.get(0);
+        assertEquals(1000L + countedRecords, offsetCounter.value);
+    }
+
+    // In place for v2 to v2, and conversions for v1 to v2 and v2 to v1
+    @ParameterizedTest
+    @CsvSource({"2,2", "1,2", "2,1"})
+    public void testUncompressedValidRecords(byte sourceMagic, byte toMagic) {
+        boolean inPlace = sourceMagic == toMagic;
+        MockTime mockTime = new MockTime(1_700_000_000_000L, 0L);
+        MemoryRecords records = createRecordsOfKinds(sourceMagic, "VVVVVV", inPlace, mockTime.milliseconds());
+        LogValidator validator = new LogValidator(records, topicPartition, mockTime, CompressionType.NONE, Compression.NONE,
+            true, toMagic, TimestampType.CREATE_TIME, 5000L, 5000L, 5, AppendOrigin.CLIENT);
+        PrimitiveRef.LongRef offsetCounter = PrimitiveRef.ofLong(1000L);
+
+        ValidationResult result = validator.validateMessagesAndAssignOffsets(
+            offsetCounter, metricsRecorder, RequestLocal.withThreadConfinedCaching().bufferSupplier());
+
+        assertEquals(1006L, offsetCounter.value);
+        assertEquals(!inPlace, result.messageSizeMaybeChanged());
+        List<Record> validatedRecords = new ArrayList<>();
+        for (MutableRecordBatch batch : result.validatedRecords().batches()) {
+            assertEquals(toMagic, batch.magic());
+            assertTrue(batch.isValid());
+            if (toMagic == RecordBatch.MAGIC_VALUE_V2)
+                assertEquals(5, batch.partitionLeaderEpoch());
+            validatedRecords.addAll(TestUtils.records(batch));
+        }
+        assertEquals(6, validatedRecords.size());
+        for (int i = 0; i < validatedRecords.size(); i++) {
+            Record record = validatedRecords.get(i);
+            assertEquals(1000L + i, record.offset());
+            assertEquals(ByteBuffer.wrap(("k" + i).getBytes()), record.key());
+            assertEquals(ByteBuffer.wrap(("v" + i).getBytes()), record.value());
+            Header[] expectedHeaders = inPlace ? new Header[]{new RecordHeader("h", ("h" + i).getBytes())} : Record.EMPTY_HEADERS;
+            assertArrayEquals(expectedHeaders, record.headers());
+        }
+    }
+
+    private static MemoryRecords createRecordsOfKinds(byte magic, String recordKinds, boolean withHeaders, long now) {
+        MemoryRecordsBuilder builder = MemoryRecords.builder(ByteBuffer.allocate(1024), magic, Compression.NONE,
+            TimestampType.CREATE_TIME, 0L);
+        for (int i = 0; i < recordKinds.length(); i++) {
+            char kind = recordKinds.charAt(i);
+            byte[] key = kind == 'K' || kind == 'B' ? null : ("k" + i).getBytes();
+            long timestamp = kind == 'T' || kind == 'B' ? now - 60_000L : now;
+            Header[] headers = withHeaders ? new Header[]{new RecordHeader("h", ("h" + i).getBytes())} : Record.EMPTY_HEADERS;
+            builder.appendWithOffset(i, timestamp, key, ("v" + i).getBytes(), headers);
+        }
+        return builder.build();
     }
 
     @Test
