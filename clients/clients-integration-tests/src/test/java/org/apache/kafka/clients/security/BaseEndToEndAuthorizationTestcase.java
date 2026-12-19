@@ -17,6 +17,7 @@
 package org.apache.kafka.clients.security;
 
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.GroupProtocol;
@@ -77,6 +78,13 @@ public final class BaseEndToEndAuthorizationTestcase {
     private static final TopicPartition TP = new TopicPartition(TOPIC_NAME, 0);
 
     private BaseEndToEndAuthorizationTestcase() {
+    }
+
+    public static void createTopicAsSuperuser(EndToEndAuthorizationTestContext context) throws Exception {
+        try (Admin admin = context.superuserAdmin()) {
+            admin.createTopics(List.of(new NewTopic(TOPIC_NAME, 1, (short) BROKER_COUNT))).all().get();
+        }
+        context.cluster().waitTopicCreation(TOPIC_NAME, 1);
     }
 
     private static void createAcls(EndToEndAuthorizationTestContext context, List<AclBinding> bindings) throws Exception {

@@ -198,13 +198,13 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
                     );
                 }
                 if (clusterTestKit.sslManager() != null) {
-                    props.putAll(clusterTestKit.sslManager().createClientSslConfig());
+                    clusterTestKit.sslManager().createClientSslConfig().forEach(props::putIfAbsent);
                     props.put(SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG, "");
                 }
             } else if (config().brokerSecurityProtocol() == SecurityProtocol.SSL) {
                 props.putIfAbsent(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, SecurityProtocol.SSL.name);
                 if (clusterTestKit.sslManager() != null) {
-                    props.putAll(clusterTestKit.sslManager().createClientSslConfig());
+                    clusterTestKit.sslManager().createClientSslConfig().forEach(props::putIfAbsent);
                     props.put(SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG, "");
                 }
             }
