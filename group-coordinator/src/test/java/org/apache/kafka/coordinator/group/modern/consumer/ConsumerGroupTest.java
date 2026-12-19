@@ -1485,6 +1485,34 @@ public class ConsumerGroupTest {
     }
 
     @Test
+    public void testAllMembersReconciledExcept() {
+        ConsumerGroup consumerGroup = createConsumerGroup("foo");
+        consumerGroup.setGroupEpoch(3);
+        consumerGroup.setTargetAssignmentMetadata(3, 12345L);
+        ConsumerGroupMember member1 = member("member1", MemberState.STABLE, 3);
+        ConsumerGroupMember member2 = member("member2", MemberState.STABLE, 3);
+        consumerGroup.updateMember(member1);
+        consumerGroup.updateMember(member2);
+
+        assertTrue(consumerGroup.allMembersReconciledExcept(member1));
+        assertTrue(consumerGroup.allMembersReconciledExcept(member2));
+
+        // Member 2 is at the target assignment epoch but it is not stable.
+        member2 = member("member2", MemberState.UNRELEASED_PARTITIONS, 3);
+        consumerGroup.updateMember(member2);
+
+        assertFalse(consumerGroup.allMembersReconciledExcept(member1));
+        assertTrue(consumerGroup.allMembersReconciledExcept(member2));
+
+        // Member 2 is stable but it is not at the target assignment epoch.
+        member2 = member("member2", MemberState.STABLE, 2);
+        consumerGroup.updateMember(member2);
+
+        assertFalse(consumerGroup.allMembersReconciledExcept(member1));
+        assertTrue(consumerGroup.allMembersReconciledExcept(member2));
+    }
+
+    @Test
     public void testSubscribedRegularExpressionCount() {
         ConsumerGroup consumerGroup = createConsumerGroup("foo");
 
