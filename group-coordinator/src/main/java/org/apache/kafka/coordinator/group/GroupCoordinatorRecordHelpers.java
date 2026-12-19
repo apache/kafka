@@ -151,13 +151,32 @@ public class GroupCoordinatorRecordHelpers {
         int newGroupEpoch,
         long metadataHash
     ) {
+        return newConsumerGroupEpochRecord(groupId, newGroupEpoch, metadataHash, -1L);
+    }
+
+    /**
+     * Creates a ConsumerGroupMetadata record.
+     *
+     * @param groupId               The consumer group id.
+     * @param newGroupEpoch         The consumer group epoch.
+     * @param metadataHash          The consumer group metadata hash.
+     * @param emptyStateTimestamp   The time at which the group became empty, or -1 if it is not empty.
+     * @return The record.
+     */
+    public static CoordinatorRecord newConsumerGroupEpochRecord(
+        String groupId,
+        int newGroupEpoch,
+        long metadataHash,
+        long emptyStateTimestamp
+    ) {
         return CoordinatorRecord.record(
             new ConsumerGroupMetadataKey()
                 .setGroupId(groupId),
             new ApiMessageAndVersion(
                 new ConsumerGroupMetadataValue()
                     .setEpoch(newGroupEpoch)
-                    .setMetadataHash(metadataHash),
+                    .setMetadataHash(metadataHash)
+                    .setEmptyStateTimestamp(emptyStateTimestamp),
                 (short) 0
             )
         );

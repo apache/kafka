@@ -28,6 +28,12 @@
     // It indicates that the group should be rebalanced.
     { "name": "MetadataHash", "versions": "0+", "type": "int64",
       "default": 0, "taggedVersions": "0+", "tag": 0,
-      "about": "The hash of all topics in the group." }
+      "about": "The hash of all topics in the group." },
+    // The EmptyStateTimestamp is added in 4.5 (KAFKA-21851). It's set when the
+    // last member leaves, so the offsets retention of an empty group starts then,
+    // as for classic groups.
+    { "name": "EmptyStateTimestamp", "versions": "0+", "type": "int64",
+      "default": -1, "taggedVersions": "0+", "tag": 1,
+      "about": "The time at which the group became empty, or -1 if it is not empty." }
   ]
 }

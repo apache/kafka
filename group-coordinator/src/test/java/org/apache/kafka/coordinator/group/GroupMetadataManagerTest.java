@@ -209,6 +209,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -1445,7 +1447,7 @@ public class GroupMetadataManagerTest {
             GroupCoordinatorRecordHelpers.newConsumerGroupCurrentAssignmentTombstoneRecord(groupId, memberId),
             GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentTombstoneRecord(groupId, memberId),
             GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionTombstoneRecord(groupId, memberId),
-            GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 3, 0),
+            GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 3, 0, context.time.milliseconds()),
             GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentMetadataRecord(groupId, 3, 0L)
         );
         assertRecordsEquals(expectedRecords, result.records());
@@ -5783,6 +5785,107 @@ public class GroupMetadataManagerTest {
     }
 
     @Test
+    public void testCleanupExpiredOffsetsOfConsumerGroupAfterItBecomesEmpty() {
+        String groupId = "group-id";
+        String memberId = Uuid.randomUuid().toString();
+        Uuid fooTopicId = Uuid.randomUuid();
+        MockPartitionAssignor assignor = new MockPartitionAssignor("range");
+        GroupMetadataManagerTestContext groupContext = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNORS_CONFIG, List.of(assignor))
+            .withMetadataImage(new KRaftCoordinatorMetadataImage(new MetadataImageBuilder()
+                .addTopic(fooTopicId, "foo", 1)
+                .addRacks()
+                .build()))
+            .build();
+        OffsetMetadataManager offsetMetadataManager = new OffsetMetadataManager.Builder()
+            .withTime(groupContext.time)
+            .withLogContext(new LogContext())
+            .withSnapshotRegistry(groupContext.snapshotRegistry)
+            .withGroupMetadataManager(groupContext.groupMetadataManager)
+            .withGroupCoordinatorConfig(GroupCoordinatorConfigTest.createGroupCoordinatorConfig(4096, 60000L, 1))
+            .withGroupCoordinatorMetricsShard(groupContext.metrics)
+            .build();
+        assignor.prepareGroupAssignment(new GroupAssignment(
+            Map.of(memberId, new MemberAssignmentImpl(mkAssignment(mkTopicAssignment(fooTopicId, 0))))
+        ));
+
+        // An offset committed longer ago than the one minute retention.
+        CoordinatorRecord commit = GroupCoordinatorRecordHelpers.newOffsetCommitRecord(groupId, "foo", 0,
+            new OffsetAndMetadata(100L, OptionalInt.of(0), "", groupContext.time.milliseconds(), OptionalLong.empty(), Uuid.ZERO_UUID));
+        offsetMetadataManager.replay(groupContext.lastWrittenOffset, RecordBatch.NO_PRODUCER_ID,
+            (OffsetCommitKey) commit.key(), (OffsetCommitValue) commit.value().message());
+        groupContext.sleep(120_000);
+
+        // A member joins and leaves, so the group becomes empty now.
+        groupContext.consumerGroupHeartbeat(
+            new ConsumerGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId)
+                .setMemberEpoch(0)
+                .setRebalanceTimeoutMs(90000)
+                .setSubscribedTopicNames(List.of("foo"))
+                .setTopicPartitions(List.of()));
+        groupContext.consumerGroupHeartbeat(
+            new ConsumerGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId)
+                .setMemberEpoch(LEAVE_GROUP_MEMBER_EPOCH));
+        assertEquals(ConsumerGroup.ConsumerGroupState.EMPTY, groupContext.consumerGroupState(groupId));
+
+        // The retention starts when the group became empty, so the offset is kept.
+        List<CoordinatorRecord> records = new ArrayList<>();
+        assertFalse(offsetMetadataManager.cleanupExpiredOffsets(groupId, records));
+        assertEquals(List.of(), records);
+
+        // A member joins and leaves again later, so the retention starts again from the second time.
+        groupContext.sleep(30_000);
+        groupContext.consumerGroupHeartbeat(
+            new ConsumerGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId)
+                .setMemberEpoch(0)
+                .setRebalanceTimeoutMs(90000)
+                .setSubscribedTopicNames(List.of("foo"))
+                .setTopicPartitions(List.of()));
+        groupContext.consumerGroupHeartbeat(
+            new ConsumerGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId)
+                .setMemberEpoch(LEAVE_GROUP_MEMBER_EPOCH));
+        assertEquals(ConsumerGroup.ConsumerGroupState.EMPTY, groupContext.consumerGroupState(groupId));
+        groupContext.sleep(40_000);
+        assertFalse(offsetMetadataManager.cleanupExpiredOffsets(groupId, records));
+        assertEquals(List.of(), records);
+
+        // The offset expires once the retention has passed since the group became empty.
+        groupContext.sleep(20_000);
+        assertTrue(offsetMetadataManager.cleanupExpiredOffsets(groupId, records));
+        assertEquals(List.of(GroupCoordinatorRecordHelpers.newOffsetCommitTombstoneRecord(groupId, "foo", 0)), records);
+    }
+
+    @Test
+    public void testReplayConsumerGroupMetadataRestoresEmptyStateTimestamp() {
+        String groupId = "group-id";
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder().build();
+        OffsetAndMetadata offset = new OffsetAndMetadata(100L, OptionalInt.empty(), "", 1000L, OptionalLong.empty(), Uuid.ZERO_UUID);
+
+        // A coordinator that loads an empty group gets the time it became empty from the record.
+        GroupCoordinatorRecordSerde serde = new GroupCoordinatorRecordSerde();
+        CoordinatorRecord record = GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 10, 0, 5000L);
+        context.replay(serde.deserialize(ByteBuffer.wrap(serde.serializeKey(record)), ByteBuffer.wrap(serde.serializeValue(record))));
+        OffsetExpirationConditionImpl condition = (OffsetExpirationConditionImpl)
+            context.groupMetadataManager.consumerGroup(groupId).offsetExpirationCondition().get();
+        assertEquals(5000L, condition.baseTimestamp().apply(offset));
+
+        // A record written before the field existed falls back to the commit timestamp.
+        context.replay(GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 11, 0));
+        condition = (OffsetExpirationConditionImpl)
+            context.groupMetadataManager.consumerGroup(groupId).offsetExpirationCondition().get();
+        assertEquals(1000L, condition.baseTimestamp().apply(offset));
+    }
+
+    @Test
     public void testSessionTimeoutLifecycle() {
         String groupId = "fooup";
         // Use a static member id as it makes the test easier.
@@ -5910,7 +6013,7 @@ public class GroupMetadataManagerTest {
                         GroupCoordinatorRecordHelpers.newConsumerGroupCurrentAssignmentTombstoneRecord(groupId, memberId),
                         GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentTombstoneRecord(groupId, memberId),
                         GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionTombstoneRecord(groupId, memberId),
-                        GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 3, 0),
+                        GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 3, 0, context.time.milliseconds()),
                         GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentMetadataRecord(groupId, 3, 0L)
                     )
                 )
@@ -5976,7 +6079,7 @@ public class GroupMetadataManagerTest {
                             GroupCoordinatorRecordHelpers.newConsumerGroupCurrentAssignmentTombstoneRecord(groupId, memberId),
                             GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentTombstoneRecord(groupId, memberId),
                             GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionTombstoneRecord(groupId, memberId),
-                            GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 11, 0),
+                            GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 11, 0, context.time.milliseconds()),
                             GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentMetadataRecord(groupId, 11, 0L)
                         )
                     )
@@ -6185,7 +6288,7 @@ public class GroupMetadataManagerTest {
                         GroupCoordinatorRecordHelpers.newConsumerGroupCurrentAssignmentTombstoneRecord(groupId, memberId),
                         GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentTombstoneRecord(groupId, memberId),
                         GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionTombstoneRecord(groupId, memberId),
-                        GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 3, 0),
+                        GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 3, 0, context.time.milliseconds()),
                         GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentMetadataRecord(groupId, 3, 0L)
                     )
                 )
@@ -21703,7 +21806,7 @@ public class GroupMetadataManagerTest {
                 GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionTombstoneRecord(groupId, memberId),
 
                 // The group epoch is bumped.
-                GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 11, 0),
+                GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 11, 0, context.time.milliseconds()),
                 GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentMetadataRecord(groupId, 11, 0L)
             ),
             timeout.result().records()
@@ -21770,7 +21873,7 @@ public class GroupMetadataManagerTest {
                 GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionTombstoneRecord(groupId, memberId),
 
                 // The group epoch is bumped.
-                GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 11, 0),
+                GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 11, 0, context.time.milliseconds()),
                 GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentMetadataRecord(groupId, 11, 0L)
             ),
             timeout.result().records()
@@ -21981,7 +22084,7 @@ public class GroupMetadataManagerTest {
                 GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionTombstoneRecord(groupId, memberId3)
             ),
             // Bump the group epoch.
-            List.of(GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 11, 0)),
+            List.of(GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 11, 0, context.time.milliseconds())),
             List.of(GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentMetadataRecord(groupId, 11, 0L))
         );
         assertUnorderedRecordsEquals(expectedRecords, leaveResult.records());
@@ -34039,7 +34142,7 @@ public class GroupMetadataManagerTest {
                         GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentTombstoneRecord(groupId, memberId2),
                         GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionTombstoneRecord(groupId, memberId2),
                         GroupCoordinatorRecordHelpers.newConsumerGroupRegularExpressionTombstone(groupId, "bar*"),
-                        GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 12, 0),
+                        GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 12, 0, context.time.milliseconds()),
                         GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentMetadataRecord(groupId, 12, 0L)
                     )
                 )
@@ -38444,7 +38547,7 @@ public class GroupMetadataManagerTest {
                 GroupCoordinatorRecordHelpers.newConsumerGroupCurrentAssignmentTombstoneRecord(groupId, memberId),
                 GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentTombstoneRecord(groupId, memberId),
                 GroupCoordinatorRecordHelpers.newConsumerGroupMemberSubscriptionTombstoneRecord(groupId, memberId),
-                GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 3, 0),
+                GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 3, 0, context.time.milliseconds()),
                 GroupCoordinatorRecordHelpers.newConsumerGroupTargetAssignmentMetadataRecord(groupId, 3, 0L)
             ),
             result.records()
