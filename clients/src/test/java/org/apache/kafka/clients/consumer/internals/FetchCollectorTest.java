@@ -869,6 +869,7 @@ public class FetchCollectorTest {
                 Errors.OFFSET_OUT_OF_RANGE,
                 Errors.TOPIC_AUTHORIZATION_FAILED,
                 Errors.UNKNOWN_LEADER_EPOCH,
+                Errors.REQUEST_TIMED_OUT,
                 Errors.UNKNOWN_SERVER_ERROR,
                 Errors.CORRUPT_MESSAGE
         ));

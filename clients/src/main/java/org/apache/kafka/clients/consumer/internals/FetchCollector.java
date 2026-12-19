@@ -370,6 +370,9 @@ public class FetchCollector<K, V> {
             throw new TopicAuthorizationException(Collections.singleton(tp.topic()));
         } else if (error == Errors.UNKNOWN_LEADER_EPOCH) {
             log.debug("Received unknown leader epoch error in fetch for partition {}", tp);
+        } else if (error == Errors.REQUEST_TIMED_OUT) {
+            // Keep the fetch position unchanged so the next fetch can retry this partition.
+            log.debug("Fetch timed out at offset {} for partition {}", fetchOffset, tp);
         } else if (error == Errors.UNKNOWN_SERVER_ERROR) {
             log.warn("Unknown server error while fetching offset {} for topic-partition {}",
                     fetchOffset, tp);
