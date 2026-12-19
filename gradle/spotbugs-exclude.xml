@@ -517,7 +517,7 @@ For a detailed description of spotbugs bug categories, see https://spotbugs.read
     </Match>
 
     <Match>
-        <!-- New warning type added when we upgraded from spotbugs 4.8.6 to 4.9.4.
+        <!-- New warning type added when we upgraded from spotbugs 4.8.6 to 4.10.5.
         These are possibly real bugs, and have not been evaluated, they were just bulk excluded to unblock upgrading Spotbugs.
          -->
         <Or>
@@ -546,6 +546,9 @@ For a detailed description of spotbugs bug categories, see https://spotbugs.read
             <Class name="kafka.server.KafkaApis"/>
             <Class name="kafka.server.metadata.KRaftMetadataCache"/>
             <Class name="org.apache.kafka.streams.processor.internals.InternalTopologyBuilder"/>
+            <Class name="org.apache.kafka.storage.internals.log.TransactionIndex$1"/>
+            <Class name="org.apache.kafka.streams.state.internals.CachingWindowStore$CacheIteratorWrapper"/>
+            <Class name="org.apache.kafka.streams.state.internals.TimeOrderedCachingWindowStore$CacheIteratorWrapper"/>
         </Or>
         <Bug pattern="AT_NONATOMIC_OPERATIONS_ON_SHARED_VARIABLE"/>
     </Match>
@@ -558,7 +561,7 @@ For a detailed description of spotbugs bug categories, see https://spotbugs.read
     </Match>
 
     <Match>
-        <!-- New warning type added when we upgraded from spotbugs 4.8.6 to 4.9.4.
+        <!-- New warning type added when we upgraded from spotbugs 4.8.6 to 4.10.5.
         These are possibly real bugs, and have not been evaluated, they were just bulk excluded to unblock upgrading Spotbugs.
          -->
         <Or>
@@ -593,6 +596,12 @@ For a detailed description of spotbugs bug categories, see https://spotbugs.read
             <Class name="org.apache.kafka.streams.state.internals.AbstractRocksDBSegmentedBytesStore"/>
             <Class name="org.apache.kafka.streams.state.internals.InMemorySessionStore"/>
             <Class name="org.apache.kafka.streams.state.internals.InMemoryWindowStore"/>
+            <Class name="org.apache.kafka.clients.admin.KafkaAdminClient$Call"/>
+            <Class name="org.apache.kafka.clients.producer.internals.TransactionManager$AddPartitionsToTxnHandler"/>
+            <Class name="org.apache.kafka.common.security.authenticator.SaslClientAuthenticator$ReauthInfo"/>
+            <Class name="org.apache.kafka.connect.runtime.ExactlyOnceWorkerSourceTask$2"/>
+            <Class name="org.apache.kafka.server.log.remote.storage.RemoteLogManager$RLMExpirationTask$RemoteLogRetentionHandler"/>
+            <Class name="org.apache.kafka.streams.processor.internals.DefaultStateUpdater"/>
         </Or>
         <Bug pattern="AT_NONATOMIC_64BIT_PRIMITIVE"/>
     </Match>
@@ -605,7 +614,7 @@ For a detailed description of spotbugs bug categories, see https://spotbugs.read
     </Match>
 
     <Match>
-        <!-- New warning type added when we upgraded from spotbugs 4.8.6 to 4.9.4.
+        <!-- New warning type added when we upgraded from spotbugs 4.8.6 to 4.10.5.
         These are possibly real bugs, and have not been evaluated, they were just bulk excluded to unblock upgrading Spotbugs.
          -->
         <Or>
@@ -673,6 +682,19 @@ For a detailed description of spotbugs bug categories, see https://spotbugs.read
             <Class name="org.apache.kafka.trogdor.coordinator.NodeManager$NodeHeartbeat"/>
             <Class name="org.apache.kafka.connect.runtime.distributed.DistributedHerder$RebalanceListener"/>
             <Class name="org.apache.kafka.streams.processor.internals.StreamThread"/>
+            <Class name="org.apache.kafka.clients.admin.KafkaAdminClient$5"/>
+            <Class name="org.apache.kafka.clients.admin.KafkaAdminClient$8"/>
+            <Class name="org.apache.kafka.clients.admin.KafkaAdminClient$Call"/>
+            <Class name="org.apache.kafka.common.network.Selector$DelayedAuthenticationFailureClose"/>
+            <Class name="org.apache.kafka.connect.runtime.ExactlyOnceWorkerSourceTask$3"/>
+            <Class name="org.apache.kafka.connect.runtime.WorkerSinkTask$HandleRebalance"/>
+            <Class name="org.apache.kafka.controller.QuorumController$1"/>
+            <Class name="org.apache.kafka.server.BrokerLifecycleManager"/>
+            <Class name="org.apache.kafka.server.BrokerLifecycleManager$BrokerHeartbeatResponseEvent"/>
+            <Class name="org.apache.kafka.server.BrokerLifecycleManager$BrokerRegistrationResponseEvent"/>
+            <Class name="org.apache.kafka.server.BrokerLifecycleManager$CommunicationEvent"/>
+            <Class name="org.apache.kafka.server.BrokerLifecycleManager$ResendBrokerRegistrationEvent"/>
+            <Class name="org.apache.kafka.server.BrokerLifecycleManager$SetReadyToUnfenceEvent"/>
         </Or>
         <Bug pattern="AT_STALE_THREAD_WRITE_OF_PRIMITIVE"/>
     </Match>
@@ -732,6 +754,34 @@ For a detailed description of spotbugs bug categories, see https://spotbugs.read
             <Field name="lastMetadataUpdateMs"/>
         </Or>
         <Bug pattern="AT_NONATOMIC_64BIT_PRIMITIVE"/>
+    </Match>
+
+    <Match>
+        <!-- New detector FindImproperSynchronization added in spotbugs 4.10.0 (SEI CERT LCK00-J, LCK04-J).
+            Kafka intentionally synchronizes on 'this' and on objects visible to other classes in many places.
+            USO_UNSAFE_METHOD_SYNCHRONIZATION: Synchronized method uses the class' accessible intrinsic lock
+            USO_UNSAFE_STATIC_METHOD_SYNCHRONIZATION: Static synchronized method uses the class' exposed intrinsic lock
+            USO_UNSAFE_OBJECT_SYNCHRONIZATION: The lock used for synchronization is visible from the outside
+            USO_UNSAFE_ACCESSIBLE_OBJECT_SYNCHRONIZATION: The lock used for synchronization is made accessible -->
+        <Bug pattern="USO_UNSAFE_METHOD_SYNCHRONIZATION,USO_UNSAFE_STATIC_METHOD_SYNCHRONIZATION,USO_UNSAFE_OBJECT_SYNCHRONIZATION,USO_UNSAFE_ACCESSIBLE_OBJECT_SYNCHRONIZATION"/>
+    </Match>
+
+    <Match>
+        <!-- Path.getFileName() only returns null for a path with zero elements (e.g. a root directory);
+            the paths here come from directory listings, so they always have a file name. -->
+        <Or>
+            <Class name="org.apache.kafka.common.config.provider.DirectoryConfigProvider"/>
+            <Class name="org.apache.kafka.storage.internals.log.ProducerStateManager"/>
+            <Class name="org.apache.kafka.storage.internals.log.RemoteIndexCache"/>
+        </Or>
+        <Bug pattern="NP_NULL_ON_SOME_PATH_FROM_RETURN_VALUE"/>
+    </Match>
+
+    <Match>
+        <!-- A null entry in partition.assignment.strategy already fails config validation (ConfigDef.ValidList calls
+            Set.copyOf, which rejects null elements) before getAssignorInstances is called. -->
+        <Class name="org.apache.kafka.clients.consumer.ConsumerPartitionAssignor"/>
+        <Bug pattern="NP_NULL_ON_SOME_PATH"/>
     </Match>
 
 </FindBugsFilter>
