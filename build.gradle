@@ -14,6 +14,7 @@
 // limitations under the License.
 
 import org.eclipse.jgit.api.Git
+import org.eclipse.jgit.util.FS
 import org.gradle.api.artifacts.FileCollectionDependency
 import java.nio.charset.StandardCharsets
 
@@ -109,6 +110,10 @@ ext {
     throw new GradleException("Unexpected value for scalaOptimizerMode property. Expected one of $scalaOptimizerValues, but received: $userScalaOptimizerMode")
 
   generatedDocsDir = new File("${project.rootDir}/docs/generated")
+  // JGit locates the system-wide gitconfig by running `git --version` and `git config --system ...`, which Gradle
+  // reports as starting an external process at configuration time. The system config is not needed to resolve HEAD
+  // or to list untracked files, so tell JGit there is none and avoid spawning git.
+  FS.DETECTED.setGitSystemConfig(null)
   repo = file("$rootDir/.git").isDirectory() ? Git.open(project.getRootDir()) : null
 
   commitId = determineCommitId()
