@@ -47,6 +47,10 @@ import org.apache.kafka.common.errors.UnknownServerException;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.common.internals.ClusterResourceListeners;
+import org.apache.kafka.common.message.DescribeShareGroupOffsetsResponseData;
+import org.apache.kafka.common.message.DescribeShareGroupOffsetsResponseData.DescribeShareGroupOffsetsResponseGroup;
+import org.apache.kafka.common.message.DescribeShareGroupOffsetsResponseData.DescribeShareGroupOffsetsResponsePartition;
+import org.apache.kafka.common.message.DescribeShareGroupOffsetsResponseData.DescribeShareGroupOffsetsResponseTopic;
 import org.apache.kafka.common.message.RequestHeaderData;
 import org.apache.kafka.common.message.ShareAcknowledgeResponseData;
 import org.apache.kafka.common.message.ShareFetchRequestData;
@@ -63,6 +67,9 @@ import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.record.internal.Records;
 import org.apache.kafka.common.record.internal.SimpleRecord;
+import org.apache.kafka.common.requests.AbstractResponse;
+import org.apache.kafka.common.requests.DescribeShareGroupOffsetsRequest;
+import org.apache.kafka.common.requests.DescribeShareGroupOffsetsResponse;
 import org.apache.kafka.common.requests.MetadataResponse;
 import org.apache.kafka.common.requests.RequestHeader;
 import org.apache.kafka.common.requests.RequestTestUtils;
@@ -132,6 +139,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @SuppressWarnings({"ClassDataAbstractionCoupling", "ClassFanOutComplexity", "JavaNCSS"})
 public class ShareConsumeRequestManagerTest {
@@ -3969,6 +3977,125 @@ public class ShareConsumeRequestManagerTest {
         assertFalse(shareConsumeRequestManager.hasCompletedFetches());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testRecordLimitSkipsPartitionsWithNoLagAndKeepsTheOriginalRotation(boolean lookupFails) {
+        LogContext logContext = new LogContext();
+        buildDependencies(new MetricConfig(), new ShareSubscriptionState(logContext), logContext);
+        TopicPartition tp2 = new TopicPartition(topicName, 2);
+        TopicPartition tp3 = new TopicPartition(topicName, 3);
+        TopicIdPartition tip2 = new TopicIdPartition(topicId, tp2);
+        subscriptions.subscribe(Set.of(topicName));
+        subscriptions.assignFromSubscribed(new LinkedHashSet<>(List.of(tp0, tp1, tp2, tp3)));
+        client.updateMetadata(RequestTestUtils.metadataUpdateWithIds(2, Map.of(topicName, 4),
+            tp -> validLeaderEpoch, topicIds, false));
+        Node node0 = metadata.fetch().leaderFor(tp0);
+        Node node1 = metadata.fetch().leaderFor(tp1);
+        assertEquals(node0, metadata.fetch().leaderFor(tp2));
+        assertEquals(node1, metadata.fetch().leaderFor(tp3));
+
+        CoordinatorRequestManager coordinatorManager = mock(CoordinatorRequestManager.class);
+        when(coordinatorManager.coordinator()).thenReturn(Optional.of(node0));
+        int maxWaitMs = 500;
+        ShareFetchConfig config = new ShareFetchConfig(1, 1024, maxWaitMs, 10, 10, true,
+            CommonClientConfigs.DEFAULT_CLIENT_RACK, IsolationLevel.READ_UNCOMMITTED, ShareAcquireMode.RECORD_LIMIT);
+        try (var manager = new ShareConsumeRequestManager(time, logContext, groupId, metadata, subscriptions, config,
+                new ShareFetchBuffer(logContext), mock(ShareAcknowledgementEventHandler.class), metricsManager,
+                retryBackoffMs, 1000, Optional.of(coordinatorManager))) {
+            manager.onMemberEpochUpdated(Optional.empty(), Uuid.randomUuid().toString());
+            manager.fetch(Map.of());
+
+            var first = manager.poll(time.milliseconds()).unsentRequests;
+            assertEquals(node0, fullShareFetch(first).node().orElseThrow());
+            var lagLookup = first.stream().filter(request ->
+                request.requestBuilder() instanceof DescribeShareGroupOffsetsRequest.Builder).findFirst().orElseThrow();
+            var lagBuilder = (DescribeShareGroupOffsetsRequest.Builder) lagLookup.requestBuilder();
+            assertEquals(Optional.of(node0), lagLookup.node());
+            var lagGroup = lagBuilder.build(lagBuilder.latestAllowedVersion()).groups().get(0);
+            assertEquals(groupId, lagGroup.groupId());
+            assertEquals(List.of(0, 1, 2, 3), lagGroup.topics().get(0).partitions());
+            completeRequest(lagLookup, lagResponse(100, 1, 0, 0));
+            var emptyResponse = ShareFetchResponse.of(Errors.NONE, 0, new LinkedHashMap<>(), List.of(), 0);
+            for (var request : first) {
+                if (request.requestBuilder() instanceof ShareFetchRequest.Builder) {
+                    var response = request.node().orElseThrow().equals(node0)
+                        ? fullShareFetchResponse(tip2, records, acquiredRecords, Errors.NONE) : emptyResponse;
+                    completeRequest(request, response);
+                }
+            }
+
+            Acknowledgements acknowledgements = Acknowledgements.empty();
+            acknowledgements.add(1, AcknowledgeType.ACCEPT);
+            manager.fetch(Map.of(tip2, new NodeAcknowledgements(node0.id(), acknowledgements)));
+            var second = manager.poll(time.milliseconds()).unsentRequests;
+            var fetch = fullShareFetch(second);
+            assertEquals(node1, fetch.node().orElseThrow());
+            var data = ((ShareFetchRequest.Builder) fetch.requestBuilder()).data();
+            assertEquals(maxWaitMs, data.maxWaitMs());
+            assertEquals(List.of(3), data.forgottenTopicsData().get(0).partitions());
+
+            var ackRequest = second.stream().filter(request -> request.node().orElseThrow().equals(node0)
+                && request.requestBuilder() instanceof ShareFetchRequest.Builder).findFirst().orElseThrow();
+            var ackData = ((ShareFetchRequest.Builder) ackRequest.requestBuilder()).data();
+            assertEquals(0, ackData.maxRecords());
+            assertEquals(1, ackData.topics().find(topicId).partitions().find(2).acknowledgementBatches().size());
+            assertEquals(List.of(2), ackData.forgottenTopicsData().get(0).partitions());
+
+            var pendingLagLookup = second.stream().filter(request ->
+                request.requestBuilder() instanceof DescribeShareGroupOffsetsRequest.Builder).findFirst().orElseThrow();
+            completeRequest(ackRequest, emptyResponse);
+            completeRequest(fetch, emptyResponse);
+            var third = manager.poll(time.milliseconds()).unsentRequests;
+            var thirdFetch = fullShareFetch(third);
+            assertEquals(node0, thirdFetch.node().orElseThrow());
+            assertTrue(((ShareFetchRequest.Builder) thirdFetch.requestBuilder()).data().topics().isEmpty());
+            assertTrue(third.stream().noneMatch(request -> request.requestBuilder() instanceof DescribeShareGroupOffsetsRequest.Builder));
+
+            if (lookupFails) {
+                pendingLagLookup.future().completeExceptionally(new NetworkException("Lag lookup failed"));
+            } else {
+                completeRequest(pendingLagLookup, lagResponse(0, 0, 0, 0));
+            }
+            third.forEach(request -> completeRequest(request, emptyResponse));
+            var fourth = manager.poll(time.milliseconds()).unsentRequests;
+            assertEquals(node0, fullShareFetch(fourth).node().orElseThrow());
+            var restoredPartitions = fourth.stream().map(NetworkClientDelegate.UnsentRequest::requestBuilder)
+                .filter(ShareFetchRequest.Builder.class::isInstance)
+                .map(ShareFetchRequest.Builder.class::cast)
+                .flatMap(builder -> builder.data().topics().stream())
+                .flatMap(topic -> topic.partitions().stream())
+                .map(ShareFetchRequestData.FetchPartition::partitionIndex)
+                .collect(Collectors.toSet());
+            assertEquals(Set.of(2, 3), restoredPartitions);
+        }
+    }
+
+    private DescribeShareGroupOffsetsResponse lagResponse(long... lags) {
+        var partitions = new ArrayList<DescribeShareGroupOffsetsResponsePartition>();
+        for (int i = 0; i < lags.length; i++) {
+            partitions.add(new DescribeShareGroupOffsetsResponsePartition().setPartitionIndex(i).setLag(lags[i]));
+        }
+        var topic = new DescribeShareGroupOffsetsResponseTopic().setTopicName(topicName).setPartitions(partitions);
+        var group = new DescribeShareGroupOffsetsResponseGroup().setGroupId(groupId).setTopics(List.of(topic));
+        return new DescribeShareGroupOffsetsResponse(new DescribeShareGroupOffsetsResponseData().setGroups(List.of(group)));
+    }
+
+    private NetworkClientDelegate.UnsentRequest fullShareFetch(List<NetworkClientDelegate.UnsentRequest> requests) {
+        var fetches = requests.stream()
+            .filter(request -> request.requestBuilder() instanceof ShareFetchRequest.Builder
+                && ((ShareFetchRequest.Builder) request.requestBuilder()).data().maxRecords() > 0)
+            .collect(Collectors.toList());
+        assertEquals(1, fetches.size());
+        return fetches.get(0);
+    }
+
+    private void completeRequest(NetworkClientDelegate.UnsentRequest request, AbstractResponse response) {
+        var builder = request.requestBuilder();
+        var header = new RequestHeader(builder.apiKey(), builder.latestAllowedVersion(), "client", 0);
+        request.future().complete(new ClientResponse(header, null, request.node().orElseThrow().idString(),
+            0, 0, false, null, null, response));
+    }
+
     @Test
     public void testCloseInternalClosesShareFetchMetricsManager() {
         buildRequestManager();
@@ -4341,7 +4468,7 @@ public class ShareConsumeRequestManagerTest {
                                                   ShareFetchCollector<K, V> fetchCollector,
                                                   String memberId) {
             super(time, logContext, groupId, metadata, subscriptions, shareFetchConfig, shareFetchBuffer,
-                acknowledgementEventHandler, metricsManager, retryBackoffMs, 1000);
+                acknowledgementEventHandler, metricsManager, retryBackoffMs, 1000, Optional.empty());
             this.shareFetchCollector = fetchCollector;
             if (memberId != null) {
                 onMemberEpochUpdated(Optional.empty(), memberId);
