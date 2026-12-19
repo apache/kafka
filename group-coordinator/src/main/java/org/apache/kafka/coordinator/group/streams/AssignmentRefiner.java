@@ -108,6 +108,29 @@ public interface AssignmentRefiner {
         long acceptableRecoveryLag
     );
 
+    /**
+     * Returns whether a change of a member's task offsets can change the intermediate assignment that {@link #refine}
+     * derives. The default implementation returns {@code true} for every change.
+     *
+     * @param previous
+     *        The member's task offsets before the change, {@link MemberTaskOffsets#EMPTY} if the member had reported
+     *        none.
+     * @param current
+     *        The member's task offsets after the change.
+     * @param acceptableRecoveryLag
+     *        The lag at or below which a warm-up task is considered caught up.
+     *
+     * @return {@code false} only if {@link #refine} derives the same intermediate assignment from the previous and
+     *         from the current task offsets, for any other arguments.
+     */
+    default boolean isAffectedByTaskOffsetsChange(
+        MemberTaskOffsets previous,
+        MemberTaskOffsets current,
+        long acceptableRecoveryLag
+    ) {
+        return !previous.equals(current);
+    }
+
     static boolean preservesActiveTaskCount(
         Map<String, TasksTuple> targetAssignment,
         Map<String, TasksTuple> refinedAssignment

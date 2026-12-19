@@ -12468,7 +12468,7 @@ public class GroupMetadataManagerTest {
         group.updateTaskOffsets(memberId1, new MemberTaskOffsets(
             Map.of(subtopology1, Map.of(0, 100L)),
             Map.of(subtopology1, Map.of(0, 500L))
-        ));
+        ), true);
 
         List<StreamsGroupDescribeResponseData.DescribedGroup> described = context.sendStreamsGroupDescribe(List.of(groupId));
         assertEquals(1, described.size());
@@ -23629,6 +23629,83 @@ public class GroupMetadataManagerTest {
         // Both configurations are overridable per group, so the group's values have to arrive, not the broker defaults.
         assertEquals(3, refiner.lastPassedNumWarmupReplicas());
         assertEquals(17L, refiner.lastPassedAcceptableRecoveryLag());
+    }
+
+    @Test
+    public void testStreamsGroupReusesTheRefinedAssignmentUntilARefinerInputChanges() {
+        String groupId = "fooup";
+        String memberId = Uuid.randomUuid().toString();
+        StreamsTopicFixture topic = streamsTopicFixture("subtopology1", "foo", 3);
+
+        MockAssignmentRefiner refiner = new MockAssignmentRefiner();
+        GroupMetadataManagerTestContext context = streamsGroupContextForRefinement(
+            groupId, refiner, topic, Map.of(memberId, List.of(0, 1, 2)), Map.of(memberId, DEFAULT_PROCESS_ID));
+
+        context.streamsGroupHeartbeat(
+            streamsGroupRefinementHeartbeat(groupId, memberId, DEFAULT_PROCESS_ID, topic, List.of(0, 1, 2)));
+        assertEquals(1, refiner.numRefinements());
+
+        // No refiner input changed, so the cached intermediate assignment is reused.
+        context.streamsGroupHeartbeat(
+            streamsGroupRefinementHeartbeat(groupId, memberId, DEFAULT_PROCESS_ID, topic, List.of(0, 1, 2)));
+        assertEquals(1, refiner.numRefinements());
+
+        // The task offsets are a refiner input.
+        context.streamsGroupHeartbeat(
+            streamsGroupRefinementHeartbeat(groupId, memberId, DEFAULT_PROCESS_ID, topic, List.of(0, 1, 2))
+                .setTaskOffsets(List.of(new StreamsGroupHeartbeatRequestData.TaskOffset()
+                    .setSubtopologyId("subtopology1")
+                    .setPartition(0)
+                    .setOffset(42L))));
+        assertEquals(2, refiner.numRefinements());
+
+        // The same task offsets again are not a change.
+        context.streamsGroupHeartbeat(
+            streamsGroupRefinementHeartbeat(groupId, memberId, DEFAULT_PROCESS_ID, topic, List.of(0, 1, 2))
+                .setTaskOffsets(List.of(new StreamsGroupHeartbeatRequestData.TaskOffset()
+                    .setSubtopologyId("subtopology1")
+                    .setPartition(0)
+                    .setOffset(42L))));
+        assertEquals(2, refiner.numRefinements());
+
+        // num.warmup.replicas is a refiner input which changes without a new assignment epoch.
+        Properties groupConfig = new Properties();
+        groupConfig.setProperty(GroupConfig.STREAMS_NUM_WARMUP_REPLICAS_CONFIG, "3");
+        context.updateGroupConfig(groupId, groupConfig);
+        context.streamsGroupHeartbeat(
+            streamsGroupRefinementHeartbeat(groupId, memberId, DEFAULT_PROCESS_ID, topic, List.of(0, 1, 2)));
+        assertEquals(3, refiner.numRefinements());
+    }
+
+    @Test
+    public void testStreamsGroupReusesTheRefinedAssignmentWhenTaskOffsetsDoNotAffectRefinement() {
+        String groupId = "fooup";
+        String memberId = Uuid.randomUuid().toString();
+        StreamsTopicFixture topic = streamsTopicFixture("subtopology1", "foo", 3);
+
+        MockAssignmentRefiner refiner = new MockAssignmentRefiner();
+        refiner.ignoreTaskOffsets();
+        GroupMetadataManagerTestContext context = streamsGroupContextForRefinement(
+            groupId, refiner, topic, Map.of(memberId, List.of(0, 1, 2)), Map.of(memberId, DEFAULT_PROCESS_ID));
+
+        context.streamsGroupHeartbeat(
+            streamsGroupRefinementHeartbeat(groupId, memberId, DEFAULT_PROCESS_ID, topic, List.of(0, 1, 2)));
+        assertEquals(1, refiner.numRefinements());
+
+        context.streamsGroupHeartbeat(
+            streamsGroupRefinementHeartbeat(groupId, memberId, DEFAULT_PROCESS_ID, topic, List.of(0, 1, 2))
+                .setTaskOffsets(List.of(new StreamsGroupHeartbeatRequestData.TaskOffset()
+                    .setSubtopologyId("subtopology1")
+                    .setPartition(0)
+                    .setOffset(42L))));
+
+        // The task offsets do not affect the refinement, so the cached intermediate assignment is reused. The task
+        // offsets are stored nevertheless.
+        assertEquals(1, refiner.numRefinements());
+        assertEquals(
+            Map.of("subtopology1", Map.of(0, 42L)),
+            context.groupMetadataManager.streamsGroup(groupId).taskOffsets(memberId).taskOffsets()
+        );
     }
 
     @Test
