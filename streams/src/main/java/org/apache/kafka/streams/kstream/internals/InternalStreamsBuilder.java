@@ -584,9 +584,7 @@ public class InternalStreamsBuilder implements InternalNameProvider {
                 repartitionNodes.addAll(keyChangingOperationsToOptimizableRepartitionNodes.get(keyChangingParent));
                 mergeNodeKeyChangingParentsToRemove.add(keyChangingParent);
             }
-            if (!repartitionNodes.isEmpty()) {
-                keyChangingOperationsToOptimizableRepartitionNodes.put(mergeKey, repartitionNodes);
-            }
+            keyChangingOperationsToOptimizableRepartitionNodes.put(mergeKey, repartitionNodes);
         }
 
         for (final GraphNode mergeNodeKeyChangingParent : mergeNodeKeyChangingParentsToRemove) {

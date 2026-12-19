@@ -1496,8 +1496,7 @@ public class InternalStreamsBuilderTest {
         // Verify parent is a merge node
         assertFalse(optimizedRepartition.parentNodes().isEmpty(), "Repartition node should have a parent");
         final GraphNode parent = optimizedRepartition.parentNodes().iterator().next();
-        assertTrue(parent.nodeName().startsWith("KSTREAM-MERGE-"),
-            "Repartition parent should be a merge node, got: " + parent.nodeName());
+        assertTrue(parent.isMergeNode(), "Repartition parent should be a merge node, got: " + parent.nodeName());
 
         // Verify repartition feeds downstream processing (not left disconnected)
         assertFalse(optimizedRepartition.children().isEmpty(), "Repartition should feed the downstream aggregation");
