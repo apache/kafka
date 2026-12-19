@@ -6182,6 +6182,8 @@ org.apache.kafka.streams.state.internals.RocksDBMigratingSessionStoreWithHeaders
 - shouldPutAll
 - shouldPutOnlyIfAbsentValue
 - shouldPutReverseAll
+- shouldRegisterStoreBeforeMarkingItOpen
+- shouldReleaseDatabaseOnCloseIfRegistrationFails
 - shouldRemoveValueProvidersFromInjectedMetricsRecorderOnClose
 - shouldRequireOpenIteratorsWhenUsingCustomManagedIterators
 - shouldRestoreAll
@@ -6291,6 +6293,8 @@ org.apache.kafka.streams.state.internals.RocksDBMigratingWindowStoreWithHeadersT
 - shouldPutAll
 - shouldPutOnlyIfAbsentValue
 - shouldPutReverseAll
+- shouldRegisterStoreBeforeMarkingItOpen
+- shouldReleaseDatabaseOnCloseIfRegistrationFails
 - shouldRemoveValueProvidersFromInjectedMetricsRecorderOnClose
 - shouldRequireOpenIteratorsWhenUsingCustomManagedIterators
 - shouldRestoreAll
@@ -6478,6 +6482,8 @@ org.apache.kafka.streams.state.internals.RocksDBStoreTest:
 - shouldPutAll
 - shouldPutOnlyIfAbsentValue
 - shouldPutReverseAll
+- shouldRegisterStoreBeforeMarkingItOpen
+- shouldReleaseDatabaseOnCloseIfRegistrationFails
 - shouldRemoveValueProvidersFromInjectedMetricsRecorderOnClose
 - shouldRequireOpenIteratorsWhenUsingCustomManagedIterators
 - shouldRestoreAll
@@ -7030,6 +7036,8 @@ org.apache.kafka.streams.state.internals.RocksDBTimestampedStoreTest:
 - shouldPutOnlyIfAbsentValue
 - shouldPutReverseAll
 - shouldReadYourWritesViaGetWhenTransactionalTimestampedStoreOpenedUnderEOS
+- shouldRegisterStoreBeforeMarkingItOpen
+- shouldReleaseDatabaseOnCloseIfRegistrationFails
 - shouldRemoveValueProvidersFromInjectedMetricsRecorderOnClose
 - shouldRequireOpenIteratorsWhenUsingCustomManagedIterators
 - shouldRestoreAll
@@ -7145,6 +7153,8 @@ org.apache.kafka.streams.state.internals.RocksDBTimestampedStoreWithHeadersTest:
 - shouldPutAll
 - shouldPutOnlyIfAbsentValue
 - shouldPutReverseAll
+- shouldRegisterStoreBeforeMarkingItOpen
+- shouldReleaseDatabaseOnCloseIfRegistrationFails
 - shouldRemoveValueProvidersFromInjectedMetricsRecorderOnClose
 - shouldRequireOpenIteratorsWhenUsingCustomManagedIterators
 - shouldRestoreAll
