@@ -144,7 +144,16 @@ public class OffsetFetcher {
 
         Map<TopicPartition, Long> remainingToSearch = new HashMap<>(timestampsToSearch);
         do {
-            RequestFuture<ListOffsetResult> future = sendListOffsetsRequests(remainingToSearch);
+            RequestFuture<ListOffsetResult> future;
+            try {
+                future = sendListOffsetsRequests(remainingToSearch);
+            } catch (RuntimeException e) {
+                // Request creation failed synchronously (e.g. auth failure), so the listener
+                // below will never be attached. Clear the flag here or it stays set forever.
+                if (updatePartitionEndOffsetsFlag)
+                    offsetFetcherUtils.clearPartitionEndOffsetRequests(remainingToSearch.keySet());
+                throw e;
+            }
 
             future.addListener(new RequestFutureListener<>() {
                 @Override
