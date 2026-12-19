@@ -902,7 +902,7 @@ public class AsyncKafkaConsumerTest {
     }
 
     @Test
-    public void testPartitionsAssignedEventWithNullRebalanceListenerCompletesWithoutCallback() {
+    public void testPartitionsAssignedEventWithNullRebalanceListenerCompletesInBackground() {
         consumer = newConsumer();
         final String topicName = "foo";
         final TopicPartition tp = new TopicPartition(topicName, 3);
@@ -920,11 +920,15 @@ public class AsyncKafkaConsumerTest {
         completeAsyncPollEventSuccessfully();
         assertDoesNotThrow(() -> consumer.poll(Duration.ZERO));
 
-        // without a listener the app thread completes the event itself, so the background
-        // thread is never asked to wait for a callback to finish
-        assertTrue(event.future().isDone());
-        assertFalse(event.future().isCompletedExceptionally());
-        verify(applicationEventHandler, never()).add(isA(ConsumerRebalanceListenerCallbackCompletedEvent.class));
+        // Without a listener, the app thread must not complete the event itself: the reconciliation
+        // continues when the future completes, so it must complete in the background thread
+        assertFalse(event.future().isDone(), "The app thread should not complete the reconciliation future");
+        ArgumentCaptor<ConsumerRebalanceListenerCallbackCompletedEvent> eventCaptor =
+            ArgumentCaptor.forClass(ConsumerRebalanceListenerCallbackCompletedEvent.class);
+        verify(applicationEventHandler).add(eventCaptor.capture());
+        assertEquals(ON_PARTITIONS_ASSIGNED, eventCaptor.getValue().methodName());
+        assertSame(event.future(), eventCaptor.getValue().future());
+        assertTrue(eventCaptor.getValue().error().isEmpty());
     }
 
     @Test
@@ -2753,11 +2757,27 @@ public class AsyncKafkaConsumerTest {
         // that completed just before unsubscribe was called)
         backgroundEventQueue.add(assignedEvent);
 
-        // The call to unsubscribe should complete successfully (assignment event not processed and completed exceptionally)
+        // The call to unsubscribe should complete successfully (assignment event not processed, and the
+        // background thread notified to complete it exceptionally)
         assertDoesNotThrow(() -> consumer.unsubscribe());
         verify(applicationEventHandler, never().description("Reconciled assignment updates shouldn't be processed while unsubscribing"))
                 .addAndGet(any(ApplyAssignmentEvent.class));
-        assertTrue(assignedEvent.future().isCompletedExceptionally());
+        assertFalse(assignedEvent.future().isDone(), "The app thread should not complete the reconciliation future");
+
+        if (assignedEvent instanceof PartitionsAssignedEvent) {
+            ArgumentCaptor<ConsumerRebalanceListenerCallbackCompletedEvent> eventCaptor =
+                ArgumentCaptor.forClass(ConsumerRebalanceListenerCallbackCompletedEvent.class);
+            verify(applicationEventHandler).add(eventCaptor.capture());
+            assertEquals(ON_PARTITIONS_ASSIGNED, eventCaptor.getValue().methodName());
+            assertSame(assignedEvent.future(), eventCaptor.getValue().future());
+            assertTrue(eventCaptor.getValue().error().isPresent());
+        } else {
+            ArgumentCaptor<StreamsOnTasksAssignedCallbackCompletedEvent> eventCaptor =
+                ArgumentCaptor.forClass(StreamsOnTasksAssignedCallbackCompletedEvent.class);
+            verify(applicationEventHandler).add(eventCaptor.capture());
+            assertSame(assignedEvent.future(), eventCaptor.getValue().future());
+            assertTrue(eventCaptor.getValue().error().isPresent());
+        }
     }
 
     @Test
