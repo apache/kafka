@@ -788,13 +788,13 @@ public class RequestResponseTest {
                                .setNumPartitions(3)
                                .setReplicationFactor((short) 2));
 
+        short requestVersion = CREATE_TOPICS.latestVersion();
         CreateTopicsRequest createTopicsRequest = new CreateTopicsRequest.Builder(
             new CreateTopicsRequestData()
                 .setTimeoutMs(10)
                 .setTopics(topicsToCreate)
-        ).build();
+        ).build(requestVersion);
 
-        short requestVersion = CREATE_TOPICS.latestVersion();
         RequestHeader requestHeader = new RequestHeader(CREATE_TOPICS, requestVersion, "client", 2);
         ByteBuffer serializedRequest = createTopicsRequest.serializeWithHeader(requestHeader);
 
@@ -1123,7 +1123,7 @@ public class RequestResponseTest {
             case DELETE_TOPICS: return createDeleteTopicsRequest(version);
             case DELETE_RECORDS: return createDeleteRecordsRequest(version);
             case INIT_PRODUCER_ID: return createInitPidRequest(version);
-            case OFFSET_FOR_LEADER_EPOCH: return createLeaderEpochRequestForReplica(1);
+            case OFFSET_FOR_LEADER_EPOCH: return createLeaderEpochRequestForReplica(version, 1);
             case ADD_PARTITIONS_TO_TXN: return createAddPartitionsToTxnRequest(version);
             case ADD_OFFSETS_TO_TXN: return createAddOffsetsToTxnRequest(version);
             case END_TXN: return createEndTxnRequest(version);
@@ -2906,9 +2906,9 @@ public class RequestResponseTest {
         return OffsetsForLeaderEpochRequest.Builder.forConsumer(epochs).build();
     }
 
-    private OffsetsForLeaderEpochRequest createLeaderEpochRequestForReplica(int replicaId) {
+    private OffsetsForLeaderEpochRequest createLeaderEpochRequestForReplica(short version, int replicaId) {
         OffsetForLeaderTopicCollection epochs = createOffsetForLeaderTopicCollection();
-        return OffsetsForLeaderEpochRequest.Builder.forFollower(epochs, replicaId).build();
+        return OffsetsForLeaderEpochRequest.Builder.forFollower(version, epochs, replicaId).build();
     }
 
     private OffsetsForLeaderEpochResponse createLeaderEpochResponse() {
@@ -2954,7 +2954,7 @@ public class RequestResponseTest {
                             .setName("topic")
                             .setPartitions(Collections.singletonList(73))))))
                     );
-            return AddPartitionsToTxnRequest.Builder.forBroker(transactions).build(version);
+            return AddPartitionsToTxnRequest.Builder.forBroker(transactions, ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(version)).build(version);
         }
     }
 

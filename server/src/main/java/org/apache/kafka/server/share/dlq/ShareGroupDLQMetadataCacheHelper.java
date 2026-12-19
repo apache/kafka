@@ -123,4 +123,11 @@ public interface ShareGroupDLQMetadataCacheHelper {
      * @return The latest request header version which may be used for produce requests
      */
     short produceRequestHeaderVersion();
+
+    /**
+     * Get the latest request header version which may be used for create topics requests, based on the metadata version.
+     *
+     * @return The latest request header version which may be used for create topics requests
+     */
+    short createTopicsRequestHeaderVersion();
 }

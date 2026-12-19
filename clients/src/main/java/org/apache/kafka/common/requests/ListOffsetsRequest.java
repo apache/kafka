@@ -81,6 +81,20 @@ public class ListOffsetsRequest extends AbstractRequest {
             return new Builder(minVersion, ApiKeys.LIST_OFFSETS.latestVersion(), CONSUMER_REPLICA_ID, isolationLevel);
         }
 
+        /**
+         * @param isolationLevel       the isolation level
+         * @param requestHeaderVersion the latest request header version which may be used
+         */
+        public static Builder forConsumer(IsolationLevel isolationLevel, short requestHeaderVersion) {
+            short minVersion = ApiKeys.LIST_OFFSETS.oldestVersion();
+            if (isolationLevel == IsolationLevel.READ_COMMITTED)
+                minVersion = 2;
+            return new Builder(minVersion,
+                ApiKeys.LIST_OFFSETS.latestVersionForRequestHeader(requestHeaderVersion),
+                CONSUMER_REPLICA_ID,
+                isolationLevel);
+        }
+
         public static Builder forReplica(short allowedVersion, int replicaId) {
             return new Builder(ApiKeys.LIST_OFFSETS.oldestVersion(), allowedVersion, replicaId, IsolationLevel.READ_UNCOMMITTED);
         }

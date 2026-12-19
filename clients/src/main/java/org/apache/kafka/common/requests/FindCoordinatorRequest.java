@@ -41,6 +41,17 @@ public class FindCoordinatorRequest extends AbstractRequest {
             this.data = data;
         }
 
+        /**
+         * @param data                 the request data
+         * @param requestHeaderVersion the latest request header version which may be used
+         */
+        public Builder(FindCoordinatorRequestData data, short requestHeaderVersion) {
+            super(ApiKeys.FIND_COORDINATOR,
+                ApiKeys.FIND_COORDINATOR.oldestVersion(),
+                ApiKeys.FIND_COORDINATOR.latestVersionForRequestHeader(requestHeaderVersion));
+            this.data = data;
+        }
+
         @Override
         public FindCoordinatorRequest build(short version) {
             if (version < 1 && data.keyType() == CoordinatorType.TRANSACTION.id()) {
