@@ -72,10 +72,15 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
             return targetAssignment;
         }
 
-        final CurrentAssignmentIndex currentAssignment =
-            indexCurrentAssignment(members, taskOffsets, statefulSubtopologies, acceptableRecoveryLag);
+        final CurrentAssignmentIndex currentAssignment = indexCurrentAssignment(
+            members,
+            taskOffsets,
+            statefulSubtopologies,
+            acceptableRecoveryLag,
+            targetOwnerByMisplacedTask.keySet()
+        );
         final TargetStandbyHolders targetStandbyHolders =
-            new TargetStandbyHolders(targetAssignment, statefulSubtopologies);
+            new TargetStandbyHolders(targetAssignment, statefulSubtopologies, targetOwnerByMisplacedTask.keySet());
         final TaskDecisions decisions = analyzeTasks(
             currentAssignment,
             targetOwnerByMisplacedTask,
@@ -147,7 +152,8 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      * Indexes the members' current assignment by task, so that the case analysis can look up what a task's situation is
      * without scanning the group again for every task. This is a single pass over the members' task entries.
      *
-     * <p>Only stateful tasks are indexed because a stateless task has no state to restore.
+     * <p>Only stateful tasks are indexed because a stateless task has no state to restore. Of the stateful tasks, only
+     * the misplaced tasks are indexed.
      *
      * <p>The index covers the tasks a member has been granted. A task the member has been told to give up is left
      * out, even though the member may still be running it until the revocation is acknowledged: recording that member
@@ -156,10 +162,11 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      * reconciler refuses to grant a role for a task the process still holds.
      *
      * <p>A member also reports offsets for tasks it holds no role for, from the state directories an earlier
-     * incarnation left on disk. Those reports are indexed per process as {@link CurrentAssignmentIndex#onDiskByProcess}
+     * incarnation left on disk. Those reports are indexed per process as {@link CurrentAssignmentIndex#stateOnDisk}
      * and are what lets the case analysis hand such a task straight back to the process that can reopen it.
      *
-     * <p>The same pass counts each process's load ({@link CurrentAssignmentIndex#processLoad}), from the same tasks.
+     * <p>The same pass counts each process's load ({@link CurrentAssignmentIndex#processLoad}) and collects the members
+     * restoring an active task ({@link CurrentAssignmentIndex#membersRestoringAnActive}), from all stateful tasks.
      *
      * @param members
      *        All members of the group.
@@ -169,6 +176,8 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      *        The IDs of the stateful subtopologies.
      * @param acceptableRecoveryLag
      *        The lag at or below which a task's state counts as caught up.
+     * @param misplacedTasks
+     *        The stateful active tasks that are not held by their target owner yet.
      *
      * @return The current assignment, indexed by task.
      */
@@ -176,31 +185,37 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         final Map<String, StreamsGroupMember> members,
         final Map<String, MemberTaskOffsets> taskOffsets,
         final Set<String> statefulSubtopologies,
-        final long acceptableRecoveryLag
+        final long acceptableRecoveryLag,
+        final Set<TaskId> misplacedTasks
     ) {
         final Map<TaskId, ActiveHolder> activeHolder = new HashMap<>();
         final Map<TaskId, List<TaskCopy>> taskCopies = new HashMap<>();
-        final Map<String, Set<TaskId>> reportedByProcess = new HashMap<>();
         final Map<String, Set<TaskId>> heldByProcess = new HashMap<>();
+        final Set<String> membersRestoringAnActive = new HashSet<>();
         final Map<String, ProcessLoad> processLoad = new HashMap<>();
 
         for (final StreamsGroupMember member : members.values()) {
             final MemberTaskOffsets offsets = taskOffsets.getOrDefault(member.memberId(), MemberTaskOffsets.EMPTY);
             final Set<TaskId> heldOnProcess = heldByProcess.computeIfAbsent(member.processId(), __ -> new HashSet<>());
-            // Counted rather than read off heldOnProcess, so that the load does not depend on the invariant that
-            // a process never holds two copies of one task.
+            // Counted rather than read off heldOnProcess, which holds the misplaced tasks only.
             final PrimitiveRef.IntRef statefulTaskCount = PrimitiveRef.ofInt(0);
 
             forEachStatefulActiveTask(
                 member.assignedTasks().activeTasksWithEpochs(),
                 statefulSubtopologies,
                 task -> {
-                    activeHolder.put(task, new ActiveHolder(
-                        member.memberId(),
-                        isRestoring(offsets, task),
-                        isCaughtUp(offsets, task, acceptableRecoveryLag)
-                    ));
-                    heldOnProcess.add(task);
+                    final boolean restoring = isRestoring(offsets, task);
+                    if (restoring) {
+                        membersRestoringAnActive.add(member.memberId());
+                    }
+                    if (misplacedTasks.contains(task)) {
+                        activeHolder.put(task, new ActiveHolder(
+                            member.memberId(),
+                            restoring,
+                            isCaughtUp(offsets, task, acceptableRecoveryLag)
+                        ));
+                        heldOnProcess.add(task);
+                    }
                     statefulTaskCount.value++;
                 }
             );
@@ -209,8 +224,10 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
                 member.assignedTasks().standbyTasks(),
                 statefulSubtopologies,
                 task -> {
-                    addTaskCopy(taskCopies, task, member, TaskRole.STANDBY, offsets, acceptableRecoveryLag);
-                    heldOnProcess.add(task);
+                    if (misplacedTasks.contains(task)) {
+                        addTaskCopy(taskCopies, task, member, TaskRole.STANDBY, offsets, acceptableRecoveryLag);
+                        heldOnProcess.add(task);
+                    }
                     statefulTaskCount.value++;
                 }
             );
@@ -219,30 +236,21 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
                 member.assignedTasks().warmupTasks(),
                 statefulSubtopologies,
                 task -> {
-                    addTaskCopy(taskCopies, task, member, TaskRole.WARMUP, offsets, acceptableRecoveryLag);
-                    heldOnProcess.add(task);
+                    if (misplacedTasks.contains(task)) {
+                        addTaskCopy(taskCopies, task, member, TaskRole.WARMUP, offsets, acceptableRecoveryLag);
+                        heldOnProcess.add(task);
+                    }
                     statefulTaskCount.value++;
                 }
-            );
-
-            forEachStatefulReportedTask(
-                offsets.taskOffsets(),
-                statefulSubtopologies,
-                task -> reportedByProcess.computeIfAbsent(member.processId(), __ -> new HashSet<>()).add(task)
             );
 
             processLoad.merge(member.processId(), new ProcessLoad(statefulTaskCount.value, 1), ProcessLoad::plus);
         }
 
-        final Map<String, Set<TaskId>> onDiskByProcess = Utils.newHashMap(reportedByProcess.size());
-        reportedByProcess.forEach((processId, reported) -> {
-            reported.removeAll(heldByProcess.getOrDefault(processId, Set.of()));
-            if (!reported.isEmpty()) {
-                onDiskByProcess.put(processId, reported);
-            }
-        });
-
-        return new CurrentAssignmentIndex(activeHolder, taskCopies, onDiskByProcess, processLoad);
+        final StateOnDisk stateOnDisk =
+            new StateOnDisk(members, taskOffsets, statefulSubtopologies, misplacedTasks, heldByProcess);
+        return new CurrentAssignmentIndex(
+            activeHolder, taskCopies, stateOnDisk, processLoad, membersRestoringAnActive);
     }
 
     /**
@@ -472,7 +480,7 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         final String processId,
         final TaskId task
     ) {
-        return currentAssignment.onDiskByProcess().getOrDefault(processId, Set.of()).contains(task);
+        return currentAssignment.stateOnDisk().byProcess().getOrDefault(processId, Set.of()).contains(task);
     }
 
     /**
@@ -578,9 +586,9 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
             return WarmupPlan.EMPTY;
         }
 
-        final SortedMap<TaskId, String> warmupTasks = new TreeMap<>();
-        final SortedSet<TaskId> borrowedMigrations = new TreeSet<>();
-        final SortedSet<TaskId> parkedMigrations = new TreeSet<>();
+        final Map<TaskId, String> warmupTasks = new HashMap<>();
+        final Set<TaskId> borrowedMigrations = new HashSet<>();
+        final Set<TaskId> parkedMigrations = new HashSet<>();
 
         final Set<String> restoringAnActive = membersRestoringAnActive(currentAssignment, decisions, members);
         final Map<String, ProcessLoad> loadAfterGrants =
@@ -654,9 +662,9 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         });
 
         return new WarmupPlan(
-            Collections.unmodifiableSortedMap(warmupTasks),
-            Collections.unmodifiableSortedSet(borrowedMigrations),
-            Collections.unmodifiableSortedSet(parkedMigrations)
+            Collections.unmodifiableMap(warmupTasks),
+            Collections.unmodifiableSet(borrowedMigrations),
+            Collections.unmodifiableSet(parkedMigrations)
         );
     }
 
@@ -744,12 +752,7 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         final TaskDecisions decisions,
         final Map<String, StreamsGroupMember> members
     ) {
-        final Set<String> restoringAnActive = new HashSet<>();
-        currentAssignment.activeHolder().forEach((task, holder) -> {
-            if (holder.restoring()) {
-                restoringAnActive.add(holder.memberId());
-            }
-        });
+        final Set<String> restoringAnActive = new HashSet<>(currentAssignment.membersRestoringAnActive());
 
         for (final TaskGrant grant : decisions.grantedTasks()) {
             if (startsARestore(currentAssignment, grant, members)) {
@@ -1238,7 +1241,8 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
     }
 
     /**
-     * The members' current assignment, indexed by task. Only stateful tasks appear.
+     * The members' current assignment of the misplaced tasks, indexed by task. The process load and the members
+     * restoring an active task are computed from all stateful tasks.
      *
      * @param activeHolder
      *        The member holding each task as an active task. A task that only sits in some member's pending revocation
@@ -1246,11 +1250,10 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      *        placement to preserve.
      * @param taskCopies
      *        The standby and warm-up holders of each task.
-     * @param onDiskByProcess
+     * @param stateOnDisk
      *        Per process, the tasks it reports state for while holding no copy of them: state in its state directory
      *        that no role it has been granted accounts for. How far behind that state is cannot be measured, because
-     *        a member reports an end offset only for a task it is restoring. A process with no such task has no
-     *        entry.
+     *        a member reports an end offset only for a task it is restoring.
      * @param processLoad
      *        How loaded each process is. The load of a process is its stateful task count over the number of members
      *        it runs -- the same shape as the task assignor's own {@code ProcessState.load()}, so that both layers
@@ -1259,12 +1262,15 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      *        load of zero.
      *        The count covers the tasks a member has been granted ({@link StreamsGroupMember#assignedTasks()}); a task
      *        on its way out ({@link StreamsGroupMember#tasksPendingRevocation()}) is no part of the load.
+     * @param membersRestoringAnActive
+     *        The members that are restoring at least one of their active tasks.
      */
     record CurrentAssignmentIndex(
         Map<TaskId, ActiveHolder> activeHolder,
         Map<TaskId, List<TaskCopy>> taskCopies,
-        Map<String, Set<TaskId>> onDiskByProcess,
-        Map<String, ProcessLoad> processLoad
+        StateOnDisk stateOnDisk,
+        Map<String, ProcessLoad> processLoad,
+        Set<String> membersRestoringAnActive
     ) {
     }
 
@@ -1531,7 +1537,74 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
     }
 
     /**
-     * The members the target assignment names as standby holders of each stateful task.
+     * The misplaced tasks that each process has state for on disk without holding them. A process has such state when
+     * one of its members reports an offset for a task that no member of the process holds as an active, standby or
+     * warm-up task.
+     *
+     * <p>The lookup is built lazily, because building it reads every member's offset reports and a refinement may not
+     * need it at all.
+     */
+    static final class StateOnDisk {
+
+        private final Map<String, StreamsGroupMember> members;
+        private final Map<String, MemberTaskOffsets> taskOffsets;
+        private final Set<String> statefulSubtopologies;
+        private final Set<TaskId> misplacedTasks;
+        private final Map<String, Set<TaskId>> heldByProcess;
+        private Map<String, Set<TaskId>> byProcess;
+
+        StateOnDisk(
+            final Map<String, StreamsGroupMember> members,
+            final Map<String, MemberTaskOffsets> taskOffsets,
+            final Set<String> statefulSubtopologies,
+            final Set<TaskId> misplacedTasks,
+            final Map<String, Set<TaskId>> heldByProcess
+        ) {
+            this.members = members;
+            this.taskOffsets = taskOffsets;
+            this.statefulSubtopologies = statefulSubtopologies;
+            this.misplacedTasks = misplacedTasks;
+            this.heldByProcess = heldByProcess;
+        }
+
+        /**
+         * The tasks on disk of each process. A process with no such task has no entry.
+         */
+        Map<String, Set<TaskId>> byProcess() {
+            if (byProcess == null) {
+                byProcess = onDiskByProcess();
+            }
+            return byProcess;
+        }
+
+        private Map<String, Set<TaskId>> onDiskByProcess() {
+            final Map<String, Set<TaskId>> reportedByProcess = new HashMap<>();
+            for (final StreamsGroupMember member : members.values()) {
+                final MemberTaskOffsets offsets = taskOffsets.getOrDefault(member.memberId(), MemberTaskOffsets.EMPTY);
+                forEachStatefulReportedTask(
+                    offsets.taskOffsets(),
+                    statefulSubtopologies,
+                    task -> {
+                        if (misplacedTasks.contains(task)) {
+                            reportedByProcess.computeIfAbsent(member.processId(), __ -> new HashSet<>()).add(task);
+                        }
+                    }
+                );
+            }
+
+            final Map<String, Set<TaskId>> onDiskByProcess = Utils.newHashMap(reportedByProcess.size());
+            reportedByProcess.forEach((processId, reported) -> {
+                reported.removeAll(heldByProcess.getOrDefault(processId, Set.of()));
+                if (!reported.isEmpty()) {
+                    onDiskByProcess.put(processId, reported);
+                }
+            });
+            return onDiskByProcess;
+        }
+    }
+
+    /**
+     * The members the target assignment names as standby holders of each misplaced task.
      *
      * <p>The lookup is built lazily, because building it walks every member's target standbys and a refinement may
      * not need it at all.
@@ -1540,14 +1613,17 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
 
         private final Map<String, TasksTuple> targetAssignment;
         private final Set<String> statefulSubtopologies;
+        private final Set<TaskId> misplacedTasks;
         private Map<TaskId, Set<String>> holders;
 
         TargetStandbyHolders(
             final Map<String, TasksTuple> targetAssignment,
-            final Set<String> statefulSubtopologies
+            final Set<String> statefulSubtopologies,
+            final Set<TaskId> misplacedTasks
         ) {
             this.targetAssignment = targetAssignment;
             this.statefulSubtopologies = statefulSubtopologies;
+            this.misplacedTasks = misplacedTasks;
         }
 
         /**
@@ -1563,8 +1639,11 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
         private Map<TaskId, Set<String>> statefulStandbyHolders() {
             final Map<TaskId, Set<String>> lookup = new HashMap<>();
             targetAssignment.forEach((memberId, tasks) ->
-                forEachStatefulTask(tasks.standbyTasks(), statefulSubtopologies,
-                    task -> lookup.computeIfAbsent(task, __ -> new HashSet<>()).add(memberId)));
+                forEachStatefulTask(tasks.standbyTasks(), statefulSubtopologies, task -> {
+                    if (misplacedTasks.contains(task)) {
+                        lookup.computeIfAbsent(task, __ -> new HashSet<>()).add(memberId);
+                    }
+                }));
             return lookup;
         }
     }
@@ -1582,55 +1661,90 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      */
     private static final class PatchedTasks {
 
-        private final Map<String, Set<Integer>> activeTasks;
-        private final Map<String, Set<Integer>> standbyTasks;
-        private final Map<String, Set<Integer>> warmupTasks;
+        private final PatchedRole activeTasks;
+        private final PatchedRole standbyTasks;
+        private final PatchedRole warmupTasks;
 
         private PatchedTasks(final TasksTuple tasks) {
-            this.activeTasks = mutableCopy(tasks.activeTasks());
-            this.standbyTasks = mutableCopy(tasks.standbyTasks());
-            this.warmupTasks = mutableCopy(tasks.warmupTasks());
+            this.activeTasks = new PatchedRole(tasks.activeTasks());
+            this.standbyTasks = new PatchedRole(tasks.standbyTasks());
+            this.warmupTasks = new PatchedRole(tasks.warmupTasks());
         }
 
         private void addActive(final TaskId task) {
-            add(activeTasks, task);
+            activeTasks.add(task);
         }
 
         private void removeActive(final TaskId task) {
-            remove(activeTasks, task);
+            activeTasks.remove(task);
         }
 
         private void addStandby(final TaskId task) {
-            add(standbyTasks, task);
+            standbyTasks.add(task);
         }
 
         private void removeStandby(final TaskId task) {
-            remove(standbyTasks, task);
+            standbyTasks.remove(task);
         }
 
         private void addWarmup(final TaskId task) {
-            add(warmupTasks, task);
+            warmupTasks.add(task);
         }
 
         private TasksTuple toTasksTuple() {
-            return new TasksTuple(activeTasks, standbyTasks, warmupTasks);
+            return new TasksTuple(activeTasks.tasks(), standbyTasks.tasks(), warmupTasks.tasks());
+        }
+    }
+
+    /**
+     * The tasks of one role of one member. The role's map and a subtopology's partition set are copied only when a
+     * patch first changes them. The other partition sets stay shared with the target assignment.
+     */
+    private static final class PatchedRole {
+
+        private final Map<String, Set<Integer>> original;
+        private Map<String, Set<Integer>> patched;
+
+        private PatchedRole(final Map<String, Set<Integer>> original) {
+            this.original = original;
         }
 
-        private static Map<String, Set<Integer>> mutableCopy(final Map<String, Set<Integer>> tasks) {
-            final Map<String, Set<Integer>> copy = new HashMap<>();
-            tasks.forEach((subtopologyId, partitionIds) -> copy.put(subtopologyId, new HashSet<>(partitionIds)));
-            return copy;
+        private Map<String, Set<Integer>> tasks() {
+            return patched == null ? original : patched;
         }
 
-        private static void add(final Map<String, Set<Integer>> tasks, final TaskId task) {
-            tasks.computeIfAbsent(task.subtopologyId(), __ -> new HashSet<>()).add(task.partition());
+        private void add(final TaskId task) {
+            mutablePartitions(task.subtopologyId()).add(task.partition());
         }
 
-        private static void remove(final Map<String, Set<Integer>> tasks, final TaskId task) {
-            final Set<Integer> partitionIds = tasks.get(task.subtopologyId());
-            if (partitionIds != null && partitionIds.remove(task.partition()) && partitionIds.isEmpty()) {
-                tasks.remove(task.subtopologyId());
+        private void remove(final TaskId task) {
+            final Set<Integer> partitionIds = tasks().get(task.subtopologyId());
+            if (partitionIds == null || !partitionIds.contains(task.partition())) {
+                return;
             }
+            final Set<Integer> mutablePartitionIds = mutablePartitions(task.subtopologyId());
+            mutablePartitionIds.remove(task.partition());
+            if (mutablePartitionIds.isEmpty()) {
+                patched.remove(task.subtopologyId());
+            }
+        }
+
+        private Set<Integer> mutablePartitions(final String subtopologyId) {
+            if (patched == null) {
+                patched = new HashMap<>(original);
+            }
+            final Set<Integer> partitionIds = patched.get(subtopologyId);
+            final Set<Integer> mutablePartitionIds;
+            if (partitionIds == null) {
+                mutablePartitionIds = new HashSet<>();
+            } else if (partitionIds == original.get(subtopologyId)) {
+                // The set is still the target assignment's own object, so it is copied before it changes.
+                mutablePartitionIds = new HashSet<>(partitionIds);
+            } else {
+                mutablePartitionIds = partitionIds;
+            }
+            patched.put(subtopologyId, mutablePartitionIds);
+            return mutablePartitionIds;
         }
     }
 
@@ -1660,15 +1774,15 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
      *        all), and a later refinement step picks them up.
      */
     record WarmupPlan(
-        SortedMap<TaskId, String> warmupTasks,
-        SortedSet<TaskId> borrowedMigrations,
-        SortedSet<TaskId> parkedMigrations
+        Map<TaskId, String> warmupTasks,
+        Set<TaskId> borrowedMigrations,
+        Set<TaskId> parkedMigrations
     ) {
 
         static final WarmupPlan EMPTY = new WarmupPlan(
-            Collections.emptySortedMap(),
-            Collections.emptySortedSet(),
-            Collections.emptySortedSet()
+            Map.of(),
+            Set.of(),
+            Set.of()
         );
     }
 }

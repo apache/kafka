@@ -156,6 +156,27 @@ public class ClientMetricsTestUtils {
         }
     }
 
+    @SuppressWarnings("removal")
+    public static class FailingClientMetricsReceiver implements ClientTelemetryReceiver {
+        public int exportMetricsInvokedCount = 0;
+
+        @Override
+        public void exportMetrics(AuthorizableRequestContext context, ClientTelemetryPayload payload) {
+            exportMetricsInvokedCount += 1;
+            throw new RuntimeException("test receiver failure");
+        }
+    }
+
+    public static class FailingClientTelemetryExporter implements ClientTelemetryExporter {
+        public int exportMetricsInvokedCount = 0;
+
+        @Override
+        public void exportMetrics(ClientTelemetryContext context, ClientTelemetryPayload payload) {
+            exportMetricsInvokedCount += 1;
+            throw new RuntimeException("test exporter failure");
+        }
+    }
+
     /**
      * Test implementation that supports both deprecated and new interfaces.
      * When both are implemented, only the new interface should be used.

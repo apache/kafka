@@ -1691,7 +1691,7 @@ public class RequestResponseTest {
                                 .setCurrentLeaderEpoch(1)))))
                 .setMaxBytes(1000)
                 .setReplicaId(2);
-        return new FetchSnapshotRequest.Builder(data).build(version);
+        return new FetchSnapshotRequest.Builder(data, true).build(version);
     }
 
     private FetchSnapshotResponse createFetchSnapshotResponse() {
@@ -1787,7 +1787,7 @@ public class RequestResponseTest {
                                 .setPartitionIndex(2)
                                 .setPreferredSuccessors(asList(0, 1, 2))))
                         .setTopicName("topic1")));
-        return new EndQuorumEpochRequest.Builder(data).build(version);
+        return new EndQuorumEpochRequest.Builder(data, true).build(version);
     }
 
     private EndQuorumEpochResponse createEndQuorumEpochResponse(short version) {
@@ -1820,7 +1820,7 @@ public class RequestResponseTest {
                                 .setLeaderEpoch(0)
                                 .setLeaderId(1)
                                 .setPartitionIndex(2)))));
-        return new BeginQuorumEpochRequest.Builder(data).build(version);
+        return new BeginQuorumEpochRequest.Builder(data, true).build(version);
     }
 
     private BeginQuorumEpochResponse createBeginQuorumEpochResponse(short version) {
@@ -1861,7 +1861,7 @@ public class RequestResponseTest {
                 .setTopics(singletonList(new VoteRequestData.TopicData()
                         .setPartitions(singletonList(partitionData))
                         .setTopicName("topic1")));
-        return new VoteRequest.Builder(data).build(version);
+        return new VoteRequest.Builder(data, true).build(version);
     }
 
     private VoteResponse createVoteResponse(short version) {
@@ -3034,7 +3034,7 @@ public class RequestResponseTest {
     private WriteTxnMarkersRequest createWriteTxnMarkersRequest(short version) {
         List<TopicPartition> partitions = singletonList(new TopicPartition("topic", 73));
         WriteTxnMarkersRequest.TxnMarkerEntry txnMarkerEntry = new WriteTxnMarkersRequest.TxnMarkerEntry(21L, (short) 42, 73, TransactionResult.ABORT, partitions, (short) 0);
-        return new WriteTxnMarkersRequest.Builder(singletonList(txnMarkerEntry)).build(version);
+        return new WriteTxnMarkersRequest.Builder(singletonList(txnMarkerEntry), ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(version)).build(version);
     }
 
     private WriteTxnMarkersResponse createWriteTxnMarkersResponse() {
@@ -3724,7 +3724,7 @@ public class RequestResponseTest {
                 .setCurrentMetadataOffset(1)
                 .setWantFence(false)
                 .setWantShutDown(false);
-        return new BrokerHeartbeatRequest.Builder(data).build(v);
+        return new BrokerHeartbeatRequest.Builder(data, true).build(v);
     }
 
     private BrokerHeartbeatResponse createBrokerHeartbeatResponse() {
@@ -3747,7 +3747,7 @@ public class RequestResponseTest {
                 .setIncarnationId(Uuid.randomUuid())
                 .setLogDirs(singletonList(Uuid.fromString("qaJjNJ05Q36kEgeTBDcj0Q")))
                 .setPreviousBrokerEpoch(123L);
-        return new BrokerRegistrationRequest.Builder(data).build(v);
+        return new BrokerRegistrationRequest.Builder(data, true).build(v);
     }
 
     private BrokerRegistrationResponse createBrokerRegistrationResponse() {

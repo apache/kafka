@@ -294,6 +294,16 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
         return interBrokerListenerNameAndSecurityProtocol().getKey();
     }
 
+    public ListenerName controllerListenerName() {
+        return new ListenerName(controllerListenerNames().get(0));
+    }
+
+    public SecurityProtocol controllerSecurityProtocol() {
+        ListenerName listenerName = controllerListenerName();
+        return Optional.ofNullable(effectiveListenerSecurityProtocolMap().get(listenerName))
+            .orElseGet(() -> SecurityProtocol.forName(listenerName.value()));
+    }
+
     public SecurityProtocol interBrokerSecurityProtocol() {
         return interBrokerListenerNameAndSecurityProtocol().getValue();
     }
@@ -888,9 +898,7 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
     }
 
     public OptionalLong metadataMaxIdleIntervalNs() {
-        long value = TimeUnit.NANOSECONDS.convert(
-                getInt(MetadataLogConfig.METADATA_MAX_IDLE_INTERVAL_MS_CONFIG).longValue(),
-                TimeUnit.MILLISECONDS);
+        long value = TimeUnit.MILLISECONDS.toNanos(getInt(MetadataLogConfig.METADATA_MAX_IDLE_INTERVAL_MS_CONFIG));
         return value > 0 ? OptionalLong.of(value) : OptionalLong.empty();
     }
 

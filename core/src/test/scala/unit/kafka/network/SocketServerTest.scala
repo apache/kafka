@@ -406,7 +406,7 @@ class SocketServerTest {
     val correlationId = 57
     val version: Short = 0
     val header = new RequestHeader(ApiKeys.VOTE, version, "", correlationId)
-    val request = new VoteRequest.Builder(new VoteRequestData()).build(version)
+    val request = new VoteRequest.Builder(new VoteRequestData(), true).build(version)
     val serializedBytes = Utils.toArray(request.serializeWithHeader(header))
 
     val socket = connect()

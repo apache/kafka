@@ -200,13 +200,43 @@ class TransactionsTest(Test):
             }
         }
 
+    @cluster(num_nodes=8)
+    @matrix(
+        failure_mode=["hard_bounce", "clean_bounce"],
+        bounce_target=["brokers", "clients"],
+        check_order=[True],
+        use_group_metadata=[True, False],
+        metadata_quorum=[quorum.isolated_kraft],
+        group_protocol=consumer_group.all_group_protocols,
+        use_transactions_v2=[True, False]
+    )
+    @cluster(num_nodes=7)
+    @matrix(
+        failure_mode=["hard_bounce", "clean_bounce"],
+        bounce_target=["brokers", "clients"],
+        check_order=[True],
+        use_group_metadata=[True, False],
+        metadata_quorum=[quorum.combined_kraft],
+        group_protocol=consumer_group.all_group_protocols,
+        use_transactions_v2=[True, False]
+    )
     @cluster(num_nodes=9)
     @matrix(
         failure_mode=["hard_bounce", "clean_bounce"],
         bounce_target=["brokers", "clients"],
-        check_order=[True, False],
+        check_order=[False],
         use_group_metadata=[True, False],
-        metadata_quorum=quorum.all_kraft,
+        metadata_quorum=[quorum.isolated_kraft],
+        group_protocol=consumer_group.all_group_protocols,
+        use_transactions_v2=[True, False]
+    )
+    @cluster(num_nodes=8)
+    @matrix(
+        failure_mode=["hard_bounce", "clean_bounce"],
+        bounce_target=["brokers", "clients"],
+        check_order=[False],
+        use_group_metadata=[True, False],
+        metadata_quorum=[quorum.combined_kraft],
         group_protocol=consumer_group.all_group_protocols,
         use_transactions_v2=[True, False]
     )

@@ -16601,8 +16601,8 @@ public class GroupMetadataManagerTest {
     /**
      * Tests the upgrade of a classic group at different stages of a rebalance by a new member that
      * joins with a regex that resolves to no topics. The classic group is advanced from Stable at
-     * generation 1 to the given state, then the new member joins with the consumer protocol. Neither
-     * the join nor the resolution of the regex bumps the group epoch.
+     * generation 1 to the given state, then the new member joins with the consumer protocol. The join
+     * does not bump the group epoch, but the first resolution of the regex does.
      *
      * @param state The state of the classic group when it is upgraded.
      * @see #testConsumerGroupHeartbeatWithClassicGroup(ClassicGroupState)
@@ -16898,7 +16898,7 @@ public class GroupMetadataManagerTest {
             result.response()
         );
 
-        // The regex resolves to no topics, so the group epoch is not bumped again.
+        // The first resolution bumps the group epoch even though the regex matches no topics.
         List<MockCoordinatorExecutor.ExecutorResult<CoordinatorRecord>> tasks = context.processTasks();
         assertEquals(1, tasks.size());
 
@@ -16914,7 +16914,11 @@ public class GroupMetadataManagerTest {
                         12345L,
                         context.time.milliseconds()
                     )
-                )
+                ),
+                GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, groupEpoch + 1, computeGroupHash(Map.of(
+                    fooTopicName, computeTopicHash(fooTopicName, metadataImage),
+                    barTopicName, computeTopicHash(barTopicName, metadataImage)
+                )))
             ),
             task.result().records()
         );
@@ -16952,9 +16956,9 @@ public class GroupMetadataManagerTest {
      *
      * No generation has completed, so like a new group, the upgraded group starts with an empty target
      * assignment at epoch 1 and no member gets epoch 0, which is reserved for joining members. The
-     * classic group is rebalancing, so the upgraded group epoch is bumped to 2. Neither the join nor
-     * the resolution of the regex bumps the group epoch. No protocol has been selected yet, so the
-     * classic members take their subscriptions from their first protocol.
+     * classic group is rebalancing, so the upgraded group epoch is bumped to 2. The join does not bump
+     * the group epoch, but the first resolution of the regex does. No protocol has been selected yet,
+     * so the classic members take their subscriptions from their first protocol.
      *
      * @see #testConsumerGroupHeartbeatWithClassicGroupAtGenerationZero()
      * @see "ConsumerProtocolMigrationTest#testUpgradeFromClassicGroupAtGenerationZeroFromNewMemberWithEmptyResolvedRegex()"
@@ -17104,7 +17108,7 @@ public class GroupMetadataManagerTest {
             result.response()
         );
 
-        // The regex resolves to no topics, so the group epoch is not bumped again.
+        // The first resolution bumps the group epoch even though the regex matches no topics.
         List<MockCoordinatorExecutor.ExecutorResult<CoordinatorRecord>> tasks = context.processTasks();
         assertEquals(1, tasks.size());
 
@@ -17120,7 +17124,8 @@ public class GroupMetadataManagerTest {
                         12345L,
                         context.time.milliseconds()
                     )
-                )
+                ),
+                GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 3, groupHash)
             ),
             task.result().records()
         );
@@ -23775,6 +23780,169 @@ public class GroupMetadataManagerTest {
         assertEquals(
             mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks("subtopology1", 0, 1, 2)),
             group.refinedAssignment(group.assignmentEpoch()).get(memberA)
+        );
+    }
+
+    @Test
+    public void testStreamsGroupJoiningMemberGetsWarmupForMovedStatefulTask() {
+        String groupId = "fooup";
+        String memberA = Uuid.randomUuid().toString();
+        String memberB = Uuid.randomUuid().toString();
+        String subtopology1 = "subtopology1";
+        String fooTopicName = "foo";
+        String changelogTopicName = "changelog";
+        // Only a task with a changelog can be warmed up, so the subtopology has to be stateful for the refiner to
+        // hold anything back.
+        Topology topology = new Topology().setSubtopologies(List.of(
+            new Subtopology()
+                .setSubtopologyId(subtopology1)
+                .setSourceTopics(List.of(fooTopicName))
+                .setStateChangelogTopics(List.of(new TopicInfo().setName(changelogTopicName)))
+        ));
+        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
+            .addTopic(Uuid.randomUuid(), fooTopicName, 3)
+            .addTopic(Uuid.randomUuid(), changelogTopicName, 3)
+            .buildCoordinatorMetadataImage();
+
+        // memberA runs all three tasks. The target assignment computed when memberB joins moves 0_2 to memberB. The
+        // assignor is not offloaded, so that target assignment is computed and refined in the joining heartbeat.
+        MockTaskAssignor assignor = new MockTaskAssignor("sticky");
+        assignor.prepareGroupAssignment(Map.of(
+            memberA, mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks(subtopology1, 0, 1)),
+            memberB, mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks(subtopology1, 2))
+        ));
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withStreamsGroupTaskAssignors(List.of(assignor))
+            .withStreamsGroupAssignmentRefiner(new AssignmentRefinerImpl())
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
+            .withMetadataImage(metadataImage)
+            .withStreamsGroup(new StreamsGroupBuilder(groupId, 10)
+                .withMember(streamsGroupMemberBuilderWithDefaults(memberA)
+                    .setMemberEpoch(10)
+                    .setPreviousMemberEpoch(10)
+                    .setProcessId(DEFAULT_PROCESS_ID)
+                    .setAssignedTasks(mkTasksTupleWithCommonEpoch(TaskRole.ACTIVE, 10,
+                        TaskAssignmentTestUtil.mkTasks(subtopology1, 0, 1, 2)))
+                    .build())
+                .withTargetAssignment(memberA, mkTasksTuple(TaskRole.ACTIVE,
+                    TaskAssignmentTestUtil.mkTasks(subtopology1, 0, 1, 2)))
+                .withTopology(StreamsTopology.fromHeartbeatRequest(topology))
+                .withTargetAssignmentEpoch(10)
+                .withMetadataHash(computeGroupHash(Map.of(
+                    fooTopicName, computeTopicHash(fooTopicName, metadataImage),
+                    changelogTopicName, computeTopicHash(changelogTopicName, metadataImage)
+                )))
+                .withValidatedTopologyEpoch(0)
+                .withLastAssignmentConfigs(AssignmentConfigsImpl.DEFAULT))
+            .build();
+        // A warm-up task is only planted once the coordinator has heard from every member since it loaded the group.
+        context.streamsGroupHeartbeat(heartbeatOfMemberA(groupId, memberA, 10));
+
+        CoordinatorResult<StreamsGroupHeartbeatResult, CoordinatorRecord> result =
+            context.streamsGroupHeartbeat(heartbeatOfIdleMemberB(groupId, memberB, 0).setTopology(topology));
+
+        // The refiner has to see memberB, which the new target assignment is keyed by. memberB is then handed a
+        // warm-up task for 0_2, which keeps running on memberA until the warm-up has caught up.
+        StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
+        assertEquals(mkResponseTasks(subtopology1, 2), result.response().data().warmupTasks());
+        assertEquals(List.of(), result.response().data().activeTasks());
+        assertEquals(
+            Map.of(
+                memberA, mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks(subtopology1, 0, 1, 2)),
+                memberB, mkTasksTuple(TaskRole.WARMUP, TaskAssignmentTestUtil.mkTasks(subtopology1, 2))
+            ),
+            group.refinedAssignment(group.assignmentEpoch())
+        );
+    }
+
+    @Test
+    public void testStreamsGroupJoiningStandbyHolderOfBorrowedTaskIsHeldBack() {
+        String groupId = "fooup";
+        String memberA = Uuid.randomUuid().toString();
+        String memberB = Uuid.randomUuid().toString();
+        String memberC = Uuid.randomUuid().toString();
+        String subtopology1 = "subtopology1";
+        String fooTopicName = "foo";
+        String changelogTopicName = "changelog";
+        Topology topology = new Topology().setSubtopologies(List.of(
+            new Subtopology()
+                .setSubtopologyId(subtopology1)
+                .setSourceTopics(List.of(fooTopicName))
+                .setStateChangelogTopics(List.of(new TopicInfo().setName(changelogTopicName)))
+        ));
+        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
+            .addTopic(Uuid.randomUuid(), fooTopicName, 1)
+            .addTopic(Uuid.randomUuid(), changelogTopicName, 1)
+            .buildCoordinatorMetadataImage();
+
+        // memberA runs 0_0 and memberB holds its only standby. The target assignment computed when memberC joins
+        // moves the active task to memberB and the standby to memberC. The assignor is not offloaded, so that target
+        // assignment is computed and refined in the joining heartbeat.
+        MockTaskAssignor assignor = new MockTaskAssignor("sticky");
+        assignor.prepareGroupAssignment(Map.of(
+            memberA, TasksTuple.EMPTY,
+            memberB, mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks(subtopology1, 0)),
+            memberC, mkTasksTuple(TaskRole.STANDBY, TaskAssignmentTestUtil.mkTasks(subtopology1, 0))
+        ));
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withStreamsGroupTaskAssignors(List.of(assignor))
+            .withStreamsGroupAssignmentRefiner(new AssignmentRefinerImpl())
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
+            .withMetadataImage(metadataImage)
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_NUM_STANDBY_REPLICAS_CONFIG, 1)
+            .withStreamsGroup(new StreamsGroupBuilder(groupId, 10)
+                .withMember(streamsGroupMemberBuilderWithDefaults(memberA)
+                    .setMemberEpoch(10)
+                    .setPreviousMemberEpoch(10)
+                    .setProcessId(DEFAULT_PROCESS_ID)
+                    .setAssignedTasks(mkTasksTupleWithCommonEpoch(TaskRole.ACTIVE, 10,
+                        TaskAssignmentTestUtil.mkTasks(subtopology1, 0)))
+                    .build())
+                .withMember(streamsGroupMemberBuilderWithDefaults(memberB)
+                    .setMemberEpoch(10)
+                    .setPreviousMemberEpoch(10)
+                    .setProcessId("process-b")
+                    .setAssignedTasks(mkTasksTupleWithCommonEpoch(TaskRole.STANDBY, 10,
+                        TaskAssignmentTestUtil.mkTasks(subtopology1, 0)))
+                    .build())
+                .withTargetAssignment(memberA, mkTasksTuple(TaskRole.ACTIVE,
+                    TaskAssignmentTestUtil.mkTasks(subtopology1, 0)))
+                .withTargetAssignment(memberB, mkTasksTuple(TaskRole.STANDBY,
+                    TaskAssignmentTestUtil.mkTasks(subtopology1, 0)))
+                .withTopology(StreamsTopology.fromHeartbeatRequest(topology))
+                .withTargetAssignmentEpoch(10)
+                .withMetadataHash(computeGroupHash(Map.of(
+                    fooTopicName, computeTopicHash(fooTopicName, metadataImage),
+                    changelogTopicName, computeTopicHash(changelogTopicName, metadataImage)
+                )))
+                .withValidatedTopologyEpoch(0)
+                .withLastAssignmentConfigs(AssignmentConfigsImpl.DEFAULT.withNumStandbyReplicas(1)))
+            .build();
+
+        CoordinatorResult<StreamsGroupHeartbeatResult, CoordinatorRecord> result = context.streamsGroupHeartbeat(
+            new StreamsGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberC)
+                .setMemberEpoch(0)
+                .setProcessId("process-c")
+                .setRebalanceTimeoutMs(1500)
+                .setTopology(topology)
+                .setActiveTasks(List.of())
+                .setStandbyTasks(List.of())
+                .setWarmupTasks(List.of()));
+
+        // 0_0 keeps running on memberA until memberB's standby has caught up and is promoted in place. Until then
+        // that standby still counts as the task's one standby. The refiner has to see memberC to hold its standby
+        // back, or the task runs two standbys.
+        StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
+        assertEquals(List.of(), result.response().data().standbyTasks());
+        assertEquals(
+            Map.of(
+                memberA, mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks(subtopology1, 0)),
+                memberB, mkTasksTuple(TaskRole.STANDBY, TaskAssignmentTestUtil.mkTasks(subtopology1, 0)),
+                memberC, TasksTuple.EMPTY
+            ),
+            group.refinedAssignment(group.assignmentEpoch())
         );
     }
 
@@ -31845,8 +32013,9 @@ public class GroupMetadataManagerTest {
     }
 
     @ParameterizedTest
-    @CsvSource(value = {"null", "instance-id"}, nullValues = "null")
-    public void testConsumerGroupMemberJoinsWithNewRegex(String instanceId) {
+    @CsvSource(value = {"null,true", "null,false", "instance-id,true", "instance-id,false"}, nullValues = "null")
+    public void testConsumerGroupMemberJoinsWithNewRegex(String instanceId, boolean matchesTopic) {
+        String regex = matchesTopic ? "foo*" : "nothing-matches-this.*";
         String groupId = "fooup";
         String memberId1 = Uuid.randomUuid().toString();
         String memberId2 = Uuid.randomUuid().toString();
@@ -31893,7 +32062,7 @@ public class GroupMetadataManagerTest {
                 .setRebalanceTimeoutMs(5000)
                 .setInstanceId(instanceId)
                 .setRackId("rack-a")
-                .setSubscribedTopicRegex("foo*")
+                .setSubscribedTopicRegex(regex)
                 .setServerAssignor("range")
                 .setTopicPartitions(List.of()));
 
@@ -31915,7 +32084,7 @@ public class GroupMetadataManagerTest {
             .setRebalanceTimeoutMs(5000)
             .setInstanceId(instanceId)
             .setRackId("rack-a")
-            .setSubscribedTopicRegex("foo*")
+            .setSubscribedTopicRegex(regex)
             .setServerAssignorName("range")
             .build();
 
@@ -31936,15 +32105,193 @@ public class GroupMetadataManagerTest {
                         // The resolution of the new regex is persisted.
                         GroupCoordinatorRecordHelpers.newConsumerGroupRegularExpressionRecord(
                             groupId,
-                            "foo*",
+                            regex,
                             new ResolvedRegularExpression(
-                                Set.of("foo"),
+                                matchesTopic ? Set.of("foo") : Set.of(),
                                 12345L,
                                 context.time.milliseconds()
                             )
                         ),
                         // The group epoch is bumped.
                         GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 11, groupMetadataHash)
+                    ))
+                )
+            ),
+            tasks
+        );
+    }
+
+    @Test
+    public void testConsumerGroupMemberSwitchesToNonMatchingRegexReassignsPartitions() {
+        String groupId = "regex-switch-group";
+        String memberId1 = Uuid.randomUuid().toString();
+        String memberId2 = Uuid.randomUuid().toString();
+        String matchingRegex = "foo*";
+        String nonMatchingRegex = "nothing-matches-this.*";
+        Uuid fooTopicId = Uuid.randomUuid();
+
+        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
+            .addTopic(fooTopicId, "foo", 2)
+            .buildCoordinatorMetadataImage(12345L);
+        long groupMetadataHash = computeGroupHash(Map.of(
+            "foo", computeTopicHash("foo", metadataImage)
+        ));
+
+        MockPartitionAssignor assignor = new MockPartitionAssignor("range");
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNORS_CONFIG, List.of(assignor))
+            .withMetadataImage(metadataImage)
+            .withConsumerGroup(new ConsumerGroupBuilder(groupId, 10)
+                .withMember(new ConsumerGroupMember.Builder(memberId1)
+                    .setState(MemberState.STABLE)
+                    .setMemberEpoch(10)
+                    .setPreviousMemberEpoch(10)
+                    .setClientId(DEFAULT_CLIENT_ID)
+                    .setClientHost(DEFAULT_CLIENT_ADDRESS.toString())
+                    .setRebalanceTimeoutMs(5000)
+                    .setSubscribedTopicRegex(matchingRegex)
+                    .setServerAssignorName("range")
+                    .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(
+                        mkTopicAssignment(fooTopicId, 0)), 10))
+                    .build())
+                .withMember(new ConsumerGroupMember.Builder(memberId2)
+                    .setState(MemberState.STABLE)
+                    .setMemberEpoch(10)
+                    .setPreviousMemberEpoch(10)
+                    .setClientId(DEFAULT_CLIENT_ID)
+                    .setClientHost(DEFAULT_CLIENT_ADDRESS.toString())
+                    .setRebalanceTimeoutMs(5000)
+                    .setSubscribedTopicRegex(matchingRegex)
+                    .setServerAssignorName("range")
+                    .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(
+                        mkTopicAssignment(fooTopicId, 1)), 10))
+                    .build())
+                .withResolvedRegularExpression(matchingRegex, new ResolvedRegularExpression(Set.of("foo"), 12345L, 0L))
+                .withAssignment(memberId1, mkAssignment(mkTopicAssignment(fooTopicId, 0)))
+                .withAssignment(memberId2, mkAssignment(mkTopicAssignment(fooTopicId, 1)))
+                .withAssignmentEpoch(10)
+                .withMetadataHash(groupMetadataHash))
+            .build();
+
+        // Member 2 switches to an unresolved regex and releases its partition.
+        context.sleep(11000L);
+        CoordinatorResult<ConsumerGroupHeartbeatResponseData, CoordinatorRecord> result = context.consumerGroupHeartbeat(
+            new ConsumerGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId2)
+                .setMemberEpoch(10)
+                .setSubscribedTopicRegex(nonMatchingRegex)
+                .setTopicPartitions(List.of()));
+
+        assertResponseEquals(
+            new ConsumerGroupHeartbeatResponseData()
+                .setMemberId(memberId2)
+                .setMemberEpoch(10)
+                .setHeartbeatIntervalMs(5000)
+                .setAssignment(new ConsumerGroupHeartbeatResponseData.Assignment()),
+            result.response()
+        );
+        assertEquals(10, context.groupMetadataManager.consumerGroup(groupId).groupEpoch());
+
+        // Resolving the new regex must bump the epoch even though the group's topics are unchanged.
+        List<MockCoordinatorExecutor.ExecutorResult<CoordinatorRecord>> tasks = context.processTasks();
+        assertEquals(1, tasks.size());
+        assertEquals(groupId + "-regex", tasks.get(0).key());
+        assertUnorderedRecordsEquals(
+            List.of(
+                List.of(
+                    GroupCoordinatorRecordHelpers.newConsumerGroupRegularExpressionRecord(
+                        groupId,
+                        matchingRegex,
+                        new ResolvedRegularExpression(Set.of("foo"), 12345L, context.time.milliseconds())
+                    ),
+                    GroupCoordinatorRecordHelpers.newConsumerGroupRegularExpressionRecord(
+                        groupId,
+                        nonMatchingRegex,
+                        new ResolvedRegularExpression(Set.of(), 12345L, context.time.milliseconds())
+                    )
+                ),
+                List.of(GroupCoordinatorRecordHelpers.newConsumerGroupEpochRecord(groupId, 11, groupMetadataHash))
+            ),
+            tasks.get(0).result().records()
+        );
+
+        assignor.prepareGroupAssignment(new GroupAssignment(Map.of(
+            memberId1, new MemberAssignmentImpl(mkAssignment(mkTopicAssignment(fooTopicId, 0, 1))),
+            memberId2, new MemberAssignmentImpl(Map.of())
+        )));
+
+        // Member 1 receives the released partition on its next heartbeat.
+        result = context.consumerGroupHeartbeat(new ConsumerGroupHeartbeatRequestData()
+            .setGroupId(groupId)
+            .setMemberId(memberId1)
+            .setMemberEpoch(10)
+            .setTopicPartitions(List.of(new ConsumerGroupHeartbeatRequestData.TopicPartitions()
+                .setTopicId(fooTopicId)
+                .setPartitions(List.of(0)))));
+
+        assertResponseEquals(
+            new ConsumerGroupHeartbeatResponseData()
+                .setMemberId(memberId1)
+                .setMemberEpoch(11)
+                .setHeartbeatIntervalMs(5000)
+                .setAssignment(new ConsumerGroupHeartbeatResponseData.Assignment()
+                    .setTopicPartitions(List.of(new ConsumerGroupHeartbeatResponseData.TopicPartitions()
+                        .setTopicId(fooTopicId)
+                        .setPartitions(List.of(0, 1))))),
+            result.response()
+        );
+    }
+
+    @Test
+    public void testConsumerGroupRefreshOfNonMatchingRegexDoesNotBumpEpoch() {
+        String groupId = "regex-refresh-group";
+        String memberId = Uuid.randomUuid().toString();
+        String regex = "nothing-matches-this.*";
+        long groupMetadataHash = computeGroupHash(Map.of());
+
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_REGEX_REFRESH_INTERVAL_MS_CONFIG, 10000)
+            .withMetadataImage(new MetadataImageBuilder()
+                .addTopic(Uuid.randomUuid(), "foo", 2)
+                .buildCoordinatorMetadataImage(12345L))
+            .withConsumerGroup(new ConsumerGroupBuilder(groupId, 10)
+                .withMember(new ConsumerGroupMember.Builder(memberId)
+                    .setState(MemberState.STABLE)
+                    .setMemberEpoch(10)
+                    .setPreviousMemberEpoch(10)
+                    .setClientId(DEFAULT_CLIENT_ID)
+                    .setClientHost(DEFAULT_CLIENT_ADDRESS.toString())
+                    .setRebalanceTimeoutMs(5000)
+                    .setSubscribedTopicRegex(regex)
+                    .build())
+                .withResolvedRegularExpression(regex, new ResolvedRegularExpression(Set.of(), 12345L, 0L))
+                .withAssignment(memberId, Map.of())
+                .withAssignmentEpoch(10)
+                .withMetadataHash(groupMetadataHash))
+            .build();
+
+        // Refresh an already resolved empty result after the batching interval.
+        context.sleep(11000L);
+        context.consumerGroupHeartbeat(new ConsumerGroupHeartbeatRequestData()
+            .setGroupId(groupId)
+            .setMemberId(memberId)
+            .setMemberEpoch(10));
+
+        assertTrue(context.executor.isScheduled(groupId + "-regex"));
+        List<MockCoordinatorExecutor.ExecutorResult<CoordinatorRecord>> tasks = context.processTasks();
+        assertEquals(
+            List.of(
+                new MockCoordinatorExecutor.ExecutorResult<>(
+                    groupId + "-regex",
+                    new CoordinatorResult<>(List.of(
+                        // The resolution is persisted but the group epoch is not bumped.
+                        GroupCoordinatorRecordHelpers.newConsumerGroupRegularExpressionRecord(
+                            groupId,
+                            regex,
+                            new ResolvedRegularExpression(Set.of(), 12345L, context.time.milliseconds())
+                        )
                     ))
                 )
             ),
