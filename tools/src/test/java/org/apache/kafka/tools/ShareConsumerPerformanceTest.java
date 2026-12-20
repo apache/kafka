@@ -417,8 +417,9 @@ public class ShareConsumerPerformanceTest {
             assertTrue(interruptFlagRestored.get(), "run() did not restore the interrupt flag");
             assertEquals(1, exitProcedure.statusCode());
         } finally {
-            // If run() did not stop the healthy share consumers, make their next poll() fail so that no thread is left.
+            // If the test failed early, make the next poll() fail and interrupt run() so that no thread is left.
             stopLeftoverConsumers.set(true);
+            toolThread.interrupt();
             // Wait for run() before afterEach() resets the exit procedure.
             toolThread.join(10_000);
             for (Thread healthyConsumerThread : healthyConsumerThreads)
