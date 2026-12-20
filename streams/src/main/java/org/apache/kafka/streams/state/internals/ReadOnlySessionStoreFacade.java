@@ -16,16 +16,16 @@
  */
 package org.apache.kafka.streams.state.internals;
 
+import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.streams.kstream.Windowed;
 import org.apache.kafka.streams.state.AggregationWithHeaders;
 import org.apache.kafka.streams.state.KeyValueIterator;
 import org.apache.kafka.streams.state.ReadOnlySessionStore;
-import org.apache.kafka.streams.state.SessionStoreWithHeaders;
 
 public class ReadOnlySessionStoreFacade<K, V> implements ReadOnlySessionStore<K, V> {
-    protected final SessionStoreWithHeaders<K, V> inner;
+    protected final ReadOnlySessionStore<K, AggregationWithHeaders<V>> inner;
 
-    protected ReadOnlySessionStoreFacade(final SessionStoreWithHeaders<K, V> store) {
+    protected ReadOnlySessionStoreFacade(final ReadOnlySessionStore<K, AggregationWithHeaders<V>> store) {
         inner = store;
     }
 
@@ -84,5 +84,10 @@ public class ReadOnlySessionStoreFacade<K, V> implements ReadOnlySessionStore<K,
     @Override
     public KeyValueIterator<Windowed<K>, V> backwardFetch(final K keyFrom, final K keyTo) {
         return new SessionStoreIteratorFacade<>(inner.backwardFetch(keyFrom, keyTo));
+    }
+
+    @Override
+    public ReadOnlySessionStore<K, V> readOnly(final IsolationLevel isolationLevel) {
+        return new ReadOnlySessionStoreFacade<>(inner.readOnly(isolationLevel));
     }
 }

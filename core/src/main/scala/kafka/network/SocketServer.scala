@@ -144,9 +144,9 @@ class SocketServer(
   // structures. It does not start the acceptors and processors or their associated JVM
   // threads.
   if (apiVersionManager.listenerType.equals(ListenerType.CONTROLLER)) {
-    config.controllerListeners.foreach(createDataPlaneAcceptorAndProcessors)
+    config.controllerListeners.asScala.foreach(createDataPlaneAcceptorAndProcessors)
   } else {
-    config.dataPlaneListeners.foreach(createDataPlaneAcceptorAndProcessors)
+    config.dataPlaneListeners.asScala.foreach(createDataPlaneAcceptorAndProcessors)
   }
 
   // Processors are now created by each Acceptor. However to preserve compatibility, we need to number the processors
@@ -225,7 +225,7 @@ class SocketServer(
     info(s"Created data-plane acceptor and processors for endpoint : ${listenerName}")
   }
 
-  private def endpoints = config.listeners.map(l => ListenerName.normalised(l.listener) -> l).toMap
+  private def endpoints = config.listeners.asScala.map(l => ListenerName.normalised(l.listener) -> l).toMap
 
   protected def createDataPlaneAcceptor(endPoint: Endpoint, isPrivilegedListener: Boolean, requestChannel: RequestChannel): DataPlaneAcceptor = {
     new DataPlaneAcceptor(this, endPoint, config, nodeId, connectionQuotas, time, isPrivilegedListener, requestChannel, metrics, credentialProvider, logContext, memoryPool, apiVersionManager)

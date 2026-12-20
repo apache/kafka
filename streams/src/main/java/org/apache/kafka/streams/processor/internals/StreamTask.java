@@ -1564,6 +1564,10 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
     }
 
     private void transitToSuspend() {
+        // The topology is closed (or was never initialized), so drop its schedules: a resumed or
+        // revived task re-registers them in Processor#init() and must not punctuate twice.
+        streamTimePunctuationQueue.close();
+        systemTimePunctuationQueue.close();
         log.info("Suspended from {}", state());
         transitionTo(State.SUSPENDED);
         timeCurrentIdlingStarted = Optional.of(System.currentTimeMillis());
@@ -1607,6 +1611,10 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
     @Override
     public Set<TopicPartition> getNonEmptyTopicPartitions() {
         return partitionGroup.getNonEmptyTopicPartitions();
+    }
+
+    public Set<TopicPartition> emptyPartitionsBlockingProcessing() {
+        return partitionGroup.emptyPartitionsBlockingProcessing();
     }
 
     private class RecordQueueCreator {

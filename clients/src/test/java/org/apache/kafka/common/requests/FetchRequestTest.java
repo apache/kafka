@@ -207,7 +207,7 @@ public class FetchRequestTest {
     public void testFetchRequestSimpleBuilderReplicaStateDowngrade(short version) {
         FetchRequestData fetchRequestData = new FetchRequestData();
         fetchRequestData.setReplicaState(new FetchRequestData.ReplicaState().setReplicaId(1));
-        FetchRequest.SimpleBuilder builder = new FetchRequest.SimpleBuilder(fetchRequestData);
+        FetchRequest.SimpleBuilder builder = new FetchRequest.SimpleBuilder(fetchRequestData, true);
         fetchRequestData = builder.build(version).data();
 
         assertEquals(1, FetchRequest.replicaId(fetchRequestData));
@@ -225,7 +225,7 @@ public class FetchRequestTest {
     @ApiKeyVersionsSource(apiKey = ApiKeys.FETCH)
     public void testFetchRequestSimpleBuilderReplicaIdNotSupported(short version) {
         FetchRequestData fetchRequestData = new FetchRequestData().setReplicaId(1);
-        FetchRequest.SimpleBuilder builder = new FetchRequest.SimpleBuilder(fetchRequestData);
+        FetchRequest.SimpleBuilder builder = new FetchRequest.SimpleBuilder(fetchRequestData, true);
         assertThrows(IllegalStateException.class, () ->
             builder.build(version)
         );

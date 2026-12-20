@@ -57,6 +57,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static java.util.Collections.unmodifiableList;
+import static org.apache.kafka.clients.consumer.CloseOptions.GroupMembershipOperation.REMAIN_IN_GROUP;
 
 /**
  * Tracks the state of a single member in relationship to a group:
@@ -414,25 +415,25 @@ public class StreamsMembershipManager implements RequestManager {
     }
 
     /**
-     * @return True if the member is preparing to leave the group or leaving and a leave heartbeat
-     *         should be sent. Returns false for dynamic members with REMAIN_IN_GROUP, which skip
-     *         the leave heartbeat entirely.
+     * Returns true if the leave heartbeat should be skipped: only when the member is dynamic
+     * (no group instance ID) and the operation is REMAIN_IN_GROUP. Static members send a leave
+     * heartbeat with epoch -2 for DEFAULT or REMAIN_IN_GROUP so the broker can hold the assignment,
+     * or epoch -1 for LEAVE_GROUP to leave permanently.
+     */
+    protected boolean shouldSkipLeaveHeartbeat() {
+        return leaveGroupOperation() == REMAIN_IN_GROUP && groupInstanceId().isEmpty();
+    }
+
+    protected boolean shouldHeartbeatNow() {
+        return shouldNotWaitForHeartbeatInterval();
+    }
+
+    /**
+     * @return True if the member is preparing to leave the group or leaving.
      */
     public boolean isLeavingGroup() {
-        if (CloseOptions.GroupMembershipOperation.REMAIN_IN_GROUP == leaveGroupOperation && groupInstanceId.isEmpty()) {
-            return false;
-        }
-        MemberState currentState = state();
-        boolean isLeavingState = currentState == MemberState.PREPARE_LEAVING || currentState == MemberState.LEAVING;
-        boolean hasLeaveOperation =
-            // Default operation: both static and dynamic members will send a leave heartbeat
-            CloseOptions.GroupMembershipOperation.DEFAULT == leaveGroupOperation
-            // Leave group operation: both static and dynamic members will send a leave heartbeat
-            || CloseOptions.GroupMembershipOperation.LEAVE_GROUP == leaveGroupOperation
-            // Remain in group: static members will send a leave heartbeat with -2 epoch to signal
-            // that a member using this instance ID is temporarily gone and will rejoin within session timeout.
-            || groupInstanceId.isPresent();
-        return isLeavingState && hasLeaveOperation;
+        MemberState state = state();
+        return state == MemberState.PREPARE_LEAVING || state == MemberState.LEAVING;
     }
 
     private boolean isNotInGroup() {
@@ -637,7 +638,7 @@ public class StreamsMembershipManager implements RequestManager {
      */
     public void onHeartbeatRequestSkipped() {
         if (state == MemberState.LEAVING) {
-            if (isLeavingGroup()) {
+            if (!shouldSkipLeaveHeartbeat()) {
                 log.warn("Heartbeat to leave group cannot be sent (most probably due to coordinator " +
                         "not known/available). Member {} with epoch {} will transition to {}.",
                     memberId, memberEpoch, MemberState.UNSUBSCRIBED);
@@ -728,6 +729,7 @@ public class StreamsMembershipManager implements RequestManager {
      * the interval.
      */
     public boolean shouldNotWaitForHeartbeatInterval() {
+        final MemberState state = state();
         return state == MemberState.ACKNOWLEDGING || state == MemberState.LEAVING || state == MemberState.JOINING;
     }
 
