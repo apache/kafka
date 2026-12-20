@@ -119,7 +119,7 @@ public class ShareConsumerPerformance {
         } catch (Throwable e) {
             System.err.println(e.getMessage());
             System.err.println(Utils.stackTrace(e));
-            // Throwing InterruptedException cleared the flag, so restore it for the caller of run().
+            // Throwing InterruptedException cleared the flag.
             if (e instanceof InterruptedException)
                 Thread.currentThread().interrupt();
             Exit.exit(1);
@@ -165,8 +165,7 @@ public class ShareConsumerPerformance {
             all.get();
         } finally {
             executor.shutdownNow();
-            // Give the interrupted tasks time to stop. If they are still running after 5 seconds, this interrupts
-            // them again and waits up to 5 more seconds. The wait is bounded, so a task can still be running after it.
+            // Bounded wait: a task that ignores interrupts can still be running afterwards.
             ThreadUtils.shutdownExecutorServiceQuietly(executor, 5, TimeUnit.SECONDS);
         }
 
@@ -206,7 +205,7 @@ public class ShareConsumerPerformance {
         long lastRecordsRead = 0L;
         long recordsReadByConsumer = 0L;
         long bytesReadByConsumer = 0L;
-        // poll() does not check the interrupt flag when it already has records to return, so check it here.
+        // poll() does not check the interrupt flag when it has buffered records.
         while (!Thread.currentThread().isInterrupted() && totalRecordsRead.get() < options.numRecords() &&
                 currentTimeMs - lastConsumedTimeMs <= options.recordFetchTimeoutMs()) {
             ConsumerRecords<byte[], byte[]> records = shareConsumer.poll(Duration.ofMillis(100));
