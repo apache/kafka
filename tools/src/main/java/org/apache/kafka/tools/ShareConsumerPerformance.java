@@ -205,7 +205,7 @@ public class ShareConsumerPerformance {
         long lastRecordsRead = 0L;
         long recordsReadByConsumer = 0L;
         long bytesReadByConsumer = 0L;
-        // poll() does not check the interrupt flag when it has buffered records.
+        // poll() does not check the interrupt flag when it already has records to return, so check it here.
         while (!Thread.currentThread().isInterrupted() && totalRecordsRead.get() < options.numRecords() &&
                 currentTimeMs - lastConsumedTimeMs <= options.recordFetchTimeoutMs()) {
             ConsumerRecords<byte[], byte[]> records = shareConsumer.poll(Duration.ofMillis(100));
