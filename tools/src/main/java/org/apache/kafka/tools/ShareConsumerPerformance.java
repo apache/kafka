@@ -29,6 +29,7 @@ import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.Exit;
+import org.apache.kafka.common.utils.internals.ThreadUtils;
 import org.apache.kafka.server.util.CommandDefaultOptions;
 import org.apache.kafka.server.util.CommandLineUtils;
 
@@ -45,7 +46,9 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.stream.IntStream;
@@ -116,6 +119,9 @@ public class ShareConsumerPerformance {
         } catch (Throwable e) {
             System.err.println(e.getMessage());
             System.err.println(Utils.stackTrace(e));
+            // Throwing InterruptedException cleared the flag, so restore it for the caller of run().
+            if (e instanceof InterruptedException)
+                Thread.currentThread().interrupt();
             Exit.exit(1);
         }
     }
@@ -131,7 +137,7 @@ public class ShareConsumerPerformance {
                                 AtomicLong totalBytesRead,
                                 long startMs,
                                 List<String> clientIds,
-                                Time time) {
+                                Time time) throws ExecutionException, InterruptedException {
         long numRecords = options.numRecords();
         long recordFetchTimeoutMs = options.recordFetchTimeoutMs();
         shareConsumers.forEach(shareConsumer -> shareConsumer.subscribe(options.topic()));
@@ -156,9 +162,12 @@ public class ShareConsumerPerformance {
                 if (e != null)
                     all.completeExceptionally(e);
             }));
-            all.join();
+            all.get();
         } finally {
             executor.shutdownNow();
+            // An interrupted task stops after its current poll, which waits at most 100 ms, so 5 seconds is
+            // enough whatever --timeout is.
+            ThreadUtils.shutdownExecutorServiceQuietly(executor, 5, TimeUnit.SECONDS);
         }
 
         if (options.showShareConsumerStats()) {
@@ -197,7 +206,9 @@ public class ShareConsumerPerformance {
         long lastRecordsRead = 0L;
         long recordsReadByConsumer = 0L;
         long bytesReadByConsumer = 0L;
-        while (totalRecordsRead.get() < options.numRecords() && currentTimeMs - lastConsumedTimeMs <= options.recordFetchTimeoutMs()) {
+        // poll() does not check the interrupt flag when it already has records to return, so check it here.
+        while (!Thread.currentThread().isInterrupted() && totalRecordsRead.get() < options.numRecords() &&
+                currentTimeMs - lastConsumedTimeMs <= options.recordFetchTimeoutMs()) {
             ConsumerRecords<byte[], byte[]> records = shareConsumer.poll(Duration.ofMillis(100));
             currentTimeMs = time.milliseconds();
             if (!records.isEmpty())

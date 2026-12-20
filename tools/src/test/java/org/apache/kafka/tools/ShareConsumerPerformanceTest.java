@@ -40,6 +40,8 @@ import java.nio.file.Path;
 import java.text.SimpleDateFormat;
 import java.time.Duration;
 import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -47,6 +49,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -307,11 +310,9 @@ public class ShareConsumerPerformanceTest {
     }
 
     @Test
-    public void testFailureOfLaterShareConsumerStopsTheOthers() throws InterruptedException {
-        // Share consumer 1 gets no records and MockTime never moves, so it never stops by itself.
-        // Share consumer 2 fails once share consumer 1 is polling. The tool must interrupt share
-        // consumer 1 and exit 1 instead of waiting for it.
-        MockTime time = new MockTime();
+    public void testFailureOfLaterShareConsumerStopsTheOthers() {
+        // Share consumer 2 fails while share consumer 1 is blocked in poll(). The tool must interrupt share
+        // consumer 1, wait until it stops, and exit 1.
         String[] args = new String[]{
             "--bootstrap-server", "localhost:9092",
             "--topic", "test",
@@ -321,49 +322,82 @@ public class ShareConsumerPerformanceTest {
 
         AtomicInteger created = new AtomicInteger();
         CountDownLatch firstPolling = new CountDownLatch(1);
-        CountDownLatch firstInterrupted = new CountDownLatch(1);
-        AtomicBoolean testDone = new AtomicBoolean(false);
+        AtomicBoolean firstStopped = new AtomicBoolean(false);
         Function<Properties, ShareConsumer<byte[], byte[]>> shareConsumerCreator = properties -> {
-            if (created.getAndIncrement() == 0) {
-                return new MockShareConsumer<>() {
-                    @Override
-                    public synchronized ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
-                        firstPolling.countDown();
-                        // Sleeps so that this poll loop does not spin, and so that it can be interrupted.
-                        try {
-                            Thread.sleep(1);
-                        } catch (InterruptedException e) {
-                            firstInterrupted.countDown();
-                            throw new InterruptException(e);
-                        }
-                        // If the tool did not interrupt this consumer, one record ends its loop, so that
-                        // no thread keeps running after the test.
-                        if (testDone.get())
-                            addRecord(new ConsumerRecord<>("test", 0, 0, null, new byte[1]));
-                        return super.poll(timeout);
-                    }
-                };
-            }
+            boolean first = created.getAndIncrement() == 0;
             return new MockShareConsumer<>() {
                 @Override
                 public synchronized ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
                     try {
+                        if (first) {
+                            firstPolling.countDown();
+                            // Blocks until interrupted. The limit only ends the thread if the tool never interrupts it.
+                            Thread.sleep(30_000);
+                            throw new KafkaException("share consumer 1 was not interrupted");
+                        }
                         firstPolling.await(30, TimeUnit.SECONDS);
+                        throw new KafkaException("share consumer 2 failed");
                     } catch (InterruptedException e) {
+                        // Stops slowly, so that run() returns before this consumer stops unless it waits for it.
+                        Utils.sleep(200);
+                        firstStopped.set(true);
                         throw new InterruptException(e);
                     }
-                    throw new KafkaException("share consumer 2 failed");
                 }
             };
         };
 
+        String err = ToolsTestUtils.captureStandardErr(() -> assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
+            ShareConsumerPerformance.run(args, shareConsumerCreator);
+            assertTrue(firstStopped.get(), "run() returned before share consumer 1 stopped");
+        }));
+        assertEquals(1, exitProcedure.statusCode());
+        assertTrue(err.contains("share consumer 2 failed"), "Expected the failure of share consumer 2, but was \"" + err + "\"");
+    }
+
+    @Test
+    public void testInterruptStopsShareConsumers() throws InterruptedException {
+        // Both share consumers always have records and poll() ignores interrupts, so only the tool can stop them.
+        String[] args = new String[]{
+            "--bootstrap-server", "localhost:9092",
+            "--topic", "test",
+            "--num-records", String.valueOf(Long.MAX_VALUE),
+            "--threads", "2"
+        };
+
+        Set<Thread> workers = ConcurrentHashMap.newKeySet();
+        CountDownLatch polling = new CountDownLatch(2);
+        AtomicBoolean testDone = new AtomicBoolean(false);
+        Function<Properties, ShareConsumer<byte[], byte[]>> shareConsumerCreator = properties -> new MockShareConsumer<>() {
+            @Override
+            public synchronized ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
+                // Ends the thread if the tool did not stop it.
+                if (testDone.get())
+                    throw new KafkaException("share consumer was not stopped");
+                if (workers.add(Thread.currentThread()))
+                    polling.countDown();
+                addRecord(new ConsumerRecord<>("test", 0, 0, null, new byte[1]));
+                return super.poll(timeout);
+            }
+        };
+
+        AtomicBoolean interruptFlagRestored = new AtomicBoolean(false);
+        Thread toolThread = new Thread(() -> {
+            ShareConsumerPerformance.run(args, shareConsumerCreator);
+            interruptFlagRestored.set(Thread.currentThread().isInterrupted());
+        });
         try {
-            String err = ToolsTestUtils.captureStandardErr(() -> assertTimeoutPreemptively(Duration.ofSeconds(30),
-                () -> ShareConsumerPerformance.run(args, shareConsumerCreator, time)));
-            assertTrue(exitProcedure.hasExited());
+            toolThread.start();
+            assertTrue(polling.await(30, TimeUnit.SECONDS), "Share consumers did not start");
+            toolThread.interrupt();
+            toolThread.join(30_000);
+            assertFalse(toolThread.isAlive(), "run() did not return after the interrupt");
+            assertTrue(interruptFlagRestored.get(), "run() did not restore the interrupt flag");
             assertEquals(1, exitProcedure.statusCode());
-            assertTrue(err.contains("share consumer 2 failed"), "Expected the failure of share consumer 2, but was \"" + err + "\"");
-            assertTrue(firstInterrupted.await(30, TimeUnit.SECONDS), "Share consumer 1 was not interrupted");
+            for (Thread worker : workers) {
+                worker.join(30_000);
+                assertFalse(worker.isAlive(), "Share consumer thread is still running");
+            }
         } finally {
             testDone.set(true);
         }
