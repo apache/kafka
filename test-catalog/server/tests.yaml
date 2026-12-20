@@ -264,6 +264,8 @@ org.apache.kafka.server.DefaultAutoTopicCreationManagerTest:
 - testTopicCreationWithMetadataContext
 - testTopicsInBackoffAreNotRetried
 - testTopicsOutOfBackoffCanBeRetried
+org.apache.kafka.server.DescribeUserScramCredentialsRequestNotAuthorizedTest:
+- testDescribeNotAuthorized
 org.apache.kafka.server.EligibleLeaderReplicasIntegrationTest:
 - testElrMemberCanBeElected
 - testElrMemberShouldBeKickOutWhenUncleanShutdown

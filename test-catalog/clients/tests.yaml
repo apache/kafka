@@ -5191,6 +5191,7 @@ org.apache.kafka.common.requests.RequestResponseTest:
 - testCreateTopicRequestV3FailsIfNoPartitionsOrReplicas
 - testDeletableTopicResultErrorMessageIsNullByDefault
 - testDeleteGroupsResponseV3PreservesErrorMessage
+- testDescribeUserScramCredentialsErrorResponseWithNullUsers
 - testErrorCountsIncludesNone
 - testFetchRequestIsolationLevel
 - testFetchRequestWithMetadata

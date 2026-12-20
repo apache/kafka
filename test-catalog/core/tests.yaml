@@ -1447,8 +1447,6 @@ kafka.server.DescribeLogDirsRequestTest:
 - testDescribeLogDirsRequest
 kafka.server.DescribeQuorumRequestTest:
 - testDescribeQuorum
-kafka.server.DescribeUserScramCredentialsRequestNotAuthorizedTest:
-- testDescribeNotAuthorized
 kafka.server.DescribeUserScramCredentialsRequestTest:
 - testDescribeNotController
 - testDescribeNothing
