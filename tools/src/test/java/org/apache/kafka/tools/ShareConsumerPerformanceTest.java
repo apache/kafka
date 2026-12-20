@@ -374,24 +374,25 @@ public class ShareConsumerPerformanceTest {
 
     @Test
     public void testInterruptStopsShareConsumers() throws InterruptedException {
-        // poll() always returns records and ignores interrupts, so the tool itself must check the interrupt flag.
+        // poll() of a busy consumer always returns records and ignores interrupts, so the tool must check the interrupt flag.
+        int busyConsumers = 2;
         String[] args = new String[]{
             "--bootstrap-server", "localhost:9092",
             "--topic", "test",
             "--num-records", String.valueOf(Long.MAX_VALUE),
-            "--threads", "2"
+            "--threads", String.valueOf(busyConsumers)
         };
 
-        Set<Thread> workers = ConcurrentHashMap.newKeySet();
-        CountDownLatch polling = new CountDownLatch(2);
-        AtomicBoolean testDone = new AtomicBoolean(false);
-        Function<Properties, ShareConsumer<byte[], byte[]>> shareConsumerCreator = properties -> new MockShareConsumer<>() {
+        Set<Thread> busyConsumerThreads = ConcurrentHashMap.newKeySet();
+        CountDownLatch busyConsumersPolling = new CountDownLatch(busyConsumers);
+        AtomicBoolean stopLeftoverConsumers = new AtomicBoolean(false);
+        Supplier<ShareConsumer<byte[], byte[]>> busyConsumer = () -> new MockShareConsumer<>() {
             @Override
             public synchronized ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
-                if (testDone.get())
-                    throw new KafkaException("share consumer was not stopped");
-                if (workers.add(Thread.currentThread()))
-                    polling.countDown();
+                if (stopLeftoverConsumers.get())
+                    throw new KafkaException("busy share consumer was not stopped");
+                if (busyConsumerThreads.add(Thread.currentThread()))
+                    busyConsumersPolling.countDown();
                 addRecord(new ConsumerRecord<>("test", 0, 0, null, new byte[1]));
                 return super.poll(timeout);
             }
@@ -399,27 +400,27 @@ public class ShareConsumerPerformanceTest {
 
         AtomicBoolean interruptFlagRestored = new AtomicBoolean(false);
         Thread toolThread = new Thread(() -> {
-            ToolsTestUtils.captureStandardErr(() -> ShareConsumerPerformance.run(args, shareConsumerCreator));
+            ToolsTestUtils.captureStandardErr(() -> ShareConsumerPerformance.run(args, properties -> busyConsumer.get()));
             interruptFlagRestored.set(Thread.currentThread().isInterrupted());
         });
         try {
             toolThread.start();
-            assertTrue(polling.await(30, TimeUnit.SECONDS), "Share consumers did not start");
+            assertTrue(busyConsumersPolling.await(30, TimeUnit.SECONDS), "Busy share consumers did not start polling");
             toolThread.interrupt();
-            for (Thread worker : workers) {
-                worker.join(10_000);
-                assertFalse(worker.isAlive(), "Share consumer thread is still running");
+            for (Thread busyConsumerThread : busyConsumerThreads) {
+                busyConsumerThread.join(10_000);
+                assertFalse(busyConsumerThread.isAlive(), "Busy share consumer thread is still running");
             }
             toolThread.join(10_000);
             assertFalse(toolThread.isAlive(), "run() did not return after the interrupt");
             assertTrue(interruptFlagRestored.get(), "run() did not restore the interrupt flag");
             assertEquals(1, exitProcedure.statusCode());
         } finally {
-            testDone.set(true);
+            stopLeftoverConsumers.set(true);
             // Wait for run() before afterEach() resets the exit procedure.
             toolThread.join(10_000);
-            for (Thread worker : workers)
-                worker.join(10_000);
+            for (Thread busyConsumerThread : busyConsumerThreads)
+                busyConsumerThread.join(10_000);
         }
     }
 
