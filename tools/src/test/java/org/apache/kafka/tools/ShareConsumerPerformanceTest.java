@@ -39,6 +39,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.text.SimpleDateFormat;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -47,6 +50,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -311,49 +315,65 @@ public class ShareConsumerPerformanceTest {
 
     @Test
     public void testFailureOfLaterShareConsumerStopsTheOthers() {
-        // Share consumer 2 fails while share consumer 1 is blocked in poll().
+        // The last share consumer fails while all the others are blocked in poll().
+        int blockedConsumers = 2;
         String[] args = new String[]{
             "--bootstrap-server", "localhost:9092",
             "--topic", "test",
             "--num-records", "1",
-            "--threads", "2"
+            "--threads", String.valueOf(blockedConsumers + 1)
         };
 
-        AtomicInteger created = new AtomicInteger();
-        CountDownLatch firstPolling = new CountDownLatch(1);
-        AtomicBoolean firstStopped = new AtomicBoolean(false);
-        Function<Properties, ShareConsumer<byte[], byte[]>> shareConsumerCreator = properties -> {
-            boolean first = created.getAndIncrement() == 0;
-            return new MockShareConsumer<>() {
-                @Override
-                public synchronized ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
-                    try {
-                        if (first) {
-                            firstPolling.countDown();
-                            Thread.sleep(30_000);
-                            throw new KafkaException("share consumer 1 was not interrupted");
-                        }
-                        if (!firstPolling.await(10, TimeUnit.SECONDS))
-                            throw new KafkaException("share consumer 1 did not start polling");
-                        throw new KafkaException("share consumer 2 failed");
-                    } catch (InterruptedException e) {
-                        if (first) {
-                            // Delay the stop so that the test fails if run() does not wait for this consumer.
-                            Utils.sleep(200);
-                            firstStopped.set(true);
-                        }
-                        throw new InterruptException(e);
-                    }
+        CountDownLatch allBlocked = new CountDownLatch(blockedConsumers);
+        CountDownLatch testDone = new CountDownLatch(1);
+        AtomicInteger stopped = new AtomicInteger();
+
+        Supplier<ShareConsumer<byte[], byte[]>> blockedConsumer = () -> new MockShareConsumer<>() {
+            @Override
+            public synchronized ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
+                allBlocked.countDown();
+                try {
+                    testDone.await();
+                } catch (InterruptedException e) {
+                    // Delay the stop so that the test fails if run() does not wait for this consumer.
+                    Utils.sleep(200);
+                    stopped.incrementAndGet();
+                    throw new InterruptException(e);
                 }
-            };
+                throw new KafkaException("blocked share consumer was not interrupted");
+            }
+        };
+        ShareConsumer<byte[], byte[]> failingConsumer = new MockShareConsumer<>() {
+            @Override
+            public synchronized ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
+                try {
+                    allBlocked.await();
+                } catch (InterruptedException e) {
+                    throw new InterruptException(e);
+                }
+                throw new KafkaException("last share consumer failed");
+            }
         };
 
-        String err = ToolsTestUtils.captureStandardErr(() -> assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
-            ShareConsumerPerformance.run(args, shareConsumerCreator);
-            assertTrue(firstStopped.get(), "run() returned before share consumer 1 stopped");
-        }));
-        assertEquals(1, exitProcedure.statusCode());
-        assertTrue(err.contains("share consumer 2 failed"), "Expected the failure of share consumer 2, but was \"" + err + "\"");
+        List<ShareConsumer<byte[], byte[]>> shareConsumers = new ArrayList<>();
+        for (int i = 0; i < blockedConsumers; i++)
+            shareConsumers.add(blockedConsumer.get());
+        shareConsumers.add(failingConsumer);
+        Iterator<ShareConsumer<byte[], byte[]>> iterator = shareConsumers.iterator();
+
+        try {
+            String err = ToolsTestUtils.captureStandardErr(() -> assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
+                ShareConsumerPerformance.run(args, properties -> iterator.next());
+                assertEquals(blockedConsumers, stopped.get(), "run() returned before all blocked share consumers stopped");
+            }));
+            assertEquals(1, exitProcedure.statusCode());
+            assertTrue(err.contains("last share consumer failed"), "Expected the failure of the last share consumer, but was \"" + err + "\"");
+        } finally {
+            // Release the share consumers in case the tool did not interrupt them.
+            testDone.countDown();
+            while (allBlocked.getCount() > 0)
+                allBlocked.countDown();
+        }
     }
 
     @Test
