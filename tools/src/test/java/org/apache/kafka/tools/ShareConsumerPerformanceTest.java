@@ -314,39 +314,39 @@ public class ShareConsumerPerformanceTest {
 
     @Test
     public void testFailureOfLaterShareConsumerStopsTheOthers() {
-        // The last share consumer fails while all the others are blocked in poll().
-        int blockedConsumers = 2;
+        // The last share consumer fails while all the others are stuck in poll().
+        int stuckConsumers = 2;
         String[] args = new String[]{
             "--bootstrap-server", "localhost:9092",
             "--topic", "test",
             "--num-records", "1",
-            "--threads", String.valueOf(blockedConsumers + 1)
+            "--threads", String.valueOf(stuckConsumers + 1)
         };
 
-        CountDownLatch allBlockedConsumersPolling = new CountDownLatch(blockedConsumers);
-        CountDownLatch releaseBlockedConsumers = new CountDownLatch(1);
-        AtomicInteger stoppedBlockedConsumers = new AtomicInteger();
+        CountDownLatch stuckConsumersInPoll = new CountDownLatch(stuckConsumers);
+        CountDownLatch releaseStuckConsumers = new CountDownLatch(1);
+        AtomicInteger stuckConsumersStopped = new AtomicInteger();
 
-        Supplier<ShareConsumer<byte[], byte[]>> blockedConsumer = () -> new MockShareConsumer<>() {
+        Supplier<ShareConsumer<byte[], byte[]>> stuckConsumer = () -> new MockShareConsumer<>() {
             @Override
             public synchronized ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
-                allBlockedConsumersPolling.countDown();
+                stuckConsumersInPoll.countDown();
                 try {
-                    releaseBlockedConsumers.await();
+                    releaseStuckConsumers.await();
                 } catch (InterruptedException e) {
                     // Delay the stop so that the test fails if run() does not wait for this consumer.
                     Utils.sleep(500);
-                    stoppedBlockedConsumers.incrementAndGet();
+                    stuckConsumersStopped.incrementAndGet();
                     throw new InterruptException(e);
                 }
-                throw new KafkaException("blocked share consumer was not interrupted");
+                throw new KafkaException("stuck share consumer was not interrupted");
             }
         };
         ShareConsumer<byte[], byte[]> failingConsumer = new MockShareConsumer<>() {
             @Override
             public synchronized ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
                 try {
-                    allBlockedConsumersPolling.await();
+                    stuckConsumersInPoll.await();
                 } catch (InterruptedException e) {
                     throw new InterruptException(e);
                 }
@@ -355,19 +355,20 @@ public class ShareConsumerPerformanceTest {
         };
 
         Iterator<ShareConsumer<byte[], byte[]>> shareConsumers = Stream.concat(
-            Stream.generate(blockedConsumer).limit(blockedConsumers), Stream.of(failingConsumer)).iterator();
+            Stream.generate(stuckConsumer).limit(stuckConsumers), Stream.of(failingConsumer)).iterator();
 
         try {
             String err = ToolsTestUtils.captureStandardErr(() -> assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
                 ShareConsumerPerformance.run(args, properties -> shareConsumers.next());
-                assertEquals(blockedConsumers, stoppedBlockedConsumers.get(), "run() returned before all blocked share consumers stopped");
+                assertEquals(stuckConsumers, stuckConsumersStopped.get(), "run() returned before all stuck share consumers stopped");
             }));
             assertEquals(1, exitProcedure.statusCode());
             assertTrue(err.contains("last share consumer failed"), "Expected the failure of the last share consumer, but was \"" + err + "\"");
         } finally {
-            // If run() did not interrupt the share consumers, end their poll() here so that no thread is left.
-            releaseBlockedConsumers.countDown();
-            countDownToZero(allBlockedConsumersPolling);
+            // If run() did not interrupt the stuck share consumers, end their poll() here so that no thread is left.
+            releaseStuckConsumers.countDown();
+            // Release failingConsumer too, in case it is still waiting for the stuck share consumers.
+            countDownToZero(stuckConsumersInPoll);
         }
     }
 
