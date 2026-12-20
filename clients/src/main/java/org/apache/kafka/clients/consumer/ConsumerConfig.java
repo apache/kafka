@@ -17,6 +17,7 @@
 package org.apache.kafka.clients.consumer;
 
 import org.apache.kafka.clients.ClientDnsLookup;
+import org.apache.kafka.clients.ClientFrameworkInformationValidator;
 import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.MetadataRecoveryStrategy;
 import org.apache.kafka.clients.consumer.internals.AutoOffsetResetStrategy;
@@ -749,16 +750,19 @@ public class ConsumerConfig extends AbstractConfig {
                                 .define(CLIENT_FRAMEWORK_NAME_CONFIG,
                                         Type.STRING,
                                         null,
+                                        new ClientFrameworkInformationValidator(),
                                         Importance.LOW,
                                         CommonClientConfigs.CLIENT_FRAMEWORK_NAME_DOC)
                                 .define(CLIENT_FRAMEWORK_VERSION_CONFIG,
                                         Type.STRING,
                                         null,
+                                        new ClientFrameworkInformationValidator(),
                                         Importance.LOW,
                                         CommonClientConfigs.CLIENT_FRAMEWORK_VERSION_DOC)
                                 .define(CLIENT_FRAMEWORK_ID_CONFIG,
                                         Type.STRING,
                                         null,
+                                        new ClientFrameworkInformationValidator(),
                                         Importance.LOW,
                                         CommonClientConfigs.CLIENT_FRAMEWORK_ID_DOC)
                                 .define(SHARE_ACKNOWLEDGEMENT_MODE_CONFIG,

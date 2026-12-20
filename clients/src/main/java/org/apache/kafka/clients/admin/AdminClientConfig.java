@@ -18,6 +18,7 @@
 package org.apache.kafka.clients.admin;
 
 import org.apache.kafka.clients.ClientDnsLookup;
+import org.apache.kafka.clients.ClientFrameworkInformationValidator;
 import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.MetadataRecoveryStrategy;
 import org.apache.kafka.common.annotation.InterfaceAudience;
@@ -319,16 +320,19 @@ public class AdminClientConfig extends AbstractConfig {
                                 .define(CLIENT_FRAMEWORK_NAME_CONFIG,
                                         Type.STRING,
                                         null,
+                                        new ClientFrameworkInformationValidator(),
                                         Importance.LOW,
                                         CommonClientConfigs.CLIENT_FRAMEWORK_NAME_DOC)
                                 .define(CLIENT_FRAMEWORK_VERSION_CONFIG,
                                         Type.STRING,
                                         null,
+                                        new ClientFrameworkInformationValidator(),
                                         Importance.LOW,
                                         CommonClientConfigs.CLIENT_FRAMEWORK_VERSION_DOC)
                                 .define(CLIENT_FRAMEWORK_ID_CONFIG,
                                         Type.STRING,
                                         null,
+                                        new ClientFrameworkInformationValidator(),
                                         Importance.LOW,
                                         CommonClientConfigs.CLIENT_FRAMEWORK_ID_DOC)
                                 .define(CONFIG_PROVIDERS_CONFIG,

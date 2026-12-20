@@ -103,7 +103,7 @@ public class ApiVersionsRequest extends AbstractRequest {
 
     private static final Pattern SOFTWARE_NAME_VERSION_PATTERN = Pattern.compile("[a-zA-Z0-9](?:[a-zA-Z0-9\\-.]*[a-zA-Z0-9])?");
     private static final Pattern FRAMEWORK_NAME_VERSION_ID_PATTERN = SOFTWARE_NAME_VERSION_PATTERN;
-    private static final int MAX_FRAMEWORK_NAME_VERSION_ID_LENGTH = 249;
+    public static final int MAX_FRAMEWORK_NAME_VERSION_ID_LENGTH = 249;
 
     private final Short unsupportedRequestVersion;
 
@@ -171,7 +171,12 @@ public class ApiVersionsRequest extends AbstractRequest {
         }
     }
 
-    private boolean isFrameworkInformationValid(String frameworkInfo) {
+    /**
+     * Checks whether a client framework name, version or ID is valid. The client framework information is optional,
+     * so null is valid. This is used by the broker to validate the request and by the clients to validate their
+     * configuration so that invalid configuration fails before a connection is attempted.
+     */
+    public static boolean isFrameworkInformationValid(String frameworkInfo) {
         return frameworkInfo == null ||
             (frameworkInfo.length() <= MAX_FRAMEWORK_NAME_VERSION_ID_LENGTH &&
                 FRAMEWORK_NAME_VERSION_ID_PATTERN.matcher(frameworkInfo).matches());
