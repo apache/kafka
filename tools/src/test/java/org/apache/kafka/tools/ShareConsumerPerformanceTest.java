@@ -389,6 +389,7 @@ public class ShareConsumerPerformanceTest {
         Supplier<ShareConsumer<byte[], byte[]>> healthyConsumer = () -> new MockShareConsumer<>() {
             @Override
             public synchronized ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
+                // Cleanup only: ends this thread if the tool did not stop it.
                 if (stopLeftoverConsumers.get())
                     throw new KafkaException("healthy share consumer was not stopped");
                 if (healthyConsumerThreads.add(Thread.currentThread()))
@@ -416,6 +417,7 @@ public class ShareConsumerPerformanceTest {
             assertTrue(interruptFlagRestored.get(), "run() did not restore the interrupt flag");
             assertEquals(1, exitProcedure.statusCode());
         } finally {
+            // If run() did not stop the healthy share consumers, make their next poll() fail so that no thread is left.
             stopLeftoverConsumers.set(true);
             // Wait for run() before afterEach() resets the exit procedure.
             toolThread.join(10_000);
