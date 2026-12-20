@@ -374,25 +374,25 @@ public class ShareConsumerPerformanceTest {
 
     @Test
     public void testInterruptStopsShareConsumers() throws InterruptedException {
-        // poll() of a busy consumer always returns records and ignores interrupts, so the tool must check the interrupt flag.
-        int busyConsumers = 2;
+        // The share consumers always have records and their poll() ignores interrupts, so the tool must check the interrupt flag.
+        int healthyConsumers = 2;
         String[] args = new String[]{
             "--bootstrap-server", "localhost:9092",
             "--topic", "test",
             "--num-records", String.valueOf(Long.MAX_VALUE),
-            "--threads", String.valueOf(busyConsumers)
+            "--threads", String.valueOf(healthyConsumers)
         };
 
-        Set<Thread> busyConsumerThreads = ConcurrentHashMap.newKeySet();
-        CountDownLatch busyConsumersPolling = new CountDownLatch(busyConsumers);
+        Set<Thread> healthyConsumerThreads = ConcurrentHashMap.newKeySet();
+        CountDownLatch healthyConsumersPolling = new CountDownLatch(healthyConsumers);
         AtomicBoolean stopLeftoverConsumers = new AtomicBoolean(false);
-        Supplier<ShareConsumer<byte[], byte[]>> busyConsumer = () -> new MockShareConsumer<>() {
+        Supplier<ShareConsumer<byte[], byte[]>> healthyConsumer = () -> new MockShareConsumer<>() {
             @Override
             public synchronized ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
                 if (stopLeftoverConsumers.get())
-                    throw new KafkaException("busy share consumer was not stopped");
-                if (busyConsumerThreads.add(Thread.currentThread()))
-                    busyConsumersPolling.countDown();
+                    throw new KafkaException("healthy share consumer was not stopped");
+                if (healthyConsumerThreads.add(Thread.currentThread()))
+                    healthyConsumersPolling.countDown();
                 addRecord(new ConsumerRecord<>("test", 0, 0, null, new byte[1]));
                 return super.poll(timeout);
             }
@@ -400,16 +400,16 @@ public class ShareConsumerPerformanceTest {
 
         AtomicBoolean interruptFlagRestored = new AtomicBoolean(false);
         Thread toolThread = new Thread(() -> {
-            ToolsTestUtils.captureStandardErr(() -> ShareConsumerPerformance.run(args, properties -> busyConsumer.get()));
+            ToolsTestUtils.captureStandardErr(() -> ShareConsumerPerformance.run(args, properties -> healthyConsumer.get()));
             interruptFlagRestored.set(Thread.currentThread().isInterrupted());
         });
         try {
             toolThread.start();
-            assertTrue(busyConsumersPolling.await(30, TimeUnit.SECONDS), "Busy share consumers did not start polling");
+            assertTrue(healthyConsumersPolling.await(30, TimeUnit.SECONDS), "Healthy share consumers did not start polling");
             toolThread.interrupt();
-            for (Thread busyConsumerThread : busyConsumerThreads) {
-                busyConsumerThread.join(10_000);
-                assertFalse(busyConsumerThread.isAlive(), "Busy share consumer thread is still running");
+            for (Thread healthyConsumerThread : healthyConsumerThreads) {
+                healthyConsumerThread.join(10_000);
+                assertFalse(healthyConsumerThread.isAlive(), "Healthy share consumer thread is still running");
             }
             toolThread.join(10_000);
             assertFalse(toolThread.isAlive(), "run() did not return after the interrupt");
@@ -419,8 +419,8 @@ public class ShareConsumerPerformanceTest {
             stopLeftoverConsumers.set(true);
             // Wait for run() before afterEach() resets the exit procedure.
             toolThread.join(10_000);
-            for (Thread busyConsumerThread : busyConsumerThreads)
-                busyConsumerThread.join(10_000);
+            for (Thread healthyConsumerThread : healthyConsumerThreads)
+                healthyConsumerThread.join(10_000);
         }
     }
 
