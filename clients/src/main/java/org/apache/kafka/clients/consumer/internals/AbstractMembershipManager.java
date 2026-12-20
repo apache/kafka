@@ -45,6 +45,7 @@ import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static java.util.Collections.unmodifiableList;
 
@@ -173,6 +174,7 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
      * when the timer is reset, only when it completes releasing its assignment.
      */
     private CompletableFuture<Void> staleMemberAssignmentRelease;
+    private final AtomicLong staleMemberAssignmentReleaseGeneration = new AtomicLong();
 
     /**
      * Measures successful rebalance latency and number of failed rebalances.
@@ -627,8 +629,14 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
      */
     protected CompletableFuture<Void> leaveGroup(boolean runCallbacks) {
         if (isNotInGroup()) {
-            if (state == MemberState.FENCED) {
+            if (state == MemberState.FENCED || state == MemberState.STALE) {
+                // Invalidate callbacks from the previous stale membership.
+                staleMemberAssignmentReleaseGeneration.incrementAndGet();
+                // A stale member has already left because the poll timer expired. Unsubscribe
+                // must still drop that membership, otherwise the next poll rejoins the group
+                // and a following assign() collides with the group assignment.
                 clearAssignment();
+                isPollTimerExpired = false;
                 transitionTo(MemberState.UNSUBSCRIBED);
             }
             subscriptions.unsubscribe();
@@ -836,7 +844,14 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
         if (state == MemberState.STALE) {
             log.debug("Expired poll timer has been reset so stale member {} will rejoin the group " +
                 "when it completes releasing its previous assignment.", memberId);
-            staleMemberAssignmentRelease.whenComplete((__, error) -> transitionToJoining());
+            final long assignmentReleaseGeneration = staleMemberAssignmentReleaseGeneration.get();
+            staleMemberAssignmentRelease.whenComplete((__, error) -> {
+                // Unsubscribe can move a stale member to UNSUBSCRIBED while the assignment
+                // release is still in progress. Rejoin only for the same stale membership.
+                if (state == MemberState.STALE && staleMemberAssignmentReleaseGeneration.get() == assignmentReleaseGeneration) {
+                    transitionToJoining();
+                }
+            });
         }
     }
 
@@ -849,6 +864,7 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
      */
     void transitionToStale() {
         transitionTo(MemberState.STALE);
+        final long assignmentReleaseGeneration = staleMemberAssignmentReleaseGeneration.incrementAndGet();
 
         // Release assignment
         CompletableFuture<Void> callbackResult = signalPartitionsLost(subscriptions.assignedPartitions());
@@ -856,6 +872,10 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
             if (error != null) {
                 log.error("onPartitionsLost callback invocation failed while releasing assignment " +
                     "after member left group due to expired poll timer.", error);
+            }
+            // Unsubscribe has already released the old assignment and may have started a new membership.
+            if (staleMemberAssignmentReleaseGeneration.get() != assignmentReleaseGeneration) {
+                return;
             }
             clearAssignment();
             log.debug("Member {} sent leave group heartbeat and released its assignment. It will remain " +
