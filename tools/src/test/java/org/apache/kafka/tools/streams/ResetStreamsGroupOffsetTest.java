@@ -82,7 +82,6 @@ import static org.apache.kafka.coordinator.transaction.TransactionLogConfig.TRAN
 import static org.apache.kafka.coordinator.transaction.TransactionLogConfig.TRANSACTIONS_TOPIC_REPLICATION_FACTOR_CONFIG;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -130,17 +129,8 @@ public class ResetStreamsGroupOffsetTest {
     @Test
     public void testResetOffsetsWithoutGroupOption() {
         final String[] args = new String[]{"--bootstrap-server", "localhost:9092", "--reset-offsets", "--dry-run", "--to-offset", "5"};
-        AtomicBoolean exited = new AtomicBoolean(false);
-        Exit.setExitProcedure(((statusCode, message) -> {
-            assertNotEquals(0, statusCode);
-            assertTrue(message.contains("Option [reset-offsets] takes one of these options: [all-groups], [group]"));
-            exited.set(true);
-        }));
-        try (StreamsGroupCommand.StreamsGroupService ignored = getStreamsGroupService(args)) {
-            assertTrue(exited.get());
-        } finally {
-            Exit.resetExitProcedure();
-        }
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> getStreamsGroupService(args));
+        assertTrue(e.getMessage().contains("Option [reset-offsets] takes one of these options: [all-groups], [group]"));
     }
 
     @ClusterTest
@@ -176,7 +166,18 @@ public class ResetStreamsGroupOffsetTest {
                     mode
                 };
 
-                String output = ToolsTestUtils.grabConsoleOutput(() -> ConsumerGroupCommand.main(args));
+                AtomicBoolean exited = new AtomicBoolean(false);
+                Exit.setExitProcedure((exitCode, message) -> {
+                    exited.set(true);
+                    assertEquals(0, exitCode, mode + " exited with a non-zero code");
+                });
+                String output;
+                try {
+                    output = ToolsTestUtils.grabConsoleOutput(() -> ConsumerGroupCommand.main(args));
+                } finally {
+                    assertTrue(exited.get());
+                    Exit.resetExitProcedure();
+                }
 
                 long currentOffset = admin.listStreamsGroupOffsets(specs)
                         .partitionsToOffsetAndMetadata(appId).get().get(partition).offset();
@@ -190,33 +191,15 @@ public class ResetStreamsGroupOffsetTest {
     @Test
     public void testResetOffsetsWithoutDryRunOrExecuteOption() {
         final String[] args = new String[]{"--bootstrap-server", "localhost:9092", "--reset-offsets", "--all-groups", "--all-input-topics", "--to-offset", "5"};
-        AtomicBoolean exited = new AtomicBoolean(false);
-        Exit.setExitProcedure(((statusCode, message) -> {
-            assertNotEquals(0, statusCode);
-            assertTrue(message.contains("Option [reset-offsets] takes the option: [execute] or [dry-run]"));
-            exited.set(true);
-        }));
-        try (StreamsGroupCommand.StreamsGroupService ignored = getStreamsGroupService(args)) {
-            assertTrue(exited.get());
-        } finally {
-            Exit.resetExitProcedure();
-        }
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> getStreamsGroupService(args));
+        assertTrue(e.getMessage().contains("Option [reset-offsets] takes the option: [execute] or [dry-run]"));
     }
 
     @Test
     public void testResetOffsetsWithDeleteInternalTopicsOption() {
         final String[] args = new String[]{"--bootstrap-server", "localhost:9092", "--reset-offsets", "--dry-run", "--all-groups", "--all-input-topics", "--to-offset", "5", "--delete-all-internal-topics"};
-        AtomicBoolean exited = new AtomicBoolean(false);
-        Exit.setExitProcedure(((statusCode, message) -> {
-            assertNotEquals(0, statusCode);
-            assertTrue(message.contains("Option [delete-all-internal-topics] takes [execute] when [reset-offsets] is used"));
-            exited.set(true);
-        }));
-        try (StreamsGroupCommand.StreamsGroupService ignored = getStreamsGroupService(args)) {
-            assertTrue(exited.get());
-        } finally {
-            Exit.resetExitProcedure();
-        }
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> getStreamsGroupService(args));
+        assertTrue(e.getMessage().contains("Option [delete-all-internal-topics] takes [execute] when [reset-offsets] is used"));
     }
 
     @ClusterTest
