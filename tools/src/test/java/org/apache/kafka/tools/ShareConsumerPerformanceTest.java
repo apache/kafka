@@ -400,7 +400,7 @@ public class ShareConsumerPerformanceTest {
             assertEquals(1, exitProcedure.statusCode());
         } finally {
             testDone.set(true);
-            // run() must end before afterEach() resets the exit procedure, or it would exit the JVM.
+            // Wait for run() before afterEach() resets the exit procedure.
             toolThread.join(10_000);
             for (Thread worker : workers)
                 worker.join(10_000);
