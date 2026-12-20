@@ -39,9 +39,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.text.SimpleDateFormat;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Iterator;
-import java.util.List;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -51,6 +49,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -355,15 +354,12 @@ public class ShareConsumerPerformanceTest {
             }
         };
 
-        List<ShareConsumer<byte[], byte[]>> shareConsumers = new ArrayList<>();
-        for (int i = 0; i < blockedConsumers; i++)
-            shareConsumers.add(blockedConsumer.get());
-        shareConsumers.add(failingConsumer);
-        Iterator<ShareConsumer<byte[], byte[]>> iterator = shareConsumers.iterator();
+        Iterator<ShareConsumer<byte[], byte[]>> shareConsumers = Stream.concat(
+            Stream.generate(blockedConsumer).limit(blockedConsumers), Stream.of(failingConsumer)).iterator();
 
         try {
             String err = ToolsTestUtils.captureStandardErr(() -> assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
-                ShareConsumerPerformance.run(args, properties -> iterator.next());
+                ShareConsumerPerformance.run(args, properties -> shareConsumers.next());
                 assertEquals(blockedConsumers, stopped.get(), "run() returned before all blocked share consumers stopped");
             }));
             assertEquals(1, exitProcedure.statusCode());
