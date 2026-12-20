@@ -323,20 +323,20 @@ public class ShareConsumerPerformanceTest {
             "--threads", String.valueOf(blockedConsumers + 1)
         };
 
-        CountDownLatch allBlocked = new CountDownLatch(blockedConsumers);
-        CountDownLatch testDone = new CountDownLatch(1);
-        AtomicInteger stopped = new AtomicInteger();
+        CountDownLatch allBlockedConsumersPolling = new CountDownLatch(blockedConsumers);
+        CountDownLatch releaseBlockedConsumers = new CountDownLatch(1);
+        AtomicInteger stoppedBlockedConsumers = new AtomicInteger();
 
         Supplier<ShareConsumer<byte[], byte[]>> blockedConsumer = () -> new MockShareConsumer<>() {
             @Override
             public synchronized ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
-                allBlocked.countDown();
+                allBlockedConsumersPolling.countDown();
                 try {
-                    testDone.await();
+                    releaseBlockedConsumers.await();
                 } catch (InterruptedException e) {
                     // Delay the stop so that the test fails if run() does not wait for this consumer.
                     Utils.sleep(500);
-                    stopped.incrementAndGet();
+                    stoppedBlockedConsumers.incrementAndGet();
                     throw new InterruptException(e);
                 }
                 throw new KafkaException("blocked share consumer was not interrupted");
@@ -346,7 +346,7 @@ public class ShareConsumerPerformanceTest {
             @Override
             public synchronized ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
                 try {
-                    allBlocked.await();
+                    allBlockedConsumersPolling.await();
                 } catch (InterruptedException e) {
                     throw new InterruptException(e);
                 }
@@ -360,15 +360,14 @@ public class ShareConsumerPerformanceTest {
         try {
             String err = ToolsTestUtils.captureStandardErr(() -> assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
                 ShareConsumerPerformance.run(args, properties -> shareConsumers.next());
-                assertEquals(blockedConsumers, stopped.get(), "run() returned before all blocked share consumers stopped");
+                assertEquals(blockedConsumers, stoppedBlockedConsumers.get(), "run() returned before all blocked share consumers stopped");
             }));
             assertEquals(1, exitProcedure.statusCode());
             assertTrue(err.contains("last share consumer failed"), "Expected the failure of the last share consumer, but was \"" + err + "\"");
         } finally {
-            // Release the share consumers in case the tool did not interrupt them.
-            testDone.countDown();
-            while (allBlocked.getCount() > 0)
-                allBlocked.countDown();
+            // If run() did not interrupt the share consumers, end their poll() here so that no thread is left.
+            releaseBlockedConsumers.countDown();
+            countDownToZero(allBlockedConsumersPolling);
         }
     }
 
@@ -421,6 +420,11 @@ public class ShareConsumerPerformanceTest {
             for (Thread worker : workers)
                 worker.join(10_000);
         }
+    }
+
+    private static void countDownToZero(CountDownLatch latch) {
+        while (latch.getCount() > 0)
+            latch.countDown();
     }
 
     private void testHeaderMatchContent(int expectedOutputLineCount, Runnable runnable) {
