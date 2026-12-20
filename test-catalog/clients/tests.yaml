@@ -132,6 +132,8 @@ org.apache.kafka.clients.NetworkClientTest:
 - testLeastLoadedNodeProvideDisconnectedNodesPrioritizedByLastConnectionTimestamp
 - testMetadataClusterCheckFailureCausesRebootstrap
 - testRebootstrap
+- testRebootstrapDisconnectsConnectionsOutsideMetadata
+- testRebootstrapRequiredDoesNotBreakOtherReceivesInSamePoll
 - testReconnectAfterAddressChange
 - testRequestTimeout
 - testSendToUnreadyNode
@@ -1495,6 +1497,7 @@ org.apache.kafka.clients.consumer.internals.ConsumerHeartbeatRequestManagerTest:
 - testPollTimerExpirationShouldCompleteCloseWithRemainInGroup
 - testPollTimerExpirationShouldNotMarkMemberStaleIfMemberAlreadyLeaving
 - testRackIdInHeartbeatLifecycle
+- testRebootstrapClosesCoordinatorConnectionAndTriggersRediscovery
 - testRegexInHeartbeatLifecycle
 - testRegexInJoiningHeartbeat
 - testSendingLeaveGroupHeartbeatWhenPreviousOneInFlight
