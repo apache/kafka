@@ -990,6 +990,20 @@ public class RequestResponseTest {
         assertEquals(customErrorMessage, response.data().errorMessage());
     }
 
+    @Test
+    public void testDescribeUserScramCredentialsErrorResponseWithNullUsers() {
+        DescribeUserScramCredentialsRequest request = new DescribeUserScramCredentialsRequest.Builder(
+            new DescribeUserScramCredentialsRequestData().setUsers(null)).build();
+        checkRequest(request);
+
+        var response = request.getErrorResponse(unknownServerException);
+        checkResponse(response, request.version());
+
+        assertEquals(new DescribeUserScramCredentialsResponseData()
+            .setErrorCode(Errors.UNKNOWN_SERVER_ERROR.code())
+            .setErrorMessage(null), response.data());
+    }
+
     private ApiVersionsResponse defaultApiVersionsResponse() {
         return TestUtils.defaultApiVersionsResponse(ApiMessageType.ListenerType.BROKER);
     }
