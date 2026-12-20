@@ -165,7 +165,7 @@ public class ShareConsumerPerformance {
             all.get();
         } finally {
             executor.shutdownNow();
-            // Bounded wait: a task that ignores interrupts can still be running afterwards.
+            // Wait for the share consumer threads to stop.
             ThreadUtils.shutdownExecutorServiceQuietly(executor, 5, TimeUnit.SECONDS);
         }
 
