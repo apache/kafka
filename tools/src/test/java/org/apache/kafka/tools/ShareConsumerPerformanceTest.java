@@ -335,12 +335,17 @@ public class ShareConsumerPerformanceTest {
                             Thread.sleep(30_000);
                             throw new KafkaException("share consumer 1 was not interrupted");
                         }
-                        firstPolling.await(30, TimeUnit.SECONDS);
+                        // Shorter than the limit of the whole test, so that this failure is the one reported.
+                        if (!firstPolling.await(10, TimeUnit.SECONDS))
+                            throw new KafkaException("share consumer 1 did not start polling");
                         throw new KafkaException("share consumer 2 failed");
                     } catch (InterruptedException e) {
-                        // Stops slowly, so that run() returns before this consumer stops unless it waits for it.
-                        Utils.sleep(200);
-                        firstStopped.set(true);
+                        if (first) {
+                            // Delays the stop only so that the test fails if the tool no longer waits for this
+                            // consumer. The test does not need this delay to pass when the tool does wait.
+                            Utils.sleep(200);
+                            firstStopped.set(true);
+                        }
                         throw new InterruptException(e);
                     }
                 }
@@ -358,6 +363,7 @@ public class ShareConsumerPerformanceTest {
     @Test
     public void testInterruptStopsShareConsumers() throws InterruptedException {
         // Both share consumers always have records and poll() ignores interrupts, so only the tool can stop them.
+        // This checks that they stop in the end, not that they stop before run() returns.
         String[] args = new String[]{
             "--bootstrap-server", "localhost:9092",
             "--topic", "test",
@@ -383,23 +389,29 @@ public class ShareConsumerPerformanceTest {
 
         AtomicBoolean interruptFlagRestored = new AtomicBoolean(false);
         Thread toolThread = new Thread(() -> {
-            ShareConsumerPerformance.run(args, shareConsumerCreator);
+            // run() prints the stack trace of the interrupt. Keep it out of the test output.
+            ToolsTestUtils.captureStandardErr(() -> ShareConsumerPerformance.run(args, shareConsumerCreator));
             interruptFlagRestored.set(Thread.currentThread().isInterrupted());
         });
         try {
             toolThread.start();
             assertTrue(polling.await(30, TimeUnit.SECONDS), "Share consumers did not start");
             toolThread.interrupt();
-            toolThread.join(30_000);
+            // Check the share consumers first: if the tool does not stop them, the test fails after one wait.
+            for (Thread worker : workers) {
+                worker.join(10_000);
+                assertFalse(worker.isAlive(), "Share consumer thread is still running");
+            }
+            toolThread.join(10_000);
             assertFalse(toolThread.isAlive(), "run() did not return after the interrupt");
             assertTrue(interruptFlagRestored.get(), "run() did not restore the interrupt flag");
             assertEquals(1, exitProcedure.statusCode());
-            for (Thread worker : workers) {
-                worker.join(30_000);
-                assertFalse(worker.isAlive(), "Share consumer thread is still running");
-            }
         } finally {
             testDone.set(true);
+            // After a failure, run() must end before afterEach() resets the exit procedure, or it would exit the JVM.
+            toolThread.join(10_000);
+            for (Thread worker : workers)
+                worker.join(10_000);
         }
     }
 

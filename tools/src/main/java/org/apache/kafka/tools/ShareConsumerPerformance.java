@@ -165,8 +165,8 @@ public class ShareConsumerPerformance {
             all.get();
         } finally {
             executor.shutdownNow();
-            // An interrupted task stops after its current poll, which waits at most 100 ms, so 5 seconds is
-            // enough whatever --timeout is.
+            // Give the interrupted tasks time to stop. If they are still running after 5 seconds, this interrupts
+            // them again and waits up to 5 more seconds. The wait is bounded, so a task can still be running after it.
             ThreadUtils.shutdownExecutorServiceQuietly(executor, 5, TimeUnit.SECONDS);
         }
 
