@@ -28,7 +28,6 @@ import org.apache.kafka.common.Node;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.AuthenticationException;
-import org.apache.kafka.common.errors.StaleMemberEpochException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
 import org.apache.kafka.common.errors.UnknownMemberIdException;
 import org.apache.kafka.common.message.ListOffsetsResponseData;
@@ -49,6 +48,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 
@@ -756,8 +756,9 @@ public class OffsetsRequestManagerTest {
         verify(subscriptionState).seekUnvalidated(tp1, expectedPosition);
     }
 
-    @Test
-    public void testUpdatePositionsSkipsInitializationWhenMemberIsFencedDuringOffsetFetch() {
+    @ParameterizedTest
+    @EnumSource(value = Errors.class, names = {"UNKNOWN_MEMBER_ID", "STALE_MEMBER_EPOCH"})
+    public void testUpdatePositionsSkipsInitializationWhenMemberIsFencedDuringOffsetFetch(Errors error) {
         long internalFetchCommittedTimeout = time.milliseconds() + DEFAULT_API_TIMEOUT_MS;
         TopicPartition tp1 = new TopicPartition("topic1", 1);
         Set<TopicPartition> initPartitions1 = Collections.singleton(tp1);
@@ -770,38 +771,13 @@ public class OffsetsRequestManagerTest {
         CompletableFuture<Void> updatePositions1 = requestManager.updateFetchPositions(time.milliseconds());
         assertFalse(updatePositions1.isDone());
 
-        // Member fenced while the request was in flight: the fetch fails with UNKNOWN_MEMBER_ID
-        fetchResult.completeExceptionally(new UnknownMemberIdException("fenced"));
+        // Member fenced while the request was in flight
+        fetchResult.completeExceptionally(error.exception());
 
-        // Not an error, no position set, and no fallback to offset reset. The partitions will be initialized
-        // on the next call to updateFetchPositions, after the member rejoins.
+        // The update should complete normally without setting positions or falling back to offset reset
         assertTrue(updatePositions1.isDone());
         assertFalse(updatePositions1.isCompletedExceptionally(),
-            "Fencing during an in-flight OffsetFetch should not fail the update positions");
-        verify(subscriptionState, never()).seekUnvalidated(any(), any());
-        verify(subscriptionState, never()).resetInitializingPositions(any());
-        assertEquals(0, requestManager.requestsToSend(), "No ListOffsets request should be generated");
-    }
-
-    @Test
-    public void testUpdatePositionsSkipsInitializationWhenMemberEpochIsStaleDuringOffsetFetch() {
-        long internalFetchCommittedTimeout = time.milliseconds() + DEFAULT_API_TIMEOUT_MS;
-        TopicPartition tp1 = new TopicPartition("topic1", 1);
-        Set<TopicPartition> initPartitions1 = Collections.singleton(tp1);
-        Metadata.LeaderAndEpoch leaderAndEpoch = testLeaderEpoch(LEADER_1, Optional.of(1));
-        mockAssignedPartitionsMissingPositions(initPartitions1, initPartitions1, leaderAndEpoch);
-
-        CompletableFuture<CommitRequestManager.OffsetFetchResult> fetchResult = new CompletableFuture<>();
-        when(commitRequestManager.fetchOffsets(initPartitions1, internalFetchCommittedTimeout)).thenReturn(fetchResult);
-        CompletableFuture<Void> updatePositions1 = requestManager.updateFetchPositions(time.milliseconds());
-        assertFalse(updatePositions1.isDone());
-
-        // Member fenced while the request was in flight: the fetch fails with STALE_MEMBER_EPOCH
-        fetchResult.completeExceptionally(new StaleMemberEpochException("fenced"));
-
-        assertTrue(updatePositions1.isDone());
-        assertFalse(updatePositions1.isCompletedExceptionally(),
-            "Fencing during an in-flight OffsetFetch should not fail the update positions");
+            "Fencing during an in-flight OffsetFetch should not fail the position update");
         verify(subscriptionState, never()).seekUnvalidated(any(), any());
         verify(subscriptionState, never()).resetInitializingPositions(any());
         assertEquals(0, requestManager.requestsToSend(), "No ListOffsets request should be generated");
@@ -824,8 +800,8 @@ public class OffsetsRequestManagerTest {
         assertFalse(updatePositions1.isCompletedExceptionally());
         clearInvocations(commitRequestManager);
 
-        // Next call to updateFetchPositions (after rejoining) should send a new OffsetFetch request, and use
-        // the committed offsets to set positions
+        // If the partitions still need positions, the next call should send a new OffsetFetch
+        // and use the committed offsets to set positions
         CompletableFuture<CommitRequestManager.OffsetFetchResult> fetchResult2 = new CompletableFuture<>();
         when(commitRequestManager.fetchOffsets(initPartitions1, internalFetchCommittedTimeout)).thenReturn(fetchResult2);
         CompletableFuture<Void> updatePositions2 = requestManager.updateFetchPositions(time.milliseconds());

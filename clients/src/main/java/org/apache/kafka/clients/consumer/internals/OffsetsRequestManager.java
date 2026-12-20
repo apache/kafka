@@ -355,8 +355,11 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
                     if (memberFencedOrLeft(error)) {
                         // Leave the partitions without positions (no reset). They will be initialized on a
                         // following call if they are still assigned.
+                        log.debug("OffsetFetch failed with {}. Positions will be initialized on a following poll " +
+                            "if the partitions are still assigned.", Errors.forException(error));
                         return CompletableFuture.<Void>completedFuture(null);
                     }
+                    log.error("Error fetching committed offsets to update positions", error);
                     return CompletableFuture.<Void>failedFuture(error);
                 })
                 .thenCompose(f -> f);
@@ -477,7 +480,7 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
      *
      * @param offsets Committed offsets to use to update positions for initializing partitions.
      * @param error   Error received in response to the OffsetFetch request. Will be null if the request was successful.
-     * @param result  Future to complete once all positions have been updated with the given committed offsets.
+     * @param result  Future to complete once all positions have been updated with the given committed offsets
      */
     private void refreshOffsets(final Map<TopicPartition, OffsetAndMetadata> offsets,
                                 final Throwable error,
@@ -493,20 +496,14 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
             result.complete(null);
 
         } else {
-            if (memberFencedOrLeft(error)) {
-                log.info("OffsetFetch failed with {}. Positions will be initialized on a following poll " +
-                    "if the partitions are still assigned.", Errors.forException(error));
-            } else {
-                log.error("Error fetching committed offsets to update positions", error);
-            }
             result.completeExceptionally(error);
         }
     }
 
     /**
-     * Check if the given error, received in response to an OffsetFetch request, indicates that the member
-     * was fenced or left the group: UNKNOWN_MEMBER_ID, or STALE_MEMBER_EPOCH that could not be retried
-     * with a newer member epoch.
+     * Check if the given OffsetFetch error indicates that the member was fenced or left the group.
+     * STALE_MEMBER_EPOCH only reaches this point when CommitRequestManager no longer has a
+     * member epoch available to retry the request.
      */
     private static boolean memberFencedOrLeft(Throwable error) {
         Throwable cause = Errors.maybeUnwrapException(error);
