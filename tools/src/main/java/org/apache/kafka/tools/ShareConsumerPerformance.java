@@ -155,13 +155,13 @@ public class ShareConsumerPerformance {
                     .mapToObj(index -> CompletableFuture.runAsync(() -> consumeRecordsForSingleShareConsumer(shareConsumers.get(index),
                             recordsRead, bytesRead, options, shareConsumersConsumptionDetails.get(index), index + 1, time), executor))
                     .toList();
-            // join() waits in submission order, so a failed task would be seen only after the tasks submitted
-            // before it finish. Fail "all" as soon as any task fails instead.
+            // allOf() completes only when every task is done, even if one has failed, so fail it as soon as any task fails.
             var all = CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new));
             futures.forEach(future -> future.whenComplete((ignored, e) -> {
                 if (e != null)
                     all.completeExceptionally(e);
             }));
+            // get() and not join(): join() ignores interrupts, so interrupting this thread would not stop the tool.
             all.get();
         } finally {
             executor.shutdownNow();
