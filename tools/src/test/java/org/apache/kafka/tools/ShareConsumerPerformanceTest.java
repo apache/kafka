@@ -26,6 +26,7 @@ import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.Exit;
+import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -49,12 +50,13 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ShareConsumerPerformanceTest {
@@ -314,7 +316,7 @@ public class ShareConsumerPerformanceTest {
     }
 
     @Test
-    public void testFailureOfLaterShareConsumerStopsTheOthers() {
+    public void testFailureOfLaterShareConsumerStopsTheOthers() throws InterruptedException {
         // The last share consumer fails while all the others are blocked in poll().
         int blockedConsumers = 2;
         String[] args = new String[]{
@@ -325,7 +327,8 @@ public class ShareConsumerPerformanceTest {
         };
 
         CountDownLatch allBlocked = new CountDownLatch(blockedConsumers);
-        CountDownLatch testDone = new CountDownLatch(1);
+        CountDownLatch interrupted = new CountDownLatch(blockedConsumers);
+        CountDownLatch mayStop = new CountDownLatch(1);
         AtomicInteger stopped = new AtomicInteger();
 
         Supplier<ShareConsumer<byte[], byte[]>> blockedConsumer = () -> new MockShareConsumer<>() {
@@ -333,10 +336,10 @@ public class ShareConsumerPerformanceTest {
             public synchronized ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
                 allBlocked.countDown();
                 try {
-                    testDone.await();
+                    mayStop.await();
                 } catch (InterruptedException e) {
-                    // Delay the stop so that the test fails if run() does not wait for this consumer.
-                    Utils.sleep(200);
+                    interrupted.countDown();
+                    assertDoesNotThrow(() -> mayStop.await());
                     stopped.incrementAndGet();
                     throw new InterruptException(e);
                 }
@@ -361,18 +364,30 @@ public class ShareConsumerPerformanceTest {
         shareConsumers.add(failingConsumer);
         Iterator<ShareConsumer<byte[], byte[]>> iterator = shareConsumers.iterator();
 
+        AtomicReference<String> err = new AtomicReference<>();
+        Thread toolThread = new Thread(() -> err.set(ToolsTestUtils.captureStandardErr(
+            () -> ShareConsumerPerformance.run(args, properties -> iterator.next()))));
         try {
-            String err = ToolsTestUtils.captureStandardErr(() -> assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
-                ShareConsumerPerformance.run(args, properties -> iterator.next());
-                assertEquals(blockedConsumers, stopped.get(), "run() returned before all blocked share consumers stopped");
-            }));
+            toolThread.start();
+            assertTrue(interrupted.await(30, TimeUnit.SECONDS), "The blocked share consumers were not interrupted");
+
+            // TIMED_WAITING means that run() is in awaitTermination(), its only wait with a timeout.
+            TestUtils.waitForCondition(() -> toolThread.getState() == Thread.State.TIMED_WAITING || !toolThread.isAlive(),
+                "run() neither waited for the blocked share consumers nor returned");
+            assertTrue(toolThread.isAlive(), "run() returned before the blocked share consumers stopped");
+
+            mayStop.countDown();
+            toolThread.join(10_000);
+            assertFalse(toolThread.isAlive(), "run() did not return after the blocked share consumers stopped");
+            assertEquals(blockedConsumers, stopped.get(), "Some share consumers were interrupted again before the test released them");
             assertEquals(1, exitProcedure.statusCode());
-            assertTrue(err.contains("last share consumer failed"), "Expected the failure of the last share consumer, but was \"" + err + "\"");
+            assertTrue(err.get().contains("last share consumer failed"), "Expected the failure of the last share consumer, but was \"" + err.get() + "\"");
         } finally {
-            // Release the share consumers in case the tool did not interrupt them.
-            testDone.countDown();
+            // Release the share consumers in case the test failed before it did so.
+            mayStop.countDown();
             while (allBlocked.getCount() > 0)
                 allBlocked.countDown();
+            toolThread.join(10_000);
         }
     }
 
