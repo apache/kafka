@@ -18,11 +18,11 @@
 package kafka.server
 
 import kafka.metrics.KafkaMetricsReporter
-import kafka.raft.KafkaRaftManager
 import kafka.server.Server.MetricsPrefix
 import kafka.utils.{Logging, VerifiableProperties}
 import org.apache.kafka.common.metrics.Metrics
 import org.apache.kafka.common.network.ListenerName
+import org.apache.kafka.common.protocol.MessageUtil
 import org.apache.kafka.common.utils.{Time, Utils}
 import org.apache.kafka.common.utils.internals.AppInfoParser
 import org.apache.kafka.common.utils.internals.LogContext
@@ -35,7 +35,7 @@ import org.apache.kafka.image.publisher.{SnapshotEmitter, SnapshotGenerator}
 import org.apache.kafka.metadata.{SupportedConfigChecker, ListenerInfo, MetadataRecordSerde}
 import org.apache.kafka.metadata.properties.MetaPropertiesEnsemble
 import org.apache.kafka.raft.{Endpoints, ExternalKRaftMetrics}
-import org.apache.kafka.server.{ProcessRole, ServerSocketFactory}
+import org.apache.kafka.server.{KafkaRaftManager, ProcessRole, ServerSocketFactory}
 import org.apache.kafka.server.config.DefaultSupportedConfigChecker
 import org.apache.kafka.server.common.ApiMessageAndVersion
 import org.apache.kafka.server.fault.{FaultHandler, LoggingFaultHandler, ProcessTerminatingFaultHandler}
@@ -277,6 +277,7 @@ class SharedServer(
           metrics = new Metrics()
         }
         sharedServerConfig.dynamicConfig.initialize(clientTelemetryExporterPluginOpt = None)
+        MessageUtil.setMaxArrayLength(sharedServerConfig.messageMaxArrayLength)
 
         if (sharedServerConfig.processRoles.contains(ProcessRole.BrokerRole)) {
           brokerMetrics = new BrokerServerMetrics(metrics)
@@ -305,7 +306,7 @@ class SharedServer(
           time,
           metrics,
           externalKRaftMetrics,
-          Some(s"kafka-${sharedServerConfig.nodeId}-raft"), // No dash expected at the end
+          s"kafka-${sharedServerConfig.nodeId}-raft", // No dash expected at the end
           controllerQuorumVotersFuture,
           bootstrapServers,
           listenerEndpoints,

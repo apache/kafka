@@ -87,6 +87,21 @@ class SynchronizedPartitionGroup extends AbstractPartitionGroup {
     }
 
     @Override
+    synchronized long totalBytesBuffered() {
+        return wrapped.totalBytesBuffered();
+    }
+
+    @Override
+    synchronized Set<TopicPartition> getNonEmptyTopicPartitions() {
+        return wrapped.getNonEmptyTopicPartitions();
+    }
+
+    @Override
+    synchronized Set<TopicPartition> emptyPartitionsBlockingProcessing() {
+        return wrapped.emptyPartitionsBlockingProcessing();
+    }
+
+    @Override
     synchronized void clear() {
         wrapped.clear();
     }

@@ -17,9 +17,9 @@
 package org.apache.kafka.common.network;
 
 import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.SaslConfigs;
-import org.apache.kafka.common.config.SslConfigs;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
 import org.apache.kafka.common.memory.MemoryPool;
 import org.apache.kafka.common.requests.ApiVersionsResponse;
@@ -44,7 +44,6 @@ import org.apache.kafka.common.security.oauthbearer.internals.OAuthBearerSaslCli
 import org.apache.kafka.common.security.oauthbearer.internals.unsecured.OAuthBearerUnsecuredValidatorCallbackHandler;
 import org.apache.kafka.common.security.plain.internals.PlainSaslServer;
 import org.apache.kafka.common.security.plain.internals.PlainServerCallbackHandler;
-import org.apache.kafka.common.security.scram.ScramCredential;
 import org.apache.kafka.common.security.scram.internals.ScramMechanism;
 import org.apache.kafka.common.security.scram.internals.ScramServerCallbackHandler;
 import org.apache.kafka.common.security.ssl.SslFactory;
@@ -89,6 +88,7 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
     private final Map<String, LoginManager> loginManagers;
     private final Map<String, Subject> subjects;
     private final Function<Short, ApiVersionsResponse> apiVersionSupplier;
+    private final boolean enableUnstableLastVersion;
     private final String sslClientAuthOverride;
     private final Map<String, AuthenticateCallbackHandler> saslCallbackHandlers;
     private final Map<String, Long> connectionsMaxReauthMsByMechanism;
@@ -98,6 +98,7 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
 
     private SslFactory sslFactory;
     private Map<String, ?> configs;
+    private volatile SslTransportLayer.Limits limits;
     private KerberosShortNamer kerberosShortNamer;
 
     public SaslChannelBuilder(ConnectionMode connectionMode,
@@ -111,7 +112,8 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
                               String sslClientAuthOverride,
                               Time time,
                               LogContext logContext,
-                              Function<Short, ApiVersionsResponse> apiVersionSupplier) {
+                              Function<Short, ApiVersionsResponse> apiVersionSupplier,
+                              boolean enableUnstableLastVersion) {
         this.connectionMode = connectionMode;
         this.jaasContexts = jaasContexts;
         this.loginManagers = new HashMap<>(jaasContexts.size());
@@ -129,6 +131,7 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
         this.logContext = logContext;
         this.log = logContext.logger(getClass());
         this.apiVersionSupplier = apiVersionSupplier;
+        this.enableUnstableLastVersion = enableUnstableLastVersion;
 
         if (connectionMode == ConnectionMode.SERVER && apiVersionSupplier == null) {
             throw new IllegalArgumentException("Server channel builder must provide an ApiVersionResponse supplier");
@@ -174,6 +177,7 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
                     maybeAddNativeGssapiCredentials(subject);
             }
             if (this.securityProtocol == SecurityProtocol.SASL_SSL) {
+                this.limits = SslTransportLayer.Limits.fromConfigs(connectionMode, configs);
                 // Disable SSL client authentication as we are using SASL authentication
                 this.sslFactory = new SslFactory(connectionMode, sslClientAuthOverride, isInterBrokerListener);
                 this.sslFactory.configure(configs);
@@ -186,23 +190,26 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
 
     @Override
     public Set<String> reconfigurableConfigs() {
-        return securityProtocol == SecurityProtocol.SASL_SSL ? SslConfigs.RECONFIGURABLE_CONFIGS : Set.of();
+        return securityProtocol == SecurityProtocol.SASL_SSL ? SslChannelBuilder.RECONFIGURABLE_CONFIGS : Set.of();
     }
 
     @Override
     public void validateReconfiguration(Map<String, ?> configs) throws ConfigException {
-        if (this.securityProtocol == SecurityProtocol.SASL_SSL)
+        if (this.securityProtocol == SecurityProtocol.SASL_SSL) {
             try {
                 sslFactory.validateReconfiguration(configs);
             } catch (IllegalStateException e) {
                 throw new ConfigException("SASL reconfiguration failed due to " + e);
             }
+        }
     }
 
     @Override
     public void reconfigure(Map<String, ?> configs) {
-        if (this.securityProtocol == SecurityProtocol.SASL_SSL)
+        if (this.securityProtocol == SecurityProtocol.SASL_SSL) {
             sslFactory.reconfigure(configs);
+            this.limits = SslTransportLayer.Limits.fromConfigs(connectionMode, configs);
+        }
     }
 
     @Override
@@ -233,6 +240,7 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
                 authenticatorCreator = () -> buildClientAuthenticator(configs,
                         saslCallbackHandlers.get(clientSaslMechanism),
                         id,
+                        metadataRegistry.clientInstanceId(),
                         socket.getInetAddress().getHostName(),
                         loginManager.serviceName(),
                         finalTransportLayer,
@@ -262,9 +270,8 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
     protected TransportLayer buildTransportLayer(String id, SelectionKey key, SocketChannel socketChannel,
                                                  ChannelMetadataRegistry metadataRegistry) throws IOException {
         if (this.securityProtocol == SecurityProtocol.SASL_SSL) {
-            return SslTransportLayer.create(id, key,
-                sslFactory.createSslEngine(socketChannel.socket()),
-                metadataRegistry);
+            return SslTransportLayer.create(id, key, sslFactory.createSslEngine(socketChannel.socket()),
+                metadataRegistry, limits);
         } else {
             return new PlaintextTransportLayer(key);
         }
@@ -280,17 +287,18 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
                                                                ChannelMetadataRegistry metadataRegistry) {
         return new SaslServerAuthenticator(configs, callbackHandlers, id, subjects,
                 kerberosShortNamer, listenerName, securityProtocol, transportLayer,
-                connectionsMaxReauthMsByMechanism, metadataRegistry, time, apiVersionSupplier);
+                connectionsMaxReauthMsByMechanism, metadataRegistry, time, apiVersionSupplier, enableUnstableLastVersion);
     }
 
     // Visible to override for testing
     protected SaslClientAuthenticator buildClientAuthenticator(Map<String, ?> configs,
                                                                AuthenticateCallbackHandler callbackHandler,
                                                                String id,
+                                                               Uuid clientInstanceId,
                                                                String serverHost,
                                                                String servicePrincipal,
                                                                TransportLayer transportLayer, Subject subject) {
-        return new SaslClientAuthenticator(configs, callbackHandler, id, subject, servicePrincipal,
+        return new SaslClientAuthenticator(configs, callbackHandler, id, clientInstanceId, subject, servicePrincipal,
                 serverHost, clientSaslMechanism, transportLayer, time, logContext);
     }
 
@@ -325,13 +333,22 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
             else if (mechanism.equals(PlainSaslServer.PLAIN_MECHANISM))
                 callbackHandler = new PlainServerCallbackHandler();
             else if (ScramMechanism.isScram(mechanism))
-                callbackHandler = new ScramServerCallbackHandler(credentialCache.cache(mechanism, ScramCredential.class), tokenCache);
+                callbackHandler = new ScramServerCallbackHandler(credentialCache.cache(mechanism), tokenCache);
             else if (mechanism.equals(OAuthBearerLoginModule.OAUTHBEARER_MECHANISM))
-                callbackHandler = new OAuthBearerUnsecuredValidatorCallbackHandler();
+                callbackHandler = unsecuredOAuthBearerValidatorCallbackHandler(prefix);
             else
                 callbackHandler = new SaslServerCallbackHandler();
             saslCallbackHandlers.put(mechanism, callbackHandler);
         }
+    }
+
+    private AuthenticateCallbackHandler unsecuredOAuthBearerValidatorCallbackHandler(String mechanismPrefix) {
+        String listenerPrefix = listenerName == null ? "" : listenerName.configPrefix();
+        log.warn("Using the unsecured OAUTHBEARER validator, which accepts unsigned tokens and must not be used in production, " +
+            "because {} is not set. Set it to a secure validator such as " +
+            "org.apache.kafka.common.security.oauthbearer.OAuthBearerValidatorCallbackHandler.",
+            listenerPrefix + mechanismPrefix + BrokerSecurityConfigs.SASL_SERVER_CALLBACK_HANDLER_CLASS_CONFIG);
+        return new OAuthBearerUnsecuredValidatorCallbackHandler();
     }
 
     private void createConnectionsMaxReauthMsMap(Map<String, ?> configs) {

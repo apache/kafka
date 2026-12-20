@@ -43,7 +43,7 @@
         { "name": "SessionTimeoutMs", "type": "int32", "versions": "0+",
           "about": "The session timeout if the consumer uses the classic protocol." },
         { "name": "SupportedProtocols", "type": "[]ClassicProtocol", "versions": "0+",
-          "about": "The list of protocols that the member supports if the consumer uses the classic protocol.",
+          "about": "The list of protocols that the member supports if the consumer uses the classic protocol. The first protocol is the one named in the last JoinGroup response to the member, and the member's SyncGroup requests must name it.",
           "fields": [
             { "name": "Name", "type": "string", "versions": "0+",
               "about": "The protocol name."},

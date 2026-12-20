@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.clients;
 
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.config.AbstractConfig;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.SaslConfigs;
@@ -236,7 +237,7 @@ public class CommonClientConfigs {
                                                            + "consumer's session stays active and to facilitate rebalancing when new consumers join or leave the group. "
                                                            + "This config is only supported if <code>group.protocol</code> is set to \"classic\". In that case, "
                                                            + "the value must be set lower than <code>session.timeout.ms</code>, but typically should be set no higher "
-                                                           + "than 1/3 of that value. It can be adjusted even lower to control the expected time for normal rebalances."
+                                                           + "than 1/3 of that value. It can be adjusted even lower to control the expected time for normal rebalances. "
                                                            + "If <code>group.protocol</code> is set to \"consumer\", this config is not supported, as "
                                                            + "the heartbeat interval is controlled by the broker with <code>group.consumer.heartbeat.interval.ms</code>.";
 
@@ -264,11 +265,26 @@ public class CommonClientConfigs {
             "metadata for this interval, client repeats the bootstrap process using <code>bootstrap.servers</code> configuration.";
     public static final long DEFAULT_METADATA_RECOVERY_REBOOTSTRAP_TRIGGER_MS = 300 * 1000;
 
+    public static final String SOURCE_CLUSTER_ID_CONFIG = "source.cluster.id";
+    public static final String SOURCE_CLUSTER_ID_DOC = "The source cluster ID. Automatically recovered from the source cluster if not present.";
+
     public static final String METADATA_CLUSTER_CHECK_ENABLE_CONFIG = "metadata.cluster.check.enable";
     public static final String METADATA_CLUSTER_CHECK_ENABLE_DOC = "Whether the client should send cluster and node information " +
             "when connecting to a broker to enable it to check for a misrouted connection. This configuration is ignored if " +
             "rebootstrapping is disabled by setting the configuration <code>metadata.recovery.strategy=none</code>. If the client " +
             "is connecting to a broker older than Apache Kafka 4.4, no checking is performed and this configuration has no effect.";
+
+    public static final String CLIENT_FRAMEWORK_NAME_CONFIG = "client.framework.name";
+    public static final String CLIENT_FRAMEWORK_NAME_DOC = "For a client embedded in a framework, the name of the framework. User applications should " +
+            "not set this configuration directly.";
+
+    public static final String CLIENT_FRAMEWORK_VERSION_CONFIG = "client.framework.version";
+    public static final String CLIENT_FRAMEWORK_VERSION_DOC = "For a client embedded in a framework, the version of the framework. User applications should " +
+            "not set this configuration directly.";
+
+    public static final String CLIENT_FRAMEWORK_ID_CONFIG = "client.framework.id";
+    public static final String CLIENT_FRAMEWORK_ID_DOC = "For a client embedded in a framework, an optional framework-specific ID. User applications should " +
+            "not set this configuration directly.";
 
     /**
      * Postprocess the configuration so that exponential backoff is disabled when reconnect backoff
@@ -341,12 +357,12 @@ public class CommonClientConfigs {
                 MetricsReporter.class, clientIdOverride);
     }
 
-    public static Optional<ClientTelemetryReporter> telemetryReporter(String clientId, AbstractConfig config) {
+    public static Optional<ClientTelemetryReporter> telemetryReporter(String clientId, Uuid clientInstanceId, AbstractConfig config) {
         if (!config.getBoolean(CommonClientConfigs.ENABLE_METRICS_PUSH_CONFIG)) {
             return Optional.empty();
         }
 
-        ClientTelemetryReporter telemetryReporter = new ClientTelemetryReporter(Time.SYSTEM);
+        ClientTelemetryReporter telemetryReporter = new ClientTelemetryReporter(Time.SYSTEM, clientInstanceId);
         telemetryReporter.configure(config.originals(Collections.singletonMap(CommonClientConfigs.CLIENT_ID_CONFIG, clientId)));
         return Optional.of(telemetryReporter);
     }

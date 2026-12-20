@@ -171,7 +171,7 @@ public class MeteredKeyValueStoreTest {
     @Test
     public void shouldPassDefaultChangelogTopicNameToStateStoreSerdeIfLoggingDisabled() {
         setUp();
-        final String defaultChangelogTopicName = ProcessorStateManager.storeChangelogTopic(APPLICATION_ID, STORE_NAME, taskId.topologyName());
+        final String defaultChangelogTopicName = ProcessorStateManager.storeChangelogTopic(APPLICATION_ID, STORE_NAME);
         when(context.changelogFor(STORE_NAME)).thenReturn(null);
         doShouldPassChangelogTopicNameToStateStoreSerde(defaultChangelogTopicName);
     }
@@ -385,10 +385,7 @@ public class MeteredKeyValueStoreTest {
         );
 
         final InMemoryKeyValueStore innerStore = new InMemoryKeyValueStore(STORE_NAME);
-        final CachingKeyValueStore cachingStore = new CachingKeyValueStore(
-            innerStore,
-            CachingKeyValueStore.CacheType.KEY_VALUE_STORE
-        );
+        final CachingKeyValueStore cachingStore = new CachingKeyValueStore(innerStore);
         final MeteredKeyValueStore<String, String> meteredStore = new MeteredKeyValueStore<>(
             cachingStore,
             STORE_TYPE,

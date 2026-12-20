@@ -60,24 +60,33 @@ class AclApis(authHelper: AuthHelper,
 
   def close(): Unit = alterAclsPurgatory.shutdown()
 
+  private def isResourceTypeSupported(request: Request, resourceType: ResourceType): Boolean =
+    RequestUtils.isAclsResourceTypeSupported(resourceType.code, request.header.apiVersion)
+
+  private def unsupportedResourceTypeException(request: Request, resourceType: ResourceType): UnsupportedVersionException =
+    new UnsupportedVersionException(s"Resource type $resourceType requires ${request.header.apiKey} version " +
+      s"${RequestUtils.MIN_CLUSTER_MIRROR_ACLS_VERSION} or later, but the request used version ${request.header.apiVersion}.")
+
   def handleDescribeAcls(request: Request): CompletableFuture[Unit] = {
     authHelper.authorizeClusterOperation(request, DESCRIBE)
     val describeAclsRequest = request.body(classOf[DescribeAclsRequest])
-    authorizerPlugin match {
+    val resourceType = describeAclsRequest.filter.patternFilter.resourceType
+    if (!isResourceTypeSupported(request, resourceType)) {
+      requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
+        describeAclsRequest.getErrorResponse(requestThrottleMs, unsupportedResourceTypeException(request, resourceType)))
+    } else authorizerPlugin match {
       case None =>
         requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
           new DescribeAclsResponse(new DescribeAclsResponseData()
             .setErrorCode(Errors.SECURITY_DISABLED.code)
             .setErrorMessage("No Authorizer is configured on the broker")
-            .setThrottleTimeMs(requestThrottleMs),
-          describeAclsRequest.version))
+            .setThrottleTimeMs(requestThrottleMs)))
       case Some(auth) =>
         val filter = describeAclsRequest.filter
         requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
           new DescribeAclsResponse(new DescribeAclsResponseData()
             .setThrottleTimeMs(requestThrottleMs)
-            .setResources(DescribeAclsResponse.aclsResources(auth.get.acls(filter))),
-          describeAclsRequest.version))
+            .setResources(DescribeAclsResponse.aclsResources(auth.get.acls(filter)))))
     }
     CompletableFuture.completedFuture[Unit](())
   }
@@ -97,7 +106,9 @@ class AclApis(authHelper: AuthHelper,
         val validBindings = new ArrayBuffer[AclBinding]
         allBindings.foreach { acl =>
           val resource = acl.pattern
-          val throwable = if (resource.resourceType == ResourceType.CLUSTER && !AuthorizerUtils.isClusterResource(resource.name))
+          val throwable = if (!isResourceTypeSupported(request, resource.resourceType))
+            unsupportedResourceTypeException(request, resource.resourceType)
+          else if (resource.resourceType == ResourceType.CLUSTER && !AuthorizerUtils.isClusterResource(resource.name))
               new InvalidRequestException("The only valid name for the CLUSTER resource is " + CLUSTER_NAME)
           else if (resource.name.isEmpty)
             new InvalidRequestException("Invalid empty resource name")
@@ -141,7 +152,13 @@ class AclApis(authHelper: AuthHelper,
   def handleDeleteAcls(request: Request): CompletableFuture[Unit] = {
     authHelper.authorizeClusterOperation(request, ALTER)
     val deleteAclsRequest = request.body(classOf[DeleteAclsRequest])
-    authorizerPlugin match {
+    val unsupportedResourceType = deleteAclsRequest.filters.asScala.map(_.patternFilter.resourceType)
+      .find(resourceType => !isResourceTypeSupported(request, resourceType))
+    if (unsupportedResourceType.isDefined) {
+      requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
+        deleteAclsRequest.getErrorResponse(requestThrottleMs, unsupportedResourceTypeException(request, unsupportedResourceType.get)))
+      CompletableFuture.completedFuture[Unit](())
+    } else authorizerPlugin match {
       case None =>
         requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
           deleteAclsRequest.getErrorResponse(requestThrottleMs,
@@ -165,8 +182,7 @@ class AclApis(authHelper: AuthHelper,
             new DeleteAclsResponse(
               new DeleteAclsResponseData()
                 .setThrottleTimeMs(requestThrottleMs)
-                .setFilterResults(filterResults),
-              deleteAclsRequest.version))
+                .setFilterResults(filterResults)))
         }
     }
   }

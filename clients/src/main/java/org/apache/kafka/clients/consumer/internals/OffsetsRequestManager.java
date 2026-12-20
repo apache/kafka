@@ -83,7 +83,7 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
     private final IsolationLevel isolationLevel;
     private final Logger log;
     private final OffsetFetcherUtils offsetFetcherUtils;
-    private final SubscriptionState subscriptionState;
+    private final ConsumerSubscriptionState subscriptionState;
 
     private final Set<ListOffsetsRequestState> requestsToRetry;
     private final List<NetworkClientDelegate.UnsentRequest> requestsToSend;
@@ -109,7 +109,7 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
      */
     private PendingFetchCommittedRequest pendingOffsetFetchEvent;
 
-    public OffsetsRequestManager(final SubscriptionState subscriptionState,
+    public OffsetsRequestManager(final ConsumerSubscriptionState subscriptionState,
                                  final ConsumerMetadata metadata,
                                  final IsolationLevel isolationLevel,
                                  final Time time,
@@ -179,21 +179,17 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
      * target timestamp.
      *
      * @param timestampsToSearch Partitions and target timestamps to get offsets for
-     * @param requireTimestamps  True if this should fail with an UnsupportedVersionException if the
-     *                           broker does not support fetching precise timestamps for offsets
      * @return Future containing the map of {@link TopicPartition} and {@link OffsetAndTimestamp}
      * found .The future will complete when the requests responses are received and
      * processed, following a call to {@link #poll(long)}
      */
     public CompletableFuture<Map<TopicPartition, OffsetAndTimestampInternal>> fetchOffsets(
-            Map<TopicPartition, Long> timestampsToSearch,
-            boolean requireTimestamps) {
-        return fetchOffsets(timestampsToSearch, requireTimestamps, false);
+            Map<TopicPartition, Long> timestampsToSearch) {
+        return fetchOffsets(timestampsToSearch, false);
     }
 
     private CompletableFuture<Map<TopicPartition, OffsetAndTimestampInternal>> fetchOffsets(
             Map<TopicPartition, Long> timestampsToSearch,
-            boolean requireTimestamps,
             boolean oneShot) {
         if (timestampsToSearch.isEmpty()) {
             return CompletableFuture.completedFuture(Map.of());
@@ -201,7 +197,6 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
         metadata.addTransientTopics(OffsetFetcherUtils.topicsForPartitions(timestampsToSearch.keySet()));
         ListOffsetsRequestState listOffsetsRequestState = new ListOffsetsRequestState(
                 timestampsToSearch,
-                requireTimestamps,
                 offsetFetcherUtils,
                 isolationLevel,
                 oneShot);
@@ -216,7 +211,7 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
             }
         });
 
-        prepareFetchOffsetsRequests(timestampsToSearch, requireTimestamps, listOffsetsRequestState);
+        prepareFetchOffsetsRequests(timestampsToSearch, listOffsetsRequestState);
         return listOffsetsRequestState.globalResult.thenApply(
                 result -> OffsetFetcherUtils.buildOffsetsForTimeInternalResult(
                         timestampsToSearch,
@@ -233,7 +228,7 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
      * If the end offset is not known, this issues a <code>LIST_OFFSETS</code> request in the background so that
      * the lag may be available on a subsequent call, and returns an empty result for now. Only one such request
      * is allowed in flight per partition at a time; that is tracked by the 'end offset requested' flag in
-     * {@link SubscriptionState}, which is set here and cleared when the request completes, however it completes.
+     * {@link ConsumerSubscriptionState}, which is set here and cleared when the request completes, however it completes.
      *
      * @param topicPartition Partition to retrieve the lag for
      * @param isolationLevel Isolation level the lag should be calculated against
@@ -259,7 +254,7 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
                 // reachable on every outcome, so a failed LIST_OFFSETS doesn't block all future lag lookups.
                 // A successful response clears the flag as a side effect of updating the subscription state,
                 // so the call below is a no-op in that case.
-                fetchOffsets(timestampToSearch, false, true).whenComplete((__, error) ->
+                fetchOffsets(timestampToSearch, true).whenComplete((__, error) ->
                     offsetFetcherUtils.clearPartitionEndOffsetRequests(Set.of(topicPartition)));
             }
 
@@ -283,7 +278,7 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
      *                   this will be saved, and used to complete the result exceptionally on the next call to this
      *                   function.
      * @return Future that will complete with a boolean indicating if all assigned partitions have positions (based
-     * on {@link SubscriptionState#hasAllFetchPositions()}). It will complete immediately, with true, if all positions
+     * on {@link ConsumerSubscriptionState#hasAllFetchPositions()}). It will complete immediately, with true, if all positions
      * are already available. If some positions are missing, the future will complete once the offsets are retrieved and positions are updated.
      */
     public CompletableFuture<Void> updateFetchPositions(long deadlineMs) {
@@ -557,7 +552,7 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
      * next call to this function.
      */
     void validatePositionsIfNeeded() {
-        Map<TopicPartition, SubscriptionState.FetchPosition> partitionsToValidate = offsetFetcherUtils.refreshAndGetPartitionsToValidate();
+        Map<TopicPartition, ConsumerSubscriptionState.FetchPosition> partitionsToValidate = offsetFetcherUtils.refreshAndGetPartitionsToValidate();
         if (partitionsToValidate.isEmpty()) {
             return;
         }
@@ -570,11 +565,10 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
      * partitions with unknown leader to the listOffsetsRequestState.remainingToSearch
      */
     private void prepareFetchOffsetsRequests(final Map<TopicPartition, Long> timestampsToSearch,
-                                             final boolean requireTimestamps,
                                              final ListOffsetsRequestState listOffsetsRequestState) {
         try {
             List<NetworkClientDelegate.UnsentRequest> unsentRequests = buildListOffsetsRequests(
-                    timestampsToSearch, requireTimestamps, listOffsetsRequestState);
+                    timestampsToSearch, listOffsetsRequestState);
             requestsToSend.addAll(unsentRequests);
         } catch (StaleMetadataException e) {
             if (listOffsetsRequestState.oneShot)
@@ -595,7 +589,7 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
             Map<TopicPartition, Long> timestampsToSearch =
                     new HashMap<>(requestState.remainingToSearch);
             requestState.remainingToSearch.clear();
-            prepareFetchOffsetsRequests(timestampsToSearch, requestState.requireTimestamps, requestState);
+            prepareFetchOffsetsRequests(timestampsToSearch, requestState);
         });
     }
 
@@ -603,15 +597,12 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
      * Build ListOffsets requests to fetch offsets by target times for the specified partitions.
      *
      * @param timestampsToSearch the mapping between partitions and target time
-     * @param requireTimestamps  true if we should fail with an UnsupportedVersionException if the broker does
-     *                           not support fetching precise timestamps for offsets
      * @return A list of
      * {@link org.apache.kafka.clients.consumer.internals.NetworkClientDelegate.UnsentRequest}
      * that can be polled to obtain the corresponding timestamps and offsets.
      */
     private List<NetworkClientDelegate.UnsentRequest> buildListOffsetsRequests(
             final Map<TopicPartition, Long> timestampsToSearch,
-            final boolean requireTimestamps,
             final ListOffsetsRequestState listOffsetsRequestState) {
         log.debug("Building ListOffsets request for partitions {}", timestampsToSearch);
         Map<Node, Map<TopicPartition, ListOffsetsRequestData.ListOffsetsPartition>> timestampsToSearchByNode =
@@ -647,7 +638,6 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
             CompletableFuture<ListOffsetResult> partialResult = buildListOffsetRequestToNode(
                     node,
                     entry.getValue(),
-                    requireTimestamps,
                     unsentRequests);
 
             partialResult.whenComplete((result, error) -> {
@@ -668,10 +658,9 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
     private CompletableFuture<ListOffsetResult> buildListOffsetRequestToNode(
             Node node,
             Map<TopicPartition, ListOffsetsRequestData.ListOffsetsPartition> targetTimes,
-            boolean requireTimestamps,
             List<NetworkClientDelegate.UnsentRequest> unsentRequests) {
         ListOffsetsRequest.Builder builder = ListOffsetsRequest.Builder
-                .forConsumer(requireTimestamps, isolationLevel)
+                .forConsumer(isolationLevel)
                 .setTargetTimes(ListOffsetsRequest.toListOffsetsTopics(targetTimes))
                 .setTimeoutMs(requestTimeoutMs);
 
@@ -731,7 +720,6 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
             CompletableFuture<ListOffsetResult> partialResult = buildListOffsetRequestToNode(
                     node,
                     resetTimestamps,
-                    false,
                     unsentRequests);
 
             partialResult.whenComplete((result, error) -> {
@@ -775,9 +763,9 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
 
      */
     private void sendOffsetsForLeaderEpochRequestsAndValidatePositions(
-            Map<TopicPartition, SubscriptionState.FetchPosition> partitionsToValidate) {
+            Map<TopicPartition, ConsumerSubscriptionState.FetchPosition> partitionsToValidate) {
 
-        final Map<Node, Map<TopicPartition, SubscriptionState.FetchPosition>> regrouped =
+        final Map<Node, Map<TopicPartition, ConsumerSubscriptionState.FetchPosition>> regrouped =
                 regroupFetchPositionsByLeader(partitionsToValidate);
 
         long nextResetTimeMs = time.milliseconds() + requestTimeoutMs;
@@ -836,7 +824,7 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
      */
     private CompletableFuture<OffsetsForLeaderEpochUtils.OffsetForEpochResult> buildOffsetsForLeaderEpochRequestToNode(
             final Node node,
-            final Map<TopicPartition, SubscriptionState.FetchPosition> fetchPositions,
+            final Map<TopicPartition, ConsumerSubscriptionState.FetchPosition> fetchPositions,
             List<NetworkClientDelegate.UnsentRequest> unsentRequests) {
         AbstractRequest.Builder<OffsetsForLeaderEpochRequest> builder =
                 OffsetsForLeaderEpochUtils.prepareRequest(fetchPositions);
@@ -876,7 +864,6 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
         private final Map<TopicPartition, ListOffsetData> fetchedOffsets;
         private final Map<TopicPartition, Long> remainingToSearch;
         private final CompletableFuture<ListOffsetResult> globalResult;
-        final boolean requireTimestamps;
         final OffsetFetcherUtils offsetFetcherUtils;
         final IsolationLevel isolationLevel;
 
@@ -890,7 +877,6 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
         final boolean oneShot;
 
         private ListOffsetsRequestState(Map<TopicPartition, Long> timestampsToSearch,
-                                        boolean requireTimestamps,
                                         OffsetFetcherUtils offsetFetcherUtils,
                                         IsolationLevel isolationLevel,
                                         boolean oneShot) {
@@ -899,7 +885,6 @@ public final class OffsetsRequestManager implements RequestManager, ClusterResou
             globalResult = new CompletableFuture<>();
 
             this.timestampsToSearch = timestampsToSearch;
-            this.requireTimestamps = requireTimestamps;
             this.offsetFetcherUtils = offsetFetcherUtils;
             this.isolationLevel = isolationLevel;
             this.oneShot = oneShot;
