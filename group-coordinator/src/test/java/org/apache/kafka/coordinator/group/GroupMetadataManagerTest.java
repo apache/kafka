@@ -24126,6 +24126,40 @@ public class GroupMetadataManagerTest {
             .setWarmupTasks(List.of());
     }
 
+    private static Stream<Arguments> warmupEndOffsetReports() {
+        return Stream.of(
+            Arguments.of(100_000L, 1050L, TaskRole.WARMUP),
+            Arguments.of(1050L, Long.MAX_VALUE, TaskRole.ACTIVE),
+            Arguments.of(100_000L, 100_050L, TaskRole.WARMUP),
+            Arguments.of(Long.MAX_VALUE, 1050L, TaskRole.ACTIVE),
+            // Neither copy is known to be caught up, so the refiner hands off cold.
+            Arguments.of(Long.MAX_VALUE, Long.MAX_VALUE, TaskRole.ACTIVE)
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource("warmupEndOffsetReports")
+    public void testStreamsGroupUsesBestKnownEndOffsetForWarmup(long activeEnd, long warmupEnd, TaskRole expectedRole) {
+        String groupId = "group";
+        String subtopology = "subtopology1";
+        GroupMetadataManagerTestContext context = streamsGroupContextMovingTask2ToMemberB(
+            groupId, 11, "memberA", "memberB", 11,
+            mkTasksTupleWithCommonEpoch(TaskRole.WARMUP, 11, TaskAssignmentTestUtil.mkTasks(subtopology, 2)));
+
+        // Keep the active holder within the recovery threshold whenever its end is known.
+        long activeOffset = activeEnd == Long.MAX_VALUE ? 1000L : activeEnd;
+        context.streamsGroupHeartbeat(heartbeatOfMemberA(groupId, "memberA", 11)
+            .setTaskOffsets(List.of(new StreamsGroupHeartbeatRequestData.TaskOffset()
+                .setSubtopologyId(subtopology).setPartition(2).setOffset(activeOffset)))
+            .setTaskEndOffsets(List.of(new StreamsGroupHeartbeatRequestData.TaskOffset()
+                .setSubtopologyId(subtopology).setPartition(2).setOffset(activeEnd))));
+        context.streamsGroupHeartbeat(warmupProgressHeartbeat(groupId, "memberB", subtopology, 1000L, warmupEnd));
+
+        StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
+        assertEquals(mkTasksTuple(expectedRole, TaskAssignmentTestUtil.mkTasks(subtopology, 2)),
+            group.refinedAssignment(group.assignmentEpoch(), group.targetAssignment()).get("memberB"));
+    }
+
     @Test
     public void testStreamsGroupStopsStagingOnceTheWarmupTaskIsCaughtUp() {
         String groupId = "fooup";

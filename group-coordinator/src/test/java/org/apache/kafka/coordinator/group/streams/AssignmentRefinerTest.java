@@ -375,13 +375,48 @@ public class AssignmentRefinerTest {
     }
 
     @Test
+    public void shouldRecomputeEndOffsetsFromCurrentMembersOnEachRefinement() {
+        final StreamsGroupMember active = member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0)));
+        final StreamsGroupMember standby = member("memberB", "processB", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0)));
+        final Map<String, StreamsGroupMember> members = Map.of("memberA", active, "memberB", standby);
+        final Map<String, MemberTaskOffsets> reports = new HashMap<>();
+        reports.put("memberA", offsets(1000L, 1050L));
+        reports.put("memberB", offsets(10_000L, 10_000L));
+
+        assertFalse(index(members, reports).activeHolder().get(STATEFUL_0).caughtUp());
+        // A departed member's last report no longer counts, even if it is still in the offset map.
+        assertTrue(index(Map.of("memberA", active), reports).activeHolder().get(STATEFUL_0).caughtUp());
+
+        // A replacement report can lower the maximum, and another partition cannot raise it.
+        reports.put("memberB", offsets(Map.of(0, 1100L), Map.of(0, 1100L, 1, 10_000L)));
+        assertTrue(index(members, reports).activeHolder().get(STATEFUL_0).caughtUp());
+    }
+
+    @Test
+    public void shouldShareOnlyEndOffsetsAndPreserveEachMembersProgress() {
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0))),
+            "memberB", member("memberB", "processB", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0)))
+        );
+        final Map<String, MemberTaskOffsets> reports = Map.of(
+            "memberA", offsets(0L, 1050L),
+            "memberB", offsets(Map.of(0, 1000L), Map.of())
+        );
+
+        final AssignmentRefinerImpl.CurrentAssignmentIndex index = index(members, reports);
+        assertFalse(index.activeHolder().get(STATEFUL_0).caughtUp());
+        assertTrue(index.taskCopies().get(STATEFUL_0).get(0).caughtUp());
+        assertEquals(Map.of(), reports.get("memberB").taskEndOffsets().get(STATEFUL));
+    }
+
+    @Test
     public void shouldIndexStandbyAndWarmupHoldersWithWhetherTheyAreCaughtUp() {
         final Map<String, StreamsGroupMember> members = Map.of(
             "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0))),
             "memberB", member("memberB", "processB", mkTasksTuple(TaskRole.WARMUP, mkTasks(STATEFUL, 0)))
         );
         final Map<String, MemberTaskOffsets> taskOffsets = Map.of(
-            "memberA", offsets(1000L, 1000L),
+            "memberA", offsets(10_000L, 10_000L),
             "memberB", offsets(0L, 10_000L)
         );
 
@@ -1169,7 +1204,7 @@ public class AssignmentRefinerTest {
         );
         final Map<String, MemberTaskOffsets> taskOffsets = Map.of(
             "memberA", offsets(500L, 10_000L),
-            "memberB", offsets(1000L, 1050L)
+            "memberB", offsets(9950L, 10_000L)
         );
 
         final AssignmentRefinerImpl.TaskDecisions decisions = analyze(members, targetAssignment, taskOffsets);
@@ -2298,7 +2333,7 @@ public class AssignmentRefinerTest {
         // memberH is caught up and can take the task over; memberB's copy is too far behind, which is what keeps
         // the migration staged rather than ready.
         final Map<String, MemberTaskOffsets> taskOffsets = Map.of(
-            "memberH", offsets(1000L, 1050L),
+            "memberH", offsets(9950L, 10_000L),
             "memberB", offsets(0L, 10_000L)
         );
 
