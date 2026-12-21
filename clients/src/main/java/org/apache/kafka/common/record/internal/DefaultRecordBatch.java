@@ -32,10 +32,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
-import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.OptionalLong;
@@ -277,23 +275,19 @@ public class DefaultRecordBatch extends AbstractRecordBatch implements MutableRe
     }
 
     private CloseableIterator<Record> compressedIterator(BufferSupplier bufferSupplier, int maxRecordBodySize) {
-        final InputStream inputStream = recordInputStream(bufferSupplier);
-
-        return new StreamRecordIterator(inputStream) {
+        return new StreamRecordIterator(bufferSupplier) {
             @Override
             protected Record doReadRecord(long baseOffset, long baseTimestamp, int baseSequence, Long logAppendTime) throws IOException {
-                return DefaultRecord.readFrom(inputStream, baseOffset, baseTimestamp, baseSequence, logAppendTime, maxRecordBodySize);
+                return DefaultRecord.readFrom(inputStream(), baseOffset, baseTimestamp, baseSequence, logAppendTime, maxRecordBodySize);
             }
         };
     }
 
     private CloseableIterator<Record> compressedSkipKeyValueIterator(BufferSupplier bufferSupplier) {
-        final InputStream inputStream = recordInputStream(bufferSupplier);
-
-        return new StreamRecordIterator(inputStream) {
+        return new StreamRecordIterator(bufferSupplier) {
             @Override
             protected Record doReadRecord(long baseOffset, long baseTimestamp, int baseSequence, Long logAppendTime) throws IOException {
-                return DefaultRecord.readPartiallyFrom(inputStream, baseOffset, baseTimestamp, baseSequence, logAppendTime);
+                return DefaultRecord.readPartiallyFrom(inputStream(), baseOffset, baseTimestamp, baseSequence, logAppendTime);
             }
         };
     }
@@ -317,25 +311,6 @@ public class DefaultRecordBatch extends AbstractRecordBatch implements MutableRe
             @Override
             public void close() {}
         };
-    }
-
-    @Override
-    public Iterator<Record> iterator() {
-        if (count() == 0)
-            return Collections.emptyIterator();
-
-        if (!isCompressed())
-            return uncompressedIterator();
-
-        // for a normal iterator, we cannot ensure that the underlying compression stream is closed,
-        // so we decompress the full record set here. Use cases which call for a lower memory footprint
-        // can use `streamingIterator` at the cost of additional complexity
-        try (CloseableIterator<Record> iterator = compressedIterator(BufferSupplier.NO_CACHING, Records.SOFT_MAX_ARRAY_LENGTH)) {
-            List<Record> records = new ArrayList<>(count());
-            while (iterator.hasNext())
-                records.add(iterator.next());
-            return records.iterator();
-        }
     }
 
     @Override
@@ -364,6 +339,9 @@ public class DefaultRecordBatch extends AbstractRecordBatch implements MutableRe
 
     @Override
     public CloseableIterator<Record> streamingIterator(BufferSupplier bufferSupplier, int maxRecordBodySize) {
+        if (count() == 0)
+            return CloseableIterator.wrap(Collections.emptyIterator());
+
         if (isCompressed())
             return compressedIterator(bufferSupplier, maxRecordBodySize);
         else
@@ -515,8 +493,7 @@ public class DefaultRecordBatch extends AbstractRecordBatch implements MutableRe
                 "compression=" + compressionType() + ", timestampType=" + timestampType() + ", crc=" + checksum() + ")";
     }
 
-    public static int sizeInBytes(long baseOffset, Iterable<Record> records) {
-        Iterator<Record> iterator = records.iterator();
+    public static int sizeInBytes(long baseOffset, Iterator<Record> iterator) {
         if (!iterator.hasNext())
             return 0;
 
@@ -632,9 +609,12 @@ public class DefaultRecordBatch extends AbstractRecordBatch implements MutableRe
     abstract class StreamRecordIterator extends RecordIterator {
         private final InputStream inputStream;
 
-        StreamRecordIterator(InputStream inputStream) {
-            super();
-            this.inputStream = inputStream;
+        StreamRecordIterator(BufferSupplier bufferSupplier) {
+            this.inputStream = recordInputStream(bufferSupplier);
+        }
+
+        protected InputStream inputStream() {
+            return inputStream;
         }
 
         abstract Record doReadRecord(long baseOffset, long baseTimestamp, int baseSequence, Long logAppendTime) throws IOException;

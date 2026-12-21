@@ -27,8 +27,8 @@ public class UpdateRaftVoterRequest extends AbstractRequest {
     public static class Builder extends AbstractRequest.Builder<UpdateRaftVoterRequest> {
         private final UpdateRaftVoterRequestData data;
 
-        public Builder(UpdateRaftVoterRequestData data) {
-            super(ApiKeys.UPDATE_RAFT_VOTER);
+        public Builder(UpdateRaftVoterRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.UPDATE_RAFT_VOTER, enableUnstableLastVersion);
             this.data = data;
         }
 

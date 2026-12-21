@@ -32,7 +32,6 @@ import org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics;
 import org.apache.kafka.coordinator.group.streams.MockTaskAssignor;
 
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashSet;
@@ -104,6 +103,8 @@ public class GroupCoordinatorShardCompactionReplayTest {
         GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
             .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, ConsumerGroupMigrationPolicy.BIDIRECTIONAL.toString())
             .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNORS_CONFIG, List.of(consumerAssignor))
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
             .withStreamsGroupTaskAssignors(List.of(streamsAssignor))
             .withMetadataImage(metadataImage)
             .build();
@@ -222,7 +223,133 @@ public class GroupCoordinatorShardCompactionReplayTest {
     }
 
     /**
-     * Classic -> streams upgrade with offset commits. Related bugs: KAFKA-20254
+     * Consumer -> classic downgrade by leave.
+     *
+     * Scenario:
+     *  Classic group created and rebalanced
+     *  Member joins with consumer protocol, upgrading the group to a consumer group
+     *  The last consumer-protocol member leaves, downgrading the group back to classic
+     *  Classic group commits an offset
+     */
+    @Test
+    public void testConsumerGroupDowngradeByLeave() throws Exception {
+        CompactionReplayTestContext context = newContext();
+        String groupId = "consumer-downgrade-by-leave-group";
+
+        // A classic group is created when its first member joins and syncs
+        JoinGroupResponseData joinResponseA = context.joinFirstClassicMember(groupId);
+        String classicMemberA = joinResponseA.memberId();
+        context.syncClassicMember(groupId, classicMemberA, joinResponseA.generationId(), Map.of(
+            classicMemberA, List.of(
+                new TopicPartition(FOO_TOPIC_NAME, 0),
+                new TopicPartition(FOO_TOPIC_NAME, 1),
+                new TopicPartition(FOO_TOPIC_NAME, 2),
+                new TopicPartition(FOO_TOPIC_NAME, 3),
+                new TopicPartition(FOO_TOPIC_NAME, 4),
+                new TopicPartition(FOO_TOPIC_NAME, 5),
+                new TopicPartition(BAR_TOPIC_NAME, 0),
+                new TopicPartition(BAR_TOPIC_NAME, 1),
+                new TopicPartition(BAR_TOPIC_NAME, 2))
+        ));
+
+        // Member B joins with classic protocol, triggering rebalance
+        String classicMemberB = context.joinClassicMember(groupId);
+
+        // Member A rejoins
+        JoinGroupResponseData rejoinResponseA = context.rejoinClassicMember(groupId, classicMemberA);
+        context.syncClassicMember(groupId, classicMemberA, rejoinResponseA.generationId(), Map.of(
+            classicMemberA, List.of(
+                new TopicPartition(FOO_TOPIC_NAME, 0),
+                new TopicPartition(FOO_TOPIC_NAME, 1),
+                new TopicPartition(FOO_TOPIC_NAME, 2),
+                new TopicPartition(BAR_TOPIC_NAME, 0)),
+            classicMemberB, List.of(
+                new TopicPartition(FOO_TOPIC_NAME, 3),
+                new TopicPartition(FOO_TOPIC_NAME, 4),
+                new TopicPartition(FOO_TOPIC_NAME, 5),
+                new TopicPartition(BAR_TOPIC_NAME, 1),
+                new TopicPartition(BAR_TOPIC_NAME, 2))
+        ));
+        context.syncClassicMember(groupId, classicMemberB, rejoinResponseA.generationId(), Map.of());
+
+        // Member C joins with the consumer protocol, upgrading the group online to a consumer group.
+        // Members A and B stay on the classic protocol.
+        String memberC = Uuid.randomUuid().toString();
+        context.prepareConsumerAssignment(Map.of(
+            classicMemberA, mkAssignment(mkTopicAssignment(fooTopicId, 0, 1, 2), mkTopicAssignment(barTopicId, 0)),
+            classicMemberB, mkAssignment(mkTopicAssignment(fooTopicId, 3, 4, 5), mkTopicAssignment(barTopicId, 1, 2))));
+        Map<String, ConsumerMemberState> members = new LinkedHashMap<>();
+        context.joinConsumerMember(groupId, memberC, members);
+        assertEquals(GroupType.CONSUMER, context.groupType(groupId));
+
+        // Member C, the last consumer-protocol member, leaves; the group downgrades back to classic
+        // with members A and B.
+        context.leaveConsumerMember(groupId, memberC, members);
+        assertEquals(GroupType.CLASSIC, context.groupType(groupId));
+
+        // The classic group keeps working and commits an offset.
+        context.commitOffset(groupId, FOO_TOPIC_NAME, 0, 40L);
+
+        // Verify partitions can be reloaded cleanly from log.
+        assertCompactedVariantsLoadCleanly(context);
+    }
+
+    /**
+     * Consumer -> classic downgrade by static member replacement.
+     *
+     * Scenario:
+     *  Classic group created
+     *  Static member joins with consumer protocol, upgrading the group to a consumer group
+     *  A classic member replaces the static consumer member, downgrading the group back to classic
+     *  Classic group commits an offset
+     */
+    @Test
+    public void testConsumerGroupDowngradeByStaticMemberReplacement() throws Exception {
+        CompactionReplayTestContext context = newContext();
+        String groupId = "consumer-downgrade-by-replacement-group";
+
+        // A classic group is created when its first member joins and syncs
+        JoinGroupResponseData joinResponseA = context.joinFirstClassicMember(groupId);
+        String classicMemberA = joinResponseA.memberId();
+        context.syncClassicMember(groupId, classicMemberA, joinResponseA.generationId(), Map.of(
+            classicMemberA, List.of(
+                new TopicPartition(FOO_TOPIC_NAME, 0),
+                new TopicPartition(FOO_TOPIC_NAME, 1),
+                new TopicPartition(FOO_TOPIC_NAME, 2),
+                new TopicPartition(FOO_TOPIC_NAME, 3),
+                new TopicPartition(FOO_TOPIC_NAME, 4),
+                new TopicPartition(FOO_TOPIC_NAME, 5),
+                new TopicPartition(BAR_TOPIC_NAME, 0),
+                new TopicPartition(BAR_TOPIC_NAME, 1),
+                new TopicPartition(BAR_TOPIC_NAME, 2))
+        ));
+
+        // A static member joins with the consumer protocol, upgrading the group online to a consumer
+        // group. Member A stays on the classic protocol.
+        String instanceId = "static-instance";
+        String staticMemberId = Uuid.randomUuid().toString();
+        context.prepareConsumerAssignment(Map.of(
+            classicMemberA, mkAssignment(mkTopicAssignment(fooTopicId, 0, 1, 2), mkTopicAssignment(barTopicId, 0)),
+            staticMemberId, mkAssignment(mkTopicAssignment(fooTopicId, 3, 4, 5), mkTopicAssignment(barTopicId, 1, 2))));
+        Map<String, ConsumerMemberState> members = new LinkedHashMap<>();
+        context.joinStaticConsumerMember(groupId, staticMemberId, instanceId, members);
+        assertEquals(GroupType.CONSUMER, context.groupType(groupId));
+
+        // A classic member with the same instance id replaces the static consumer member. As it is the
+        // last consumer-protocol member, the group downgrades back to classic.
+        context.replaceStaticMemberWithClassicProtocol(groupId, instanceId);
+        assertEquals(GroupType.CLASSIC, context.groupType(groupId));
+
+        // The classic group keeps working and commits an offset.
+        context.commitOffset(groupId, FOO_TOPIC_NAME, 0, 50L);
+
+        // Verify partitions can be reloaded cleanly from log.
+        assertCompactedVariantsLoadCleanly(context);
+    }
+
+    /**
+     * Classic -> streams offline upgrade with offset commits, then streams -> classic offline downgrade.
+     * Related bugs: KAFKA-20254
      *
      * Scenario:
      *  Classic group created
@@ -230,9 +357,11 @@ public class GroupCoordinatorShardCompactionReplayTest {
      *  Classic group rebalance
      *  Group upgrades offline to streams protocol
      *  Members join/leave and group rebalances accordingly
+     *  Streams group is shut down (all members leave), leaving an empty streams group
+     *  Group restarts with the classic protocol, tombstoning the streams group
      */
     @Test
-    public void testClassicGroupMigratedToStreamsGroup() throws Exception {
+    public void testClassicGroupOfflineUpgradeToStreamsGroupAndBack() throws Exception {
         CompactionReplayTestContext context = newContext();
         String groupId = "streams-lifecycle-group";
 
@@ -316,148 +445,35 @@ public class GroupCoordinatorShardCompactionReplayTest {
 
         context.commitOffset(groupId, FOO_TOPIC_NAME, 2, 30L);
 
-        // Verify partitions can be reloaded cleanly from log.
-        assertCompactedVariantsLoadCleanly(context);
-    }
+        // The streams group is shut down for offline downgrade to classic.
+        context.leaveStreamsMember(groupId, streamsMemberC, members);
 
-    /**
-     * Consumer -> classic downgrade by leave.
-     *
-     * Scenario:
-     *  Classic group created and rebalanced
-     *  Member joins with consumer protocol, upgrading the group to a consumer group
-     *  The last consumer-protocol member leaves, downgrading the group back to classic
-     *  Classic group commits an offset
-     */
-    @Test
-    @Disabled("KAFKA-21117: Consumer group loading can fail with online downgrade")
-    public void testConsumerGroupDowngradeByLeave() throws Exception {
-        CompactionReplayTestContext context = newContext();
-        String groupId = "consumer-downgrade-by-leave-group";
-
-        // A classic group is created when its first member joins and syncs
-        JoinGroupResponseData joinResponseA = context.joinFirstClassicMember(groupId);
-        String classicMemberA = joinResponseA.memberId();
-        context.syncClassicMember(groupId, classicMemberA, joinResponseA.generationId(), Map.of(
-            classicMemberA, List.of(
-                new TopicPartition(FOO_TOPIC_NAME, 0),
-                new TopicPartition(FOO_TOPIC_NAME, 1),
-                new TopicPartition(FOO_TOPIC_NAME, 2),
-                new TopicPartition(FOO_TOPIC_NAME, 3),
-                new TopicPartition(FOO_TOPIC_NAME, 4),
-                new TopicPartition(FOO_TOPIC_NAME, 5),
-                new TopicPartition(BAR_TOPIC_NAME, 0),
-                new TopicPartition(BAR_TOPIC_NAME, 1),
-                new TopicPartition(BAR_TOPIC_NAME, 2))
-        ));
-
-        // Member B joins with classic protocol, triggering rebalance
-        String classicMemberB = context.joinClassicMember(groupId);
-
-        // Member A rejoins
-        JoinGroupResponseData rejoinResponseA = context.rejoinClassicMember(groupId, classicMemberA);
-        context.syncClassicMember(groupId, classicMemberA, rejoinResponseA.generationId(), Map.of(
-            classicMemberA, List.of(
-                new TopicPartition(FOO_TOPIC_NAME, 0),
-                new TopicPartition(FOO_TOPIC_NAME, 1),
-                new TopicPartition(FOO_TOPIC_NAME, 2),
-                new TopicPartition(BAR_TOPIC_NAME, 0)),
-            classicMemberB, List.of(
-                new TopicPartition(FOO_TOPIC_NAME, 3),
-                new TopicPartition(FOO_TOPIC_NAME, 4),
-                new TopicPartition(FOO_TOPIC_NAME, 5),
-                new TopicPartition(BAR_TOPIC_NAME, 1),
-                new TopicPartition(BAR_TOPIC_NAME, 2))
-        ));
-        context.syncClassicMember(groupId, classicMemberB, rejoinResponseA.generationId(), Map.of());
-
-        // Member C joins with the consumer protocol, upgrading the group online to a consumer group.
-        // Members A and B stay on the classic protocol.
-        String memberC = Uuid.randomUuid().toString();
-        context.prepareConsumerAssignment(Map.of(
-            classicMemberA, mkAssignment(mkTopicAssignment(fooTopicId, 0, 1, 2), mkTopicAssignment(barTopicId, 0)),
-            classicMemberB, mkAssignment(mkTopicAssignment(fooTopicId, 3, 4, 5), mkTopicAssignment(barTopicId, 1, 2))));
-        Map<String, ConsumerMemberState> members = new LinkedHashMap<>();
-        context.joinConsumerMember(groupId, memberC, members);
-        assertEquals(GroupType.CONSUMER, context.groupType(groupId));
-
-        // Member C, the last consumer-protocol member, leaves; the group downgrades back to classic
-        // with members A and B.
-        context.leaveConsumerMember(groupId, memberC, members);
+        // Group restarts with the classic protocol. The leftover streams group is tombstoned.
+        JoinGroupResponseData joinResponseC = context.joinFirstClassicMember(groupId);
         assertEquals(GroupType.CLASSIC, context.groupType(groupId));
-
-        // The classic group keeps working and commits an offset.
-        context.commitOffset(groupId, FOO_TOPIC_NAME, 0, 40L);
-
-        // Verify partitions can be reloaded cleanly from log.
-        assertCompactedVariantsLoadCleanly(context);
-    }
-
-    /**
-     * Consumer -> classic downgrade by static member replacement.
-     *
-     * Scenario:
-     *  Classic group created
-     *  Static member joins with consumer protocol, upgrading the group to a consumer group
-     *  A classic member replaces the static consumer member, downgrading the group back to classic
-     *  Classic group commits an offset
-     */
-    @Test
-    @Disabled("KAFKA-21117: Consumer group loading can fail with online downgrade")
-    public void testConsumerGroupDowngradeByStaticMemberReplacement() throws Exception {
-        CompactionReplayTestContext context = newContext();
-        String groupId = "consumer-downgrade-by-replacement-group";
-
-        // A classic group is created when its first member joins and syncs
-        JoinGroupResponseData joinResponseA = context.joinFirstClassicMember(groupId);
-        String classicMemberA = joinResponseA.memberId();
-        context.syncClassicMember(groupId, classicMemberA, joinResponseA.generationId(), Map.of(
-            classicMemberA, List.of(
-                new TopicPartition(FOO_TOPIC_NAME, 0),
-                new TopicPartition(FOO_TOPIC_NAME, 1),
-                new TopicPartition(FOO_TOPIC_NAME, 2),
-                new TopicPartition(FOO_TOPIC_NAME, 3),
-                new TopicPartition(FOO_TOPIC_NAME, 4),
-                new TopicPartition(FOO_TOPIC_NAME, 5),
-                new TopicPartition(BAR_TOPIC_NAME, 0),
-                new TopicPartition(BAR_TOPIC_NAME, 1),
-                new TopicPartition(BAR_TOPIC_NAME, 2))
+        String classicMemberC = joinResponseC.memberId();
+        context.syncClassicMember(groupId, classicMemberC, joinResponseC.generationId(), Map.of(
+            classicMemberC, List.of(new TopicPartition(FOO_TOPIC_NAME, 0))
         ));
-
-        // A static member joins with the consumer protocol, upgrading the group online to a consumer
-        // group. Member A stays on the classic protocol.
-        String instanceId = "static-instance";
-        String staticMemberId = Uuid.randomUuid().toString();
-        context.prepareConsumerAssignment(Map.of(
-            classicMemberA, mkAssignment(mkTopicAssignment(fooTopicId, 0, 1, 2), mkTopicAssignment(barTopicId, 0)),
-            staticMemberId, mkAssignment(mkTopicAssignment(fooTopicId, 3, 4, 5), mkTopicAssignment(barTopicId, 1, 2))));
-        Map<String, ConsumerMemberState> members = new LinkedHashMap<>();
-        context.joinStaticConsumerMember(groupId, staticMemberId, instanceId, members);
-        assertEquals(GroupType.CONSUMER, context.groupType(groupId));
-
-        // A classic member with the same instance id replaces the static consumer member. As it is the
-        // last consumer-protocol member, the group downgrades back to classic.
-        context.replaceStaticMemberWithClassicProtocol(groupId, instanceId);
-        assertEquals(GroupType.CLASSIC, context.groupType(groupId));
-
-        // The classic group keeps working and commits an offset.
-        context.commitOffset(groupId, FOO_TOPIC_NAME, 0, 50L);
+        context.commitOffset(groupId, FOO_TOPIC_NAME, 3, 40L);
 
         // Verify partitions can be reloaded cleanly from log.
         assertCompactedVariantsLoadCleanly(context);
     }
 
     /**
-     * Streams -> classic offline downgrade.
+     * Streams -> classic offline downgrade, then classic -> streams offline upgrade.
      *
      * Scenario:
      *  Streams group created and rebalanced
      *  Streams offset commit
      *  Group is shut down (all members leave), leaving an empty streams group
      *  Group restarts with the classic protocol, tombstoning the streams group
+     *  Classic group is shut down
+     *  Group restarts with the streams protocol, tombstoning the classic group
      */
     @Test
-    public void testStreamsGroupOfflineDowngradeToClassicGroup() throws Exception {
+    public void testStreamsGroupOfflineDowngradeToClassicGroupAndBack() throws Exception {
         CompactionReplayTestContext context = newContext();
         String groupId = "streams-downgrade-group";
 
@@ -503,6 +519,17 @@ public class GroupCoordinatorShardCompactionReplayTest {
                 new TopicPartition(FOO_TOPIC_NAME, 5))
         ));
         context.commitOffset(groupId, FOO_TOPIC_NAME, 1, 20L);
+
+        // The classic group is shut down for offline upgrade to streams.
+        context.leaveClassicMember(groupId, classicMemberA);
+
+        // Group restarts with the streams protocol. The leftover classic group is tombstoned.
+        String streamsMemberC = Uuid.randomUuid().toString();
+        context.prepareStreamsAssignment(Map.of(streamsMemberC, context.tasks(0, 1, 2, 3, 4, 5)));
+        context.joinStreamsMember(groupId, streamsMemberC, "process-c", members);
+        context.completeStreamsGroupRebalance(groupId, members);
+        assertEquals(GroupType.STREAMS, context.groupType(groupId));
+        context.commitOffset(groupId, FOO_TOPIC_NAME, 2, 30L);
 
         // Verify partitions can be reloaded cleanly from log.
         assertCompactedVariantsLoadCleanly(context);
@@ -578,6 +605,8 @@ public class GroupCoordinatorShardCompactionReplayTest {
             new GroupMetadataManagerTestContext.Builder()
                 .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, ConsumerGroupMigrationPolicy.BIDIRECTIONAL.toString())
                 .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNORS_CONFIG, List.of(new MockPartitionAssignor("range")))
+                .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
+                .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
                 .withStreamsGroupTaskAssignors(List.of(new MockTaskAssignor("sticky")))
                 .withMetadataImage(metadataImage)
                 .build();
