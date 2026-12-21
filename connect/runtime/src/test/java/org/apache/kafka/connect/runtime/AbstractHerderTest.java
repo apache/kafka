@@ -57,9 +57,8 @@ import org.apache.kafka.connect.runtime.rest.entities.ConnectorOffsets;
 import org.apache.kafka.connect.runtime.rest.entities.ConnectorStateInfo;
 import org.apache.kafka.connect.runtime.rest.entities.ConnectorType;
 import org.apache.kafka.connect.runtime.rest.errors.BadRequestException;
-import org.apache.kafka.connect.sink.ShareSinkTask;
-import org.apache.kafka.connect.sink.ShareSinkTaskContext;
 import org.apache.kafka.connect.sink.SinkRecord;
+import org.apache.kafka.connect.sink.SynchronousShareSinkTask;
 import org.apache.kafka.connect.storage.AppliedConnectorConfig;
 import org.apache.kafka.connect.storage.ClusterConfigState;
 import org.apache.kafka.connect.storage.ConfigBackingStore;
@@ -880,7 +879,7 @@ public class AbstractHerderTest {
     }
 
     @Test
-    public void testConfigValidationShareModeRequiresDurableTaskCapability() {
+    public void testConfigValidationShareModeRequiresShareTaskCapability() {
         AbstractHerder herder = createConfigValidationHerder(SampleSinkConnector.class, noneConnectorClientConfigOverridePolicy);
         Map<String, String> config = shareSinkConfig();
         config.put(ConnectorConfig.CONNECTOR_CLASS_CONFIG, SampleSinkConnector.class.getName());
@@ -1639,13 +1638,7 @@ public class AbstractHerderTest {
         }
     }
 
-    public static class SampleShareSinkTask implements ShareSinkTask {
-
-        @Override
-
-        public void initialize(ShareSinkTaskContext context) {
-
-        }
+    public static class SampleShareSinkTask extends SynchronousShareSinkTask {
 
         @Override
         public String version() {
@@ -1657,7 +1650,7 @@ public class AbstractHerderTest {
         }
 
         @Override
-        public void put(Collection<SinkRecord> records) {
+        protected void write(Collection<SinkRecord> records) {
         }
 
         @Override

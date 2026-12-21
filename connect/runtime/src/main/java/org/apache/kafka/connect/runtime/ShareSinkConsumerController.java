@@ -374,7 +374,7 @@ final class ShareSinkConsumerController implements Runnable {
         ShareSinkDelivery.AcknowledgementResult acknowledgement;
         try {
             acknowledgement = completed.acknowledge(consumer,
-                    original -> stage(current, original, AcknowledgeType.ACCEPT),
+                    (original, type) -> stage(current, original, type),
                     () -> budget(current, settings.requestTimeoutMs, false))
                     .withExpectedTopicIds(current.topicIds);
         } finally {

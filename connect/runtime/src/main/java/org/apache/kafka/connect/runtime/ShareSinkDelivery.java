@@ -27,37 +27,50 @@ import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.connect.errors.ConnectException;
+import org.apache.kafka.connect.sink.Ack;
+import org.apache.kafka.connect.sink.AckType;
 import org.apache.kafka.connect.sink.ShareSinkTask;
 import org.apache.kafka.connect.sink.SinkRecord;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.ConcurrentModificationException;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-// Complete on the plugin lane; acknowledge its receipt on the consumer owner.
+// Put and collect verdicts on the plugin lane; acknowledge the completed delivery on the consumer owner.
 final class ShareSinkDelivery {
-    private final List<ConsumerRecord<byte[], byte[]>> originals;
-    private final List<SinkRecord> prepared;
+    private static final Logger log = LoggerFactory.getLogger(ShareSinkDelivery.class);
+
+    private final List<Entry> entries;
+    private final List<SinkRecord> delivered;
+    private final Map<SinkRecord, List<Entry>> byInstance = new IdentityHashMap<>();
+    private final Map<Coordinates, List<Entry>> byOriginal = new HashMap<>();
     private final Set<TopicPartition> partitions;
+    private int unresolved;
+    private boolean putReturned;
     private CompletedDelivery completed;
 
     ShareSinkDelivery(ConsumerRecords<byte[], byte[]> records,
                       Function<ConsumerRecord<byte[], byte[]>, ConversionResult> converter) {
         Objects.requireNonNull(records, "records");
         Objects.requireNonNull(converter, "converter");
-        List<ConsumerRecord<byte[], byte[]>> originals = new ArrayList<>(records.count());
-        List<SinkRecord> prepared = new ArrayList<>(records.count());
+        List<Entry> entries = new ArrayList<>(records.count());
+        List<SinkRecord> delivered = new ArrayList<>(records.count());
         Set<TopicPartition> partitions = new LinkedHashSet<>();
         for (TopicPartition partition : records.partitions()) {
             if (!records.records(partition).isEmpty()) {
@@ -65,7 +78,6 @@ final class ShareSinkDelivery {
             }
         }
         for (ConsumerRecord<byte[], byte[]> record : records) {
-            originals.add(record);
             ConversionResult result = converter.apply(record);
             if (result == null) {
                 throw new ConnectException("Share sink conversion returned no classified outcome");
@@ -73,24 +85,167 @@ final class ShareSinkDelivery {
             if (result.failure != null) {
                 throw result.failure;
             }
-            if (result.record != null) {
-                prepared.add(result.record);
+            Entry entry = new Entry(record, result.record);
+            entries.add(entry);
+            if (result.record == null) {
+                entry.verdict = AckType.ACCEPT;
+            } else {
+                delivered.add(result.record);
+                byInstance.computeIfAbsent(result.record, ignored -> new ArrayList<>()).add(entry);
+                byOriginal.computeIfAbsent(Coordinates.of(result.record), ignored -> new ArrayList<>()).add(entry);
+                unresolved++;
             }
         }
-        this.originals = List.copyOf(originals);
-        this.prepared = List.copyOf(prepared);
+        this.entries = List.copyOf(entries);
+        this.delivered = List.copyOf(delivered);
         this.partitions = Set.copyOf(partitions);
     }
 
-    CompletedDelivery complete(ShareSinkTask task) {
-        if (completed == null) {
-            Objects.requireNonNull(task, "task");
-            if (!prepared.isEmpty()) {
-                task.put(new ArrayList<>(prepared));
+    void put(ShareSinkTask task) {
+        Objects.requireNonNull(task, "task");
+        if (!putReturned) {
+            if (!delivered.isEmpty()) {
+                task.put(new ArrayList<>(delivered));
             }
-            completed = new CompletedDelivery(originals, partitions);
+            putReturned = true;
+        }
+    }
+
+    // Applies newly reported verdicts and returns whether every record now has one.
+    boolean collect(Map<SinkRecord, Ack> verdicts) {
+        if (!putReturned) {
+            throw new IllegalStateException("Share verdicts are collected only after put returns");
+        }
+        if (verdicts != null) {
+            match(verdicts).forEach(this::apply);
+        }
+        return resolved();
+    }
+
+    // Validates the whole result before any verdict is applied.
+    private Map<Entry, Ack> match(Map<SinkRecord, Ack> verdicts) {
+        Map<Entry, Ack> matched = new IdentityHashMap<>();
+        for (Map.Entry<SinkRecord, Ack> verdict : verdicts.entrySet()) {
+            SinkRecord record = verdict.getKey();
+            Ack ack = verdict.getValue();
+            if (record == null || ack == null) {
+                throw new ConnectException("Share sink task returned a null record or verdict");
+            }
+            List<Entry> targets = resolve(record);
+            if (targets.isEmpty()) {
+                log.warn("Ignoring verdict {} for {}, which is not in the current share batch", ack.type(), describe(record));
+            } else if (ack.type() == AckType.ERRANT_RECORD) {
+                throw new ConnectException("Share sink task reported errant record " + describe(record)
+                        + "; share mode requires errors.tolerance=none", ack.cause());
+            }
+            for (Entry target : targets) {
+                if (matched.put(target, ack) != null) {
+                    throw new ConnectException("Share sink task returned more than one verdict for " + describe(record));
+                }
+            }
+        }
+        return matched;
+    }
+
+    private void apply(Entry entry, Ack ack) {
+        if (entry.verdict == null) {
+            entry.verdict = ack.type();
+            unresolved--;
+        } else if (entry.verdict != ack.type()) {
+            log.warn("Ignoring verdict {} for {}; its first verdict {} is final", ack.type(), describe(entry.record), entry.verdict);
+        }
+    }
+
+    boolean resolved() {
+        return putReturned && unresolved == 0;
+    }
+
+    // Gives every record without a verdict back to the broker, for example when the task stops.
+    int releasePending() {
+        int released = 0;
+        for (Entry entry : entries) {
+            if (entry.verdict == null) {
+                entry.verdict = AckType.RELEASE;
+                released++;
+            }
+        }
+        unresolved = 0;
+        return released;
+    }
+
+    CompletedDelivery complete() {
+        if (completed == null) {
+            if (!resolved()) {
+                throw new IllegalStateException("Every share record needs a verdict before it is acknowledged");
+            }
+            List<ConsumerRecord<byte[], byte[]>> originals = new ArrayList<>(entries.size());
+            List<AcknowledgeType> types = new ArrayList<>(entries.size());
+            for (Entry entry : entries) {
+                originals.add(entry.original);
+                types.add(acknowledgeType(entry.verdict));
+            }
+            completed = new CompletedDelivery(List.copyOf(originals), List.copyOf(types), partitions);
         }
         return completed;
+    }
+
+    // Final verdicts keyed by the record objects passed to put.
+    Map<SinkRecord, AckType> verdicts() {
+        if (!resolved()) {
+            throw new IllegalStateException("Every share record needs a verdict before verdicts are reported");
+        }
+        Map<SinkRecord, AckType> verdicts = new IdentityHashMap<>(delivered.size());
+        for (Entry entry : entries) {
+            if (entry.record != null) {
+                verdicts.put(entry.record, entry.verdict);
+            }
+        }
+        return Collections.unmodifiableMap(verdicts);
+    }
+
+    // Same object first, then the original coordinates that SinkRecord.newRecord keeps.
+    private List<Entry> resolve(SinkRecord record) {
+        List<Entry> sameInstance = byInstance.get(record);
+        if (sameInstance != null) {
+            return sameInstance;
+        }
+        List<Entry> sameOriginal = byOriginal.getOrDefault(Coordinates.of(record), List.of());
+        for (Entry entry : sameOriginal) {
+            if (entry.record != sameOriginal.get(0).record) {
+                throw new ConnectException("Share sink task returned a copy of " + describe(record)
+                        + ", but several records of the batch have those original coordinates");
+            }
+        }
+        return sameOriginal;
+    }
+
+    private static AcknowledgeType acknowledgeType(AckType verdict) {
+        return switch (verdict) {
+            case ACCEPT -> AcknowledgeType.ACCEPT;
+            case RELEASE -> AcknowledgeType.RELEASE;
+            case ERRANT_RECORD -> throw new IllegalStateException("Errant share records are never acknowledged");
+        };
+    }
+
+    private static String describe(SinkRecord record) {
+        return record.originalTopic() + "-" + record.originalKafkaPartition() + "@" + record.originalKafkaOffset();
+    }
+
+    private record Coordinates(String topic, Integer partition, long offset) {
+        private static Coordinates of(SinkRecord record) {
+            return new Coordinates(record.originalTopic(), record.originalKafkaPartition(), record.originalKafkaOffset());
+        }
+    }
+
+    private static final class Entry {
+        private final ConsumerRecord<byte[], byte[]> original;
+        private final SinkRecord record;
+        private AckType verdict;
+
+        private Entry(ConsumerRecord<byte[], byte[]> original, SinkRecord record) {
+            this.original = original;
+            this.record = record;
+        }
     }
 
     static final class ConversionResult {
@@ -118,11 +273,14 @@ final class ShareSinkDelivery {
 
     static final class CompletedDelivery {
         private final List<ConsumerRecord<byte[], byte[]>> originals;
+        private final List<AcknowledgeType> types;
         private final Set<TopicPartition> partitions;
         private AcknowledgementResult acknowledgementResult;
 
-        private CompletedDelivery(List<ConsumerRecord<byte[], byte[]>> originals, Set<TopicPartition> partitions) {
+        private CompletedDelivery(List<ConsumerRecord<byte[], byte[]>> originals, List<AcknowledgeType> types,
+                                  Set<TopicPartition> partitions) {
             this.originals = originals;
+            this.types = types;
             this.partitions = partitions;
         }
 
@@ -151,11 +309,11 @@ final class ShareSinkDelivery {
             if (timeout.isNegative() || timeout.toMillis() < 0) {
                 throw new IllegalArgumentException("Acknowledgement timeout must not be negative");
             }
-            return acknowledge(consumer, original -> consumer.acknowledge(original, AcknowledgeType.ACCEPT), () -> timeout);
+            return acknowledge(consumer, (original, type) -> consumer.acknowledge(original, type), () -> timeout);
         }
 
         AcknowledgementResult acknowledge(ShareConsumer<byte[], byte[]> consumer,
-                                          Consumer<ConsumerRecord<byte[], byte[]>> stage,
+                                          BiConsumer<ConsumerRecord<byte[], byte[]>, AcknowledgeType> stage,
                                           Supplier<Duration> commitTimeout) {
             if (acknowledgementResult != null) {
                 return acknowledgementResult;
@@ -167,8 +325,8 @@ final class ShareSinkDelivery {
                 if (originals.isEmpty()) {
                     acknowledgementResult = AcknowledgementResult.fromResponses(partitions, Map.of());
                 } else {
-                    for (ConsumerRecord<byte[], byte[]> original : originals) {
-                        stage.accept(original);
+                    for (int i = 0; i < originals.size(); i++) {
+                        stage.accept(originals.get(i), types.get(i));
                     }
                     acknowledgementResult = AcknowledgementResult.fromResponses(partitions, consumer.commitSync(commitTimeout.get()));
                 }

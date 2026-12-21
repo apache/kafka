@@ -29,6 +29,7 @@ import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.errors.ConnectException;
+import org.apache.kafka.connect.sink.Ack;
 import org.apache.kafka.connect.sink.ShareSinkTask;
 import org.apache.kafka.connect.sink.SinkRecord;
 
@@ -39,6 +40,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -125,8 +127,7 @@ class ShareSinkConsumerControllerTest {
             ShareSinkConsumerController.Unit unit = harness.controller.awaitUnit();
             assertNotNull(unit);
             ShareSinkDelivery.CompletedDelivery mismatched = harness.plugin.submit(() ->
-                    new ShareSinkDelivery(copyRecords(unit.records()), ignored -> ShareSinkDelivery.ConversionResult.filtered())
-                            .complete(harness.task)).get(TEST_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+                    filteredCompletion(harness.task, copyRecords(unit.records()))).get(TEST_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
             assertFalse(harness.plugin.submit(() -> harness.controller.publishResult(unit, mismatched))
                     .get(TEST_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS));
 
@@ -185,8 +186,7 @@ class ShareSinkConsumerControllerTest {
             assertEquals(2, harness.polls.get());
             assertEquals(1, harness.commits.get());
             verify(harness.consumer, never()).acknowledge(any(), eq(AcknowledgeType.ACCEPT));
-            assertFalse(harness.controller.publishResult(unit,
-                    new ShareSinkDelivery(unit.records(), ignored -> ShareSinkDelivery.ConversionResult.filtered()).complete(harness.task)));
+            assertFalse(harness.controller.publishResult(unit, filteredCompletion(harness.task, unit.records())));
         }
     }
 
@@ -204,6 +204,13 @@ class ShareSinkConsumerControllerTest {
         assertFalse(controller.cleanupComplete());
         assertSame(constructionFailure, controller.failure().orElseThrow());
         assertThrows(ConnectException.class, controller::awaitUnit);
+    }
+
+    private static ShareSinkDelivery.CompletedDelivery filteredCompletion(ShareSinkTask task,
+                                                                         ConsumerRecords<byte[], byte[]> records) {
+        ShareSinkDelivery delivery = new ShareSinkDelivery(records, ignored -> ShareSinkDelivery.ConversionResult.filtered());
+        delivery.put(task);
+        return delivery.complete();
     }
 
     private static void await(CountDownLatch latch) throws InterruptedException {
@@ -345,10 +352,16 @@ class ShareSinkConsumerControllerTest {
 
         private boolean publishCompletion(ShareSinkConsumerController.Unit unit) throws Exception {
             return plugin.submit(() -> {
-                ShareSinkDelivery.CompletedDelivery completed = new ShareSinkDelivery(unit.records(), original ->
-                        ShareSinkDelivery.ConversionResult.deliver(new SinkRecord(original.topic(), original.partition(),
-                                Schema.BYTES_SCHEMA, original.key(), Schema.BYTES_SCHEMA, original.value(), original.offset())))
-                        .complete(task);
+                Map<SinkRecord, Ack> verdicts = new IdentityHashMap<>();
+                ShareSinkDelivery delivery = new ShareSinkDelivery(unit.records(), original -> {
+                    SinkRecord record = new SinkRecord(original.topic(), original.partition(),
+                            Schema.BYTES_SCHEMA, original.key(), Schema.BYTES_SCHEMA, original.value(), original.offset());
+                    verdicts.put(record, Ack.ACCEPT);
+                    return ShareSinkDelivery.ConversionResult.deliver(record);
+                });
+                delivery.put(task);
+                assertTrue(delivery.collect(verdicts));
+                ShareSinkDelivery.CompletedDelivery completed = delivery.complete();
                 receipt.set(completed);
                 return controller.publishResult(unit, completed);
             }).get(TEST_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);

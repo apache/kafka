@@ -26,9 +26,12 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.InvalidRecordStateException;
 import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.errors.ConnectException;
 import org.apache.kafka.connect.errors.RetriableException;
+import org.apache.kafka.connect.sink.Ack;
+import org.apache.kafka.connect.sink.AckType;
 import org.apache.kafka.connect.sink.ShareSinkTask;
 import org.apache.kafka.connect.sink.SinkRecord;
 
@@ -46,6 +49,8 @@ import org.mockito.quality.Strictness;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -94,12 +99,19 @@ class ShareSinkDeliveryTest {
     @Mock private ShareConsumer<byte[], byte[]> consumer;
 
     @Test
-    void completesSparseOriginalsOnceAfterDurablePut() {
+    void acknowledgesSparseOriginalsOnceAfterEveryRecordIsAccepted() {
         Map<TopicIdPartition, Optional<KafkaException>> responses = new LinkedHashMap<>(successfulAcknowledgements());
         when(consumer.commitSync(ACK_TIMEOUT)).thenReturn(responses);
         ShareSinkDelivery delivery = delivery();
-        ShareSinkDelivery.CompletedDelivery completed = delivery.complete(task);
-        assertSame(completed, delivery.complete(task));
+        assertThrows(IllegalStateException.class, delivery::complete);
+        delivery.put(task);
+        delivery.put(task);
+        List<SinkRecord> delivered = deliveredRecords();
+        assertFalse(delivery.resolved());
+
+        assertTrue(delivery.collect(verdicts(delivered, Ack.ACCEPT)));
+        ShareSinkDelivery.CompletedDelivery completed = delivery.complete();
+        assertSame(completed, delivery.complete());
         verifyNoInteractions(consumer);
 
         ShareSinkDelivery.AcknowledgementResult result = completed.acknowledge(consumer, ACK_TIMEOUT);
@@ -113,10 +125,10 @@ class ShareSinkDeliveryTest {
         }
         order.verify(consumer).commitSync(ACK_TIMEOUT);
         verifyNoMoreInteractions(consumer);
-        assertEquals(List.of(100L, 104L, 7L), deliveredRecords().stream().map(SinkRecord::kafkaOffset).toList());
+        assertEquals(List.of(100L, 104L, 7L), delivered.stream().map(SinkRecord::kafkaOffset).toList());
         assertEquals(List.of("routed-orders", "routed-orders", "routed-payments"),
-                deliveredRecords().stream().map(SinkRecord::topic).toList());
-        assertNull(deliveredRecords().get(2).value());
+                delivered.stream().map(SinkRecord::topic).toList());
+        assertNull(delivered.get(2).value());
         assertStatuses(result, ShareSinkDelivery.AcknowledgementStatus.CONFIRMED,
                 ShareSinkDelivery.AcknowledgementStatus.CONFIRMED);
         assertTrue(result.allConfirmed());
@@ -127,7 +139,7 @@ class ShareSinkDeliveryTest {
     }
 
     @Test
-    void doesNotReturnCompletionBeforePutActuallyReturns() throws Exception {
+    void collectsVerdictsOnlyAfterPutReturns() throws Exception {
         CountDownLatch enteredPut = new CountDownLatch(1);
         CountDownLatch allowPutToReturn = new CountDownLatch(1);
         doAnswer(invocation -> {
@@ -136,17 +148,19 @@ class ShareSinkDeliveryTest {
             return null;
         }).when(task).put(anyCollection());
         ShareSinkDelivery delivery = delivery();
+        assertThrows(IllegalStateException.class, () -> delivery.collect(Map.of()));
         ExecutorService executor = Executors.newSingleThreadExecutor();
-        Future<ShareSinkDelivery.CompletedDelivery> completion = executor.submit(() -> delivery.complete(task));
+        Future<?> put = executor.submit(() -> delivery.put(task));
 
         try {
             assertTrue(enteredPut.await(5, TimeUnit.SECONDS));
-            assertFalse(completion.isDone());
+            assertFalse(put.isDone());
             verifyNoInteractions(consumer);
             allowPutToReturn.countDown();
-            ShareSinkDelivery.CompletedDelivery completed = completion.get(5, TimeUnit.SECONDS);
+            put.get(5, TimeUnit.SECONDS);
+            assertTrue(delivery.collect(verdicts(deliveredRecords(), Ack.ACCEPT)));
             when(consumer.commitSync(ACK_TIMEOUT)).thenReturn(successfulAcknowledgements());
-            assertTrue(completed.acknowledge(consumer, ACK_TIMEOUT).allConfirmed());
+            assertTrue(delivery.complete().acknowledge(consumer, ACK_TIMEOUT).allConfirmed());
         } finally {
             allowPutToReturn.countDown();
             executor.shutdownNow();
@@ -163,16 +177,20 @@ class ShareSinkDeliveryTest {
                 : ShareSinkDelivery.ConversionResult.deliver(transformed));
         when(consumer.commitSync(ACK_TIMEOUT)).thenReturn(successfulAcknowledgements());
 
-        ShareSinkDelivery.CompletedDelivery completed = delivery.complete(task);
-        verifyNoInteractions(consumer);
+        delivery.put(task);
         if (allFiltered) {
             verifyNoInteractions(task);
+            assertTrue(delivery.resolved());
+            assertTrue(delivery.verdicts().isEmpty());
         } else {
             List<SinkRecord> delivered = deliveredRecords();
             assertEquals(2, delivered.size());
             delivered.forEach(record -> assertSame(transformed, record));
+            assertTrue(delivery.collect(Map.of(transformed, Ack.ACCEPT)));
+            assertEquals(Map.of(transformed, AckType.ACCEPT), delivery.verdicts());
         }
-        assertTrue(completed.acknowledge(consumer, ACK_TIMEOUT).allConfirmed());
+        verifyNoInteractions(consumer);
+        assertTrue(delivery.complete().acknowledge(consumer, ACK_TIMEOUT).allConfirmed());
         for (ConsumerRecord<byte[], byte[]> original : input) {
             verify(consumer).acknowledge(same(original), eq(AcknowledgeType.ACCEPT));
         }
@@ -198,6 +216,7 @@ class ShareSinkDeliveryTest {
     void retriesPreparedUnitAfterPartialDestinationEffect() {
         List<Long> destinationWrites = new ArrayList<>();
         List<Collection<SinkRecord>> suppliedBatches = new ArrayList<>();
+        List<List<SinkRecord>> suppliedRecords = new ArrayList<>();
         AtomicInteger putAttempts = new AtomicInteger();
         AtomicInteger conversions = new AtomicInteger();
         RetriableException failure = new RetriableException("reply lost after first destination write");
@@ -205,6 +224,7 @@ class ShareSinkDeliveryTest {
             Collection<SinkRecord> records = invocation.getArgument(0);
             assertEquals(input.count(), records.size());
             suppliedBatches.add(records);
+            suppliedRecords.add(List.copyOf(records));
             if (putAttempts.getAndIncrement() == 0) {
                 destinationWrites.add(records.iterator().next().kafkaOffset());
                 records.clear();
@@ -219,17 +239,153 @@ class ShareSinkDeliveryTest {
             return ShareSinkDelivery.ConversionResult.deliver(convert(original));
         });
 
-        assertSame(failure, assertThrows(RetriableException.class, () -> delivery.complete(task)));
+        assertSame(failure, assertThrows(RetriableException.class, () -> delivery.put(task)));
         assertEquals(List.of(100L), destinationWrites);
+        assertThrows(IllegalStateException.class, () -> delivery.collect(Map.of()));
         verifyNoInteractions(consumer);
 
-        ShareSinkDelivery.CompletedDelivery completed = delivery.complete(task);
+        delivery.put(task);
+        assertTrue(delivery.collect(verdicts(suppliedRecords.get(0), Ack.ACCEPT)));
         when(consumer.commitSync(ACK_TIMEOUT)).thenReturn(successfulAcknowledgements());
-        assertTrue(completed.acknowledge(consumer, ACK_TIMEOUT).allConfirmed());
+        assertTrue(delivery.complete().acknowledge(consumer, ACK_TIMEOUT).allConfirmed());
         assertEquals(List.of(100L, 100L, 104L, 7L), destinationWrites);
         assertEquals(input.count(), conversions.get());
         assertNotSame(suppliedBatches.get(0), suppliedBatches.get(1));
+        for (int i = 0; i < input.count(); i++) {
+            assertSame(suppliedRecords.get(0).get(i), suppliedRecords.get(1).get(i));
+        }
         verify(task, times(2)).put(anyCollection());
+    }
+
+    @Test
+    void stagesEachRecordWithItsOwnVerdictAndReportsThemByInstance() {
+        when(consumer.commitSync(ACK_TIMEOUT)).thenReturn(successfulAcknowledgements());
+        ShareSinkDelivery delivery = delivery();
+        delivery.put(task);
+        List<SinkRecord> delivered = deliveredRecords();
+
+        assertFalse(delivery.collect(Map.of(delivered.get(1), Ack.RELEASE)));
+        assertFalse(delivery.collect(Map.of()));
+        assertFalse(delivery.collect(null));
+        assertTrue(delivery.collect(Map.of(delivered.get(0), Ack.ACCEPT, delivered.get(2), Ack.ACCEPT)));
+
+        assertTrue(delivery.complete().acknowledge(consumer, ACK_TIMEOUT).allConfirmed());
+        InOrder order = inOrder(consumer);
+        order.verify(consumer).acknowledge(same(input.records(ORDERS).get(0)), eq(AcknowledgeType.ACCEPT));
+        order.verify(consumer).acknowledge(same(input.records(ORDERS).get(1)), eq(AcknowledgeType.RELEASE));
+        order.verify(consumer).acknowledge(same(input.records(PAYMENTS).get(0)), eq(AcknowledgeType.ACCEPT));
+        order.verify(consumer).commitSync(ACK_TIMEOUT);
+        Map<SinkRecord, AckType> verdicts = delivery.verdicts();
+        assertEquals(3, verdicts.size());
+        assertEquals(AckType.ACCEPT, verdicts.get(delivered.get(0)));
+        assertEquals(AckType.RELEASE, verdicts.get(delivered.get(1)));
+        assertEquals(AckType.ACCEPT, verdicts.get(delivered.get(2)));
+        assertThrows(UnsupportedOperationException.class, verdicts::clear);
+    }
+
+    @Test
+    void matchesCopiesByOriginalCoordinatesAfterTheTopicIsRenamed() {
+        ShareSinkDelivery delivery = new ShareSinkDelivery(input,
+                original -> ShareSinkDelivery.ConversionResult.deliver(convertWithOriginals(original)));
+        delivery.put(task);
+        List<SinkRecord> delivered = deliveredRecords();
+        Map<SinkRecord, Ack> verdicts = new HashMap<>();
+        for (SinkRecord record : delivered) {
+            verdicts.put(record.newRecord("renamed-" + record.topic(), 5, record.keySchema(), record.key(),
+                    record.valueSchema(), null, record.timestamp()), Ack.RELEASE);
+        }
+
+        assertTrue(delivery.collect(verdicts));
+
+        delivered.forEach(record -> assertEquals(AckType.RELEASE, delivery.verdicts().get(record)));
+    }
+
+    @Test
+    void ignoresUnknownRecordsAndKeepsTheFirstVerdict() {
+        ShareSinkDelivery delivery = delivery();
+        delivery.put(task);
+        List<SinkRecord> delivered = deliveredRecords();
+        SinkRecord unknown = new SinkRecord("routed-orders", 99, Schema.BYTES_SCHEMA, null,
+                Schema.OPTIONAL_BYTES_SCHEMA, null, 101);
+
+        assertFalse(delivery.collect(Map.of(unknown, Ack.ACCEPT, delivered.get(0), Ack.RELEASE)));
+        assertFalse(delivery.collect(Map.of(delivered.get(0), Ack.ACCEPT)));
+        assertTrue(delivery.collect(Map.of(delivered.get(0), Ack.RELEASE,
+                delivered.get(1), Ack.ACCEPT, delivered.get(2), Ack.ACCEPT)));
+
+        assertEquals(AckType.RELEASE, delivery.verdicts().get(delivered.get(0)));
+    }
+
+    @Test
+    void rejectsTwoVerdictsForOneRecordAndNullEntriesWithoutApplyingThem() {
+        ShareSinkDelivery delivery = delivery();
+        delivery.put(task);
+        SinkRecord first = deliveredRecords().get(0);
+        SinkRecord copy = first.newRecord(first.topic(), first.kafkaPartition(), first.keySchema(), first.key(),
+                first.valueSchema(), first.value(), first.timestamp());
+        Map<SinkRecord, Ack> twice = new IdentityHashMap<>();
+        twice.put(first, Ack.ACCEPT);
+        twice.put(copy, Ack.ACCEPT);
+        Map<SinkRecord, Ack> nullVerdict = new HashMap<>();
+        nullVerdict.put(first, null);
+        Map<SinkRecord, Ack> nullRecord = new HashMap<>();
+        nullRecord.put(null, Ack.ACCEPT);
+
+        assertThrows(ConnectException.class, () -> delivery.collect(twice));
+        assertThrows(ConnectException.class, () -> delivery.collect(nullVerdict));
+        assertThrows(ConnectException.class, () -> delivery.collect(nullRecord));
+
+        assertFalse(delivery.resolved());
+        assertEquals(3, delivery.releasePending());
+    }
+
+    @Test
+    void errantVerdictFailsWithItsCause() {
+        ShareSinkDelivery delivery = delivery();
+        delivery.put(task);
+        RuntimeException cause = new IllegalArgumentException("malformed payment");
+
+        ConnectException failure = assertThrows(ConnectException.class,
+                () -> delivery.collect(Map.of(deliveredRecords().get(2), Ack.errant(cause))));
+
+        assertSame(cause, failure.getCause());
+        assertTrue(failure.getMessage().contains("errors.tolerance=none"));
+        assertFalse(delivery.resolved());
+    }
+
+    @Test
+    void rejectsACopyWhenOriginalCoordinatesAreNotUnique() {
+        ShareSinkDelivery delivery = new ShareSinkDelivery(input, original -> ShareSinkDelivery.ConversionResult.deliver(
+                new SinkRecord("routed", 0, Schema.BYTES_SCHEMA, original.key(), Schema.OPTIONAL_BYTES_SCHEMA, original.value(), 0)));
+        delivery.put(task);
+        List<SinkRecord> delivered = deliveredRecords();
+        SinkRecord copy = delivered.get(0).newRecord("routed", 0, Schema.BYTES_SCHEMA, delivered.get(0).key(),
+                Schema.OPTIONAL_BYTES_SCHEMA, delivered.get(0).value(), null);
+
+        assertThrows(ConnectException.class, () -> delivery.collect(Map.of(copy, Ack.ACCEPT)));
+
+        assertTrue(delivery.collect(verdicts(delivered, Ack.ACCEPT)));
+    }
+
+    @Test
+    void releasesOnlyRecordsWithoutAVerdict() {
+        when(consumer.commitSync(ACK_TIMEOUT)).thenReturn(successfulAcknowledgements());
+        ShareSinkDelivery delivery = delivery();
+        delivery.put(task);
+        List<SinkRecord> delivered = deliveredRecords();
+        assertFalse(delivery.collect(Map.of(delivered.get(1), Ack.ACCEPT)));
+        assertThrows(IllegalStateException.class, delivery::complete);
+        assertThrows(IllegalStateException.class, delivery::verdicts);
+
+        assertEquals(2, delivery.releasePending());
+
+        assertTrue(delivery.resolved());
+        assertTrue(delivery.complete().acknowledge(consumer, ACK_TIMEOUT).allConfirmed());
+        verify(consumer).acknowledge(same(input.records(ORDERS).get(0)), eq(AcknowledgeType.RELEASE));
+        verify(consumer).acknowledge(same(input.records(ORDERS).get(1)), eq(AcknowledgeType.ACCEPT));
+        verify(consumer).acknowledge(same(input.records(PAYMENTS).get(0)), eq(AcknowledgeType.RELEASE));
+        assertEquals(AckType.RELEASE, delivery.verdicts().get(delivered.get(0)));
+        assertEquals(AckType.ACCEPT, delivery.verdicts().get(delivered.get(1)));
     }
 
     @ParameterizedTest(name = "response={0}")
@@ -244,8 +400,7 @@ class ShareSinkDeliveryTest {
         };
         when(consumer.commitSync(ACK_TIMEOUT)).thenReturn(responses);
 
-        ShareSinkDelivery.AcknowledgementResult result = delivery().complete(task)
-                .acknowledge(consumer, ACK_TIMEOUT);
+        ShareSinkDelivery.AcknowledgementResult result = accepted(delivery()).acknowledge(consumer, ACK_TIMEOUT);
 
         assertStatuses(result, "empty".equals(responseKind) ? ShareSinkDelivery.AcknowledgementStatus.UNKNOWN
                         : ShareSinkDelivery.AcknowledgementStatus.CONFIRMED,
@@ -265,7 +420,7 @@ class ShareSinkDeliveryTest {
     void acknowledgementTimeoutIsCapturedWithoutRestagingOnRetry() {
         TimeoutException timeout = new TimeoutException("acknowledgement response unavailable");
         when(consumer.commitSync(ACK_TIMEOUT)).thenThrow(timeout);
-        ShareSinkDelivery.CompletedDelivery completed = delivery().complete(task);
+        ShareSinkDelivery.CompletedDelivery completed = accepted(delivery());
 
         ShareSinkDelivery.AcknowledgementResult result = completed.acknowledge(consumer, ACK_TIMEOUT);
 
@@ -290,7 +445,7 @@ class ShareSinkDeliveryTest {
         RuntimeException failure = new IllegalStateException("record is no longer actionable");
         doNothing().when(consumer).acknowledge(same(input.records(ORDERS).get(0)), eq(AcknowledgeType.ACCEPT));
         doThrow(failure).when(consumer).acknowledge(same(rejected), eq(AcknowledgeType.ACCEPT));
-        ShareSinkDelivery.CompletedDelivery completed = delivery().complete(task);
+        ShareSinkDelivery.CompletedDelivery completed = accepted(delivery());
 
         ShareSinkDelivery.AcknowledgementResult result = completed.acknowledge(consumer, ACK_TIMEOUT);
 
@@ -311,6 +466,18 @@ class ShareSinkDeliveryTest {
         return new ShareSinkDelivery(input, original -> ShareSinkDelivery.ConversionResult.deliver(convert(original)));
     }
 
+    private ShareSinkDelivery.CompletedDelivery accepted(ShareSinkDelivery delivery) {
+        delivery.put(task);
+        assertTrue(delivery.collect(verdicts(deliveredRecords(), Ack.ACCEPT)));
+        return delivery.complete();
+    }
+
+    private static Map<SinkRecord, Ack> verdicts(List<SinkRecord> records, Ack verdict) {
+        Map<SinkRecord, Ack> verdicts = new IdentityHashMap<>();
+        records.forEach(record -> verdicts.put(record, verdict));
+        return verdicts;
+    }
+
     private static ConsumerRecords<byte[], byte[]> records() {
         Map<TopicPartition, List<ConsumerRecord<byte[], byte[]>>> records = new LinkedHashMap<>();
         records.put(ORDERS, List.of(
@@ -324,6 +491,12 @@ class ShareSinkDeliveryTest {
     private static SinkRecord convert(ConsumerRecord<byte[], byte[]> original) {
         return new SinkRecord("routed-" + original.topic(), 99, Schema.BYTES_SCHEMA, original.key(),
                 Schema.OPTIONAL_BYTES_SCHEMA, original.value(), original.offset());
+    }
+
+    private static SinkRecord convertWithOriginals(ConsumerRecord<byte[], byte[]> original) {
+        return new SinkRecord("routed-" + original.topic(), 99, Schema.BYTES_SCHEMA, original.key(),
+                Schema.OPTIONAL_BYTES_SCHEMA, original.value(), original.offset(), null, TimestampType.NO_TIMESTAMP_TYPE,
+                null, original.topic(), original.partition(), original.offset());
     }
 
     private Map<TopicIdPartition, Optional<KafkaException>> successfulAcknowledgements() {

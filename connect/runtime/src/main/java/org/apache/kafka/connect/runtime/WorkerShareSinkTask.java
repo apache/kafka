@@ -198,7 +198,11 @@ final class WorkerShareSinkTask extends WorkerTask<ConsumerRecord<byte[], byte[]
                 preparedDelivery = new ShareSinkDelivery(unit.records(), recordConverter::convertForShare);
                 preparedAttempt = unit.id();
             }
-            ShareSinkDelivery.CompletedDelivery completed = preparedDelivery.complete(task);
+            preparedDelivery.put(task);
+            if (!preparedDelivery.collect(task.acknowledgements())) {
+                throw new ConnectException("Share sink task did not report a verdict for every record of the batch");
+            }
+            ShareSinkDelivery.CompletedDelivery completed = preparedDelivery.complete();
             endCall(call);
             if (!generation.controller.publishResult(unit, completed)) {
                 throw controllerFailure(generation);

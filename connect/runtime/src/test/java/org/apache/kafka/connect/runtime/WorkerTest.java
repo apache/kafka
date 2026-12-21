@@ -73,10 +73,10 @@ import org.apache.kafka.connect.runtime.rest.entities.Message;
 import org.apache.kafka.connect.runtime.rest.errors.BadRequestException;
 import org.apache.kafka.connect.runtime.standalone.StandaloneConfig;
 import org.apache.kafka.connect.sink.ShareSinkTask;
-import org.apache.kafka.connect.sink.ShareSinkTaskContext;
 import org.apache.kafka.connect.sink.SinkConnector;
 import org.apache.kafka.connect.sink.SinkRecord;
 import org.apache.kafka.connect.sink.SinkTask;
+import org.apache.kafka.connect.sink.SynchronousShareSinkTask;
 import org.apache.kafka.connect.source.SourceConnector;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.apache.kafka.connect.source.SourceTask;
@@ -2223,7 +2223,7 @@ public class WorkerTest {
     }
 
     @Test
-    public void testShareSinkTaskBuilderRequiresDurableTaskCapability() {
+    public void testShareSinkTaskBuilderRequiresShareTaskCapability() {
         setup(false);
         mockKafkaClusterId();
         connectorProps.put("consumer.type", " share ");
@@ -2238,7 +2238,7 @@ public class WorkerTest {
                 connectorConfig, null, null, null, null, null, null, null, null, null));
 
         assertTrue(failure.getMessage().contains("ShareSinkTask"));
-        assertTrue(failure.getMessage().contains("durable"));
+        assertTrue(failure.getMessage().contains("implements ShareSinkTask"));
         assertTrue(sinkTaskMockedConstruction.constructed().isEmpty());
         verifyKafkaClusterId();
     }
@@ -3937,13 +3937,7 @@ public class WorkerTest {
 
     }
 
-    private static class TestShareSinkTask implements ShareSinkTask {
-
-        @Override
-
-        public void initialize(ShareSinkTaskContext context) {
-
-        }
+    private static class TestShareSinkTask extends SynchronousShareSinkTask {
 
         @Override
         public String version() {
@@ -3955,7 +3949,7 @@ public class WorkerTest {
         }
 
         @Override
-        public void put(Collection<SinkRecord> records) {
+        protected void write(Collection<SinkRecord> records) {
         }
 
         @Override

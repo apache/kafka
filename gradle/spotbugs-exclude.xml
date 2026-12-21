@@ -172,6 +172,7 @@ For a detailed description of spotbugs bug categories, see https://spotbugs.read
         <Or>
             <Class name="org.apache.kafka.connect.connector.Connector"/>
             <Class name="org.apache.kafka.connect.sink.SinkTask"/>
+            <Class name="org.apache.kafka.connect.sink.SynchronousShareSinkTask"/>
             <Class name="org.apache.kafka.connect.source.SourceTask"/>
         </Or>
         <Bug pattern="URF_UNREAD_PUBLIC_OR_PROTECTED_FIELD"/>

@@ -44,4 +44,8 @@ class WorkerShareSinkTaskContext implements ShareSinkTaskContext {
     public PluginMetrics pluginMetrics() {
         return pluginMetrics;
     }
+
+    @Override
+    public void requestAcknowledgements() {
+    }
 }

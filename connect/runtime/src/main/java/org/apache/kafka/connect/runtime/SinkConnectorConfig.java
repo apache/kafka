@@ -84,7 +84,7 @@ public class SinkConnectorConfig extends ConnectorConfig {
                 .define(TOPICS_CONFIG, ConfigDef.Type.LIST, TOPICS_DEFAULT, ConfigDef.ValidList.anyNonDuplicateValues(true, false), ConfigDef.Importance.HIGH, TOPICS_DOC, COMMON_GROUP, 4, ConfigDef.Width.LONG, TOPICS_DISPLAY)
                 .define(TOPICS_REGEX_CONFIG, ConfigDef.Type.STRING, TOPICS_REGEX_DEFAULT, new RegexValidator(), ConfigDef.Importance.HIGH, TOPICS_REGEX_DOC, COMMON_GROUP, 4, ConfigDef.Width.LONG, TOPICS_REGEX_DISPLAY)
                 .define(CONSUMER_TYPE_CONFIG, Type.STRING, CONSUMER_TYPE_DEFAULT, ConfigDef.ValidString.in(CONSUMER_TYPE_DEFAULT, SHARE_CONSUMER_TYPE), Importance.HIGH,
-                        "Consumer type for this sink: consumer or share. Share mode requires a ShareSinkTask with durable put completion.", COMMON_GROUP, 5, ConfigDef.Width.SHORT, "Consumer type")
+                        "Consumer type for this sink: consumer or share. Share mode requires a task class that implements ShareSinkTask.", COMMON_GROUP, 5, ConfigDef.Width.SHORT, "Consumer type")
                 .define(SHARE_GROUP_ID_CONFIG, Type.STRING, null, Importance.HIGH,
                         "Share group identity. Defaults to connect-share- followed by the connector name. Ordinary consumer offsets are not transferred.", COMMON_GROUP, 6, ConfigDef.Width.MEDIUM, "Share group ID")
                 .define(SHARE_PROCESSING_MAX_AGE_MS_CONFIG, Type.LONG, null, optionalRange(1), Importance.HIGH,

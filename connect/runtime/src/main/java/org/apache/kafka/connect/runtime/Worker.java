@@ -796,7 +796,7 @@ public final class Worker {
                                                     ShareSinkExecutionRegistry.Reservation reservation,
                                                     boolean sinkTask) {
         if (reservation != null && !ShareSinkTask.class.isAssignableFrom(taskClass)) {
-            throw new ConnectException("Share sinks require ShareSinkTask with a synchronous durable-write contract");
+            throw new ConnectException("Share mode requires a task class that implements ShareSinkTask");
         }
         if (reservation == null && sinkTask && ShareSinkTask.class.isAssignableFrom(taskClass)
                 && !SinkTask.class.isAssignableFrom(taskClass)) {
@@ -2290,7 +2290,7 @@ public final class Worker {
         ) {
             if (SinkConnectorConfig.isShareMode(connectorConfig.originalsStrings())) {
                 if (!(task instanceof ShareSinkTask shareTask)) {
-                    throw new ConnectException("Share sinks require ShareSinkTask with a synchronous durable-write contract");
+                    throw new ConnectException("Share mode requires a task class that implements ShareSinkTask");
                 }
                 SinkConnectorConfig sinkConfig = new SinkConnectorConfig(plugins, connectorConfig.originalsStrings());
                 return buildShareTask(shareTask, id, configState, statusListener, initialState, connectorConfig,

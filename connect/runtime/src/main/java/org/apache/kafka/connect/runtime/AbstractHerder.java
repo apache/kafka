@@ -413,7 +413,7 @@ public abstract class AbstractHerder implements Herder, TaskStatus.Listener, Con
             Class<?> taskClass = connector.taskClass();
             if (taskClass == null || !ShareSinkTask.class.isAssignableFrom(taskClass)) {
                 result.get(SinkConnectorConfig.CONSUMER_TYPE_CONFIG).addErrorMessage(
-                        "Share mode requires a ShareSinkTask with durable completion of every supplied record before put returns");
+                        "Share mode requires a task class that implements ShareSinkTask");
             }
         }
         return result;

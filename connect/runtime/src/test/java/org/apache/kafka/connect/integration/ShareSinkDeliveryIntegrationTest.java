@@ -41,10 +41,9 @@ import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.connect.connector.Task;
 import org.apache.kafka.connect.errors.ConnectException;
 import org.apache.kafka.connect.runtime.rest.entities.ConnectorStateInfo;
-import org.apache.kafka.connect.sink.ShareSinkTask;
-import org.apache.kafka.connect.sink.ShareSinkTaskContext;
 import org.apache.kafka.connect.sink.SinkConnector;
 import org.apache.kafka.connect.sink.SinkRecord;
+import org.apache.kafka.connect.sink.SynchronousShareSinkTask;
 import org.apache.kafka.connect.storage.StringConverter;
 import org.apache.kafka.connect.util.clusters.EmbeddedConnectCluster;
 
@@ -448,7 +447,7 @@ public class ShareSinkDeliveryIntegrationTest {
         }
     }
 
-    public static class AuditShareSinkTask implements ShareSinkTask {
+    public static class AuditShareSinkTask extends SynchronousShareSinkTask {
         private KafkaProducer<String, String> producer;
         private Control control;
         private String taskId;
@@ -456,10 +455,6 @@ public class ShareSinkDeliveryIntegrationTest {
         private String topicId;
         private String instance;
         private long putAttempt;
-
-        @Override
-        public void initialize(ShareSinkTaskContext context) {
-        }
 
         @Override
         public void start(Map<String, String> props) {
@@ -484,7 +479,7 @@ public class ShareSinkDeliveryIntegrationTest {
         }
 
         @Override
-        public void put(Collection<SinkRecord> records) {
+        protected void write(Collection<SinkRecord> records) {
             if (records.isEmpty()) {
                 return;
             }

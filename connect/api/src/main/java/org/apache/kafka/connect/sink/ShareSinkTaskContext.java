@@ -40,4 +40,11 @@ public interface ShareSinkTaskContext {
      * @return the plugin metrics of this task
      */
     PluginMetrics pluginMetrics();
+
+    /**
+     * Ask the runtime to call {@link ShareSinkTask#acknowledgements()} soon instead of at its next regular call,
+     * for example when an asynchronous write has just finished. This may be called from any thread, and calls
+     * made close together are combined. It has no effect when no record is waiting for a verdict.
+     */
+    void requestAcknowledgements();
 }

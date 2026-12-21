@@ -36,6 +36,7 @@ import org.apache.kafka.connect.runtime.errors.ErrorHandlingMetrics;
 import org.apache.kafka.connect.runtime.errors.RetryWithToleranceOperator;
 import org.apache.kafka.connect.runtime.errors.ToleranceType;
 import org.apache.kafka.connect.runtime.isolation.LoaderSwap;
+import org.apache.kafka.connect.sink.Ack;
 import org.apache.kafka.connect.sink.ShareSinkTask;
 import org.apache.kafka.connect.sink.SinkRecord;
 import org.apache.kafka.connect.storage.Converter;
@@ -101,7 +102,7 @@ class SinkRecordConverterTest {
         ConsumerRecord<byte[], byte[]> filtered = record(8L, "ignored".getBytes(UTF_8), new RecordHeaders());
         ShareSinkDelivery delivery = new ShareSinkDelivery(records(tombstone, filtered), converter::convertForShare);
 
-        ShareSinkDelivery.CompletedDelivery completed = delivery.complete(task);
+        delivery.put(task);
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Collection<SinkRecord>> delivered = ArgumentCaptor.forClass(Collection.class);
@@ -125,6 +126,10 @@ class SinkRecordConverterTest {
         verify(loaderSwap, times(8)).close();
         verifyNoInteractions(consumer);
 
+        SinkRecord copy = converted.newRecord("elsewhere", 0, converted.keySchema(), converted.key(),
+                converted.valueSchema(), converted.value(), converted.timestamp());
+        assertTrue(delivery.collect(Map.of(copy, Ack.ACCEPT)));
+        ShareSinkDelivery.CompletedDelivery completed = delivery.complete();
         Duration timeout = Duration.ofSeconds(5);
         when(consumer.commitSync(timeout)).thenReturn(Map.of(new TopicIdPartition(Uuid.randomUuid(), INPUT), Optional.empty()));
         assertTrue(completed.acknowledge(consumer, timeout).allConfirmed());
@@ -159,7 +164,7 @@ class SinkRecordConverterTest {
 
     private ConnectException failedDelivery(ConsumerRecord<byte[], byte[]> record, SinkRecordConverter converter) {
         return assertThrows(ConnectException.class,
-                () -> new ShareSinkDelivery(records(record), converter::convertForShare).complete(task));
+                () -> new ShareSinkDelivery(records(record), converter::convertForShare).put(task));
     }
 
     private RetryWithToleranceOperator<ConsumerRecord<byte[], byte[]>> operator(ToleranceType tolerance, long retryTimeout) {

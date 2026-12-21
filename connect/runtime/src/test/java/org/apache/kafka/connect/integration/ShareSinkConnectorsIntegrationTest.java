@@ -97,7 +97,7 @@ public class ShareSinkConnectorsIntegrationTest {
             connect.configureConnector(CONNECTOR_NAME, connectorConfig("share"));
         } catch (ConnectRestException e) {
             assertEquals(400, e.statusCode());
-            assertDurableContractRejection(e.getMessage());
+            assertShareTaskRejection(e.getMessage());
             assertFalse(connect.connectors().contains(CONNECTOR_NAME));
             assertEquals(0, RuntimeHandles.get().connectorHandle(CONNECTOR_NAME)
                     .taskHandle(CONNECTOR_NAME + "-0").startAndStopCounter().starts());
@@ -120,8 +120,8 @@ public class ShareSinkConnectorsIntegrationTest {
         List<ConnectorStateInfo.TaskState> tasks = connect.connectorStatus(CONNECTOR_NAME).tasks();
         assertEquals(1, tasks.size());
         assertTrue(tasks.stream().allMatch(task -> "FAILED".equals(task.state())),
-                "Share mode accepted a SinkTask without an explicit durable-write contract");
-        tasks.forEach(task -> assertDurableContractRejection(task.trace()));
+                "Share mode accepted a task that does not implement ShareSinkTask");
+        tasks.forEach(task -> assertShareTaskRejection(task.trace()));
         assertEquals(0, RuntimeHandles.get().connectorHandle(CONNECTOR_NAME)
                 .taskHandle(CONNECTOR_NAME + "-0").startAndStopCounter().starts());
     }
@@ -183,8 +183,8 @@ public class ShareSinkConnectorsIntegrationTest {
         return props;
     }
 
-    private void assertDurableContractRejection(String reason) {
-        assertTrue(reason != null && reason.contains("ShareSinkTask") && reason.contains("durable"),
-                () -> "Expected explicit durable ShareSinkTask rejection: " + reason);
+    private void assertShareTaskRejection(String reason) {
+        assertTrue(reason != null && reason.contains("implements ShareSinkTask"),
+                () -> "Expected a ShareSinkTask rejection: " + reason);
     }
 }
