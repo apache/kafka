@@ -23,7 +23,7 @@ import org.apache.kafka.message.MessageSpecType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-import java.util.Collections;
+import java.util.List;
 
 import static org.apache.kafka.message.checker.CheckerTestUtils.field;
 import static org.apache.kafka.message.checker.CheckerTestUtils.fieldWithDefaults;
@@ -50,16 +50,16 @@ public class UnifierTest {
     }
 
     static final MessageSpec TOP_LEVEL_MESSAGE_1 = new MessageSpec("TopLevelMessage",
-            "0-2", null, null, null, MessageSpecType.DATA, Collections.emptyList(),
-            "0+", null, Collections.emptyList(), false);
+            "0-2", null, null, null, MessageSpecType.DATA, List.of(),
+            "0+", null, List.of(), false);
 
     static final MessageSpec TOP_LEVEL_MESSAGE_2 = new MessageSpec("TopLevelMessage",
-            "0-4", null, null, null, MessageSpecType.DATA, Collections.emptyList(),
-            "0+", null, Collections.emptyList(), false);
+            "0-4", null, null, null, MessageSpecType.DATA, List.of(),
+            "0+", null, List.of(), false);
 
     static final MessageSpec TOP_LEVEL_MESSAGE_2_DROPPING_V0 = new MessageSpec("TopLevelMessage",
-            "1-4", null, null, null, MessageSpecType.DATA, Collections.emptyList(),
-            "0+", null, Collections.emptyList(), false);
+            "1-4", null, null, null, MessageSpecType.DATA, List.of(),
+            "0+", null, List.of(), false);
 
     @Test
     public void testFieldTypesDoNotMatch() throws Exception {
