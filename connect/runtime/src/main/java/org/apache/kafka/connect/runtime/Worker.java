@@ -2361,7 +2361,7 @@ public final class Worker {
                         plugins.safeLoaderSwapper());
                 return new WorkerShareSinkTask(id, shareTask, statusListener, initialState, resources, consumerFactory,
                         controllerSettings, sinkConfig.getLong(SinkConnectorConfig.SHARE_PROCESSING_CANCEL_GRACE_MS_CONFIG),
-                        classLoader, time, reservation());
+                        connectorConfig.errorMaxDelayInMillis(), classLoader, time, reservation());
             } catch (Throwable t) {
                 ((TaskBuilder<?, ?>) this).startupCleanupComplete = false;
                 throw t;

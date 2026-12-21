@@ -73,7 +73,7 @@ public interface ShareSinkTask extends Task {
      * The runtime matches each key to a record of the current batch by identity, or else by its original topic,
      * partition and offset, so a copy made with {@link SinkRecord#newRecord} works too. The first verdict for a
      * record is final, and verdicts for records outside the current batch are ignored. Two keys for the same
-     * record in one result fail the task.
+     * record in one result fail the task, and so does any exception thrown by this method.
      *
      * @return the new verdicts keyed by record; may be empty
      */

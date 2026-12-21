@@ -217,8 +217,10 @@ final class ShareSinkConsumerController implements Runnable {
         }
     }
 
-    long verdictTick() {
+    // Returns the current renewal tick and drops earlier requests, which the caller's next collection serves.
+    long startVerdictWait() {
         synchronized (monitor) {
+            verdictsRequested = false;
             return verdictTick;
         }
     }

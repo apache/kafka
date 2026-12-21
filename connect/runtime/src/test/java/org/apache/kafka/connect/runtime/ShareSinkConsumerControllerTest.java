@@ -188,7 +188,7 @@ class ShareSinkConsumerControllerTest {
             assertTrue(harness.controller.failure().isEmpty());
             assertTrue(harness.controller.lastAcknowledgement().isEmpty());
             assertFalse(harness.controller.awaitAcknowledgement(unit));
-            assertEquals(-1, harness.controller.awaitVerdictRequest(harness.controller.verdictTick()));
+            assertEquals(-1, harness.controller.awaitVerdictRequest(harness.controller.startVerdictWait()));
             assertEquals(2, harness.polls.get());
             assertEquals(1, harness.commits.get());
             verify(harness.consumer, never()).acknowledge(any(), eq(AcknowledgeType.ACCEPT));
@@ -202,11 +202,12 @@ class ShareSinkConsumerControllerTest {
         try (Harness harness = new Harness("success")) {
             ShareSinkConsumerController.Unit unit = harness.controller.awaitUnit();
             assertNotNull(unit);
-            assertEquals(1, harness.controller.verdictTick());
 
             harness.controller.requestVerdicts();
             harness.controller.requestVerdicts();
             assertEquals(1, harness.controller.awaitVerdictRequest(1));
+            harness.controller.requestVerdicts();
+            assertEquals(1, harness.controller.startVerdictWait());
             Future<Long> renewed = harness.plugin.submit(() -> harness.controller.awaitVerdictRequest(1));
             harness.time.sleep(RENEW_AT_MS);
             await(harness.renewalEntered);

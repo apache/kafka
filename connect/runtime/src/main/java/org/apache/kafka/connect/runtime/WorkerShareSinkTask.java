@@ -38,6 +38,9 @@ import org.apache.kafka.connect.storage.StatusBackingStore;
 import org.apache.kafka.connect.util.ConnectorTaskId;
 import org.apache.kafka.connect.util.LoggingContext;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -53,7 +56,8 @@ import java.util.function.Supplier;
 import static org.apache.kafka.connect.runtime.WorkerConfig.TOPIC_TRACKING_ENABLE_CONFIG;
 
 final class WorkerShareSinkTask extends WorkerTask<ConsumerRecord<byte[], byte[]>, SinkRecord> {
-    private static final long DEFAULT_RETRY_DELAY_MS = 100;
+    private static final Logger log = LoggerFactory.getLogger(WorkerShareSinkTask.class);
+    private static final long INITIAL_RETRY_DELAY_MS = 1_000;
     private final ShareSinkTask task;
     private final ClusterConfigState configState;
     private final Plugin<Converter> keyConverter;
@@ -62,6 +66,7 @@ final class WorkerShareSinkTask extends WorkerTask<ConsumerRecord<byte[], byte[]
     private final Supplier<ShareConsumer<byte[], byte[]>> consumerFactory;
     private final ShareSinkConsumerController.Settings controllerSettings;
     private final long cancelGraceMs;
+    private final long maxRetryDelayMs;
     private final ShareSinkExecutionRegistry.Reservation reservation;
     private final SinkRecordConverter recordConverter;
     private final Object lifecycle = new Object();
@@ -87,7 +92,7 @@ final class WorkerShareSinkTask extends WorkerTask<ConsumerRecord<byte[], byte[]
                         Resources resources,
                         Supplier<ShareConsumer<byte[], byte[]>> consumerFactory,
                         ShareSinkConsumerController.Settings controllerSettings, long cancelGraceMs,
-                        ClassLoader loader, Time time,
+                        long maxRetryDelayMs, ClassLoader loader, Time time,
                         ShareSinkExecutionRegistry.Reservation reservation) {
         super(id, statusListener, initialState, loader, resources.connectMetrics, resources.errorMetrics,
                 resources.retryWithToleranceOperator, resources.transformationChain, resources.reporters,
@@ -100,6 +105,7 @@ final class WorkerShareSinkTask extends WorkerTask<ConsumerRecord<byte[], byte[]
         this.consumerFactory = consumerFactory;
         this.controllerSettings = controllerSettings;
         this.cancelGraceMs = cancelGraceMs;
+        this.maxRetryDelayMs = maxRetryDelayMs;
         this.reservation = reservation;
         this.version = task.version();
         this.recordConverter = new SinkRecordConverter(id, keyConverter, valueConverter, headerConverter,
@@ -113,7 +119,7 @@ final class WorkerShareSinkTask extends WorkerTask<ConsumerRecord<byte[], byte[]
         context = new WorkerShareSinkTaskContext(() -> {
             Map<String, String> latest = configState.taskConfig(id);
             return latest == null ? taskConfig : latest;
-        }, pluginMetrics);
+        }, pluginMetrics, this::requestVerdicts);
     }
 
     @Override
@@ -190,39 +196,102 @@ final class WorkerShareSinkTask extends WorkerTask<ConsumerRecord<byte[], byte[]
         return true;
     }
 
-    private void processUnit(Generation generation, ShareSinkConsumerController.Unit unit) {
-        CountDownLatch call = beginCall(generation);
+    private void processUnit(Generation generation, ShareSinkConsumerController.Unit unit) throws InterruptedException {
         try {
-            if (preparedAttempt == null || preparedAttempt.generation() != unit.id().generation()
-                    || preparedAttempt.unit() != unit.id().unit()) {
-                preparedDelivery = new ShareSinkDelivery(unit.records(), recordConverter::convertForShare);
-                preparedAttempt = unit.id();
+            ShareSinkDelivery delivery;
+            try {
+                delivery = deliver(generation, unit);
+            } catch (RetriableException e) {
+                long delay = retryDelay(unit.id().attempt(), e, maxRetryDelayMs);
+                log.debug("{} Share sink task will retry its batch in {} ms", this, delay, e);
+                if (!generation.controller.publishRetry(unit, delay)) {
+                    throw controllerFailure(generation);
+                }
+                return;
             }
-            preparedDelivery.put(task);
-            if (!preparedDelivery.collect(task.acknowledgements())) {
-                throw new ConnectException("Share sink task did not report a verdict for every record of the batch");
+            if (!awaitVerdicts(generation, delivery)) {
+                return;
             }
-            ShareSinkDelivery.CompletedDelivery completed = preparedDelivery.complete();
-            endCall(call);
-            if (!generation.controller.publishResult(unit, completed)) {
+            if (!generation.controller.publishResult(unit, delivery.complete())) {
                 throw controllerFailure(generation);
             }
             preparedDelivery = null;
             preparedAttempt = null;
-        } catch (RetriableException e) {
-            endCall(call);
-            long delay = e instanceof ThrottlingException throttling
-                    ? throttling.retryAfterMs().orElse(DEFAULT_RETRY_DELAY_MS) : DEFAULT_RETRY_DELAY_MS;
-            if (!generation.controller.publishRetry(unit, delay)) {
-                throw controllerFailure(generation);
+            if (generation.controller.awaitAcknowledgement(unit)) {
+                runTask(generation, () -> task.acknowledgementsCommitted(delivery.verdicts()));
             }
         } catch (RuntimeException e) {
-            endCall(call);
             generation.controller.publishFailure(unit, e);
             throw e;
+        }
+    }
+
+    // Converts a unit once, so every retry passes the same record objects to put.
+    private ShareSinkDelivery deliver(Generation generation, ShareSinkConsumerController.Unit unit) {
+        if (preparedAttempt == null || preparedAttempt.generation() != unit.id().generation()
+                || preparedAttempt.unit() != unit.id().unit()) {
+            preparedDelivery = callTask(generation,
+                    () -> new ShareSinkDelivery(unit.records(), recordConverter::convertForShare));
+            preparedAttempt = unit.id();
+        }
+        ShareSinkDelivery delivery = preparedDelivery;
+        runTask(generation, () -> delivery.put(task));
+        return delivery;
+    }
+
+    // Collects after put and after each renewal or request; false if the batch is abandoned.
+    private boolean awaitVerdicts(Generation generation, ShareSinkDelivery delivery) throws InterruptedException {
+        long tick = generation.controller.startVerdictWait();
+        while (!collectVerdicts(generation, delivery)) {
+            tick = generation.controller.awaitVerdictRequest(tick);
+            if (tick < 0) {
+                if (isCancelled() || generation.controller.stopRequested()) {
+                    return false;
+                }
+                if (!collectVerdicts(generation, delivery)) {
+                    int released = delivery.releasePending();
+                    log.info("{} Releasing {} share records without a verdict before stopping or pausing", this, released);
+                }
+                return true;
+            }
+        }
+        return true;
+    }
+
+    private boolean collectVerdicts(Generation generation, ShareSinkDelivery delivery) {
+        return callTask(generation, () -> delivery.collect(task.acknowledgements()));
+    }
+
+    // A throttling hint wins; otherwise wait one second after the first failed attempt and double up to the cap.
+    static long retryDelay(long attempt, RetriableException failure, long maxDelayMs) {
+        if (failure instanceof ThrottlingException throttling && throttling.retryAfterMs().isPresent()) {
+            return throttling.retryAfterMs().getAsLong();
+        }
+        long doublings = Math.min(Math.max(attempt, 1) - 1, 30);
+        return Math.min(maxDelayMs, INITIAL_RETRY_DELAY_MS << doublings);
+    }
+
+    private void requestVerdicts() {
+        Generation generation = current;
+        if (generation != null) {
+            generation.controller.requestVerdicts();
+        }
+    }
+
+    private <T> T callTask(Generation generation, Supplier<T> action) {
+        CountDownLatch call = beginCall(generation);
+        try {
+            return action.get();
         } finally {
             endCall(call);
         }
+    }
+
+    private void runTask(Generation generation, Runnable action) {
+        callTask(generation, () -> {
+            action.run();
+            return null;
+        });
     }
 
     private CountDownLatch beginCall(Generation generation) {

@@ -29,10 +29,13 @@ class WorkerShareSinkTaskContext implements ShareSinkTaskContext {
 
     private final Supplier<Map<String, String>> configs;
     private final PluginMetrics pluginMetrics;
+    private final Runnable acknowledgementRequest;
 
-    WorkerShareSinkTaskContext(Supplier<Map<String, String>> configs, PluginMetrics pluginMetrics) {
+    WorkerShareSinkTaskContext(Supplier<Map<String, String>> configs, PluginMetrics pluginMetrics,
+                               Runnable acknowledgementRequest) {
         this.configs = Objects.requireNonNull(configs);
         this.pluginMetrics = Objects.requireNonNull(pluginMetrics);
+        this.acknowledgementRequest = Objects.requireNonNull(acknowledgementRequest);
     }
 
     @Override
@@ -47,5 +50,6 @@ class WorkerShareSinkTaskContext implements ShareSinkTaskContext {
 
     @Override
     public void requestAcknowledgements() {
+        acknowledgementRequest.run();
     }
 }

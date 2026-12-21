@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -34,7 +35,7 @@ public class WorkerShareSinkTaskContextTest {
     public void exposesCurrentConfigsAndMetrics() {
         Map<String, String> configs = new HashMap<>(Map.of("destination", "initial"));
         PluginMetrics metrics = mock(PluginMetrics.class);
-        WorkerShareSinkTaskContext context = new WorkerShareSinkTaskContext(() -> configs, metrics);
+        WorkerShareSinkTaskContext context = new WorkerShareSinkTaskContext(() -> configs, metrics, () -> { });
         Map<String, String> initialConfigs = context.configs();
         configs.put("destination", "updated");
 
@@ -42,5 +43,17 @@ public class WorkerShareSinkTaskContextTest {
         assertEquals(Map.of("destination", "updated"), context.configs());
         assertThrows(UnsupportedOperationException.class, () -> initialConfigs.put("destination", "mutated"));
         assertSame(metrics, context.pluginMetrics());
+    }
+
+    @Test
+    public void forwardsAcknowledgementRequestsToTheRuntime() {
+        AtomicInteger requests = new AtomicInteger();
+        WorkerShareSinkTaskContext context = new WorkerShareSinkTaskContext(Map::of, mock(PluginMetrics.class),
+                requests::incrementAndGet);
+
+        context.requestAcknowledgements();
+        context.requestAcknowledgements();
+
+        assertEquals(2, requests.get());
     }
 }
