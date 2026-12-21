@@ -48,6 +48,7 @@ import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -104,6 +105,7 @@ class ShareSinkConsumerControllerTest {
             harness.releaseRenewal.countDown();
             await(harness.idlePollEntered);
 
+            assertTrue(harness.controller.awaitAcknowledgement(unit));
             assertTrue(harness.controller.lastAcknowledgement().orElseThrow().allConfirmed());
             assertTrue(harness.controller.failure().isEmpty());
             long remainingBudgetMs = SHORTENED_LOCK_MS - SHORTENED_LOCK_MS / 4
@@ -148,6 +150,8 @@ class ShareSinkConsumerControllerTest {
             assertTrue(harness.controller.awaitStopped(TEST_TIMEOUT));
             assertTrue(harness.controller.cleanupComplete());
             assertTrue(harness.controller.failure().isPresent());
+            assertThrows(ConnectException.class, () -> harness.controller.awaitAcknowledgement(unit));
+            assertThrows(ConnectException.class, () -> harness.controller.awaitVerdictRequest(0));
             if ("accept-expiry".equals(failure)) {
                 ShareSinkDelivery.AcknowledgementResult result = harness.controller.lastAcknowledgement().orElseThrow();
                 assertFalse(result.allConfirmed());
@@ -183,10 +187,47 @@ class ShareSinkConsumerControllerTest {
             assertTrue(harness.controller.cleanupComplete());
             assertTrue(harness.controller.failure().isEmpty());
             assertTrue(harness.controller.lastAcknowledgement().isEmpty());
+            assertFalse(harness.controller.awaitAcknowledgement(unit));
+            assertEquals(-1, harness.controller.awaitVerdictRequest(harness.controller.verdictTick()));
             assertEquals(2, harness.polls.get());
             assertEquals(1, harness.commits.get());
             verify(harness.consumer, never()).acknowledge(any(), eq(AcknowledgeType.ACCEPT));
             assertFalse(harness.controller.publishResult(unit, filteredCompletion(harness.task, unit.records())));
+        }
+    }
+
+    @Test
+    void wakesVerdictCollectionAfterEachRenewalOrRequestAndReportsTheAcknowledgement() throws Exception {
+        ExecutorService waiter = Executors.newSingleThreadExecutor();
+        try (Harness harness = new Harness("success")) {
+            ShareSinkConsumerController.Unit unit = harness.controller.awaitUnit();
+            assertNotNull(unit);
+            assertEquals(1, harness.controller.verdictTick());
+
+            harness.controller.requestVerdicts();
+            harness.controller.requestVerdicts();
+            assertEquals(1, harness.controller.awaitVerdictRequest(1));
+            Future<Long> renewed = harness.plugin.submit(() -> harness.controller.awaitVerdictRequest(1));
+            harness.time.sleep(RENEW_AT_MS);
+            await(harness.renewalEntered);
+            assertFalse(renewed.isDone());
+            harness.releaseRenewal.countDown();
+            assertEquals(2, renewed.get(TEST_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS));
+
+            Future<Boolean> acknowledged = waiter.submit(() -> harness.controller.awaitAcknowledgement(unit));
+            assertFalse(acknowledged.isDone());
+            assertTrue(harness.publishCompletion(unit));
+            assertTrue(acknowledged.get(TEST_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS));
+            await(harness.idlePollEntered);
+
+            harness.controller.requestDrain();
+            assertEquals(-1, harness.controller.awaitVerdictRequest(2));
+            for (ConsumerRecord<byte[], byte[]> original : harness.input) {
+                verify(harness.consumer).acknowledge(original, AcknowledgeType.ACCEPT);
+            }
+        } finally {
+            waiter.shutdownNow();
+            assertTrue(waiter.awaitTermination(TEST_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS));
         }
     }
 

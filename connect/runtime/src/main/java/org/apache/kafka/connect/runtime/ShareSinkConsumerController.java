@@ -64,6 +64,9 @@ final class ShareSinkConsumerController implements Runnable {
     private Result result;
     private ShareSinkDelivery.AcknowledgementResult lastAcknowledgement;
     private long sequence;
+    private long acknowledgedUnit;
+    private long verdictTick;
+    private boolean verdictsRequested;
 
     ShareSinkConsumerController(Supplier<ShareConsumer<byte[], byte[]>> consumerFactory,
                                 List<String> topics,
@@ -194,6 +197,62 @@ final class ShareSinkConsumerController implements Runnable {
             monitor.notifyAll();
             return true;
         }
+    }
+
+    // True once the broker confirmed every acknowledgement of the unit; false if the controller stopped first.
+    boolean awaitAcknowledgement(Unit unit) throws InterruptedException {
+        synchronized (monitor) {
+            while (true) {
+                if (acknowledgedUnit >= unit.id.unit) {
+                    return true;
+                }
+                if (failure != null) {
+                    throw new ConnectException("Share consumer controller failed", failure);
+                }
+                if (stopRequested || terminated.getCount() == 0) {
+                    return false;
+                }
+                monitor.wait();
+            }
+        }
+    }
+
+    long verdictTick() {
+        synchronized (monitor) {
+            return verdictTick;
+        }
+    }
+
+    // Returns the latest tick after a renewal newer than seenTick or a verdict request; -1 when draining or stopped.
+    long awaitVerdictRequest(long seenTick) throws InterruptedException {
+        synchronized (monitor) {
+            while (true) {
+                if (failure != null) {
+                    throw new ConnectException("Share consumer controller failed", failure);
+                }
+                if (stopRequested || drainRequested || terminated.getCount() == 0) {
+                    return -1;
+                }
+                if (verdictsRequested || verdictTick != seenTick) {
+                    verdictsRequested = false;
+                    return verdictTick;
+                }
+                monitor.wait();
+            }
+        }
+    }
+
+    void requestVerdicts() {
+        synchronized (monitor) {
+            if (!verdictsRequested) {
+                verdictsRequested = true;
+                monitor.notifyAll();
+            }
+        }
+    }
+
+    boolean stopRequested() {
+        return stopRequested;
     }
 
     void requestDrain() {
@@ -343,6 +402,10 @@ final class ShareSinkConsumerController implements Runnable {
         current.pollStartedMs = beforePoll;
         current.topicIds = topicIds;
         requireBudget(current);
+        synchronized (monitor) {
+            verdictTick++;
+            monitor.notifyAll();
+        }
     }
 
     private Map<TopicPartition, Uuid> verifyRenewal(ActiveUnit current,
@@ -390,6 +453,8 @@ final class ShareSinkConsumerController implements Runnable {
         synchronized (monitor) {
             result = null;
             active = null;
+            acknowledgedUnit = current.unit.id.unit;
+            monitor.notifyAll();
         }
     }
 
