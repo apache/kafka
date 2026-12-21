@@ -2838,6 +2838,19 @@ public class AsyncKafkaConsumerTest {
         verify(applicationEventHandler).addAndGet(ArgumentMatchers.isA(TopicRe2JPatternSubscriptionChangeEvent.class));
     }
 
+    @Test
+    public void testSubscribeToRe2JPatternWithoutListenerKeepsListenerFromSetter() {
+        consumer = newConsumer();
+        completeTopicRe2JPatternSubscriptionChangeEventSuccessfully();
+
+        var listener = mock(RebalanceListener.class);
+        consumer.setRebalanceListener(listener);
+        consumer.subscribe(new SubscriptionPattern("t*"));
+
+        consumer.subscriptions().onPartitionsAssigned(Set.of(new TopicPartition("t", 0)));
+        verify(listener).onPartitionsAssigned(any(), any());
+    }
+
     // SubscriptionPattern is supported as of ConsumerGroupHeartbeatRequest v1. Clients using subscribe
     // (SubscribePattern) against older broker versions should get UnsupportedVersionException on poll after subscribe
     @Test
