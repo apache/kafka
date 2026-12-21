@@ -186,7 +186,7 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                     int estimatedSingleRecordBatchSize = estimateSingleRecordBatchSize(topic, key, value, headers);
                     int newBatchAllocationSize = newBatchAllocationSize(estimatedSingleRecordBatchSize);
                     long remainingTimeToBlock = remainingTimeToBlockMs(deadlineMs);
-                    log.trace("Allocating {} byte chunked buffer ({} byte chunks, first record size {} bytes) for topic {} partition {} with remaining timeout {}ms",
+                    log.trace("Allocating {} byte chunked buffer ({} byte chunks, single-record batch size {} bytes) for topic {} partition {} with remaining timeout {}ms",
                             newBatchAllocationSize, chunkedFree.poolableSize(), estimatedSingleRecordBatchSize, topic, effectivePartition, remainingTimeToBlock);
                     List<ByteBuffer> initialChunks;
                     try {
@@ -243,7 +243,10 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                         throw new IllegalStateException("needsNewBatch path reached without an allocated buffer stream");
                     final NewBatchBuffer pendingNewBatch = newBatch;
                     appendResult = appendNewBatch(tp, dq, timestamp, key, value, headers, callbacks,
-                            () -> chunkedRecordsBuilder(pendingNewBatch.stream, pendingNewBatch.writeLimit), nowMs);
+                            () -> new MemoryRecordsBuilder(pendingNewBatch.stream, RecordBatch.CURRENT_MAGIC_VALUE, compression,
+                                    TimestampType.CREATE_TIME, 0L, RecordBatch.NO_TIMESTAMP, RecordBatch.NO_PRODUCER_ID,
+                                    RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, false,
+                                    RecordBatch.NO_PARTITION_LEADER_EPOCH, pendingNewBatch.writeLimit), nowMs);
                     if (appendResult.needsNewBatch())
                         throw new IllegalStateException("appendNewBatch must not return a needsNewBatch result");
                     if (appendResult.needsBufferExtension()) {
@@ -396,19 +399,6 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
     @Override
     protected ProducerBatch createProducerBatch(TopicPartition tp, MemoryRecordsBuilder recordsBuilder, long nowMs) {
         return new ChunkedProducerBatch(tp, recordsBuilder, nowMs);
-    }
-
-    /**
-     * Build a {@link MemoryRecordsBuilder} backed by the chunked stream.
-     *
-     * @param bufferStream the chunked stream backing the batch
-     * @param writeLimit   the builder's write limit, used by {@code hasRoomFor}/{@code isFull}
-     */
-    private MemoryRecordsBuilder chunkedRecordsBuilder(ChunkedByteBufferOutputStream bufferStream, int writeLimit) {
-        return new MemoryRecordsBuilder(bufferStream, RecordBatch.CURRENT_MAGIC_VALUE, compression,
-                TimestampType.CREATE_TIME, 0L, RecordBatch.NO_TIMESTAMP, RecordBatch.NO_PRODUCER_ID,
-                RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, false,
-                RecordBatch.NO_PARTITION_LEADER_EPOCH, writeLimit);
     }
 
     /**
