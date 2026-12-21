@@ -264,8 +264,11 @@ import static org.apache.kafka.coordinator.group.classic.ClassicGroupState.EMPTY
 import static org.apache.kafka.coordinator.group.classic.ClassicGroupState.PREPARING_REBALANCE;
 import static org.apache.kafka.coordinator.group.classic.ClassicGroupState.STABLE;
 import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.CLASSIC_GROUP_COMPLETED_REBALANCES_SENSOR_NAME;
+import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.CONSUMER_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME;
 import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.CONSUMER_GROUP_REBALANCES_SENSOR_NAME;
+import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.SHARE_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME;
 import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.SHARE_GROUP_REBALANCES_SENSOR_NAME;
+import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.STREAMS_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME;
 import static org.apache.kafka.coordinator.group.streams.TaskAssignmentTestUtil.mkTasksTuple;
 import static org.apache.kafka.coordinator.group.streams.TaskAssignmentTestUtil.mkTasksTupleWithCommonEpoch;
 import static org.apache.kafka.coordinator.group.streams.TaskAssignmentTestUtil.mkTasksTupleWithEpochs;
@@ -1271,8 +1274,10 @@ public class GroupMetadataManagerTest {
             .addRacks()
             .buildCoordinatorMetadataImage();
 
-        MockPartitionAssignor assignor = new MockPartitionAssignor("range");
+        MockTime time = new MockTime();
+        MockPartitionAssignor assignor = new MockPartitionAssignor("range", time, 2000);
         GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withTime(time)
             .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
             .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNORS_CONFIG, List.of(assignor))
             .withMetadataImage(metadataImage)
@@ -1297,6 +1302,8 @@ public class GroupMetadataManagerTest {
                 .setRebalanceTimeoutMs(5000)
                 .setSubscribedTopicNames(List.of("foo", "bar"))
                 .setTopicPartitions(List.of()));
+
+        verify(context.metrics, times(1)).record(CONSUMER_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME, 2000);
 
         assertResponseEquals(
             new ConsumerGroupHeartbeatResponseData()
@@ -22651,7 +22658,7 @@ public class GroupMetadataManagerTest {
     }
 
     @Test
-    public void testShareGroupMemberJoinsEmptyGroupWithAssignments() {
+    public void testShareGroupMemberJoinsEmptyGroup() {
         String groupId = "fooup";
         String memberId = Uuid.randomUuid().toString();
 
@@ -22660,8 +22667,10 @@ public class GroupMetadataManagerTest {
         Uuid barTopicId = Uuid.randomUuid();
         String barTopicName = "bar";
 
-        MockPartitionAssignor assignor = new MockPartitionAssignor("share");
+        MockTime time = new MockTime();
+        MockPartitionAssignor assignor = new MockPartitionAssignor("share", time, 2000);
         GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withTime(time)
             .withConfig(GroupCoordinatorConfig.SHARE_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
             .withShareGroupAssignor(assignor)
             .withMetadataImage(new MetadataImageBuilder()
@@ -22700,6 +22709,8 @@ public class GroupMetadataManagerTest {
                 .setMemberId(memberId)
                 .setMemberEpoch(0)
                 .setSubscribedTopicNames(List.of("foo", "bar")));
+
+        verify(context.metrics, times(1)).record(SHARE_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME, 2000);
 
         verifyShareGroupHeartbeatInitializeRequest(
             result.response().getValue(),
@@ -24589,7 +24600,8 @@ public class GroupMetadataManagerTest {
             new Subtopology().setSubtopologyId(subtopology2).setSourceTopics(List.of(barTopicName))
         ));
 
-        MockTaskAssignor assignor = new MockTaskAssignor("sticky");
+        MockTime time = new MockTime();
+        MockTaskAssignor assignor = new MockTaskAssignor("sticky", time, 2000);
         CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
             .addTopic(fooTopicId, fooTopicName, 6)
             .addTopic(barTopicId, barTopicName, 3)
@@ -24599,6 +24611,7 @@ public class GroupMetadataManagerTest {
             barTopicName, computeTopicHash(barTopicName, metadataImage)
         ));
         GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withTime(time)
             .withStreamsGroupTaskAssignors(List.of(assignor))
             .withMetadataImage(metadataImage)
             .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_INITIAL_REBALANCE_DELAY_MS_CONFIG, 0)
@@ -24624,6 +24637,8 @@ public class GroupMetadataManagerTest {
                 .setActiveTasks(List.of())
                 .setStandbyTasks(List.of())
                 .setWarmupTasks(List.of()));
+
+        verify(context.metrics, times(1)).record(STREAMS_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME, 2000);
 
         assertResponseEquals(
             new StreamsGroupHeartbeatResponseData()

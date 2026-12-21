@@ -1418,6 +1418,19 @@ Total number of Consumer Group Rebalances
 <tr>  
 <td>
 
+Consumer Group Assignment Build Time (Ms)
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=consumer-group-assignment-build-time-ms-[max|p50|p95|p99|p999]
+</td>  
+<td>
+
+The time taken to compute a new target assignment for a consumer group
+</td> </tr>  
+<tr>  
+<td>
+
 Streams Group Count, per state
 </td>  
 <td>
@@ -1453,6 +1466,19 @@ kafka.server:type=group-coordinator-metrics,name=streams-group-rebalance-count
 <td>
 
 Total number of Streams Group Rebalances
+</td> </tr>  
+<tr>  
+<td>
+
+Streams Group Assignment Build Time (Ms)
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=streams-group-assignment-build-time-ms-[max|p50|p95|p99|p999]
+</td>  
+<td>
+
+The time taken to compute a new target assignment for a streams group
 </td> </tr>  
 <tr>  
 <td>
@@ -7244,6 +7270,19 @@ kafka.server:type=group-coordinator-metrics,name=share-group-rebalance-count
 <td>
 
 The total number of share group rebalances.
+</td> </tr>  
+<tr>  
+<td>
+
+share-group-assignment-build-time-ms-[max|p50|p95|p99|p999]
+</td>  
+<td>
+
+kafka.server:type=group-coordinator-metrics,name=share-group-assignment-build-time-ms-[max|p50|p95|p99|p999]
+</td>  
+<td>
+
+The time taken to compute a new target assignment for a share group.
 </td> </tr>  
 <tr>  
 <td>

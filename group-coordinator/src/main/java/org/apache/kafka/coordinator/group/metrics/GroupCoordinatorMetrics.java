@@ -25,6 +25,7 @@ import org.apache.kafka.common.metrics.stats.Meter;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorMetrics;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorMetricsShard;
+import org.apache.kafka.coordinator.common.runtime.KafkaMetricHistogram;
 import org.apache.kafka.coordinator.group.Group;
 import org.apache.kafka.coordinator.group.classic.ClassicGroupState;
 import org.apache.kafka.coordinator.group.modern.consumer.ConsumerGroup.ConsumerGroupState;
@@ -120,8 +121,11 @@ public class GroupCoordinatorMetrics extends CoordinatorMetrics implements AutoC
     public static final String OFFSET_DELETIONS_SENSOR_NAME = "OffsetDeletions";
     public static final String CLASSIC_GROUP_COMPLETED_REBALANCES_SENSOR_NAME = "CompletedRebalances";
     public static final String CONSUMER_GROUP_REBALANCES_SENSOR_NAME = "ConsumerGroupRebalances";
+    public static final String CONSUMER_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME = "ConsumerGroupAssignmentBuild";
     public static final String SHARE_GROUP_REBALANCES_SENSOR_NAME = "ShareGroupRebalances";
+    public static final String SHARE_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME = "ShareGroupAssignmentBuild";
     public static final String STREAMS_GROUP_REBALANCES_SENSOR_NAME = "StreamsGroupRebalances";
+    public static final String STREAMS_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME = "StreamsGroupAssignmentBuild";
     public static final String STREAMS_GROUP_TOPOLOGY_DESCRIPTION_CLEANUP_CYCLE_RUNS_SENSOR_NAME = "StreamsGroupTopologyDescriptionCleanupCycleRuns";
     public static final String STREAMS_GROUP_TOPOLOGY_DESCRIPTION_CLEANUP_ELIGIBLE_GROUPS_SENSOR_NAME = "StreamsGroupTopologyDescriptionCleanupEligibleGroups";
     public static final String STREAMS_GROUP_TOPOLOGY_DESCRIPTION_DELETE_SUCCESS_SENSOR_NAME = "StreamsGroupTopologyDescriptionDeleteSuccess";
@@ -388,6 +392,13 @@ public class GroupCoordinatorMetrics extends CoordinatorMetrics implements AutoC
                 METRICS_GROUP,
                 "The total number of consumer group rebalances")));
 
+        Sensor consumerGroupAssignmentBuildSensor = metrics.sensor(CONSUMER_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME);
+        consumerGroupAssignmentBuildSensor.add(KafkaMetricHistogram.newLatencyHistogram(
+            suffix -> metrics.metricName(
+                "consumer-group-assignment-build-time-ms-" + suffix,
+                METRICS_GROUP,
+                "The " + suffix + " consumer group assignment build time in milliseconds")));
+
         Sensor shareGroupRebalanceSensor = metrics.sensor(SHARE_GROUP_REBALANCES_SENSOR_NAME);
         shareGroupRebalanceSensor.add(new Meter(
             metrics.metricName("share-group-rebalance-rate",
@@ -397,6 +408,13 @@ public class GroupCoordinatorMetrics extends CoordinatorMetrics implements AutoC
                 METRICS_GROUP,
                 "The total number of share group rebalances")));
         
+        Sensor shareGroupAssignmentBuildSensor = metrics.sensor(SHARE_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME);
+        shareGroupAssignmentBuildSensor.add(KafkaMetricHistogram.newLatencyHistogram(
+            suffix -> metrics.metricName(
+                "share-group-assignment-build-time-ms-" + suffix,
+                METRICS_GROUP,
+                "The " + suffix + " share group assignment build time in milliseconds")));
+
         Sensor streamsGroupRebalanceSensor = metrics.sensor(STREAMS_GROUP_REBALANCES_SENSOR_NAME);
         streamsGroupRebalanceSensor.add(new Meter(
             metrics.metricName("streams-group-rebalance-rate",
@@ -405,6 +423,13 @@ public class GroupCoordinatorMetrics extends CoordinatorMetrics implements AutoC
             metrics.metricName("streams-group-rebalance-count",
                 METRICS_GROUP,
                 "The total number of streams group rebalances")));
+
+        Sensor streamsGroupAssignmentBuildSensor = metrics.sensor(STREAMS_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME);
+        streamsGroupAssignmentBuildSensor.add(KafkaMetricHistogram.newLatencyHistogram(
+            suffix -> metrics.metricName(
+                "streams-group-assignment-build-time-ms-" + suffix,
+                METRICS_GROUP,
+                "The " + suffix + " streams group assignment build time in milliseconds")));
 
         Sensor streamsGroupTopologyDescriptionCleanupCycleRunsSensor =
             metrics.sensor(STREAMS_GROUP_TOPOLOGY_DESCRIPTION_CLEANUP_CYCLE_RUNS_SENSOR_NAME);
@@ -492,8 +517,11 @@ public class GroupCoordinatorMetrics extends CoordinatorMetrics implements AutoC
             Utils.mkEntry(OFFSET_DELETIONS_SENSOR_NAME, offsetDeletionsSensor),
             Utils.mkEntry(CLASSIC_GROUP_COMPLETED_REBALANCES_SENSOR_NAME, classicGroupCompletedRebalancesSensor),
             Utils.mkEntry(CONSUMER_GROUP_REBALANCES_SENSOR_NAME, consumerGroupRebalanceSensor),
+            Utils.mkEntry(CONSUMER_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME, consumerGroupAssignmentBuildSensor),
             Utils.mkEntry(SHARE_GROUP_REBALANCES_SENSOR_NAME, shareGroupRebalanceSensor),
+            Utils.mkEntry(SHARE_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME, shareGroupAssignmentBuildSensor),
             Utils.mkEntry(STREAMS_GROUP_REBALANCES_SENSOR_NAME, streamsGroupRebalanceSensor),
+            Utils.mkEntry(STREAMS_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME, streamsGroupAssignmentBuildSensor),
             Utils.mkEntry(STREAMS_GROUP_TOPOLOGY_DESCRIPTION_CLEANUP_CYCLE_RUNS_SENSOR_NAME,
                 streamsGroupTopologyDescriptionCleanupCycleRunsSensor),
             Utils.mkEntry(STREAMS_GROUP_TOPOLOGY_DESCRIPTION_CLEANUP_ELIGIBLE_GROUPS_SENSOR_NAME,
@@ -613,8 +641,11 @@ public class GroupCoordinatorMetrics extends CoordinatorMetrics implements AutoC
             OFFSET_DELETIONS_SENSOR_NAME,
             CLASSIC_GROUP_COMPLETED_REBALANCES_SENSOR_NAME,
             CONSUMER_GROUP_REBALANCES_SENSOR_NAME,
+            CONSUMER_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME,
             SHARE_GROUP_REBALANCES_SENSOR_NAME,
+            SHARE_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME,
             STREAMS_GROUP_REBALANCES_SENSOR_NAME,
+            STREAMS_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME,
             STREAMS_GROUP_TOPOLOGY_DESCRIPTION_CLEANUP_CYCLE_RUNS_SENSOR_NAME,
             STREAMS_GROUP_TOPOLOGY_DESCRIPTION_CLEANUP_ELIGIBLE_GROUPS_SENSOR_NAME,
             STREAMS_GROUP_TOPOLOGY_DESCRIPTION_DELETE_SUCCESS_SENSOR_NAME,
