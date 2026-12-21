@@ -28,7 +28,6 @@ import org.apache.kafka.streams.processor.TaskId;
 
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -204,6 +203,14 @@ public interface Task {
         return false;
     }
 
+    default long totalBytesBuffered() {
+        return 0L;
+    }
+
+    default Set<TopicPartition> getNonEmptyTopicPartitions() {
+        return Set.of();
+    }
+
     /**
      * @throws StreamsException fatal error, should close the thread
      */
@@ -212,7 +219,7 @@ public interface Task {
     void postCommit(boolean enforceCheckpoint);
 
     default Map<TopicPartition, Long> purgeableOffsets() {
-        return Collections.emptyMap();
+        return Map.of();
     }
 
     /**
@@ -256,10 +263,17 @@ public interface Task {
         return 0;
     }
 
+    default long maxStoreUncommittedBytes() {
+        return 0;
+    }
+
     default boolean commitRequested() {
         return false;
     }
 
+    default Set<TopicPartition> partitionsForOffsetReset() {
+        return Set.of();
+    }
 
     // IQ related methods
 

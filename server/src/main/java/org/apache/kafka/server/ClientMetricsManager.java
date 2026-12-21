@@ -37,6 +37,7 @@ import org.apache.kafka.common.metrics.stats.Max;
 import org.apache.kafka.common.metrics.stats.Meter;
 import org.apache.kafka.common.metrics.stats.SampledStat;
 import org.apache.kafka.common.metrics.stats.WindowedCount;
+import org.apache.kafka.common.metrics.stats.WindowedSum;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.record.internal.CompressionType;
 import org.apache.kafka.common.requests.GetTelemetrySubscriptionsRequest;
@@ -67,7 +68,6 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -160,9 +160,23 @@ public class ClientMetricsManager implements AutoCloseable {
         GetTelemetrySubscriptionsRequest request, RequestContext requestContext) {
 
         long now = time.milliseconds();
-        Uuid clientInstanceId = Optional.ofNullable(request.data().clientInstanceId())
-            .filter(id -> !id.equals(Uuid.ZERO_UUID))
-            .orElseGet(this::generateNewClientId);
+        Uuid clientInstanceId;
+        if (request.version() >= 1) {
+            // In v1 the ID comes from the request header (KIP-1313); the broker does not generate one.
+            clientInstanceId = requestContext.header.clientInstanceId();
+            if (!isValidClientInstanceId(clientInstanceId)) {
+                return request.getErrorResponse(0, invalidClientInstanceIdException(clientInstanceId));
+            }
+        } else {
+            Uuid requested = request.data().clientInstanceId();
+            if (requested == null || requested.equals(Uuid.ZERO_UUID)) {
+                clientInstanceId = generateNewClientId();
+            } else if (!isValidClientInstanceId(requested)) {
+                return request.getErrorResponse(0, invalidClientInstanceIdException(requested));
+            } else {
+                clientInstanceId = requested;
+            }
+        }
 
         /*
          Get the client instance from the cache or create a new one. If subscription has changed
@@ -182,16 +196,17 @@ public class ClientMetricsManager implements AutoCloseable {
         }
 
         clientInstance.lastKnownError(Errors.NONE);
-        return createGetSubscriptionResponse(clientInstanceId, clientInstance);
+        return createGetSubscriptionResponse(clientInstanceId, clientInstance, request.version());
     }
 
     public PushTelemetryResponse processPushTelemetryRequest(PushTelemetryRequest request, RequestContext requestContext) {
 
-        Uuid clientInstanceId = request.data().clientInstanceId();
-        if (clientInstanceId == null || Uuid.RESERVED.contains(clientInstanceId)) {
-            String msg = String.format("Invalid request from the client [%s], invalid client instance id",
-                clientInstanceId);
-            return request.getErrorResponse(0, new InvalidRequestException(msg));
+        // In v1 the ID comes from the request header (KIP-1313).
+        Uuid clientInstanceId = request.version() >= 1
+            ? requestContext.header.clientInstanceId()
+            : request.data().clientInstanceId();
+        if (!isValidClientInstanceId(clientInstanceId)) {
+            return request.getErrorResponse(0, invalidClientInstanceIdException(clientInstanceId));
         }
 
         long now = time.milliseconds();
@@ -204,22 +219,42 @@ public class ClientMetricsManager implements AutoCloseable {
             log.debug("Error validating push telemetry request from client [{}]", clientInstanceId, exception);
             clientInstance.lastKnownError(Errors.forException(exception));
             return request.getErrorResponse(0, exception);
-        } finally {
-            // Update the client instance with the latest push request parameters.
-            clientInstance.terminating(request.data().terminating());
         }
+
+        // Update the client instance with the latest push request parameters only
+        // after successful validation. Setting terminating on validation failure would
+        // permanently lock out the client instance from future requests.
+        clientInstance.terminating(request.data().terminating());
 
         // Push the metrics to the external client receiver plugin.
         ByteBuffer metrics = request.data().metrics();
         if (metrics != null && metrics.limit() > 0) {
             try {
                 long exportTimeStartMs = time.hiResClockMs();
-                clientTelemetryExporterPlugin.exportMetrics(requestContext, request, clientInstance.pushIntervalMs(), clientTelemetryMaxBytes);
+                int failedExports = clientTelemetryExporterPlugin.exportMetrics(requestContext, request, clientInstanceId, clientInstance.pushIntervalMs(), clientTelemetryMaxBytes);
+                // plugin-export counts the requests pushed to the plugins, and plugin-export-time is the time spent
+                // in invoking them, whether they failed or not.
                 clientMetricsStats.recordPluginExport(clientInstanceId, time.hiResClockMs() - exportTimeStartMs);
+                // plugin-error counts the exceptions raised by the plugins. The payload is valid, so such a failure is
+                // a broker side one, already logged by the plugin, and it is not reported to the client: INVALID_RECORD
+                // would tell the client to stop pushing telemetry entirely.
+                if (failedExports > 0) {
+                    clientMetricsStats.recordPluginErrorCount(clientInstanceId, failedExports);
+                }
+            } catch (TelemetryTooLargeException exception) {
+                // The decompressed payload exceeded the configured size limit. This is retryable (the client may
+                // shrink its metric set or the broker may be reconfigured), unlike a malformed payload, so it must
+                // not be reported as INVALID_RECORD: that error tells the client to stop pushing telemetry entirely.
+                // The plugins are not invoked, hence neither plugin-export nor plugin-error is recorded.
+                clientInstance.lastKnownError(Errors.TELEMETRY_TOO_LARGE);
+                log.warn("Client metrics payload exceeds the maximum allowed size for client instance id: {}: {}", clientInstanceId, exception.toString());
+                return request.errorResponse(0, Errors.TELEMETRY_TOO_LARGE);
             } catch (Throwable exception) {
-                clientMetricsStats.recordPluginErrorCount(clientInstanceId);
+                // The exceptions raised by the plugins are not propagated, hence the payload can't be built from
+                // the request, i.e. the metrics can't be decompressed. The plugins are not invoked, hence neither
+                // plugin-export nor plugin-error is recorded.
                 clientInstance.lastKnownError(Errors.INVALID_RECORD);
-                log.error("Error exporting client metrics to the plugin for client instance id: {}", clientInstanceId, exception);
+                log.error("Error decoding client metrics payload for client instance id: {}", clientInstanceId, exception);
                 return request.errorResponse(0, Errors.INVALID_RECORD);
             }
         }
@@ -253,6 +288,15 @@ public class ClientMetricsManager implements AutoCloseable {
                 ClientMetricsConfigs.parseMatchingPatterns(clientMatchPattern));
 
         subscriptionMap.put(subscriptionName, newSubscription);
+    }
+
+    private static boolean isValidClientInstanceId(Uuid clientInstanceId) {
+        return clientInstanceId != null && !Uuid.RESERVED.contains(clientInstanceId);
+    }
+
+    private static InvalidRequestException invalidClientInstanceIdException(Uuid clientInstanceId) {
+        return new InvalidRequestException(String.format(
+            "Invalid request from the client [%s], invalid client instance id", clientInstanceId));
     }
 
     private Uuid generateNewClientId() {
@@ -372,10 +416,9 @@ public class ClientMetricsManager implements AutoCloseable {
     }
 
     private GetTelemetrySubscriptionsResponse createGetSubscriptionResponse(Uuid clientInstanceId,
-        ClientMetricsInstance clientInstance) {
+        ClientMetricsInstance clientInstance, short version) {
 
         GetTelemetrySubscriptionsResponseData data = new GetTelemetrySubscriptionsResponseData()
-            .setClientInstanceId(clientInstanceId)
             .setSubscriptionId(clientInstance.subscriptionId())
             .setRequestedMetrics(new ArrayList<>(clientInstance.metrics()))
             .setAcceptedCompressionTypes(SUPPORTED_COMPRESSION_TYPES)
@@ -383,6 +426,11 @@ public class ClientMetricsManager implements AutoCloseable {
             .setTelemetryMaxBytes(clientTelemetryMaxBytes)
             .setDeltaTemporality(true)
             .setErrorCode(Errors.NONE.code());
+        // Only the v0 response has the ID field. It is always set, even when the request supplied the ID,
+        // because a client using v0 of the request may reject a zero ID in the response.
+        if (version == 0) {
+            data.setClientInstanceId(clientInstanceId);
+        }
 
         return new GetTelemetrySubscriptionsResponse(data);
     }
@@ -394,7 +442,7 @@ public class ClientMetricsManager implements AutoCloseable {
             && clientInstance.lastKnownError() != Errors.UNSUPPORTED_COMPRESSION_TYPE)) {
             clientMetricsStats.recordThrottleCount(clientInstance.clientInstanceId());
             String msg = String.format("Request from the client [%s] arrived before the next push interval time",
-                request.data().clientInstanceId());
+                clientInstance.clientInstanceId());
             throw new ThrottlingQuotaExceededException(msg);
         }
     }
@@ -404,33 +452,33 @@ public class ClientMetricsManager implements AutoCloseable {
         if (clientInstance.terminating()) {
             String msg = String.format(
                 "Client [%s] sent the previous request with state terminating to TRUE, can not accept"
-                    + "any requests after that", request.data().clientInstanceId());
+                    + "any requests after that", clientInstance.clientInstanceId());
             throw new InvalidRequestException(msg);
         }
 
         if (!clientInstance.maybeUpdatePushRequestTimestamp(timestamp) && !request.data().terminating()) {
             clientMetricsStats.recordThrottleCount(clientInstance.clientInstanceId());
             String msg = String.format("Request from the client [%s] arrived before the next push interval time",
-                request.data().clientInstanceId());
+                clientInstance.clientInstanceId());
             throw new ThrottlingQuotaExceededException(msg);
         }
 
         if (request.data().subscriptionId() != clientInstance.subscriptionId()) {
             clientMetricsStats.recordUnknownSubscriptionCount();
             String msg = String.format("Unknown client subscription id for the client [%s]",
-                request.data().clientInstanceId());
+                clientInstance.clientInstanceId());
             throw new UnknownSubscriptionIdException(msg);
         }
 
         if (!isSupportedCompressionType(request.data().compressionType())) {
             String msg = String.format("Unknown compression type [%s] is received in telemetry request from [%s]",
-                request.data().compressionType(), request.data().clientInstanceId());
+                request.data().compressionType(), clientInstance.clientInstanceId());
             throw new UnsupportedCompressionTypeException(msg);
         }
 
         if (request.data().metrics() != null && request.data().metrics().limit() > clientTelemetryMaxBytes) {
             String msg = String.format("Telemetry request from [%s] is larger than the maximum allowed size [%s]",
-                request.data().clientInstanceId(), clientTelemetryMaxBytes);
+                clientInstance.clientInstanceId(), clientTelemetryMaxBytes);
             throw new TelemetryTooLargeException(msg);
         }
     }
@@ -622,7 +670,9 @@ public class ClientMetricsManager implements AutoCloseable {
             sensorsName.add(pluginExport.name());
 
             Sensor pluginErrorCount = metrics.sensor(ClientMetricsStats.PLUGIN_ERROR + "-" + clientInstanceId);
-            pluginErrorCount.add(createMeter(metrics, new WindowedCount(), ClientMetricsStats.PLUGIN_ERROR, tags));
+            // A single request can raise several errors, one per failed receiver/exporter, hence the errors are
+            // summed rather than counted per recording.
+            pluginErrorCount.add(createMeter(metrics, new WindowedSum(), ClientMetricsStats.PLUGIN_ERROR, tags));
             sensorsName.add(pluginErrorCount.name());
         }
 
@@ -638,8 +688,8 @@ public class ClientMetricsManager implements AutoCloseable {
             record(PLUGIN_EXPORT, clientInstanceId, timeMs);
         }
 
-        public void recordPluginErrorCount(Uuid clientInstanceId) {
-            record(PLUGIN_ERROR, clientInstanceId);
+        public void recordPluginErrorCount(Uuid clientInstanceId, int errors) {
+            record(PLUGIN_ERROR, clientInstanceId, errors);
         }
 
         public void unregisterClientInstanceMetrics(Uuid clientInstanceId) {

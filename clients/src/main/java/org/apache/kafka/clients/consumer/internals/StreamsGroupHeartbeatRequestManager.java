@@ -22,6 +22,7 @@ import org.apache.kafka.clients.consumer.internals.events.AsyncPollEvent;
 import org.apache.kafka.clients.consumer.internals.events.BackgroundEventHandler;
 import org.apache.kafka.clients.consumer.internals.events.ErrorEvent;
 import org.apache.kafka.clients.consumer.internals.metrics.HeartbeatMetricsManager;
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.GroupAuthorizationException;
 import org.apache.kafka.common.errors.RetriableException;
@@ -50,7 +51,6 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
-import static org.apache.kafka.clients.consumer.CloseOptions.GroupMembershipOperation.REMAIN_IN_GROUP;
 import static org.apache.kafka.clients.consumer.internals.NetworkClientDelegate.PollResult.EMPTY;
 import static org.apache.kafka.clients.consumer.internals.RequestState.RETRY_BACKOFF_JITTER;
 
@@ -155,9 +155,10 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
                 data.setActiveTasks(fromStreamsToHeartbeatRequest(Set.of()));
                 data.setStandbyTasks(fromStreamsToHeartbeatRequest(Set.of()));
                 data.setWarmupTasks(fromStreamsToHeartbeatRequest(Set.of()));
-                // call both methods only once, as they invoke an expensive `supplier`
-                final Map<StreamsRebalanceData.TaskId, Long> taskOffsetSum = streamsRebalanceData.taskOffsetSum();
-                final Map<StreamsRebalanceData.TaskId, Long> taskEndOffsetSum = streamsRebalanceData.taskEndOffsetSum();
+                // call only once, as it invokes an expensive `supplier`
+                final StreamsRebalanceData.TaskOffsetSums taskOffsetSums = streamsRebalanceData.taskOffsetSums();
+                final Map<StreamsRebalanceData.TaskId, Long> taskOffsetSum = taskOffsetSums.taskOffsetSum();
+                final Map<StreamsRebalanceData.TaskId, Long> taskEndOffsetSum = taskOffsetSums.taskEndOffsetSum();
                 data.setTaskOffsets(convertToList(taskOffsetSum));
                 data.setTaskEndOffsets(convertToList(taskEndOffsetSum));
                 // Record what we sent so the first non-joining heartbeat does not redundantly resend unchanged offsets.
@@ -166,7 +167,7 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
                 lastTaskOffsetIntervalTs = time.milliseconds();
             } else {
                 final StreamsRebalanceData.Assignment reconciledAssignment = streamsRebalanceData.reconciledAssignment();
-                final boolean assignmentChanged = !reconciledAssignment.equals(lastSentFields.assignment);
+                final boolean assignmentChanged = !reconciledAssignment.hasSameTaskAssignment(lastSentFields.assignment);
 
                 if (assignmentChanged) {
                     data.setActiveTasks(fromStreamsToHeartbeatRequest(reconciledAssignment.activeTasks()));
@@ -175,18 +176,23 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
                     lastSentFields.assignment = reconciledAssignment;
                 }
 
-                // call both method only once, as they invoke an expensive `supplier`
-                final Map<StreamsRebalanceData.TaskId, Long> taskOffsetSum = streamsRebalanceData.taskOffsetSum();
-                final Map<StreamsRebalanceData.TaskId, Long> taskEndOffsetSum = streamsRebalanceData.taskEndOffsetSum();
+                // call only once, as it invokes an expensive `supplier`
+                final StreamsRebalanceData.TaskOffsetSums taskOffsetSums = streamsRebalanceData.taskOffsetSums();
+                final Map<StreamsRebalanceData.TaskId, Long> taskOffsetSum = taskOffsetSums.taskOffsetSum();
+                final Map<StreamsRebalanceData.TaskId, Long> taskEndOffsetSum = taskOffsetSums.taskEndOffsetSum();
 
                 final long now = time.milliseconds();
                 if (assignmentChanged
                     || taskOffsetIntervalPassed(now)
                     || hasAtLeastOneHotWarmupTask(reconciledAssignment.warmupTasks(), taskOffsetSum, taskEndOffsetSum)
+                    || hasAtLeastOneHotRestoringActiveTask(reconciledAssignment.activeTasks(), taskOffsetSum, taskEndOffsetSum)
+                    || hasAtLeastOneActiveTaskStartedOrFinishedRestoring(reconciledAssignment.activeTasks(), taskOffsetSum)
                 ) {
                     // Task offsets and end-offsets are reported independently. A null field means "unchanged since the
                     // last heartbeat", so we send each one only when its value actually changed and leave it null
-                    // otherwise. reset() clears the snapshot on any error/disconnect, forcing a full resend afterward.
+                    // otherwise. The broker pairs a sent field with the field it holds from an earlier heartbeat, which
+                    // is consistent because both maps come from one snapshot. reset() clears the snapshot on any
+                    // error/disconnect, forcing a full resend afterward.
                     if (!taskOffsetSum.equals(lastSentFields.taskOffsets)) {
                         data.setTaskOffsets(convertToList(taskOffsetSum));
                         lastSentFields.taskOffsets = taskOffsetSum;
@@ -221,26 +227,57 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
             final Map<StreamsRebalanceData.TaskId, Long> taskOffsetSum,
             final Map<StreamsRebalanceData.TaskId, Long> taskEndOffsetSum
         ) {
-            if (warmupTasks.isEmpty()) {
+            return warmupTasks.stream().anyMatch(taskId -> isHot(taskId, taskOffsetSum, taskEndOffsetSum));
+        }
+
+        /**
+         * Whether an active task is restoring with a lag within the acceptable recovery lag: a client reports the
+         * offsets of an active task only while restoring it, so a running active task is never hot here.
+         */
+        private boolean hasAtLeastOneHotRestoringActiveTask(
+            final Set<StreamsRebalanceData.TaskId> activeTasks,
+            final Map<StreamsRebalanceData.TaskId, Long> taskOffsetSum,
+            final Map<StreamsRebalanceData.TaskId, Long> taskEndOffsetSum
+        ) {
+            return activeTasks.stream().anyMatch(taskId -> isHot(taskId, taskOffsetSum, taskEndOffsetSum));
+        }
+
+        private boolean isHot(
+            final StreamsRebalanceData.TaskId taskId,
+            final Map<StreamsRebalanceData.TaskId, Long> taskOffsetSum,
+            final Map<StreamsRebalanceData.TaskId, Long> taskEndOffsetSum
+        ) {
+            final long acceptableRecoveryLag = streamsRebalanceData.acceptableRecoveryLag();
+
+            final Long offset = taskOffsetSum.get(taskId);
+            final Long endOffset = taskEndOffsetSum.get(taskId);
+
+            // offset and endOffset might not be known,
+            // or be capped at MAX_VALUE due to overflow
+            if (offset == null || offset == Long.MAX_VALUE
+                || endOffset == null || endOffset == Long.MAX_VALUE) {
                 return false;
             }
 
-            final long acceptableRecoveryLag = streamsRebalanceData.acceptableRecoveryLag();
+            return endOffset - offset <= acceptableRecoveryLag;
+        }
 
-            return warmupTasks.stream()
-                .anyMatch(taskId -> {
-                    final Long offset = taskOffsetSum.get(taskId);
-                    final Long endOffset = taskEndOffsetSum.get(taskId);
+        /**
+         * Whether an active task is in exactly one of the last sent task offsets and the current ones: a client reports
+         * the offsets of an active task only while restoring it, so the task finished restoring, or started restoring
+         * again without an assignment change, as after a {@code TaskCorruptedException}.
+         */
+        private boolean hasAtLeastOneActiveTaskStartedOrFinishedRestoring(
+            final Set<StreamsRebalanceData.TaskId> activeTasks,
+            final Map<StreamsRebalanceData.TaskId, Long> taskOffsetSum
+        ) {
+            final Map<StreamsRebalanceData.TaskId, Long> lastSentTaskOffsets = lastSentFields.taskOffsets;
+            if (lastSentTaskOffsets == null) {
+                return false;
+            }
 
-                    // offset and endOffset might not be known,
-                    // or be capped at MAX_VALUE due to overflow
-                    if (offset == null || offset == Long.MAX_VALUE
-                        || endOffset == null || endOffset == Long.MAX_VALUE) {
-                        return false;
-                    }
-
-                    return endOffset - offset <= acceptableRecoveryLag;
-                });
+            return activeTasks.stream()
+                .anyMatch(taskId -> lastSentTaskOffsets.containsKey(taskId) != taskOffsetSum.containsKey(taskId));
         }
 
         private static List<StreamsGroupHeartbeatRequestData.TaskIds> fromStreamsToHeartbeatRequest(final Set<StreamsRebalanceData.TaskId> tasks) {
@@ -413,10 +450,11 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
         long retryBackoffMs = config.getLong(ConsumerConfig.RETRY_BACKOFF_MS_CONFIG);
         long retryBackoffMaxMs = config.getLong(ConsumerConfig.RETRY_BACKOFF_MAX_MS_CONFIG);
         this.heartbeatState = new HeartbeatState(streamsRebalanceData, membershipManager, maxPollIntervalMs, time);
+        int requestTimeout = config.getInt(ConsumerConfig.REQUEST_TIMEOUT_MS_CONFIG);
         this.heartbeatRequestState = new HeartbeatRequestState(
             logContext,
             time,
-            0,
+            requestTimeout,
             retryBackoffMs,
             retryBackoffMaxMs,
             RETRY_BACKOFF_JITTER
@@ -439,6 +477,8 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
      *     to Long.MAX_VALUE, as there's no need to send a heartbeat.</li>
      *     <li>If the member cannot send a heartbeat due to either exponential backoff, it will
      *     return the remaining time left on the backoff timer.</li>
+     *     <li>If a heartbeat request is in flight and the heartbeat timer has expired, it will
+     *     return the retry backoff.</li>
      *     <li>If the member's heartbeat timer has not expired, It will return the remaining time
      *     left on the heartbeat timer.</li>
      *     <li>If the member can send a heartbeat, the timer is set to the current heartbeat interval.</li>
@@ -470,14 +510,21 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
             heartbeatState.reset();
             return new NetworkClientDelegate.PollResult(heartbeatRequestState.heartbeatIntervalMs(), Collections.singletonList(leaveHeartbeat));
         }
-        if (membershipManager.state() == MemberState.LEAVING && shouldSkipLeaveHeartbeat()) {
-            logger.info("Dynamic member {} skipping leave heartbeat (operation=REMAIN_IN_GROUP). " +
-                "The broker will remove the member from the group via session timeout.",
-                membershipManager.memberId());
+
+        boolean isMemberInLeaving = membershipManager.state() == MemberState.LEAVING;
+        if (isMemberInLeaving && membershipManager.shouldSkipLeaveHeartbeat()) {
+            logOnSkipLeaveHeartbeat();
             membershipManager.onHeartbeatRequestSkipped();
             return EMPTY;
         }
-        if (shouldHeartbeatBeforeIntervalExpires() || heartbeatRequestState.canSendRequest(currentTimeMs)) {
+
+        // Case 1: The member state is LEAVING.
+        boolean heartbeatNow = isMemberInLeaving ||
+            // Case 2: The member state indicates it should send a heartbeat without waiting for the interval,
+            // and there is no heartbeat request currently in-flight
+            membershipManager.shouldHeartbeatNow() && !heartbeatRequestState.requestInFlight();
+
+        if (heartbeatNow || heartbeatRequestState.canSendRequest(currentTimeMs)) {
             NetworkClientDelegate.UnsentRequest request = makeHeartbeatRequestAndHandleResponse(currentTimeMs);
             return new NetworkClientDelegate.PollResult(heartbeatRequestState.heartbeatIntervalMs(), Collections.singletonList(request));
         } else {
@@ -504,9 +551,13 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
      */
     @Override
     public NetworkClientDelegate.PollResult pollOnClose(long currentTimeMs) {
-        if (membershipManager.isLeavingGroup() && !shouldSkipLeaveHeartbeat()) {
-            NetworkClientDelegate.UnsentRequest request = makeHeartbeatRequestAndLogResponse(currentTimeMs);
-            return new NetworkClientDelegate.PollResult(heartbeatRequestState.heartbeatIntervalMs(), List.of(request));
+        if (membershipManager.isLeavingGroup()) {
+            if (!membershipManager.shouldSkipLeaveHeartbeat()) {
+                NetworkClientDelegate.UnsentRequest request = makeHeartbeatRequestAndLogResponse(currentTimeMs);
+                return new NetworkClientDelegate.PollResult(heartbeatRequestState.heartbeatIntervalMs(), List.of(request));
+            }
+            logOnSkipLeaveHeartbeat();
+            return EMPTY;
         }
         return EMPTY;
     }
@@ -524,15 +575,38 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
      * <p>Similarly, we may have to unblock the application thread to send a {@link AsyncPollEvent} to make sure
      * our poll timer will not expire while we are polling.
      *
-     * <p>In the event that heartbeats are currently being skipped, this still returns the next heartbeat
-     * delay rather than {@code Long.MAX_VALUE} so that the application thread remains responsive.
+     * <p>When the member is {@link MemberState#UNSUBSCRIBED} or {@link MemberState#FATAL}, no heartbeat will be
+     * sent, so this returns {@code Long.MAX_VALUE} and does not bound the application thread's wait. Otherwise, if
+     * the poll timer has expired this returns 0. If the coordinator is unknown or heartbeats are skipped (e.g.
+     * {@link MemberState#FENCED} or {@link MemberState#STALE}), this returns the retry backoff so the application
+     * thread stays responsive without busy-spinning.
      */
     @Override
     public long maximumTimeToWait(long currentTimeMs) {
         pollTimer.update(currentTimeMs);
-        if (pollTimer.isExpired() ||
-            membershipManager.shouldNotWaitForHeartbeatInterval() && !heartbeatRequestState.requestInFlight()) {
-
+        MemberState state = membershipManager.state();
+        // No heartbeat can be sent in these states: UNSUBSCRIBED has nothing to heartbeat for,
+        // and FATAL is terminal. handleFatalFailure() enqueues the fatal error but does not wake the
+        // application thread, so if the error is enqueued after the application thread has drained
+        // the background events, it is surfaced on the next poll, consistent with
+        // AbstractHeartbeatRequestManager.
+        if (state == MemberState.UNSUBSCRIBED || state == MemberState.FATAL) {
+            return Long.MAX_VALUE;
+        }
+        if (pollTimer.isExpired()) {
+            return 0L;
+        }
+        // A heartbeat is only sent when the coordinator is known; poll() returns EMPTY otherwise
+        // (see the guard at the top of poll()). If the coordinator is unavailable (for example,
+        // while bootstrap DNS resolution is still in progress), the
+        // shouldNotWaitForHeartbeatInterval() check would return 0 whenever the member wants to
+        // (re)join. Because no heartbeat can be sent until the coordinator is discovered, the
+        // condition remains true and both the application and network threads end up busy-spinning.
+        // Wait a retry backoff to keep the application thread responsive without busy-spinning.
+        if (coordinatorRequestManager.coordinator().isEmpty() || membershipManager.shouldSkipHeartbeat()) {
+            return heartbeatRequestState.retryBackoffMs();
+        }
+        if (membershipManager.shouldNotWaitForHeartbeatInterval() && !heartbeatRequestState.requestInFlight()) {
             return 0L;
         }
         return Math.min(pollTimer.remainingMs() / 2, heartbeatRequestState.timeToNextHeartbeatMs(currentTimeMs));
@@ -547,51 +621,6 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
             membershipManager.maybeRejoinStaleMember();
         }
         pollTimer.reset(maxPollIntervalMs);
-    }
-
-    /**
-     * A heartbeat should be sent without waiting for the heartbeat interval to expire if:
-     * - the member should send a leave heartbeat (see {@link #shouldSendLeaveHeartbeat()})
-     * or
-     * - the member is joining the group or acknowledging the assignment and for both cases there is no heartbeat request
-     *   in flight.
-     *
-     * @return true if a heartbeat should be sent before the interval expires, false otherwise
-     */
-    private boolean shouldHeartbeatBeforeIntervalExpires() {
-        return shouldSendLeaveHeartbeat()
-            || (membershipManager.state() == MemberState.JOINING || membershipManager.state() == MemberState.ACKNOWLEDGING)
-                && !heartbeatRequestState.requestInFlight();
-    }
-
-    /**
-     * Returns whether a leave group heartbeat should be sent. The leave heartbeat is skipped only
-     * when the member is dynamic (no group instance ID) and the operation is
-     * {@link org.apache.kafka.clients.consumer.CloseOptions.GroupMembershipOperation#REMAIN_IN_GROUP}.
-     * Static members always send the leave heartbeat (with epoch -2) so the broker holds the
-     * assignment until the session timeout.
-     *
-     * @return true if a leave heartbeat should be sent, false otherwise
-     */
-    private boolean shouldSendLeaveHeartbeat() {
-        if (shouldSkipLeaveHeartbeat()) {
-            logger.debug("Member {} skipping leave heartbeat (operation={}, static={}).",
-                membershipManager.memberId(),
-                membershipManager.leaveGroupOperation(),
-                membershipManager.groupInstanceId().isPresent());
-            return false;
-        }
-        return membershipManager.state() == MemberState.LEAVING;
-    }
-
-    /**
-     * Returns true if the leave heartbeat should be skipped: only when the member is dynamic
-     * (no group instance ID) and the operation is REMAIN_IN_GROUP. Static members always send
-     * a leave heartbeat (with epoch -2) so the broker can hold the assignment.
-     */
-    private boolean shouldSkipLeaveHeartbeat() {
-        return REMAIN_IN_GROUP == membershipManager.leaveGroupOperation()
-            && membershipManager.groupInstanceId().isEmpty();
     }
 
     private void maybePropagateCoordinatorFatalErrorEvent() {
@@ -617,14 +646,44 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
     private NetworkClientDelegate.UnsentRequest makeHeartbeatRequestAndHandleResponse(final long currentTimeMs) {
         NetworkClientDelegate.UnsentRequest request = makeHeartbeatRequest(currentTimeMs);
         return request.whenComplete((response, exception) -> {
-            long completionTimeMs = request.handler().completionTimeMs();
-            if (response != null) {
-                metricsManager.recordRequestLatency(response.requestLatencyMs());
-                onResponse((StreamsGroupHeartbeatResponse) response.responseBody(), completionTimeMs);
-            } else {
-                onFailure(exception, completionTimeMs);
+            // Handle unexpected errors when processing a HB response, so that
+            // the member moves to a fatal state and the error reaches the application.
+            final long completionTimeMs = request.handler().completionTimeMs();
+            try {
+                if (response != null) {
+                    metricsManager.recordRequestLatency(response.requestLatencyMs());
+                    onResponse((StreamsGroupHeartbeatResponse) response.responseBody(), completionTimeMs);
+                } else {
+                    onFailure(exception, completionTimeMs);
+                }
+            } catch (Throwable t) {
+                onUnexpectedResponseHandlingError(t, completionTimeMs);
             }
         });
+    }
+
+    /**
+     * Handle an unexpected error thrown while handling a heartbeat response or a heartbeat request
+     * failure. This would be the case of a bug on the client or an unexpected/buggy response from the broker.
+     * The member transitions to {@link MemberState#FATAL} and the error is propagated to the application
+     * (just like any other fatal heartbeat error).
+     */
+    private void onUnexpectedResponseHandlingError(final Throwable error, final long currentTimeMs) {
+        final String errorMessage = "Unexpected error while handling StreamsGroupHeartbeatRequest";
+        logger.error(errorMessage, error);
+        try {
+            // Record the attempt as failed only if handling did not get to record it, so that the
+            // request is not left in flight.
+            if (heartbeatRequestState.requestInFlight()) {
+                heartbeatRequestState.onFailedAttempt(currentTimeMs);
+            }
+            heartbeatState.reset();
+            handleFatalFailure(new KafkaException(errorMessage, error));
+            membershipManager.onFatalHeartbeatFailure();
+        } catch (final Throwable t) {
+            logger.error("Unexpected error while failing the member after an unexpected error handling "
+                + "StreamsGroupHeartbeatRequest", t);
+        }
     }
 
     private NetworkClientDelegate.UnsentRequest makeHeartbeatRequest(final long currentTimeMs) {
@@ -649,6 +708,24 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
 
     private void onSuccessResponse(final StreamsGroupHeartbeatResponse response, final long currentTimeMs) {
         final StreamsGroupHeartbeatResponseData data = response.data();
+
+        final List<String> unknownStatuses = unknownStatuses(data.status());
+        if (!unknownStatuses.isEmpty()) {
+            final String errorMessage = String.format(
+                "The group coordinator returned status %s in the Streams group heartbeat response, which this client "
+                    + "cannot interpret; it knows the status codes %s. A status code must not be sent to a client that "
+                    + "cannot interpret it, so this is a bug on the group coordinator.",
+                unknownStatuses,
+                StreamsGroupHeartbeatResponse.Status.knownCodes()
+            );
+            logger.error(errorMessage);
+            heartbeatRequestState.onFailedAttempt(currentTimeMs);
+            heartbeatState.reset();
+            handleFatalFailure(new KafkaException(errorMessage));
+            membershipManager.onFatalHeartbeatFailure();
+            return;
+        }
+
         heartbeatRequestState.updateHeartbeatIntervalMs(data.heartbeatIntervalMs());
         heartbeatRequestState.onSuccessfulAttempt(currentTimeMs);
         heartbeatState.setEndpointInformationEpoch(data.endpointInformationEpoch());
@@ -683,6 +760,17 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
         maybeLogStatuses(data.status());
 
         membershipManager.onHeartbeatSuccess(response);
+    }
+
+    private static List<String> unknownStatuses(final List<StreamsGroupHeartbeatResponseData.Status> statuses) {
+        if (statuses == null) {
+            return List.of();
+        }
+        return statuses.stream()
+            .filter(status -> !StreamsGroupHeartbeatResponse.Status.isKnownCode(status.statusCode()))
+            .sorted(Comparator.comparing(StreamsGroupHeartbeatResponseData.Status::statusCode))
+            .map(status -> "(" + status.statusCode() + ") " + status.statusDetail())
+            .collect(Collectors.toList());
     }
 
     private void maybeLogStatuses(final List<StreamsGroupHeartbeatResponseData.Status> statuses) {
@@ -893,6 +981,12 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
             );
         });
         return partitionsByHost;
+    }
+
+    private void logOnSkipLeaveHeartbeat() {
+        logger.info("Dynamic member {} skipping leave heartbeat (operation=REMAIN_IN_GROUP). " +
+                "The broker will remove the member from the group via session timeout.",
+            membershipManager.memberId());
     }
 
     static List<TopicPartition> getTopicPartitionList(List<StreamsGroupHeartbeatResponseData.TopicPartition> topicPartitions) {

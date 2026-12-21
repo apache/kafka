@@ -17,13 +17,19 @@
 
 package org.apache.kafka.streams.state.internals;
 
+import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.serialization.Serdes;
 import org.apache.kafka.common.utils.MockTime;
+import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.processor.StateStore;
 import org.apache.kafka.streams.state.KeyValueBytesStoreSupplier;
+import org.apache.kafka.streams.state.ReadOnlyKeyValueStore;
 import org.apache.kafka.streams.state.TimestampedKeyValueStore;
+import org.apache.kafka.streams.state.ValueAndTimestamp;
+import org.apache.kafka.test.InternalMockProcessorContext;
+import org.apache.kafka.test.StreamsTestUtils;
+import org.apache.kafka.test.TestUtils;
 
-import org.hamcrest.CoreMatchers;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -32,10 +38,11 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
 import java.util.Collections;
+import java.util.Properties;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.core.IsInstanceOf.instanceOf;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.when;
 
@@ -70,16 +77,16 @@ public class TimestampedKeyValueStoreBuilderTest {
     public void shouldHaveMeteredStoreAsOuterStore() {
         setUp();
         final TimestampedKeyValueStore<String, String> store = builder.build();
-        assertThat(store, instanceOf(MeteredTimestampedKeyValueStore.class));
+        assertInstanceOf(MeteredTimestampedKeyValueStore.class, store);
     }
 
     @Test
     public void shouldHaveChangeLoggingStoreByDefault() {
         setUp();
         final TimestampedKeyValueStore<String, String> store = builder.build();
-        assertThat(store, instanceOf(MeteredTimestampedKeyValueStore.class));
+        assertInstanceOf(MeteredTimestampedKeyValueStore.class, store);
         final StateStore next = ((WrappedStateStore) store).wrapped();
-        assertThat(next, instanceOf(ChangeLoggingTimestampedKeyValueBytesStore.class));
+        assertInstanceOf(ChangeLoggingTimestampedKeyValueBytesStore.class, next);
     }
 
     @Test
@@ -87,7 +94,7 @@ public class TimestampedKeyValueStoreBuilderTest {
         setUp();
         final TimestampedKeyValueStore<String, String> store = builder.withLoggingDisabled().build();
         final StateStore next = ((WrappedStateStore) store).wrapped();
-        assertThat(next, CoreMatchers.equalTo(inner));
+        assertEquals(inner, next);
     }
 
     @Test
@@ -95,8 +102,8 @@ public class TimestampedKeyValueStoreBuilderTest {
         setUp();
         final TimestampedKeyValueStore<String, String> store = builder.withCachingEnabled().build();
         final StateStore wrapped = ((WrappedStateStore) store).wrapped();
-        assertThat(store, instanceOf(MeteredTimestampedKeyValueStore.class));
-        assertThat(wrapped, instanceOf(CachingKeyValueStore.class));
+        assertInstanceOf(MeteredTimestampedKeyValueStore.class, store);
+        assertInstanceOf(CachingKeyValueStore.class, wrapped);
     }
 
     @Test
@@ -106,9 +113,9 @@ public class TimestampedKeyValueStoreBuilderTest {
             .withLoggingEnabled(Collections.emptyMap())
             .build();
         final StateStore wrapped = ((WrappedStateStore) store).wrapped();
-        assertThat(store, instanceOf(MeteredTimestampedKeyValueStore.class));
-        assertThat(wrapped, instanceOf(ChangeLoggingTimestampedKeyValueBytesStore.class));
-        assertThat(((WrappedStateStore) wrapped).wrapped(), CoreMatchers.equalTo(inner));
+        assertInstanceOf(MeteredTimestampedKeyValueStore.class, store);
+        assertInstanceOf(ChangeLoggingTimestampedKeyValueBytesStore.class, wrapped);
+        assertEquals(inner, ((WrappedStateStore) wrapped).wrapped());
     }
 
     @Test
@@ -120,10 +127,10 @@ public class TimestampedKeyValueStoreBuilderTest {
             .build();
         final WrappedStateStore caching = (WrappedStateStore) ((WrappedStateStore) store).wrapped();
         final WrappedStateStore changeLogging = (WrappedStateStore) caching.wrapped();
-        assertThat(store, instanceOf(MeteredTimestampedKeyValueStore.class));
-        assertThat(caching, instanceOf(CachingKeyValueStore.class));
-        assertThat(changeLogging, instanceOf(ChangeLoggingTimestampedKeyValueBytesStore.class));
-        assertThat(changeLogging.wrapped(), CoreMatchers.equalTo(inner));
+        assertInstanceOf(MeteredTimestampedKeyValueStore.class, store);
+        assertInstanceOf(CachingKeyValueStore.class, caching);
+        assertInstanceOf(ChangeLoggingTimestampedKeyValueBytesStore.class, changeLogging);
+        assertEquals(inner, changeLogging.wrapped());
     }
 
     @Test
@@ -135,7 +142,7 @@ public class TimestampedKeyValueStoreBuilderTest {
             .withLoggingDisabled()
             .withCachingDisabled()
             .build();
-        assertThat(((WrappedStateStore) store).wrapped(), instanceOf(RocksDBTimestampedStore.class));
+        assertInstanceOf(RocksDBTimestampedStore.class, ((WrappedStateStore) store).wrapped());
     }
 
     @Test
@@ -147,7 +154,7 @@ public class TimestampedKeyValueStoreBuilderTest {
             .withLoggingDisabled()
             .withCachingDisabled()
             .build();
-        assertThat(((WrappedStateStore) store).wrapped(), instanceOf(KeyValueToTimestampedKeyValueByteStoreAdapter.class));
+        assertInstanceOf(KeyValueToTimestampedKeyValueByteStoreAdapter.class, ((WrappedStateStore) store).wrapped());
     }
 
     @SuppressWarnings("all")
@@ -184,7 +191,40 @@ public class TimestampedKeyValueStoreBuilderTest {
 
         final Exception e = assertThrows(NullPointerException.class,
             () -> new TimestampedKeyValueStoreBuilder<>(supplier, Serdes.String(), Serdes.String(), new MockTime()));
-        assertThat(e.getMessage(), equalTo("storeSupplier's metricsScope can't be null"));
+        assertEquals("storeSupplier's metricsScope can't be null", e.getMessage());
     }
 
+    @Test
+    public void inMemoryMarkerShouldPropagateReadOnlyToWrappedStore() {
+        setUpWithoutInner();
+        when(supplier.get()).thenReturn(new InMemoryKeyValueStore("name"));
+        final Properties props = StreamsTestUtils.getStreamsConfig();
+        props.setProperty(StreamsConfig.PROCESSING_GUARANTEE_CONFIG, StreamsConfig.EXACTLY_ONCE_V2);
+        props.setProperty(StreamsConfig.TRANSACTIONAL_STATE_STORES_CONFIG, "true");
+        final InternalMockProcessorContext<String, String> context = new InternalMockProcessorContext<>(
+            TestUtils.tempDirectory(), Serdes.String(), Serdes.String(),
+            new StreamsConfig(props));
+        final TimestampedKeyValueStore<String, String> store =
+            builder.withLoggingDisabled().withCachingDisabled().build();
+        store.init(context, store);
+        try {
+            store.put("k", ValueAndTimestamp.make("v", 10L));
+
+            final ReadOnlyKeyValueStore<String, ValueAndTimestamp<String>> committedView =
+                store.readOnly(IsolationLevel.READ_COMMITTED);
+            final ReadOnlyKeyValueStore<String, ValueAndTimestamp<String>> uncommittedView =
+                store.readOnly(IsolationLevel.READ_UNCOMMITTED);
+
+            assertNull(committedView.get("k"),
+                "READ_COMMITTED view must not see the staged write through the in-memory marker");
+            assertEquals("v", uncommittedView.get("k").value(),
+                "READ_UNCOMMITTED view must see the staged write through the in-memory marker");
+
+            store.commit(Collections.emptyMap());
+            assertEquals("v", committedView.get("k").value(),
+                "READ_COMMITTED view must see the write after commit");
+        } finally {
+            store.close();
+        }
+    }
 }

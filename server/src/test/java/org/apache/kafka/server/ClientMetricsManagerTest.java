@@ -19,10 +19,12 @@ package org.apache.kafka.server;
 import org.apache.kafka.common.MetricName;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.InvalidRequestException;
+import org.apache.kafka.common.errors.TelemetryTooLargeException;
 import org.apache.kafka.common.message.GetTelemetrySubscriptionsRequestData;
 import org.apache.kafka.common.message.PushTelemetryRequestData;
 import org.apache.kafka.common.metrics.KafkaMetric;
 import org.apache.kafka.common.metrics.Metrics;
+import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.record.internal.CompressionType;
 import org.apache.kafka.common.requests.GetTelemetrySubscriptionsRequest;
@@ -42,6 +44,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -94,7 +98,7 @@ public class ClientMetricsManagerTest {
     public void setUp() {
         time = new MockTime();
         kafkaMetrics = new Metrics();
-        clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin();
+        clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin(time);
         clientMetricsManager = new ClientMetricsManager(clientTelemetryExporterPlugin, 100, time, 100, kafkaMetrics);
     }
 
@@ -195,7 +199,7 @@ public class ClientMetricsManagerTest {
         assertEquals(1, clientMetricsManager.subscriptions().size());
 
         GetTelemetrySubscriptionsRequest request = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse response = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -239,11 +243,93 @@ public class ClientMetricsManagerTest {
     }
 
     @Test
+    public void testGetTelemetryV1UsesClientInstanceIdFromRequestHeader() throws Exception {
+        clientMetricsManager.updateSubscription("sub-1", ClientMetricsTestUtils.defaultTestProperties());
+        Uuid clientInstanceId = Uuid.randomUuid();
+
+        GetTelemetrySubscriptionsRequest request = new GetTelemetrySubscriptionsRequest.Builder(
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 1);
+        GetTelemetrySubscriptionsResponse response = clientMetricsManager.processGetTelemetrySubscriptionRequest(
+            request, ClientMetricsTestUtils.requestContext(ApiKeys.GET_TELEMETRY_SUBSCRIPTIONS, (short) 1, clientInstanceId));
+
+        assertEquals(Errors.NONE, response.error());
+        // The v1 response carries no client instance ID; the instance is keyed on the header ID (KIP-1313).
+        assertEquals(Uuid.ZERO_UUID, response.data().clientInstanceId());
+        ClientMetricsInstance instance = clientMetricsManager.clientInstance(clientInstanceId);
+        assertNotNull(instance);
+        assertEquals(response.data().subscriptionId(), instance.subscriptionId());
+        assertEquals(Errors.NONE, instance.lastKnownError());
+    }
+
+    @Test
+    public void testGetTelemetryV1RejectsReservedClientInstanceId() throws Exception {
+        for (Uuid clientInstanceId : List.of(Uuid.ZERO_UUID, Uuid.ONE_UUID)) {
+            GetTelemetrySubscriptionsRequest request = new GetTelemetrySubscriptionsRequest.Builder(
+                new GetTelemetrySubscriptionsRequestData(), true).build((short) 1);
+            GetTelemetrySubscriptionsResponse response = clientMetricsManager.processGetTelemetrySubscriptionRequest(
+                request, ClientMetricsTestUtils.requestContext(ApiKeys.GET_TELEMETRY_SUBSCRIPTIONS, (short) 1, clientInstanceId));
+
+            assertEquals(Errors.INVALID_REQUEST, response.error());
+            assertNull(clientMetricsManager.clientInstance(clientInstanceId));
+        }
+    }
+
+    @Test
+    public void testGetTelemetryV0RejectsOneUuidClientInstanceId() throws Exception {
+        GetTelemetrySubscriptionsRequest request = new GetTelemetrySubscriptionsRequest.Builder(
+            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(Uuid.ONE_UUID), true).build((short) 0);
+        GetTelemetrySubscriptionsResponse response = clientMetricsManager.processGetTelemetrySubscriptionRequest(
+            request, ClientMetricsTestUtils.requestContext());
+
+        assertEquals(Errors.INVALID_REQUEST, response.error());
+        assertNull(clientMetricsManager.clientInstance(Uuid.ONE_UUID));
+    }
+
+    @Test
+    public void testPushTelemetryV1UsesClientInstanceIdFromRequestHeader() throws Exception {
+        clientMetricsManager.updateSubscription("sub-1", ClientMetricsTestUtils.defaultTestProperties());
+        ClientMetricsTestUtils.TestClientTelemetryExporter exporter = new ClientMetricsTestUtils.TestClientTelemetryExporter();
+        clientTelemetryExporterPlugin.add("exporter", exporter);
+        Uuid clientInstanceId = Uuid.randomUuid();
+
+        GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
+            new GetTelemetrySubscriptionsRequest.Builder(new GetTelemetrySubscriptionsRequestData(), true).build((short) 1),
+            ClientMetricsTestUtils.requestContext(ApiKeys.GET_TELEMETRY_SUBSCRIPTIONS, (short) 1, clientInstanceId));
+        assertEquals(Errors.NONE, subscriptionsResponse.error());
+
+        PushTelemetryRequest request = new PushTelemetryRequest.Builder(
+            new PushTelemetryRequestData()
+                .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
+                .setCompressionType(CompressionType.NONE.id)
+                .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build((short) 1);
+        PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
+            request, ClientMetricsTestUtils.requestContext(ApiKeys.PUSH_TELEMETRY, (short) 1, clientInstanceId));
+
+        assertEquals(Errors.NONE, response.error());
+        assertEquals(Errors.NONE, clientMetricsManager.clientInstance(clientInstanceId).lastKnownError());
+        // The exporter sees the header ID although the v1 body carries none.
+        assertEquals(List.of(clientInstanceId), exporter.clientInstanceIds);
+    }
+
+    @Test
+    public void testPushTelemetryV1RejectsReservedClientInstanceId() throws Exception {
+        for (Uuid clientInstanceId : List.of(Uuid.ZERO_UUID, Uuid.ONE_UUID)) {
+            PushTelemetryRequest request = new PushTelemetryRequest.Builder(
+                new PushTelemetryRequestData().setCompressionType(CompressionType.NONE.id), true).build((short) 1);
+            PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
+                request, ClientMetricsTestUtils.requestContext(ApiKeys.PUSH_TELEMETRY, (short) 1, clientInstanceId));
+
+            assertEquals(Errors.INVALID_REQUEST, response.error());
+            assertNull(clientMetricsManager.clientInstance(clientInstanceId));
+        }
+    }
+
+    @Test
     public void testGetTelemetryWithoutSubscription() throws UnknownHostException {
         assertTrue(clientMetricsManager.subscriptions().isEmpty());
 
         GetTelemetrySubscriptionsRequest request = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse response = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -265,7 +351,7 @@ public class ClientMetricsManagerTest {
     @Test
     public void testGetTelemetryAfterPushIntervalTime() throws UnknownHostException {
         GetTelemetrySubscriptionsRequest request = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse response = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -276,7 +362,7 @@ public class ClientMetricsManagerTest {
         time.sleep(ClientMetricsConfigs.INTERVAL_MS_DEFAULT);
 
         request = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(response.data().clientInstanceId()), true).build();
+            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(response.data().clientInstanceId()), true).build((short) 0);
 
         response = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -294,7 +380,7 @@ public class ClientMetricsManagerTest {
         assertEquals(2, clientMetricsManager.subscriptions().size());
 
         GetTelemetrySubscriptionsRequest request = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse response = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -319,7 +405,7 @@ public class ClientMetricsManagerTest {
     @Test
     public void testGetTelemetrySameClientImmediateRetryFail() throws Exception {
         GetTelemetrySubscriptionsRequest request = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse response = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -329,7 +415,7 @@ public class ClientMetricsManagerTest {
         assertEquals(Errors.NONE, response.error());
 
         request = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(clientInstanceId), true).build();
+            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(clientInstanceId), true).build((short) 0);
         response = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             request, ClientMetricsTestUtils.requestContext());
 
@@ -343,7 +429,7 @@ public class ClientMetricsManagerTest {
     @Test
     public void testGetTelemetrySameClientImmediateRetryAfterPushFail() throws Exception {
         GetTelemetrySubscriptionsRequest request = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse response = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -365,7 +451,7 @@ public class ClientMetricsManagerTest {
                             .setClientInstanceId(response.data().clientInstanceId())
                             .setSubscriptionId(response.data().subscriptionId())
                             .setCompressionType(CompressionType.NONE.id)
-                            .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build();
+                            .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build((short) 0);
 
             PushTelemetryResponse pushResponse = newClientMetricsManager.processPushTelemetryRequest(
                     pushRequest, ClientMetricsTestUtils.requestContext());
@@ -373,7 +459,7 @@ public class ClientMetricsManagerTest {
             assertEquals(Errors.NONE, pushResponse.error());
 
             request = new GetTelemetrySubscriptionsRequest.Builder(
-                    new GetTelemetrySubscriptionsRequestData().setClientInstanceId(clientInstanceId), true).build();
+                    new GetTelemetrySubscriptionsRequestData().setClientInstanceId(clientInstanceId), true).build((short) 0);
 
             response = newClientMetricsManager.processGetTelemetrySubscriptionRequest(
                     request, ClientMetricsTestUtils.requestContext());
@@ -391,7 +477,7 @@ public class ClientMetricsManagerTest {
         assertEquals(1, clientMetricsManager.subscriptions().size());
 
         GetTelemetrySubscriptionsRequest request = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse response = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -409,7 +495,7 @@ public class ClientMetricsManagerTest {
         assertEquals(2, clientMetricsManager.subscriptions().size());
 
         request = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(clientInstanceId), true).build();
+            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(clientInstanceId), true).build((short) 0);
 
         response = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -423,7 +509,7 @@ public class ClientMetricsManagerTest {
     @Test
     public void testGetTelemetryConcurrentRequestNewClientInstance() throws Exception {
         GetTelemetrySubscriptionsRequest request = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(Uuid.randomUuid()), true).build();
+            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(Uuid.randomUuid()), true).build((short) 0);
 
         CountDownLatch lock = new CountDownLatch(2);
         List<GetTelemetrySubscriptionsResponse> responses = Collections.synchronizedList(new ArrayList<>());
@@ -479,7 +565,7 @@ public class ClientMetricsManagerTest {
     @Test
     public void testGetTelemetryConcurrentRequestAfterSubscriptionUpdate() throws Exception {
         GetTelemetrySubscriptionsRequest request = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(Uuid.randomUuid()), true).build();
+            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(Uuid.randomUuid()), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -547,7 +633,7 @@ public class ClientMetricsManagerTest {
         assertEquals(1, clientMetricsManager.subscriptions().size());
 
         GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             subscriptionsRequest, ClientMetricsTestUtils.requestContext());
@@ -560,7 +646,7 @@ public class ClientMetricsManagerTest {
                 .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
                 .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
                 .setCompressionType(CompressionType.NONE.id)
-                .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build();
+                .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build((short) 0);
 
         PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -587,7 +673,7 @@ public class ClientMetricsManagerTest {
     @Test
     public void testPushTelemetryOnNewServer() throws Exception {
         GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             subscriptionsRequest, ClientMetricsTestUtils.requestContext());
@@ -604,7 +690,7 @@ public class ClientMetricsManagerTest {
                     new PushTelemetryRequestData()
                             .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
                             .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
-                            .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build();
+                            .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build((short) 0);
 
             PushTelemetryResponse response = newClientMetricsManager.processPushTelemetryRequest(
                     request, ClientMetricsTestUtils.requestContext());
@@ -631,7 +717,7 @@ public class ClientMetricsManagerTest {
         assertEquals(1, clientMetricsManager.subscriptions().size());
 
         GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             subscriptionsRequest, ClientMetricsTestUtils.requestContext());
@@ -641,7 +727,7 @@ public class ClientMetricsManagerTest {
                 .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
                 .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
                 .setCompressionType(CompressionType.NONE.id)
-                .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build();
+                .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build((short) 0);
 
         PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -660,7 +746,7 @@ public class ClientMetricsManagerTest {
     public void testPushTelemetryClientInstanceIdInvalid() throws UnknownHostException {
         // Null client instance id
         PushTelemetryRequest request = new PushTelemetryRequest.Builder(
-            new PushTelemetryRequestData().setClientInstanceId(null), true).build();
+            new PushTelemetryRequestData().setClientInstanceId(null), true).build((short) 0);
 
         PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -669,7 +755,7 @@ public class ClientMetricsManagerTest {
 
         // Zero client instance id
         request = new PushTelemetryRequest.Builder(
-            new PushTelemetryRequestData().setClientInstanceId(Uuid.ZERO_UUID), true).build();
+            new PushTelemetryRequestData().setClientInstanceId(Uuid.ZERO_UUID), true).build((short) 0);
 
         response = clientMetricsManager.processPushTelemetryRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -680,7 +766,7 @@ public class ClientMetricsManagerTest {
     @Test
     public void testPushTelemetryThrottleError() throws Exception {
         GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             subscriptionsRequest, ClientMetricsTestUtils.requestContext());
@@ -689,7 +775,7 @@ public class ClientMetricsManagerTest {
             new PushTelemetryRequestData()
                 .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
                 .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
-                .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build();
+                .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build((short) 0);
 
         PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -718,7 +804,7 @@ public class ClientMetricsManagerTest {
     @Test
     public void testPushTelemetryTerminatingFlag() throws Exception {
         GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             subscriptionsRequest, ClientMetricsTestUtils.requestContext());
@@ -727,7 +813,7 @@ public class ClientMetricsManagerTest {
             new PushTelemetryRequestData()
                 .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
                 .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
-                .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build();
+                .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build((short) 0);
 
         PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -740,7 +826,7 @@ public class ClientMetricsManagerTest {
                 .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
                 .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
                 .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8)))
-                .setTerminating(true), true).build();
+                .setTerminating(true), true).build((short) 0);
 
         response = clientMetricsManager.processPushTelemetryRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -762,7 +848,7 @@ public class ClientMetricsManagerTest {
     @Test
     public void testPushTelemetryNextRequestPostTerminatingFlag() throws UnknownHostException {
         GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             subscriptionsRequest, ClientMetricsTestUtils.requestContext());
@@ -774,7 +860,7 @@ public class ClientMetricsManagerTest {
             new PushTelemetryRequestData()
                 .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
                 .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
-                .setTerminating(true), true).build();
+                .setTerminating(true), true).build((short) 0);
 
         PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -787,7 +873,7 @@ public class ClientMetricsManagerTest {
             new PushTelemetryRequestData()
                 .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
                 .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
-                .setTerminating(true), true).build();
+                .setTerminating(true), true).build((short) 0);
 
         response = clientMetricsManager.processPushTelemetryRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -800,7 +886,7 @@ public class ClientMetricsManagerTest {
     @Test
     public void testPushTelemetrySubscriptionIdInvalid() throws Exception {
         GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             subscriptionsRequest, ClientMetricsTestUtils.requestContext());
@@ -812,7 +898,7 @@ public class ClientMetricsManagerTest {
             new PushTelemetryRequestData()
                 .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
                 .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8)))
-                .setSubscriptionId(1234), true).build();
+                .setSubscriptionId(1234), true).build((short) 0);
 
         PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -831,7 +917,7 @@ public class ClientMetricsManagerTest {
     @Test
     public void testPushTelemetryCompressionTypeInvalid() throws UnknownHostException {
         GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             subscriptionsRequest, ClientMetricsTestUtils.requestContext());
@@ -843,7 +929,7 @@ public class ClientMetricsManagerTest {
             new PushTelemetryRequestData()
                 .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
                 .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
-                .setCompressionType((byte) 100), true).build();
+                .setCompressionType((byte) 100), true).build((short) 0);
 
         PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -856,7 +942,7 @@ public class ClientMetricsManagerTest {
     @Test
     public void testPushTelemetryNullMetricsData() throws Exception {
         GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             subscriptionsRequest, ClientMetricsTestUtils.requestContext());
@@ -868,7 +954,7 @@ public class ClientMetricsManagerTest {
             new PushTelemetryRequestData()
                 .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
                 .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
-                .setMetrics(null), true).build();
+                .setMetrics(null), true).build((short) 0);
 
         PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -893,7 +979,7 @@ public class ClientMetricsManagerTest {
         ) {
 
             GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-                    new GetTelemetrySubscriptionsRequestData(), true).build();
+                    new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
             GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
                     subscriptionsRequest, ClientMetricsTestUtils.requestContext());
@@ -908,7 +994,7 @@ public class ClientMetricsManagerTest {
                     new PushTelemetryRequestData()
                             .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
                             .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
-                            .setMetrics(ByteBuffer.wrap(metrics)), true).build();
+                            .setMetrics(ByteBuffer.wrap(metrics)), true).build((short) 0);
 
             // Set the max bytes 1 to force the error.
             PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
@@ -924,7 +1010,7 @@ public class ClientMetricsManagerTest {
     @Test
     public void testPushTelemetryConcurrentRequestNewClientInstance() throws Exception {
         GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             subscriptionsRequest, ClientMetricsTestUtils.requestContext());
@@ -937,7 +1023,7 @@ public class ClientMetricsManagerTest {
                 .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
                 .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
                 .setCompressionType(CompressionType.NONE.id)
-                .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build();
+                .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build((short) 0);
 
         CountDownLatch lock = new CountDownLatch(2);
         List<PushTelemetryResponse> responses = Collections.synchronizedList(new ArrayList<>());
@@ -1000,7 +1086,7 @@ public class ClientMetricsManagerTest {
     @Test
     public void testPushTelemetryConcurrentRequestAfterSubscriptionUpdate() throws Exception {
         GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             subscriptionsRequest, ClientMetricsTestUtils.requestContext());
@@ -1013,7 +1099,7 @@ public class ClientMetricsManagerTest {
                 .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
                 .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
                 .setCompressionType(CompressionType.NONE.id)
-                .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build();
+                .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build((short) 0);
 
         clientMetricsManager.updateSubscription("sub-1", ClientMetricsTestUtils.defaultTestProperties());
         assertEquals(1, clientMetricsManager.subscriptions().size());
@@ -1077,9 +1163,76 @@ public class ClientMetricsManagerTest {
     }
 
     @Test
-    public void testPushTelemetryPluginException() throws Exception {
+    public void testPushTelemetryMalformedPayload() throws Exception {
+        // A payload which can't be decompressed is a problem with the client's serialization, hence the client
+        // gets INVALID_RECORD and the plugins are not invoked.
+        ClientMetricsTestUtils.TestClientTelemetryExporter exporter = new ClientMetricsTestUtils.TestClientTelemetryExporter();
+        clientTelemetryExporterPlugin.add("exporter", exporter);
+
+        PushTelemetryRequest request = subscribeAndBuildPushRequest(CompressionType.GZIP, "not-gzip-data".getBytes(StandardCharsets.UTF_8));
+        ClientMetricsInstance instance = clientMetricsManager.clientInstance(request.data().clientInstanceId());
+
+        PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
+            request, ClientMetricsTestUtils.requestContext());
+
+        assertEquals(Errors.INVALID_RECORD, response.error());
+        assertFalse(instance.terminating());
+        assertEquals(Errors.INVALID_RECORD, instance.lastKnownError());
+        assertEquals(0, exporter.exportMetricsInvokedCount);
+        // The plugins are not invoked, hence neither an export nor an error is recorded.
+        assertEquals((double) 0, getMetric(ClientMetricsManager.ClientMetricsStats.UNKNOWN_SUBSCRIPTION_REQUEST + "-count").metricValue());
+        assertEquals((double) 0, getMetric(ClientMetricsManager.ClientMetricsStats.THROTTLE + "-count").metricValue());
+        assertEquals((double) 0, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT + "-count").metricValue());
+        assertEquals((double) 0, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_ERROR + "-count").metricValue());
+        assertEquals(Double.NaN, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT_TIME + "-avg").metricValue());
+        assertEquals(Double.NaN, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT_TIME + "-max").metricValue());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testPushTelemetryExporterFailureIsIsolated(boolean withHealthyExporter) throws Exception {
+        ClientMetricsTestUtils.FailingClientMetricsReceiver failingReceiver = new ClientMetricsTestUtils.FailingClientMetricsReceiver();
+        ClientMetricsTestUtils.FailingClientTelemetryExporter failingExporter = new ClientMetricsTestUtils.FailingClientTelemetryExporter();
+        ClientMetricsTestUtils.TestClientTelemetryExporter healthyExporter = new ClientMetricsTestUtils.TestClientTelemetryExporter();
+        clientTelemetryExporterPlugin.add("failing-receiver", failingReceiver);
+        clientTelemetryExporterPlugin.add("failing-exporter", failingExporter);
+        if (withHealthyExporter) {
+            clientTelemetryExporterPlugin.add("healthy-exporter", healthyExporter);
+        }
+
+        byte[] metrics = "test-data".getBytes(StandardCharsets.UTF_8);
+        PushTelemetryRequest request = subscribeAndBuildPushRequest(CompressionType.NONE, metrics);
+        ClientMetricsInstance instance = clientMetricsManager.clientInstance(request.data().clientInstanceId());
+
+        PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
+            request, ClientMetricsTestUtils.requestContext());
+
+        assertEquals(Errors.NONE, response.error());
+        assertEquals(Errors.NONE, instance.lastKnownError());
+        // Every receiver/exporter is invoked regardless of the failures of the others.
+        assertEquals(1, failingReceiver.exportMetricsInvokedCount);
+        assertEquals(1, failingExporter.exportMetricsInvokedCount);
+        if (withHealthyExporter) {
+            assertEquals(1, healthyExporter.exportMetricsInvokedCount);
+            assertEquals(List.of(ByteBuffer.wrap(metrics)), healthyExporter.metricsData);
+        }
+        // The request was pushed to the plugins, hence 1 export is recorded whether or not any of them exported
+        // the metrics. The receiver and the exporter which failed raised 1 exception each, hence 2 errors are
+        // recorded.
+        assertEquals((double) 1, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT + "-count").metricValue());
+        assertTrue((double) getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT + "-rate").metricValue() > 0);
+        assertNotEquals(Double.NaN, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT_TIME + "-avg").metricValue());
+        assertEquals((double) 2, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_ERROR + "-count").metricValue());
+        assertTrue((double) getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_ERROR + "-rate").metricValue() > 0);
+    }
+
+    @Test
+    public void testPushTelemetryPluginTooLargeException() throws Exception {
+        // An oversize decompressed payload must be reported as TELEMETRY_TOO_LARGE (retryable at the normal
+        // interval), not INVALID_RECORD (which tells the client to stop pushing telemetry entirely).
         ClientTelemetryExporterPlugin receiverPlugin = Mockito.mock(ClientTelemetryExporterPlugin.class);
-        Mockito.doThrow(new RuntimeException("test exception")).when(receiverPlugin).exportMetrics(Mockito.any(), Mockito.any(), Mockito.anyInt(), Mockito.anyInt());
+        Mockito.doThrow(new TelemetryTooLargeException("Decompressed telemetry metrics exceed maximum allowed size: 100"))
+                .when(receiverPlugin).exportMetrics(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyInt(), Mockito.anyInt());
 
         try (
                 Metrics kafkaMetrics = new Metrics();
@@ -1090,7 +1243,7 @@ public class ClientMetricsManagerTest {
             assertEquals(1, clientMetricsManager.subscriptions().size());
 
             GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-                    new GetTelemetrySubscriptionsRequestData(), true).build();
+                    new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
             GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
                     subscriptionsRequest, ClientMetricsTestUtils.requestContext());
@@ -1103,23 +1256,17 @@ public class ClientMetricsManagerTest {
                             .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
                             .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
                             .setCompressionType(CompressionType.NONE.id)
-                            .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build();
+                            .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build((short) 0);
 
             PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
                     request, ClientMetricsTestUtils.requestContext());
 
-            assertEquals(Errors.INVALID_RECORD, response.error());
+            assertEquals(Errors.TELEMETRY_TOO_LARGE, response.error());
             assertFalse(instance.terminating());
-            assertEquals(Errors.INVALID_RECORD, instance.lastKnownError());
-            // Metrics should report 1 plugin export error and 0 successful export.
-            assertEquals((double) 0, getMetric(kafkaMetrics, ClientMetricsManager.ClientMetricsStats.UNKNOWN_SUBSCRIPTION_REQUEST + "-count").metricValue());
-            assertEquals((double) 0, getMetric(kafkaMetrics, ClientMetricsManager.ClientMetricsStats.THROTTLE + "-count").metricValue());
+            assertEquals(Errors.TELEMETRY_TOO_LARGE, instance.lastKnownError());
+            // The plugins are not invoked, hence neither an export nor an error is recorded.
             assertEquals((double) 0, getMetric(kafkaMetrics, ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT + "-count").metricValue());
-            assertEquals((double) 1, getMetric(kafkaMetrics, ClientMetricsManager.ClientMetricsStats.PLUGIN_ERROR + "-count").metricValue());
-            assertTrue((double) getMetric(kafkaMetrics, ClientMetricsManager.ClientMetricsStats.PLUGIN_ERROR + "-rate").metricValue() > 0);
-            // Should have default NaN value, must not register export time.
-            assertEquals(Double.NaN, getMetric(kafkaMetrics, ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT_TIME + "-avg").metricValue());
-            assertEquals(Double.NaN, getMetric(kafkaMetrics, ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT_TIME + "-max").metricValue());
+            assertEquals((double) 0, getMetric(kafkaMetrics, ClientMetricsManager.ClientMetricsStats.PLUGIN_ERROR + "-count").metricValue());
         }
     }
 
@@ -1129,7 +1276,7 @@ public class ClientMetricsManagerTest {
         assertEquals(1, clientMetricsManager.subscriptions().size());
 
         GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             subscriptionsRequest, ClientMetricsTestUtils.requestContext());
@@ -1144,7 +1291,7 @@ public class ClientMetricsManagerTest {
                 .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
                 .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
                 .setCompressionType(CompressionType.NONE.id)
-                .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build();
+                .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build((short) 0);
 
         PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -1155,7 +1302,7 @@ public class ClientMetricsManagerTest {
         assertEquals(Errors.UNKNOWN_SUBSCRIPTION_ID, instance.lastKnownError());
 
         subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(subscriptionsResponse.data().clientInstanceId()), true).build();
+            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(subscriptionsResponse.data().clientInstanceId()), true).build((short) 0);
         subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             subscriptionsRequest, ClientMetricsTestUtils.requestContext());
         assertEquals(Errors.NONE, subscriptionsResponse.error());
@@ -1167,7 +1314,7 @@ public class ClientMetricsManagerTest {
         assertEquals(1, clientMetricsManager.subscriptions().size());
 
         GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             subscriptionsRequest, ClientMetricsTestUtils.requestContext());
@@ -1177,7 +1324,7 @@ public class ClientMetricsManagerTest {
                 .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
                 .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
                 .setCompressionType((byte) 10) // // Invalid compression type
-                .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build();
+                .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build((short) 0);
 
         PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -1188,7 +1335,7 @@ public class ClientMetricsManagerTest {
         assertEquals(Errors.UNSUPPORTED_COMPRESSION_TYPE, instance.lastKnownError());
 
         subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(subscriptionsResponse.data().clientInstanceId()), true).build();
+            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(subscriptionsResponse.data().clientInstanceId()), true).build((short) 0);
         subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             subscriptionsRequest, ClientMetricsTestUtils.requestContext());
         assertEquals(Errors.NONE, subscriptionsResponse.error());
@@ -1201,7 +1348,7 @@ public class ClientMetricsManagerTest {
             ClientMetricsManager clientMetricsManager = new ClientMetricsManager(clientTelemetryExporterPlugin, 1, time, kafkaMetrics)
         ) {
             GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-                new GetTelemetrySubscriptionsRequestData(), true).build();
+                new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
             GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
                 subscriptionsRequest, ClientMetricsTestUtils.requestContext());
@@ -1213,7 +1360,7 @@ public class ClientMetricsManagerTest {
                 new PushTelemetryRequestData()
                     .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
                     .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
-                    .setMetrics(ByteBuffer.wrap(metrics)), true).build();
+                    .setMetrics(ByteBuffer.wrap(metrics)), true).build((short) 0);
 
             // Set the max bytes 1 to force the error.
             PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
@@ -1225,7 +1372,7 @@ public class ClientMetricsManagerTest {
             assertEquals(Errors.TELEMETRY_TOO_LARGE, instance.lastKnownError());
 
             subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-                new GetTelemetrySubscriptionsRequestData().setClientInstanceId(subscriptionsResponse.data().clientInstanceId()), true).build();
+                new GetTelemetrySubscriptionsRequestData().setClientInstanceId(subscriptionsResponse.data().clientInstanceId()), true).build((short) 0);
             subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
                 subscriptionsRequest, ClientMetricsTestUtils.requestContext());
             assertEquals(Errors.THROTTLING_QUOTA_EXCEEDED, subscriptionsResponse.error());
@@ -1240,7 +1387,7 @@ public class ClientMetricsManagerTest {
         clientMetricsManager.updateSubscription("sub-1", properties);
 
         GetTelemetrySubscriptionsRequest request = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse response = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -1280,7 +1427,7 @@ public class ClientMetricsManagerTest {
         clientMetricsManager.updateSubscription("sub-1", properties);
 
         GetTelemetrySubscriptionsRequest request = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse response1 = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             request, ClientMetricsTestUtils.requestContext());
@@ -1321,7 +1468,7 @@ public class ClientMetricsManagerTest {
     @Test
     public void testCacheExpirationTaskCancelledOnInstanceUpdate() throws Exception {
         GetTelemetrySubscriptionsRequest request = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse response = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             request, ClientMetricsTestUtils.requestContextWithConnectionId("conn-1"));
@@ -1339,7 +1486,7 @@ public class ClientMetricsManagerTest {
         assertEquals(1, clientMetricsManager.subscriptions().size());
 
         request = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(clientInstanceId), true).build();
+            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(clientInstanceId), true).build((short) 0);
 
         response = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             request, ClientMetricsTestUtils.requestContextWithConnectionId("conn-1"));
@@ -1364,7 +1511,7 @@ public class ClientMetricsManagerTest {
     @Test
     public void testRemoveConnection() throws Exception {
         GetTelemetrySubscriptionsRequest request = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse response = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             request, ClientMetricsTestUtils.requestContextWithConnectionId("conn-1"));
@@ -1390,7 +1537,7 @@ public class ClientMetricsManagerTest {
     @Test
     public void testRemoveConnectionUnknownConnectionId() throws Exception {
         GetTelemetrySubscriptionsRequest request = new GetTelemetrySubscriptionsRequest.Builder(
-            new GetTelemetrySubscriptionsRequestData(), true).build();
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
 
         GetTelemetrySubscriptionsResponse response = clientMetricsManager.processGetTelemetrySubscriptionRequest(
             request, ClientMetricsTestUtils.requestContextWithConnectionId("conn-1"));
@@ -1411,6 +1558,75 @@ public class ClientMetricsManagerTest {
         // Metrics size should remain same.
         assertEquals(12, kafkaMetrics.metrics().size());
         assertEquals((double) 1, getMetric(ClientMetricsManager.ClientMetricsStats.INSTANCE_COUNT).metricValue());
+    }
+
+    @Test
+    public void testPushTelemetryTerminatingFlagNotSetOnValidationFailure() throws UnknownHostException {
+        clientMetricsManager.updateSubscription("sub-1", ClientMetricsTestUtils.defaultTestProperties());
+
+        GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
+
+        GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
+            subscriptionsRequest, ClientMetricsTestUtils.requestContext());
+
+        ClientMetricsInstance instance = clientMetricsManager.clientInstance(subscriptionsResponse.data().clientInstanceId());
+        assertNotNull(instance);
+        assertFalse(instance.terminating());
+
+        // Send a push request with terminating=true but an INVALID subscriptionId.
+        // This simulates the race where the subscription was updated between
+        // GetTelemetrySubscriptions and PushTelemetry calls.
+        PushTelemetryRequest request = new PushTelemetryRequest.Builder(
+            new PushTelemetryRequestData()
+                .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
+                .setSubscriptionId(1234) // wrong subscription id
+                .setTerminating(true), true).build((short) 0);
+
+        PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
+            request, ClientMetricsTestUtils.requestContext());
+
+        // Validation should fail with UNKNOWN_SUBSCRIPTION_ID
+        assertEquals(Errors.UNKNOWN_SUBSCRIPTION_ID, response.error());
+
+        assertFalse(instance.terminating(), "terminating flag should not be set when push validation fails");
+
+        time.sleep(ClientMetricsTestUtils.INTERVAL_MS_TEST_DEFAULT);
+
+        PushTelemetryRequest validRequest = new PushTelemetryRequest.Builder(
+            new PushTelemetryRequestData()
+                .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
+                .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
+                .setCompressionType(CompressionType.NONE.id)
+                .setTerminating(true), true).build((short) 0);
+
+        PushTelemetryResponse validResponse = clientMetricsManager.processPushTelemetryRequest(
+            validRequest, ClientMetricsTestUtils.requestContext());
+
+        assertEquals(Errors.NONE, validResponse.error());
+        assertTrue(instance.terminating());
+    }
+
+    /**
+     * Creates a subscription, gets it for a new client instance and builds the push request of that instance.
+     */
+    private PushTelemetryRequest subscribeAndBuildPushRequest(CompressionType compressionType, byte[] metrics) throws Exception {
+        clientMetricsManager.updateSubscription("sub-1", ClientMetricsTestUtils.defaultTestProperties());
+        assertEquals(1, clientMetricsManager.subscriptions().size());
+
+        GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
+
+        GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
+            subscriptionsRequest, ClientMetricsTestUtils.requestContext());
+        assertNotNull(clientMetricsManager.clientInstance(subscriptionsResponse.data().clientInstanceId()));
+
+        return new Builder(
+            new PushTelemetryRequestData()
+                .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
+                .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
+                .setCompressionType(compressionType.id)
+                .setMetrics(ByteBuffer.wrap(metrics)), true).build((short) 0);
     }
 
     private KafkaMetric getMetric(String name) throws Exception {

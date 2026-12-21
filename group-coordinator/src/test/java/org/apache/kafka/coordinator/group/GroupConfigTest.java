@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -105,6 +106,12 @@ public class GroupConfigTest {
                 assertPropertyInvalid(name, "not_a_number", "-0.1", "1.2");
             } else if (GroupConfig.SHARE_PARTITION_MAX_RECORD_LOCKS_CONFIG.equals(name)) {
                 assertPropertyInvalid(name, "not_a_number", "-0.1", "1.2");
+            } else if (GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG.equals(name)) {
+                assertPropertyInvalid(name, "not_a_number", "-1", "1.2");
+            } else if (GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG.equals(name)) {
+                assertPropertyInvalid(name, "hello", "1", "true");
+            } else if (GroupConfig.SHARE_RELEASE_BACKOFF_MAX_MS_CONFIG.equals(name)) {
+                assertPropertyInvalid(name, "not_a_number", "-1", "1.2");
             } else if (GroupConfig.SHARE_AUTO_OFFSET_RESET_CONFIG.equals(name)) {
                 assertPropertyInvalid(name, "hello", "1.0");
             } else if (GroupConfig.SHARE_ISOLATION_LEVEL_CONFIG.equals(name)) {
@@ -472,6 +479,10 @@ public class GroupConfigTest {
                 "share.delivery.count.limit must be in the range 2 to 10 inclusive."),
             Arguments.of(GroupConfig.SHARE_PARTITION_MAX_RECORD_LOCKS_CONFIG, "11000",
                 "share.partition.max.record.locks must be in the range 100 to 10000 inclusive."),
+            Arguments.of(GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, "70000",
+                "share.release.backoff.ms must be less than or equal to group.share.max.release.backoff.ms, which is 60000"),
+            Arguments.of(GroupConfig.SHARE_RELEASE_BACKOFF_MAX_MS_CONFIG, "70000",
+                "share.release.backoff.max.ms must be less than or equal to group.share.max.release.backoff.ms, which is 60000"),
             Arguments.of(GroupConfig.SHARE_ASSIGNMENT_INTERVAL_MS_CONFIG, "500",
                 "share.assignment.interval.ms must be in the range 1000 to 15000 inclusive."),
             Arguments.of(GroupConfig.SHARE_ASSIGNMENT_INTERVAL_MS_CONFIG, "20000",
@@ -581,6 +592,9 @@ public class GroupConfigTest {
         assertEquals(Optional.empty(), config.shareRecordLockDurationMs());
         assertEquals(Optional.empty(), config.shareDeliveryCountLimit());
         assertEquals(Optional.empty(), config.sharePartitionMaxRecordLocks());
+        assertEquals(Optional.empty(), config.shareReleaseBackoffMode());
+        assertEquals(Optional.empty(), config.shareReleaseBackoffMs());
+        assertEquals(Optional.empty(), config.shareReleaseBackoffMaxMs());
         assertEquals(Optional.empty(), config.shareAutoOffsetReset());
         assertEquals(Optional.empty(), config.shareAssignmentIntervalMs());
         assertEquals(Optional.empty(), config.shareAssignorOffloadEnable());
@@ -615,6 +629,9 @@ public class GroupConfigTest {
         props.put(GroupConfig.SHARE_RECORD_LOCK_DURATION_MS_CONFIG, "20000");
         props.put(GroupConfig.SHARE_DELIVERY_COUNT_LIMIT_CONFIG, "5");
         props.put(GroupConfig.SHARE_PARTITION_MAX_RECORD_LOCKS_CONFIG, "1000");
+        props.put(GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "exponential");
+        props.put(GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, "5000");
+        props.put(GroupConfig.SHARE_RELEASE_BACKOFF_MAX_MS_CONFIG, "30000");
         props.put(GroupConfig.SHARE_AUTO_OFFSET_RESET_CONFIG, "earliest");
         props.put(GroupConfig.SHARE_ASSIGNMENT_INTERVAL_MS_CONFIG, "2500");
         props.put(GroupConfig.SHARE_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, "true");
@@ -645,6 +662,9 @@ public class GroupConfigTest {
         assertEquals(Optional.of(20000), config.shareRecordLockDurationMs());
         assertEquals(Optional.of(5), config.shareDeliveryCountLimit());
         assertEquals(Optional.of(1000), config.sharePartitionMaxRecordLocks());
+        assertEquals(Optional.of(ShareGroupReleaseBackoffMode.EXPONENTIAL), config.shareReleaseBackoffMode());
+        assertEquals(Optional.of(5000), config.shareReleaseBackoffMs());
+        assertEquals(Optional.of(30000), config.shareReleaseBackoffMaxMs());
         assertEquals(Optional.of(ShareGroupAutoOffsetResetStrategy.EARLIEST), config.shareAutoOffsetReset());
         assertEquals(Optional.of(2500), config.shareAssignmentIntervalMs());
         assertEquals(Optional.of(true), config.shareAssignorOffloadEnable());
@@ -897,6 +917,106 @@ public class GroupConfigTest {
     }
 
     @Test
+    public void testReleaseBackoffModeValues() {
+        // The mode is case-insensitive.
+        for (String mode : List.of("off", "fixed", "exponential", "OFF", "Fixed", "EXPONENTIAL")) {
+            GroupConfig config = new GroupConfig(Map.of(GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, mode));
+            assertEquals(Optional.of(ShareGroupReleaseBackoffMode.fromString(mode)), config.shareReleaseBackoffMode());
+            assertDoesNotThrow(() -> GroupConfig.validate(Map.of(GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, mode),
+                createGroupCoordinatorConfig(), createShareGroupConfig()));
+        }
+        assertThrows(ConfigException.class, () -> GroupConfig.validate(Map.of(
+            GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "linear"), createGroupCoordinatorConfig(), createShareGroupConfig()));
+    }
+
+    @Test
+    public void testReleaseBackoffDefaults() {
+        GroupConfig defaults = new GroupConfig(Map.of());
+        // The delay is off by default.
+        assertEquals(ShareGroupReleaseBackoffMode.OFF,
+            ShareGroupReleaseBackoffMode.fromString(defaults.getString(GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG)));
+        assertEquals(GroupConfig.SHARE_RELEASE_BACKOFF_MS_DEFAULT, defaults.getInt(GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG));
+    }
+
+    @Test
+    public void testReleaseBackoffValidation() {
+        ShareGroupConfig shareGroupConfig = ShareGroupConfig.fromProps(Map.of(
+            ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, 10000));
+
+        // The release backoff may exceed the maximum release backoff, which makes every delay the maximum
+        // in the exponential mode.
+        assertDoesNotThrow(() -> GroupConfig.validate(Map.of(
+            GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "exponential",
+            GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, "10000",
+            GroupConfig.SHARE_RELEASE_BACKOFF_MAX_MS_CONFIG, "5000"
+        ), createGroupCoordinatorConfig(), shareGroupConfig));
+
+        // Both values are bounded by the broker's maximum release backoff.
+        assertThrows(InvalidConfigurationException.class, () -> GroupConfig.validate(Map.of(
+            GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, "10001"), createGroupCoordinatorConfig(), shareGroupConfig));
+        assertThrows(InvalidConfigurationException.class, () -> GroupConfig.validate(Map.of(
+            GroupConfig.SHARE_RELEASE_BACKOFF_MAX_MS_CONFIG, "10001"), createGroupCoordinatorConfig(), shareGroupConfig));
+
+        // A broker maximum of 0 turns off the delay, hence a share group can only set 0.
+        ShareGroupConfig delayOffShareGroupConfig = ShareGroupConfig.fromProps(Map.of(
+            ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, 0));
+        assertDoesNotThrow(() -> GroupConfig.validate(Map.of(
+            GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, "0"), createGroupCoordinatorConfig(), delayOffShareGroupConfig));
+        assertThrows(InvalidConfigurationException.class, () -> GroupConfig.validate(Map.of(
+            GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, "1"), createGroupCoordinatorConfig(), delayOffShareGroupConfig));
+    }
+
+    @Test
+    public void testReleaseBackoffValidationOnlyOfChangedValues() {
+        // The broker maximum was lowered to 10000 after the group set its release backoffs above it.
+        ShareGroupConfig shareGroupConfig = ShareGroupConfig.fromProps(Map.of(
+            ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, 10000));
+        Map<String, String> existing = Map.of(
+            GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "exponential",
+            GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, "20000",
+            GroupConfig.SHARE_RELEASE_BACKOFF_MAX_MS_CONFIG, "30000");
+
+        // The values above the maximum which are not changed do not prevent other configs from being altered.
+        Map<String, String> modeOff = new HashMap<>(existing);
+        modeOff.put(GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "off");
+        assertDoesNotThrow(() -> GroupConfig.validate(modeOff, existing, createGroupCoordinatorConfig(), shareGroupConfig));
+
+        // A value which is changed is validated against the current maximum.
+        Map<String, String> lowerBackoff = new HashMap<>(existing);
+        lowerBackoff.put(GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, "15000");
+        assertThrows(InvalidConfigurationException.class,
+            () -> GroupConfig.validate(lowerBackoff, existing, createGroupCoordinatorConfig(), shareGroupConfig));
+        lowerBackoff.put(GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, "10000");
+        assertDoesNotThrow(() -> GroupConfig.validate(lowerBackoff, existing, createGroupCoordinatorConfig(), shareGroupConfig));
+
+        // Without the existing values, every value is validated.
+        assertThrows(InvalidConfigurationException.class,
+            () -> GroupConfig.validate(modeOff, createGroupCoordinatorConfig(), shareGroupConfig));
+    }
+
+    @Test
+    public void testEvaluateDoesNotCapReleaseBackoff() {
+        // The release backoffs are capped to the broker maximum when they are used, because it is a dynamic broker
+        // config, hence the group values are kept as they are.
+        Properties props = new Properties();
+        props.put(GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG, "exponential");
+        props.put(GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG, 5000);
+        props.put(GroupConfig.SHARE_RELEASE_BACKOFF_MAX_MS_CONFIG, 20000);
+        Properties result = GroupConfig.evaluate(props, "test-group", GroupCoordinatorConfig.fromProps(new HashMap<>()),
+            ShareGroupConfig.fromProps(Map.of(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, 0)));
+        assertEquals(props, result);
+    }
+
+    @Test
+    public void testReleaseBackoffSynonyms() {
+        // Only the maximum release backoff takes its default from the broker, as its upper bound.
+        assertEquals(Optional.empty(), GroupConfig.brokerSynonym(GroupConfig.SHARE_RELEASE_BACKOFF_MODE_CONFIG));
+        assertEquals(Optional.empty(), GroupConfig.brokerSynonym(GroupConfig.SHARE_RELEASE_BACKOFF_MS_CONFIG));
+        assertEquals(Optional.of(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG),
+            GroupConfig.brokerSynonym(GroupConfig.SHARE_RELEASE_BACKOFF_MAX_MS_CONFIG));
+    }
+
+    @Test
     public void testAllGroupConfigSynonyms() {
         // Every GroupConfig entry should have an entry in ALL_GROUP_CONFIG_SYNONYMS.
         for (String groupConfigName : GroupConfig.CONFIG_DEF.names()) {
@@ -1006,6 +1126,17 @@ public class GroupConfigTest {
     }
 
     @Test
+    public void testDLQTopicNameReservedPrefixReportedBeforeInvalidTopicName() {
+        // A name that is both reserved ("__" prefix) and not a valid topic name reports the reserved prefix.
+        Map<String, String> configs = new HashMap<>();
+        configs.put(GroupConfig.ERRORS_DEADLETTERQUEUE_TOPIC_NAME_CONFIG, "__my dlq");
+
+        InvalidConfigurationException exception = assertThrows(InvalidConfigurationException.class, () ->
+            GroupConfig.validate(configs, createGroupCoordinatorConfig(), createShareGroupConfig()));
+        assertTrue(exception.getMessage().contains("DLQ topic name must not start with '__'"));
+    }
+
+    @Test
     public void testDLQBlankTopicNameIsValid() {
         // Blank DLQ topic name is valid (means DLQ is disabled for that group)
         Map<String, String> configs = new HashMap<>();
@@ -1014,5 +1145,61 @@ public class GroupConfigTest {
         GroupConfig config = new GroupConfig(configs);
 
         assertEquals("", config.errorsDLQTopicName());
+    }
+
+    @Test
+    public void testDLQTopicNameMaxLength() {
+        // Topic names are limited to 249 characters.
+        Map<String, String> validConfigs = new HashMap<>();
+        validConfigs.put(GroupConfig.ERRORS_DEADLETTERQUEUE_TOPIC_NAME_CONFIG, "a".repeat(249));
+        assertDoesNotThrow(() ->
+            GroupConfig.validate(validConfigs, createGroupCoordinatorConfig(), createShareGroupConfig()));
+
+        Map<String, String> invalidConfigs = new HashMap<>();
+        invalidConfigs.put(GroupConfig.ERRORS_DEADLETTERQUEUE_TOPIC_NAME_CONFIG, "a".repeat(250));
+        InvalidConfigurationException exception = assertThrows(InvalidConfigurationException.class, () ->
+            GroupConfig.validate(invalidConfigs, createGroupCoordinatorConfig(), createShareGroupConfig()));
+        assertTrue(exception.getMessage().contains("DLQ topic name is not valid"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"my dlq", "my/dlq", "my:dlq", ".", ".."})
+    public void testDLQTopicNameWithInvalidTopicName(String topicName) {
+        Map<String, String> configs = new HashMap<>();
+        configs.put(GroupConfig.ERRORS_DEADLETTERQUEUE_TOPIC_NAME_CONFIG, topicName);
+
+        InvalidConfigurationException exception = assertThrows(InvalidConfigurationException.class, () ->
+            GroupConfig.validate(configs, createGroupCoordinatorConfig(), createShareGroupConfig()));
+        assertTrue(exception.getMessage().contains("DLQ topic name is not valid"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"my-dlq", "my_dlq.topic-1", "A"})
+    public void testDLQTopicNameWithValidTopicName(String topicName) {
+        Map<String, String> configs = new HashMap<>();
+        configs.put(GroupConfig.ERRORS_DEADLETTERQUEUE_TOPIC_NAME_CONFIG, topicName);
+
+        assertDoesNotThrow(() ->
+            GroupConfig.validate(configs, createGroupCoordinatorConfig(), createShareGroupConfig()));
+    }
+
+    @Test
+    public void testDLQEmptyTopicNameIsAcceptedByValidate() {
+        // Setting the topic name to "" (the default) means no DLQ and must remain valid.
+        Map<String, String> configs = new HashMap<>();
+        configs.put(GroupConfig.ERRORS_DEADLETTERQUEUE_TOPIC_NAME_CONFIG, "");
+
+        assertDoesNotThrow(() ->
+            GroupConfig.validate(configs, createGroupCoordinatorConfig(), createShareGroupConfig()));
+    }
+
+    @Test
+    public void testDLQTopicNameNotValidatedWhenAbsent() {
+        // Altering an unrelated config must not trigger DLQ topic name validation.
+        Map<String, String> configs = new HashMap<>();
+        configs.put(GroupConfig.ERRORS_DEADLETTERQUEUE_COPY_RECORD_ENABLE_CONFIG, "true");
+
+        assertDoesNotThrow(() ->
+            GroupConfig.validate(configs, createGroupCoordinatorConfig(), createShareGroupConfig()));
     }
 }

@@ -19,6 +19,7 @@ package org.apache.kafka.clients;
 import org.apache.kafka.common.Cluster;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Node;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.AuthenticationException;
 import org.apache.kafka.common.errors.RebootstrapRequiredException;
 import org.apache.kafka.common.internals.ClusterResourceListeners;
@@ -29,6 +30,7 @@ import org.apache.kafka.common.message.ApiVersionsResponseData.ApiVersion;
 import org.apache.kafka.common.message.ApiVersionsResponseData.ApiVersionCollection;
 import org.apache.kafka.common.message.GetTelemetrySubscriptionsRequestData;
 import org.apache.kafka.common.message.GetTelemetrySubscriptionsResponseData;
+import org.apache.kafka.common.message.OffsetDeleteRequestData;
 import org.apache.kafka.common.message.ProduceRequestData;
 import org.apache.kafka.common.message.ProduceResponseData;
 import org.apache.kafka.common.message.PushTelemetryRequestData;
@@ -37,11 +39,13 @@ import org.apache.kafka.common.network.NetworkReceive;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AbstractResponse;
+import org.apache.kafka.common.requests.ApiVersionsRequest;
 import org.apache.kafka.common.requests.ApiVersionsResponse;
 import org.apache.kafka.common.requests.GetTelemetrySubscriptionsRequest;
 import org.apache.kafka.common.requests.GetTelemetrySubscriptionsResponse;
 import org.apache.kafka.common.requests.MetadataRequest;
 import org.apache.kafka.common.requests.MetadataResponse;
+import org.apache.kafka.common.requests.OffsetDeleteRequest;
 import org.apache.kafka.common.requests.ProduceRequest;
 import org.apache.kafka.common.requests.ProduceResponse;
 import org.apache.kafka.common.requests.PushTelemetryRequest;
@@ -196,6 +200,72 @@ public class NetworkClientTest {
             ClientDnsLookup.USE_ALL_DNS_IPS,
             CommonClientConfigs.DEFAULT_BOOTSTRAP_RESOLVE_TIMEOUT_MS,
             CommonClientConfigs.DEFAULT_RETRY_BACKOFF_MS);
+    }
+
+    @Test
+    public void testClientInstanceIdIsSentInTheV3RequestHeader() {
+        Uuid clientInstanceId = Uuid.randomUuid();
+        NetworkClient client = new NetworkClient(metadataUpdater, null, selector, "mock", clientInstanceId, Integer.MAX_VALUE,
+                reconnectBackoffMsTest, reconnectBackoffMaxMsTest, 64 * 1024, 64 * 1024,
+                defaultRequestTimeoutMs, connectionSetupTimeoutMsTest, connectionSetupTimeoutMaxMsTest,
+                time, true, new ApiVersions(), null, new LogContext(), new DefaultHostResolver(), null,
+                Long.MAX_VALUE, MetadataRecoveryStrategy.NONE, BootstrapConfiguration.DISABLED, false);
+        // OffsetDelete v1 uses the v3 request header, while v0 does not.
+        ClientRequest request = client.newClientRequest(node.idString(),
+                new OffsetDeleteRequest.Builder(new OffsetDeleteRequestData()), time.milliseconds(), true);
+        assertEquals(clientInstanceId, request.makeHeader((short) 1).clientInstanceId());
+        assertEquals(Uuid.ZERO_UUID, request.makeHeader((short) 0).clientInstanceId());
+    }
+
+    @Test
+    public void testClientInstanceIdIsRequired() {
+        // Pass a null client instance ID, which the constructor should reject
+        assertThrows(NullPointerException.class, () -> new NetworkClient(metadataUpdater, null, selector, "mock", null,
+                Integer.MAX_VALUE, reconnectBackoffMsTest, reconnectBackoffMaxMsTest, 64 * 1024, 64 * 1024,
+                defaultRequestTimeoutMs, connectionSetupTimeoutMsTest, connectionSetupTimeoutMaxMsTest,
+                time, true, new ApiVersions(), null, new LogContext(), new DefaultHostResolver(), null,
+                Long.MAX_VALUE, MetadataRecoveryStrategy.NONE, BootstrapConfiguration.DISABLED, false));
+    }
+
+    @Test
+    public void testShortConstructorsGenerateClientInstanceId() {
+        Metadata metadata = new Metadata(50, 50, 5000, new LogContext(), new ClusterResourceListeners());
+        assertGeneratedClientInstanceId(new NetworkClient(selector, metadata, "mock", Integer.MAX_VALUE,
+                reconnectBackoffMsTest, 0, 64 * 1024, 64 * 1024,
+                defaultRequestTimeoutMs, connectionSetupTimeoutMsTest, connectionSetupTimeoutMaxMsTest, time, false, new ApiVersions(), new LogContext(),
+                MetadataRecoveryStrategy.NONE, BootstrapConfiguration.DISABLED, false));
+        assertGeneratedClientInstanceId(new NetworkClient(selector, metadata, "mock", Integer.MAX_VALUE,
+                reconnectBackoffMsTest, 0, 64 * 1024, 64 * 1024,
+                defaultRequestTimeoutMs, connectionSetupTimeoutMsTest, connectionSetupTimeoutMaxMsTest, time, false, new ApiVersions(), new LogContext(),
+                Long.MAX_VALUE, MetadataRecoveryStrategy.NONE, BootstrapConfiguration.DISABLED, false));
+        assertGeneratedClientInstanceId(new NetworkClient(selector, metadata, "mock", Integer.MAX_VALUE,
+                reconnectBackoffMsTest, 0, 64 * 1024, 64 * 1024,
+                defaultRequestTimeoutMs, connectionSetupTimeoutMsTest, connectionSetupTimeoutMaxMsTest, time, false, new ApiVersions(), null, new LogContext(),
+                MetadataRecoveryStrategy.NONE, false));
+        assertGeneratedClientInstanceId(new NetworkClient(selector, metadataUpdater, "mock", Integer.MAX_VALUE,
+                reconnectBackoffMsTest, 0, 64 * 1024, 64 * 1024,
+                defaultRequestTimeoutMs, connectionSetupTimeoutMsTest, connectionSetupTimeoutMaxMsTest, time, false, new ApiVersions(), new LogContext(),
+                MetadataRecoveryStrategy.NONE, BootstrapConfiguration.DISABLED, false));
+    }
+
+    @Test
+    public void testClientInstanceIdIsPassedOnConnect() {
+        Uuid clientInstanceId = Uuid.randomUuid();
+        NetworkClient client = new NetworkClient(metadataUpdater, null, selector, "mock", clientInstanceId, Integer.MAX_VALUE,
+                reconnectBackoffMsTest, reconnectBackoffMaxMsTest, 64 * 1024, 64 * 1024,
+                defaultRequestTimeoutMs, connectionSetupTimeoutMsTest, connectionSetupTimeoutMaxMsTest,
+                time, true, new ApiVersions(), null, new LogContext(), new DefaultHostResolver(), null,
+                Long.MAX_VALUE, MetadataRecoveryStrategy.NONE, BootstrapConfiguration.DISABLED, false);
+        client.ready(node, time.milliseconds());
+        assertEquals(clientInstanceId, selector.clientInstanceId(node.idString()));
+    }
+
+    private static void assertGeneratedClientInstanceId(NetworkClient client) {
+        // OffsetDelete v1 uses the v3 request header.
+        Uuid clientInstanceId = client.newClientRequest("0", new OffsetDeleteRequest.Builder(new OffsetDeleteRequestData()), 0, true)
+                .makeHeader((short) 1).clientInstanceId();
+        // KIP-1313 does not permit a reserved UUID; Uuid.randomUuid never returns one.
+        assertFalse(Uuid.RESERVED.contains(clientInstanceId));
     }
 
     @Test
@@ -355,6 +425,53 @@ public class NetworkClientTest {
     }
 
     @Test
+    public void testRebootstrapRequiredDoesNotBreakOtherReceivesInSamePoll() {
+        List<Node> nodes = TestUtils.clusterWith(2).nodes();
+        Node node0 = nodes.get(0);
+        Node node1 = nodes.get(1);
+        TestMetadataUpdater metadataUpdater = new TestMetadataUpdater(nodes);
+        NetworkClient client = new NetworkClient(selector, metadataUpdater, "mock", Integer.MAX_VALUE,
+            reconnectBackoffMsTest, reconnectBackoffMaxMsTest, 64 * 1024, 64 * 1024,
+            defaultRequestTimeoutMs, connectionSetupTimeoutMsTest, connectionSetupTimeoutMaxMsTest, time, true, new ApiVersions(), new LogContext(),
+            MetadataRecoveryStrategy.REBOOTSTRAP, BootstrapConfiguration.DISABLED, true);
+
+        // Make the first node ready and leave a produce request in flight on it
+        client.ready(node0, time.milliseconds());
+        client.poll(0, time.milliseconds());
+        delayedApiVersionsResponse(node0, 0, ApiKeys.API_VERSIONS.latestVersion(),
+            TestUtils.defaultApiVersionsResponse(ApiMessageType.ListenerType.BROKER));
+        client.poll(0, time.milliseconds());
+        selector.clear();
+        int produceCorrelationId = sendEmptyProduceRequest(client, node0.idString());
+        client.poll(0, time.milliseconds());
+        selector.clear();
+        assertTrue(client.hasInFlightRequests(node0.idString()));
+
+        // Leave an ApiVersionsRequest in flight on the second node
+        client.ready(node1, time.milliseconds());
+        client.poll(0, time.milliseconds());
+        selector.clear();
+        assertTrue(client.hasInFlightRequests(node1.idString()));
+
+        // Both responses complete in the same poll, the REBOOTSTRAP_REQUIRED one is handled first
+        selector.completeReceive(new NetworkReceive(node1.idString(), RequestTestUtils.serializeResponseWithHeader(
+            TestUtils.errorApiVersionsResponse(0, Errors.REBOOTSTRAP_REQUIRED, ApiMessageType.ListenerType.BROKER),
+            ApiKeys.API_VERSIONS.latestVersion(), produceCorrelationId + 1)));
+        selector.completeReceive(new NetworkReceive(node0.idString(), RequestTestUtils.serializeResponseWithHeader(
+            new ProduceResponse(new ProduceResponseData()), PRODUCE.latestVersion(), produceCorrelationId)));
+        List<ClientResponse> responses = client.poll(0, time.milliseconds());
+
+        // The queued produce response is still delivered, then every connection is closed
+        assertEquals(1, responses.size());
+        assertEquals(PRODUCE, responses.get(0).requestHeader().apiKey());
+        assertFalse(responses.get(0).wasDisconnected());
+        assertEquals(0, client.inFlightRequestCount());
+        assertTrue(client.connectionFailed(node0));
+        assertTrue(client.connectionFailed(node1));
+        assertEquals(1, metadataUpdater.getRebootstrapCount());
+    }
+
+    @Test
     public void testInflightRequestsDuringRebootstrap() {
         long refreshBackoffMs = 50;
         long rebootstrapTriggerMs = 1000;
@@ -403,6 +520,47 @@ public class NetworkClientTest {
         assertTrue(responses.get(0).wasDisconnected());
         assertEquals(0, client.inFlightRequestCount());
         assertEquals(Collections.emptySet(), nodes.stream().filter(node -> !client.connectionFailed(node)).collect(Collectors.toSet()));
+    }
+
+    @Test
+    public void testRebootstrapDisconnectsConnectionsOutsideMetadata() {
+        long refreshBackoffMs = 50;
+        // Shorter than the request timeout so that the in-flight request is aborted by the rebootstrap
+        long rebootstrapTriggerMs = 100;
+        Metadata metadata = new Metadata(refreshBackoffMs, refreshBackoffMs, 5000, new LogContext(), new ClusterResourceListeners());
+        metadata.bootstrap(Collections.singletonList(new InetSocketAddress("localhost", 9999)));
+        NetworkClient client = new NetworkClient(selector, metadata, "mock", Integer.MAX_VALUE,
+                reconnectBackoffMsTest, 0, 64 * 1024, 64 * 1024,
+                defaultRequestTimeoutMs, connectionSetupTimeoutMsTest, connectionSetupTimeoutMaxMsTest, time, false, new ApiVersions(), new LogContext(),
+                rebootstrapTriggerMs, MetadataRecoveryStrategy.REBOOTSTRAP, bootstrapConfiguration, true);
+        client.poll(0, time.milliseconds());
+
+        MetadataResponse metadataResponse = RequestTestUtils.metadataUpdateWith(2, Collections.emptyMap());
+        metadata.updateWithCurrentRequestVersion(metadataResponse, false, time.milliseconds());
+        Node brokerNode = metadata.fetch().nodes().get(0);
+        // The group coordinator connection is keyed by a different id than the broker, so it is not tracked by metadata
+        Node coordinatorNode = new Node(brokerNode.id(), brokerNode.host(), brokerNode.port(), null, false, "+" + brokerNode.id()) { };
+        awaitReady(client, brokerNode);
+        awaitReady(client, coordinatorNode);
+
+        sendEmptyProduceRequest(client, coordinatorNode.idString());
+        assertEquals(0, client.poll(0, time.milliseconds()).size());
+        assertEquals(1, client.inFlightRequestCount());
+
+        // Trigger rebootstrap
+        metadata.requestUpdate(true);
+        time.sleep(refreshBackoffMs);
+        client.poll(0, time.milliseconds());
+        time.sleep(rebootstrapTriggerMs + 1);
+        List<ClientResponse> responses = client.poll(0, time.milliseconds());
+
+        // The in-flight request on the coordinator connection is aborted and the connection is closed
+        assertEquals(1, responses.size());
+        assertEquals(PRODUCE, responses.get(0).requestHeader().apiKey());
+        assertTrue(responses.get(0).wasDisconnected());
+        assertEquals(0, client.inFlightRequestCount());
+        assertTrue(client.connectionFailed(brokerNode));
+        assertTrue(client.connectionFailed(coordinatorNode));
     }
 
     private void checkSimpleRequestResponse(NetworkClient networkClient) {
@@ -526,7 +684,9 @@ public class NetworkClientTest {
         ByteBuffer buffer = selector.completedSendBuffers().get(0).buffer();
         RequestHeader header = parseHeader(buffer);
         assertEquals(ApiKeys.API_VERSIONS, header.apiKey());
-        assertEquals(5, header.apiVersion());
+        assertEquals(6, header.apiVersion());
+        assertEquals(3, header.headerVersion());
+        assertNotEquals(Uuid.ZERO_UUID, header.clientInstanceId());
 
         // prepare response
         ApiVersionCollection apiKeys = new ApiVersionCollection();
@@ -534,7 +694,7 @@ public class NetworkClientTest {
             .setApiKey(ApiKeys.API_VERSIONS.id)
             .setMinVersion((short) 0)
             .setMaxVersion((short) 2));
-        delayedApiVersionsResponse(0, (short) 0,
+        delayedApiVersionsResponse(0, ApiVersionsRequest.FALLBACK_VERSION,
             new ApiVersionsResponse(
                 new ApiVersionsResponseData()
                     .setErrorCode(Errors.UNSUPPORTED_VERSION.code())
@@ -598,10 +758,10 @@ public class NetworkClientTest {
         ByteBuffer buffer = selector.completedSendBuffers().get(0).buffer();
         RequestHeader header = parseHeader(buffer);
         assertEquals(ApiKeys.API_VERSIONS, header.apiKey());
-        assertEquals(5, header.apiVersion());
+        assertEquals(6, header.apiVersion());
 
         // prepare response
-        delayedApiVersionsResponse(0, (short) 0,
+        delayedApiVersionsResponse(0, ApiVersionsRequest.FALLBACK_VERSION,
             new ApiVersionsResponse(
                 new ApiVersionsResponseData()
                     .setErrorCode(Errors.UNSUPPORTED_VERSION.code())
@@ -630,10 +790,10 @@ public class NetworkClientTest {
         buffer = selector.completedSendBuffers().get(0).buffer();
         header = parseHeader(buffer);
         assertEquals(ApiKeys.API_VERSIONS, header.apiKey());
-        assertEquals(0, header.apiVersion());
+        assertEquals(ApiVersionsRequest.FALLBACK_VERSION, header.apiVersion());
 
         // prepare response
-        delayedApiVersionsResponse(1, (short) 0, defaultApiVersionsResponse());
+        delayedApiVersionsResponse(1, ApiVersionsRequest.FALLBACK_VERSION, defaultApiVersionsResponse());
 
         // handle completed receives
         client.poll(0, time.milliseconds());
@@ -1214,7 +1374,7 @@ public class NetworkClientTest {
         ClientTelemetrySender mockClientTelemetrySender = mock(ClientTelemetrySender.class);
         when(mockClientTelemetrySender.timeToNextUpdate(anyLong())).thenReturn(0L);
 
-        NetworkClient client = new NetworkClient(metadataUpdater, null, selector, "mock", Integer.MAX_VALUE,
+        NetworkClient client = new NetworkClient(metadataUpdater, null, selector, "mock", Uuid.randomUuid(), Integer.MAX_VALUE,
                 reconnectBackoffMsTest, reconnectBackoffMaxMsTest, 64 * 1024, 64 * 1024,
                 defaultRequestTimeoutMs, connectionSetupTimeoutMsTest, connectionSetupTimeoutMaxMsTest,
             time, false, new ApiVersions(), null, new LogContext(), mockHostResolver, mockClientTelemetrySender,
@@ -1275,7 +1435,7 @@ public class NetworkClientTest {
         ClientTelemetrySender mockClientTelemetrySender = mock(ClientTelemetrySender.class);
         when(mockClientTelemetrySender.timeToNextUpdate(anyLong())).thenReturn(0L);
 
-        NetworkClient client = new NetworkClient(metadataUpdater, null, selector, "mock", Integer.MAX_VALUE,
+        NetworkClient client = new NetworkClient(metadataUpdater, null, selector, "mock", Uuid.randomUuid(), Integer.MAX_VALUE,
                 reconnectBackoffMsTest, reconnectBackoffMaxMsTest, 64 * 1024, 64 * 1024,
                 defaultRequestTimeoutMs, connectionSetupTimeoutMsTest, connectionSetupTimeoutMaxMsTest,
             time, false, new ApiVersions(), null, new LogContext(), mockHostResolver, mockClientTelemetrySender,
@@ -1328,7 +1488,7 @@ public class NetworkClientTest {
         ClientTelemetrySender mockClientTelemetrySender = mock(ClientTelemetrySender.class);
         when(mockClientTelemetrySender.timeToNextUpdate(anyLong())).thenReturn(0L);
 
-        NetworkClient client = new NetworkClient(metadataUpdater, null, selector, "mock", Integer.MAX_VALUE,
+        NetworkClient client = new NetworkClient(metadataUpdater, null, selector, "mock", Uuid.randomUuid(), Integer.MAX_VALUE,
                 reconnectBackoffMsTest, reconnectBackoffMaxMsTest, 64 * 1024, 64 * 1024,
                 defaultRequestTimeoutMs, connectionSetupTimeoutMsTest, connectionSetupTimeoutMaxMsTest,
             time, false, new ApiVersions(), null, new LogContext(), mockHostResolver, mockClientTelemetrySender,
@@ -1437,7 +1597,7 @@ public class NetworkClientTest {
         ClientTelemetrySender mockClientTelemetrySender = mock(ClientTelemetrySender.class);
         when(mockClientTelemetrySender.timeToNextUpdate(anyLong())).thenReturn(0L);
 
-        NetworkClient client = new NetworkClient(metadataUpdater, null, selector, "mock", Integer.MAX_VALUE,
+        NetworkClient client = new NetworkClient(metadataUpdater, null, selector, "mock", Uuid.randomUuid(), Integer.MAX_VALUE,
             reconnectBackoffMsTest, reconnectBackoffMaxMsTest, 64 * 1024, 64 * 1024,
             defaultRequestTimeoutMs, connectionSetupTimeoutMsTest, connectionSetupTimeoutMaxMsTest,
             time, true, new ApiVersions(), null, new LogContext(), new DefaultHostResolver(), mockClientTelemetrySender,
@@ -1533,10 +1693,10 @@ public class NetworkClientTest {
         // disconnect detected after telemetrySender.maybeUpdate() already ran with the channel ready.
         MockSelector capturingSelector = new MockSelector(time) {
             @Override
-            public void connect(String id, InetSocketAddress address, int sendBufferSize, int receiveBufferSize)
-                    throws IOException {
+            public void connect(String id, InetSocketAddress address, int sendBufferSize, int receiveBufferSize,
+                                Uuid clientInstanceId) throws IOException {
                 connectAttempts.add(address);
-                super.connect(id, address, sendBufferSize, receiveBufferSize);
+                super.connect(id, address, sendBufferSize, receiveBufferSize, clientInstanceId);
             }
 
             @Override
@@ -1556,7 +1716,7 @@ public class NetworkClientTest {
         ManualMetadataUpdater updater = new ManualMetadataUpdater(Collections.singletonList(staleNode));
 
         NetworkClient testClient = new NetworkClient(
-                updater, null, capturingSelector, "test-client",
+                updater, null, capturingSelector, "test-client", Uuid.randomUuid(),
                 Integer.MAX_VALUE,
                 0L, 0L,   // reconnectBackoffMs = 0 for instant reconnect
                 64 * 1024, 64 * 1024,

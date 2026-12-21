@@ -148,7 +148,6 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-import static java.util.concurrent.TimeUnit.MICROSECONDS;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static org.apache.kafka.controller.QuorumController.ControllerOperationFlag.DOES_NOT_UPDATE_QUEUE_TIME;
@@ -175,18 +174,6 @@ import static org.apache.kafka.controller.QuorumController.ControllerOperationFl
  * the controller can fully initialize.
  */
 public final class QuorumController implements Controller {
-    /**
-     * The default maximum records that the controller will write in a single batch.
-     */
-    private static final int DEFAULT_MAX_RECORDS_PER_BATCH = 10000;
-
-    /**
-     * The maximum records any user-initiated operation is allowed to generate.
-     *
-     * For now, this is set to the maximum records in a single batch.
-     */
-    static final int MAX_RECORDS_PER_USER_OP = DEFAULT_MAX_RECORDS_PER_BATCH;
-
     /**
      * A builder class which creates the QuorumController.
      */
@@ -215,7 +202,7 @@ public final class QuorumController implements Controller {
         private SupportedConfigChecker supportedConfigChecker = SupportedConfigChecker.TRUE;
         private Map<String, Object> staticConfig = Map.of();
         private BootstrapMetadata bootstrapMetadata = null;
-        private int maxRecordsPerBatch = DEFAULT_MAX_RECORDS_PER_BATCH;
+        private int maxRecordsPerBatch;
         private long controllerPerformanceSamplePeriodMs = 60000L;
         private long controllerPerformanceAlwaysLogThresholdMs = 2000L;
         private DelegationTokenCache tokenCache;
@@ -319,7 +306,7 @@ public final class QuorumController implements Controller {
             return this;
         }
 
-        public Builder setMaxRecordsPerBatch(int maxRecordsPerBatch) {
+        public Builder setControllerMaxRecordsPerBatch(int maxRecordsPerBatch) {
             this.maxRecordsPerBatch = maxRecordsPerBatch;
             return this;
         }
@@ -401,6 +388,8 @@ public final class QuorumController implements Controller {
                 throw new IllegalStateException("You must specify a non-fatal fault handler.");
             } else if (fatalFaultHandler == null) {
                 throw new IllegalStateException("You must specify a fatal fault handler.");
+            } else if (maxRecordsPerBatch <= 0) {
+                throw new IllegalStateException("Max records per batch must be greater than zero");
             }
 
             if (threadNamePrefix == null) {
@@ -557,7 +546,7 @@ public final class QuorumController implements Controller {
         long endProcessingTime = time.nanoseconds();
         long deltaNs = endProcessingTime - startProcessingTimeNs;
         log.debug("Processed {} in {} us", name,
-            MICROSECONDS.convert(deltaNs, NANOSECONDS));
+            NANOSECONDS.toMicros(deltaNs));
         performanceMonitor.observeEvent(name, deltaNs);
         controllerMetrics.updateEventQueueProcessingTime(NANOSECONDS.toMillis(deltaNs));
     }
@@ -573,7 +562,7 @@ public final class QuorumController implements Controller {
             long deltaNs = endProcessingTime - startProcessingTimeNs.getAsLong();
             performanceMonitor.observeEvent(name, deltaNs);
             controllerMetrics.updateEventQueueProcessingTime(NANOSECONDS.toMillis(deltaNs));
-            deltaUs = OptionalLong.of(MICROSECONDS.convert(deltaNs, NANOSECONDS));
+            deltaUs = OptionalLong.of(NANOSECONDS.toMicros(deltaNs));
         } else {
             deltaUs = OptionalLong.empty();
         }
@@ -929,7 +918,7 @@ public final class QuorumController implements Controller {
                 while (true) {
                     numBatches++;
                     int endIndex = startIndex + maxRecordsPerBatch;
-                    if (endIndex > records.size()) {
+                    if (endIndex >= records.size()) {
                         long offset = appender.apply(records.subList(startIndex, records.size()));
                         if (log.isTraceEnabled()) {
                             log.trace("Appended {} record(s) in {} batch(es), ending with offset {}.",
@@ -1555,6 +1544,7 @@ public final class QuorumController implements Controller {
         this.clientQuotaControlManager = new ClientQuotaControlManager.Builder().
             setLogContext(logContext).
             setSnapshotRegistry(snapshotRegistry).
+            setMaxRecordsPerBatch(maxRecordsPerBatch).
             build();
         this.clusterSupportDescriber = new QuorumClusterFeatureSupportDescriber();
         this.queueAccessor = new PeriodicTaskControlManagerQueueAccessor();
@@ -1569,6 +1559,7 @@ public final class QuorumController implements Controller {
             setSnapshotRegistry(snapshotRegistry).
             setClusterFeatureSupportDescriber(clusterSupportDescriber).
             setKRaftVersionAccessor(new RaftClientKRaftVersionAccessor(raftClient)).
+            setMaxRecordsPerBatch(maxRecordsPerBatch).
             build();
         this.clusterControl = new ClusterControlManager.Builder().
             setLogContext(logContext).
@@ -1592,6 +1583,7 @@ public final class QuorumController implements Controller {
             setNodeId(nodeId).
             setFeatureControl(featureControl).
             setSupportedConfigChecker(supportedConfigChecker).
+            setMaxRecordsPerBatch(maxRecordsPerBatch).
             build();
         this.producerIdControlManager = new ProducerIdControlManager.Builder().
             setLogContext(logContext).
@@ -1604,6 +1596,7 @@ public final class QuorumController implements Controller {
             setDefaultReplicationFactor(defaultReplicationFactor).
             setDefaultNumPartitions(defaultNumPartitions).
             setMaxElectionsPerImbalance(ReplicationControlManager.MAX_ELECTIONS_PER_IMBALANCE).
+            setMaxRecordsPerBatch(maxRecordsPerBatch).
             setConfigurationControl(configurationControl).
             setClusterControl(clusterControl).
             setCreateTopicPolicy(createTopicPolicy).
@@ -1612,6 +1605,7 @@ public final class QuorumController implements Controller {
         this.scramControlManager = new ScramControlManager.Builder().
             setLogContext(logContext).
             setSnapshotRegistry(snapshotRegistry).
+            setMaxRecordsPerBatch(maxRecordsPerBatch).
             build();
         this.delegationTokenControlManager = new DelegationTokenControlManager.Builder().
             setLogContext(logContext).
@@ -1623,6 +1617,7 @@ public final class QuorumController implements Controller {
         this.aclControlManager = new AclControlManager.Builder().
             setLogContext(logContext).
             setSnapshotRegistry(snapshotRegistry).
+            setMaxRecordsPerBatch(maxRecordsPerBatch).
             build();
         this.raftClient = raftClient;
         this.bootstrapMetadata = bootstrapMetadata;

@@ -25,7 +25,6 @@ import org.apache.kafka.common.utils.Bytes;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.streams.FixedPartitionPartitioner;
 import org.apache.kafka.streams.KafkaStreams;
-import org.apache.kafka.streams.KafkaStreams.State;
 import org.apache.kafka.streams.KeyQueryMetadata;
 import org.apache.kafka.streams.KeyValue;
 import org.apache.kafka.streams.StoreQueryParameters;
@@ -37,9 +36,6 @@ import org.apache.kafka.streams.integration.utils.IntegrationTestUtils;
 import org.apache.kafka.streams.kstream.Consumed;
 import org.apache.kafka.streams.kstream.Materialized;
 import org.apache.kafka.streams.processor.StreamPartitioner;
-import org.apache.kafka.streams.processor.internals.namedtopology.KafkaStreamsNamedTopologyWrapper;
-import org.apache.kafka.streams.processor.internals.namedtopology.NamedTopologyBuilder;
-import org.apache.kafka.streams.processor.internals.namedtopology.NamedTopologyStoreQueryParameters;
 import org.apache.kafka.streams.state.KeyValueStore;
 import org.apache.kafka.streams.state.QueryableStoreType;
 import org.apache.kafka.streams.state.ReadOnlyKeyValueStore;
@@ -47,7 +43,6 @@ import org.apache.kafka.test.StreamsTestUtils;
 import org.apache.kafka.test.TestCondition;
 import org.apache.kafka.test.TestUtils;
 
-import org.hamcrest.Matcher;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -79,16 +74,10 @@ import static org.apache.kafka.streams.integration.utils.IntegrationTestUtils.ge
 import static org.apache.kafka.streams.integration.utils.IntegrationTestUtils.startApplicationAndWaitUntilRunning;
 import static org.apache.kafka.streams.state.QueryableStoreTypes.keyValueStore;
 import static org.apache.kafka.streams.utils.TestUtils.safeUniqueTestName;
-import static org.apache.kafka.streams.utils.TestUtils.waitForApplicationState;
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.anyOf;
-import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.greaterThan;
-import static org.hamcrest.Matchers.is;
-import static org.hamcrest.Matchers.notNullValue;
-import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 @Timeout(600)
@@ -153,7 +142,7 @@ public class StoreQueryIntegrationTest {
         produceValueRange(key, 0, batch1NumMessages);
 
         // Assert that all messages in the first batch were processed in a timely manner
-        assertThat(semaphore.tryAcquire(batch1NumMessages, 60, TimeUnit.SECONDS), is(equalTo(true)));
+        assertTrue(semaphore.tryAcquire(batch1NumMessages, 60, TimeUnit.SECONDS));
         until(() -> {
 
             final KeyQueryMetadata keyQueryMetadata = kafkaStreams1.queryMetadataForKey(TABLE_NAME, key, new FixedPartitionPartitioner<>(0));
@@ -166,11 +155,11 @@ public class StoreQueryIntegrationTest {
 
             try {
                 if (kafkaStreams1IsActive) {
-                    assertThat(store1.get(key), is(notNullValue()));
-                    assertThat(store2.get(key), is(nullValue()));
+                    assertNotNull(store1.get(key));
+                    assertNull(store2.get(key));
                 } else {
-                    assertThat(store1.get(key), is(nullValue()));
-                    assertThat(store2.get(key), is(notNullValue()));
+                    assertNull(store1.get(key));
+                    assertNotNull(store2.get(key));
                 }
                 return true;
             } catch (final InvalidStateStoreException exception) {
@@ -201,7 +190,7 @@ public class StoreQueryIntegrationTest {
         produceValueRange(key, 0, batch1NumMessages);
 
         // Assert that all messages in the first batch were processed in a timely manner
-        assertThat(semaphore.tryAcquire(batch1NumMessages, 60, TimeUnit.SECONDS), is(equalTo(true)));
+        assertTrue(semaphore.tryAcquire(batch1NumMessages, 60, TimeUnit.SECONDS));
         until(() -> {
             final KeyQueryMetadata keyQueryMetadata = kafkaStreams1
                     .queryMetadataForKey(TABLE_NAME, key, new FixedPartitionPartitioner<>(0));
@@ -225,11 +214,11 @@ public class StoreQueryIntegrationTest {
             }
 
             if (kafkaStreams1IsActive) {
-                assertThat(store1, is(notNullValue()));
-                assertThat(store2, is(nullValue()));
+                assertNotNull(store1);
+                assertNull(store2);
             } else {
-                assertThat(store2, is(notNullValue()));
-                assertThat(store1, is(nullValue()));
+                assertNotNull(store2);
+                assertNull(store1);
             }
 
             final StoreQueryParameters<ReadOnlyKeyValueStore<Integer, Integer>> storeQueryParam2 =
@@ -241,23 +230,17 @@ public class StoreQueryIntegrationTest {
                 // If kafkaStreams1 is active for keyPartition, kafkaStreams2 would be active for keyDontBelongPartition
                 // So, in that case, store3 would be null and the store4 would not return the value for key as wrong partition was requested
                 if (kafkaStreams1IsActive) {
-                    assertThat(store1.get(key), is(notNullValue()));
-                    assertThat(getStore(kafkaStreams2, storeQueryParam2).get(key), is(nullValue()));
+                    assertNotNull(store1.get(key));
+                    assertNull(getStore(kafkaStreams2, storeQueryParam2).get(key));
                     final InvalidStateStoreException exception =
                         assertThrows(InvalidStateStoreException.class, () -> getStore(kafkaStreams1, storeQueryParam2).get(key));
-                    assertThat(
-                        exception.getMessage(),
-                        containsString("The specified partition 1 for store source-table does not exist.")
-                    );
+                    assertTrue(exception.getMessage().contains("The specified partition 1 for store source-table does not exist."));
                 } else {
-                    assertThat(store2.get(key), is(notNullValue()));
-                    assertThat(getStore(kafkaStreams1, storeQueryParam2).get(key), is(nullValue()));
+                    assertNotNull(store2.get(key));
+                    assertNull(getStore(kafkaStreams1, storeQueryParam2).get(key));
                     final InvalidStateStoreException exception =
                         assertThrows(InvalidStateStoreException.class, () -> getStore(kafkaStreams2, storeQueryParam2).get(key));
-                    assertThat(
-                        exception.getMessage(),
-                        containsString("The specified partition 1 for store source-table does not exist.")
-                    );
+                    assertTrue(exception.getMessage().contains("The specified partition 1 for store source-table does not exist."));
                 }
                 return true;
             } catch (final InvalidStateStoreException exception) {
@@ -287,7 +270,7 @@ public class StoreQueryIntegrationTest {
         produceValueRange(key, 0, batch1NumMessages);
 
         // Assert that all messages in the first batch were processed in a timely manner
-        assertThat(semaphore.tryAcquire(batch1NumMessages, 60, TimeUnit.SECONDS), is(equalTo(true)));
+        assertTrue(semaphore.tryAcquire(batch1NumMessages, 60, TimeUnit.SECONDS));
 
         final QueryableStoreType<ReadOnlyKeyValueStore<Integer, Integer>> queryableStoreType = keyValueStore();
 
@@ -321,7 +304,7 @@ public class StoreQueryIntegrationTest {
         produceValueRange(key, 0, batch1NumMessages);
 
         // Assert that all messages in the first batch were processed in a timely manner
-        assertThat(semaphore.tryAcquire(batch1NumMessages, 60, TimeUnit.SECONDS), is(equalTo(true)));
+        assertTrue(semaphore.tryAcquire(batch1NumMessages, 60, TimeUnit.SECONDS));
         final KeyQueryMetadata keyQueryMetadata = kafkaStreams1
                 .queryMetadataForKey(TABLE_NAME, key, new FixedPartitionPartitioner<>(0));
 
@@ -354,8 +337,8 @@ public class StoreQueryIntegrationTest {
         final ReadOnlyKeyValueStore<Integer, Integer> store4 = getStore(kafkaStreams2, otherParam);
 
         // Assert that
-        assertThat(store3.get(key), is(nullValue()));
-        assertThat(store4.get(key), is(nullValue()));
+        assertNull(store3.get(key));
+        assertNull(store4.get(key));
     }
 
     @ParameterizedTest
@@ -381,13 +364,13 @@ public class StoreQueryIntegrationTest {
 
         startApplicationAndWaitUntilRunning(kafkaStreamsList, Duration.ofSeconds(60));
 
-        assertThat(kafkaStreams1.metadataForLocalThreads().size(), greaterThan(1));
-        assertThat(kafkaStreams2.metadataForLocalThreads().size(), greaterThan(1));
+        assertTrue(kafkaStreams1.metadataForLocalThreads().size() > 1);
+        assertTrue(kafkaStreams2.metadataForLocalThreads().size() > 1);
 
         produceValueRange(key, 0, batch1NumMessages);
 
         // Assert that all messages in the first batch were processed in a timely manner
-        assertThat(semaphore.tryAcquire(batch1NumMessages, 60, TimeUnit.SECONDS), is(equalTo(true)));
+        assertTrue(semaphore.tryAcquire(batch1NumMessages, 60, TimeUnit.SECONDS));
         final KeyQueryMetadata keyQueryMetadata = kafkaStreams1.queryMetadataForKey(TABLE_NAME, key, new IntegerSerializer());
 
         //key belongs to this partition
@@ -419,81 +402,8 @@ public class StoreQueryIntegrationTest {
         final ReadOnlyKeyValueStore<Integer, Integer> store4 = getStore(kafkaStreams2, otherParam);
 
         // Assert that
-        assertThat(store3.get(key), is(nullValue()));
-        assertThat(store4.get(key), is(nullValue()));
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    @SuppressWarnings("deprecation")
-    public void shouldQuerySpecificStalePartitionStoresMultiStreamThreadsNamedTopology(final boolean withHeaders) throws Exception {
-        final int batch1NumMessages = 100;
-        final int key = 1;
-        final Semaphore semaphore = new Semaphore(0);
-        final int numStreamThreads = 2;
-
-        final Properties streamsConfiguration1 = streamsConfiguration(withHeaders);
-        streamsConfiguration1.put(StreamsConfig.NUM_STREAM_THREADS_CONFIG, numStreamThreads);
-
-        final Properties streamsConfiguration2 = streamsConfiguration(withHeaders);
-        streamsConfiguration2.put(StreamsConfig.NUM_STREAM_THREADS_CONFIG, numStreamThreads);
-
-        final String topologyA = "topology-A";
-
-        final KafkaStreamsNamedTopologyWrapper kafkaStreams1 = createNamedTopologyKafkaStreams(streamsConfiguration1);
-        final KafkaStreamsNamedTopologyWrapper kafkaStreams2 = createNamedTopologyKafkaStreams(streamsConfiguration2);
-        final List<KafkaStreams> kafkaStreamsList = Arrays.asList(kafkaStreams1, kafkaStreams2);
-
-        final NamedTopologyBuilder builder1A = kafkaStreams1.newNamedTopologyBuilder(topologyA, streamsConfiguration1);
-        getStreamsBuilderWithTopology(builder1A, semaphore);
-
-        final NamedTopologyBuilder builder2A = kafkaStreams2.newNamedTopologyBuilder(topologyA, streamsConfiguration2);
-        getStreamsBuilderWithTopology(builder2A, semaphore);
-
-        kafkaStreams1.start(builder1A.build());
-        kafkaStreams2.start(builder2A.build());
-        waitForApplicationState(kafkaStreamsList, State.RUNNING, Duration.ofSeconds(60));
-
-        assertThat(kafkaStreams1.metadataForLocalThreads().size(), greaterThan(1));
-        assertThat(kafkaStreams2.metadataForLocalThreads().size(), greaterThan(1));
-
-        produceValueRange(key, 0, batch1NumMessages);
-
-        // Assert that all messages in the first batch were processed in a timely manner
-        assertThat(semaphore.tryAcquire(batch1NumMessages, 60, TimeUnit.SECONDS), is(equalTo(true)));
-        final KeyQueryMetadata keyQueryMetadata = kafkaStreams1.queryMetadataForKey(TABLE_NAME, key, new IntegerSerializer(), topologyA);
-
-        //key belongs to this partition
-        final int keyPartition = keyQueryMetadata.partition();
-
-        //key doesn't belongs to this partition
-        final int keyDontBelongPartition = (keyPartition == 0) ? 1 : 0;
-        final QueryableStoreType<ReadOnlyKeyValueStore<Integer, Integer>> queryableStoreType = keyValueStore();
-
-        // Assert that both active and standby are able to query for a key
-        final NamedTopologyStoreQueryParameters<ReadOnlyKeyValueStore<Integer, Integer>> param = NamedTopologyStoreQueryParameters
-            .fromNamedTopologyAndStoreNameAndType(topologyA, TABLE_NAME, queryableStoreType)
-            .enableStaleStores()
-            .withPartition(keyPartition);
-        TestUtils.waitForCondition(() -> {
-            final ReadOnlyKeyValueStore<Integer, Integer> store1 = getStore(kafkaStreams1, param);
-            return store1.get(key) != null;
-        }, "store1 cannot find results for key");
-        TestUtils.waitForCondition(() -> {
-            final ReadOnlyKeyValueStore<Integer, Integer> store2 = getStore(kafkaStreams2, param);
-            return store2.get(key) != null;
-        }, "store2 cannot find results for key");
-
-        final NamedTopologyStoreQueryParameters<ReadOnlyKeyValueStore<Integer, Integer>> otherParam = NamedTopologyStoreQueryParameters
-            .fromNamedTopologyAndStoreNameAndType(topologyA, TABLE_NAME, queryableStoreType)
-            .enableStaleStores()
-            .withPartition(keyDontBelongPartition);
-        final ReadOnlyKeyValueStore<Integer, Integer> store3 = getStore(kafkaStreams1, otherParam);
-        final ReadOnlyKeyValueStore<Integer, Integer> store4 = getStore(kafkaStreams2, otherParam);
-
-        // Assert that
-        assertThat(store3.get(key), is(nullValue()));
-        assertThat(store4.get(key), is(nullValue()));
+        assertNull(store3.get(key));
+        assertNull(store4.get(key));
     }
 
     @ParameterizedTest
@@ -516,7 +426,7 @@ public class StoreQueryIntegrationTest {
         startApplicationAndWaitUntilRunning(singletonList(kafkaStreams1), Duration.ofSeconds(60));
         //Add thread
         final Optional<String> streamThread = kafkaStreams1.addStreamThread();
-        assertThat(streamThread.isPresent(), is(true));
+        assertTrue(streamThread.isPresent());
         until(() -> kafkaStreams1.state().isRunningOrRebalancing());
 
         produceValueRange(key, 0, batch1NumMessages);
@@ -524,7 +434,7 @@ public class StoreQueryIntegrationTest {
         produceValueRange(key3, 0, batch1NumMessages);
 
         // Assert that all messages in the batches were processed in a timely manner
-        assertThat(semaphore.tryAcquire(3 * batch1NumMessages, 60, TimeUnit.SECONDS), is(equalTo(true)));
+        assertTrue(semaphore.tryAcquire(3 * batch1NumMessages, 60, TimeUnit.SECONDS));
 
         until(() -> KafkaStreams.State.RUNNING.equals(kafkaStreams1.state()));
         until(() -> {
@@ -532,9 +442,9 @@ public class StoreQueryIntegrationTest {
             final ReadOnlyKeyValueStore<Integer, Integer> store1 = getStore(TABLE_NAME, kafkaStreams1, queryableStoreType);
 
             try {
-                assertThat(store1.get(key), is(notNullValue()));
-                assertThat(store1.get(key2), is(notNullValue()));
-                assertThat(store1.get(key3), is(notNullValue()));
+                assertNotNull(store1.get(key));
+                assertNotNull(store1.get(key2));
+                assertNotNull(store1.get(key3));
                 return true;
             } catch (final InvalidStateStoreException exception) {
                 verifyRetriableException(exception);
@@ -544,7 +454,7 @@ public class StoreQueryIntegrationTest {
         });
 
         final Optional<String> removedThreadName = kafkaStreams1.removeStreamThread();
-        assertThat(removedThreadName.isPresent(), is(true));
+        assertTrue(removedThreadName.isPresent());
         until(() -> kafkaStreams1.state().isRunningOrRebalancing());
 
         until(() -> KafkaStreams.State.RUNNING.equals(kafkaStreams1.state()));
@@ -553,9 +463,9 @@ public class StoreQueryIntegrationTest {
             final ReadOnlyKeyValueStore<Integer, Integer> store1 = getStore(TABLE_NAME, kafkaStreams1, queryableStoreType);
 
             try {
-                assertThat(store1.get(key), is(notNullValue()));
-                assertThat(store1.get(key2), is(notNullValue()));
-                assertThat(store1.get(key3), is(notNullValue()));
+                assertNotNull(store1.get(key));
+                assertNotNull(store1.get(key2));
+                assertNotNull(store1.get(key3));
                 return true;
             } catch (final InvalidStateStoreException exception) {
                 verifyRetriableException(exception);
@@ -594,34 +504,26 @@ public class StoreQueryIntegrationTest {
         startApplicationAndWaitUntilRunning(Collections.singletonList(kafkaStreams1), Duration.ofSeconds(60));
         produceValueRange(key, 0, batch1NumMessages);
 
-        assertThat(semaphore.tryAcquire(batch1NumMessages, 60, TimeUnit.SECONDS), is(equalTo(true)));
+        assertTrue(semaphore.tryAcquire(batch1NumMessages, 60, TimeUnit.SECONDS));
 
         assertThrows(IllegalArgumentException.class, () -> kafkaStreams1.queryMetadataForKey(TABLE_NAME, key, new BroadcastingPartitioner()));
     }
 
 
-    private Matcher<String> retriableException() {
-        return is(
-            anyOf(
-                containsString("Cannot get state store source-table because the stream thread is PARTITIONS_ASSIGNED, not RUNNING"),
-                containsString("The state store, source-table, may have migrated to another instance"),
-                containsString("Cannot get state store source-table because the stream thread is STARTING, not RUNNING"),
-                containsString("The specified partition 1 for store source-table does not exist.")
-            )
-        );
-    }
-
     private void verifyRetriableException(final Exception exception) {
-        assertThat(
-            "Unexpected exception thrown while getting the value from store.",
-            exception.getMessage(),
-            retriableException()
+        final String message = exception.getMessage();
+        assertTrue(
+            message.contains("Cannot get state store source-table because the stream thread is PARTITIONS_ASSIGNED, not RUNNING")
+                || message.contains("The state store, source-table, may have migrated to another instance")
+                || message.contains("Cannot get state store source-table because the stream thread is STARTING, not RUNNING")
+                || message.contains("The specified partition 1 for store source-table does not exist."),
+            "Unexpected exception thrown while getting the value from store."
         );
     }
 
     private static void until(final TestCondition condition) {
         boolean success = false;
-        final long deadline = System.currentTimeMillis() + IntegrationTestUtils.DEFAULT_TIMEOUT;
+        final long deadline = System.currentTimeMillis() + IntegrationTestUtils.DEFAULT_TIMEOUT_MS;
         boolean deadlineExceeded = System.currentTimeMillis() >= deadline;
         while (!success && !deadlineExceeded) {
             try {
@@ -649,13 +551,6 @@ public class StoreQueryIntegrationTest {
 
     private KafkaStreams createKafkaStreams(final StreamsBuilder builder, final Properties config) {
         final KafkaStreams streams = new KafkaStreams(builder.build(config), config);
-        streamsToCleanup.add(streams);
-        return streams;
-    }
-
-    @SuppressWarnings("deprecation")
-    private KafkaStreamsNamedTopologyWrapper createNamedTopologyKafkaStreams(final Properties config) {
-        final KafkaStreamsNamedTopologyWrapper streams = new KafkaStreamsNamedTopologyWrapper(config);
         streamsToCleanup.add(streams);
         return streams;
     }

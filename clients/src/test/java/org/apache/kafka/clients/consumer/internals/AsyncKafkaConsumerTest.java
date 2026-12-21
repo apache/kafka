@@ -30,14 +30,18 @@ import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.consumer.OffsetAndTimestamp;
 import org.apache.kafka.clients.consumer.OffsetCommitCallback;
+import org.apache.kafka.clients.consumer.RebalanceConsumer;
+import org.apache.kafka.clients.consumer.RebalanceListener;
 import org.apache.kafka.clients.consumer.SubscriptionPattern;
 import org.apache.kafka.clients.consumer.internals.events.ApplicationEvent;
 import org.apache.kafka.clients.consumer.internals.events.ApplicationEventHandler;
+import org.apache.kafka.clients.consumer.internals.events.ApplicationEventProcessor;
 import org.apache.kafka.clients.consumer.internals.events.ApplyAssignmentEvent;
 import org.apache.kafka.clients.consumer.internals.events.AssignmentChangeEvent;
 import org.apache.kafka.clients.consumer.internals.events.AsyncCommitEvent;
 import org.apache.kafka.clients.consumer.internals.events.AsyncPollEvent;
 import org.apache.kafka.clients.consumer.internals.events.BackgroundEvent;
+import org.apache.kafka.clients.consumer.internals.events.BackgroundEventHandler;
 import org.apache.kafka.clients.consumer.internals.events.CommitEvent;
 import org.apache.kafka.clients.consumer.internals.events.CommitOnCloseEvent;
 import org.apache.kafka.clients.consumer.internals.events.CompletableApplicationEvent;
@@ -54,6 +58,7 @@ import org.apache.kafka.clients.consumer.internals.events.PartitionsAssignedEven
 import org.apache.kafka.clients.consumer.internals.events.PartitionsRemovedEvent;
 import org.apache.kafka.clients.consumer.internals.events.PausePartitionsEvent;
 import org.apache.kafka.clients.consumer.internals.events.ResetOffsetEvent;
+import org.apache.kafka.clients.consumer.internals.events.ResetPollTimerEvent;
 import org.apache.kafka.clients.consumer.internals.events.SeekUnvalidatedEvent;
 import org.apache.kafka.clients.consumer.internals.events.StreamsOnTasksAssignedCallbackCompletedEvent;
 import org.apache.kafka.clients.consumer.internals.events.StreamsTasksAssignedEvent;
@@ -157,6 +162,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.atLeastOnce;
@@ -258,7 +265,27 @@ public class AsyncKafkaConsumerTest {
         FetchBuffer fetchBuffer,
         ConsumerInterceptors<String, String> interceptors,
         ConsumerRebalanceListenerInvoker rebalanceListenerInvoker,
-        SubscriptionState subscriptions) {
+        ConsumerSubscriptionState subscriptions) {
+        return newConsumer(fetchBuffer, interceptors, rebalanceListenerInvoker, subscriptions, "group-id");
+    }
+
+    private AsyncKafkaConsumer<String, String> newConsumer(
+        FetchBuffer fetchBuffer,
+        ConsumerInterceptors<String, String> interceptors,
+        ConsumerRebalanceListenerInvoker rebalanceListenerInvoker,
+        ConsumerSubscriptionState subscriptions,
+        String groupId) {
+        return newConsumer(fetchBuffer, interceptors, rebalanceListenerInvoker, subscriptions, groupId, false);
+    }
+
+    private AsyncKafkaConsumer<String, String> newConsumer(
+        FetchBuffer fetchBuffer,
+        ConsumerInterceptors<String, String> interceptors,
+        ConsumerRebalanceListenerInvoker rebalanceListenerInvoker,
+        ConsumerSubscriptionState subscriptions,
+        String groupId,
+        boolean autoCommitEnabled) {
+        long retryBackoffMs = 100L;
         int requestTimeoutMs = 30000;
         int defaultApiTimeoutMs = 1000;
         return new AsyncKafkaConsumer<>(
@@ -278,11 +305,11 @@ public class AsyncKafkaConsumerTest {
             metrics,
             subscriptions,
             metadata,
-            100L,
+            retryBackoffMs,
             requestTimeoutMs,
             defaultApiTimeoutMs,
-            "group-id",
-            false,
+            groupId,
+            autoCommitEnabled,
             new PositionsValidator(new LogContext(), time, subscriptions, metadata));
     }
 
@@ -484,7 +511,7 @@ public class AsyncKafkaConsumerTest {
     @Test
     public void testWakeupWhileWaitingOnReconciliationCheck() {
         FetchBuffer fetchBuffer = mock(FetchBuffer.class);
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
         consumer = newConsumer(fetchBuffer, mock(ConsumerInterceptors.class),
             mock(ConsumerRebalanceListenerInvoker.class), subscriptions);
 
@@ -518,7 +545,7 @@ public class AsyncKafkaConsumerTest {
     @Test
     public void testInflightPollResubmittedAfterCompletionWithEmptyBuffer() {
         FetchBuffer fetchBuffer = mock(FetchBuffer.class);
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.EARLIEST);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.EARLIEST);
         consumer = newConsumer(fetchBuffer, mock(ConsumerInterceptors.class),
             mock(ConsumerRebalanceListenerInvoker.class), subscriptions);
 
@@ -558,6 +585,8 @@ public class AsyncKafkaConsumerTest {
 
         // A fresh poll event on each of the two passes; the bug submits only one (the second pass is starved).
         verify(applicationEventHandler, times(2)).add(isA(AsyncPollEvent.class));
+        // Each new poll event resets the poll timer, so the empty-buffer path needs no separate reset event.
+        verify(applicationEventHandler, never()).add(isA(ResetPollTimerEvent.class));
     }
 
     /**
@@ -598,7 +627,7 @@ public class AsyncKafkaConsumerTest {
     @Test
     public void testBufferedRecordsReturnedWithoutResubmittingPollEvent() {
         FetchBuffer fetchBuffer = mock(FetchBuffer.class);
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.EARLIEST);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.EARLIEST);
         consumer = newConsumer(fetchBuffer, new ConsumerInterceptors<>(Collections.emptyList(), metrics),
             mock(ConsumerRebalanceListenerInvoker.class), subscriptions);
         final TopicPartition tp = new TopicPartition("topic1", 0);
@@ -630,6 +659,213 @@ public class AsyncKafkaConsumerTest {
         verify(applicationEventHandler, times(1)).add(isA(AsyncPollEvent.class));
     }
 
+    /**
+     * When {@link AsyncKafkaConsumer#poll(Duration)} keeps a completed poll event because it filled the fetch buffer,
+     * no new {@link AsyncPollEvent} tells the background thread about the call. A {@link ResetPollTimerEvent} must
+     * be submitted instead (if the consumer has a group), otherwise the poll timer is not reset and the member leaves
+     * the group although the application keeps polling within {@code max.poll.interval.ms}. Polls that only reuse an
+     * {@link AsyncPollEvent} that is still in flight must not submit a {@link ResetPollTimerEvent}.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testPollResetsPollTimerWhenCompletedPollEventIsKept(boolean withGroupId) {
+        FetchBuffer fetchBuffer = mock(FetchBuffer.class);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.EARLIEST);
+        consumer = newConsumer(fetchBuffer, new ConsumerInterceptors<>(Collections.emptyList(), metrics),
+            mock(ConsumerRebalanceListenerInvoker.class), subscriptions, withGroupId ? "group-id" : null);
+        final TopicPartition tp = new TopicPartition("topic1", 0);
+        subscriptions.assignFromUser(singleton(tp));
+        subscriptions.seek(tp, 0);
+
+        // Leave the poll events in flight (incomplete) until the test completes them.
+        final List<AsyncPollEvent> pollEvents = new ArrayList<>();
+        final List<ResetPollTimerEvent> resetEvents = new ArrayList<>();
+        doAnswer(invocation -> pollEvents.add(invocation.getArgument(0)))
+            .when(applicationEventHandler).add(isA(AsyncPollEvent.class));
+        doAnswer(invocation -> resetEvents.add(invocation.getArgument(0)))
+            .when(applicationEventHandler).add(isA(ResetPollTimerEvent.class));
+        doReturn(Fetch.empty()).when(fetchCollector).collectFetch(any(FetchBuffer.class));
+
+        // The first poll submits a poll event, which is the one that resets the poll timer in the background.
+        consumer.poll(Duration.ZERO);
+        assertEquals(1, pollEvents.size());
+        assertEquals(0, resetEvents.size());
+
+        // The poll event completes and its fetch filled the buffer with records.
+        pollEvents.get(0).markValidatePositionsComplete();
+        pollEvents.get(0).completeSuccessfully();
+        doReturn(false).when(fetchBuffer).isEmpty();
+        doReturn(Fetch.forPartition(tp, List.of(new ConsumerRecord<>("topic1", 0, 2, "key", "value")), true,
+            new OffsetAndMetadata(3, Optional.of(0), ""))).when(fetchCollector).collectFetch(any(FetchBuffer.class));
+
+        // The next poll returns the buffered records and keeps the completed event, so it submits no new poll
+        // event. The poll timer must still be reset, with the time of this poll() call.
+        time.sleep(5000);
+        assertEquals(1, consumer.poll(Duration.ZERO).count());
+        assertEquals(1, pollEvents.size());
+        if (withGroupId) {
+            assertEquals(1, resetEvents.size());
+            assertEquals(time.milliseconds(), resetEvents.get(0).pollTimeMs());
+        } else {
+            assertEquals(0, resetEvents.size());
+        }
+
+        // The kept event was cleared, so the next poll submits a new poll event, which is left in flight.
+        // While it is, further polls submit neither a poll event nor a reset event.
+        time.sleep(1);
+        consumer.poll(Duration.ZERO);
+        assertEquals(2, pollEvents.size());
+        assertEquals(withGroupId ? 1 : 0, resetEvents.size());
+        for (int i = 0; i < 100; i++) {
+            time.sleep(1);
+            consumer.poll(Duration.ZERO);
+        }
+        assertEquals(2, pollEvents.size());
+        assertEquals(withGroupId ? 1 : 0, resetEvents.size());
+    }
+
+    /**
+     * Same scenario as above, but with the real poll timer of a {@link ConsumerHeartbeatRequestManager} and a real
+     * {@link ApplicationEventProcessor} standing in for the background thread. The application polls every 7 s,
+     * which is below {@code max.poll.interval.ms} (10 s), while the second {@code poll()} keeps the completed poll
+     * event. The heartbeat manager must not see the poll timer expire at 11 s, and still must when the application
+     * stops polling.
+     */
+    @Test
+    public void testPollTimerDoesNotExpireWhenPollKeepsCompletedPollEvent() {
+        final int maxPollIntervalMs = 10_000;
+        FetchBuffer fetchBuffer = mock(FetchBuffer.class);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.EARLIEST);
+        // A group member with an assignment from the group coordinator and auto-commit enabled, as in the reproduction.
+        consumer = newConsumer(fetchBuffer, new ConsumerInterceptors<>(Collections.emptyList(), metrics),
+            mock(ConsumerRebalanceListenerInvoker.class), subscriptions, "group-id", true);
+        final TopicPartition tp = new TopicPartition("topic1", 0);
+        subscriptions.subscribe(singleton(tp.topic()));
+        subscriptions.assignFromSubscribed(singleton(tp));
+        subscriptions.seek(tp, 0);
+
+        // Background thread: real heartbeat manager (so a real poll timer) and event processor, mocked everything else.
+        final Properties props = requiredConsumerConfig();
+        props.put(ConsumerConfig.GROUP_ID_CONFIG, "group-id");
+        props.put(ConsumerConfig.MAX_POLL_INTERVAL_MS_CONFIG, maxPollIntervalMs);
+        final ConsumerMembershipManager membershipManager = mock(ConsumerMembershipManager.class);
+        when(membershipManager.groupInstanceId()).thenReturn(Optional.empty());
+        when(membershipManager.serverAssignor()).thenReturn(Optional.empty());
+        when(membershipManager.rackId()).thenReturn(Optional.empty());
+        when(membershipManager.currentAssignment()).thenReturn(AbstractMembershipManager.LocalAssignment.NONE);
+        final CoordinatorRequestManager coordinatorRequestManager = mock(CoordinatorRequestManager.class);
+        when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(mock(Node.class)));
+        final ConsumerHeartbeatRequestManager heartbeatRequestManager = new ConsumerHeartbeatRequestManager(
+            new LogContext(), time, new ConsumerConfig(props), coordinatorRequestManager, subscriptions,
+            membershipManager, mock(BackgroundEventHandler.class), metrics);
+        final OffsetsRequestManager offsetsRequestManager = mock(OffsetsRequestManager.class);
+        final FetchRequestManager fetchRequestManager = mock(FetchRequestManager.class);
+        final CommitRequestManager commitRequestManager = mock(CommitRequestManager.class);
+        doReturn(CompletableFuture.completedFuture(null)).when(offsetsRequestManager).updateFetchPositions(anyLong());
+        doReturn(CompletableFuture.completedFuture(null)).when(fetchRequestManager).createFetchRequests();
+        final ApplicationEventProcessor processor = new ApplicationEventProcessor(
+            new LogContext(),
+            new RequestManagers(new LogContext(), offsetsRequestManager, mock(TopicMetadataRequestManager.class),
+                fetchRequestManager, Optional.of(coordinatorRequestManager), Optional.of(commitRequestManager),
+                Optional.of(heartbeatRequestManager), Optional.of(membershipManager), Optional.empty(),
+                Optional.empty(), Optional.empty()),
+            metadata,
+            subscriptions);
+
+        // The background thread processes the events submitted by the application thread after poll() returned.
+        final List<ApplicationEvent> submittedEvents = new ArrayList<>();
+        doAnswer(invocation -> submittedEvents.add(invocation.getArgument(0)))
+            .when(applicationEventHandler).add(isA(AsyncPollEvent.class));
+        doAnswer(invocation -> submittedEvents.add(invocation.getArgument(0)))
+            .when(applicationEventHandler).add(isA(ResetPollTimerEvent.class));
+        final Runnable runBackgroundThread = () -> {
+            submittedEvents.forEach(processor::process);
+            submittedEvents.clear();
+        };
+        doReturn(Fetch.empty()).when(fetchCollector).collectFetch(any(FetchBuffer.class));
+
+        // t=0: the first poll submits a poll event, which resets the poll timer and completes in the background.
+        consumer.poll(Duration.ZERO);
+        assertEquals(1, submittedEvents.size());
+        assertInstanceOf(AsyncPollEvent.class, submittedEvents.get(0));
+        runBackgroundThread.run();
+        doReturn(false).when(fetchBuffer).isEmpty();
+        doReturn(Fetch.forPartition(tp, List.of(new ConsumerRecord<>("topic1", 0, 2, "key", "value")), true,
+            new OffsetAndMetadata(3, Optional.of(0), ""))).when(fetchCollector).collectFetch(any(FetchBuffer.class));
+
+        // t=7s: the second poll keeps the completed poll event and returns the buffered records.
+        time.sleep(7000);
+        assertEquals(1, consumer.poll(Duration.ZERO).count());
+        assertEquals(1, submittedEvents.size());
+        assertInstanceOf(ResetPollTimerEvent.class, submittedEvents.get(0));
+        runBackgroundThread.run();
+        // The second poll also runs the auto-commit check, so a due auto-commit is not delayed either.
+        verify(commitRequestManager).updateTimerAndMaybeCommit(time.milliseconds());
+
+        // t=11s: the application last polled 4 s ago, so the poll timer must not have expired (it did at 10 s without
+        // the reset on the second poll).
+        time.sleep(4000);
+        heartbeatRequestManager.poll(time.milliseconds());
+        verify(membershipManager, never()).transitionToSendingLeaveGroup(anyBoolean());
+
+        // The timer was last reset at t=7s, so it expires at t=17s and not before.
+        time.sleep(5999);
+        heartbeatRequestManager.poll(time.milliseconds());
+        verify(membershipManager, never()).transitionToSendingLeaveGroup(anyBoolean());
+        time.sleep(1);
+        heartbeatRequestManager.poll(time.milliseconds());
+        verify(membershipManager).transitionToSendingLeaveGroup(true);
+    }
+
+    /**
+     * The completed poll event can also be kept on a later pass of the same {@code poll()} call, when the event
+     * completes while the application thread waits for the fetch buffer. The poll timer reset then carries the time of
+     * that pass.
+     */
+    @Test
+    public void testPollResetsPollTimerWhenCompletedPollEventIsKeptOnLaterPass() {
+        FetchBuffer fetchBuffer = mock(FetchBuffer.class);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.EARLIEST);
+        consumer = newConsumer(fetchBuffer, new ConsumerInterceptors<>(Collections.emptyList(), metrics),
+            mock(ConsumerRebalanceListenerInvoker.class), subscriptions);
+        final TopicPartition tp = new TopicPartition("topic1", 0);
+        subscriptions.assignFromUser(singleton(tp));
+        subscriptions.seek(tp, 0);
+
+        final List<AsyncPollEvent> pollEvents = new ArrayList<>();
+        final List<ResetPollTimerEvent> resetEvents = new ArrayList<>();
+        doAnswer(invocation -> pollEvents.add(invocation.getArgument(0)))
+            .when(applicationEventHandler).add(isA(AsyncPollEvent.class));
+        doAnswer(invocation -> resetEvents.add(invocation.getArgument(0)))
+            .when(applicationEventHandler).add(isA(ResetPollTimerEvent.class));
+        doReturn(Fetch.empty()).when(fetchCollector).collectFetch(any(FetchBuffer.class));
+        // Data is buffered, so the completed event is kept instead of being replaced.
+        doReturn(false).when(fetchBuffer).isEmpty();
+
+        // While the application thread waits, the poll event completes and 150 ms pass, so poll(200ms) runs two passes.
+        doAnswer(invocation -> {
+            pollEvents.forEach(event -> {
+                if (!event.isComplete()) {
+                    event.markValidatePositionsComplete();
+                    event.completeSuccessfully();
+                }
+            });
+            time.sleep(150);
+            Timer pollTimer = invocation.getArgument(0);
+            pollTimer.update();
+            return null;
+        }).when(fetchBuffer).awaitWakeup(any());
+
+        final long startMs = time.milliseconds();
+        consumer.poll(Duration.ofMillis(200));
+
+        // The first pass submitted the poll event, which resets the poll timer in the background. The second pass
+        // kept the completed event and submitted a reset event instead of a new poll event.
+        assertEquals(1, pollEvents.size());
+        assertEquals(1, resetEvents.size());
+        assertEquals(startMs + 150, resetEvents.get(0).pollTimeMs());
+    }
+
     @Test
     public void testCommitInRebalanceCallback() {
         consumer = newConsumer();
@@ -644,24 +880,105 @@ public class AsyncKafkaConsumerTest {
         completeCommitSyncApplicationEventSuccessfully();
         final AtomicBoolean callbackExecuted = new AtomicBoolean(false);
 
-        ConsumerRebalanceListener listener = new ConsumerRebalanceListener() {
+        RebalanceListener listener = new RebalanceListener() {
             @Override
-            public void onPartitionsRevoked(final Collection<TopicPartition> partitions) {
-                assertDoesNotThrow(() -> consumer.commitSync(Map.of(tp, new OffsetAndMetadata(0))));
+            public void onPartitionsRevoked(final Collection<TopicPartition> partitions, final RebalanceConsumer rebalanceConsumer) {
+                assertDoesNotThrow(() -> rebalanceConsumer.commitSync(Map.of(tp, new OffsetAndMetadata(0))));
                 callbackExecuted.set(true);
             }
 
             @Override
-            public void onPartitionsAssigned(final Collection<TopicPartition> partitions) {
+            public void onPartitionsAssigned(final Collection<TopicPartition> partitions, final RebalanceConsumer rebalanceConsumer) {
                 // no-op
             }
         };
 
         completeTopicSubscriptionChangeEventSuccessfully();
-        consumer.subscribe(Collections.singletonList(topicName), listener);
+        consumer.setRebalanceListener(listener);
+        consumer.subscribe(Collections.singletonList(topicName));
         completeAsyncPollEventSuccessfully();
         consumer.poll(Duration.ZERO);
         assertTrue(callbackExecuted.get());
+    }
+
+    @Test
+    public void testPartitionsAssignedEventWithNullRebalanceListenerCompletesWithoutCallback() {
+        consumer = newConsumer();
+        final String topicName = "foo";
+        final TopicPartition tp = new TopicPartition(topicName, 3);
+        doAnswer(invocation -> Fetch.empty()).when(fetchCollector).collectFetch(Mockito.any(FetchBuffer.class));
+        SortedSet<TopicPartition> addedPartitions = new TreeSet<>(TOPIC_PARTITION_COMPARATOR);
+        addedPartitions.add(tp);
+
+        completeTopicSubscriptionChangeEventSuccessfully();
+        consumer.setRebalanceListener(failingRebalanceListener());
+        consumer.subscribe(Collections.singletonList(topicName));
+        consumer.setRebalanceListener(null);
+
+        PartitionsAssignedEvent event = new PartitionsAssignedEvent(Set.of(tp), addedPartitions);
+        backgroundEventQueue.add(event);
+        completeAsyncPollEventSuccessfully();
+        assertDoesNotThrow(() -> consumer.poll(Duration.ZERO));
+
+        // without a listener the app thread completes the event itself, so the background
+        // thread is never asked to wait for a callback to finish
+        assertTrue(event.future().isDone());
+        assertFalse(event.future().isCompletedExceptionally());
+        verify(applicationEventHandler, never()).add(isA(ConsumerRebalanceListenerCallbackCompletedEvent.class));
+    }
+
+    @Test
+    public void testPartitionsRemovedEventWithNullRebalanceListenerInvokesNothing() {
+        consumer = newConsumer();
+        final String topicName = "foo";
+        doAnswer(invocation -> Fetch.empty()).when(fetchCollector).collectFetch(Mockito.any(FetchBuffer.class));
+        SortedSet<TopicPartition> partitions = new TreeSet<>(TOPIC_PARTITION_COMPARATOR);
+        partitions.add(new TopicPartition(topicName, 3));
+
+        completeTopicSubscriptionChangeEventSuccessfully();
+        consumer.setRebalanceListener(failingRebalanceListener());
+        consumer.subscribe(Collections.singletonList(topicName));
+        consumer.setRebalanceListener(null);
+
+        backgroundEventQueue.add(new PartitionsRemovedEvent(ON_PARTITIONS_REVOKED, partitions));
+        backgroundEventQueue.add(new PartitionsRemovedEvent(ON_PARTITIONS_LOST, partitions));
+        completeAsyncPollEventSuccessfully();
+        assertDoesNotThrow(() -> consumer.poll(Duration.ZERO));
+
+        // both events are processed and reported back without an error, they just run no callback
+        ArgumentCaptor<ConsumerRebalanceListenerCallbackCompletedEvent> completedEvents =
+            ArgumentCaptor.forClass(ConsumerRebalanceListenerCallbackCompletedEvent.class);
+        verify(applicationEventHandler, times(2)).add(completedEvents.capture());
+        List<ConsumerRebalanceListenerMethodName> reportedMethods = new ArrayList<>();
+        for (ConsumerRebalanceListenerCallbackCompletedEvent event : completedEvents.getAllValues()) {
+            reportedMethods.add(event.methodName());
+            assertEquals(Optional.empty(), event.error());
+        }
+        assertEquals(List.of(ON_PARTITIONS_REVOKED, ON_PARTITIONS_LOST), reportedMethods);
+    }
+
+    @Test
+    public void testCloseWithNullRebalanceListenerSkipsCallbacks() {
+        final String topicName = "topic";
+        final Set<TopicPartition> partitions = singleton(new TopicPartition(topicName, 0));
+
+        try (final MockedStatic<RequestManagers> requestManagers = mockStatic(RequestManagers.class)) {
+            consumer = newConsumer(requiredConsumerConfigAndGroupId("consumerGroup"));
+            completeTopicSubscriptionChangeEventSuccessfully();
+            consumer.setRebalanceListener(failingRebalanceListener());
+            consumer.subscribe(singletonList(topicName));
+            consumer.subscriptions().assignFromSubscribed(partitions);
+            consumer.setGroupAssignmentSnapshot(partitions);
+
+            final MemberStateListener groupMetadataUpdateListener = captureGroupMetadataUpdateListener(requestManagers);
+            groupMetadataUpdateListener.onMemberEpochUpdated(Optional.of(1), "memberId");
+
+            // the assignment snapshot is what close() would revoke, see
+            // testCloseRunsRevocationCallbackAndSendsLeaveGroupEventOnInterrupt
+            consumer.setRebalanceListener(null);
+            assertDoesNotThrow(() -> consumer.close(CloseOptions.timeout(Duration.ZERO)));
+            consumer = null;
+        }
     }
 
     @Test
@@ -705,7 +1022,7 @@ public class AsyncKafkaConsumerTest {
             new ConsumerRecord<>(topicName, partition, 3, "key2", "value2")
         );
 
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
         consumer = newConsumer(
             mock(FetchBuffer.class),
             new ConsumerInterceptors<>(Collections.emptyList(), metrics),
@@ -718,7 +1035,7 @@ public class AsyncKafkaConsumerTest {
         doReturn(-1).when(metadata).updateVersion();
 
         completeTopicSubscriptionChangeEventSuccessfully();
-        consumer.subscribe(singleton(topicName), mock(ConsumerRebalanceListener.class));
+        consumer.subscribe(singleton(topicName));
         // Simulate partition assignment from group coordinator
         subscriptions.assignFromSubscribed(singleton(tp));
 
@@ -763,7 +1080,7 @@ public class AsyncKafkaConsumerTest {
                 new ConsumerRecord<>(topicName, partition, 3, "key2", "value2")
         );
 
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
         consumer = newConsumer(
                 mock(FetchBuffer.class),
                 new ConsumerInterceptors<>(Collections.emptyList(), metrics),
@@ -776,7 +1093,7 @@ public class AsyncKafkaConsumerTest {
         doReturn(-1).when(metadata).updateVersion();
 
         completeTopicSubscriptionChangeEventSuccessfully();
-        consumer.subscribe(singleton(topicName), mock(ConsumerRebalanceListener.class));
+        consumer.subscribe(singleton(topicName));
         // Simulate partition assignment from group coordinator
         subscriptions.assignFromSubscribed(singleton(tp));
 
@@ -973,7 +1290,7 @@ public class AsyncKafkaConsumerTest {
     @ParameterizedTest
     @ValueSource(longs = {0, ConsumerUtils.DEFAULT_CLOSE_TIMEOUT_MS})
     public void testCloseLeavesGroup(long timeoutMs) {
-        SubscriptionState subscriptions = mock(SubscriptionState.class);
+        ConsumerSubscriptionState subscriptions = mock(ConsumerSubscriptionState.class);
         consumer = spy(newConsumer(
             mock(FetchBuffer.class),
             mock(ConsumerInterceptors.class),
@@ -984,12 +1301,58 @@ public class AsyncKafkaConsumerTest {
     }
 
     @Test
+    public void testCloseInvokesOnPartitionsLostAfterMemberLeftGroup() {
+        final String topicName = "topic";
+        final Set<TopicPartition> partitions = singleton(new TopicPartition(topicName, 0));
+        final AtomicReference<Set<TopicPartition>> lostPartitions = new AtomicReference<>();
+
+        final RebalanceListener listener = new RebalanceListener() {
+            @Override
+            public void onPartitionsRevoked(final Collection<TopicPartition> partitions, final RebalanceConsumer rebalanceConsumer) {
+                fail("Expected assigned partitions to be lost on close, the member is not in the group");
+            }
+
+            @Override
+            public void onPartitionsAssigned(final Collection<TopicPartition> partitions, final RebalanceConsumer rebalanceConsumer) {
+                // no-op
+            }
+
+            @Override
+            public void onPartitionsLost(final Collection<TopicPartition> partitions, final RebalanceConsumer rebalanceConsumer) {
+                lostPartitions.set(Set.copyOf(partitions));
+            }
+        };
+
+        try (final MockedStatic<RequestManagers> requestManagers = mockStatic(RequestManagers.class)) {
+            consumer = newConsumer(requiredConsumerConfigAndGroupId("consumerGroup"));
+            completeTopicSubscriptionChangeEventSuccessfully();
+            consumer.setRebalanceListener(listener);
+            consumer.subscribe(singletonList(topicName));
+            consumer.subscriptions().assignFromSubscribed(partitions);
+            consumer.setGroupAssignmentSnapshot(partitions);
+
+            final MemberStateListener groupMetadataUpdateListener = captureGroupMetadataUpdateListener(requestManagers);
+            groupMetadataUpdateListener.onMemberEpochUpdated(Optional.of(5), "memberId");
+            // The membership manager notifies an empty epoch when the member leaves the group without
+            // revoking its partitions (fenced, poll timer expired or fatal error)
+            groupMetadataUpdateListener.onMemberEpochUpdated(Optional.empty(), "memberId");
+            // The group metadata keeps the last generation, the close decision does not rely on it
+            assertEquals(5, consumer.groupMetadata().generationId());
+
+            consumer.close(CloseOptions.timeout(Duration.ZERO));
+        }
+
+        assertEquals(partitions, lostPartitions.get());
+        verify(applicationEventHandler).addAndGet(ArgumentMatchers.isA(LeaveGroupOnCloseEvent.class));
+    }
+
+    @Test
     public void testCloseLeavesGroupDespiteOnPartitionsLostError() {
         // If rebalance listener failed to execute during close, we still send the leave group,
         // and proceed with closing the consumer.
         Throwable rootError = new KafkaException("Intentional error");
         Set<TopicPartition> partitions = singleton(new TopicPartition("topic1", 0));
-        SubscriptionState subscriptions = mock(SubscriptionState.class);
+        ConsumerSubscriptionState subscriptions = mock(ConsumerSubscriptionState.class);
         when(subscriptions.assignedPartitions()).thenReturn(partitions);
         ConsumerRebalanceListenerInvoker invoker = mock(ConsumerRebalanceListenerInvoker.class);
         doAnswer(invocation -> rootError).when(invoker).invokePartitionsLost(any(SortedSet.class));
@@ -1012,7 +1375,7 @@ public class AsyncKafkaConsumerTest {
     @ValueSource(longs = {0, ConsumerUtils.DEFAULT_CLOSE_TIMEOUT_MS})
     public void testCloseLeavesGroupDespiteInterrupt(long timeoutMs) {
         Set<TopicPartition> partitions = singleton(new TopicPartition("topic1", 0));
-        SubscriptionState subscriptions = mock(SubscriptionState.class);
+        ConsumerSubscriptionState subscriptions = mock(ConsumerSubscriptionState.class);
         when(subscriptions.assignedPartitions()).thenReturn(partitions);
         when(applicationEventHandler.addAndGet(any(CompletableApplicationEvent.class))).thenThrow(InterruptException.class);
         consumer = spy(newConsumer(
@@ -1042,21 +1405,21 @@ public class AsyncKafkaConsumerTest {
         final AtomicBoolean revocationCallbackCalled = new AtomicBoolean(false);
         final AtomicReference<LeaveGroupOnCloseEvent> leaveGroupEvent = new AtomicReference<>();
 
-        final ConsumerRebalanceListener listener = new ConsumerRebalanceListener() {
+        final RebalanceListener listener = new RebalanceListener() {
             @Override
-            public void onPartitionsRevoked(final Collection<TopicPartition> partitions) {
+            public void onPartitionsRevoked(final Collection<TopicPartition> partitions, final RebalanceConsumer rebalanceConsumer) {
                 assertTrue(Thread.currentThread().isInterrupted());
                 revocationCallbackCalled.set(true);
                 revokedPartitions.set(Set.copyOf(partitions));
             }
 
             @Override
-            public void onPartitionsAssigned(final Collection<TopicPartition> partitions) {
+            public void onPartitionsAssigned(final Collection<TopicPartition> partitions, final RebalanceConsumer rebalanceConsumer) {
                 // no-op
             }
 
             @Override
-            public void onPartitionsLost(final Collection<TopicPartition> partitions) {
+            public void onPartitionsLost(final Collection<TopicPartition> partitions, final RebalanceConsumer rebalanceConsumer) {
                 fail("Expected assigned partitions to be revoked on close");
             }
         };
@@ -1064,7 +1427,8 @@ public class AsyncKafkaConsumerTest {
         try (final MockedStatic<RequestManagers> requestManagers = mockStatic(RequestManagers.class)) {
             consumer = newConsumer(requiredConsumerConfigAndGroupId("consumerGroup"));
             completeTopicSubscriptionChangeEventSuccessfully();
-            consumer.subscribe(singletonList(topicName), listener);
+            consumer.setRebalanceListener(listener);
+            consumer.subscribe(singletonList(topicName));
             consumer.subscriptions().assignFromSubscribed(partitions);
             consumer.setGroupAssignmentSnapshot(partitions);
 
@@ -1095,14 +1459,14 @@ public class AsyncKafkaConsumerTest {
 
     @Test
     public void testCommitSyncAllConsumed() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
         consumer = newConsumer(
             mock(FetchBuffer.class),
             mock(ConsumerInterceptors.class),
             mock(ConsumerRebalanceListenerInvoker.class),
             subscriptions);
         completeTopicSubscriptionChangeEventSuccessfully();
-        consumer.subscribe(singleton("topic"), mock(ConsumerRebalanceListener.class));
+        consumer.subscribe(singleton("topic"));
         subscriptions.assignFromSubscribed(singleton(new TopicPartition("topic", 0)));
         completeSeekUnvalidatedEventSuccessfully();
         subscriptions.seek(new TopicPartition("topic", 0), 100);
@@ -1123,7 +1487,7 @@ public class AsyncKafkaConsumerTest {
      */
     @Test
     public void testPauseFlagPreservedForRetainedPartitionAcrossRebalance() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
         consumer = newConsumer(
             mock(FetchBuffer.class),
             mock(ConsumerInterceptors.class),
@@ -1137,7 +1501,7 @@ public class AsyncKafkaConsumerTest {
         final TopicPartition tp1 = new TopicPartition(topicName, 1);
         final TopicPartition tp2 = new TopicPartition(topicName, 2);
 
-        consumer.subscribe(singleton(topicName), mock(ConsumerRebalanceListener.class));
+        consumer.subscribe(singleton(topicName));
 
         // Simulate rebalance that reconciled a new assignment of tp0 and tp1
         subscriptions.assignFromSubscribedAwaitingCallback(Set.of(tp0, tp1), Set.of(tp0, tp1));
@@ -1158,14 +1522,14 @@ public class AsyncKafkaConsumerTest {
 
     @Test
     public void testAutoCommitSyncDisabled() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
         consumer = newConsumer(
             mock(FetchBuffer.class),
             mock(ConsumerInterceptors.class),
             mock(ConsumerRebalanceListenerInvoker.class),
             subscriptions);
         completeTopicSubscriptionChangeEventSuccessfully();
-        consumer.subscribe(singleton("topic"), mock(ConsumerRebalanceListener.class));
+        consumer.subscribe(singleton("topic"));
         subscriptions.assignFromSubscribed(singleton(new TopicPartition("topic", 0)));
         completeSeekUnvalidatedEventSuccessfully();
         subscriptions.seek(new TopicPartition("topic", 0), 100);
@@ -1726,6 +2090,28 @@ public class AsyncKafkaConsumerTest {
         }
     }
 
+    @Test
+    public void testGroupMetadataKeepsLastGenerationWhenMemberEpochIsEmpty() {
+        final String groupId = "consumerGroupA";
+        try (final MockedStatic<RequestManagers> requestManagers = mockStatic(RequestManagers.class)) {
+            consumer = newConsumer(requiredConsumerConfigAndGroupId(groupId));
+            final MemberStateListener groupMetadataUpdateListener = captureGroupMetadataUpdateListener(requestManagers);
+            final String memberId = "memberId";
+            groupMetadataUpdateListener.onMemberEpochUpdated(Optional.of(42), memberId);
+            assertEquals(42, consumer.groupMetadata().generationId());
+
+            // The member left the group (fenced, poll timer expired or fatal error). The group metadata keeps
+            // the last generation, as the classic consumer does, so that a transactional offset commit with it
+            // is fenced by the broker. With UNKNOWN_GENERATION_ID it would be accepted if the group is empty.
+            groupMetadataUpdateListener.onMemberEpochUpdated(Optional.empty(), memberId);
+
+            final ConsumerGroupMetadata groupMetadata = consumer.groupMetadata();
+            assertEquals(42, groupMetadata.generationId());
+            assertEquals(memberId, groupMetadata.memberId());
+            assertEquals(groupId, groupMetadata.groupId());
+        }
+    }
+
     @SuppressWarnings("removal")
     @Test
     public void testGroupMetadataIsResetAfterUnsubscribe() {
@@ -1792,7 +2178,7 @@ public class AsyncKafkaConsumerTest {
     public void testStreamRebalanceData() {
         final String groupId = "consumerGroupA";
         try (final MockedStatic<RequestManagers> requestManagers = mockStatic(RequestManagers.class)) {
-            StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), Map::of, Map::of);
+            StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), () -> StreamsRebalanceData.TaskOffsetSums.EMPTY);
             consumer = newConsumerWithStreamRebalanceData(requiredConsumerConfigAndGroupId(groupId), streamsRebalanceData);
             final Optional<StreamsRebalanceData> groupMetadataUpdateListener = captureStreamRebalanceData(requestManagers);
             assertTrue(groupMetadataUpdateListener.isPresent());
@@ -1801,12 +2187,12 @@ public class AsyncKafkaConsumerTest {
     }
 
     /**
-     * Tests that the consumer correctly invokes the callbacks for {@link ConsumerRebalanceListener} that was
+     * Tests that the consumer correctly invokes the callbacks for {@link RebalanceListener} that was
      * specified. We don't go through the full effort to emulate heartbeats and correct group management here. We're
      * simply exercising the background {@link EventProcessor} does the correct thing when
      * {@link AsyncKafkaConsumer#poll(Duration)} is called.
      *
-     * Note that we test {@link ConsumerRebalanceListener} that throws errors in its different callbacks. Failed
+     * Note that we test {@link RebalanceListener} that throws errors in its different callbacks. Failed
      * callback execution does <em>not</em> immediately errors. Instead, those errors are forwarded to the
      * application event thread for the {@link ConsumerMembershipManager} to handle.
      */
@@ -1998,7 +2384,7 @@ public class AsyncKafkaConsumerTest {
 
     @Test
     public void testEnsurePollEventSentOnConsumerPoll() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
         consumer = newConsumer(
                 mock(FetchBuffer.class),
                 new ConsumerInterceptors<>(Collections.emptyList(), metrics),
@@ -2076,7 +2462,7 @@ public class AsyncKafkaConsumerTest {
         FetchBuffer fetchBuffer = mock(FetchBuffer.class);
         ConsumerInterceptors<String, String> interceptors = mock(ConsumerInterceptors.class);
         ConsumerRebalanceListenerInvoker rebalanceListenerInvoker = mock(ConsumerRebalanceListenerInvoker.class);
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
         consumer = newConsumer(fetchBuffer, interceptors, rebalanceListenerInvoker, subscriptions);
 
         final String topicName = "topic1";
@@ -2124,7 +2510,7 @@ public class AsyncKafkaConsumerTest {
         FetchBuffer fetchBuffer = mock(FetchBuffer.class);
         ConsumerInterceptors<String, String> interceptors = mock(ConsumerInterceptors.class);
         ConsumerRebalanceListenerInvoker rebalanceListenerInvoker = mock(ConsumerRebalanceListenerInvoker.class);
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
         consumer = newConsumer(fetchBuffer, interceptors, rebalanceListenerInvoker, subscriptions);
 
         final TopicPartition tp = new TopicPartition("topic1", 0);
@@ -2346,7 +2732,7 @@ public class AsyncKafkaConsumerTest {
             new StreamsTasksAssignedEvent(
                 new TreeSet<>(TOPIC_PARTITION_COMPARATOR),
                 new TreeSet<>(TOPIC_PARTITION_COMPARATOR),
-                new StreamsRebalanceData.Assignment(Set.of(), Set.of(), Set.of(), true))
+                new StreamsRebalanceData.Assignment(Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1L, true, true))
         );
     }
 
@@ -2413,6 +2799,7 @@ public class AsyncKafkaConsumerTest {
     }
 
     @Test
+    @SuppressWarnings("removal")
     public void testSubscribeToRe2JPatternValidation() {
         consumer = newConsumer();
 
@@ -2429,6 +2816,7 @@ public class AsyncKafkaConsumerTest {
     }
 
     @Test
+    @SuppressWarnings("removal")
     public void testSubscribeToRe2JPatternThrowsIfNoGroupId() {
         consumer = newConsumer(requiredConsumerConfig());
         assertThrows(InvalidGroupIdException.class, () -> consumer.subscribe(new SubscriptionPattern("t*")));
@@ -2437,6 +2825,7 @@ public class AsyncKafkaConsumerTest {
     }
 
     @Test
+    @SuppressWarnings("removal")
     public void testSubscribeToRe2JPatternGeneratesEvent() {
         consumer = newConsumer();
         completeTopicRe2JPatternSubscriptionChangeEventSuccessfully();
@@ -2447,6 +2836,19 @@ public class AsyncKafkaConsumerTest {
         clearInvocations(applicationEventHandler);
         consumer.subscribe(new SubscriptionPattern("t*"), mock(ConsumerRebalanceListener.class));
         verify(applicationEventHandler).addAndGet(ArgumentMatchers.isA(TopicRe2JPatternSubscriptionChangeEvent.class));
+    }
+
+    @Test
+    public void testSubscribeToRe2JPatternWithoutListenerKeepsListenerFromSetter() {
+        consumer = newConsumer();
+        completeTopicRe2JPatternSubscriptionChangeEventSuccessfully();
+
+        var listener = mock(RebalanceListener.class);
+        consumer.setRebalanceListener(listener);
+        consumer.subscribe(new SubscriptionPattern("t*"));
+
+        consumer.subscriptions().onPartitionsAssigned(Set.of(new TopicPartition("t", 0)));
+        verify(listener).onPartitionsAssigned(any(), any());
     }
 
     // SubscriptionPattern is supported as of ConsumerGroupHeartbeatRequest v1. Clients using subscribe
@@ -2460,7 +2862,7 @@ public class AsyncKafkaConsumerTest {
         final ConsumerConfig config = new ConsumerConfig(props);
 
         ConsumerMetadata metadata = new ConsumerMetadata(0, 0, Long.MAX_VALUE, false, false,
-            mock(SubscriptionState.class), new LogContext(), new ClusterResourceListeners());
+            mock(ConsumerSubscriptionState.class), new LogContext(), new ClusterResourceListeners());
         MockClient client = new MockClient(time, metadata);
         MetadataResponse initialMetadata = RequestTestUtils.metadataUpdateWithIds(1, Map.of("topic1", 2),
             Map.of("topic1", Uuid.randomUuid()));
@@ -2480,7 +2882,7 @@ public class AsyncKafkaConsumerTest {
         Node coordinator = new GroupCoordinatorNode(node.id(), node.host(), node.port());
         client.prepareResponseFrom(result, coordinator);
 
-        SubscriptionState subscriptionState = mock(SubscriptionState.class);
+        ConsumerSubscriptionState subscriptionState = mock(ConsumerSubscriptionState.class);
         SubscriptionPattern pattern = new SubscriptionPattern("t*");
         when(subscriptionState.subscriptionPattern()).thenReturn(pattern);
 
@@ -2515,7 +2917,7 @@ public class AsyncKafkaConsumerTest {
                 mock(FetchBuffer.class),
                 mock(ConsumerInterceptors.class),
                 mock(ConsumerRebalanceListenerInvoker.class),
-                mock(SubscriptionState.class));
+                mock(ConsumerSubscriptionState.class));
         Metrics metrics = consumer.metricsRegistry();
         AsyncConsumerMetrics asyncConsumerMetrics = consumer.asyncConsumerMetrics();
 
@@ -2651,6 +3053,25 @@ public class AsyncKafkaConsumerTest {
         }).when(applicationEventHandler).addAndGet(ArgumentMatchers.isA(AssignmentChangeEvent.class));
     }
 
+    private RebalanceListener failingRebalanceListener() {
+        return new RebalanceListener() {
+            @Override
+            public void onPartitionsAssigned(final Collection<TopicPartition> partitions, final RebalanceConsumer rebalanceConsumer) {
+                fail("onPartitionsAssigned must not be invoked once the listener has been removed");
+            }
+
+            @Override
+            public void onPartitionsRevoked(final Collection<TopicPartition> partitions, final RebalanceConsumer rebalanceConsumer) {
+                fail("onPartitionsRevoked must not be invoked once the listener has been removed");
+            }
+
+            @Override
+            public void onPartitionsLost(final Collection<TopicPartition> partitions, final RebalanceConsumer rebalanceConsumer) {
+                fail("onPartitionsLost must not be invoked once the listener has been removed");
+            }
+        };
+    }
+
     private void completeTopicSubscriptionChangeEventSuccessfully() {
         doAnswer(invocation -> {
             TopicSubscriptionChangeEvent event = invocation.getArgument(0);
@@ -2690,7 +3111,7 @@ public class AsyncKafkaConsumerTest {
     private void completeSeekUnvalidatedEventSuccessfully() {
         doAnswer(invocation -> {
             SeekUnvalidatedEvent event = invocation.getArgument(0);
-            SubscriptionState.FetchPosition newPosition = new SubscriptionState.FetchPosition(
+            ConsumerSubscriptionState.FetchPosition newPosition = new ConsumerSubscriptionState.FetchPosition(
                     event.offset(),
                     event.offsetEpoch(),
                     metadata.currentLeader(event.partition())
@@ -2717,7 +3138,7 @@ public class AsyncKafkaConsumerTest {
     @Test
     public void testCloseInvokesStreamsRebalanceListenerOnTasksRevokedWhenMemberEpochPositive() {
         final String groupId = "streamsGroup";
-        final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), Map::of, Map::of);
+        final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), () -> StreamsRebalanceData.TaskOffsetSums.EMPTY);
         
         try (final MockedStatic<RequestManagers> requestManagers = mockStatic(RequestManagers.class)) {
             consumer = newConsumerWithStreamRebalanceData(requiredConsumerConfigAndGroupId(groupId), streamsRebalanceData);
@@ -2737,7 +3158,7 @@ public class AsyncKafkaConsumerTest {
     @Test
     public void testCloseInvokesStreamsRebalanceListenerOnAllTasksLostWhenMemberEpochZeroOrNegative() {
         final String groupId = "streamsGroup";
-        final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), Map::of, Map::of);
+        final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), () -> StreamsRebalanceData.TaskOffsetSums.EMPTY);
         
         try (final MockedStatic<RequestManagers> requestManagers = mockStatic(RequestManagers.class)) {
             consumer = newConsumerWithStreamRebalanceData(requiredConsumerConfigAndGroupId(groupId), streamsRebalanceData);
@@ -2755,9 +3176,32 @@ public class AsyncKafkaConsumerTest {
     }
     
     @Test
+    public void testCloseInvokesStreamsRebalanceListenerOnAllTasksLostAfterMemberLeftGroup() {
+        final String groupId = "streamsGroup";
+        final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), () -> StreamsRebalanceData.TaskOffsetSums.EMPTY);
+
+        try (final MockedStatic<RequestManagers> requestManagers = mockStatic(RequestManagers.class)) {
+            consumer = newConsumerWithStreamRebalanceData(requiredConsumerConfigAndGroupId(groupId), streamsRebalanceData);
+            StreamsRebalanceListener mockStreamsListener = mock(StreamsRebalanceListener.class);
+            consumer.subscribe(singletonList("topic"), mockStreamsListener);
+            final MemberStateListener groupMetadataUpdateListener = captureGroupMetadataUpdateListener(requestManagers);
+            final String memberId = "memberId";
+            groupMetadataUpdateListener.onMemberEpochUpdated(Optional.of(42), memberId);
+            // The membership manager notifies an empty epoch when the member leaves the group without
+            // revoking its tasks (fenced, poll timer expired or fatal error)
+            groupMetadataUpdateListener.onMemberEpochUpdated(Optional.empty(), memberId);
+
+            consumer.close(CloseOptions.timeout(Duration.ZERO));
+
+            verify(mockStreamsListener).onAllTasksLost();
+            verify(mockStreamsListener, never()).onTasksRevoked(any());
+        }
+    }
+
+    @Test
     public void testCloseWrapsStreamsRebalanceListenerException() {
         final String groupId = "streamsGroup";
-        final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), Map::of, Map::of);
+        final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), () -> StreamsRebalanceData.TaskOffsetSums.EMPTY);
         
         try (final MockedStatic<RequestManagers> requestManagers = mockStatic(RequestManagers.class)) {
             consumer = newConsumerWithStreamRebalanceData(requiredConsumerConfigAndGroupId(groupId), streamsRebalanceData);
@@ -2823,7 +3267,7 @@ public class AsyncKafkaConsumerTest {
     @Test
     public void testStreamsTasksAssignedEventSendsErrorWhenApplyAssignmentFails() {
         final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(
-            UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), Map::of, Map::of);
+            UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), () -> StreamsRebalanceData.TaskOffsetSums.EMPTY);
         final InterruptException applyAssignmentError = new InterruptException("Thread was interrupted");
 
         consumer = newConsumerWithStreamRebalanceData(
@@ -2838,7 +3282,7 @@ public class AsyncKafkaConsumerTest {
         // Add StreamsTasksAssignedEvent to background queue
         backgroundEventQueue.add(new StreamsTasksAssignedEvent(
             new TreeSet<>(), new TreeSet<>(),
-            new StreamsRebalanceData.Assignment(Set.of(), Set.of(), Set.of(), true)));
+            new StreamsRebalanceData.Assignment(Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), Set.of(), 1L, true, true)));
 
         completeAsyncPollEventSuccessfully();
 

@@ -47,7 +47,6 @@ import org.slf4j.Logger;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -219,7 +218,7 @@ public class DefaultStateUpdater implements StateUpdater {
             final long checkpointStartTimeMs = time.milliseconds();
             maybeCheckpointTasks(checkpointStartTimeMs);
 
-            updateTaskEndOffsetSumSnapshot();
+            updateTaskOffsetSumsSnapshot();
 
             final long waitStartTimeMs = time.milliseconds();
             waitIfAllChangelogsCompletelyRead();
@@ -255,18 +254,16 @@ public class DefaultStateUpdater implements StateUpdater {
         }
 
         private void resumeTasks() {
-            if (isTopologyResumed.compareAndSet(true, false)) {
+            if (isTopologyResumed.compareAndSet(true, false) && !topologyMetadata.isPaused()) {
                 for (final Task task : pausedTasks.values()) {
-                    if (!topologyMetadata.isPaused(task.id().topologyName())) {
-                        resumeTask(task);
-                    }
+                    resumeTask(task);
                 }
             }
         }
 
         private void pauseTasks() {
-            for (final Task task : updatingTasks.values()) {
-                if (topologyMetadata.isPaused(task.id().topologyName())) {
+            if (topologyMetadata.isPaused()) {
+                for (final Task task : updatingTasks.values()) {
                     pauseTask(task);
                 }
             }
@@ -274,7 +271,7 @@ public class DefaultStateUpdater implements StateUpdater {
 
         private void restoreTasks(final long now) {
             try {
-                final long restored = changelogReader.restore(updatingTasks);
+                final long restored = changelogReader.restore(updatingTasks, now);
                 updaterMetrics.restoreSensor.record(restored, now);
             } catch (final TaskCorruptedException taskCorruptedException) {
                 handleTaskCorruptedException(taskCorruptedException);
@@ -434,9 +431,7 @@ public class DefaultStateUpdater implements StateUpdater {
             try {
                 exceptionsAndFailedTasks.add(exceptionAndTask);
                 updatingTasks.remove(exceptionAndTask.task().id());
-                if (exceptionAndTask.task().isActive()) {
-                    transitToUpdateStandbysIfOnlyStandbysLeft();
-                }
+                maybeTransitionChangelogReader();
             } finally {
                 exceptionsAndFailedTasksLock.unlock();
             }
@@ -447,9 +442,6 @@ public class DefaultStateUpdater implements StateUpdater {
             try {
                 exceptionsAndFailedTasks.add(exceptionAndTask);
                 pausedTasks.remove(exceptionAndTask.task().id());
-                if (exceptionAndTask.task().isActive()) {
-                    transitToUpdateStandbysIfOnlyStandbysLeft();
-                }
             } finally {
                 exceptionsAndFailedTasksLock.unlock();
             }
@@ -466,25 +458,27 @@ public class DefaultStateUpdater implements StateUpdater {
                     task -> exceptionsAndFailedTasks.add(new ExceptionAndTask(runtimeException, task))
                 );
                 pausedTasks.clear();
+                maybeTransitionChangelogReader();
             } finally {
                 exceptionsAndFailedTasksLock.unlock();
             }
         }
 
-        // Current offset sums are sourced from the StateDirectory (see TaskManager#maybeUpdateTaskOffsetSumSnapshot);
-        // end-offsets are not tracked there, so the end-offset-sum is computed here from the changelog reader's
-        // (logical) end-offsets for the tasks the state updater is currently restoring/updating.
-        private void updateTaskEndOffsetSumSnapshot() {
+        // Publishes the offset sums and the end-offset sums as one snapshot, so that a task being restored or updated
+        // enters and leaves both together. A paused task gets an offset sum only.
+        private void updateTaskOffsetSumsSnapshot() {
             final Map<TopicPartition, Long> changelogEndOffsets;
             if (!updatingTasks.isEmpty()) {
                 changelogEndOffsets = changelogReader.logicalChangelogEndOffsets();
             } else {
-                changelogEndOffsets = Collections.emptyMap();
+                changelogEndOffsets = Map.of();
             }
 
+            final Map<StreamsRebalanceData.TaskId, Long> offsetSnapshot = new HashMap<>(updatingTasks.size() + pausedTasks.size());
             final Map<StreamsRebalanceData.TaskId, Long> endOffsetSnapshot = new HashMap<>(updatingTasks.size());
 
             for (final Task task : updatingTasks.values()) {
+                putOffsetSum(offsetSnapshot, task);
                 long endSum = 0L; // ok to init with zero, as we have at least one changelog topic partition
                 for (final TopicPartition partition : task.changelogPartitions()) {
                     final Long endOffset = changelogEndOffsets.get(partition);
@@ -499,13 +493,24 @@ public class DefaultStateUpdater implements StateUpdater {
                     endSum += endOffset;
                 }
 
-                endOffsetSnapshot.put(
-                    new StreamsRebalanceData.TaskId(String.valueOf(task.id().subtopology()), task.id().partition()),
-                    endSum
-                );
+                endOffsetSnapshot.put(rebalanceTaskId(task.id()), endSum);
+            }
+            for (final Task task : pausedTasks.values()) {
+                putOffsetSum(offsetSnapshot, task);
             }
 
-            taskEndOffsetSumSnapshot.set(Collections.unmodifiableMap(endOffsetSnapshot));
+            taskOffsetSumsSnapshot.set(new StreamsRebalanceData.TaskOffsetSums(offsetSnapshot, endOffsetSnapshot));
+        }
+
+        private void putOffsetSum(final Map<StreamsRebalanceData.TaskId, Long> offsetSnapshot, final Task task) {
+            final Map<TopicPartition, Long> changelogOffsets = task.changelogOffsets();
+            if (!changelogOffsets.isEmpty()) {
+                offsetSnapshot.put(rebalanceTaskId(task.id()), StateDirectory.sumOfChangelogOffsets(task.id(), changelogOffsets));
+            }
+        }
+
+        private StreamsRebalanceData.TaskId rebalanceTaskId(final TaskId taskId) {
+            return new StreamsRebalanceData.TaskId(String.valueOf(taskId.subtopology()), taskId.partition());
         }
 
         private void waitIfAllChangelogsCompletelyRead() {
@@ -584,7 +589,7 @@ public class DefaultStateUpdater implements StateUpdater {
             if (isStateless(task)) {
                 addToRestoredTasks((StreamTask) task);
                 log.info("Stateless active task " + taskId + " was added to the restored tasks of the state updater");
-            } else if (topologyMetadata.isPaused(taskId.topologyName())) {
+            } else if (topologyMetadata.isPaused()) {
                 pausedTasks.put(taskId, task);
                 changelogReader.register(task.changelogPartitions(), task.stateManager());
                 log.debug((task.isActive() ? "Active" : "Standby")
@@ -597,9 +602,7 @@ public class DefaultStateUpdater implements StateUpdater {
                     changelogReader.enforceRestoreActive();
                 } else {
                     log.info("Standby task " + taskId + " was added to the state updater");
-                    if (updatingTasks.size() == 1) {
-                        changelogReader.transitToUpdateStandby();
-                    }
+                    maybeTransitionChangelogReader();
                 }
             }
         }
@@ -632,9 +635,7 @@ public class DefaultStateUpdater implements StateUpdater {
             final Task task = updatingTasks.get(taskId);
             prepareUpdatingTaskForRemoval(task, suspendReason);
             updatingTasks.remove(taskId);
-            if (task.isActive()) {
-                transitToUpdateStandbysIfOnlyStandbysLeft();
-            }
+            maybeTransitionChangelogReader();
             log.info((task.isActive() ? "Active" : "Standby")
                 + " task " + task.id() + " was removed from the updating tasks.");
             future.complete(new RemovedTaskResult(task));
@@ -722,9 +723,7 @@ public class DefaultStateUpdater implements StateUpdater {
                 } finally {
                     tasksAndActionsLock.unlock();
                 }
-                if (task.isActive()) {
-                    transitToUpdateStandbysIfOnlyStandbysLeft();
-                }
+                maybeTransitionChangelogReader();
                 log.info((task.isActive() ? "Active" : "Standby")
                     + " task " + task.id() + " was paused from the updating tasks and added to the paused tasks.");
 
@@ -748,9 +747,7 @@ public class DefaultStateUpdater implements StateUpdater {
                 changelogReader.enforceRestoreActive();
             } else {
                 log.info("Standby task " + task.id() + " was resumed to the updating tasks of the state updater");
-                if (updatingTasks.size() == 1) {
-                    changelogReader.transitToUpdateStandby();
-                }
+                maybeTransitionChangelogReader();
             }
         }
 
@@ -767,15 +764,17 @@ public class DefaultStateUpdater implements StateUpdater {
                     changelogReader.unregister(changelogPartitions);
                     addToRestoredTasks(task);
                     log.info("Stateful active task " + task.id() + " completed restoration");
-                    transitToUpdateStandbysIfOnlyStandbysLeft();
+                    maybeTransitionChangelogReader();
                 } catch (final StreamsException streamsException) {
                     handleStreamsExceptionWithTask(streamsException, task.id());
                 }
             }
         }
 
-        private void transitToUpdateStandbysIfOnlyStandbysLeft() {
-            if (onlyStandbyTasksUpdating()) {
+        private void maybeTransitionChangelogReader() {
+            if (updatingTasks.isEmpty() && !changelogReader.isRestoringActive()) {
+                changelogReader.enforceRestoreActive();
+            } else if (changelogReader.isRestoringActive() && onlyStandbyTasksUpdating()) {
                 changelogReader.transitToUpdateStandby();
             }
         }
@@ -908,7 +907,8 @@ public class DefaultStateUpdater implements StateUpdater {
     private final long commitIntervalMs;
     private long lastCommitMs;
 
-    private final AtomicReference<Map<StreamsRebalanceData.TaskId, Long>> taskEndOffsetSumSnapshot = new AtomicReference<>(Map.of());
+    private final AtomicReference<StreamsRebalanceData.TaskOffsetSums> taskOffsetSumsSnapshot =
+        new AtomicReference<>(StreamsRebalanceData.TaskOffsetSums.EMPTY);
 
     private StateUpdaterThread stateUpdaterThread = null;
 
@@ -970,15 +970,42 @@ public class DefaultStateUpdater implements StateUpdater {
                 tasksAndActionsLock.unlock();
             }
 
-            try {
-                stateUpdaterThread.join(timeout.toMillis());
-                if (stateUpdaterThread.isAlive()) {
-                    throw new StreamsException("State updater thread did not shutdown within the timeout");
+            awaitStateUpdaterThreadShutdown(timeout);
+            if (stateUpdaterThread.isAlive()) {
+                throw new StreamsException("State updater thread did not shutdown within the timeout");
+            }
+            stateUpdaterThread = null;
+        }
+    }
+
+    /**
+     * Waits for the state updater thread to stop, retrying within the given budget if the calling
+     * thread is interrupted. An interrupt must not cut this wait short: the caller closes the tasks
+     * left behind by the updater once this returns, and doing that while the thread is still running
+     * would race with it. The interrupt status is restored before returning.
+     */
+    private void awaitStateUpdaterThreadShutdown(final Duration timeout) {
+        final long startNs = System.nanoTime();
+        final long timeoutMs = timeout.toMillis();
+        boolean interrupted = false;
+        try {
+            while (true) {
+                final long remainingMs = timeoutMs - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+                if (remainingMs <= 0) {
+                    return;
                 }
-                stateUpdaterThread = null;
-            } catch (final InterruptedException ignored) {
+                try {
+                    stateUpdaterThread.join(remainingMs);
+                    return;
+                } catch (final InterruptedException retryWithRemainingBudget) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) {
+                log.warn("Interrupted while waiting for the state updater thread to shut down. "
+                    + "The wait was retried so that the remaining tasks can be closed safely.");
                 Thread.currentThread().interrupt();
-                log.warn("Interrupted while waiting for state updater thread to shut down");
             }
         }
     }
@@ -1118,14 +1145,14 @@ public class DefaultStateUpdater implements StateUpdater {
     public Set<StandbyTask> updatingStandbyTasks() {
         return stateUpdaterThread != null
             ? Set.copyOf(stateUpdaterThread.updatingStandbyTasks())
-            : Collections.emptySet();
+            : Set.of();
     }
 
     @Override
     public Set<Task> updatingTasks() {
         return stateUpdaterThread != null
             ? Set.copyOf(stateUpdaterThread.updatingTasks())
-            : Collections.emptySet();
+            : Set.of();
     }
 
     public Set<StreamTask> restoredActiveTasks() {
@@ -1149,7 +1176,7 @@ public class DefaultStateUpdater implements StateUpdater {
     public Set<Task> pausedTasks() {
         return stateUpdaterThread != null
             ? Set.copyOf(stateUpdaterThread.pausedTasks())
-            : Collections.emptySet();
+            : Set.of();
     }
 
     @Override
@@ -1210,8 +1237,8 @@ public class DefaultStateUpdater implements StateUpdater {
     }
 
     @Override
-    public Map<StreamsRebalanceData.TaskId, Long> taskEndOffsetSumSnapshot() {
-        return taskEndOffsetSumSnapshot.get();
+    public StreamsRebalanceData.TaskOffsetSums taskOffsetSumsSnapshot() {
+        return taskOffsetSumsSnapshot.get();
     }
 
     public boolean isRunning() {

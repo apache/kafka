@@ -16,9 +16,8 @@
  */
 package org.apache.kafka.clients.consumer.internals;
 
-import org.apache.kafka.clients.consumer.CloseOptions;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
-import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
+import org.apache.kafka.clients.consumer.RebalanceListener;
 import org.apache.kafka.clients.consumer.internals.events.ApplyAssignmentEvent;
 import org.apache.kafka.clients.consumer.internals.events.BackgroundEventHandler;
 import org.apache.kafka.clients.consumer.internals.events.CompletableBackgroundEvent;
@@ -46,7 +45,6 @@ import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 
-import static org.apache.kafka.clients.consumer.CloseOptions.GroupMembershipOperation.DEFAULT;
 import static org.apache.kafka.clients.consumer.CloseOptions.GroupMembershipOperation.LEAVE_GROUP;
 import static org.apache.kafka.clients.consumer.CloseOptions.GroupMembershipOperation.REMAIN_IN_GROUP;
 import static org.apache.kafka.clients.consumer.internals.ConsumerRebalanceListenerMethodName.ON_PARTITIONS_LOST;
@@ -104,7 +102,7 @@ import static org.apache.kafka.clients.consumer.internals.ConsumerRebalanceListe
  * the user if the callbacks fail. This manager is only concerned about the callbacks completion to
  * know that it can proceed with the reconciliation.
  */
-public class ConsumerMembershipManager extends AbstractMembershipManager<ConsumerGroupHeartbeatResponse> {
+public class ConsumerMembershipManager extends AbstractMembershipManager<ConsumerGroupHeartbeatResponse, ConsumerSubscriptionState> {
 
     /**
      * Group instance ID to be used by the member, provided when creating the current membership manager.
@@ -144,7 +142,7 @@ public class ConsumerMembershipManager extends AbstractMembershipManager<Consume
                                      Optional<String> rackId,
                                      int rebalanceTimeoutMs,
                                      Optional<String> serverAssignor,
-                                     SubscriptionState subscriptions,
+                                     ConsumerSubscriptionState subscriptions,
                                      CommitRequestManager commitRequestManager,
                                      ConsumerMetadata metadata,
                                      LogContext logContext,
@@ -173,7 +171,7 @@ public class ConsumerMembershipManager extends AbstractMembershipManager<Consume
                               Optional<String> rackId,
                               int rebalanceTimeoutMs,
                               Optional<String> serverAssignor,
-                              SubscriptionState subscriptions,
+                              ConsumerSubscriptionState subscriptions,
                               CommitRequestManager commitRequestManager,
                               ConsumerMetadata metadata,
                               LogContext logContext,
@@ -366,6 +364,17 @@ public class ConsumerMembershipManager extends AbstractMembershipManager<Consume
     }
 
     /**
+     * Returns true if the leave heartbeat should be skipped: only when the member is dynamic
+     * (no group instance ID) and the operation is REMAIN_IN_GROUP. Static members send a leave
+     * heartbeat with epoch -2 for DEFAULT or REMAIN_IN_GROUP so the broker can hold the assignment,
+     * or epoch -1 for LEAVE_GROUP to leave permanently.
+     */
+    @Override
+    protected boolean shouldSkipLeaveHeartbeat() {
+        return leaveGroupOperation() == REMAIN_IN_GROUP && groupInstanceId().isEmpty();
+    }
+
+    /**
      * Log partitions being revoked that were already paused, since the pause flag will be
      * effectively lost.
      */
@@ -377,30 +386,9 @@ public class ConsumerMembershipManager extends AbstractMembershipManager<Consume
         }
     }
 
-    @Override
-    public boolean isLeavingGroup() {
-        CloseOptions.GroupMembershipOperation leaveGroupOperation = leaveGroupOperation();
-        if (REMAIN_IN_GROUP == leaveGroupOperation && groupInstanceId.isEmpty()) {
-            return false;
-        }
-
-        MemberState state = state();
-        boolean isLeavingState = state == MemberState.PREPARE_LEAVING || state == MemberState.LEAVING;
-
-        // Default operation: both static and dynamic consumers will send a leave heartbeat
-        boolean hasLeaveOperation = DEFAULT == leaveGroupOperation ||
-            // Leave operation: both static and dynamic consumers will send a leave heartbeat
-            LEAVE_GROUP == leaveGroupOperation ||
-            // Remain in group: static consumers will send a leave heartbeat with -2 epoch to reflect that a member using the given
-            // instance id decided to leave the group and would be back within the session timeout.
-            groupInstanceId().isPresent();
-
-        return isLeavingState && hasLeaveOperation;
-    }
-
     /**
      * Enqueue a {@link PartitionsRemovedEvent} to trigger the execution of either
-     * {@link ConsumerRebalanceListener#onPartitionsRevoked} or {@link ConsumerRebalanceListener#onPartitionsLost}
+     * {@link RebalanceListener#onPartitionsRevoked} or {@link RebalanceListener#onPartitionsLost}
      * on the application thread.
      *
      * <p/>
@@ -441,7 +429,7 @@ public class ConsumerMembershipManager extends AbstractMembershipManager<Consume
     }
 
     /**
-     * Signals that a {@link ConsumerRebalanceListener} callback has completed. This is invoked when the
+     * Signals that a {@link RebalanceListener} callback has completed. This is invoked when the
      * application thread has completed the callback and has submitted a
      * {@link ConsumerRebalanceListenerCallbackCompletedEvent} to the network I/O thread. At this point, we
      * notify the state machine that it's complete so that it can move to the next appropriate step of the

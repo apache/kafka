@@ -28,7 +28,6 @@ import org.apache.kafka.common.utils.internals.CloseableIterator;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
-import java.util.Iterator;
 import java.util.Objects;
 
 import static org.apache.kafka.common.record.internal.Records.HEADER_SIZE_UP_TO_MAGIC;
@@ -150,13 +149,13 @@ public class FileLogInputStream implements LogInputStream<FileLogInputStream.Fil
         }
 
         @Override
-        public Iterator<Record> iterator() {
-            return loadFullBatch().iterator();
+        public CloseableIterator<Record> streamingIterator(BufferSupplier bufferSupplier) {
+            return loadFullBatch().streamingIterator(bufferSupplier);
         }
 
         @Override
-        public CloseableIterator<Record> streamingIterator(BufferSupplier bufferSupplier) {
-            return loadFullBatch().streamingIterator(bufferSupplier);
+        public CloseableIterator<Record> streamingIterator(BufferSupplier bufferSupplier, int maxRecordBodySize) {
+            return loadFullBatch().streamingIterator(bufferSupplier, maxRecordBodySize);
         }
 
         @Override

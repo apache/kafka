@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.common.network;
 
+import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
 import org.apache.kafka.common.errors.SslAuthenticationException;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.common.utils.Utils;
@@ -33,6 +34,7 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.SocketChannel;
 import java.security.Principal;
+import java.util.Map;
 
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLEngineResult;
@@ -73,6 +75,10 @@ public class SslTransportLayer implements TransportLayer {
     }
 
     private static final String TLS13 = "TLSv1.3";
+    // A TLS record header is the content type (1 byte), the protocol version (2) and the length of the record (2)
+    private static final int TLS_RECORD_LENGTH_OFFSET = 3;
+    private static final int TLS_RECORD_HEADER_SIZE = TLS_RECORD_LENGTH_OFFSET + 2;
+    static final String UNSENT_POST_HANDSHAKE_MESSAGES_MESSAGE = "Too many unsent TLS post-handshake messages";
 
     private final String channelId;
     private final SSLEngine sslEngine;
@@ -86,20 +92,54 @@ public class SslTransportLayer implements TransportLayer {
     private State state;
     private SslAuthenticationException handshakeException;
     private ByteBuffer netReadBuffer;
-    private ByteBuffer netWriteBuffer;
+    private SslNetWriteBuffer netWriteBuffer;
     private ByteBuffer appReadBuffer;
     private ByteBuffer fileChannelBuffer;
     private boolean hasBytesBuffered;
+    private final Limits limits;
+
+    /**
+     * Limits on netWriteBuffer's size, from
+     * {@link BrokerSecurityConfigs#SSL_TRANSPORT_LAYER_RECONFIGURABLE_CONFIGS}.
+     */
+    public static final class Limits {
+        static final Limits DEFAULT = new Limits(BrokerSecurityConfigs.DEFAULT_SSL_MAX_NET_WRITE_BUFFER_BYTES);
+
+        final int maxNetWriteBufferBytes;
+
+        Limits(int maxNetWriteBufferBytes) {
+            this.maxNetWriteBufferBytes = maxNetWriteBufferBytes;
+        }
+
+        /**
+         * Returns the limits set in {@code configs}, which {@link BrokerSecurityConfigs#CONFIG_DEF} has validated, or
+         * the defaults for those not set. Clients always use the defaults.
+         */
+        public static Limits fromConfigs(ConnectionMode connectionMode, Map<String, ?> configs) {
+            if (connectionMode == ConnectionMode.CLIENT) {
+                return DEFAULT;
+            }
+            Integer maxNetWriteBufferBytes = (Integer) configs.get(BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG);
+            return new Limits(maxNetWriteBufferBytes != null ? maxNetWriteBufferBytes : DEFAULT.maxNetWriteBufferBytes);
+        }
+    }
 
     public static SslTransportLayer create(String channelId, SelectionKey key, SSLEngine sslEngine,
-                                           ChannelMetadataRegistry metadataRegistry) throws IOException {
-        return new SslTransportLayer(channelId, key, sslEngine, metadataRegistry);
+                                           ChannelMetadataRegistry metadataRegistry,
+                                           Limits limits) throws IOException {
+        return new SslTransportLayer(channelId, key, sslEngine, metadataRegistry, limits);
     }
 
     // Prefer `create`, only use this in tests
     SslTransportLayer(String channelId, SelectionKey key, SSLEngine sslEngine,
                       ChannelMetadataRegistry metadataRegistry) {
+        this(channelId, key, sslEngine, metadataRegistry, Limits.DEFAULT);
+    }
+
+    SslTransportLayer(String channelId, SelectionKey key, SSLEngine sslEngine,
+                      ChannelMetadataRegistry metadataRegistry, Limits limits) {
         this.channelId = channelId;
+        this.limits = limits;
         this.key = key;
         this.socketChannel = (SocketChannel) key.channel();
         this.sslEngine = sslEngine;
@@ -116,9 +156,8 @@ public class SslTransportLayer implements TransportLayer {
             throw new IllegalStateException("startHandshake() can only be called once, state " + state);
 
         this.netReadBuffer = ByteBuffer.allocate(netReadBufferSize());
-        this.netWriteBuffer = ByteBuffer.allocate(netWriteBufferSize());
+        this.netWriteBuffer = new SslNetWriteBuffer(this::netWriteBufferSize, limits, log);
         this.appReadBuffer = ByteBuffer.allocate(applicationBufferSize());
-        netWriteBuffer.limit(0);
         netReadBuffer.limit(0);
 
         state = State.HANDSHAKE;
@@ -182,20 +221,17 @@ public class SslTransportLayer implements TransportLayer {
         sslEngine.closeOutbound();
         try {
             if (prevState != State.NOT_INITIALIZED && isConnected()) {
-                if (!flush(netWriteBuffer)) {
+                if (!flushNetWriteBuffer()) {
                     throw new IOException("Remaining data in the network buffer, can't send SSL close message.");
                 }
-                //prep the buffer for the close message
-                netWriteBuffer.clear();
                 //perform the close, since we called sslEngine.closeOutbound
-                SSLEngineResult wrapResult = sslEngine.wrap(ByteUtils.EMPTY_BUF, netWriteBuffer);
+                SSLEngineResult wrapResult = netWriteBuffer.wrap(sslEngine, ByteUtils.EMPTY_BUF);
                 //we should be in a close state
                 if (wrapResult.getStatus() != SSLEngineResult.Status.CLOSED) {
                     throw new IOException("Unexpected status returned by SSLEngine.wrap, expected CLOSED, received " +
                             wrapResult.getStatus() + ". Will not send close message to peer.");
                 }
-                netWriteBuffer.flip();
-                flush(netWriteBuffer);
+                flushNetWriteBuffer();
             }
         } catch (IOException ie) {
             log.debug("Failed to send SSL Close message", ie);
@@ -238,19 +274,13 @@ public class SslTransportLayer implements TransportLayer {
     }
 
     /**
-    * Flushes the buffer to the network, non blocking.
+    * Flushes netWriteBuffer to the network, non blocking.
     * Visible for testing.
-    * @param buf ByteBuffer
-    * @return boolean true if the buffer has been emptied out, false otherwise
+    * @return boolean true if netWriteBuffer has been emptied out, false otherwise
     * @throws IOException
     */
-    protected boolean flush(ByteBuffer buf) throws IOException {
-        int remaining = buf.remaining();
-        if (remaining > 0) {
-            int written = socketChannel.write(buf);
-            return written >= remaining;
-        }
-        return true;
+    protected boolean flushNetWriteBuffer() throws IOException {
+        return netWriteBuffer.writeTo(socketChannel);
     }
 
     /**
@@ -336,7 +366,7 @@ public class SslTransportLayer implements TransportLayer {
         boolean read = key.isReadable();
         boolean write = key.isWritable();
         handshakeStatus = sslEngine.getHandshakeStatus();
-        if (!flush(netWriteBuffer)) {
+        if (!flushNetWriteBuffer()) {
             key.interestOps(key.interestOps() | SelectionKey.OP_WRITE);
             return;
         }
@@ -347,21 +377,15 @@ public class SslTransportLayer implements TransportLayer {
             case NEED_TASK:
                 log.trace("SSLHandshake NEED_TASK channelId {}, appReadBuffer pos {}, netReadBuffer pos {}, netWriteBuffer pos {}",
                           channelId, appReadBuffer.position(), netReadBuffer.position(), netWriteBuffer.position());
-                handshakeStatus = runDelegatedTasks();
+                runDelegatedTasks();
+                handshakeStatus = sslEngine.getHandshakeStatus();
                 break;
             case NEED_WRAP:
                 log.trace("SSLHandshake NEED_WRAP channelId {}, appReadBuffer pos {}, netReadBuffer pos {}, netWriteBuffer pos {}",
                           channelId, appReadBuffer.position(), netReadBuffer.position(), netWriteBuffer.position());
                 handshakeResult = handshakeWrap(write);
                 if (handshakeResult.getStatus() == Status.BUFFER_OVERFLOW) {
-                    int currentNetWriteBufferSize = netWriteBufferSize();
-                    netWriteBuffer.compact();
-                    netWriteBuffer = Utils.ensureCapacity(netWriteBuffer, currentNetWriteBufferSize);
-                    netWriteBuffer.flip();
-                    if (netWriteBuffer.limit() >= currentNetWriteBufferSize) {
-                        throw new IllegalStateException("Buffer overflow when available data size (" + netWriteBuffer.limit() +
-                                                        ") >= network buffer size (" + currentNetWriteBufferSize + ")");
-                    }
+                    growNetWriteBufferForRecord();
                 } else if (handshakeResult.getStatus() == Status.BUFFER_UNDERFLOW) {
                     throw new IllegalStateException("Should not have received BUFFER_UNDERFLOW during handshake WRAP.");
                 } else if (handshakeResult.getStatus() == Status.CLOSED) {
@@ -371,7 +395,7 @@ public class SslTransportLayer implements TransportLayer {
                        channelId, handshakeResult, appReadBuffer.position(), netReadBuffer.position(), netWriteBuffer.position());
                 //if handshake status is not NEED_UNWRAP or unable to flush netWriteBuffer contents
                 //we will break here otherwise we can do need_unwrap in the same call.
-                if (handshakeStatus != HandshakeStatus.NEED_UNWRAP || !flush(netWriteBuffer)) {
+                if (handshakeStatus != HandshakeStatus.NEED_UNWRAP || !flushNetWriteBuffer()) {
                     key.interestOps(key.interestOps() | SelectionKey.OP_WRITE);
                     break;
                 }
@@ -382,10 +406,14 @@ public class SslTransportLayer implements TransportLayer {
                     handshakeResult = handshakeUnwrap(read, false);
                     if (handshakeResult.getStatus() == Status.BUFFER_OVERFLOW) {
                         int currentAppBufferSize = applicationBufferSize();
+                        int previousCapacity = appReadBuffer.capacity();
                         appReadBuffer = Utils.ensureCapacity(appReadBuffer, currentAppBufferSize);
-                        if (appReadBuffer.position() > currentAppBufferSize) {
-                            throw new IllegalStateException("Buffer underflow when available data size (" + appReadBuffer.position() +
-                                                           ") > packet buffer size (" + currentAppBufferSize + ")");
+                        // Nothing reads appReadBuffer during the handshake, so unwrapping again without growing it would
+                        // overflow again, forever.
+                        if (appReadBuffer.capacity() == previousCapacity) {
+                            throw new IllegalStateException("Buffer overflow during handshake when unwrapping into an application buffer of size " +
+                                                            previousCapacity + " holding " + appReadBuffer.position() +
+                                                            " bytes, application buffer size (" + currentAppBufferSize + ")");
                         }
                     }
                 } while (handshakeResult.getStatus() == Status.BUFFER_OVERFLOW);
@@ -432,18 +460,28 @@ public class SslTransportLayer implements TransportLayer {
     }
 
     /**
-     * Executes the SSLEngine tasks needed.
-     * @return HandshakeStatus
+     * After the engine returned BUFFER_OVERFLOW wrapping a record into the empty netWriteBuffer, grows it so the wrap
+     * can be retried.
+     *
+     * @throws SSLException if a packet was already free, so retrying would overflow again
      */
-    private HandshakeStatus runDelegatedTasks() {
-        for (;;) {
-            Runnable task = delegatedTask();
-            if (task == null) {
-                break;
-            }
-            task.run();
+    private void growNetWriteBufferForRecord() throws SSLException {
+        if (!netWriteBuffer.growForRecord()) {
+            throw new SSLException("SSL engine needs more than its packet buffer size to wrap a TLS record");
         }
-        return sslEngine.getHandshakeStatus();
+    }
+
+    /**
+     * Executes the SSLEngine tasks needed.
+     * @return whether it ran any
+     */
+    private boolean runDelegatedTasks() {
+        boolean ranTask = false;
+        for (Runnable task = delegatedTask(); task != null; task = delegatedTask()) {
+            task.run();
+            ranTask = true;
+        }
+        return ranTask;
     }
 
     /**
@@ -484,25 +522,18 @@ public class SslTransportLayer implements TransportLayer {
     */
     private SSLEngineResult handshakeWrap(boolean doWrite) throws IOException {
         log.trace("SSLHandshake handshakeWrap {}", channelId);
-        if (netWriteBuffer.hasRemaining())
-            throw new IllegalStateException("handshakeWrap called with netWriteBuffer not empty");
         //this should never be called with a network buffer that contains data
-        //so we can clear it here.
-        netWriteBuffer.clear();
-        SSLEngineResult result;
-        try {
-            result = sslEngine.wrap(ByteUtils.EMPTY_BUF, netWriteBuffer);
-        } finally {
-            //prepare the results to be written
-            netWriteBuffer.flip();
-        }
+        SSLEngineResult result = netWriteBuffer.wrap(sslEngine, ByteUtils.EMPTY_BUF);
         handshakeStatus = result.getHandshakeStatus();
         if (result.getStatus() == SSLEngineResult.Status.OK &&
             result.getHandshakeStatus() == HandshakeStatus.NEED_TASK) {
-            handshakeStatus = runDelegatedTasks();
+            runDelegatedTasks();
+            handshakeStatus = sslEngine.getHandshakeStatus();
         }
 
-        if (doWrite) flush(netWriteBuffer);
+        if (doWrite) {
+            flushNetWriteBuffer();
+        }
         return result;
     }
 
@@ -530,7 +561,8 @@ public class SslTransportLayer implements TransportLayer {
             handshakeStatus = result.getHandshakeStatus();
             if (result.getStatus() == SSLEngineResult.Status.OK &&
                 result.getHandshakeStatus() == HandshakeStatus.NEED_TASK) {
-                handshakeStatus = runDelegatedTasks();
+                runDelegatedTasks();
+                handshakeStatus = sslEngine.getHandshakeStatus();
             }
             cont = (result.getStatus() == SSLEngineResult.Status.OK &&
                     handshakeStatus == HandshakeStatus.NEED_UNWRAP) ||
@@ -566,6 +598,11 @@ public class SslTransportLayer implements TransportLayer {
         if (appReadBuffer.position() > 0) {
             read = readFromAppBuffer(dst);
         }
+        // An earlier read() unwrapped the peer's close_notify and all data before it has now been returned.
+        // Report end-of-stream rather than reading from the socket, which may never deliver a TCP FIN.
+        // A read into a full buffer, such as the empty payload of a zero-length frame, still returns 0.
+        if (read == 0 && dst.hasRemaining() && appReadBuffer.position() == 0 && sslEngine.isInboundDone())
+            throw new EOFException("Peer sent close_notify");
 
         boolean readFromNetwork = false;
         boolean isClosed = false;
@@ -580,6 +617,16 @@ public class SslTransportLayer implements TransportLayer {
             }
 
             while (netReadBuffer.position() > 0) {
+                // Once dst is full, the plaintext of the records unwrapped stays in appReadBuffer. Only unwrap a record
+                // that has room there, and leave the others for the next read: providers whose application buffer size
+                // is exactly the 16 KiB maximum record size (BouncyCastle, Conscrypt) would overflow appReadBuffer, and
+                // Conscrypt consumes the record when it does, keeping its plaintext where the next read would not look
+                // for it. Records that have room are still unwrapped, so that a peer's close_notify is seen and a
+                // response to a peer that closed its connection fails right away. A record that does not, and anything
+                // behind it such as a close_notify, is unwrapped by a later read, the same as a record whose unwrap
+                // overflows.
+                if (!dst.hasRemaining() && !appReadBufferHasRoomForNextRecord())
+                    break;
                 netReadBuffer.flip();
                 SSLEngineResult unwrapResult;
                 try {
@@ -610,21 +657,29 @@ public class SslTransportLayer implements TransportLayer {
 
                 if (unwrapResult.getStatus() == Status.OK) {
                     read += readFromAppBuffer(dst);
-                } else if (unwrapResult.getStatus() == Status.BUFFER_OVERFLOW) {
-                    int currentApplicationBufferSize = applicationBufferSize();
-                    appReadBuffer = Utils.ensureCapacity(appReadBuffer, currentApplicationBufferSize);
-                    if (appReadBuffer.position() >= currentApplicationBufferSize) {
-                        throw new IllegalStateException("Buffer overflow when available data size (" + appReadBuffer.position() +
-                                                        ") >= application buffer size (" + currentApplicationBufferSize + ")");
+                    if (unwrapResult.getHandshakeStatus() == HandshakeStatus.NEED_WRAP) {
+                        writePostHandshakeMessages();
                     }
-
-                    // appReadBuffer will extended upto currentApplicationBufferSize
-                    // we need to read the existing content into dst before we can do unwrap again. If there are no space in dst
-                    // we can break here.
-                    if (dst.hasRemaining())
-                        read += readFromAppBuffer(dst);
-                    else
-                        break;
+                } else if (unwrapResult.getStatus() == Status.BUFFER_OVERFLOW) {
+                    if (appReadBuffer.position() > 0) {
+                        // The plaintext that dst had no room for takes up appReadBuffer: read it into dst before
+                        // unwrapping again, or stop if dst is full. If appReadBuffer is also too small, it grows once
+                        // it is empty.
+                        if (dst.hasRemaining())
+                            read += readFromAppBuffer(dst);
+                        else
+                            break;
+                    } else {
+                        // An empty appReadBuffer overflows only if it is smaller than the session's application buffer
+                        // size. If it already has that size, the engine misreported it and unwrapping again would loop
+                        // forever.
+                        int currentApplicationBufferSize = applicationBufferSize();
+                        if (appReadBuffer.capacity() >= currentApplicationBufferSize) {
+                            throw new IllegalStateException("Buffer overflow when unwrapping into an empty application buffer of size " +
+                                                            appReadBuffer.capacity() + ", application buffer size (" + currentApplicationBufferSize + ")");
+                        }
+                        appReadBuffer = ByteBuffer.allocate(currentApplicationBufferSize);
+                    }
                 } else if (unwrapResult.getStatus() == Status.BUFFER_UNDERFLOW) {
                     int currentNetReadBufferSize = netReadBufferSize();
                     netReadBuffer = Utils.ensureCapacity(netReadBuffer, currentNetReadBufferSize);
@@ -648,10 +703,78 @@ public class SslTransportLayer implements TransportLayer {
             if (netread <= 0 || isClosed)
                 break;
         }
+        // Send the post-handshake messages wrapped above in one write, rather than one for each.
+        if (netWriteBuffer.shouldSendAfterRead()) {
+            try {
+                flushNetWriteBuffer();
+            } catch (IOException e) {
+                if (read == 0) {
+                    throw e;
+                }
+                // Return the data read, as for end-of-stream. The messages stay unsent, so the next read or write
+                // sends them again and reports the failure.
+                log.debug("Failed to send TLS post-handshake messages after reading {} bytes, channelId {}", read,
+                    channelId, e);
+            }
+        }
+        netWriteBuffer.shrinkIfSent();
         updateBytesBuffered(readFromNetwork || read > 0);
         // If data has been read and unwrapped, return the data even if end-of-stream, channel will be closed
-        // on a subsequent poll.
+        // on a subsequent poll, see hasBytesBuffered().
         return read;
+    }
+
+    /**
+     * Wraps the TLSv1.3 post-handshake messages the engine produces while reading, such as KeyUpdate responses, into
+     * netWriteBuffer after its unsent bytes. Otherwise the engine would keep them all until the next write.
+     * {@link SslNetWriteBuffer} decides when they are sent.
+     */
+    private void writePostHandshakeMessages() throws IOException {
+        handshakeStatus = HandshakeStatus.NEED_WRAP;
+        while (handshakeStatus == HandshakeStatus.NEED_WRAP) {
+            SSLEngineResult result = netWriteBuffer.wrapPostHandshakeMessage(sslEngine);
+            if (result.getStatus() == Status.CLOSED) {
+                // The messages can't be sent once the outbound side is closed. Stop wrapping, so the read still
+                // returns the data it read; the next write reports the close.
+                handshakeStatus = result.getHandshakeStatus();
+                return;
+            }
+            if (result.getStatus() == Status.BUFFER_OVERFLOW) {
+                makeRoomForPostHandshakeMessage();
+                continue;
+            }
+            if (result.getStatus() != Status.OK) {
+                throw new IllegalStateException("Unexpected status " + result.getStatus() + " wrapping TLS post-handshake message");
+            }
+            handshakeStatus = result.getHandshakeStatus();
+            boolean ranTask = false;
+            if (handshakeStatus == HandshakeStatus.NEED_TASK) {
+                ranTask = runDelegatedTasks();
+                handshakeStatus = sslEngine.getHandshakeStatus();
+            }
+            // While the engine still needs to wrap, each wrap must produce a message or leave a task to run, otherwise
+            // wrapping again would loop forever.
+            if (handshakeStatus == HandshakeStatus.NEED_WRAP && result.bytesProduced() == 0 && !ranTask) {
+                throw new IllegalStateException("No progress wrapping TLS post-handshake message");
+            }
+        }
+    }
+
+    /**
+     * Makes room in netWriteBuffer after the engine found less than a packet free behind the unsent bytes to wrap a
+     * post-handshake message. Sends them first if they fill a batch, and grows the buffer only if the socket doesn't
+     * take enough of them. Each call sends some bytes or grows the buffer, so the wrap loop ends.
+     */
+    private void makeRoomForPostHandshakeMessage() throws IOException {
+        int unsentBefore = netWriteBuffer.remaining();
+        if (netWriteBuffer.isBatchFull()) {
+            flushNetWriteBuffer();
+        }
+        boolean sentSome = netWriteBuffer.remaining() < unsentBefore;
+        if (!netWriteBuffer.growIfNoRoom() && !sentSome) {
+            // A packet was free, yet the engine wanted more, so retrying would overflow again.
+            throw new SSLException("SSL engine needs more than its packet buffer size to wrap a TLS post-handshake message");
+        }
     }
 
 
@@ -685,7 +808,18 @@ public class SslTransportLayer implements TransportLayer {
         int i = offset;
         while (i < offset + length) {
             if (dsts[i].hasRemaining()) {
-                int read = read(dsts[i]);
+                int read;
+                try {
+                    read = read(dsts[i]);
+                } catch (SSLException e) {
+                    throw e;
+                } catch (IOException e) {
+                    // Return the bytes already read; the next read reports the end-of-stream or failure again.
+                    if (totalRead > 0) {
+                        return totalRead;
+                    }
+                    throw e;
+                }
                 if (read > 0)
                     totalRead += read;
                 else
@@ -714,10 +848,8 @@ public class SslTransportLayer implements TransportLayer {
             return 0;
 
         int written = 0;
-        while (flush(netWriteBuffer) && src.hasRemaining()) {
-            netWriteBuffer.clear();
-            SSLEngineResult wrapResult = sslEngine.wrap(src, netWriteBuffer);
-            netWriteBuffer.flip();
+        while (flushNetWriteBuffer() && src.hasRemaining()) {
+            SSLEngineResult wrapResult = netWriteBuffer.wrap(sslEngine, src);
 
             // reject renegotiation if TLS < 1.3, key updates for TLS 1.3 are allowed
             if (wrapResult.getHandshakeStatus() != HandshakeStatus.NOT_HANDSHAKING &&
@@ -730,8 +862,7 @@ public class SslTransportLayer implements TransportLayer {
                 written += wrapResult.bytesConsumed();
             } else if (wrapResult.getStatus() == Status.BUFFER_OVERFLOW) {
                 // BUFFER_OVERFLOW means that the last `wrap` call had no effect, so we expand the buffer and try again
-                netWriteBuffer = Utils.ensureCapacity(netWriteBuffer, netWriteBufferSize());
-                netWriteBuffer.position(netWriteBuffer.limit());
+                growNetWriteBufferForRecord();
             } else if (wrapResult.getStatus() == Status.BUFFER_UNDERFLOW) {
                 throw new IllegalStateException("SSL BUFFER_UNDERFLOW during write");
             } else if (wrapResult.getStatus() == Status.CLOSED) {
@@ -791,6 +922,7 @@ public class SslTransportLayer implements TransportLayer {
      * SSLSession's peerPrincipal for the remote host.
      * @return Principal
      */
+    @Override
     public Principal peerPrincipal() {
         try {
             return sslEngine.getSession().getPeerPrincipal();
@@ -845,6 +977,23 @@ public class SslTransportLayer implements TransportLayer {
     }
 
     /**
+     * Returns whether the room left in appReadBuffer fits the next TLS record in netReadBuffer once unwrapped. An empty
+     * appReadBuffer has room for any record. A record whose header has not arrived yet cannot be unwrapped before more
+     * is read from the socket, and its length is not known, so it is left for the next read. Otherwise, netReadBuffer
+     * starts on a record boundary, since unwrap consumes whole records and netReadBuffer is compacted after each one.
+     * The record's length also counts its tag and any padding, so a record whose plaintext would only just fit is left
+     * for the next read.
+     */
+    private boolean appReadBufferHasRoomForNextRecord() {
+        if (appReadBuffer.position() == 0)
+            return true;
+        if (netReadBuffer.position() < TLS_RECORD_HEADER_SIZE)
+            return false;
+        int recordLength = Short.toUnsignedInt(netReadBuffer.getShort(TLS_RECORD_LENGTH_OFFSET));
+        return recordLength <= appReadBuffer.remaining();
+    }
+
+    /**
      * transfers appReadBuffer contents (decrypted data) into dst bytebuffer
      * @param dst ByteBuffer
      */
@@ -875,6 +1024,11 @@ public class SslTransportLayer implements TransportLayer {
 
     protected ByteBuffer netReadBuffer() {
         return netReadBuffer;
+    }
+
+    // Visibility for testing
+    SslNetWriteBuffer netWriteBuffer() {
+        return netWriteBuffer;
     }
 
     // Visibility for testing
@@ -917,7 +1071,7 @@ public class SslTransportLayer implements TransportLayer {
     //      unable to process the server message and an SSLException is thrown:
     //      javax.net.ssl.SSLException: Unrecognized SSL message, plaintext connection?
     //   b) If server closes the connection gracefully during handshake, client may receive close_notify
-    //      and and an SSLException is thrown:
+    //      and an SSLException is thrown:
     //      javax.net.ssl.SSLException: Received close_notify during handshake
     // We want to handle a) as a non-retriable SslAuthenticationException and b) as a retriable IOException.
     // To do this we need to rely on the exception string. Since it is safer to throw a retriable exception
@@ -957,25 +1111,24 @@ public class SslTransportLayer implements TransportLayer {
     private boolean handshakeWrapAfterFailure(boolean doWrite) {
         try {
             log.trace("handshakeWrapAfterFailure status {} doWrite {}", handshakeStatus, doWrite);
-            while (handshakeStatus == HandshakeStatus.NEED_WRAP && (!doWrite || flush(netWriteBuffer))) {
-                if (!doWrite)
-                    clearWriteBuffer();
-                handshakeWrap(doWrite);
+            while (handshakeStatus == HandshakeStatus.NEED_WRAP && (!doWrite || flushNetWriteBuffer())) {
+                if (!doWrite) {
+                    netWriteBuffer.discard();
+                }
+                SSLEngineResult result = handshakeWrap(doWrite);
+                // The packet size may have grown during the handshake. Without a bigger buffer, every retry would overflow.
+                if (result.getStatus() == Status.BUFFER_OVERFLOW && !netWriteBuffer.growForRecord()) {
+                    break;
+                }
             }
         } catch (Exception e) {
             log.debug("Failed to wrap and flush all bytes before closing channel", e);
-            clearWriteBuffer();
+            netWriteBuffer.discard();
         }
-        if (!doWrite)
-            clearWriteBuffer();
+        if (!doWrite) {
+            netWriteBuffer.discard();
+        }
         return !netWriteBuffer.hasRemaining();
-    }
-
-    private void clearWriteBuffer() {
-        if (netWriteBuffer.hasRemaining())
-            log.debug("Discarding write buffer {} since peer has disconnected", netWriteBuffer);
-        netWriteBuffer.position(0);
-        netWriteBuffer.limit(0);
     }
 
     @Override
@@ -985,7 +1138,9 @@ public class SslTransportLayer implements TransportLayer {
 
     @Override
     public boolean hasBytesBuffered() {
-        return hasBytesBuffered;
+        // A peer may send close_notify without a TCP FIN, so the socket may never become readable again. Once the
+        // engine has received it, keep the channel readable so that the next read() reports the end-of-stream.
+        return hasBytesBuffered || (ready() && sslEngine.isInboundDone());
     }
 
     // Update `hasBytesBuffered` status. If any bytes were read from the network or
@@ -999,6 +1154,15 @@ public class SslTransportLayer implements TransportLayer {
             hasBytesBuffered = false;
     }
 
+    /**
+     * Transfers bytes from `fileChannel` by reading them into a buffer and writing them to this channel, since
+     * they have to be encrypted. If it throws any exception, the bytes it already wrote to this channel are not
+     * reported, so this channel must not be used after a failed transfer.
+     *
+     * @throws FileReadException If the file cannot be read, other than because it was closed
+     * @throws java.nio.channels.ClosedChannelException If the file or this channel was closed
+     * @throws IOException If this channel cannot be written to
+     */
     @Override
     public long transferFrom(FileChannel fileChannel, long position, long count) throws IOException {
         if (state == State.CLOSING)
@@ -1006,10 +1170,16 @@ public class SslTransportLayer implements TransportLayer {
         if (state != State.READY)
             return 0;
 
-        if (!flush(netWriteBuffer))
+        if (!flushNetWriteBuffer()) {
             return 0;
+        }
 
-        long channelSize = fileChannel.size();
+        long channelSize;
+        try {
+            channelSize = fileChannel.size();
+        } catch (IOException e) {
+            throw FileReadException.ofReadFailure(position, e);
+        }
         if (position > channelSize)
             return 0;
         int totalBytesToWrite = (int) Math.min(Math.min(count, channelSize - position), Integer.MAX_VALUE);
@@ -1031,33 +1201,43 @@ public class SslTransportLayer implements TransportLayer {
 
         int totalBytesWritten = 0;
         long pos = position;
-        try {
-            while (totalBytesWritten < totalBytesToWrite) {
-                if (!fileChannelBuffer.hasRemaining()) {
-                    fileChannelBuffer.clear();
-                    int bytesRemaining = totalBytesToWrite - totalBytesWritten;
-                    if (bytesRemaining < fileChannelBuffer.limit())
-                        fileChannelBuffer.limit(bytesRemaining);
-                    int bytesRead = fileChannel.read(fileChannelBuffer, pos);
-                    if (bytesRead <= 0)
-                        break;
+        while (totalBytesWritten < totalBytesToWrite) {
+            if (!fileChannelBuffer.hasRemaining()) {
+                fileChannelBuffer.clear();
+                int bytesRemaining = totalBytesToWrite - totalBytesWritten;
+                if (bytesRemaining < fileChannelBuffer.limit())
+                    fileChannelBuffer.limit(bytesRemaining);
+                int bytesRead;
+                try {
+                    bytesRead = fileChannel.read(fileChannelBuffer, pos);
+                } catch (IOException e) {
+                    throw FileReadException.ofReadFailure(pos, e);
+                } finally {
+                    // Holds exactly what was read, nothing if the read failed or reached the end of the file:
+                    // otherwise the next call would send the previous read as the contents of this position.
                     fileChannelBuffer.flip();
                 }
-                int networkBytesWritten = write(fileChannelBuffer);
-                totalBytesWritten += networkBytesWritten;
-                // In the case of a partial write we only return the written bytes to the caller. As a result, the
-                // `position` passed in the next `transferFrom` call won't include the bytes remaining in
-                // `fileChannelBuffer`. By draining `fileChannelBuffer` first, we ensure we update `pos` before
-                // we invoke `fileChannel.read`.
-                if (fileChannelBuffer.hasRemaining())
+                if (bytesRead <= 0)
                     break;
-                pos += networkBytesWritten;
             }
-            return totalBytesWritten;
-        } catch (IOException e) {
-            if (totalBytesWritten > 0)
-                return totalBytesWritten;
-            throw e;
+            int networkBytesWritten = write(fileChannelBuffer);
+            totalBytesWritten += networkBytesWritten;
+            // In the case of a partial write we only return the written bytes to the caller. As a result, the
+            // `position` passed in the next `transferFrom` call won't include the bytes remaining in
+            // `fileChannelBuffer`. By draining `fileChannelBuffer` first, we ensure we update `pos` before
+            // we invoke `fileChannel.read`.
+            if (fileChannelBuffer.hasRemaining())
+                break;
+            pos += networkBytesWritten;
         }
+        return totalBytesWritten;
+    }
+
+    /**
+     * @return true: {@link #transferFrom} reads the file and writes this channel separately, so it knows which failed
+     */
+    @Override
+    public boolean distinguishesFileReadFailures() {
+        return true;
     }
 }

@@ -46,9 +46,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -58,8 +59,7 @@ import java.util.List;
 import java.util.Properties;
 
 import static org.apache.kafka.streams.utils.TestUtils.safeUniqueTestName;
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Timeout(600)
 @Tag("integration")
@@ -107,9 +107,50 @@ public class GlobalStateReprocessTest {
         streamsConfiguration.put(StreamsConfig.STATE_DIR_CONFIG, TestUtils.tempDirectory().getPath());
         streamsConfiguration.put(StreamsConfig.STATESTORE_CACHE_MAX_BYTES_CONFIG, 0);
         streamsConfiguration.put(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, 100L);
+    }
 
+    @AfterEach
+    public void after() throws Exception {
+        if (kafkaStreams != null) {
+            kafkaStreams.close(Duration.ofSeconds(60));
+        }
+        IntegrationTestUtils.purgeLocalStreamsState(streamsConfiguration);
+    }
+
+    @ParameterizedTest(name = "persistentStore={0}")
+    @ValueSource(booleans = {true, false})
+    public void shouldReprocessWithUserProvidedStore(final boolean persistentStore) throws Exception {
+        addGlobalStore(persistentStore);
+        kafkaStreams = new KafkaStreams(builder.build(), streamsConfiguration);
+        populateTopics(globalStoreTopic);
+
+        kafkaStreams.start();
+
+        TestUtils.waitForCondition(
+            () -> !storeContents(kafkaStreams).isEmpty(),
+            30000,
+            "Has not processed record within 30 seconds");
+
+        assertTrue(storeContents(kafkaStreams).get(0).contains("- this is the right value."));
+
+
+        kafkaStreams.close();
+        kafkaStreams.cleanUp();
+
+        kafkaStreams = new KafkaStreams(builder.build(), streamsConfiguration);
+        kafkaStreams.start();
+
+        TestUtils.waitForCondition(
+            () -> !storeContents(kafkaStreams).isEmpty(),
+            30000,
+            "Has not processed record within 30 seconds");
+
+        assertTrue(storeContents(kafkaStreams).get(0).contains("- this is the right value."));
+    }
+
+    private void addGlobalStore(final boolean persistentStore) {
         final KeyValueStoreBuilder<String, Long> storeBuilder = new KeyValueStoreBuilder<>(
-            Stores.persistentKeyValueStore(globalStore),
+            persistentStore ? Stores.persistentKeyValueStore(globalStore) : Stores.inMemoryKeyValueStore(globalStore),
             Serdes.String(),
             Serdes.Long(),
             mockTime);
@@ -133,43 +174,6 @@ public class GlobalStateReprocessTest {
             Consumed.with(Serdes.String(), Serdes.Long()),
             processorSupplier
         );
-    }
-
-    @AfterEach
-    public void after() throws Exception {
-        if (kafkaStreams != null) {
-            kafkaStreams.close(Duration.ofSeconds(60));
-        }
-        IntegrationTestUtils.purgeLocalStreamsState(streamsConfiguration);
-    }
-
-    @Test
-    public void shouldReprocessWithUserProvidedStore() throws Exception {
-        kafkaStreams = new KafkaStreams(builder.build(), streamsConfiguration);
-        populateTopics(globalStoreTopic);
-
-        kafkaStreams.start();
-
-        TestUtils.waitForCondition(
-            () -> !storeContents(kafkaStreams).isEmpty(),
-            30000,
-            "Has not processed record within 30 seconds");
-
-        assertThat(storeContents(kafkaStreams).get(0), containsString("- this is the right value."));
-
-
-        kafkaStreams.close();
-        kafkaStreams.cleanUp();
-
-        kafkaStreams = new KafkaStreams(builder.build(), streamsConfiguration);
-        kafkaStreams.start();
-
-        TestUtils.waitForCondition(
-            () -> !storeContents(kafkaStreams).isEmpty(),
-            30000,
-            "Has not processed record within 30 seconds");
-
-        assertThat(storeContents(kafkaStreams).get(0), containsString("- this is the right value."));
     }
 
     private void createTopics() throws Exception {

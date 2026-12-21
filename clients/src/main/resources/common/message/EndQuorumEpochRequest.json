@@ -20,8 +20,15 @@
   "name": "EndQuorumEpochRequest",
   // Version 1 adds flexible versions, replaces preferred successors with preferred candidates
   // and adds leader endpoints (KIP-853)
-  "validVersions": "0-1",
+  // Version 2 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-2",
   "flexibleVersions": "1+",
+  "headerVersions": {
+    "0": "1",
+    "1": "2",
+    "2+": "3"
+  },
   "fields": [
     { "name": "ClusterId", "type": "string", "versions": "0+",
       "nullableVersions": "0+", "default": "null",

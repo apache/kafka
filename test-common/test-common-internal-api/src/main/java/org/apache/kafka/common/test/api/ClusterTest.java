@@ -33,6 +33,13 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
 import static org.apache.kafka.common.test.api.TestKitDefaults.DEFAULT_BROKER_LISTENER_NAME;
 import static org.apache.kafka.common.test.api.TestKitDefaults.DEFAULT_CONTROLLER_LISTENER_NAME;
 
+/**
+ * Marks a test method as an integration test that runs against a Kafka cluster.
+ *
+ * The cluster runs in-process using {@link org.apache.kafka.common.test.KafkaClusterTestKit},
+ * which starts real broker and controller instances inside the test JVM for fast startup and direct access
+ * to server internals.
+ */
 @Documented
 @Target({METHOD})
 @Retention(RUNTIME)
@@ -44,7 +51,6 @@ public @interface ClusterTest {
     int brokers() default 0;
     int controllers() default 0;
     int disksPerBroker() default 0;
-    AutoStart autoStart() default AutoStart.DEFAULT;
     // The broker/controller listener name and SecurityProtocol configurations must
     // be kept in sync with the default values in TestKitNodes, as many tests
     // directly use TestKitNodes without relying on the ClusterTest annotation.
@@ -52,7 +58,8 @@ public @interface ClusterTest {
     String brokerListener() default DEFAULT_BROKER_LISTENER_NAME;
     SecurityProtocol controllerSecurityProtocol() default SecurityProtocol.PLAINTEXT;
     String controllerListener() default DEFAULT_CONTROLLER_LISTENER_NAME;
-    MetadataVersion metadataVersion() default MetadataVersion.IBP_4_5_IV0;
+    // Keep this aligned with MetadataVersion.latestTesting().
+    MetadataVersion metadataVersion() default MetadataVersion.IBP_4_5_IV1;
     ClusterConfigProperty[] serverProperties() default {};
     // users can add tags that they want to display in test
     String[] tags() default {};

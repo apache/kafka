@@ -37,17 +37,21 @@ import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.common.utils.MockTime;
+import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.errors.TaskCorruptedException;
 import org.apache.kafka.streams.processor.StandbyUpdateListener.SuspendReason;
 import org.apache.kafka.streams.processor.StateStore;
 import org.apache.kafka.streams.processor.TaskId;
 import org.apache.kafka.streams.processor.internals.ProcessorStateManager.StateStoreMetadata;
 import org.apache.kafka.streams.state.internals.MeteredKeyValueStore;
+import org.apache.kafka.test.MockKeyValueStore;
 import org.apache.kafka.test.MockStandbyUpdateListener;
 import org.apache.kafka.test.MockStateRestoreListener;
 import org.apache.kafka.test.StreamsTestUtils;
+import org.apache.kafka.test.TestUtils;
 
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
@@ -61,16 +65,20 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
+import java.io.File;
+import java.io.IOException;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static java.util.Collections.singletonMap;
 import static org.apache.kafka.common.utils.Utils.mkEntry;
@@ -86,9 +94,6 @@ import static org.apache.kafka.test.MockStateRestoreListener.RESTORE_BATCH;
 import static org.apache.kafka.test.MockStateRestoreListener.RESTORE_END;
 import static org.apache.kafka.test.MockStateRestoreListener.RESTORE_START;
 import static org.apache.kafka.test.MockStateRestoreListener.RESTORE_SUSPENDED;
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.hasItem;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -98,6 +103,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -155,7 +161,7 @@ public class StoreChangelogReaderTest {
     private final MockConsumer<byte[], byte[]> consumer = new MockConsumer<>(AutoOffsetResetStrategy.EARLIEST.name());
     private final MockAdminClient adminClient = new MockAdminClient();
     private final StoreChangelogReader changelogReader =
-        new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+        new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
     private void setupStateManagerMock(final Task.TaskType type) {
         when(stateManager.storeMetadata(tp)).thenReturn(storeMetadata);
@@ -209,7 +215,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 100L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
 
@@ -243,14 +249,15 @@ public class StoreChangelogReaderTest {
         when(mockTasks.containsKey(null)).thenReturn(true);
         when(storeMetadata.offset()).thenReturn(9L);
         if (type == STANDBY) {
-            when(storeMetadata.endOffset()).thenReturn(10L);
+            when(storeMetadata.lastChangelogOffset()).thenReturn(10L);
             when(stateManager.changelogAsSource(tp)).thenReturn(true);
+            adminClient.updateConsumerGroupOffsets(Collections.singletonMap(tp, 10L));
         }
 
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 100L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
 
@@ -258,7 +265,7 @@ public class StoreChangelogReaderTest {
             changelogReader.transitToUpdateStandby();
         }
 
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
 
         assertEquals(0L, changelogReader.changelogMetadata(tp).totalRestored());
         assertEquals(Collections.emptySet(), changelogReader.completedChangelogs());
@@ -298,14 +305,15 @@ public class StoreChangelogReaderTest {
         when(mockTasks.containsKey(null)).thenReturn(true);
         when(storeMetadata.offset()).thenReturn(9L);
         if (type == STANDBY) {
-            when(storeMetadata.endOffset()).thenReturn(10L);
+            when(storeMetadata.lastChangelogOffset()).thenReturn(10L);
             when(stateManager.changelogAsSource(tp)).thenReturn(true);
+            adminClient.updateConsumerGroupOffsets(Collections.singletonMap(tp, 10L));
         }
 
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
 
@@ -313,7 +321,7 @@ public class StoreChangelogReaderTest {
             changelogReader.transitToUpdateStandby();
         }
 
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
 
         assertEquals(0L, changelogReader.changelogMetadata(tp).totalRestored());
         assertEquals(10L, consumer.position(tp));
@@ -357,17 +365,18 @@ public class StoreChangelogReaderTest {
         when(mockTasks.get(null)).thenReturn(mock(Task.class));
         when(mockTasks.containsKey(null)).thenReturn(true);
         when(storeMetadata.offset()).thenReturn(9L);
-        when(storeMetadata.endOffset()).thenReturn(10L);
+        when(storeMetadata.lastChangelogOffset()).thenReturn(10L);
         when(stateManager.changelogAsSource(tp)).thenReturn(true);
 
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 100L));
+        adminClient.updateConsumerGroupOffsets(Collections.singletonMap(tp, 10L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
         changelogReader.transitToUpdateStandby();
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
 
         changelogReader.unregister(Collections.singleton(tp), SuspendReason.PROMOTED);
 
@@ -383,17 +392,20 @@ public class StoreChangelogReaderTest {
         setupStore();
         @SuppressWarnings("unchecked")
         final Map<TaskId, Task> mockTasks = mock(Map.class);
-        when(mockTasks.get(null)).thenReturn(mock(Task.class));
+        // the reader starts out restoring actives, so it never restores the standby changelog
+        if (type == ACTIVE) {
+            when(mockTasks.get(null)).thenReturn(mock(Task.class));
+        }
         when(mockTasks.containsKey(null)).thenReturn(true);
         when(storeMetadata.offset()).thenReturn(9L);
 
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
 
         final StoreChangelogReader changelogReader =
-                new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+                new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
 
         assertEquals(
                 type == ACTIVE ?
@@ -415,6 +427,11 @@ public class StoreChangelogReaderTest {
             assertEquals(storeName, callback.storeNameCalledStates.get(RESTORE_START));
             assertEquals(storeName, callback.storeNameCalledStates.get(RESTORE_END));
             assertNull(callback.storeNameCalledStates.get(RESTORE_BATCH));
+        } else {
+            // initializing the changelog starts the update, which the reader does not run while restoring actives
+            assertEquals(storeName, standbyListener.capturedStore(UPDATE_START));
+            assertNull(standbyListener.capturedStore(UPDATE_BATCH));
+            assertNull(standbyListener.capturedStore(UPDATE_SUSPENDED));
         }
     }
 
@@ -442,12 +459,12 @@ public class StoreChangelogReaderTest {
             consumer.updateBeginningOffsets(Collections.singletonMap(tp, 5L));
 
             final StoreChangelogReader changelogReader =
-                new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+                new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
             changelogReader.register(tp, stateManager);
-            changelogReader.restore(mockTasks);
+            changelogReader.restore(mockTasks, time.milliseconds());
 
-            assertThat(callback.restoreStartOffset, equalTo(0L));
+            assertEquals(0L, callback.restoreStartOffset);
         }
     }
 
@@ -467,7 +484,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 11L));
 
         final StoreChangelogReader changelogReader =
-                new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+                new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
 
@@ -475,7 +492,7 @@ public class StoreChangelogReaderTest {
             changelogReader.transitToUpdateStandby();
         }
 
-        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)));
+        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
 
         assertEquals(Duration.ofMillis(config.getLong(StreamsConfig.POLL_MS_CONFIG)), consumer.lastPollTimeout());
     }
@@ -490,14 +507,14 @@ public class StoreChangelogReaderTest {
 
         when(storeMetadata.offset()).thenReturn(5L);
         if (type == STANDBY) {
-            when(storeMetadata.endOffset()).thenReturn(10L);
+            when(storeMetadata.lastChangelogOffset()).thenReturn(10L);
         }
         when(stateManager.taskId()).thenReturn(taskId);
 
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
 
@@ -505,7 +522,7 @@ public class StoreChangelogReaderTest {
             changelogReader.transitToUpdateStandby();
         }
 
-        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)));
+        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
 
         assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp).state());
         assertEquals(0L, changelogReader.changelogMetadata(tp).totalRestored());
@@ -532,7 +549,7 @@ public class StoreChangelogReaderTest {
         // beyond end records should be skipped even when there's gap at the end offset
         consumer.addRecord(new ConsumerRecord<>(topicName, 0, 11L, "key".getBytes(), "value".getBytes()));
 
-        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)));
+        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
 
         assertEquals(12L, consumer.position(tp));
 
@@ -564,7 +581,7 @@ public class StoreChangelogReaderTest {
 
         if (type == STANDBY && logContext.logger(StoreChangelogReader.class).isDebugEnabled()) {
             when(storeMetadata.offset()).thenReturn(null).thenReturn(null).thenReturn(9L);
-            when(storeMetadata.endOffset()).thenReturn(10L);
+            when(storeMetadata.lastChangelogOffset()).thenReturn(10L);
         } else {
             when(storeMetadata.offset()).thenReturn(null).thenReturn(9L);
         }
@@ -574,7 +591,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 11L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
 
@@ -582,7 +599,7 @@ public class StoreChangelogReaderTest {
             changelogReader.transitToUpdateStandby();
         }
 
-        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)));
+        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
 
         assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp).state());
         assertEquals(0L, changelogReader.changelogMetadata(tp).totalRestored());
@@ -606,7 +623,7 @@ public class StoreChangelogReaderTest {
         consumer.addRecord(new ConsumerRecord<>(topicName, 0, 8L, null, "value".getBytes()));
         consumer.addRecord(new ConsumerRecord<>(topicName, 0, 9L, "key".getBytes(), "value".getBytes()));
 
-        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)));
+        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
 
         assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp).state());
         assertEquals(3L, changelogReader.changelogMetadata(tp).totalRestored());
@@ -616,7 +633,7 @@ public class StoreChangelogReaderTest {
         // consumer position bypassing the gap in the next poll
         consumer.seek(tp, 11L);
 
-        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)));
+        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
 
         assertEquals(11L, consumer.position(tp));
         assertEquals(3L, changelogReader.changelogMetadata(tp).totalRestored());
@@ -650,10 +667,10 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 0L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, activeStateManager);
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
 
         assertEquals(StoreChangelogReader.ChangelogState.COMPLETED, changelogReader.changelogMetadata(tp).state());
         assertEquals(0L, (long) changelogReader.changelogMetadata(tp).endOffset());
@@ -665,6 +682,84 @@ public class StoreChangelogReaderTest {
         assertEquals(storeName, callback.storeNameCalledStates.get(RESTORE_START));
         assertEquals(storeName, callback.storeNameCalledStates.get(RESTORE_END));
         assertNull(callback.storeNameCalledStates.get(RESTORE_BATCH));
+    }
+
+    /**
+     * KAFKA-14302: an empty restore of a high-LEO compacted changelog must still advertise the log
+     * end offset (next-fetch), not 0, so taskOffsetSums match the assignor's endOffsetSum.
+     */
+    @ParameterizedTest
+    @EnumSource(value = Task.TaskType.class, names = {"ACTIVE", "STANDBY"})
+    public void shouldReportCaughtUpOffsetAfterRestoringEmptyChangelogWithHighEndOffset(final Task.TaskType type) throws IOException {
+        final long changelogEndOffset = 20_000L;
+        final TaskId taskId = new TaskId(0, 0);
+        final File stateDir = TestUtils.tempDirectory();
+        final StateDirectory stateDirectory = new StateDirectory(
+            new StreamsConfig(new Properties() {
+                {
+                    put(StreamsConfig.APPLICATION_ID_CONFIG, "test-reader");
+                    put(StreamsConfig.BOOTSTRAP_SERVERS_CONFIG, "dummy:1234");
+                    put(StreamsConfig.STATE_DIR_CONFIG, stateDir.getPath());
+                }
+            }),
+            time,
+            true
+        );
+        final ProcessorStateManager realStateManager = new ProcessorStateManager(
+            taskId,
+            type,
+            false,
+            false,
+            logContext,
+            stateDirectory,
+            time,
+            mkMap(mkEntry(storeName, topicName)),
+            Collections.emptySet()
+        );
+        final MockKeyValueStore kvStore = new MockKeyValueStore(storeName, true);
+
+        try {
+            realStateManager.registerStore(kvStore, kvStore.stateRestoreCallback, null);
+            // Empty local state directory: no checkpoint, store offset stays null (pod restart without a PV).
+            realStateManager.initializeStoreOffsets(true);
+
+            consumer.updateBeginningOffsets(Collections.singletonMap(tp, changelogEndOffset));
+            consumer.updateEndOffsets(Collections.singletonMap(tp, changelogEndOffset));
+            adminClient.updateEndOffsets(Collections.singletonMap(tp, changelogEndOffset));
+
+            final StoreChangelogReader reader =
+                new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
+            reader.register(tp, realStateManager);
+            if (type == STANDBY) {
+                reader.transitToUpdateStandby();
+            }
+            reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
+
+            if (type == ACTIVE) {
+                assertEquals(StoreChangelogReader.ChangelogState.COMPLETED, reader.changelogMetadata(tp).state());
+            } else {
+                // Standbys never transit to COMPLETED; they keep updating. The advertised offset
+                // is what TaskManager publishes on the next subscription (no LATEST_OFFSET overlay).
+                assertEquals(StoreChangelogReader.ChangelogState.RESTORING, reader.changelogMetadata(tp).state());
+            }
+            assertEquals(0L, reader.changelogMetadata(tp).totalRestored());
+            assertTrue(kvStore.keys.isEmpty());
+            assertEquals(
+                changelogEndOffset,
+                consumer.position(tp),
+                "restore consumer must sit at the compacted log end"
+            );
+            assertEquals(changelogEndOffset - 1L, realStateManager.storeMetadata(tp).offset());
+            // Next offset to fetch must be the log end offset so taskOffsetSums equal the assignor's endOffsetSum.
+            assertEquals(
+                Collections.singletonMap(tp, changelogEndOffset),
+                realStateManager.changelogOffsets(),
+                "empty restore of a high-end changelog must advertise LEO, not 0"
+            );
+        } finally {
+            realStateManager.close();
+            Utils.delete(stateDir);
+        }
     }
 
     @Test
@@ -690,7 +785,7 @@ public class StoreChangelogReaderTest {
         changelogReader.register(tp, activeStateManager);
 
         // first restore initializes the changelog and records the initial remaining (= 10 slots)
-        changelogReader.restore(Collections.singletonMap(taskId, mockTask));
+        changelogReader.restore(Collections.singletonMap(taskId, mockTask), time.milliseconds());
         assertEquals(0L, consumer.position(tp));
         assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp).state());
 
@@ -699,7 +794,7 @@ public class StoreChangelogReaderTest {
         }
 
         // second restore applies the 8 data records
-        changelogReader.restore(Collections.singletonMap(taskId, mockTask));
+        changelogReader.restore(Collections.singletonMap(taskId, mockTask), time.milliseconds());
         assertEquals(8L, changelogReader.changelogMetadata(tp).totalRestored());
         assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp).state());
 
@@ -707,7 +802,7 @@ public class StoreChangelogReaderTest {
         consumer.seek(tp, 10L);
 
         // third restore observes position >= endOffset and completes restoration
-        changelogReader.restore(Collections.singletonMap(taskId, mockTask));
+        changelogReader.restore(Collections.singletonMap(taskId, mockTask), time.milliseconds());
         assertEquals(StoreChangelogReader.ChangelogState.COMPLETED, changelogReader.changelogMetadata(tp).state());
         assertEquals(8L, changelogReader.changelogMetadata(tp).totalRestored());
 
@@ -763,10 +858,10 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, activeStateManager);
-        changelogReader.restore(Collections.singletonMap(taskId, mockTask));
+        changelogReader.restore(Collections.singletonMap(taskId, mockTask), time.milliseconds());
 
         assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp).state());
         assertTrue(changelogReader.completedChangelogs().isEmpty());
@@ -777,13 +872,43 @@ public class StoreChangelogReaderTest {
 
         clearException.set(true);
         Mockito.reset(mockTask);
-        changelogReader.restore(Collections.singletonMap(taskId, mockTask));
+        changelogReader.restore(Collections.singletonMap(taskId, mockTask), time.milliseconds());
 
         assertEquals(StoreChangelogReader.ChangelogState.COMPLETED, changelogReader.changelogMetadata(tp).state());
         assertEquals(10L, (long) changelogReader.changelogMetadata(tp).endOffset());
         assertEquals(Collections.singleton(tp), changelogReader.completedChangelogs());
         assertEquals(10L, consumer.position(tp));
         Mockito.verify(mockTask).clearTaskTimeout();
+    }
+
+    @Test
+    public void shouldSkipPausedActiveChangelogAfterPositionTimeout() {
+        setupActiveStateManager();
+        setupStoreMetadata();
+        setupStore();
+        final TaskId taskId = new TaskId(0, 0);
+        final Task mockTask = mock(Task.class);
+        when(storeMetadata.offset()).thenReturn(10L);
+        when(activeStateManager.taskId()).thenReturn(taskId);
+
+        final MockConsumer<byte[], byte[]> consumer = new MockConsumer<>(AutoOffsetResetStrategy.EARLIEST.name()) {
+            @Override
+            public long position(final TopicPartition partition) {
+                throw new TimeoutException("KABOOM!");
+            }
+        };
+        adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
+        final StoreChangelogReader changelogReader =
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
+        changelogReader.register(tp, activeStateManager);
+        changelogReader.restore(Collections.singletonMap(taskId, mockTask), time.milliseconds());
+        Mockito.verify(mockTask).maybeInitTaskTimeoutOrThrow(anyLong(), any());
+
+        changelogReader.transitToUpdateStandby();
+        changelogReader.restore(Collections.emptyMap(), time.milliseconds());
+
+        assertEquals(Set.of(tp), consumer.paused());
+        assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp).state());
     }
 
     @Test
@@ -805,13 +930,13 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, activeStateManager);
 
         final StreamsException thrown = assertThrows(
             StreamsException.class,
-            () -> changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)))
+            () -> changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds())
         );
         assertEquals(kaboom, thrown.getCause());
     }
@@ -853,10 +978,10 @@ public class StoreChangelogReaderTest {
         };
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, activeStateManager);
-        changelogReader.restore(Collections.singletonMap(taskId, mockTask));
+        changelogReader.restore(Collections.singletonMap(taskId, mockTask), time.milliseconds());
 
         assertEquals(StoreChangelogReader.ChangelogState.REGISTERED, changelogReader.changelogMetadata(tp).state());
         assertNull(changelogReader.changelogMetadata(tp).endOffset());
@@ -865,7 +990,7 @@ public class StoreChangelogReaderTest {
 
         Mockito.reset(mockTask);
 
-        changelogReader.restore(Collections.singletonMap(taskId, mockTask));
+        changelogReader.restore(Collections.singletonMap(taskId, mockTask), time.milliseconds());
 
         assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp).state());
         assertEquals(10L, (long) changelogReader.changelogMetadata(tp).endOffset());
@@ -892,13 +1017,13 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 0L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, activeStateManager);
 
         final StreamsException thrown = assertThrows(
             StreamsException.class,
-            () -> changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)))
+            () -> changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds())
         );
         assertEquals(kaboom, thrown.getCause());
     }
@@ -938,36 +1063,69 @@ public class StoreChangelogReaderTest {
         adminClient.updateConsumerGroupOffsets(Collections.singletonMap(tp, 10L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
-        changelogReader.restore(Collections.singletonMap(taskId, mockTask));
+        changelogReader.restore(Collections.singletonMap(taskId, mockTask), time.milliseconds());
 
-        assertEquals(
-            type == ACTIVE ?
-                StoreChangelogReader.ChangelogState.REGISTERED :
-                StoreChangelogReader.ChangelogState.RESTORING,
-            changelogReader.changelogMetadata(tp).state()
-        );
+        assertEquals(StoreChangelogReader.ChangelogState.REGISTERED, changelogReader.changelogMetadata(tp).state());
         if (type == ACTIVE) {
             assertNull(changelogReader.changelogMetadata(tp).endOffset());
         } else {
             assertEquals(0L, (long) changelogReader.changelogMetadata(tp).endOffset());
+        }
+        if (type == STANDBY) {
+            assertNull(changelogReader.logicalChangelogEndOffsets().get(tp));
         }
         assertTrue(functionCalled.get());
         Mockito.verify(mockTask).maybeInitTaskTimeoutOrThrow(anyLong(), any());
 
         Mockito.reset(mockTask);
 
-        changelogReader.restore(Collections.singletonMap(taskId, mockTask));
+        changelogReader.restore(Collections.singletonMap(taskId, mockTask), time.milliseconds());
 
         assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp).state());
-        assertEquals(type == ACTIVE ? 10L : 0L, (long) changelogReader.changelogMetadata(tp).endOffset());
+        assertEquals(10L, (long) changelogReader.changelogMetadata(tp).endOffset());
+        assertEquals(10L, changelogReader.logicalChangelogEndOffsets().get(tp));
         assertEquals(6L, consumer.position(tp));
+        // an active changelog also looks up its end offset, which clears the task timeout a second time
+        Mockito.verify(mockTask, times(type == ACTIVE ? 2 : 1)).clearTaskTimeout();
         if (type == ACTIVE) {
-            Mockito.verify(mockTask, times(2)).clearTaskTimeout();
             Mockito.verify(mockTask).recordRestoration(any(), anyLong(), anyLong(), anyBoolean());
         }
+    }
+
+    @Test
+    public void shouldKeepStandbyChangelogRegisteredIfCommittedOffsetIsMissing() {
+        setupStateManagerMock(STANDBY);
+        setupStoreMetadata();
+        setupStore();
+
+        final TaskId taskId = new TaskId(0, 0);
+        final Map<TaskId, Task> tasks = Collections.singletonMap(taskId, mock(Task.class));
+
+        when(stateManager.changelogAsSource(tp)).thenReturn(true);
+        when(storeMetadata.offset()).thenReturn(5L);
+        when(stateManager.taskId()).thenReturn(taskId);
+
+        // the admin client leaves out a partition with a partition-level error, such as UNSTABLE_OFFSET_COMMIT,
+        // and the lookup still succeeds; the mock admin client leaves out a partition without a committed offset
+        final StoreChangelogReader changelogReader =
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
+
+        changelogReader.register(tp, stateManager);
+        changelogReader.restore(tasks, time.milliseconds());
+
+        assertEquals(StoreChangelogReader.ChangelogState.REGISTERED, changelogReader.changelogMetadata(tp).state());
+        assertNull(changelogReader.logicalChangelogEndOffsets().get(tp));
+        assertEquals(Collections.emptySet(), consumer.assignment());
+
+        adminClient.updateConsumerGroupOffsets(Collections.singletonMap(tp, 10L));
+        changelogReader.restore(tasks, time.milliseconds());
+
+        assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp).state());
+        assertEquals(10L, changelogReader.logicalChangelogEndOffsets().get(tp));
+        assertEquals(6L, consumer.position(tp));
     }
 
     @ParameterizedTest
@@ -990,13 +1148,13 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         changelogReader.register(tp, stateManager);
 
         final StreamsException thrown = assertThrows(
             StreamsException.class,
-            () -> changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)))
+            () -> changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds())
         );
         assertEquals(kaboom, thrown.getCause());
     }
@@ -1010,7 +1168,7 @@ public class StoreChangelogReaderTest {
             }
         };
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         final StreamsException thrown = assertThrows(StreamsException.class, changelogReader::clear);
         assertEquals(kaboom, thrown.getCause());
@@ -1026,11 +1184,11 @@ public class StoreChangelogReaderTest {
         when(mockTasks.get(null)).thenReturn(mock(Task.class));
         when(mockTasks.containsKey(null)).thenReturn(true);
         when(storeMetadata.offset()).thenReturn(3L);
-        when(storeMetadata.endOffset()).thenReturn(20L);
+        when(storeMetadata.lastChangelogOffset()).thenReturn(20L);
 
         consumer.updateBeginningOffsets(Collections.singletonMap(tp, 0L));
         changelogReader.register(tp, standbyStateManager);
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
 
         assertNull(callback.restoreTopicPartition);
         assertNull(callback.storeNameCalledStates.get(RESTORE_START));
@@ -1046,7 +1204,7 @@ public class StoreChangelogReaderTest {
         consumer.addRecord(new ConsumerRecord<>(topicName, 0, 10L, "key".getBytes(), "value".getBytes()));
         consumer.addRecord(new ConsumerRecord<>(topicName, 0, 11L, "key".getBytes(), "value".getBytes()));
 
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
         assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp).state());
         assertEquals(0L, changelogReader.changelogMetadata(tp).totalRestored());
         assertTrue(changelogReader.changelogMetadata(tp).bufferedRecords().isEmpty());
@@ -1054,7 +1212,7 @@ public class StoreChangelogReaderTest {
         assertEquals(Collections.singleton(tp), consumer.paused());
 
         changelogReader.transitToUpdateStandby();
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
         assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp).state());
         assertEquals(5L, changelogReader.changelogMetadata(tp).totalRestored());
         assertTrue(changelogReader.changelogMetadata(tp).bufferedRecords().isEmpty());
@@ -1070,7 +1228,7 @@ public class StoreChangelogReaderTest {
         when(mockTasks.get(null)).thenReturn(mock(Task.class));
         when(mockTasks.containsKey(null)).thenReturn(true);
         when(storeMetadata.offset()).thenReturn(3L);
-        when(storeMetadata.endOffset()).thenReturn(20L);
+        when(storeMetadata.lastChangelogOffset()).thenReturn(20L);
         when(standbyStateManager.changelogAsSource(tp)).thenReturn(false);
 
         final MockAdminClient adminClient = new MockAdminClient() {
@@ -1083,7 +1241,7 @@ public class StoreChangelogReaderTest {
         final Properties properties = new Properties();
         properties.put(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, 100L);
         final StreamsConfig config = new StreamsConfig(StreamsTestUtils.getStreamsConfig("test-reader", properties));
-        final StoreChangelogReader changelogReader = new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+        final StoreChangelogReader changelogReader = new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
         changelogReader.transitToUpdateStandby();
 
         consumer.updateBeginningOffsets(Collections.singletonMap(tp, 0L));
@@ -1092,7 +1250,7 @@ public class StoreChangelogReaderTest {
         assertEquals(0L, changelogReader.changelogMetadata(tp).totalRestored());
 
         // if there's no records fetchable, nothings gets restored
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
         assertNull(callback.restoreTopicPartition);
         assertNull(callback.storeNameCalledStates.get(RESTORE_START));
         assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp).state());
@@ -1109,7 +1267,7 @@ public class StoreChangelogReaderTest {
         consumer.addRecord(new ConsumerRecord<>(topicName, 0, 11L, "key".getBytes(), "value".getBytes()));
 
         // we should be able to restore to the log end offsets since there's no limit
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
         assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp).state());
         assertNull(changelogReader.changelogMetadata(tp).endOffset());
         assertEquals(6L, changelogReader.changelogMetadata(tp).totalRestored());
@@ -1121,29 +1279,232 @@ public class StoreChangelogReaderTest {
 
     @Test
     public void changelogEndOffsetsShouldFallBackToStoreMetadataWhenLogicalChangelogMetadataIsNull() {
-        // Verifies the 3-step fallback chain in changelogEndOffsets():
-        //   1) ChangelogMetadata.restoreEndOffset (preferred)
-        //   2) StateStoreMetadata.endOffset (physical Fetch high-water-mark)
-        //   3) null  (caller treats as MAX_VALUE — conservative for warm-up promotion)
-        // This test wires a standby with restoreEndOffset == null but
-        // storeMetadata.endOffset == 42L → fallback returns 42L.
+        // Verifies the fallback chain in logicalChangelogEndOffsets():
+        //   1) ChangelogMetadata.restoreEndOffset, if known
+        //   2) one past StateStoreMetadata.lastChangelogOffset, if known
+        //   3) null
+        // This test wires a standby with restoreEndOffset == null and
+        // lastChangelogOffset == 42L, so the fallback returns 43L.
         setupStandbyStateManager();
-        when(storeMetadata.endOffset()).thenReturn(42L);
+        when(storeMetadata.lastChangelogOffset()).thenReturn(42L);
 
         changelogReader.register(tp, standbyStateManager);
 
         assertNull(changelogReader.changelogMetadata(tp).endOffset());
-        assertEquals(Long.valueOf(42L), changelogReader.logicalChangelogEndOffsets().get(tp));
+        assertEquals(Long.valueOf(43L), changelogReader.logicalChangelogEndOffsets().get(tp));
     }
 
     @Test
     public void logicalChangelogEndOffsetsShouldReturnNullWhenBothSourcesUnknown() {
         setupStandbyStateManager();
-        when(storeMetadata.endOffset()).thenReturn(null);
+        when(storeMetadata.lastChangelogOffset()).thenReturn(null);
 
         changelogReader.register(tp, standbyStateManager);
 
         assertNull(changelogReader.logicalChangelogEndOffsets().get(tp));
+    }
+
+    private Map<TaskId, Task> setupSourceChangelogStandby() {
+        setupStandbyStateManager();
+        setupStoreMetadata();
+        @SuppressWarnings("unchecked")
+        final Map<TaskId, Task> mockTasks = mock(Map.class);
+        when(mockTasks.get(null)).thenReturn(mock(Task.class));
+        when(mockTasks.containsKey(null)).thenReturn(true);
+        when(standbyStateManager.changelogAsSource(tp)).thenReturn(true);
+        when(storeMetadata.offset()).thenReturn(3L);
+        return mockTasks;
+    }
+
+    @Test
+    public void shouldStopFetchingSourceChangelogStandbyBeyondLimit() {
+        final Map<TaskId, Task> mockTasks = setupSourceChangelogStandby();
+        changelogReader.transitToUpdateStandby();
+
+        consumer.updateBeginningOffsets(Collections.singletonMap(tp, 0L));
+        // the active task has committed up to offset 7 and makes no further progress
+        adminClient.updateConsumerGroupOffsets(Collections.singletonMap(tp, 7L));
+        changelogReader.register(tp, standbyStateManager);
+        changelogReader.restore(mockTasks, time.milliseconds());
+        assertEquals(7L, (long) changelogReader.changelogMetadata(tp).endOffset());
+
+        long nextOffset = 10L;
+        for (int round = 1; round <= 2; round++) {
+            for (int i = 0; i < 100; i++) {
+                consumer.addRecord(changelogRecord(tp, nextOffset++, 0L));
+            }
+            changelogReader.restore(mockTasks, time.milliseconds());
+
+            // only the first poll is buffered, then the partition is paused
+            assertEquals(0L, changelogReader.changelogMetadata(tp).totalRestored());
+            assertEquals(100, changelogReader.changelogMetadata(tp).bufferedRecords().size());
+        }
+        assertEquals(Collections.singleton(tp), consumer.paused());
+    }
+
+    @Test
+    public void shouldResumeSourceChangelogStandbyOnceLimitPassesBufferedRecords() {
+        final Map<TaskId, Task> mockTasks = setupSourceChangelogStandby();
+        setupStore();
+        when(storeMetadata.lastChangelogOffset()).thenReturn(1000L);
+        final Properties properties = new Properties();
+        properties.put(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, 100L);
+        final StreamsConfig config = new StreamsConfig(StreamsTestUtils.getStreamsConfig("test-reader", properties));
+        final StoreChangelogReader changelogReader =
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
+        changelogReader.transitToUpdateStandby();
+
+        final long now = time.milliseconds();
+        consumer.updateBeginningOffsets(Collections.singletonMap(tp, 0L));
+        adminClient.updateConsumerGroupOffsets(Collections.singletonMap(tp, 7L));
+        changelogReader.register(tp, standbyStateManager);
+        changelogReader.restore(mockTasks, time.milliseconds());
+
+        for (long offset = 10L; offset < 50L; offset++) {
+            consumer.addRecord(changelogRecord(tp, offset, 0L));
+        }
+        // MockConsumer returns everything that is available in one poll
+        changelogReader.restore(mockTasks, time.milliseconds());
+        assertEquals(40, changelogReader.changelogMetadata(tp).bufferedRecords().size());
+        for (long offset = 50L; offset < 60L; offset++) {
+            consumer.addRecord(changelogRecord(tp, offset, 0L));
+        }
+        changelogReader.restore(mockTasks, time.milliseconds());
+        assertEquals(Collections.singleton(tp), consumer.paused());
+        assertEquals(40, changelogReader.changelogMetadata(tp).bufferedRecords().size());
+
+        // the limit moves to 25 although the partition is paused; 25 buffered records are still beyond it.
+        // if the limit were not updated for a paused partition, it would stay paused forever and this would fail
+        adminClient.updateConsumerGroupOffsets(Collections.singletonMap(tp, 25L));
+        time.setCurrentTimeMs(now + 101L);
+        changelogReader.restore(mockTasks, time.milliseconds());
+        changelogReader.restore(mockTasks, time.milliseconds());
+        assertEquals(15L, changelogReader.changelogMetadata(tp).totalRestored());
+        assertEquals(25, changelogReader.changelogMetadata(tp).bufferedRecords().size());
+        changelogReader.restore(mockTasks, time.milliseconds());
+        assertEquals(Collections.singleton(tp), consumer.paused());
+
+        // the limit passes all buffered records: they are applied and the partition is fetched again
+        adminClient.updateConsumerGroupOffsets(Collections.singletonMap(tp, 55L));
+        time.setCurrentTimeMs(now + 202L);
+        changelogReader.restore(mockTasks, time.milliseconds());
+        // every buffered record is now below the limit, so the partition is resumed before this poll:
+        // offsets 50..54 are fetched and applied together with the buffered ones, 55..59 stay buffered
+        changelogReader.restore(mockTasks, time.milliseconds());
+        assertEquals(45L, changelogReader.changelogMetadata(tp).totalRestored());
+        assertEquals(5, changelogReader.changelogMetadata(tp).bufferedRecords().size());
+        changelogReader.restore(mockTasks, time.milliseconds());
+        assertEquals(Collections.singleton(tp), consumer.paused());
+    }
+
+    @Test
+    public void shouldPauseSourceChangelogStandbyAgainAfterActiveRestoration() {
+        final Map<TaskId, Task> mockTasks = setupSourceChangelogStandby();
+        setupStore();
+        when(activeStateManager.storeMetadata(tp1)).thenReturn(storeMetadataOne);
+        when(activeStateManager.taskType()).thenReturn(ACTIVE);
+        when(storeMetadataOne.changelogPartition()).thenReturn(tp1);
+        when(storeMetadataOne.store()).thenReturn(store);
+        when(storeMetadataOne.offset()).thenReturn(0L);
+        changelogReader.transitToUpdateStandby();
+
+        consumer.updateBeginningOffsets(mkMap(mkEntry(tp, 0L), mkEntry(tp1, 0L)));
+        adminClient.updateConsumerGroupOffsets(Collections.singletonMap(tp, 7L));
+        adminClient.updateEndOffsets(Collections.singletonMap(tp1, 6L));
+        changelogReader.register(tp, standbyStateManager);
+        changelogReader.restore(mockTasks, time.milliseconds());
+
+        for (long offset = 10L; offset < 30L; offset++) {
+            consumer.addRecord(changelogRecord(tp, offset, 0L));
+        }
+        changelogReader.restore(mockTasks, time.milliseconds());
+        assertEquals(20, changelogReader.changelogMetadata(tp).bufferedRecords().size());
+
+        changelogReader.enforceRestoreActive();
+        changelogReader.register(tp1, activeStateManager);
+        changelogReader.restore(mockTasks, time.milliseconds());
+        for (long offset = 1L; offset < 6L; offset++) {
+            consumer.addRecord(changelogRecord(tp1, offset, 0L));
+        }
+        changelogReader.restore(mockTasks, time.milliseconds());
+
+        assertEquals(5L, changelogReader.changelogMetadata(tp1).totalRestored());
+        assertEquals(StoreChangelogReader.ChangelogState.COMPLETED, changelogReader.changelogMetadata(tp1).state());
+        assertEquals(20, changelogReader.changelogMetadata(tp).bufferedRecords().size());
+
+        // going back to standby updating resumes every standby partition, but the one at its limit must be paused
+        // again before the next poll
+        changelogReader.transitToUpdateStandby();
+        for (long offset = 30L; offset < 40L; offset++) {
+            consumer.addRecord(changelogRecord(tp, offset, 0L));
+        }
+        changelogReader.restore(mockTasks, time.milliseconds());
+        assertTrue(consumer.paused().contains(tp));
+        assertEquals(20, changelogReader.changelogMetadata(tp).bufferedRecords().size());
+    }
+
+    @Test
+    public void shouldNotLookUpLimitOffsetsForChangelogsOfPausedStandbyTasks() {
+        setupStandbyStateManager();
+        setupStoreMetadata();
+        setupStore();
+        final TaskId taskId = new TaskId(0, 0);
+        when(standbyStateManager.taskId()).thenReturn(taskId);
+        when(standbyStateManager.changelogAsSource(tp)).thenReturn(true);
+        when(storeMetadata.offset()).thenReturn(3L);
+
+        final AtomicBoolean failLookups = new AtomicBoolean(false);
+        final AtomicInteger lookups = new AtomicInteger();
+        final MockAdminClient adminClient = new MockAdminClient() {
+            @Override
+            public synchronized ListConsumerGroupOffsetsResult listConsumerGroupOffsets(final Map<String, ListConsumerGroupOffsetsSpec> groupSpecs, final ListConsumerGroupOffsetsOptions options) {
+                lookups.incrementAndGet();
+                if (failLookups.get()) {
+                    return AdminClientTestUtils.listConsumerGroupOffsetsResult(groupSpecs.keySet().iterator().next(), new TimeoutException("KABOOM!"));
+                }
+                return super.listConsumerGroupOffsets(groupSpecs, options);
+            }
+        };
+        adminClient.updateConsumerGroupOffsets(Collections.singletonMap(tp, 7L));
+
+        final long now = time.milliseconds();
+        final Properties properties = new Properties();
+        properties.put(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, 100L);
+        final StreamsConfig config = new StreamsConfig(StreamsTestUtils.getStreamsConfig("test-reader", properties));
+        final StoreChangelogReader changelogReader = new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
+        changelogReader.transitToUpdateStandby();
+
+        consumer.updateBeginningOffsets(Collections.singletonMap(tp, 0L));
+        changelogReader.register(tp, standbyStateManager);
+        final Map<TaskId, Task> tasks = Collections.singletonMap(taskId, mock(Task.class));
+        changelogReader.restore(tasks, time.milliseconds());
+        assertEquals(7L, (long) changelogReader.changelogMetadata(tp).endOffset());
+
+        // records beyond the limit stay buffered
+        for (long offset = 4L; offset < 10L; offset++) {
+            consumer.addRecord(new ConsumerRecord<>(topicName, 0, offset, "key".getBytes(), "value".getBytes()));
+        }
+        changelogReader.restore(tasks, time.milliseconds());
+        assertEquals(3, changelogReader.changelogMetadata(tp).bufferedRecords().size());
+        final int lookupsBeforePause = lookups.get();
+
+        // the task is paused, so it is not passed to restore, and the lookup of committed offsets would fail
+        failLookups.set(true);
+        time.setCurrentTimeMs(now + 101L);
+        changelogReader.restore(Collections.emptyMap(), time.milliseconds());
+
+        assertEquals(lookupsBeforePause, lookups.get());
+        assertEquals(7L, (long) changelogReader.changelogMetadata(tp).endOffset());
+        assertEquals(3, changelogReader.changelogMetadata(tp).bufferedRecords().size());
+
+        // once the task is resumed, its limit offset is updated again
+        failLookups.set(false);
+        adminClient.updateConsumerGroupOffsets(Collections.singletonMap(tp, 9L));
+        changelogReader.restore(tasks, time.milliseconds());
+
+        assertEquals(lookupsBeforePause + 1, lookups.get());
+        assertEquals(9L, (long) changelogReader.changelogMetadata(tp).endOffset());
+        assertEquals(2, changelogReader.changelogMetadata(tp).bufferedLimitIndex());
     }
 
     @Test
@@ -1157,13 +1518,13 @@ public class StoreChangelogReaderTest {
         when(mockTasks.containsKey(null)).thenReturn(true);
         when(standbyStateManager.changelogAsSource(tp)).thenReturn(true);
         when(storeMetadata.offset()).thenReturn(3L);
-        when(storeMetadata.endOffset()).thenReturn(20L);
+        when(storeMetadata.lastChangelogOffset()).thenReturn(20L);
 
         final long now = time.milliseconds();
         final Properties properties = new Properties();
         properties.put(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, 100L);
         final StreamsConfig config = new StreamsConfig(StreamsTestUtils.getStreamsConfig("test-reader", properties));
-        final StoreChangelogReader changelogReader = new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+        final StoreChangelogReader changelogReader = new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
         changelogReader.transitToUpdateStandby();
 
         consumer.updateBeginningOffsets(Collections.singletonMap(tp, 0L));
@@ -1172,7 +1533,7 @@ public class StoreChangelogReaderTest {
         assertEquals(0L, (long) changelogReader.changelogMetadata(tp).endOffset());
         assertEquals(0L, changelogReader.changelogMetadata(tp).totalRestored());
 
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
 
         assertNull(callback.restoreTopicPartition);
         assertNull(callback.storeNameCalledStates.get(RESTORE_START));
@@ -1189,7 +1550,7 @@ public class StoreChangelogReaderTest {
         consumer.addRecord(new ConsumerRecord<>(topicName, 0, 10L, "key".getBytes(), "value".getBytes()));
         consumer.addRecord(new ConsumerRecord<>(topicName, 0, 11L, "key".getBytes(), "value".getBytes()));
 
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
         assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp).state());
         assertEquals(7L, (long) changelogReader.changelogMetadata(tp).endOffset());
         assertEquals(2L, changelogReader.changelogMetadata(tp).totalRestored());
@@ -1201,7 +1562,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateConsumerGroupOffsets(Collections.singletonMap(tp, 10L));
         // should not try to read committed offsets if interval has not reached
         time.setCurrentTimeMs(now + 100L);
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
         assertEquals(7L, (long) changelogReader.changelogMetadata(tp).endOffset());
         assertEquals(2L, changelogReader.changelogMetadata(tp).totalRestored());
         assertEquals(4, changelogReader.changelogMetadata(tp).bufferedRecords().size());
@@ -1209,13 +1570,13 @@ public class StoreChangelogReaderTest {
 
         time.setCurrentTimeMs(now + 101L);
         // the first restore would only update the limit, same below
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
         assertEquals(10L, (long) changelogReader.changelogMetadata(tp).endOffset());
         assertEquals(2L, changelogReader.changelogMetadata(tp).totalRestored());
         assertEquals(4, changelogReader.changelogMetadata(tp).bufferedRecords().size());
         assertEquals(2, changelogReader.changelogMetadata(tp).bufferedLimitIndex());
 
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
         assertEquals(10L, (long) changelogReader.changelogMetadata(tp).endOffset());
         assertEquals(4L, changelogReader.changelogMetadata(tp).totalRestored());
         assertEquals(2, changelogReader.changelogMetadata(tp).bufferedRecords().size());
@@ -1224,7 +1585,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateConsumerGroupOffsets(Collections.singletonMap(tp, 15L));
         // after we've updated once, the timer should be reset and we should not try again until next interval elapsed
         time.setCurrentTimeMs(now + 201L);
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
         assertEquals(10L, (long) changelogReader.changelogMetadata(tp).endOffset());
         assertEquals(4L, changelogReader.changelogMetadata(tp).totalRestored());
         assertEquals(2, changelogReader.changelogMetadata(tp).bufferedRecords().size());
@@ -1233,20 +1594,20 @@ public class StoreChangelogReaderTest {
         // once we are in update active mode, we should not try to update limit offset
         time.setCurrentTimeMs(now + 202L);
         changelogReader.enforceRestoreActive();
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
         assertEquals(10L, (long) changelogReader.changelogMetadata(tp).endOffset());
         assertEquals(4L, changelogReader.changelogMetadata(tp).totalRestored());
         assertEquals(2, changelogReader.changelogMetadata(tp).bufferedRecords().size());
         assertEquals(0, changelogReader.changelogMetadata(tp).bufferedLimitIndex());
 
         changelogReader.transitToUpdateStandby();
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
         assertEquals(15L, (long) changelogReader.changelogMetadata(tp).endOffset());
         assertEquals(4L, changelogReader.changelogMetadata(tp).totalRestored());
         assertEquals(2, changelogReader.changelogMetadata(tp).bufferedRecords().size());
         assertEquals(2, changelogReader.changelogMetadata(tp).bufferedLimitIndex());
 
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
         assertEquals(15L, (long) changelogReader.changelogMetadata(tp).endOffset());
         assertEquals(6L, changelogReader.changelogMetadata(tp).totalRestored());
         assertEquals(0, changelogReader.changelogMetadata(tp).bufferedRecords().size());
@@ -1257,7 +1618,7 @@ public class StoreChangelogReaderTest {
         consumer.addRecord(new ConsumerRecord<>(topicName, 0, 14L, "key".getBytes(), "value".getBytes()));
         consumer.addRecord(new ConsumerRecord<>(topicName, 0, 15L, "key".getBytes(), "value".getBytes()));
 
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
         assertEquals(15L, (long) changelogReader.changelogMetadata(tp).endOffset());
         assertEquals(9L, changelogReader.changelogMetadata(tp).totalRestored());
         assertEquals(1, changelogReader.changelogMetadata(tp).bufferedRecords().size());
@@ -1296,7 +1657,7 @@ public class StoreChangelogReaderTest {
         changelogReader.register(tp1, activeStateManager);
         changelogReader.register(tp2, activeStateManager);
 
-        changelogReader.restore(mockTasks);
+        changelogReader.restore(mockTasks, time.milliseconds());
 
         assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp).state());
         assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp1).state());
@@ -1339,7 +1700,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
         adminClient.updateEndOffsets(Collections.singletonMap(tp1, 10L));
         adminClient.updateEndOffsets(Collections.singletonMap(tp2, 10L));
-        final StoreChangelogReader changelogReader = new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+        final StoreChangelogReader changelogReader = new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
         assertEquals(ACTIVE_RESTORING, changelogReader.state());
 
         changelogReader.register(tp, activeStateManager);
@@ -1351,7 +1712,7 @@ public class StoreChangelogReaderTest {
 
         assertEquals(Collections.emptySet(), consumer.assignment());
 
-        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)));
+        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
 
         assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp).state());
         assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp1).state());
@@ -1382,7 +1743,7 @@ public class StoreChangelogReaderTest {
         // if a new active is registered, we should immediately transit to standby updating
         assertThrows(
             IllegalStateException.class,
-            () -> changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)))
+            () -> changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds())
         );
 
         assertEquals(StoreChangelogReader.ChangelogState.RESTORING, changelogReader.changelogMetadata(tp).state());
@@ -1399,9 +1760,49 @@ public class StoreChangelogReaderTest {
     }
 
     @Test
+    public void shouldPauseRestoringActiveChangelogsWhenUpdatingStandbyTasks() {
+        setupActiveStateManager();
+        setupStoreMetadata();
+        setupStore();
+        final TaskId activeTaskId = new TaskId(0, 0);
+        final TaskId standbyTaskId = new TaskId(0, 1);
+        when(activeStateManager.taskId()).thenReturn(activeTaskId);
+        when(standbyStateManager.taskId()).thenReturn(standbyTaskId);
+        when(standbyStateManager.taskType()).thenReturn(STANDBY);
+        when(standbyStateManager.storeMetadata(tp1)).thenReturn(storeMetadataOne);
+        when(storeMetadataOne.changelogPartition()).thenReturn(tp1);
+        when(storeMetadataOne.store()).thenReturn(store);
+        when(storeMetadata.offset()).thenReturn(5L);
+        when(storeMetadataOne.offset()).thenReturn(5L);
+        adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
+        final Task activeTask = mock(Task.class);
+        final Task standbyTask = mock(Task.class);
+        final Map<TaskId, Task> tasks = Map.of(activeTaskId, activeTask, standbyTaskId, standbyTask);
+
+        changelogReader.register(tp, activeStateManager);
+        changelogReader.register(tp1, standbyStateManager);
+        changelogReader.restore(tasks, time.milliseconds());
+        changelogReader.transitToUpdateStandby();
+
+        changelogReader.restore(Collections.singletonMap(standbyTaskId, standbyTask), time.milliseconds());
+
+        assertEquals(Set.of(tp), consumer.paused());
+        assertEquals(STANDBY_UPDATING, changelogReader.state());
+
+        changelogReader.enforceRestoreActive();
+        changelogReader.restore(tasks, time.milliseconds());
+
+        assertEquals(Set.of(tp1), consumer.paused());
+        assertEquals(ACTIVE_RESTORING, changelogReader.state());
+
+        changelogReader.transitToUpdateStandby();
+        assertThrows(IllegalStateException.class, () -> changelogReader.restore(tasks, time.milliseconds()));
+    }
+
+    @Test
     public void shouldTransitStateBackToActiveRestoringAfterRemovingLastTask() {
         when(standbyStateManager.taskType()).thenReturn(STANDBY);
-        final StoreChangelogReader changelogReader = new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+        final StoreChangelogReader changelogReader = new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
         when(standbyStateManager.storeMetadata(tp1)).thenReturn(storeMetadataOne);
         changelogReader.register(tp1, standbyStateManager);
         changelogReader.transitToUpdateStandby();
@@ -1424,13 +1825,13 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 10L));
 
         final StoreChangelogReader changelogReader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, exceptionCallback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), exceptionCallback, standbyListener);
 
         changelogReader.register(tp, activeStateManager);
 
         StreamsException thrown = assertThrows(
             StreamsException.class,
-            () -> changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)))
+            () -> changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds())
         );
         assertEquals(kaboom, thrown.getCause());
 
@@ -1439,7 +1840,7 @@ public class StoreChangelogReaderTest {
 
         thrown = assertThrows(
             StreamsException.class,
-            () -> changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)))
+            () -> changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds())
         );
         assertEquals(kaboom, thrown.getCause());
 
@@ -1447,7 +1848,7 @@ public class StoreChangelogReaderTest {
 
         thrown = assertThrows(
             StreamsException.class,
-            () -> changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)))
+            () -> changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds())
         );
         assertEquals(kaboom, thrown.getCause());
     }
@@ -1458,11 +1859,8 @@ public class StoreChangelogReaderTest {
             appender.setClassLogger(StoreChangelogReader.class, Level.DEBUG);
             changelogReader.unregister(Collections.singletonList(new TopicPartition("unknown", 0)));
 
-            assertThat(
-                appender.getMessages(),
-                hasItem("test-reader Changelog partition unknown-0 could not be found," +
-                    " it could be already cleaned up during the handling of task corruption and never restore again")
-            );
+            assertTrue(appender.getMessages().contains("test-reader Changelog partition unknown-0 could not be found," +
+                " it could be already cleaned up during the handling of task corruption and never restore again"));
         }
     }
 
@@ -1486,7 +1884,7 @@ public class StoreChangelogReaderTest {
 
         changelogReader.register(tp, activeStateManager);
 
-        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)));
+        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
 
         assertEquals(1L, changelogReader.changelogMetadata(tp).totalRestored());
         verify(meteredStateStore).recordRestoreTime(anyLong());
@@ -1512,7 +1910,7 @@ public class StoreChangelogReaderTest {
 
         changelogReader.register(tp, activeStateManager);
 
-        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)));
+        changelogReader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
 
         assertEquals(1L, changelogReader.changelogMetadata(tp).totalRestored());
         verify(meteredStateStore, never()).recordRestoreTime(anyLong());
@@ -1602,7 +2000,7 @@ public class StoreChangelogReaderTest {
         }
 
         final StoreChangelogReader probeReader = new StoreChangelogReader(
-            time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
 
         for (int i = 0; i < numPartitions; i++) {
             final StateStoreMetadata meta = mock(StateStoreMetadata.class);
@@ -1610,7 +2008,7 @@ public class StoreChangelogReaderTest {
             final StateStore store = mock(StateStore.class);
             when(meta.changelogPartition()).thenReturn(tps[i]);
             when(meta.store()).thenReturn(store);
-            when(meta.offset()).thenReturn(null, 0L);   // no checkpoint, then a value once restoring
+            when(meta.offset()).thenReturn(null, 0L);   // no stored offset, then a value once restoring
             when(meta.retentionPeriod()).thenReturn(shortRetentionMs);
             when(store.name()).thenReturn(storeName);
             when(manager.storeMetadata(tps[i])).thenReturn(meta);
@@ -1623,7 +2021,7 @@ public class StoreChangelogReaderTest {
         for (int i = 0; i < numPartitions; i++) {
             probeTasks.put(new TaskId(0, i), mock(Task.class));
         }
-        probeReader.restore(probeTasks);
+        probeReader.restore(probeTasks, time.milliseconds());
 
         assertEquals(Collections.emptySet(), seekedToBeginning,
             "every partition has a 3s retention against a 100k-record log, so the optimisation "
@@ -1691,7 +2089,7 @@ public class StoreChangelogReaderTest {
         }
 
         final StoreChangelogReader probeReader = new StoreChangelogReader(
-            time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
 
         for (int i = 0; i < numPartitions; i++) {
             final StateStoreMetadata meta = mock(StateStoreMetadata.class);
@@ -1699,7 +2097,7 @@ public class StoreChangelogReaderTest {
             final StateStore store = mock(StateStore.class);
             when(meta.changelogPartition()).thenReturn(tps[i]);
             when(meta.store()).thenReturn(store);
-            when(meta.offset()).thenReturn(null, 0L);   // no checkpoint, then a value once restoring
+            when(meta.offset()).thenReturn(null, 0L);   // no stored offset, then a value once restoring
             when(meta.retentionPeriod()).thenReturn(shortRetentionMs);
             when(store.name()).thenReturn(storeName);
             when(manager.storeMetadata(tps[i])).thenReturn(meta);
@@ -1712,7 +2110,7 @@ public class StoreChangelogReaderTest {
         for (int i = 0; i < numPartitions; i++) {
             probeTasks.put(new TaskId(0, i), mock(Task.class));
         }
-        probeReader.restore(probeTasks);
+        probeReader.restore(probeTasks, time.milliseconds());
 
         assertEquals(Collections.emptySet(), seekedToBeginning,
             "every partition answered the probe, just not all in the same poll; these were "
@@ -1780,7 +2178,7 @@ public class StoreChangelogReaderTest {
         }
 
         final StoreChangelogReader probeReader = new StoreChangelogReader(
-            time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
 
         for (int i = 0; i < numPartitions; i++) {
             final StateStoreMetadata meta = mock(StateStoreMetadata.class);
@@ -1788,7 +2186,7 @@ public class StoreChangelogReaderTest {
             final StateStore store = mock(StateStore.class);
             when(meta.changelogPartition()).thenReturn(tps[i]);
             when(meta.store()).thenReturn(store);
-            when(meta.offset()).thenReturn(null, 0L);   // no checkpoint, then a value once restoring
+            when(meta.offset()).thenReturn(null, 0L);   // no stored offset, then a value once restoring
             when(meta.retentionPeriod()).thenReturn(shortRetentionMs);
             when(store.name()).thenReturn(storeName);
             when(manager.storeMetadata(tps[i])).thenReturn(meta);
@@ -1801,7 +2199,7 @@ public class StoreChangelogReaderTest {
         for (int i = 0; i < numPartitions; i++) {
             probeTasks.put(new TaskId(0, i), mock(Task.class));
         }
-        probeReader.restore(probeTasks);
+        probeReader.restore(probeTasks, time.milliseconds());
 
         assertEquals(Collections.emptySet(), seekedToBeginning,
             "no time passed while those polls came back empty, so none of them waited on a fetch; "
@@ -1875,7 +2273,7 @@ public class StoreChangelogReaderTest {
         }
 
         final StoreChangelogReader probeReader = new StoreChangelogReader(
-            time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
 
         for (int i = 0; i < numPartitions; i++) {
             final StateStoreMetadata meta = mock(StateStoreMetadata.class);
@@ -1883,7 +2281,7 @@ public class StoreChangelogReaderTest {
             final StateStore store = mock(StateStore.class);
             when(meta.changelogPartition()).thenReturn(tps[i]);
             when(meta.store()).thenReturn(store);
-            when(meta.offset()).thenReturn(null, 0L);   // no checkpoint, then a value once restoring
+            when(meta.offset()).thenReturn(null, 0L);   // no stored offset, then a value once restoring
             when(meta.retentionPeriod()).thenReturn(shortRetentionMs);
             when(store.name()).thenReturn(storeName);
             when(manager.storeMetadata(tps[i])).thenReturn(meta);
@@ -1896,7 +2294,7 @@ public class StoreChangelogReaderTest {
         for (int i = 0; i < numPartitions; i++) {
             probeTasks.put(new TaskId(0, i), mock(Task.class));
         }
-        probeReader.restore(probeTasks);
+        probeReader.restore(probeTasks, time.milliseconds());
 
         assertEquals(Collections.emptySet(), seekedToBeginning,
             "the consumer was not ready to answer for 1.2s, which is inside the window the probe "
@@ -1928,7 +2326,7 @@ public class StoreChangelogReaderTest {
         // no records are ever scheduled, so no window can answer and every probe falls back
 
         final StoreChangelogReader probeReader = new StoreChangelogReader(
-            time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
 
         final TaskId probeTaskId = new TaskId(0, 0);
         final Map<TaskId, Task> probeTasks = Collections.singletonMap(probeTaskId, mock(Task.class));
@@ -1963,7 +2361,7 @@ public class StoreChangelogReaderTest {
         when(manager.taskId()).thenReturn(probeTaskId);
 
         probeReader.register(tp, manager);
-        probeReader.restore(probeTasks);
+        probeReader.restore(probeTasks, time.milliseconds());
         probeReader.unregister(Collections.singleton(tp));
     }
 
@@ -1991,7 +2389,7 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, endOffset));
 
         final StoreChangelogReader probeReader = new StoreChangelogReader(
-            time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
 
         final TaskId probeTaskId = new TaskId(0, 0);
         final Map<TaskId, Task> probeTasks = Collections.singletonMap(probeTaskId, mock(Task.class));
@@ -2046,7 +2444,7 @@ public class StoreChangelogReaderTest {
         }
 
         final StoreChangelogReader probeReader = new StoreChangelogReader(
-            time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
 
         final TaskId probeTaskId = new TaskId(0, 0);
         final Map<TaskId, Task> probeTasks = Collections.singletonMap(probeTaskId, mock(Task.class));
@@ -2102,7 +2500,7 @@ public class StoreChangelogReaderTest {
         }
 
         final StoreChangelogReader probeReader = new StoreChangelogReader(
-            time, config, logContext, adminClient, probeConsumer, callback, standbyListener);
+            time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
 
         final TaskId probeTaskId = new TaskId(0, 0);
         final StateStoreMetadata meta = mock(StateStoreMetadata.class);
@@ -2110,7 +2508,7 @@ public class StoreChangelogReaderTest {
         final StateStore store = mock(StateStore.class);
         when(meta.changelogPartition()).thenReturn(tp);
         when(meta.store()).thenReturn(store);
-        when(meta.offset()).thenReturn(null, 0L);   // no checkpoint, then a value once restoring
+        when(meta.offset()).thenReturn(null, 0L);   // no stored offset, then a value once restoring
         when(meta.retentionPeriod()).thenReturn(retentionMs);
         when(store.name()).thenReturn(storeName);
         when(manager.storeMetadata(tp)).thenReturn(meta);
@@ -2118,7 +2516,7 @@ public class StoreChangelogReaderTest {
         when(manager.taskId()).thenReturn(probeTaskId);
         probeReader.register(tp, manager);
 
-        probeReader.restore(Collections.singletonMap(probeTaskId, mock(Task.class)));
+        probeReader.restore(Collections.singletonMap(probeTaskId, mock(Task.class)), time.milliseconds());
 
         assertEquals(newest - retentionMs, requested.get(tp).longValue(),
             "the seek must be derived from the newest timestamp in the window (" + newest
@@ -2126,7 +2524,7 @@ public class StoreChangelogReaderTest {
     }
 
     @Test
-    public void shouldSeekByTimestampForWindowedStoreWithoutCheckpoint() {
+    public void shouldSeekByTimestampForWindowedStoreWithoutStoredOffset() {
         final long retentionMs = Duration.ofHours(2).toMillis();
         final long offsetForTimestamp = 42L;
         final long latestRecordTimestamp = 10_000_000L;
@@ -2167,10 +2565,10 @@ public class StoreChangelogReaderTest {
             new RecordHeaders(), Optional.empty())));
 
         final StoreChangelogReader reader =
-            new StoreChangelogReader(time, config, logContext, adminClient, timestampConsumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, timestampConsumer, Map.of(), callback, standbyListener);
 
         reader.register(tp, windowStateManager);
-        reader.restore(Collections.singletonMap(taskId, mock(Task.class)));
+        reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
 
         assertEquals(offsetForTimestamp, timestampConsumer.position(tp), "The consumer should be seeked to the offset returned by offsetsForTimes, not to the beginning");
     }
@@ -2216,16 +2614,16 @@ public class StoreChangelogReaderTest {
             new RecordHeaders(), Optional.empty())));
 
         final StoreChangelogReader reader =
-            new StoreChangelogReader(time, config, logContext, adminClient, timestampConsumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, timestampConsumer, Map.of(), callback, standbyListener);
 
         reader.register(tp, windowStateManager);
-        reader.restore(Collections.singletonMap(taskId, mock(Task.class)));
+        reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
 
         assertEquals(0L, timestampConsumer.position(tp), "When broker returns null, should fall back to seeking to the beginning");
     }
 
     @Test
-    public void shouldSeekToBeginningForNonWindowedStoreWithoutCheckpoint() {
+    public void shouldSeekToBeginningForNonWindowedStoreWithoutStoredOffset() {
         final StateStoreMetadata kvStoreMetadata = mock(StateStoreMetadata.class);
         final ProcessorStateManager kvStateManager = mock(ProcessorStateManager.class);
         final StateStore kvStore = mock(StateStore.class);
@@ -2244,12 +2642,618 @@ public class StoreChangelogReaderTest {
         adminClient.updateEndOffsets(Collections.singletonMap(tp, 100L));
 
         final StoreChangelogReader reader =
-            new StoreChangelogReader(time, config, logContext, adminClient, consumer, callback, standbyListener);
+            new StoreChangelogReader(time, config, logContext, adminClient, consumer, Map.of(), callback, standbyListener);
 
         reader.register(tp, kvStateManager);
-        reader.restore(Collections.singletonMap(taskId, mock(Task.class)));
+        reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
 
         assertEquals(0L, consumer.position(tp), "Non-windowed store should seek to beginning, not by timestamp");
+    }
+
+    private ProcessorStateManager windowedActiveManager(final StateStoreMetadata meta,
+                                                        final TopicPartition partition,
+                                                        final TaskId taskId,
+                                                        final long retentionMs) {
+        final ProcessorStateManager manager = mock(ProcessorStateManager.class);
+        final StateStore windowStore = mock(StateStore.class);
+        when(meta.changelogPartition()).thenReturn(partition);
+        when(meta.store()).thenReturn(windowStore);
+        when(meta.retentionPeriod()).thenReturn(retentionMs);
+        when(windowStore.name()).thenReturn(storeName);
+        when(manager.storeMetadata(partition)).thenReturn(meta);
+        when(manager.taskType()).thenReturn(ACTIVE);
+        when(manager.taskId()).thenReturn(taskId);
+        return manager;
+    }
+
+    private static ConsumerRecord<byte[], byte[]> changelogRecord(final TopicPartition partition,
+                                                                  final long offset,
+                                                                  final long timestamp) {
+        return new ConsumerRecord<>(partition.topic(), partition.partition(), offset, timestamp,
+            TimestampType.CREATE_TIME, 0, 0, new byte[0], new byte[0], new RecordHeaders(), Optional.empty());
+    }
+
+    /**
+     * With a stored offset far behind a large changelog, the reader used to replay the whole gap. It
+     * should instead probe for observed stream time and skip data the store discards on restore,
+     * just as it does when restoring from scratch.
+     */
+    @Test
+    public void shouldSeekPastStoredOffsetByTimestampWhenGapIsLarge() {
+        final long retentionMs = Duration.ofHours(2).toMillis();
+        final long storedOffset = 100L;
+        final long endOffset = 100_000L;          // gap far exceeds PROBE_MIN_OFFSET_GAP
+        final long offsetForTimestamp = 50_000L;  // well past the stored offset
+
+        final MockConsumer<byte[], byte[]> timestampConsumer = new MockConsumer<>(AutoOffsetResetStrategy.EARLIEST.name()) {
+            @Override
+            public synchronized Map<TopicPartition, OffsetAndTimestamp> offsetsForTimes(final Map<TopicPartition, Long> timestampsToSearch) {
+                final Map<TopicPartition, OffsetAndTimestamp> result = new HashMap<>();
+                timestampsToSearch.forEach((key, value) -> result.put(key, new OffsetAndTimestamp(offsetForTimestamp, value)));
+                return result;
+            }
+        };
+        timestampConsumer.updateBeginningOffsets(Collections.singletonMap(tp, 0L));
+        timestampConsumer.updateEndOffsets(Collections.singletonMap(tp, endOffset));
+        adminClient.updateEndOffsets(Collections.singletonMap(tp, endOffset));
+        timestampConsumer.schedulePollTask(() -> timestampConsumer.addRecord(changelogRecord(tp, endOffset - 1, 10_000_000L)));
+
+        final TaskId taskId = new TaskId(0, 0);
+        final StateStoreMetadata meta = mock(StateStoreMetadata.class);
+        when(meta.offset()).thenReturn(storedOffset);
+        final ProcessorStateManager manager = windowedActiveManager(meta, tp, taskId, retentionMs);
+
+        final StoreChangelogReader reader =
+            new StoreChangelogReader(time, config, logContext, adminClient, timestampConsumer, Map.of(), callback, standbyListener);
+        reader.register(tp, manager);
+        reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
+
+        assertEquals(offsetForTimestamp, timestampConsumer.position(tp),
+            "a stored offset far behind a large changelog should skip expired data, not replay from the stored offset");
+        assertEquals(offsetForTimestamp, callback.restoreStartOffset,
+            "restoration should be reported as starting at the skipped-to offset");
+    }
+
+    /**
+     * After skipping past a stored offset, the first restored batch begins at the skip target, not at
+     * the stored offset. Measuring the batch from the stored offset would decrement the remaining-records
+     * metric by the whole skipped gap and drive it negative.
+     */
+    @Test
+    public void shouldNotDecrementRemainingRecordsBelowZeroWhenSkippingPastStoredOffset() {
+        final long retentionMs = Duration.ofHours(2).toMillis();
+        final long storedOffset = 100L;
+        final long endOffset = 100_000L;
+        final long offsetForTimestamp = 50_000L;
+        final long batchRecordOffset = 60_000L;
+
+        final MockConsumer<byte[], byte[]> timestampConsumer = new MockConsumer<>(AutoOffsetResetStrategy.EARLIEST.name()) {
+            @Override
+            public synchronized Map<TopicPartition, OffsetAndTimestamp> offsetsForTimes(final Map<TopicPartition, Long> timestampsToSearch) {
+                final Map<TopicPartition, OffsetAndTimestamp> result = new HashMap<>();
+                timestampsToSearch.forEach((key, value) -> result.put(key, new OffsetAndTimestamp(offsetForTimestamp, value)));
+                return result;
+            }
+        };
+        timestampConsumer.updateBeginningOffsets(Collections.singletonMap(tp, 0L));
+        timestampConsumer.updateEndOffsets(Collections.singletonMap(tp, endOffset));
+        adminClient.updateEndOffsets(Collections.singletonMap(tp, endOffset));
+        // the probe consumes the record at the head; the batch record sits below the probe position
+        // and is only returned by the main poll after the skip
+        timestampConsumer.schedulePollTask(() -> {
+            timestampConsumer.addRecord(changelogRecord(tp, endOffset - 1, 10_000_000L));
+            timestampConsumer.addRecord(changelogRecord(tp, batchRecordOffset, 10_000_000L));
+        });
+
+        // storeMetadata.offset() advances as records are restored, mirroring ProcessorStateManager.restore
+        final long[] storeOffset = {storedOffset};
+        final TaskId taskId = new TaskId(0, 0);
+        final StateStoreMetadata meta = mock(StateStoreMetadata.class);
+        when(meta.offset()).thenAnswer(invocation -> storeOffset[0]);
+        final ProcessorStateManager manager = windowedActiveManager(meta, tp, taskId, retentionMs);
+        doAnswer(invocation -> {
+            final List<ConsumerRecord<byte[], byte[]>> restored = invocation.getArgument(1);
+            if (!restored.isEmpty()) {
+                storeOffset[0] = restored.get(restored.size() - 1).offset();
+            }
+            return null;
+        }).when(manager).restore(any(), any(), any());
+
+        final Task task = mock(Task.class);
+        final StoreChangelogReader reader =
+            new StoreChangelogReader(time, config, logContext, adminClient, timestampConsumer, Map.of(), callback, standbyListener);
+        reader.register(tp, manager);
+        reader.restore(Collections.singletonMap(taskId, task), time.milliseconds());
+
+        final ArgumentCaptor<Long> numOffsets = ArgumentCaptor.forClass(Long.class);
+        final ArgumentCaptor<Boolean> initRemaining = ArgumentCaptor.forClass(Boolean.class);
+        verify(task, atLeastOnce()).recordRestoration(any(), anyLong(), numOffsets.capture(), initRemaining.capture());
+
+        long initialized = 0L;
+        long decremented = 0L;
+        for (int i = 0; i < initRemaining.getAllValues().size(); i++) {
+            if (initRemaining.getAllValues().get(i)) {
+                initialized += numOffsets.getAllValues().get(i);
+            } else {
+                decremented += numOffsets.getAllValues().get(i);
+            }
+        }
+        assertEquals(offsetForTimestamp, callback.restoreStartOffset,
+            "restoration should be reported as starting at the skipped-to offset");
+        assertTrue(decremented <= initialized,
+            "remaining-records was initialised to " + initialized + " but decremented by " + decremented
+                + "; measuring the first batch from the stored offset instead of the skip target drives it negative");
+    }
+
+    /**
+     * When little of the gap is expired, offsetsForTimes returns an offset at or before the
+     * stored offset. Seeking there would re-apply already-applied records and rewind the stored offset, so
+     * the seek must be floored at the stored offset.
+     */
+    @Test
+    public void shouldNotSeekBelowStoredOffsetWhenTimestampOffsetIsBehindIt() {
+        final long retentionMs = Duration.ofHours(2).toMillis();
+        final long storedOffset = 100L;
+        final long endOffset = 100_000L;
+        final long offsetForTimestamp = 90L;   // behind the stored offset: almost all of the gap is live
+
+        final Map<TopicPartition, Long> probed = new HashMap<>();
+        final MockConsumer<byte[], byte[]> timestampConsumer = new MockConsumer<>(AutoOffsetResetStrategy.EARLIEST.name()) {
+            @Override
+            public synchronized Map<TopicPartition, OffsetAndTimestamp> offsetsForTimes(final Map<TopicPartition, Long> timestampsToSearch) {
+                probed.putAll(timestampsToSearch);
+                final Map<TopicPartition, OffsetAndTimestamp> result = new HashMap<>();
+                timestampsToSearch.forEach((key, value) -> result.put(key, new OffsetAndTimestamp(offsetForTimestamp, value)));
+                return result;
+            }
+        };
+        timestampConsumer.updateBeginningOffsets(Collections.singletonMap(tp, 0L));
+        timestampConsumer.updateEndOffsets(Collections.singletonMap(tp, endOffset));
+        adminClient.updateEndOffsets(Collections.singletonMap(tp, endOffset));
+        timestampConsumer.schedulePollTask(() -> timestampConsumer.addRecord(changelogRecord(tp, endOffset - 1, 10_000_000L)));
+
+        final TaskId taskId = new TaskId(0, 0);
+        final StateStoreMetadata meta = mock(StateStoreMetadata.class);
+        when(meta.offset()).thenReturn(storedOffset);
+        final ProcessorStateManager manager = windowedActiveManager(meta, tp, taskId, retentionMs);
+
+        final StoreChangelogReader reader =
+            new StoreChangelogReader(time, config, logContext, adminClient, timestampConsumer, Map.of(), callback, standbyListener);
+        reader.register(tp, manager);
+        reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
+
+        assertTrue(probed.containsKey(tp), "a large gap should route the stored-offset partition through the probe");
+        assertEquals(storedOffset + 1, timestampConsumer.position(tp),
+            "when offsetsForTimes lands at or before the stored offset, restoration must resume at the stored offset, never rewind below it");
+    }
+
+    /**
+     * A probe that resolves at or below the stored offset skipped nothing, so it must arm the backoff
+     * just like a probe that never answered: an immediate re-registration should replay from the
+     * stored offset without probing again, rather than re-paying for a probe that cannot help.
+     */
+    @Test
+    public void shouldBackOffWhenTimestampOffsetClampsToStoredOffset() {
+        final long retentionMs = Duration.ofHours(2).toMillis();
+        final long storedOffset = 100L;
+        final long endOffset = 100_000L;
+        final long offsetForTimestamp = 90L;   // at or below the stored offset: nothing in the gap expired
+        final int[] probeRounds = {0};
+
+        final MockConsumer<byte[], byte[]> probeConsumer = new MockConsumer<>(AutoOffsetResetStrategy.EARLIEST.name()) {
+            @Override
+            public synchronized Map<TopicPartition, OffsetAndTimestamp> offsetsForTimes(final Map<TopicPartition, Long> timestampsToSearch) {
+                probeRounds[0]++;
+                final Map<TopicPartition, OffsetAndTimestamp> result = new HashMap<>();
+                timestampsToSearch.forEach((key, value) -> result.put(key, new OffsetAndTimestamp(offsetForTimestamp, value)));
+                return result;
+            }
+        };
+        probeConsumer.updateBeginningOffsets(Collections.singletonMap(tp, 0L));
+        probeConsumer.updateEndOffsets(Collections.singletonMap(tp, endOffset));
+        adminClient.updateEndOffsets(Collections.singletonMap(tp, endOffset));
+        // the probe resolves a stream time from the head record, then offsetsForTimes clamps to the stored offset
+        probeConsumer.schedulePollTask(() -> probeConsumer.addRecord(changelogRecord(tp, endOffset - 1, 10_000_000L)));
+
+        final StoreChangelogReader reader =
+            new StoreChangelogReader(time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
+        final TaskId taskId = new TaskId(0, 0);
+
+        final StateStoreMetadata meta = mock(StateStoreMetadata.class);
+        when(meta.offset()).thenReturn(storedOffset);
+        reader.register(tp, windowedActiveManager(meta, tp, taskId, retentionMs));
+        reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
+
+        assertEquals(storedOffset + 1, probeConsumer.position(tp),
+            "a probe that clamps to the stored offset must resume there, not rewind below it");
+        assertEquals(1, probeRounds[0], "the first registration probes once");
+
+        reader.unregister(Collections.singleton(tp));
+
+        final StateStoreMetadata meta2 = mock(StateStoreMetadata.class);
+        when(meta2.offset()).thenReturn(storedOffset);
+        reader.register(tp, windowedActiveManager(meta2, tp, taskId, retentionMs));
+        reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
+
+        assertEquals(1, probeRounds[0],
+            "a probe that skipped nothing must arm the backoff, so re-registering immediately replays from the stored offset without probing");
+        assertEquals(storedOffset + 1, probeConsumer.position(tp), "the backed-off registration replays from the stored offset");
+    }
+
+    /**
+     * A small stored offset gap is not worth a probe: replaying it costs about what the probe spends,
+     * and the probe pauses every restoring partition while it runs. Common restores should pay no
+     * new RPCs.
+     */
+    @Test
+    public void shouldNotProbeWhenStoredOffsetGapIsSmall() {
+        final long retentionMs = Duration.ofHours(2).toMillis();
+        final long storedOffset = 100L;
+        final long endOffset = 200L;   // gap far below PROBE_MIN_OFFSET_GAP
+
+        final MockConsumer<byte[], byte[]> noProbeConsumer = new MockConsumer<>(AutoOffsetResetStrategy.EARLIEST.name()) {
+            @Override
+            public synchronized Map<TopicPartition, Long> endOffsets(final Collection<TopicPartition> partitions) {
+                throw new AssertionError("a small stored offset gap must not trigger a probe");
+            }
+
+            @Override
+            public synchronized Map<TopicPartition, Long> beginningOffsets(final Collection<TopicPartition> partitions) {
+                throw new AssertionError("a small stored offset gap must not trigger a probe");
+            }
+
+            @Override
+            public synchronized Map<TopicPartition, OffsetAndTimestamp> offsetsForTimes(final Map<TopicPartition, Long> timestampsToSearch) {
+                throw new AssertionError("a small stored offset gap must not trigger a probe");
+            }
+        };
+        adminClient.updateEndOffsets(Collections.singletonMap(tp, endOffset));
+
+        final TaskId taskId = new TaskId(0, 0);
+        final StateStoreMetadata meta = mock(StateStoreMetadata.class);
+        when(meta.offset()).thenReturn(storedOffset);
+        final ProcessorStateManager manager = windowedActiveManager(meta, tp, taskId, retentionMs);
+
+        final StoreChangelogReader reader =
+            new StoreChangelogReader(time, config, logContext, adminClient, noProbeConsumer, Map.of(), callback, standbyListener);
+        reader.register(tp, manager);
+        reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
+
+        assertEquals(storedOffset + 1, noProbeConsumer.position(tp), "a small gap should replay from the stored offset, cheaply");
+    }
+
+    /**
+     * A probe that never answers must send a stored-offset partition back to its stored offset, not to
+     * the beginning, and arm the backoff so a re-registration loop does not probe on every iteration.
+     */
+    @Test
+    public void shouldFallBackToStoredOffsetAndBackOffWhenProbeNeverAnswers() {
+        final long retentionMs = Duration.ofHours(2).toMillis();
+        final long storedOffset = 100L;
+        final long endOffset = 100_000L;
+        final int[] probeRounds = {0};
+
+        final MockConsumer<byte[], byte[]> probeConsumer = new MockConsumer<>(AutoOffsetResetStrategy.EARLIEST.name()) {
+            @Override
+            public synchronized Map<TopicPartition, Long> beginningOffsets(final Collection<TopicPartition> partitions) {
+                probeRounds[0]++;      // only the probe looks these up
+                return super.beginningOffsets(partitions);
+            }
+        };
+        probeConsumer.updateBeginningOffsets(Collections.singletonMap(tp, 0L));
+        probeConsumer.updateEndOffsets(Collections.singletonMap(tp, endOffset));
+        adminClient.updateEndOffsets(Collections.singletonMap(tp, endOffset));
+        // no records are scheduled, so the probe never answers and must fall back
+
+        final StoreChangelogReader reader =
+            new StoreChangelogReader(time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
+        final TaskId taskId = new TaskId(0, 0);
+
+        final StateStoreMetadata meta = mock(StateStoreMetadata.class);
+        when(meta.offset()).thenReturn(storedOffset);
+        reader.register(tp, windowedActiveManager(meta, tp, taskId, retentionMs));
+        reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
+
+        assertEquals(storedOffset + 1, probeConsumer.position(tp),
+            "a probe that never answers must fall back to the stored offset, not the beginning");
+        assertEquals(1, probeRounds[0], "the first registration probes once");
+
+        reader.unregister(Collections.singleton(tp));
+
+        final StateStoreMetadata meta2 = mock(StateStoreMetadata.class);
+        when(meta2.offset()).thenReturn(storedOffset);
+        reader.register(tp, windowedActiveManager(meta2, tp, taskId, retentionMs));
+        reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
+
+        assertEquals(1, probeRounds[0],
+            "the probe just fell back, so re-registering immediately must replay from the stored offset without probing");
+        assertEquals(storedOffset + 1, probeConsumer.position(tp), "the backed-off registration replays from the stored offset");
+    }
+
+    /**
+     * When a probe falls back for a mixed set, each partition must land on its own safe position: a
+     * partition with no stored offset at the beginning, a stored-offset one at its stored offset.
+     */
+    @Test
+    public void shouldFallBackNoStoredOffsetToBeginningAndStoredOffsetToItsFloor() {
+        final long retentionMs = Duration.ofHours(2).toMillis();
+        final long storedOffset = 100L;
+        final long endOffset = 100_000L;
+
+        final MockConsumer<byte[], byte[]> probeConsumer = new MockConsumer<>(AutoOffsetResetStrategy.EARLIEST.name());
+        final Map<TopicPartition, Long> begins = new HashMap<>();
+        begins.put(tp, 0L);
+        begins.put(tp1, 0L);
+        final Map<TopicPartition, Long> ends = new HashMap<>();
+        ends.put(tp, endOffset);
+        ends.put(tp1, endOffset);
+        probeConsumer.updateBeginningOffsets(begins);
+        probeConsumer.updateEndOffsets(ends);
+        adminClient.updateEndOffsets(Collections.singletonMap(tp, endOffset));
+        adminClient.updateEndOffsets(Collections.singletonMap(tp1, endOffset));
+        // no records are scheduled, so both probes fall back
+
+        final TaskId taskId0 = new TaskId(0, 0);
+        final TaskId taskId1 = new TaskId(0, 1);
+        final StateStoreMetadata meta0 = mock(StateStoreMetadata.class);
+        when(meta0.offset()).thenReturn(null);
+        final StateStoreMetadata meta1 = mock(StateStoreMetadata.class);
+        when(meta1.offset()).thenReturn(storedOffset);
+
+        final StoreChangelogReader reader =
+            new StoreChangelogReader(time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
+        reader.register(tp, windowedActiveManager(meta0, tp, taskId0, retentionMs));
+        reader.register(tp1, windowedActiveManager(meta1, tp1, taskId1, retentionMs));
+
+        final Map<TaskId, Task> tasks = new HashMap<>();
+        tasks.put(taskId0, mock(Task.class));
+        tasks.put(taskId1, mock(Task.class));
+        reader.restore(tasks, time.milliseconds());
+
+        assertEquals(0L, probeConsumer.position(tp), "the partition with no stored offset falls back to the beginning");
+        assertEquals(storedOffset + 1, probeConsumer.position(tp1),
+            "the stored-offset partition falls back to its stored offset, not the beginning");
+    }
+
+    /**
+     * A stored offset below the current log start means records in (stored offset, logStart) were deleted
+     * before they could be verified. The skip cannot certify them, so the partition takes the
+     * deterministic InvalidOffsetException -> TaskCorruptedException wipe path, exactly as a plain
+     * seek to the stored offset would.
+     */
+    @Test
+    public void shouldMarkTaskCorruptedWhenStoredOffsetIsBelowTheLogStart() {
+        final long retentionMs = Duration.ofHours(2).toMillis();
+        final long storedOffset = 100L;
+        final long logStart = 5_000L;   // (stored offset, logStart) has been truncated
+        final long endOffset = 100_000L;
+
+        final MockConsumer<byte[], byte[]> probeConsumer = new MockConsumer<>(AutoOffsetResetStrategy.EARLIEST.name());
+        probeConsumer.updateBeginningOffsets(Collections.singletonMap(tp, logStart));
+        probeConsumer.updateEndOffsets(Collections.singletonMap(tp, endOffset));
+        adminClient.updateEndOffsets(Collections.singletonMap(tp, endOffset));
+        // a record must be queued so the out-of-range position is discovered on the next poll
+        probeConsumer.schedulePollTask(() -> probeConsumer.addRecord(changelogRecord(tp, logStart, 10_000_000L)));
+
+        final TaskId taskId = new TaskId(0, 0);
+        final StateStoreMetadata meta = mock(StateStoreMetadata.class);
+        when(meta.offset()).thenReturn(storedOffset);
+        final ProcessorStateManager manager = windowedActiveManager(meta, tp, taskId, retentionMs);
+
+        final StoreChangelogReader reader =
+            new StoreChangelogReader(time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
+        reader.register(tp, manager);
+
+        assertThrows(TaskCorruptedException.class,
+            () -> reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds()),
+            "a stored offset below the log start cannot be verified and must trigger the wipe path");
+    }
+
+    /**
+     * The skip optimisation is active-only: a standby with a stored offset replays its gap and is never
+     * probed.
+     */
+    @Test
+    public void shouldNotProbeStandbyWithStoredOffset() {
+        final long storedOffset = 100L;
+
+        final MockConsumer<byte[], byte[]> noProbeConsumer = new MockConsumer<>(AutoOffsetResetStrategy.EARLIEST.name()) {
+            @Override
+            public synchronized Map<TopicPartition, Long> endOffsets(final Collection<TopicPartition> partitions) {
+                throw new AssertionError("standbys must not probe");
+            }
+
+            @Override
+            public synchronized Map<TopicPartition, Long> beginningOffsets(final Collection<TopicPartition> partitions) {
+                throw new AssertionError("standbys must not probe");
+            }
+
+            @Override
+            public synchronized Map<TopicPartition, OffsetAndTimestamp> offsetsForTimes(final Map<TopicPartition, Long> timestampsToSearch) {
+                throw new AssertionError("standbys must not probe");
+            }
+        };
+
+        final TaskId taskId = new TaskId(0, 0);
+        final StateStoreMetadata meta = mock(StateStoreMetadata.class);
+        final ProcessorStateManager manager = mock(ProcessorStateManager.class);
+        final StateStore windowStore = mock(StateStore.class);
+        when(meta.changelogPartition()).thenReturn(tp);
+        when(meta.store()).thenReturn(windowStore);
+        when(meta.offset()).thenReturn(storedOffset);
+        when(windowStore.name()).thenReturn(storeName);
+        when(manager.storeMetadata(tp)).thenReturn(meta);
+        when(manager.taskType()).thenReturn(STANDBY);
+        when(manager.taskId()).thenReturn(taskId);
+        when(manager.changelogAsSource(tp)).thenReturn(false);
+
+        final StoreChangelogReader reader =
+            new StoreChangelogReader(time, config, logContext, adminClient, noProbeConsumer, Map.of(), callback, standbyListener);
+        reader.register(tp, manager);
+        reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
+
+        assertEquals(storedOffset + 1, noProbeConsumer.position(tp),
+            "a standby replays its stored offset gap; the skip optimisation is active-only");
+    }
+
+    /**
+     * Three active windowed partitions with stored offsets restore in one call, each taking a different
+     * branch: one skips past expired data, one is demoted to its floor because its head was truncated and
+     * takes the wipe path, one falls back to its floor because the probe never answers. The demoted
+     * partition's TaskCorruptedException must name only its own task and must leave where the other two
+     * land untouched -- the per-partition floor map and the demote bookkeeping are what keep them apart.
+     */
+    @Test
+    public void shouldRouteEachStoredOffsetPartitionIndependentlyInOneRestore() {
+        final long retentionMs = Duration.ofHours(2).toMillis();
+        final long endOffset = 100_000L;          // every gap far exceeds PROBE_MIN_OFFSET_GAP
+        final long skipStoredOffset = 100L;       // tp:  probe resolves and skips past expired data
+        final long truncatedStoredOffset = 200L;  // tp1: head truncated below the floor -> demote -> wipe
+        final long truncatedLogStart = 5_000L;
+        final long fallbackStoredOffset = 300L;   // tp2: probe never answers -> fall back to the floor
+        final long offsetForTimestamp = 50_000L;  // tp's skip target
+
+        final MockConsumer<byte[], byte[]> probeConsumer = new MockConsumer<>(AutoOffsetResetStrategy.EARLIEST.name()) {
+            @Override
+            public synchronized Map<TopicPartition, OffsetAndTimestamp> offsetsForTimes(final Map<TopicPartition, Long> timestampsToSearch) {
+                final Map<TopicPartition, OffsetAndTimestamp> result = new HashMap<>();
+                timestampsToSearch.forEach((key, value) -> result.put(key, new OffsetAndTimestamp(offsetForTimestamp, value)));
+                return result;
+            }
+        };
+        final Map<TopicPartition, Long> begins = new HashMap<>();
+        begins.put(tp, 0L);
+        begins.put(tp1, truncatedLogStart);       // tp1's head is gone, so its floor sits below the log start
+        begins.put(tp2, 0L);
+        final Map<TopicPartition, Long> ends = new HashMap<>();
+        ends.put(tp, endOffset);
+        ends.put(tp1, endOffset);
+        ends.put(tp2, endOffset);
+        probeConsumer.updateBeginningOffsets(begins);
+        probeConsumer.updateEndOffsets(ends);
+        adminClient.updateEndOffsets(ends);
+        // one poll task queues tp's head record (which the probe consumes to resolve stream time) and tp1's
+        // truncated record (which the demoted partition's own restore poll trips over); tp2 gets none, so
+        // its probe never answers. tp1 stays paused through the probe, so its record only bites afterwards.
+        probeConsumer.schedulePollTask(() -> {
+            probeConsumer.addRecord(changelogRecord(tp, endOffset - 1, 10_000_000L));
+            probeConsumer.addRecord(changelogRecord(tp1, truncatedLogStart, 10_000_000L));
+        });
+
+        final TaskId skipTaskId = new TaskId(0, 0);
+        final TaskId truncatedTaskId = new TaskId(0, 1);
+        final TaskId fallbackTaskId = new TaskId(0, 2);
+        final StateStoreMetadata skipMeta = mock(StateStoreMetadata.class);
+        when(skipMeta.offset()).thenReturn(skipStoredOffset);
+        final StateStoreMetadata truncatedMeta = mock(StateStoreMetadata.class);
+        when(truncatedMeta.offset()).thenReturn(truncatedStoredOffset);
+        final StateStoreMetadata fallbackMeta = mock(StateStoreMetadata.class);
+        when(fallbackMeta.offset()).thenReturn(fallbackStoredOffset);
+
+        final StoreChangelogReader reader =
+            new StoreChangelogReader(time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
+        reader.register(tp, windowedActiveManager(skipMeta, tp, skipTaskId, retentionMs));
+        reader.register(tp1, windowedActiveManager(truncatedMeta, tp1, truncatedTaskId, retentionMs));
+        reader.register(tp2, windowedActiveManager(fallbackMeta, tp2, fallbackTaskId, retentionMs));
+
+        final Map<TaskId, Task> tasks = new HashMap<>();
+        tasks.put(skipTaskId, mock(Task.class));
+        tasks.put(truncatedTaskId, mock(Task.class));
+        tasks.put(fallbackTaskId, mock(Task.class));
+
+        final TaskCorruptedException thrown = assertThrows(TaskCorruptedException.class,
+            () -> reader.restore(tasks, time.milliseconds()),
+            "the demoted partition's truncated head must trigger the wipe path");
+        assertEquals(Collections.singleton(truncatedTaskId), thrown.corruptedTasks(),
+            "only the demoted partition is corrupt; the skipped and fallen-back partitions must not be dragged in");
+        assertEquals(offsetForTimestamp, probeConsumer.position(tp),
+            "the partition with a resolvable probe skips past expired data");
+        assertEquals(truncatedStoredOffset + 1, probeConsumer.position(tp1),
+            "the demoted partition is seeked to its floor before the wipe path takes over");
+        assertEquals(fallbackStoredOffset + 1, probeConsumer.position(tp2),
+            "the partition whose probe never answers falls back to its own floor, not tp's skip target");
+    }
+
+    /**
+     * A windowed store whose retention is unbounded (Long.MAX_VALUE) discards nothing, so there is no
+     * expired data to skip. Even with a gap large enough to probe, a stored-offset partition must replay
+     * straight from its stored offset without a single probe RPC.
+     */
+    @Test
+    public void shouldNotProbeWindowedStoreWithUnboundedRetention() {
+        final long storedOffset = 100L;
+        final long endOffset = 100_000L;   // gap far exceeds PROBE_MIN_OFFSET_GAP: only the retention rules out a probe
+
+        final MockConsumer<byte[], byte[]> noProbeConsumer = new MockConsumer<>(AutoOffsetResetStrategy.EARLIEST.name()) {
+            @Override
+            public synchronized Map<TopicPartition, Long> endOffsets(final Collection<TopicPartition> partitions) {
+                throw new AssertionError("an unbounded retention must not trigger a probe");
+            }
+
+            @Override
+            public synchronized Map<TopicPartition, Long> beginningOffsets(final Collection<TopicPartition> partitions) {
+                throw new AssertionError("an unbounded retention must not trigger a probe");
+            }
+
+            @Override
+            public synchronized Map<TopicPartition, OffsetAndTimestamp> offsetsForTimes(final Map<TopicPartition, Long> timestampsToSearch) {
+                throw new AssertionError("an unbounded retention must not trigger a probe");
+            }
+        };
+        adminClient.updateEndOffsets(Collections.singletonMap(tp, endOffset));
+
+        final TaskId taskId = new TaskId(0, 0);
+        final StateStoreMetadata meta = mock(StateStoreMetadata.class);
+        when(meta.offset()).thenReturn(storedOffset);
+        final ProcessorStateManager manager = windowedActiveManager(meta, tp, taskId, Long.MAX_VALUE);
+
+        final StoreChangelogReader reader =
+            new StoreChangelogReader(time, config, logContext, adminClient, noProbeConsumer, Map.of(), callback, standbyListener);
+        reader.register(tp, manager);
+        reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
+
+        assertEquals(storedOffset + 1, noProbeConsumer.position(tp),
+            "an unbounded-retention windowed store replays from its stored offset; there is no expired data to skip");
+    }
+
+    /**
+     * A stored-offset windowed partition whose observed stream time has not advanced past one retention
+     * period has no expired data to skip: latestTimestamp - retentionPeriod is not positive, so the probe
+     * falls back to its floor without ever calling offsetsForTimes. The newest record here sits exactly one
+     * retention period from the epoch, so the seek timestamp is exactly zero -- and the guard is strict.
+     */
+    @Test
+    public void shouldFallBackToFloorWhenNothingHasExpiredYet() {
+        final long retentionMs = Duration.ofHours(2).toMillis();
+        final long storedOffset = 100L;
+        final long endOffset = 100_000L;   // gap far exceeds PROBE_MIN_OFFSET_GAP, so the probe runs
+
+        final MockConsumer<byte[], byte[]> probeConsumer = new MockConsumer<>(AutoOffsetResetStrategy.EARLIEST.name()) {
+            @Override
+            public synchronized Map<TopicPartition, OffsetAndTimestamp> offsetsForTimes(final Map<TopicPartition, Long> timestampsToSearch) {
+                throw new AssertionError("a stream time still within one retention period must not reach offsetsForTimes");
+            }
+        };
+        probeConsumer.updateBeginningOffsets(Collections.singletonMap(tp, 0L));
+        probeConsumer.updateEndOffsets(Collections.singletonMap(tp, endOffset));
+        adminClient.updateEndOffsets(Collections.singletonMap(tp, endOffset));
+        // the probe resolves a stream time of exactly one retention period, so latestTimestamp - retentionPeriod == 0
+        probeConsumer.schedulePollTask(() -> probeConsumer.addRecord(changelogRecord(tp, endOffset - 1, retentionMs)));
+
+        final TaskId taskId = new TaskId(0, 0);
+        final StateStoreMetadata meta = mock(StateStoreMetadata.class);
+        when(meta.offset()).thenReturn(storedOffset);
+        final ProcessorStateManager manager = windowedActiveManager(meta, tp, taskId, retentionMs);
+
+        final StoreChangelogReader reader =
+            new StoreChangelogReader(time, config, logContext, adminClient, probeConsumer, Map.of(), callback, standbyListener);
+        reader.register(tp, manager);
+        reader.restore(Collections.singletonMap(taskId, mock(Task.class)), time.milliseconds());
+
+        assertEquals(storedOffset + 1, probeConsumer.position(tp),
+            "with no expired data the probe falls back to its floor, not a skip target or the beginning");
+        assertEquals(storedOffset + 1, callback.restoreStartOffset,
+            "restoration is reported as starting at the floor, since nothing was skipped");
     }
 
     private void assignPartition(final long messages,

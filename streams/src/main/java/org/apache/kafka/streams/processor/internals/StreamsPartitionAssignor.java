@@ -92,10 +92,8 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
-import static java.util.Collections.singletonList;
 import static java.util.Collections.unmodifiableSet;
 import static java.util.Map.Entry.comparingByKey;
-import static org.apache.kafka.common.utils.Utils.filterMap;
 import static org.apache.kafka.streams.processor.internals.ClientUtils.fetchCommittedOffsets;
 import static org.apache.kafka.streams.processor.internals.ClientUtils.fetchEndOffsetsResult;
 import static org.apache.kafka.streams.processor.internals.assignment.StreamsAssignmentProtocolVersions.EARLIEST_PROBEABLE_VERSION;
@@ -214,7 +212,6 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
     private PartitionGrouper partitionGrouper;
     private AtomicInteger assignmentErrorCode;
     private AtomicLong nextScheduledRebalanceMs;
-    private Queue<StreamsException> nonFatalExceptionsToHandle;
     private Time time;
 
     // since live upgrades from 2.3 (or earlier) to 4.0 or above are no longer supported, we can always
@@ -253,7 +250,6 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
         streamsMetadataState = Objects.requireNonNull(referenceContainer.streamsMetadataState, "StreamsMetadataState was not specified");
         assignmentErrorCode = referenceContainer.assignmentErrorCode;
         nextScheduledRebalanceMs = referenceContainer.nextScheduledRebalanceMs;
-        nonFatalExceptionsToHandle = referenceContainer.nonFatalExceptionsToHandle;
         time = Objects.requireNonNull(referenceContainer.time, "Time was not specified");
         assignmentConfigs = assignorConfiguration.assignmentConfigs();
         partitionGrouper = new PartitionGrouper();
@@ -274,7 +270,7 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
 
     @Override
     public List<RebalanceProtocol> supportedProtocols() {
-        return singletonList(RebalanceProtocol.COOPERATIVE);
+        return List.of(RebalanceProtocol.COOPERATIVE);
     }
 
     @Override
@@ -287,19 +283,12 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
         handleRebalanceStart(topics);
         uniqueField++;
 
-        final Set<String> currentNamedTopologies = taskManager.topologyMetadata().namedTopologiesView();
-
-        // If using NamedTopologies, filter out any that are no longer recognized/have been removed
-        final Map<TaskId, Long> taskOffsetSums = taskManager.topologyMetadata().hasNamedTopologies() ?
-            filterMap(taskManager.taskOffsetSums(), t -> currentNamedTopologies.contains(t.getKey().topologyName())) :
-            taskManager.taskOffsetSums();
-
         return new SubscriptionInfo(
             usedSubscriptionMetadataVersion,
             LATEST_SUPPORTED_VERSION,
             taskManager.processId(),
             userEndPoint,
-            taskOffsetSums,
+            taskManager.taskOffsetSums(),
             uniqueField,
             assignmentErrorCode.get(),
             clientTags
@@ -312,12 +301,12 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
         for (final ClientMetadata clientMetadata : clientsMetadata.values()) {
             for (final String consumerId : clientMetadata.consumers) {
                 assignment.put(consumerId, new Assignment(
-                    Collections.emptyList(),
+                    List.of(),
                     new AssignmentInfo(LATEST_SUPPORTED_VERSION,
-                        Collections.emptyList(),
-                        Collections.emptyMap(),
-                        Collections.emptyMap(),
-                        Collections.emptyMap(),
+                        List.of(),
+                        Map.of(),
+                        Map.of(),
+                        Map.of(),
                         errorCode).encode()
                 ));
             }
@@ -376,7 +365,7 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
                 futureMetadataVersion = usedVersion;
                 processId = FUTURE_ID;
                 if (!clientMetadataMap.containsKey(FUTURE_ID)) {
-                    clientMetadataMap.put(FUTURE_ID, new ClientMetadata(FUTURE_ID, null, Collections.emptyMap(), subscription.rackId()));
+                    clientMetadataMap.put(FUTURE_ID, new ClientMetadata(FUTURE_ID, null, Map.of(), subscription.rackId()));
                 }
             } else {
                 processId = info.processId();
@@ -429,8 +418,7 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
 
             // construct the assignment of tasks to clients
 
-            final Map<Subtopology, TopicsInfo> topicGroups =
-                taskManager.topologyMetadata().subtopologyTopicsInfoMapExcluding(repartitionTopics.topologiesWithMissingInputTopics());
+            final Map<Subtopology, TopicsInfo> topicGroups = taskManager.topologyMetadata().subtopologyTopicsInfoMap();
 
             final Set<String> allSourceTopics = new HashSet<>();
             final Map<Subtopology, Set<String>> sourceTopicsByGroup = new HashMap<>();
@@ -562,7 +550,7 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
             Function.identity(),
             taskId -> {
                 final Set<String> stateStoreNames = topologyMetadata
-                    .stateStoreNamesForSubtopology(taskId.topologyName(), taskId.subtopology());
+                    .stateStoreNamesForSubtopology(taskId.subtopology());
                 final Set<TaskTopicPartition> topicPartitions = topicPartitionsForTask.get(taskId);
                 return new DefaultTaskInfo(
                     taskId,
@@ -586,7 +574,7 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
                                                    final Map<ProcessId, ClientMetadata> clientMetadataMap,
                                                    final GroupSubscription groupSubscription) {
         if (assignmentError == AssignmentError.UNKNOWN_PROCESS_ID || assignmentError == AssignmentError.UNKNOWN_TASK_ID) {
-            assignor.onAssignmentComputed(new GroupAssignment(Collections.emptyMap()), groupSubscription, assignmentError);
+            assignor.onAssignmentComputed(new GroupAssignment(Map.of()), groupSubscription, assignmentError);
             log.error("Rebalance failed due to task assignor returning assignment with error {}, " +
                       "assignor callback will receive empty GroupAssignment due to this error", assignmentError);
             throw new StreamsException("Task assignment with " + assignor.getClass().getName() +
@@ -664,15 +652,11 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
             logPrefix
         );
         repartitionTopics.setup();
-        final boolean isMissingInputTopics = !repartitionTopics.missingSourceTopicExceptions().isEmpty();
+        final boolean isMissingInputTopics = !repartitionTopics.missingSourceTopics().isEmpty();
         if (isMissingInputTopics) {
-            if (!taskManager.topologyMetadata().hasNamedTopologies()) {
-                final String errorMsg = String.format("Missing source topics. %s", repartitionTopics.missingSourceTopics());
-                log.error(errorMsg);
-                throw new MissingSourceTopicException(errorMsg);
-            } else {
-                nonFatalExceptionsToHandle.addAll(repartitionTopics.missingSourceTopicExceptions());
-            }
+            final String errorMsg = String.format("Missing source topics. %s", repartitionTopics.missingSourceTopics());
+            log.error(errorMsg);
+            throw new MissingSourceTopicException(errorMsg);
         }
         return repartitionTopics;
     }
@@ -707,7 +691,7 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
             }
             allAssignedPartitions.addAll(partitions);
 
-            tasksForTopicGroup.computeIfAbsent(new Subtopology(id.subtopology(), id.topologyName()), k -> new HashSet<>()).add(id);
+            tasksForTopicGroup.computeIfAbsent(new Subtopology(id.subtopology()), k -> new HashSet<>()).add(id);
         }
 
         checkAllPartitions(allSourceTopics, partitionsForTask, allAssignedPartitions, fullMetadata);
@@ -918,7 +902,7 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
         for (final Map.Entry<ProcessId, ClientMetadata> entry : clientMetadataMap.entrySet()) {
             final ProcessId processId = entry.getKey();
             final ClientState state = entry.getValue().state;
-            state.initializePrevTasks(taskForPartition, taskManager.topologyMetadata().hasNamedTopologies());
+            state.initializePrevTasks(taskForPartition);
 
             state.computeTaskLags(processId, allTaskEndOffsetSums);
             clientStates.put(processId, state);
@@ -1495,9 +1479,9 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
                 validateActiveTaskEncoding(partitions, info, logPrefix);
 
                 activeTasks = getActiveTasks(partitions, info);
-                partitionsByHost = Collections.emptyMap();
-                standbyPartitionsByHost = Collections.emptyMap();
-                topicToPartitionInfo = Collections.emptyMap();
+                partitionsByHost = Map.of();
+                standbyPartitionsByHost = Map.of();
+                topicToPartitionInfo = Map.of();
                 encodedNextScheduledRebalanceMs = Long.MAX_VALUE;
                 break;
             case 2:
@@ -1508,7 +1492,7 @@ public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Conf
 
                 activeTasks = getActiveTasks(partitions, info);
                 partitionsByHost = info.partitionsByHost();
-                standbyPartitionsByHost = Collections.emptyMap();
+                standbyPartitionsByHost = Map.of();
                 topicToPartitionInfo = getTopicPartitionInfo(partitionsByHost);
                 encodedNextScheduledRebalanceMs = Long.MAX_VALUE;
                 break;
