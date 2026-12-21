@@ -79,9 +79,7 @@ public class ClientTelemetryExporterPlugin {
 
     /**
      * Export the metrics to all the registered receivers and exporters. An exception thrown by a receiver/exporter
-     * is not propagated: it is logged and the remaining receivers/exporters still get the metrics. Each
-     * receiver/exporter gets its own view of the metrics buffer, so the remaining receivers/exporters still get
-     * the complete metrics even if one consumes the buffer.
+     * is not propagated: it is logged and the remaining receivers/exporters still get the metrics.
      *
      * @return the number of receivers/exporters which failed to export the metrics
      * @throws RuntimeException if the payload can't be built from the request, i.e. the metrics sent by the
