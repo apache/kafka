@@ -60,6 +60,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalInt;
@@ -241,8 +242,9 @@ public class TransactionsCommandTest {
             "list"
         };
 
-        // "foo" is listed by brokers 0 and 2, and "baz" by brokers 1 and 2.
-        Map<Integer, Collection<TransactionListing>> transactions = new HashMap<>();
+        // "foo" is listed by brokers 0 and 2, and "baz" by brokers 1 and 2. The mocked admin returns
+        // this map as is, so broker 2 is put first to check that the command orders brokers by id.
+        Map<Integer, Collection<TransactionListing>> transactions = new LinkedHashMap<>();
         transactions.put(2, List.of(
             new TransactionListing("foo", 12345L, TransactionState.ONGOING),
             new TransactionListing("baz", 13579L, TransactionState.COMPLETE_COMMIT)

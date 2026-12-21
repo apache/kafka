@@ -93,9 +93,9 @@ public class ListTransactionsResultTest {
         KafkaFutureImpl<Collection<TransactionListing>> future3 = new KafkaFutureImpl<>();
 
         Map<Integer, KafkaFutureImpl<Collection<TransactionListing>>> brokerFutures = new HashMap<>();
-        brokerFutures.put(3, future3);
         brokerFutures.put(1, future1);
         brokerFutures.put(2, future2);
+        brokerFutures.put(3, future3);
         future.complete(brokerFutures);
 
         // "foo" is listed by all brokers, "bar" by brokers 1 and 3, and "baz" by broker 2.
@@ -119,19 +119,22 @@ public class ListTransactionsResultTest {
     @Test
     public void testAllKeepsTheListingFromTheLowestBrokerIdWhenListingsDiffer() throws Exception {
         KafkaFutureImpl<Collection<TransactionListing>> future1 = new KafkaFutureImpl<>();
-        KafkaFutureImpl<Collection<TransactionListing>> future2 = new KafkaFutureImpl<>();
+        KafkaFutureImpl<Collection<TransactionListing>> future16 = new KafkaFutureImpl<>();
 
         Map<Integer, KafkaFutureImpl<Collection<TransactionListing>>> brokerFutures = new HashMap<>();
-        brokerFutures.put(2, future2);
         brokerFutures.put(1, future1);
+        brokerFutures.put(16, future16);
         future.complete(brokerFutures);
 
         // The brokers disagree about the state of "foo".
         TransactionListing fromBroker1 = new TransactionListing("foo", 12345L, TransactionState.ONGOING);
-        TransactionListing fromBroker2 = new TransactionListing("foo", 12345L, TransactionState.PREPARE_COMMIT);
-        future2.complete(singletonList(fromBroker2));
+        TransactionListing fromBroker16 = new TransactionListing("foo", 12345L, TransactionState.PREPARE_COMMIT);
         future1.complete(singletonList(fromBroker1));
+        future16.complete(singletonList(fromBroker16));
 
+        // allByBrokerId() collects into a HashMap, which iterates broker 16 before broker 1, so
+        // keeping the listing from broker 1 shows that all() orders brokers by id.
+        assertEquals(asList(16, 1), new ArrayList<>(result.allByBrokerId().get().keySet()));
         assertEquals(singletonList(fromBroker1), new ArrayList<>(result.all().get()));
     }
 
