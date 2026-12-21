@@ -56,7 +56,9 @@ import org.apache.kafka.storage.internals.log.EpochEntry;
 import org.apache.kafka.storage.internals.log.LogCleaner;
 import org.apache.kafka.storage.internals.log.LogConfig;
 import org.apache.kafka.storage.internals.log.LogDirFailureChannel;
+import org.apache.kafka.storage.internals.log.LogFileUtils;
 import org.apache.kafka.storage.internals.log.LogManager;
+import org.apache.kafka.storage.internals.log.ProducerStateManager;
 import org.apache.kafka.storage.internals.log.ProducerStateManagerConfig;
 import org.apache.kafka.storage.internals.log.UnifiedLog;
 import org.apache.kafka.storage.log.metrics.BrokerTopicStats;
@@ -64,6 +66,7 @@ import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -71,7 +74,10 @@ import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 
@@ -82,12 +88,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
  * Tests that a failure while building the remote log auxiliary state does not leave the follower's
- * local log and its leader epoch cache in an inconsistent state (KAFKA-17249).
+ * local log and its leader epoch cache in an inconsistent state (KAFKA-17249), and that a successful
+ * build leaves them at the state restored from remote storage.
  */
 public class TierStateMachineBuildRemoteLogAuxStateTest {
 
@@ -105,8 +113,11 @@ public class TierStateMachineBuildRemoteLogAuxStateTest {
     private final TopicPartition topicPartition = new TopicPartition("test", 0);
     private final RemoteLogManager remoteLogManager = mock(RemoteLogManager.class);
     private final RemoteStorageManager remoteStorageManager = mock(RemoteStorageManager.class);
+    private final LeaderEndPoint leader = mock(LeaderEndPoint.class);
 
+    private BrokerTopicStats brokerTopicStats;
     private LogManager logManager;
+    private Metrics metrics;
     private QuotaManagers quotaManagers;
     private ReplicaManager replicaManager;
     private TierStateMachine tierStateMachine;
@@ -120,7 +131,7 @@ public class TierStateMachineBuildRemoteLogAuxStateTest {
         MockScheduler scheduler = new MockScheduler(time);
         LogDirFailureChannel logDirFailureChannel = new LogDirFailureChannel(config.logDirs().size());
         // remote storage metrics must be registered, TierStateMachine.start() marks them
-        BrokerTopicStats brokerTopicStats = new BrokerTopicStats(true);
+        brokerTopicStats = new BrokerTopicStats(true);
         logManager = new LogManager(config.logDirs().stream().map(File::new).toList(),
             List.of(),
             new MockConfigRepository(),
@@ -145,7 +156,7 @@ public class TierStateMachineBuildRemoteLogAuxStateTest {
         when(remoteLogManager.storageManager()).thenReturn(remoteStorageManager);
         when(remoteLogManager.isPartitionReady(any())).thenReturn(true);
 
-        Metrics metrics = new Metrics();
+        metrics = new Metrics();
         quotaManagers = QuotaFactory.instantiate(config, metrics, time, "", "");
         replicaManager = new ReplicaManagerBuilder()
             .setConfig(config)
@@ -176,7 +187,7 @@ public class TierStateMachineBuildRemoteLogAuxStateTest {
             .setPartitionEpoch(0));
         replicaManager.applyDelta(delta.topicsDelta(), delta.apply(MetadataProvenance.EMPTY));
 
-        tierStateMachine = new TierStateMachine(mock(LeaderEndPoint.class), replicaManager, false);
+        tierStateMachine = new TierStateMachine(leader, replicaManager, false);
     }
 
     @AfterEach
@@ -184,6 +195,8 @@ public class TierStateMachineBuildRemoteLogAuxStateTest {
         replicaManager.shutdown(false);
         logManager.shutdown();
         quotaManagers.shutdown();
+        metrics.close();
+        brokerTopicStats.close();
     }
 
     /**
@@ -231,6 +244,42 @@ public class TierStateMachineBuildRemoteLogAuxStateTest {
                 "the leader epoch cache must not change when the remote log aux state could not be built"),
             () -> assertEquals(epochEntriesBefore, readLeaderEpochCheckpointFromDisk(log),
                 "the leader epoch checkpoint on disk must not change when the remote log aux state could not be built"));
+    }
+
+    /**
+     * A successful build truncates the local log to the leader's local log start offset, replaces the leader epoch
+     * cache with the remote entries and leaves no temporary snapshot file behind.
+     */
+    @Test
+    public void testRemoteLogAuxStateIsBuilt() throws Exception {
+        var log = seedFollowerLog();
+        var segmentMetadata = mock(RemoteLogSegmentMetadata.class);
+        when(segmentMetadata.endOffset()).thenReturn(LEADER_LOCAL_LOG_START_OFFSET - 1);
+        when(remoteLogManager.fetchRemoteLogSegmentMetadata(any(), anyInt(), anyLong()))
+            .thenReturn(Optional.of(segmentMetadata));
+        var emptySnapshot = TestUtils.tempFile();
+        ProducerStateManager.writeSnapshot(emptySnapshot, Map.of(), true);
+        var remoteProducerSnapshot = Files.readAllBytes(emptySnapshot.toPath());
+        when(remoteStorageManager.fetchIndex(any(), eq(IndexType.LEADER_EPOCH)))
+            .thenAnswer(invocation -> new ByteArrayInputStream(REMOTE_LEADER_EPOCH_CHECKPOINT));
+        when(remoteStorageManager.fetchIndex(any(), eq(IndexType.PRODUCER_SNAPSHOT)))
+            .thenAnswer(invocation -> new ByteArrayInputStream(remoteProducerSnapshot));
+        when(leader.fetchLatestOffset(any(), anyInt()))
+            .thenReturn(new OffsetAndEpoch(LEADER_LOCAL_LOG_START_OFFSET + 50, LEADER_EPOCH));
+
+        var fetchState = tierStateMachine.start(topicPartition, Optional.of(topicId), LEADER_EPOCH,
+            new OffsetAndEpoch(LEADER_LOCAL_LOG_START_OFFSET, 0), LEADER_LOG_START_OFFSET);
+
+        var remoteEpochs = List.of(new EpochEntry(0, LEADER_LOG_START_OFFSET));
+        var tmpSnapshotFile = Path.of(LogFileUtils.producerSnapshotFile(log.dir(), LEADER_LOCAL_LOG_START_OFFSET).getAbsolutePath() + ".tmp");
+        assertAll(
+            () -> assertEquals(LEADER_LOCAL_LOG_START_OFFSET, fetchState.fetchOffset()),
+            () -> assertEquals(LEADER_LOG_START_OFFSET, log.logStartOffset()),
+            () -> assertEquals(LEADER_LOCAL_LOG_START_OFFSET, log.localLogStartOffset()),
+            () -> assertEquals(LEADER_LOCAL_LOG_START_OFFSET, log.logEndOffset()),
+            () -> assertEquals(remoteEpochs, log.leaderEpochCache().epochEntries()),
+            () -> assertEquals(remoteEpochs, readLeaderEpochCheckpointFromDisk(log)),
+            () -> assertFalse(Files.exists(tmpSnapshotFile)));
     }
 
     private Properties brokerProperties() {
