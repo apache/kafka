@@ -24,6 +24,7 @@ import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.KafkaThread;
 import org.apache.kafka.connect.errors.ConnectException;
 import org.apache.kafka.connect.errors.RetriableException;
+import org.apache.kafka.connect.errors.ThrottlingException;
 import org.apache.kafka.connect.runtime.errors.ErrorHandlingMetrics;
 import org.apache.kafka.connect.runtime.errors.ErrorReporter;
 import org.apache.kafka.connect.runtime.errors.RetryWithToleranceOperator;
@@ -52,6 +53,7 @@ import java.util.function.Supplier;
 import static org.apache.kafka.connect.runtime.WorkerConfig.TOPIC_TRACKING_ENABLE_CONFIG;
 
 final class WorkerShareSinkTask extends WorkerTask<ConsumerRecord<byte[], byte[]>, SinkRecord> {
+    private static final long DEFAULT_RETRY_DELAY_MS = 100;
     private final ShareSinkTask task;
     private final ClusterConfigState configState;
     private final Plugin<Converter> keyConverter;
@@ -198,7 +200,6 @@ final class WorkerShareSinkTask extends WorkerTask<ConsumerRecord<byte[], byte[]
             }
             ShareSinkDelivery.CompletedDelivery completed = preparedDelivery.complete(task);
             endCall(call);
-            context.drainHints();
             if (!generation.controller.publishResult(unit, completed)) {
                 throw controllerFailure(generation);
             }
@@ -206,8 +207,9 @@ final class WorkerShareSinkTask extends WorkerTask<ConsumerRecord<byte[], byte[]
             preparedAttempt = null;
         } catch (RetriableException e) {
             endCall(call);
-            long delay = context.drainHints().timeoutMs();
-            if (!generation.controller.publishRetry(unit, delay < 0 ? 100 : delay)) {
+            long delay = e instanceof ThrottlingException throttling
+                    ? throttling.retryAfterMs().orElse(DEFAULT_RETRY_DELAY_MS) : DEFAULT_RETRY_DELAY_MS;
+            if (!generation.controller.publishRetry(unit, delay)) {
                 throw controllerFailure(generation);
             }
         } catch (RuntimeException e) {

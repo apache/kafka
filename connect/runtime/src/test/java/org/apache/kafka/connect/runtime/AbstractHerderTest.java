@@ -58,6 +58,7 @@ import org.apache.kafka.connect.runtime.rest.entities.ConnectorStateInfo;
 import org.apache.kafka.connect.runtime.rest.entities.ConnectorType;
 import org.apache.kafka.connect.runtime.rest.errors.BadRequestException;
 import org.apache.kafka.connect.sink.ShareSinkTask;
+import org.apache.kafka.connect.sink.ShareSinkTaskContext;
 import org.apache.kafka.connect.sink.SinkRecord;
 import org.apache.kafka.connect.storage.AppliedConnectorConfig;
 import org.apache.kafka.connect.storage.ClusterConfigState;
@@ -1638,7 +1639,14 @@ public class AbstractHerderTest {
         }
     }
 
-    public static class SampleShareSinkTask extends ShareSinkTask {
+    public static class SampleShareSinkTask implements ShareSinkTask {
+
+        @Override
+
+        public void initialize(ShareSinkTaskContext context) {
+
+        }
+
         @Override
         public String version() {
             return "1";

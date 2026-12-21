@@ -25,15 +25,15 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.connect.errors.ConnectException;
-import org.apache.kafka.connect.errors.RetriableException;
+import org.apache.kafka.connect.errors.ThrottlingException;
 import org.apache.kafka.connect.runtime.errors.ErrorHandlingMetrics;
 import org.apache.kafka.connect.runtime.errors.RetryWithToleranceOperator;
 import org.apache.kafka.connect.runtime.errors.ToleranceType;
 import org.apache.kafka.connect.runtime.isolation.TestPlugins;
 import org.apache.kafka.connect.runtime.standalone.StandaloneConfig;
 import org.apache.kafka.connect.sink.ShareSinkTask;
+import org.apache.kafka.connect.sink.ShareSinkTaskContext;
 import org.apache.kafka.connect.sink.SinkRecord;
-import org.apache.kafka.connect.sink.SinkTaskContext;
 import org.apache.kafka.connect.storage.ClusterConfigState;
 import org.apache.kafka.connect.storage.SimpleHeaderConverter;
 import org.apache.kafka.connect.storage.StatusBackingStore;
@@ -156,7 +156,7 @@ class WorkerShareSinkTaskTest {
         private final CountDownLatch failed = new CountDownLatch(1);
         private final AtomicBoolean activePut = new AtomicBoolean();
         private final AtomicInteger putAttempts = new AtomicInteger();
-        private final AtomicReference<SinkTaskContext> context = new AtomicReference<>();
+        private final AtomicReference<ShareSinkTaskContext> context = new AtomicReference<>();
         private final AtomicReference<Thread> consumerOwner = new AtomicReference<>();
         private final AtomicReference<Throwable> failure = new AtomicReference<>();
         private final AtomicReference<String> lastStatus = new AtomicReference<>();
@@ -184,7 +184,7 @@ class WorkerShareSinkTaskTest {
             doAnswer(invocation -> {
                 context.set(invocation.getArgument(0));
                 return null;
-            }).when(task).initialize(any(SinkTaskContext.class));
+            }).when(task).initialize(any(ShareSinkTaskContext.class));
             doAnswer(invocation -> {
                 lastStatus.set("RUNNING");
                 return null;
@@ -201,8 +201,7 @@ class WorkerShareSinkTaskTest {
             }).when(listener).onShutdown(id);
             doAnswer(invocation -> {
                 if (putAttempts.getAndIncrement() == 0) {
-                    context.get().timeout(0);
-                    throw new RetriableException("Retry after a partial destination write");
+                    throw new ThrottlingException("Retry after a partial destination write", 0);
                 }
                 activePut.set(true);
                 enteredPut.countDown();

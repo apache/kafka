@@ -42,6 +42,7 @@ import org.apache.kafka.connect.connector.Task;
 import org.apache.kafka.connect.errors.ConnectException;
 import org.apache.kafka.connect.runtime.rest.entities.ConnectorStateInfo;
 import org.apache.kafka.connect.sink.ShareSinkTask;
+import org.apache.kafka.connect.sink.ShareSinkTaskContext;
 import org.apache.kafka.connect.sink.SinkConnector;
 import org.apache.kafka.connect.sink.SinkRecord;
 import org.apache.kafka.connect.storage.StringConverter;
@@ -447,7 +448,7 @@ public class ShareSinkDeliveryIntegrationTest {
         }
     }
 
-    public static class AuditShareSinkTask extends ShareSinkTask {
+    public static class AuditShareSinkTask implements ShareSinkTask {
         private KafkaProducer<String, String> producer;
         private Control control;
         private String taskId;
@@ -455,6 +456,10 @@ public class ShareSinkDeliveryIntegrationTest {
         private String topicId;
         private String instance;
         private long putAttempt;
+
+        @Override
+        public void initialize(ShareSinkTaskContext context) {
+        }
 
         @Override
         public void start(Map<String, String> props) {

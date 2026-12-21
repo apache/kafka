@@ -720,7 +720,7 @@ public final class Worker {
 
                     final TaskConfig taskConfig = new TaskConfig(taskProps);
                     final Class<? extends Task> taskClass = taskConfig.getClass(TaskConfig.TASK_CLASS_CONFIG).asSubclass(Task.class);
-                    requireShareTaskCapability(taskClass, shareReservation);
+                    requireShareTaskCapability(taskClass, shareReservation, taskBuilder instanceof SinkTaskBuilder);
                     final Task task = taskBuilder.allocateStartupResource(() -> plugins.newTask(taskClass));
                     taskBuilder.withTask(task);
                     log.info("Instantiated task {} with version {} of type {}", id, task.version(), taskClass.getName());
@@ -793,9 +793,15 @@ public final class Worker {
     }
 
     private static void requireShareTaskCapability(Class<? extends Task> taskClass,
-                                                    ShareSinkExecutionRegistry.Reservation reservation) {
+                                                    ShareSinkExecutionRegistry.Reservation reservation,
+                                                    boolean sinkTask) {
         if (reservation != null && !ShareSinkTask.class.isAssignableFrom(taskClass)) {
             throw new ConnectException("Share sinks require ShareSinkTask with a synchronous durable-write contract");
+        }
+        if (reservation == null && sinkTask && ShareSinkTask.class.isAssignableFrom(taskClass)
+                && !SinkTask.class.isAssignableFrom(taskClass)) {
+            throw new ConnectException("Task class " + taskClass.getName()
+                    + " implements only ShareSinkTask; set consumer.type=share to run it");
         }
     }
 

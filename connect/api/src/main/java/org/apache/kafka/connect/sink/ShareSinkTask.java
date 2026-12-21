@@ -17,28 +17,34 @@
 package org.apache.kafka.connect.sink;
 
 import org.apache.kafka.common.annotation.InterfaceAudience;
+import org.apache.kafka.connect.connector.Task;
 
 import java.util.Collection;
 
 /**
- * Opt-in task contract for share-group consumption, requiring runtime support to enable that mode.
+ * Task contract for sink connectors that consume through a share group ({@code consumer.type=share}).
  * <p>
- * In share mode, {@link #initialize(SinkTaskContext)}, {@link #start(java.util.Map)},
- * {@link #put(Collection)} and {@link #stop()} are invoked serially. Records may be duplicated or
- * delivered out of order, and multiple tasks may write records from the same source partition.
- * Tasks must not depend on exclusive partition ownership or {@link #open(Collection)} and
- * {@link #close(Collection)} notifications.
+ * Unlike {@link SinkTask}, a share task has no offset hooks, because a share group acknowledges
+ * individual records instead of committing offsets. The runtime invokes
+ * {@link #initialize(ShareSinkTaskContext)}, {@link #start(java.util.Map)}, {@link #put(Collection)} and
+ * {@link #stop()} serially. Records may be duplicated or delivered out of order, and several tasks may
+ * write records from the same source partition.
  * <p>
- * Successful {@code put} calls durably complete all supplied records. Writes cannot be deferred to
- * {@link #flush(java.util.Map)} or {@link #preCommit(java.util.Map)} offset frontiers. Destination
- * writes and Kafka acknowledgements remain separate, so successful writes may be redelivered and
- * failed calls may leave partial destination effects.
+ * Destination writes and Kafka acknowledgements remain separate, so successful writes may be redelivered
+ * and failed calls may leave partial destination effects.
  * <p>
- * Context offset changes, assignment lookup, partition pause/resume and errant-record reporting are
- * unavailable in share mode.
+ * A class may implement both this interface and extend {@link SinkTask}. The runtime then uses the contract
+ * that matches the connector's {@code consumer.type}.
  */
 @InterfaceAudience.Public
-public abstract class ShareSinkTask extends SinkTask {
+public interface ShareSinkTask extends Task {
+
+    /**
+     * Initialize this task with its context. Called once, before {@link #start(java.util.Map)}.
+     *
+     * @param context the share sink task context
+     */
+    void initialize(ShareSinkTaskContext context);
 
     /**
      * Durably handle every record supplied to this call before returning successfully.
@@ -50,6 +56,5 @@ public abstract class ShareSinkTask extends SinkTask {
      *
      * @param records the records to durably handle
      */
-    @Override
-    public abstract void put(Collection<SinkRecord> records);
+    void put(Collection<SinkRecord> records);
 }

@@ -73,6 +73,7 @@ import org.apache.kafka.connect.runtime.rest.entities.Message;
 import org.apache.kafka.connect.runtime.rest.errors.BadRequestException;
 import org.apache.kafka.connect.runtime.standalone.StandaloneConfig;
 import org.apache.kafka.connect.sink.ShareSinkTask;
+import org.apache.kafka.connect.sink.ShareSinkTaskContext;
 import org.apache.kafka.connect.sink.SinkConnector;
 import org.apache.kafka.connect.sink.SinkRecord;
 import org.apache.kafka.connect.sink.SinkTask;
@@ -2300,6 +2301,31 @@ public class WorkerTest {
     }
 
     @Test
+    public void testShareOnlyTaskInConsumerModeFailsBeforeInstantiation() {
+        setup(false);
+        mockKafkaClusterId();
+        mockGenericIsolation();
+        connectorProps.put(CONNECTOR_CLASS_CONFIG, SampleSinkConnector.class.getName());
+        connectorProps.put(TOPICS_CONFIG, "orders");
+        Map<String, String> taskProps = Map.of(TaskConfig.TASK_CLASS_CONFIG, TestShareSinkTask.class.getName());
+        worker = new Worker(WORKER_ID, new MockTime(), plugins, config, offsetBackingStore, executorService,
+                noneConnectorClientConfigOverridePolicy, null);
+        worker.herder = herder;
+        worker.start();
+
+        assertFalse(worker.startSinkTask(TASK_ID, ClusterConfigState.EMPTY, connectorProps, taskProps,
+                taskStatusListener, TargetState.STARTED));
+
+        ArgumentCaptor<Throwable> failure = ArgumentCaptor.forClass(Throwable.class);
+        verify(taskStatusListener).onFailure(eq(TASK_ID), failure.capture());
+        assertTrue(failure.getValue().getMessage().contains("consumer.type=share"));
+        verify(plugins, never()).newTask(any());
+        assertTrue(worker.taskIds().isEmpty());
+        worker.stop();
+        verifyKafkaClusterId();
+    }
+
+    @Test
     public void testShareSinkConstructorFailureKeepsWorkerAdmissionClosed() {
         setup(false);
         mockKafkaClusterId();
@@ -3911,7 +3937,14 @@ public class WorkerTest {
 
     }
 
-    private static class TestShareSinkTask extends ShareSinkTask {
+    private static class TestShareSinkTask implements ShareSinkTask {
+
+        @Override
+
+        public void initialize(ShareSinkTaskContext context) {
+
+        }
+
         @Override
         public String version() {
             return "1.0";
