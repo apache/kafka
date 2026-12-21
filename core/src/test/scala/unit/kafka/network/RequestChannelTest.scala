@@ -26,9 +26,11 @@ import org.apache.kafka.clients.admin.AlterConfigOp.OpType
 import org.apache.kafka.common.config.types.Password
 import org.apache.kafka.common.config.{ConfigResource, SaslConfigs, SslConfigs, TopicConfig}
 import org.apache.kafka.common.memory.MemoryPool
+import org.apache.kafka.common.message.AlterUserScramCredentialsRequestData.ScramCredentialUpsertion
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopic
+import org.apache.kafka.common.message.DescribeDelegationTokenResponseData.DescribedDelegationToken
 import org.apache.kafka.common.message.IncrementalAlterConfigsRequestData._
-import org.apache.kafka.common.message.{CreateTopicsRequestData, CreateTopicsResponseData, IncrementalAlterConfigsRequestData}
+import org.apache.kafka.common.message.{AlterUserScramCredentialsRequestData, CreateDelegationTokenResponseData, CreateTopicsRequestData, CreateTopicsResponseData, DescribeDelegationTokenResponseData, ExpireDelegationTokenRequestData, IncrementalAlterConfigsRequestData, RenewDelegationTokenRequestData, SaslAuthenticateRequestData, SaslAuthenticateResponseData}
 import org.apache.kafka.common.network.{ClientInformation, ListenerName}
 import org.apache.kafka.common.protocol.Errors
 import org.apache.kafka.common.requests.AlterConfigsRequest._
@@ -45,13 +47,14 @@ import org.mockito.Mockito.mock
 import java.io.IOException
 import java.net.InetAddress
 import java.nio.ByteBuffer
-import java.util.Collections
+import java.util.{Arrays, Base64, Collections}
 import java.util.concurrent.atomic.AtomicReference
 import scala.collection.{Map, Seq}
 import scala.jdk.CollectionConverters._
 
 class RequestChannelTest {
   private val requestChannelMetrics: RequestChannel.Metrics = mock(classOf[RequestChannel.Metrics])
+  private val sensitiveBytes = Utils.utf8("secret")
   private val principalSerde = new KafkaPrincipalSerde() {
     override def serialize(principal: KafkaPrincipal): Array[Byte] = Utils.utf8(principal.toString)
     override def deserialize(bytes: Array[Byte]): KafkaPrincipal = SecurityUtils.parseKafkaPrincipal(Utils.utf8(bytes))
@@ -211,6 +214,67 @@ class RequestChannelTest {
       new Config(entries.asJavaCollection)), true).build())
 
     assertTrue(isValidJson(RequestConvertToJson.request(alterConfigs.loggableRequest).toString))
+  }
+
+  @Test
+  def testLoggableRequests(): Unit = {
+    val requests = forwardableRequestsWithSensitiveBytes() :+ new SaslAuthenticateRequest.Builder(
+      new SaslAuthenticateRequestData().setAuthBytes(sensitiveBytes)).build()
+    requests.foreach { body =>
+      val req = request(body)
+      assertSensitiveBytesNotLogged(req)
+      assertEquals(body.data, req.body[AbstractRequest].data)
+    }
+  }
+
+  @Test
+  def testLoggableForwardedRequests(): Unit = {
+    forwardableRequestsWithSensitiveBytes().foreach { body =>
+      val forwarded = buildUnwrappedEnvelopeRequest(body)
+      assertSensitiveBytesNotLogged(forwarded)
+      assertEquals(body.data, forwarded.body[AbstractRequest].data)
+
+      val envelope = forwarded.envelope.get
+      assertEquals("", RequestConvertToJson.request(envelope.loggableRequest).get("requestData").asText)
+      assertTrue(envelope.body[EnvelopeRequest].requestData.hasRemaining)
+    }
+  }
+
+  @Test
+  def testLoggableResponses(): Unit = {
+    val tokenId = "token-id"
+    val responses = Seq(
+      new CreateDelegationTokenResponse(new CreateDelegationTokenResponseData()
+        .setTokenId(tokenId).setHmac(sensitiveBytes)),
+      new DescribeDelegationTokenResponse(new DescribeDelegationTokenResponseData()
+        .setTokens(Collections.singletonList(new DescribedDelegationToken().setTokenId(tokenId).setHmac(sensitiveBytes)))),
+      new SaslAuthenticateResponse(new SaslAuthenticateResponseData().setAuthBytes(sensitiveBytes)))
+    responses.foreach { response =>
+      val original = response.data.duplicate()
+      val json = RequestConvertToJson.response(
+        RequestChannel.loggableResponse(response), response.apiKey.latestVersion).toString
+      assertFalse(json.contains(Base64.getEncoder.encodeToString(sensitiveBytes)), json)
+      assertFalse(json.contains(tokenId), json)
+      assertEquals(original, response.data)
+    }
+  }
+
+  private def forwardableRequestsWithSensitiveBytes(): Seq[AbstractRequest] = {
+    val scramData = new AlterUserScramCredentialsRequestData()
+    scramData.upsertions.add(new ScramCredentialUpsertion()
+      .setName("user").setMechanism(1.toByte).setIterations(4096)
+      .setSalt(sensitiveBytes).setSaltedPassword(sensitiveBytes))
+    Seq(
+      new AlterUserScramCredentialsRequest.Builder(scramData).build(),
+      new RenewDelegationTokenRequest.Builder(new RenewDelegationTokenRequestData().setHmac(sensitiveBytes)).build(),
+      new ExpireDelegationTokenRequest.Builder(new ExpireDelegationTokenRequestData().setHmac(sensitiveBytes)).build())
+  }
+
+  private def assertSensitiveBytesNotLogged(req: RequestChannel.Request): Unit = {
+    val desc = req.requestDesc(true)
+    assertFalse(desc.contains(Arrays.toString(sensitiveBytes)), desc)
+    val json = RequestConvertToJson.request(req.loggableRequest).toString
+    assertFalse(json.contains(Base64.getEncoder.encodeToString(sensitiveBytes)), json)
   }
 
   @ParameterizedTest

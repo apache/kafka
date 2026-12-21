@@ -94,7 +94,7 @@ public class AlterUserScramCredentialsRequest extends AbstractRequest {
 
     // Do not print salt or saltedPassword
     @Override
-    public String toString() {
+    public String toString(boolean verbose) {
         return maskData(data);
     }
 }
