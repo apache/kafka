@@ -1003,6 +1003,7 @@ org.apache.kafka.clients.consumer.KafkaConsumerTest:
 - testShouldAttemptToRejoinGroupAfterSyncGroupFailed
 - testShouldNotCallMetricReporterMetricRemovalWithExistingConsumerMetric
 - testShouldOnlyCallMetricReporterMetricChangeOnceWithExistingConsumerMetric
+- testSubscribeToPatternWithoutListenerKeepsListenerFromSetter
 - testSubscribeToRe2jPatternNotSupportedForClassicConsumer
 - testSubscribingCustomMetricsDoesntAffectConsumerMetrics
 - testSubscribingCustomMetricsWithSameNameDoesntAffectConsumerMetrics
@@ -1066,6 +1067,10 @@ org.apache.kafka.clients.consumer.MockConsumerTest:
 - testSetRebalanceListenerNullWithoutPreviousListener
 - testSetRebalanceListenerOverridesListenerFromDeprecatedSubscribe
 - testSimpleMock
+- testSubscribeToEmptyListActsAsUnsubscribe
+- testSubscribeToEmptyListKeepsListenerFromSetter
+- testSubscribeWithoutListenerKeepsListenerFromSetter
+- testSubscribeWithoutListenerRemovesListenerFromDeprecatedSubscribe
 org.apache.kafka.clients.consumer.MockShareConsumerTest:
 - testSimpleMock
 org.apache.kafka.clients.consumer.OffsetAndMetadataTest:
@@ -1378,6 +1383,7 @@ org.apache.kafka.clients.consumer.internals.AsyncKafkaConsumerTest:
 - testSubscribeToRe2JPatternGeneratesEvent
 - testSubscribeToRe2JPatternThrowsIfNoGroupId
 - testSubscribeToRe2JPatternValidation
+- testSubscribeToRe2JPatternWithoutListenerKeepsListenerFromSetter
 - testSubscriptionOnEmptyTopic
 - testSubscriptionOnNullTopic
 - testSuccessfulStartupShutdown
@@ -1735,6 +1741,10 @@ org.apache.kafka.clients.consumer.internals.ConsumerSubscriptionStateTest:
 - testSeekValidatedShouldClearAwaitingValidation
 - testSetRebalanceListenerNullRemovesListener
 - testSubscribeToRe2JPattern
+- testSubscribeWithoutListenerKeepsListenerFromSetter
+- testSubscribeWithoutListenerKeepsSetterListenerThatOverrodeDeprecatedSubscribe
+- testSubscribeWithoutListenerRemovesDeprecatedSubscribeListenerThatOverrodeSetter
+- testSubscribeWithoutListenerRemovesListenerFromDeprecatedSubscribe
 - testSubscriptionPattern
 - testTruncationDetectionUnknownDivergentOffsetWithResetPolicy
 - testTruncationDetectionUnknownDivergentOffsetWithoutResetPolicy

@@ -1572,6 +1572,10 @@ kafka.server.FetchRequestTest:
 - testLastFetchedEpochValidationV12
 - testZStdCompressedRecords
 - testZStdCompressedTopic
+kafka.server.FetchSessionPartitionLimitTest:
+- testFullFetchExceedingLimitFallsBackToSessionless
+- testIncrementalFetchExceedingLimitClosesSessionAndFallsBack
+- testReplicationKeepsWorkingWhenFollowerSessionExceedsLimit
 kafka.server.GssapiAuthenticationTest:
 - testLoginFailure
 - testReLogin
