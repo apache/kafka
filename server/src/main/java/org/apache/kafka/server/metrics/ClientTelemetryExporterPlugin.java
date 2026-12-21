@@ -79,7 +79,9 @@ public class ClientTelemetryExporterPlugin {
 
     /**
      * Export the metrics to all the registered receivers and exporters. An exception thrown by a receiver/exporter
-     * is not propagated: it is logged and the remaining receivers/exporters still get the metrics.
+     * is not propagated: it is logged and the remaining receivers/exporters still get the metrics. Each
+     * receiver/exporter gets its own view of the metrics buffer, so the remaining receivers/exporters still get
+     * the complete metrics even if one consumes the buffer.
      *
      * @return the number of receivers/exporters which failed to export the metrics
      * @throws RuntimeException if the payload can't be built from the request, i.e. the metrics sent by the
@@ -92,7 +94,7 @@ public class ClientTelemetryExporterPlugin {
         // Export to deprecated receivers
         for (Map.Entry<String, ClientTelemetryReceiver> receiver : receivers.entrySet()) {
             try {
-                receiver.getValue().exportMetrics(context, payload);
+                receiver.getValue().exportMetrics(context, payload.duplicate());
             } catch (Throwable exception) {
                 failures++;
                 logExportError("receiver", receiver.getKey(), clientInstanceId, exception);
@@ -104,7 +106,7 @@ public class ClientTelemetryExporterPlugin {
             DefaultClientTelemetryContext telemetryContext = new DefaultClientTelemetryContext(pushIntervalMs, context);
             for (Map.Entry<String, ClientTelemetryExporter> exporter : exporters.entrySet()) {
                 try {
-                    exporter.getValue().exportMetrics(telemetryContext, payload);
+                    exporter.getValue().exportMetrics(telemetryContext, payload.duplicate());
                 } catch (Throwable exception) {
                     failures++;
                     logExportError("exporter", exporter.getKey(), clientInstanceId, exception);
