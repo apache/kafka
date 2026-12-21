@@ -1294,6 +1294,16 @@ class ControllerIntegrationTest extends QuorumTestHarness {
       isr = Set(controllerId)
     )
 
+    val followerId = replicas.find(_ != leaderId).get
+    val followerBrokerEpoch = servers(followerId).kafkaController.brokerEpoch
+    assertAlterPartition(
+      partitionError = Errors.INVALID_REQUEST,
+      leaderId = followerId,
+      brokerEpoch = followerBrokerEpoch
+    )
+    assertEquals(partitionState.leaderAndIsr, controller.controllerContext.partitionLeadershipInfo(tp).get.leaderAndIsr)
+    assertEquals(partitionState.leaderAndIsr, zkClient.getTopicPartitionState(tp).get.leaderAndIsr)
+
     // Version/epoch errors take precedence over other validations since
     // the leader may be working with outdated state.
 

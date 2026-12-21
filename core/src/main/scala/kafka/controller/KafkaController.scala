@@ -2401,6 +2401,11 @@ class KafkaController(val config: KafkaConfig,
           } else if (newLeaderAndIsr.leaderEpoch < currentLeaderAndIsr.leaderEpoch) {
             partitionResponses(tp) = Left(Errors.FENCED_LEADER_EPOCH)
             None
+          } else if (newLeaderAndIsr.leader != currentLeaderAndIsr.leader) {
+            info(s"Rejecting AlterPartition request from node $brokerId for $tp because " +
+              s"the current leader is ${currentLeaderAndIsr.leader}.")
+            partitionResponses(tp) = Left(Errors.INVALID_REQUEST)
+            None
           } else if (newLeaderAndIsr.equalsAllowStalePartitionEpoch(currentLeaderAndIsr)) {
             // If a partition is already in the desired state, just return it
             // this check must be done before fencing based on partition epoch to maintain idempotency
