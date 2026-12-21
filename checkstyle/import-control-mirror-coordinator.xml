@@ -45,8 +45,7 @@
             <allow pkg="org.apache.kafka.coordinator.mirror" />
             <allow pkg="org.apache.kafka.coordinator.common.runtime" />
             <allow pkg="org.apache.kafka.server.common" />
-            <allow pkg="org.apache.kafka.server.util" />
-            <allow pkg="org.junit.jupiter.api" />
+            <allow pkg="org.apache.kafka.server.mirror" />
             <allow pkg="org.junit.jupiter.api" />
             <allow pkg="org.junit.jupiter.params" />
             <subpackage name="generated">

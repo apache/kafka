@@ -23,6 +23,7 @@ import org.apache.kafka.clients.consumer.internals.AutoOffsetResetStrategy;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.serialization.Deserializer;
 import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.common.utils.MockTime;
@@ -63,6 +64,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static java.util.Arrays.asList;
@@ -154,7 +156,7 @@ public class GlobalStateManagerImplTest {
                 put(StreamsConfig.STATE_DIR_CONFIG, TestUtils.tempDirectory().getPath());
             }
         });
-        stateDirectory = new StateDirectory(streamsConfig, time, true, false);
+        stateDirectory = new StateDirectory(streamsConfig, time, true);
         consumer = new MockConsumer<>(AutoOffsetResetStrategy.NONE.name());
         stateManager = new GlobalStateManagerImpl(
             new LogContext("test"),
@@ -163,7 +165,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext = new InternalMockProcessorContext(stateDirectory.globalStateDir(), streamsConfig);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -232,8 +235,8 @@ public class GlobalStateManagerImplTest {
     @Test
     public void shouldReturnInitializedStoreNames() {
         initializeConsumer(0, 0, t1, t2, t3, t4, t5);
-        final Set<String> storeNames = stateManager.initialize();
-        assertEquals(Set.of(storeName1, storeName2, storeName3, storeName4, storeName5), storeNames);
+        final Optional<Set<String>> storeNames = stateManager.initialize();
+        assertEquals(Optional.of(Set.of(storeName1, storeName2, storeName3, storeName4, storeName5)), storeNames);
     }
 
     @Test
@@ -378,6 +381,42 @@ public class GlobalStateManagerImplTest {
         assertEquals(5, stateRestoreCallback.restored.size());
     }
 
+
+    @Test
+    public void shouldRestoreFromBeginningWhenStoreReportsUnknownCommittedOffset() {
+        final NoOpReadOnlyStore<Object, Object> store = new NoOpReadOnlyStore<>(storeName1, true, stateRestoreCallback) {
+            // otherwise the store is wrapped and its offset is read from the legacy checkpoint file
+            @Deprecated
+            @Override
+            public boolean managesOffsets() {
+                return true;
+            }
+
+            @Override
+            public Long committedOffset(final TopicPartition partition) {
+                return OffsetCheckpoint.OFFSET_UNKNOWN;
+            }
+        };
+        stateManager = new GlobalStateManagerImpl(
+            new LogContext("test"),
+            time,
+            withGlobalStores(List.of(store), Map.of(storeName1, t1.topic()), Map.of(storeName1, Optional.empty())),
+            consumer,
+            stateDirectory,
+            stateRestoreListener,
+            streamsConfig,
+            () -> false
+        );
+        stateManager.setGlobalProcessorContext(processorContext);
+        processorContext.setStateManger(stateManager);
+        initializeConsumer(2, 5, t1);
+
+        stateManager.initialize();
+
+        // a real consumer refuses to seek to the negative sentinel
+        assertEquals(5L, stateRestoreListener.restoreStartOffset);
+        assertEquals(2, stateRestoreCallback.restored.size());
+    }
 
     @Test
     public void shouldReportZeroApproximateNumUncommittedBytesBeforeStoresAreRegistered() {
@@ -682,7 +721,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -725,7 +765,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -766,7 +807,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -814,7 +856,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -848,7 +891,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -891,7 +935,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -932,7 +977,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -980,7 +1026,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -1014,7 +1061,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -1057,7 +1105,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -1098,7 +1147,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -1141,7 +1191,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -1182,7 +1233,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -1246,7 +1298,7 @@ public class GlobalStateManagerImplTest {
         props.put(StreamsConfig.STATE_DIR_CONFIG, TestUtils.tempDirectory().getPath());
         props.put(StreamsConfig.UPGRADE_FROM_CONFIG, UpgradeFromValues.UPGRADE_FROM_42.toString());
         final StreamsConfig downgradeConfig = new StreamsConfig(props);
-        final StateDirectory downgradeStateDir = new StateDirectory(downgradeConfig, time, true, false);
+        final StateDirectory downgradeStateDir = new StateDirectory(downgradeConfig, time, true);
         final GlobalStateManagerImpl downgradeManager = new GlobalStateManagerImpl(
             new LogContext("test"),
             time,
@@ -1254,7 +1306,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             downgradeStateDir,
             stateRestoreListener,
-            downgradeConfig
+            downgradeConfig,
+            () -> false
         );
 
         final InternalMockProcessorContext downgradeContext =
@@ -1290,6 +1343,162 @@ public class GlobalStateManagerImplTest {
         final File legacyGlobalFile = new File(stateDirectory.globalStateDir(),
             LegacyCheckpointingStateStore.CHECKPOINT_FILE_NAME);
         assertFalse(legacyGlobalFile.exists());
+    }
+
+    @Test
+    public void shouldAbortRestoreWhenSupplierFlipsToShutdown() {
+        final AtomicBoolean inErrorState = new AtomicBoolean(false);
+        stateManager = new GlobalStateManagerImpl(
+            new LogContext("test"),
+            time,
+            topology,
+            consumer,
+            stateDirectory,
+            stateRestoreListener,
+            streamsConfig,
+            inErrorState::get
+        );
+        processorContext.setStateManger(stateManager);
+        stateManager.setGlobalProcessorContext(processorContext);
+
+        initializeConsumer(6, 1, t1);
+        initializeConsumer(0, 0, t2, t3, t4, t5);
+
+        inErrorState.set(true);
+
+        stateManager.initialize();
+
+        // Nothing should have been restored
+        assertEquals(0L, stateRestoreListener.totalNumRestored);
+    }
+
+    @Test
+    public void shouldExitCleanlyOnWakeupDuringBootstrapWhenShuttingDown() {
+        final AtomicBoolean inErrorState = new AtomicBoolean(false);
+        final AtomicInteger pollCount = new AtomicInteger(0);
+        consumer = new MockConsumer<>(AutoOffsetResetStrategy.NONE.name()) {
+            @Override
+            public ConsumerRecords<byte[], byte[]> poll(final Duration timeout) {
+                pollCount.incrementAndGet();
+                inErrorState.set(true);
+                throw new WakeupException();
+            }
+        };
+        initializeConsumer(6, 1, t1);
+        initializeConsumer(0, 0, t2, t3, t4, t5);
+
+        stateManager = new GlobalStateManagerImpl(
+            new LogContext("test"),
+            time,
+            topology,
+            consumer,
+            stateDirectory,
+            stateRestoreListener,
+            streamsConfig,
+            inErrorState::get
+        );
+        processorContext.setStateManger(stateManager);
+        stateManager.setGlobalProcessorContext(processorContext);
+
+        assertEquals(Optional.empty(), stateManager.initialize());
+
+        assertEquals(1, pollCount.get());
+        assertTrue(inErrorState.get());
+    }
+
+    @Test
+    public void shouldPropagateWakeupDuringBootstrapWhenNotShuttingDown() {
+        final AtomicBoolean inErrorState = new AtomicBoolean(false);
+        consumer = new MockConsumer<>(AutoOffsetResetStrategy.NONE.name()) {
+            @Override
+            public ConsumerRecords<byte[], byte[]> poll(final Duration timeout) {
+                throw new WakeupException();
+            }
+        };
+        initializeConsumer(6, 1, t1);
+        initializeConsumer(0, 0, t2, t3, t4, t5);
+
+        stateManager = new GlobalStateManagerImpl(
+            new LogContext("test"),
+            time,
+            topology,
+            consumer,
+            stateDirectory,
+            stateRestoreListener,
+            streamsConfig,
+            inErrorState::get
+        );
+        processorContext.setStateManger(stateManager);
+        stateManager.setGlobalProcessorContext(processorContext);
+
+        assertThrows(WakeupException.class, () -> stateManager.initialize());
+    }
+
+    @Test
+    public void shouldExitCleanlyOnWakeupDuringReprocessingWhenShuttingDown() {
+        setUpReprocessing();
+
+        final AtomicBoolean inErrorState = new AtomicBoolean(false);
+        final AtomicInteger pollCount = new AtomicInteger(0);
+        consumer = new MockConsumer<>(AutoOffsetResetStrategy.NONE.name()) {
+            @Override
+            public ConsumerRecords<byte[], byte[]> poll(final Duration timeout) {
+                pollCount.incrementAndGet();
+                inErrorState.set(true);
+                throw new WakeupException();
+            }
+        };
+        initializeConsumer(0, 0, t1, t2, t3, t4);
+        initializeConsumer(6, 1, t5);
+
+        stateManager = new GlobalStateManagerImpl(
+            new LogContext("test"),
+            time,
+            topology,
+            consumer,
+            stateDirectory,
+            stateRestoreListener,
+            streamsConfig,
+            inErrorState::get
+        );
+        processorContext.setStateManger(stateManager);
+        stateManager.setGlobalProcessorContext(processorContext);
+
+        assertEquals(Optional.empty(), stateManager.initialize());
+
+        assertEquals(1, pollCount.get());
+        assertTrue(inErrorState.get());
+    }
+
+    @Test
+    public void shouldSkipCommitForRegisteredStoreWithoutMetadataAfterWakeupDuringRegistration() {
+        consumer = new MockConsumer<>(AutoOffsetResetStrategy.NONE.name()) {
+            @Override
+            public synchronized Map<TopicPartition, Long> endOffsets(final Collection<TopicPartition> partitions) {
+                throw new WakeupException();
+            }
+        };
+        initializeConsumer(0, 0, t1, t2, t3, t4, t5);
+
+        stateManager = new GlobalStateManagerImpl(
+            new LogContext("test"),
+            time,
+            topology,
+            consumer,
+            stateDirectory,
+            stateRestoreListener,
+            streamsConfig,
+            () -> false
+        );
+        processorContext.setStateManger(stateManager);
+        stateManager.setGlobalProcessorContext(processorContext);
+
+        // store1 is added to globalStores before endOffsets() throws, so it never gets an entry in storeMetadata
+        assertThrows(WakeupException.class, () -> stateManager.initialize());
+
+        // commit() must skip a registered store without metadata instead of throwing a NullPointerException
+        stateManager.commit();
+        assertFalse(store1.committed);
     }
 
     private void writeCorruptCheckpoint() throws IOException {

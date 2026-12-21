@@ -17,6 +17,8 @@
 package org.apache.kafka.server.common;
 
 
+import org.apache.kafka.common.protocol.ApiKeys;
+
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -26,23 +28,17 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * This class contains the different Kafka versions.
- * Right now, we use them for upgrades - users can configure the version of the API brokers will use to communicate between themselves.
- * This is only for inter-broker communications - when communicating with clients, the client decides on the API version.
+ * This enum contains the different Kafka metadata versions.
+ * Metadata versions govern compatibility during cluster upgrades, including interactions
+ * between brokers, controllers, and clients.
+ * Metadata versions also determine which API versions brokers advertise to clients.
  * <br>
- * Note that the ID we initialize for each version is important.
- * We consider a version newer than another if it is lower in the enum list (to avoid depending on lexicographic order)
+ * Versions are compared by their position in this enum, not lexicographically.
  * <br>
- * Since the api protocol may change more than once within the same release and to facilitate people deploying code from
- * trunk, we have the concept of internal versions (first introduced during the 1.0 development cycle). For example,
- * the first time we introduce a version change in a release, say 1.0, we will add a config value "1.0-IV0" and a
- * corresponding enum constant IBP_1_0-IV0. We will also add a config value "1.0" that will be mapped to the
- * latest internal version object, which is IBP_1_0-IV0. When we change the protocol a second time while developing
- * 1.0, we will add a new config value "1.0-IV1" and a corresponding enum constant IBP_1_0-IV1. We will change
- * the config value "1.0" to map to the latest internal version IBP_1_0-IV1. The config value of
- * "1.0-IV0" is still mapped to IBP_1_0-IV0. This way, if people are deploying from trunk, they can use
- * "1.0-IV0" and "1.0-IV1" to upgrade one internal version at a time. For most people who just want to use
- * released version, they can use "1.0" when upgrading to the 1.0 release.
+ * The protocol may change several times while a release is in development, so each change
+ * gets an internal version, e.g. {@code 3.5-IV0} ({@code IBP_3_5_IV0}), then {@code 3.5-IV1}.
+ * Users deploying from trunk can upgrade one internal version at a time. Others specify the
+ * release version {@code 3.5}, which maps to its latest production internal version.
  */
 public enum MetadataVersion {
 
@@ -135,16 +131,25 @@ public enum MetadataVersion {
 
     //
     // NOTE: MetadataVersions after this point are unstable and may be changed.
-    // If users attempt to use an unstable MetadataVersion, they will get an error unless
-    // they have set the configuration unstable.feature.versions.enable=true.
-    // Please move this comment when updating the LATEST_PRODUCTION constant.
+    // Using them requires unstable.feature.versions.enable=true.
+    //
+    // Keep at least one unstable version after LATEST_PRODUCTION, even on release
+    // branches. Features that are not production ready are gated behind unstable
+    // versions, and the last version, latestTesting(), lets tests enable them.
+    //
+    // When updating LATEST_PRODUCTION, move this comment block below the
+    // MetadataVersion that LATEST_PRODUCTION points to.
     //
 
     // Add support for request header v3 (KIP-1313)
-    IBP_4_5_IV0(34, "4.5", "IV0", false);
+    IBP_4_5_IV0(34, "4.5", "IV0", false),
 
-    // NOTES when adding a new version:
-    //   Update the default version in @ClusterTest annotation to point to the latest version
+    // Add the metadata record formats for Cluster Mirroring (KIP-1279).
+    // Later Cluster Mirroring record changes should reuse this version while it is unstable.
+    // The mirror.version feature controls whether Cluster Mirroring is enabled.
+    // - PartitionChangeRecord version 3 adds LeaderEpoch (KAFKA-21378).
+    IBP_4_5_IV1(35, "4.5", "IV1", true);
+
     public static final String FEATURE_NAME = "metadata.version";
 
     /**
@@ -161,8 +166,6 @@ public enum MetadataVersion {
      * IT CANNOT BE CHANGED.</strong>
      */
     public static final MetadataVersion LATEST_PRODUCTION = IBP_4_4_IV2;
-    // If you change the value above please also update
-    // LATEST_STABLE_METADATA_VERSION version in tests/kafkatest/version.py
 
     /**
      * An array containing all the MetadataVersion entries.
@@ -220,6 +223,10 @@ public enum MetadataVersion {
         return this.isAtLeast(IBP_4_0_IV1);
     }
 
+    public boolean isClusterMirroringSupported() {
+        return this.isAtLeast(IBP_4_5_IV1);
+    }
+
     public boolean isCidrAclSupported() {
         return this.isAtLeast(IBP_4_4_IV1);
     }
@@ -268,8 +275,38 @@ public enum MetadataVersion {
         return this.isAtLeast(MetadataVersion.IBP_4_5_IV0) ? (short) 3 : (short) 2;
     }
 
+    public short alterPartitionRequestHeaderVersion() {
+        return this.isAtLeast(MetadataVersion.IBP_4_5_IV0) ? (short) 3 : (short) 2;
+    }
+
+    public short assignReplicasToDirsRequestHeaderVersion() {
+        return this.isAtLeast(MetadataVersion.IBP_4_5_IV0) ? (short) 3 : (short) 2;
+    }
+
+    public short allocateProducerIdsRequestHeaderVersion() {
+        return this.isAtLeast(MetadataVersion.IBP_4_5_IV0) ? (short) 3 : (short) 2;
+    }
+
+    public short controllerRegistrationRequestHeaderVersion() {
+        return this.isAtLeast(MetadataVersion.IBP_4_5_IV0) ? (short) 3 : (short) 2;
+    }
+
+    public short envelopeRequestHeaderVersion() {
+        return this.isAtLeast(MetadataVersion.IBP_4_5_IV0) ? (short) 3 : (short) 2;
+    }
+
+    public short produceRequestHeaderVersion() {
+        return this.isAtLeast(MetadataVersion.IBP_4_5_IV0) ? (short) 3 : (short) 2;
+    }
+
+    public short writeTxnMarkersRequestHeaderVersion() {
+        return this.isAtLeast(MetadataVersion.IBP_4_5_IV0) ? (short) 3 : (short) 2;
+    }
+
     public short partitionChangeRecordVersion() {
-        if (isElrSupported()) {
+        if (isClusterMirroringSupported()) {
+            return (short) 3;
+        } else if (isElrSupported()) {
             return (short) 2;
         } else if (isDirectoryAssignmentSupported()) {
             return (short) 1;
@@ -288,8 +325,11 @@ public enum MetadataVersion {
         }
     }
 
-    public short fetchRequestVersion() {
-        if (isAtLeast(IBP_4_1_IV1)) {
+    public short fetchRequestVersion(boolean unstableApiVersionsEnabled) {
+        if (isAtLeast(IBP_4_5_IV0)) {
+            // Leaders reject unstable versions unless they enable them.
+            return (short) Math.min(19, ApiKeys.FETCH.latestVersion(unstableApiVersionsEnabled));
+        } else if (isAtLeast(IBP_4_1_IV1)) {
             return 18;
         } else if (isAtLeast(IBP_3_9_IV0)) {
             return 17;

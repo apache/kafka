@@ -43,7 +43,7 @@ import java.util.SortedMap;
  *     coordinator failover.</li>
  *     <li>It is <b>frozen for the duration of an assignment epoch</b>: every refinement step is an epoch of its own, so
  *     the decisions of a step are taken once, when the epoch is minted, and do not change while the members reconcile
- *     towards it. See {@link StreamsGroup#refinedAssignment(int)}.</li>
+ *     towards it. See {@link StreamsGroup#refinedAssignment(int, Map)}.</li>
  * </ul>
  * <p>
  * An implementation need not be thread-safe, and holds no per-group state: the two per-group configurations a
@@ -58,7 +58,9 @@ import java.util.SortedMap;
 public interface AssignmentRefiner {
 
     /**
-     * Derives the intermediate assignment for all members of the group.
+     * Derives the intermediate assignment for all members of the group. Should return the passed-in
+     * {@code targetAssignment} object unmodified (ie, same reference, not a copy) if no refinements are applied,
+     * to keep a stable heartbeat cheap.
      *
      * @param members
      *        All members of the group, with their current assignments, the tasks they are still to revoke, and
@@ -75,6 +77,9 @@ public interface AssignmentRefiner {
      *        its restore progress cannot be observed and it could never be promoted from warm-up to active. An
      *        implementation must not newly place a warm-up task on a member that is not known to report them, but a
      *        member of unknown version may keep a warm-up task that its process already holds.
+     * @param keepActiveTasks
+     *        Whether every active task has to stay with the member that holds it. If set, the intermediate assignment
+     *        moves no active task from one member to another.
      * @param subtopologies
      *        The group's resolved subtopologies, keyed by subtopology ID, which tell whether a subtopology is
      *        stateful. Only stateful tasks are warmed up; a stateless task has no state to restore. The coordinator
@@ -88,13 +93,16 @@ public interface AssignmentRefiner {
      *
      * @return The intermediate assignment, keyed by member ID. It must hand out the same active tasks as the target
      *         assignment, only possibly to different members; an implementation that drops or duplicates one is
-     *         ignored in favour of the target assignment (see {@link #preservesActiveTaskCount}).
+     *         ignored in favor of the target assignment (see {@link #preservesActiveTaskCount}). An intermediate
+     *         assignment that equals the target assignment should be {@code targetAssignment} itself, not an equal
+     *         copy, which keeps a stable heartbeat cheap.
      */
     Map<String, TasksTuple> refine(
         Map<String, StreamsGroupMember> members,
         Map<String, TasksTuple> targetAssignment,
         Map<String, MemberTaskOffsets> taskOffsets,
         Map<String, Integer> heartbeatVersions,
+        boolean keepActiveTasks,
         SortedMap<String, ConfiguredSubtopology> subtopologies,
         int numWarmupReplicas,
         long acceptableRecoveryLag
@@ -104,7 +112,8 @@ public interface AssignmentRefiner {
         Map<String, TasksTuple> targetAssignment,
         Map<String, TasksTuple> refinedAssignment
     ) {
-        return countActiveTasks(targetAssignment) == countActiveTasks(refinedAssignment);
+        return targetAssignment == refinedAssignment
+            || countActiveTasks(targetAssignment) == countActiveTasks(refinedAssignment);
     }
 
     private static int countActiveTasks(Map<String, TasksTuple> assignment) {

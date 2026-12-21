@@ -67,11 +67,13 @@ public class DescribeUserScramCredentialsRequest extends AbstractRequest {
                 .setErrorCode(apiError.error().code())
                 .setErrorMessage(apiError.message());
 
-        data.users().forEach(__ ->
-            response.results().add(new DescribeUserScramCredentialsResponseData.DescribeUserScramCredentialsResult()
-                .setErrorCode(apiError.error().code())
-                .setErrorMessage(apiError.message()))
-        );
+        if (data.users() != null) {
+            data.users().forEach(__ ->
+                response.results().add(new DescribeUserScramCredentialsResponseData.DescribeUserScramCredentialsResult()
+                    .setErrorCode(apiError.error().code())
+                    .setErrorMessage(apiError.message()))
+            );
+        }
         return new DescribeUserScramCredentialsResponse(response);
     }
 }

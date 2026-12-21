@@ -662,6 +662,7 @@ public class KafkaConsumer<K, V> implements Consumer<K, V> {
      *
      * @return An immutable snapshot of the set of partitions currently assigned to this consumer
      */
+    @Override
     public Set<TopicPartition> assignment() {
         return delegate.assignment();
     }
@@ -675,6 +676,7 @@ public class KafkaConsumer<K, V> implements Consumer<K, V> {
      *
      * @return An immutable snapshot of the set of topics currently subscribed to
      */
+    @Override
     public Set<String> subscription() {
         return delegate.subscription();
     }
@@ -745,10 +747,10 @@ public class KafkaConsumer<K, V> implements Consumer<K, V> {
      * opportunity to commit offsets before a rebalance finishes.
      *
      * <p>
-     * If you need to unregister a previously set {@link ConsumerRebalanceListener} via
-     * {@link #subscribe(Collection, ConsumerRebalanceListener)}, then use {@link #setRebalanceListener(RebalanceListener)}
-     * with a {@code null} reference. This method only changes the subscription and does not explicitly clear
-     * the reference/set a {@code null} listener.
+     * If the current listener was registered via one of the deprecated {@code subscribe} overloads that take a
+     * listener, this method removes it, unless the given list of topics is empty. If it was registered via
+     * {@link #setRebalanceListener(RebalanceListener)}, it is kept; to remove it, call that method with a
+     * {@code null} reference.
      *
      * @param topics The list of topics to subscribe to
      * @throws IllegalArgumentException If topics is null or contains null or empty elements
@@ -799,10 +801,9 @@ public class KafkaConsumer<K, V> implements Consumer<K, V> {
      * opportunity to commit offsets before a rebalance finishes.
      *
      * <p>
-     * If you need to unregister a previously set {@link ConsumerRebalanceListener} via
-     * {@link #subscribe(Pattern, ConsumerRebalanceListener)}, then use {@link #setRebalanceListener(RebalanceListener)}
-     * with a {@code null} reference. This method only changes the subscription and does not explicitly clear
-     * the reference/set a {@code null} listener.
+     * If the current listener was registered via one of the deprecated {@code subscribe} overloads that take a
+     * listener, this method removes it. If it was registered via {@link #setRebalanceListener(RebalanceListener)},
+     * it is kept; to remove it, call that method with a {@code null} reference.
      *
      * @param pattern Pattern to subscribe to
      * @throws IllegalArgumentException If pattern is null
@@ -859,10 +860,9 @@ public class KafkaConsumer<K, V> implements Consumer<K, V> {
      * opportunity to commit offsets before a rebalance finishes.
      *
      * <p>
-     * If you need to unregister a previously set {@link ConsumerRebalanceListener} via
-     * {@link #subscribe(SubscriptionPattern, ConsumerRebalanceListener)}, then use {@link #setRebalanceListener(RebalanceListener)}
-     * with a {@code null} reference. This method only changes the subscription and does not explicitly clear
-     * the reference/set a {@code null} listener.
+     * If the current listener was registered via one of the deprecated {@code subscribe} overloads that take a
+     * listener, this method removes it. If it was registered via {@link #setRebalanceListener(RebalanceListener)},
+     * it is kept; to remove it, call that method with a {@code null} reference.
      *
      * @param pattern Pattern to subscribe to, that must be compatible with Google RE2/J.
      * @throws IllegalArgumentException If pattern is null or empty.
@@ -879,8 +879,8 @@ public class KafkaConsumer<K, V> implements Consumer<K, V> {
      * This also clears any partitions directly assigned through {@link #assign(Collection)}.
      * <p>
      * If the consumer owns partitions assigned by the group, the rebalance listener is invoked to give them up
-     * ({@link ConsumerRebalanceListener#onPartitionsRevoked(Collection)}, or
-     * {@link ConsumerRebalanceListener#onPartitionsLost(Collection)}) as part of this call, without requiring a call
+     * ({@link RebalanceListener#onPartitionsRevoked(Collection, RebalanceConsumer)}, or
+     * {@link RebalanceListener#onPartitionsLost(Collection, RebalanceConsumer)}) as part of this call, without requiring a call
      * to {@link #poll(Duration)}.
      * <p>
      * <b>Note:</b> Unlike {@link #close()}, this method does not commit the pending offsets before
@@ -900,9 +900,15 @@ public class KafkaConsumer<K, V> implements Consumer<K, V> {
      * the previous pattern of passing a listener to the {@code subscribe()} methods (which are now deprecated).
      *
      * <p>
-     * The listener can be updated at any time. The change takes effect on the next {@link #poll(Duration)}
-     * invocation: any rebalance triggered during that poll (or subsequent polls) will use the most recently
-     * set listener.
+     * The listener can be registered on a consumer with or without group management, including a consumer
+     * without a {@code group.id}. It is invoked only while the consumer uses group management through
+     * {@code subscribe()}. A registered listener is retained when the consumer switches between
+     * {@code assign()} and {@code subscribe()}, so it takes effect once the consumer subscribes.
+     *
+     * <p>
+     * The listener can be updated at any time by calling this method again, which replaces the previous
+     * listener. The change takes effect immediately: any subsequent callback uses the most recently set
+     * listener, including callbacks triggered by {@link #unsubscribe()} or {@link #close()}.
      *
      * <p>
      * Passing {@code null} removes the current listener, so that no callbacks are invoked on future rebalances.
@@ -910,11 +916,6 @@ public class KafkaConsumer<K, V> implements Consumer<K, V> {
      * <p>
      * If a listener was previously registered via one of the deprecated {@code subscribe(topics, listener)}
      * variants, calling this method will override it.
-     *
-     * <p>
-     * Multiple invocations of this method will result in overriding any previous references stored.
-     * The final instance set prior to any {@link #poll(Duration) polls} will be the one to receive
-     * callbacks during rebalance events.
      *
      * @param callback The listener to invoke on partition assignment changes, or {@code null} to remove
      *                 the current listener.

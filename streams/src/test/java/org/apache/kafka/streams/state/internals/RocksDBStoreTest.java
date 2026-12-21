@@ -118,10 +118,13 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.notNull;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -226,6 +229,37 @@ public class RocksDBStoreTest extends AbstractKeyValueStoreTest {
         streamsProps.setProperty(StreamsConfig.PROCESSING_GUARANTEE_CONFIG, StreamsConfig.EXACTLY_ONCE_V2);
         streamsProps.setProperty(StreamsConfig.TRANSACTIONAL_STATE_STORES_CONFIG, "true");
         return getProcessorContext(stateDir, streamsProps);
+    }
+
+    @Test
+    public void shouldInheritDefaultMaxWriteBufferNumberForOffsetsColumnFamily() throws Exception {
+        context = getProcessorContext(RecordingLevel.INFO);
+        rocksDBStore.init(context, rocksDBStore);
+
+        assertEquals(
+            rocksDBStore.db.getOptions(rocksDBStore.cfAccessor.dataColumnFamily()).maxWriteBufferNumber(),
+            rocksDBStore.db.getOptions(rocksDBStore.cfAccessor.offsetsColumnFamily()).maxWriteBufferNumber()
+        );
+    }
+
+    @Test
+    public void shouldInheritConfiguredMaxWriteBufferNumberForOffsetsColumnFamily() throws Exception {
+        context = getProcessorContext(RecordingLevel.INFO, RocksDBConfigSetterWithCustomMaxWriteBufferNumber.class);
+        rocksDBStore.init(context, rocksDBStore);
+
+        assertEquals(10, rocksDBStore.db.getOptions(rocksDBStore.cfAccessor.dataColumnFamily()).maxWriteBufferNumber());
+        assertEquals(10, rocksDBStore.db.getOptions(rocksDBStore.cfAccessor.offsetsColumnFamily()).maxWriteBufferNumber());
+    }
+
+    public static class RocksDBConfigSetterWithCustomMaxWriteBufferNumber implements RocksDBConfigSetter {
+        @Override
+        public void setConfig(final String storeName, final Options options, final Map<String, Object> configs) {
+            options.setMaxWriteBufferNumber(10);
+        }
+
+        @Override
+        public void close(final String storeName, final Options options) {
+        }
     }
 
     @Test
@@ -1916,5 +1950,31 @@ public class RocksDBStoreTest extends AbstractKeyValueStoreTest {
         final Statistics statistics = (Statistics) statisticsField.get(rocksDBStore);
         statisticsField.setAccessible(false);
         return statistics;
+    }
+
+    @Test
+    public void shouldRegisterStoreBeforeMarkingItOpen() {
+        assertFalse(StateStoreInitTestUtils.isOpenWhenRegistered(rocksDBStore, context));
+        assertTrue(rocksDBStore.isOpen());
+    }
+
+    @Test
+    public void shouldReleaseDatabaseOnCloseIfRegistrationFails() {
+        final StateStoreContext failingContext = spy(context);
+        doThrow(new IllegalStateException("registration failed"))
+            .when(failingContext).register(any(), any(), any());
+
+        assertThrows(IllegalStateException.class, () -> rocksDBStore.init(failingContext, rocksDBStore));
+        assertFalse(rocksDBStore.isOpen());
+        rocksDBStore.close();
+
+        // opening the same database again only works if close() released the first instance
+        final RocksDBStore reopenedStore = getRocksDBStore();
+        try {
+            reopenedStore.init(context, reopenedStore);
+            assertTrue(reopenedStore.isOpen());
+        } finally {
+            reopenedStore.close();
+        }
     }
 }

@@ -32,7 +32,7 @@ import java.util.Set;
 /**
  * {@code ShareFetchCollector} operates at the {@link RecordBatch} level, as that is what is stored in the
  * {@link ShareFetchBuffer}. Each {@link org.apache.kafka.common.record.internal.Record} in the {@link RecordBatch} is converted
- * to a {@link ConsumerRecord} and added to the returned {@link Fetch}.
+ * to a {@link ConsumerRecord} and added to the returned {@link ShareFetch}.
  *
  * @param <K> Record key type
  * @param <V> Record value type
