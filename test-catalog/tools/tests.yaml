@@ -601,11 +601,14 @@ org.apache.kafka.tools.ShareConsumerPerformanceTest:
 - testConfigWithUnrecognizedOption
 - testConsumerConfigDeprecated
 - testDefaultClientId
+- testFailureOfLaterShareConsumerStopsTheOthers
 - testHeaderMatchBody
+- testInterruptStopsShareConsumers
 - testMessagesDeprecated
 - testMetricsRetrievedBeforeConsumerClosed
 - testNumOfRecordsNotPresent
 - testNumOfRecordsWithMessagesPresent
+- testTimeoutIsMaxTimeBetweenRecordsNotTotalTime
 org.apache.kafka.tools.StreamsResetterTest:
 - shouldDeleteTopic
 - shouldDetermineInternalTopicBasedOnTopicName1
