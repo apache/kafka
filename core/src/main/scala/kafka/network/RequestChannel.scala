@@ -55,6 +55,29 @@ object RequestChannel extends Logging {
   private def isRequestLoggingEnabled(header: RequestHeader): Boolean = requestLogger.underlying.isDebugEnabled ||
     (requestLogger.underlying.isInfoEnabled && header.isApiVersionDeprecated())
 
+  def loggableResponse(response: AbstractResponse): AbstractResponse = {
+    response match {
+      case createToken: CreateDelegationTokenResponse =>
+        val newData = createToken.data().duplicate().setTokenId("REDACTED").setHmac(Array.emptyByteArray)
+        new CreateDelegationTokenResponse(newData)
+
+      case describeTokens: DescribeDelegationTokenResponse =>
+        val newData = describeTokens.data().duplicate()
+        newData.tokens().forEach(token => {
+          token.setTokenId("REDACTED")
+          token.setHmac(Array.emptyByteArray)
+        })
+        new DescribeDelegationTokenResponse(newData)
+
+      case saslAuthenticate: SaslAuthenticateResponse =>
+        val newData = saslAuthenticate.data().duplicate().setAuthBytes(Array.emptyByteArray)
+        new SaslAuthenticateResponse(newData)
+
+      case _ =>
+        response
+    }
+  }
+
   sealed trait BaseRequest
   case object ShutdownRequest extends BaseRequest
   case object WakeupRequest extends BaseRequest
@@ -134,7 +157,7 @@ object RequestChannel extends Logging {
 
     def responseNode(response: AbstractResponse): Option[JsonNode] = {
       if (RequestChannel.isRequestLoggingEnabled(context.header))
-        Some(RequestConvertToJson.response(response, context.apiVersion))
+        Some(RequestConvertToJson.response(loggableResponse(response), context.apiVersion))
       else
         None
     }
@@ -185,6 +208,30 @@ object RequestChannel extends Logging {
             })
           })
           new IncrementalAlterConfigsRequest.Builder(newData).build(alterConfigs.version())
+
+        case alterScram: AlterUserScramCredentialsRequest =>
+          val newData = alterScram.data().duplicate()
+          newData.upsertions().forEach(upsertion => {
+            upsertion.setSalt(Array.emptyByteArray)
+            upsertion.setSaltedPassword(Array.emptyByteArray)
+          })
+          new AlterUserScramCredentialsRequest.Builder(newData).build(alterScram.version())
+
+        case renewToken: RenewDelegationTokenRequest =>
+          val newData = renewToken.data().duplicate().setHmac(Array.emptyByteArray)
+          new RenewDelegationTokenRequest.Builder(newData).build(renewToken.version())
+
+        case expireToken: ExpireDelegationTokenRequest =>
+          val newData = expireToken.data().duplicate().setHmac(Array.emptyByteArray)
+          new ExpireDelegationTokenRequest.Builder(newData).build(expireToken.version())
+
+        case saslAuthenticate: SaslAuthenticateRequest =>
+          val newData = saslAuthenticate.data().duplicate().setAuthBytes(Array.emptyByteArray)
+          new SaslAuthenticateRequest.Builder(newData).build(saslAuthenticate.version())
+
+        case envelopeRequest: EnvelopeRequest =>
+          val newData = envelopeRequest.data().duplicate().setRequestData(ByteBuffer.allocate(0))
+          new EnvelopeRequest(newData, envelopeRequest.version())
 
         case _ =>
           bodyAndSize.request
