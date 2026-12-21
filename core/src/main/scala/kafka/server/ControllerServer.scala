@@ -226,7 +226,7 @@ class ControllerServer(
 
       val controllerBuilder = {
         val leaderImbalanceCheckIntervalNs = if (config.autoLeaderRebalanceEnable) {
-          OptionalLong.of(TimeUnit.NANOSECONDS.convert(config.leaderImbalanceCheckIntervalSeconds, TimeUnit.SECONDS))
+          OptionalLong.of(TimeUnit.SECONDS.toNanos(config.leaderImbalanceCheckIntervalSeconds))
         } else {
           OptionalLong.empty()
         }
@@ -241,14 +241,16 @@ class ControllerServer(
           setQuorumFeatures(quorumFeatures).
           setDefaultReplicationFactor(config.defaultReplicationFactor.toShort).
           setDefaultNumPartitions(config.numPartitions.intValue()).
-          setSessionTimeoutNs(TimeUnit.NANOSECONDS.convert(config.brokerSessionTimeoutMs.longValue(),
-            TimeUnit.MILLISECONDS)).
+          setSessionTimeoutNs(TimeUnit.MILLISECONDS.toNanos(config.brokerSessionTimeoutMs.longValue())).
           setLeaderImbalanceCheckIntervalNs(leaderImbalanceCheckIntervalNs).
           setMaxIdleIntervalNs(config.metadataMaxIdleIntervalNs).
           setMetrics(quorumControllerMetrics).
           setCreateTopicPolicy(createTopicPolicy.toJava).
           setAlterConfigPolicy(alterConfigPolicy.toJava).
-          setConfigurationValidator(new ControllerConfigurationValidator(sharedServer.brokerConfig)).
+          // The share group config comes from the controller's config, which the dynamic broker configs are applied
+          // to, so that group configs are validated against the current group.share.max.release.backoff.ms. On a
+          // dedicated controller, nothing applies them to sharedServer.brokerConfig.
+          setConfigurationValidator(new ControllerConfigurationValidator(sharedServer.brokerConfig, config.shareGroupConfig)).
           setSupportedConfigChecker(sharedServer.supportedConfigChecker).
           setStaticConfig(config.originals).
           setBootstrapMetadata(bootstrapMetadata).

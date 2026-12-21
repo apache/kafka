@@ -25,14 +25,16 @@ import org.apache.kafka.common.config.internals.BrokerSecurityConfigs
 import org.apache.kafka.common.internals.Plugin
 import org.apache.kafka.common.metrics.{JmxReporter, KafkaMetric, Metrics, MetricsReporter}
 import org.apache.kafka.common.network.ListenerName
+import org.apache.kafka.common.utils.Time
 import org.apache.kafka.common.{Endpoint, Reconfigurable}
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig
+import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfig
 import org.apache.kafka.coordinator.share.ShareCoordinatorConfig
 import org.apache.kafka.network.{SocketServerConfigs, SocketServer => JSocketServer}
 import org.apache.kafka.raft.{KRaftConfigs, QuorumConfig}
 import org.apache.kafka.server.DynamicThreadPool
 import org.apache.kafka.server.authorizer._
-import org.apache.kafka.server.config.{AbstractKafkaConfig, BrokerReconfigurable, DynamicRemoteLogConfig, ReplicationConfigs, ServerConfigs, ServerLogConfigs}
+import org.apache.kafka.server.config.{AbstractKafkaConfig, BrokerReconfigurable, DynamicRemoteLogConfig, ReplicationConfigs, ServerConfigs, ServerLogConfigs, DynamicBrokerConfig => JDynamicBrokerConfig}
 import org.apache.kafka.server.log.remote.storage.{RemoteLogManager, RemoteLogManagerConfig}
 import org.apache.kafka.server.metrics.{ClientTelemetryExporterPlugin, KafkaYammerMetrics, MetricConfigs}
 import org.apache.kafka.server.quota.QuotaFactory
@@ -1009,7 +1011,7 @@ class DynamicBrokerConfigTest {
     val origProps = TestUtils.createBrokerConfig(brokerId, port = 8181)
     val config = KafkaConfig(origProps)
     val metrics = mock(classOf[Metrics])
-    val telemetryPlugin = new ClientTelemetryExporterPlugin()
+    val telemetryPlugin = new ClientTelemetryExporterPlugin(Time.SYSTEM)
 
     config.dynamicConfig.initialize(Some(telemetryPlugin))
     val m = new DynamicMetricsReporters(brokerId, config, metrics, "clusterId")
@@ -1079,6 +1081,33 @@ class DynamicBrokerConfigTest {
     assertEquals(true, config.groupCoordinatorConfig.shareGroupAssignorOffloadEnable())
     assertEquals(250, config.groupCoordinatorConfig.streamsGroupAssignmentIntervalMs())
     assertEquals(true, config.groupCoordinatorConfig.streamsGroupAssignorOffloadEnable())
+  }
+
+  @Test
+  def testDynamicShareGroupConfig(): Unit = {
+    assertTrue(JDynamicBrokerConfig.ALL_DYNAMIC_CONFIGS.contains(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG))
+    assertEquals("cluster-wide", JDynamicBrokerConfig.dynamicConfigUpdateModes().get(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG))
+
+    val origProps = TestUtils.createBrokerConfig(0, port = 8181)
+    origProps.put(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, "30000")
+    val config = KafkaConfig(origProps)
+    config.dynamicConfig.initialize(None)
+    assertEquals(30000, config.shareGroupConfig.shareGroupMaxReleaseBackoffMs())
+
+    // The maximum is read on each use, hence a dynamic update applies without a restart.
+    val props = new Properties()
+    props.put(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, "10000")
+    config.dynamicConfig.updateDefaultConfig(props)
+    assertEquals(10000, config.shareGroupConfig.shareGroupMaxReleaseBackoffMs())
+
+    // A maximum of 0 is valid, as it turns off the delay for all share groups.
+    props.put(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, "0")
+    config.dynamicConfig.updateDefaultConfig(props)
+    assertEquals(0, config.shareGroupConfig.shareGroupMaxReleaseBackoffMs())
+
+    // An invalid value is rejected.
+    props.put(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, "3600001")
+    assertThrows(classOf[ConfigException], () => config.dynamicConfig.validate(props, perBrokerConfig = false))
   }
 
   @Test

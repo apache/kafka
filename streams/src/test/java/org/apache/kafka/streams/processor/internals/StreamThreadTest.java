@@ -66,6 +66,7 @@ import org.apache.kafka.streams.CloseOptions;
 import org.apache.kafka.streams.GroupProtocol;
 import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.StreamsConfig.InternalConfig;
+import org.apache.kafka.streams.TaskMetadata;
 import org.apache.kafka.streams.ThreadMetadata;
 import org.apache.kafka.streams.errors.LogAndContinueExceptionHandler;
 import org.apache.kafka.streams.errors.MissingSourceTopicException;
@@ -661,7 +662,7 @@ public class StreamThreadTest {
         when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
 
         final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(
-            UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), Map::of, Map::of);
+            UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), () -> StreamsRebalanceData.TaskOffsetSums.EMPTY);
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
         thread = new StreamThread(
@@ -812,7 +813,7 @@ public class StreamThreadTest {
         });
 
         final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(
-            UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), Map::of, Map::of);
+            UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), () -> StreamsRebalanceData.TaskOffsetSums.EMPTY);
         final TopologyMetadata topologyMetadata = new TopologyMetadata(internalTopologyBuilder, config);
         topologyMetadata.buildAndRewriteTopology();
         thread = new StreamThread(
@@ -2288,7 +2289,7 @@ public class StreamThreadTest {
         when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
         when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
         final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(
-            UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), Map::of, Map::of);
+            UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), () -> StreamsRebalanceData.TaskOffsetSums.EMPTY);
         thread = new StreamThread(
             mockTime, config, null,
             mainConsumer, consumer,
@@ -2321,7 +2322,7 @@ public class StreamThreadTest {
         when(mainConsumer.groupMetadata()).thenReturn(consumerGroupMetadata);
         when(consumerGroupMetadata.groupInstanceId()).thenReturn(Optional.empty());
         final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(
-            UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), Map::of, Map::of);
+            UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), () -> StreamsRebalanceData.TaskOffsetSums.EMPTY);
         thread = new StreamThread(
             mockTime, config, null,
             mainConsumer, consumer,
@@ -2832,6 +2833,36 @@ public class StreamThreadTest {
         assertTrue(producer.transactionCommitted());
         assertFalse(producer.closed());
         assertEquals(1, thread.readOnlyActiveTasks().size());
+    }
+
+    @Test
+    public void shouldReportEndOffsetOfPartitionInsteadOfLastPolledOffset() {
+        internalTopologyBuilder.addSource(null, "source1", null, null, null, topic1);
+        thread = createStreamThread(CLIENT_ID, false);
+
+        thread.setState(StreamThread.State.STARTING);
+        thread.taskManager().init();
+        thread.setState(StreamThread.State.PARTITIONS_REVOKED);
+
+        final Set<TopicPartition> assignedPartitions = Collections.singleton(t1p1);
+        thread.taskManager().handleAssignment(Collections.singletonMap(task1, assignedPartitions), emptyMap());
+
+        final MockConsumer<byte[], byte[]> mockConsumer = (MockConsumer<byte[], byte[]>) thread.mainConsumer();
+        mockConsumer.assign(assignedPartitions);
+        mockConsumer.updateBeginningOffsets(Collections.singletonMap(t1p1, 0L));
+        mockConsumer.updateEndOffsets(Collections.singletonMap(t1p1, 10L));
+        thread.rebalanceListener().onPartitionsAssigned(assignedPartitions, rebalanceConsumer);
+        runOnce(false);
+
+        // the poll returns the record at offset 0 only, so the consumer position is 1 and its lag is 9
+        addRecord(mockConsumer, 0L);
+        runOnce(false);
+
+        final TaskMetadata taskMetadata = thread.threadMetadata().activeTasks().stream()
+            .filter(metadata -> metadata.taskId().equals(task1))
+            .findFirst()
+            .orElseThrow();
+        assertEquals(10L, taskMetadata.endOffsets().get(t1p1));
     }
 
     @ParameterizedTest
@@ -3683,8 +3714,7 @@ public class StreamThreadTest {
             Optional.empty(),
             Map.of(),
             Map.of(),
-            Map::of,
-            Map::of
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
         );
 
         final StreamsMetricsImpl streamsMetrics =
@@ -4608,8 +4638,7 @@ public class StreamThreadTest {
             Optional.empty(),
             Map.of(),
             Map.of(),
-            Map::of,
-            Map::of
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
         );
         final Runnable shutdownErrorHook = mock(Runnable.class);
 
@@ -4671,8 +4700,7 @@ public class StreamThreadTest {
             Optional.empty(),
             Map.of(),
             Map.of(),
-            Map::of,
-            Map::of
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
         );
 
         final Properties props = configProps(false, false);
@@ -4827,8 +4855,7 @@ public class StreamThreadTest {
             Optional.empty(),
             Map.of(),
             Map.of(),
-            Map::of,
-            Map::of
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
         );
         final Runnable shutdownErrorHook = mock(Runnable.class);
 
@@ -4901,8 +4928,7 @@ public class StreamThreadTest {
             Optional.empty(),
             Map.of(),
             Map.of(),
-            Map::of,
-            Map::of
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
         );
         final Runnable shutdownErrorHook = mock(Runnable.class);
 
@@ -4967,8 +4993,7 @@ public class StreamThreadTest {
             Optional.empty(),
             Map.of(),
             Map.of(),
-            Map::of,
-            Map::of
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
         );
 
         final Properties props = configProps(false, false);
@@ -5031,8 +5056,7 @@ public class StreamThreadTest {
             Optional.empty(),
             Map.of(),
             Map.of(),
-            Map::of,
-            Map::of
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
         );
 
         final Properties props = configProps(false, false);
@@ -5105,8 +5129,7 @@ public class StreamThreadTest {
             Optional.empty(),
             Map.of(),
             Map.of(),
-            Map::of,
-            Map::of
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
         );
 
         final Properties props = configProps(false, false);
@@ -5246,8 +5269,7 @@ public class StreamThreadTest {
             Optional.empty(),
             Optional.empty(),
             topologyMetadata,
-            Map::of,
-            Map::of
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
         );
 
         assertNotNull(rebalanceData.wireTopologyDescription());
@@ -5270,8 +5292,7 @@ public class StreamThreadTest {
             Optional.empty(),
             Optional.empty(),
             topologyMetadata,
-            Map::of,
-            Map::of
+            () -> StreamsRebalanceData.TaskOffsetSums.EMPTY
         );
 
         assertNull(rebalanceData.wireTopologyDescription());

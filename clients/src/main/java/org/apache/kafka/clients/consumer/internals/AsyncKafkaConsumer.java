@@ -424,6 +424,15 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
 
     private volatile boolean hasPendingReconciliation = false;
 
+    /**
+     * Latest member epoch notified by the membership manager, {@link JoinGroupRequest#UNKNOWN_GENERATION_ID} when the
+     * member is not part of the group (not joined yet, left, fenced or failed). Used on close to decide whether the
+     * partitions are revoked or lost. It is kept apart from the {@link #groupMetadata}, which keeps the last known
+     * generation when the member leaves (as the classic consumer does), so that a member that is not part of the group
+     * anymore is still fenced if it commits offsets to a transaction with it.
+     */
+    private volatile int memberEpoch = JoinGroupRequest.UNKNOWN_GENERATION_ID;
+
     private final MemberStateListener memberStateListener = new MemberStateListener() {
         @Override
         public void onMemberEpochUpdated(Optional<Integer> memberEpoch, String memberId) {
@@ -867,11 +876,17 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
 
     @SuppressWarnings("removal")
     private void updateGroupMetadata(final Optional<Integer> memberEpoch, final String memberId) {
+        // An empty epoch means the member is not part of the group (e.g. fenced, left on poll timeout or failed
+        // with a fatal error). close() must then treat its partitions as lost, not revoked.
+        this.memberEpoch = memberEpoch.orElse(JoinGroupRequest.UNKNOWN_GENERATION_ID);
+        // The group metadata keeps the last known generation instead, as the classic consumer does. It is what
+        // applications pass to Producer#sendOffsetsToTransaction, and the stale generation is what gets a member
+        // that left the group fenced. With UNKNOWN_GENERATION_ID the commit would succeed if the group is empty.
         memberEpoch.ifPresent(epoch -> groupMetadata.updateAndGet(
                 oldGroupMetadataOptional -> oldGroupMetadataOptional.map(
                     oldGroupMetadata -> new ConsumerGroupMetadata(
                         oldGroupMetadata.groupId(),
-                        memberEpoch.orElse(oldGroupMetadata.generationId()),
+                        epoch,
                         memberId,
                         oldGroupMetadata.groupInstanceId()
                     )
@@ -1721,7 +1736,7 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
         if (groupMetadata.get().isEmpty())
             return;
 
-        int memberEpoch = groupMetadata.get().get().generationId();
+        final int memberEpoch = this.memberEpoch;
 
         Exception error = null;
 
@@ -1973,6 +1988,7 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
     }
 
     private void resetGroupMetadata() {
+        memberEpoch = JoinGroupRequest.UNKNOWN_GENERATION_ID;
         groupMetadata.updateAndGet(
             oldGroupMetadataOptional -> oldGroupMetadataOptional
                 .map(oldGroupMetadata -> initializeConsumerGroupMetadata(
@@ -2267,8 +2283,7 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
             if (pattern == null || pattern.toString().isEmpty())
                 throw new IllegalArgumentException("Topic pattern to subscribe to cannot be " + (pattern == null ?
                     "null" : "empty"));
-            if (listener != null)
-                subscriptions.setRebalanceListener(listener, this);
+            subscriptions.setRebalanceListenerFromSubscribe(listener, this);
             log.info("Subscribed to pattern: '{}'", pattern);
             applicationEventHandler.addAndGet(new TopicPatternSubscriptionChangeEvent(
                 pattern,
@@ -2289,8 +2304,7 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
         try {
             throwIfGroupIdNotDefined();
             throwIfSubscriptionPatternIsInvalid(pattern);
-            if (listener != null)
-                subscriptions.setRebalanceListener(listener, this);
+            subscriptions.setRebalanceListenerFromSubscribe(listener, this);
             log.info("Subscribing to regular expression {}", pattern);
             applicationEventHandler.addAndGet(new TopicRe2JPatternSubscriptionChangeEvent(
                 pattern,
@@ -2327,8 +2341,7 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
                 // Clear the buffered data which are not a part of newly assigned topics
                 final Set<TopicPartition> currentTopicPartitions = new HashSet<>();
 
-                if (listener != null)
-                    subscriptions.setRebalanceListener(listener, this);
+                subscriptions.setRebalanceListenerFromSubscribe(listener, this);
 
                 for (TopicPartition tp : subscriptions.assignedPartitions()) {
                     if (topics.contains(tp.topic()))

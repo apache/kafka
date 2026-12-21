@@ -20933,6 +20933,110 @@ public class GroupMetadataManagerTest {
         );
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testClassicGroupSyncToConsumerGroupAfterUpgrade(boolean offloadAssignor) throws Exception {
+        String groupId = "group-id";
+        String memberId1 = "member-id-1";
+        String memberId2 = "member-id-2";
+        String memberId3 = "member-id-3";
+        Uuid fooTopicId = Uuid.randomUuid();
+        String fooTopicName = "foo";
+
+        MockPartitionAssignor assignor = new MockPartitionAssignor("range");
+        assignor.prepareGroupAssignment(new GroupAssignment(Map.of(
+            memberId1, new MemberAssignmentImpl(Map.of()),
+            memberId2, new MemberAssignmentImpl(Map.of()),
+            memberId3, new MemberAssignmentImpl(mkAssignment(mkTopicAssignment(fooTopicId, 0)))
+        )));
+
+        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
+            .addTopic(fooTopicId, fooTopicName, 1)
+            .buildCoordinatorMetadataImage();
+
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, ConsumerGroupMigrationPolicy.UPGRADE.toString())
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, offloadAssignor)
+            .withConfig(GroupCoordinatorConfig.CONSUMER_GROUP_ASSIGNORS_CONFIG, List.of(assignor))
+            .withMetadataImage(metadataImage)
+            .build();
+
+        // Member 1 lists "range" first and member 2 only lists "cooperative-sticky". The first
+        // protocol of each member subscribes to foo.
+        JoinGroupRequestProtocolCollection protocols1 = GroupMetadataManagerTestContext.toProtocols("range", "cooperative-sticky");
+        JoinGroupRequestProtocolCollection protocols2 = GroupMetadataManagerTestContext.toProtocols("cooperative-sticky");
+
+        // The classic group completes its join phase on "cooperative-sticky", the only protocol
+        // that both members list, and names it in the JoinGroup responses of the members.
+        ClassicGroup group = context.createClassicGroup(groupId);
+        group.add(
+            new ClassicGroupMember(
+                memberId1,
+                Optional.empty(),
+                "client-id",
+                "client-host",
+                10000,
+                5000,
+                "consumer",
+                protocols1,
+                new byte[0]
+            )
+        );
+        group.add(
+            new ClassicGroupMember(
+                memberId2,
+                Optional.empty(),
+                "client-id",
+                "client-host",
+                10000,
+                5000,
+                "consumer",
+                protocols2,
+                new byte[0]
+            )
+        );
+        group.transitionTo(PREPARING_REBALANCE);
+        group.initNextGeneration();
+        assertEquals(Optional.of("cooperative-sticky"), group.protocolName());
+        assertEquals(1, group.generationId());
+
+        // Member 3 joins with the consumer protocol and triggers the upgrade before member 1 sends
+        // its SyncGroup.
+        context.consumerGroupHeartbeat(
+            new ConsumerGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberId3)
+                .setRebalanceTimeoutMs(5000)
+                .setServerAssignor("range")
+                .setSubscribedTopicNames(List.of(fooTopicName))
+                .setTopicPartitions(List.of())
+        );
+
+        // Member 1 sends its SyncGroup with the protocol of its JoinGroup response.
+        if (offloadAssignor) {
+            // The new target assignment is not installed yet, so member 1 gets its current
+            // assignment.
+            context.verifyClassicGroupSyncToConsumerGroup(
+                groupId,
+                memberId1,
+                1,
+                "cooperative-sticky",
+                ConsumerProtocol.PROTOCOL_TYPE,
+                List.of()
+            );
+        } else {
+            // The new target assignment is installed, so member 1 is asked to rejoin.
+            assertThrows(RebalanceInProgressException.class, () -> context.sendClassicGroupSync(
+                new GroupMetadataManagerTestContext.SyncGroupRequestBuilder()
+                    .withGroupId(groupId)
+                    .withMemberId(memberId1)
+                    .withGenerationId(1)
+                    .withProtocolName("cooperative-sticky")
+                    .build())
+            );
+        }
+    }
+
     @Test
     public void testClassicGroupHeartbeatToConsumerGroupMaintainsSession() throws Exception {
         String groupId = "group-id";
@@ -23487,7 +23591,7 @@ public class GroupMetadataManagerTest {
         // With warm-up tasks disabled the intermediate assignment is just the target assignment, which the caller has
         // anyway, so nothing is frozen for the group -- the group keeps no per-epoch state it would never read.
         StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
-        assertNull(group.refinedAssignment(group.assignmentEpoch()));
+        assertNull(group.refinedAssignment(group.assignmentEpoch(), group.targetAssignment()));
     }
 
     @Test
@@ -23560,7 +23664,7 @@ public class GroupMetadataManagerTest {
         assertEquals(List.of(), result.response().data().activeTasks());
         assertEquals(
             mkTasksTuple(TaskRole.WARMUP, topic.tasks(2)),
-            group.refinedAssignment(group.assignmentEpoch()).get(memberB)
+            group.refinedAssignment(group.assignmentEpoch(), group.targetAssignment()).get(memberB)
         );
     }
 
@@ -23689,7 +23793,10 @@ public class GroupMetadataManagerTest {
             mkTasksTupleWithCommonEpoch(TaskRole.ACTIVE, 10, topic.tasks(0, 1, 2)),
             group.getMemberOrThrow(memberId).assignedTasks()
         );
-        assertEquals(Map.of(memberId, targetAssignment), group.refinedAssignment(group.assignmentEpoch()));
+        assertEquals(
+            Map.of(memberId, targetAssignment),
+            group.refinedAssignment(group.assignmentEpoch(), group.targetAssignment())
+        );
     }
 
     @Test
@@ -23775,11 +23882,174 @@ public class GroupMetadataManagerTest {
         assertEquals(List.of(), result.response().data().activeTasks());
         assertEquals(
             mkTasksTuple(TaskRole.WARMUP, TaskAssignmentTestUtil.mkTasks("subtopology1", 2)),
-            group.refinedAssignment(group.assignmentEpoch()).get(memberB)
+            group.refinedAssignment(group.assignmentEpoch(), group.targetAssignment()).get(memberB)
         );
         assertEquals(
             mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks("subtopology1", 0, 1, 2)),
-            group.refinedAssignment(group.assignmentEpoch()).get(memberA)
+            group.refinedAssignment(group.assignmentEpoch(), group.targetAssignment()).get(memberA)
+        );
+    }
+
+    @Test
+    public void testStreamsGroupJoiningMemberGetsWarmupForMovedStatefulTask() {
+        String groupId = "fooup";
+        String memberA = Uuid.randomUuid().toString();
+        String memberB = Uuid.randomUuid().toString();
+        String subtopology1 = "subtopology1";
+        String fooTopicName = "foo";
+        String changelogTopicName = "changelog";
+        // Only a task with a changelog can be warmed up, so the subtopology has to be stateful for the refiner to
+        // hold anything back.
+        Topology topology = new Topology().setSubtopologies(List.of(
+            new Subtopology()
+                .setSubtopologyId(subtopology1)
+                .setSourceTopics(List.of(fooTopicName))
+                .setStateChangelogTopics(List.of(new TopicInfo().setName(changelogTopicName)))
+        ));
+        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
+            .addTopic(Uuid.randomUuid(), fooTopicName, 3)
+            .addTopic(Uuid.randomUuid(), changelogTopicName, 3)
+            .buildCoordinatorMetadataImage();
+
+        // memberA runs all three tasks. The target assignment computed when memberB joins moves 0_2 to memberB. The
+        // assignor is not offloaded, so that target assignment is computed and refined in the joining heartbeat.
+        MockTaskAssignor assignor = new MockTaskAssignor("sticky");
+        assignor.prepareGroupAssignment(Map.of(
+            memberA, mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks(subtopology1, 0, 1)),
+            memberB, mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks(subtopology1, 2))
+        ));
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withStreamsGroupTaskAssignors(List.of(assignor))
+            .withStreamsGroupAssignmentRefiner(new AssignmentRefinerImpl())
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
+            .withMetadataImage(metadataImage)
+            .withStreamsGroup(new StreamsGroupBuilder(groupId, 10)
+                .withMember(streamsGroupMemberBuilderWithDefaults(memberA)
+                    .setMemberEpoch(10)
+                    .setPreviousMemberEpoch(10)
+                    .setProcessId(DEFAULT_PROCESS_ID)
+                    .setAssignedTasks(mkTasksTupleWithCommonEpoch(TaskRole.ACTIVE, 10,
+                        TaskAssignmentTestUtil.mkTasks(subtopology1, 0, 1, 2)))
+                    .build())
+                .withTargetAssignment(memberA, mkTasksTuple(TaskRole.ACTIVE,
+                    TaskAssignmentTestUtil.mkTasks(subtopology1, 0, 1, 2)))
+                .withTopology(StreamsTopology.fromHeartbeatRequest(topology))
+                .withTargetAssignmentEpoch(10)
+                .withMetadataHash(computeGroupHash(Map.of(
+                    fooTopicName, computeTopicHash(fooTopicName, metadataImage),
+                    changelogTopicName, computeTopicHash(changelogTopicName, metadataImage)
+                )))
+                .withValidatedTopologyEpoch(0)
+                .withLastAssignmentConfigs(AssignmentConfigsImpl.DEFAULT))
+            .build();
+        // A warm-up task is only planted once the coordinator has heard from every member since it loaded the group.
+        context.streamsGroupHeartbeat(heartbeatOfMemberA(groupId, memberA, 10));
+
+        CoordinatorResult<StreamsGroupHeartbeatResult, CoordinatorRecord> result =
+            context.streamsGroupHeartbeat(heartbeatOfIdleMemberB(groupId, memberB, 0).setTopology(topology));
+
+        // The refiner has to see memberB, which the new target assignment is keyed by. memberB is then handed a
+        // warm-up task for 0_2, which keeps running on memberA until the warm-up has caught up.
+        StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
+        assertEquals(mkResponseTasks(subtopology1, 2), result.response().data().warmupTasks());
+        assertEquals(List.of(), result.response().data().activeTasks());
+        assertEquals(
+            Map.of(
+                memberA, mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks(subtopology1, 0, 1, 2)),
+                memberB, mkTasksTuple(TaskRole.WARMUP, TaskAssignmentTestUtil.mkTasks(subtopology1, 2))
+            ),
+            group.refinedAssignment(group.assignmentEpoch(), group.targetAssignment())
+        );
+    }
+
+    @Test
+    public void testStreamsGroupJoiningStandbyHolderOfBorrowedTaskIsHeldBack() {
+        String groupId = "fooup";
+        String memberA = Uuid.randomUuid().toString();
+        String memberB = Uuid.randomUuid().toString();
+        String memberC = Uuid.randomUuid().toString();
+        String subtopology1 = "subtopology1";
+        String fooTopicName = "foo";
+        String changelogTopicName = "changelog";
+        Topology topology = new Topology().setSubtopologies(List.of(
+            new Subtopology()
+                .setSubtopologyId(subtopology1)
+                .setSourceTopics(List.of(fooTopicName))
+                .setStateChangelogTopics(List.of(new TopicInfo().setName(changelogTopicName)))
+        ));
+        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
+            .addTopic(Uuid.randomUuid(), fooTopicName, 1)
+            .addTopic(Uuid.randomUuid(), changelogTopicName, 1)
+            .buildCoordinatorMetadataImage();
+
+        // memberA runs 0_0 and memberB holds its only standby. The target assignment computed when memberC joins
+        // moves the active task to memberB and the standby to memberC. The assignor is not offloaded, so that target
+        // assignment is computed and refined in the joining heartbeat.
+        MockTaskAssignor assignor = new MockTaskAssignor("sticky");
+        assignor.prepareGroupAssignment(Map.of(
+            memberA, TasksTuple.EMPTY,
+            memberB, mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks(subtopology1, 0)),
+            memberC, mkTasksTuple(TaskRole.STANDBY, TaskAssignmentTestUtil.mkTasks(subtopology1, 0))
+        ));
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withStreamsGroupTaskAssignors(List.of(assignor))
+            .withStreamsGroupAssignmentRefiner(new AssignmentRefinerImpl())
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
+            .withMetadataImage(metadataImage)
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_NUM_STANDBY_REPLICAS_CONFIG, 1)
+            .withStreamsGroup(new StreamsGroupBuilder(groupId, 10)
+                .withMember(streamsGroupMemberBuilderWithDefaults(memberA)
+                    .setMemberEpoch(10)
+                    .setPreviousMemberEpoch(10)
+                    .setProcessId(DEFAULT_PROCESS_ID)
+                    .setAssignedTasks(mkTasksTupleWithCommonEpoch(TaskRole.ACTIVE, 10,
+                        TaskAssignmentTestUtil.mkTasks(subtopology1, 0)))
+                    .build())
+                .withMember(streamsGroupMemberBuilderWithDefaults(memberB)
+                    .setMemberEpoch(10)
+                    .setPreviousMemberEpoch(10)
+                    .setProcessId("process-b")
+                    .setAssignedTasks(mkTasksTupleWithCommonEpoch(TaskRole.STANDBY, 10,
+                        TaskAssignmentTestUtil.mkTasks(subtopology1, 0)))
+                    .build())
+                .withTargetAssignment(memberA, mkTasksTuple(TaskRole.ACTIVE,
+                    TaskAssignmentTestUtil.mkTasks(subtopology1, 0)))
+                .withTargetAssignment(memberB, mkTasksTuple(TaskRole.STANDBY,
+                    TaskAssignmentTestUtil.mkTasks(subtopology1, 0)))
+                .withTopology(StreamsTopology.fromHeartbeatRequest(topology))
+                .withTargetAssignmentEpoch(10)
+                .withMetadataHash(computeGroupHash(Map.of(
+                    fooTopicName, computeTopicHash(fooTopicName, metadataImage),
+                    changelogTopicName, computeTopicHash(changelogTopicName, metadataImage)
+                )))
+                .withValidatedTopologyEpoch(0)
+                .withLastAssignmentConfigs(AssignmentConfigsImpl.DEFAULT.withNumStandbyReplicas(1)))
+            .build();
+
+        CoordinatorResult<StreamsGroupHeartbeatResult, CoordinatorRecord> result = context.streamsGroupHeartbeat(
+            new StreamsGroupHeartbeatRequestData()
+                .setGroupId(groupId)
+                .setMemberId(memberC)
+                .setMemberEpoch(0)
+                .setProcessId("process-c")
+                .setRebalanceTimeoutMs(1500)
+                .setTopology(topology)
+                .setActiveTasks(List.of())
+                .setStandbyTasks(List.of())
+                .setWarmupTasks(List.of()));
+
+        // 0_0 keeps running on memberA until memberB's standby has caught up and is promoted in place. Until then
+        // that standby still counts as the task's one standby. The refiner has to see memberC to hold its standby
+        // back, or the task runs two standbys.
+        StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
+        assertEquals(List.of(), result.response().data().standbyTasks());
+        assertEquals(
+            Map.of(
+                memberA, mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks(subtopology1, 0)),
+                memberB, mkTasksTuple(TaskRole.STANDBY, TaskAssignmentTestUtil.mkTasks(subtopology1, 0)),
+                memberC, TasksTuple.EMPTY
+            ),
+            group.refinedAssignment(group.assignmentEpoch(), group.targetAssignment())
         );
     }
 
@@ -23802,11 +24072,11 @@ public class GroupMetadataManagerTest {
         assertEquals(List.of(), result.response().data().warmupTasks());
         assertEquals(
             mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks("subtopology1", 2)),
-            group.refinedAssignment(group.assignmentEpoch()).get(memberB)
+            group.refinedAssignment(group.assignmentEpoch(), group.targetAssignment()).get(memberB)
         );
         assertEquals(
             mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks("subtopology1", 0, 1)),
-            group.refinedAssignment(group.assignmentEpoch()).get(memberA)
+            group.refinedAssignment(group.assignmentEpoch(), group.targetAssignment()).get(memberA)
         );
     }
 
@@ -23879,7 +24149,7 @@ public class GroupMetadataManagerTest {
                 memberA, mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks(subtopology1, 0, 1, 2)),
                 memberB, mkTasksTuple(TaskRole.WARMUP, TaskAssignmentTestUtil.mkTasks(subtopology1, 2))
             ),
-            group.refinedAssignment(group.assignmentEpoch())
+            group.refinedAssignment(group.assignmentEpoch(), group.targetAssignment())
         );
 
         // Once it reports the task restored to within `acceptable.recovery.lag`, nothing is held back any more: the
@@ -23893,7 +24163,7 @@ public class GroupMetadataManagerTest {
                 memberA, mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks(subtopology1, 0, 1)),
                 memberB, mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks(subtopology1, 2))
             ),
-            group.refinedAssignment(group.assignmentEpoch())
+            group.refinedAssignment(group.assignmentEpoch(), group.targetAssignment())
         );
     }
 
@@ -23915,7 +24185,7 @@ public class GroupMetadataManagerTest {
         assertEquals(12, group.groupEpoch());
         assertEquals(
             mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks(subtopology1, 2)),
-            group.refinedAssignment(group.assignmentEpoch()).get(memberB)
+            group.refinedAssignment(group.assignmentEpoch(), group.targetAssignment()).get(memberB)
         );
     }
 
@@ -23950,7 +24220,7 @@ public class GroupMetadataManagerTest {
         );
         assertEquals(
             mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks(subtopology1, 0, 1, 2)),
-            group.refinedAssignment(12).get(memberA)
+            group.refinedAssignment(12, group.targetAssignment()).get(memberA)
         );
     }
 
@@ -23980,9 +24250,9 @@ public class GroupMetadataManagerTest {
         assertEquals(12, group.groupEpoch());
         assertEquals(
             mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks("subtopology1", 0, 1, 2)),
-            group.refinedAssignment(12).get(memberA)
+            group.refinedAssignment(12, group.targetAssignment()).get(memberA)
         );
-        assertEquals(TasksTuple.EMPTY, group.refinedAssignment(12).get(memberB));
+        assertEquals(TasksTuple.EMPTY, group.refinedAssignment(12, group.targetAssignment()).get(memberB));
     }
 
     /**

@@ -155,6 +155,31 @@ public class ShareSessionCacheTest {
         cache.removeAllSessions();
         assertEquals(0, cache.size());
         assertEquals(0, cache.totalPartitions());
+        assertNull(cache.connectionShareSessionKey("conn-1"));
+    }
+
+    @Test
+    public void testConnectionShareSessionKey() {
+        ShareSessionCache cache = new ShareSessionCache(3);
+        String memberId = Uuid.randomUuid().toString();
+        assertNull(cache.connectionShareSessionKey("conn-1"));
+
+        ShareSessionKey key = cache.maybeCreateSession("grp", memberId, mockedSharePartitionMap(1), "conn-1");
+        assertEquals(key, cache.connectionShareSessionKey("conn-1"));
+
+        cache.remove(key);
+        assertNull(cache.connectionShareSessionKey("conn-1"));
+
+        key = cache.maybeCreateSession("grp", memberId, mockedSharePartitionMap(1), "conn-1");
+        assertEquals(key, cache.connectionShareSessionKey("conn-1"));
+
+        cache.remove(key);
+        key = cache.maybeCreateSession("grp", memberId, mockedSharePartitionMap(1), "conn-2");
+        assertNull(cache.connectionShareSessionKey("conn-1"));
+        assertEquals(key, cache.connectionShareSessionKey("conn-2"));
+
+        cache.connectionDisconnectListener().onDisconnect("conn-2");
+        assertNull(cache.connectionShareSessionKey("conn-2"));
     }
 
     @Test
