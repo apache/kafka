@@ -981,7 +981,6 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
 
                     return interceptors.onConsume(new ConsumerRecords<>(fetch.records(), fetch.nextOffsets()));
                 }
-                // We will wait for retryBackoffMs
             } while (timer.notExpired());
 
             return ConsumerRecords.empty();

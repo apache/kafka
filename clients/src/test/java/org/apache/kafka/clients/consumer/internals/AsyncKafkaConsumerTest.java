@@ -106,6 +106,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -2495,31 +2496,53 @@ public class AsyncKafkaConsumerTest {
         verify(fetchBuffer, times(1)).awaitWakeup(any(Timer.class));
     }
 
-    @Test
-    public void testPollDoesNotBusyLoopWhenRetryBackoffIsZero() {
+    /**
+     * The states in which {@code pollForFetches()} bounds the fetch buffer wait by the retry backoff.
+     */
+    private enum BoundedWaitState { NO_ASSIGNMENT, MISSING_POSITION, NOTHING_BUFFERED }
+
+    @ParameterizedTest
+    @EnumSource(BoundedWaitState.class)
+    public void testPollDoesNotBusyLoopWhenRetryBackoffIsZero(BoundedWaitState state) {
         FetchBuffer fetchBuffer = mock(FetchBuffer.class);
         ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
         consumer = newConsumer(fetchBuffer, mock(ConsumerInterceptors.class),
                 mock(ConsumerRebalanceListenerInvoker.class), subscriptions, "group-id", false, 0L);
 
         TopicPartition tp = new TopicPartition("topic1", 0);
-        subscriptions.assignFromUser(singleton(tp));
+        switch (state) {
+            case NO_ASSIGNMENT:
+                // Subscribed, but no partition has been assigned yet.
+                subscriptions.subscribe(singleton(tp.topic()));
+                break;
+            case MISSING_POSITION:
+                // Assigned, but the partition has no position yet.
+                subscriptions.assignFromUser(singleton(tp));
+                break;
+            case NOTHING_BUFFERED:
+                // Assigned with a valid position, so the partition is fetchable, but nothing is buffered for it.
+                subscriptions.assignFromUser(singleton(tp));
+                subscriptions.seek(tp, 0);
+                doReturn(LeaderAndEpoch.noLeaderOrEpoch()).when(metadata).currentLeader(any());
+                break;
+        }
         doReturn(Long.MAX_VALUE).when(applicationEventHandler).maximumTimeToWait();
         doReturn(Fetch.empty()).when(fetchCollector).collectFetch(any(FetchBuffer.class));
 
+        final long pollTimeoutMs = 500;
         AtomicReference<Long> awaitTimerInitialMs = new AtomicReference<>();
         doAnswer(invocation -> {
             Timer pollTimer = invocation.getArgument(0, Timer.class);
             awaitTimerInitialMs.compareAndSet(null, pollTimer.remainingMs());
-            time.sleep(500);
+            time.sleep(pollTimeoutMs);
             pollTimer.update();
             return null;
         }).when(fetchBuffer).awaitWakeup(any(Timer.class));
 
-        consumer.poll(Duration.ofMillis(500));
+        consumer.poll(Duration.ofMillis(pollTimeoutMs));
 
         assertEquals(1L, awaitTimerInitialMs.get(),
-                "Expected a positive minimum wait when retry.backoff.ms is 0");
+                "Expected a positive minimum wait when retry.backoff.ms is 0, state=" + state);
         verify(fetchBuffer, times(1)).awaitWakeup(any(Timer.class));
     }
 
