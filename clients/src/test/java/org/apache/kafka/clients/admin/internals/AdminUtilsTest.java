@@ -18,6 +18,7 @@ package org.apache.kafka.clients.admin.internals;
 
 import org.apache.kafka.common.acl.AclOperation;
 import org.apache.kafka.common.requests.MetadataResponse;
+import org.apache.kafka.common.utils.Utils;
 
 import org.junit.jupiter.api.Test;
 
@@ -27,10 +28,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 public class AdminUtilsTest {
-
-    private static int bit(AclOperation operation) {
-        return 1 << operation.code();
-    }
 
     @Test
     public void testOmittedAuthorizedOperationsReturnsNull() {
@@ -44,20 +41,24 @@ public class AdminUtilsTest {
 
     @Test
     public void testReadAndWriteOperations() {
-        int bits = bit(AclOperation.READ) | bit(AclOperation.WRITE);
+        int bits = Utils.to32BitField(Set.of(AclOperation.READ.code(), AclOperation.WRITE.code()));
         assertEquals(Set.of(AclOperation.READ, AclOperation.WRITE), AdminUtils.validAclOperations(bits));
     }
 
     @Test
     public void testUnknownAnyAndAllAreFiltered() {
-        int bits = bit(AclOperation.UNKNOWN) | bit(AclOperation.ANY) | bit(AclOperation.ALL) | bit(AclOperation.READ);
+        int bits = Utils.to32BitField(Set.of(
+            AclOperation.UNKNOWN.code(),
+            AclOperation.ANY.code(),
+            AclOperation.ALL.code(),
+            AclOperation.READ.code()));
         assertEquals(Set.of(AclOperation.READ), AdminUtils.validAclOperations(bits));
     }
 
     @Test
     public void testUnrecognizedBitIsFiltered() {
-        int unrecognizedBit = 1 << 30;
-        int bits = unrecognizedBit | bit(AclOperation.READ);
+        byte unrecognizedBit = 30;
+        int bits = Utils.to32BitField(Set.of(unrecognizedBit, AclOperation.READ.code()));
         assertEquals(Set.of(AclOperation.READ), AdminUtils.validAclOperations(bits));
     }
 }
