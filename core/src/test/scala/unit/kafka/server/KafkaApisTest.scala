@@ -7059,8 +7059,9 @@ class KafkaApisTest extends Logging {
     assertArrayEquals(expectedAcquiredRecords(10, 19, 1).toArray(), topicResponse.partitions.get(0).acquiredRecords.toArray())
   }
 
-  @Test
-  def testHandleShareFetchRequestSuccessWithRenewAcknowledgements(): Unit = {
+  @ParameterizedTest
+  @ApiKeyVersionsSource(apiKey = ApiKeys.SHARE_FETCH, fromVersion = 2)
+  def testHandleShareFetchRequestSuccessWithRenewAcknowledgements(version: Short): Unit = {
     val topicName = "foo"
     val topicId = Uuid.randomUuid()
     val partitionIndex = 0
@@ -7113,7 +7114,7 @@ class KafkaApisTest extends Logging {
           new ShareFetchRequestData.FetchPartition()
             .setPartitionIndex(0)).iterator))).iterator))
 
-    var shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
+    var shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(version)
     var request = buildRequest(shareFetchRequest)
 
     when(sharePartitionManager.newContext(any(), any(), any(), any(), any(), any(), any())).thenReturn(
@@ -7164,7 +7165,7 @@ class KafkaApisTest extends Logging {
                 .setAcknowledgeTypes(util.List.of(AcknowledgeType.RENEW.id))))
             .setPartitionIndex(0)).iterator))).iterator))
 
-    shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(ApiKeys.SHARE_FETCH.latestVersion)
+    shareFetchRequest = new ShareFetchRequest.Builder(shareFetchRequestData).build(version)
     request = buildRequest(shareFetchRequest)
     kafkaApis.handleShareFetchRequest(request)
     response = verifyNoThrottling[ShareFetchResponse](request)
@@ -7187,8 +7188,18 @@ class KafkaApisTest extends Logging {
   }
 
   @ParameterizedTest
-  @CsvSource(value=Array("true,false", "false,true"))
-  def testHandleShareAcknowledgeRequestWithRenewAcknowledgements(isRenewAck: Boolean, shouldFail: Boolean): Unit = {
+  @ApiKeyVersionsSource(apiKey = ApiKeys.SHARE_ACKNOWLEDGE, fromVersion = 2)
+  def testHandleShareAcknowledgeRequestSuccessWithRenewAcknowledgements(version: Short): Unit = {
+    testHandleShareAcknowledgeRequestWithRenewAcknowledgements(version, isRenewAck = true, shouldFail = false)
+  }
+
+  @ParameterizedTest
+  @ApiKeyVersionsSource(apiKey = ApiKeys.SHARE_ACKNOWLEDGE, fromVersion = 2)
+  def testHandleShareAcknowledgeRequestRenewAcknowledgementsWithoutIsRenewAck(version: Short): Unit = {
+    testHandleShareAcknowledgeRequestWithRenewAcknowledgements(version, isRenewAck = false, shouldFail = true)
+  }
+
+  private def testHandleShareAcknowledgeRequestWithRenewAcknowledgements(version: Short, isRenewAck: Boolean, shouldFail: Boolean): Unit = {
     val topicName = "foo"
     val topicId = Uuid.randomUuid()
     val partitionIndex = 0
@@ -7232,7 +7243,7 @@ class KafkaApisTest extends Logging {
         ))))
 
     val shareAcknowledgeRequest = new ShareAcknowledgeRequest.Builder(shareAcknowledgeRequestData)
-      .build(ApiKeys.SHARE_ACKNOWLEDGE.latestVersion)
+      .build(version)
     val request = buildRequest(shareAcknowledgeRequest)
     kafkaApis = createKafkaApis()
     kafkaApis.handleShareAcknowledgeRequest(request)
