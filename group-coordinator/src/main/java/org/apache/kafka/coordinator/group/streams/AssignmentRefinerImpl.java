@@ -151,7 +151,8 @@ public class AssignmentRefinerImpl implements AssignmentRefiner {
 
     /**
      * Indexes the members' current assignment by task, so that the case analysis can look up what a task's situation is
-     * without scanning the group again for every task. This is a single pass over the members' task entries.
+     * without scanning the group again for every task. First collect the highest reported end offset for each
+     * misplaced task, then index the members' assignments in a single pass.
      *
      * <p>Only stateful tasks are indexed because a stateless task has no state to restore. Of the stateful tasks, only
      * the misplaced tasks are indexed.
