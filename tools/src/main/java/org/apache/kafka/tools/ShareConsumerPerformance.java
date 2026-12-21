@@ -27,6 +27,8 @@ import org.apache.kafka.common.MetricName;
 import org.apache.kafka.common.TopicIdPartition;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.utils.Exit;
+import org.apache.kafka.common.utils.ThreadUtils;
+import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.server.util.CommandDefaultOptions;
 import org.apache.kafka.server.util.CommandLineUtils;
@@ -43,13 +45,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 
 import joptsimple.OptionException;
 import joptsimple.OptionSpec;
@@ -65,6 +67,10 @@ public class ShareConsumerPerformance {
     }
 
     static void run(String[] args, Function<Properties, ShareConsumer<byte[], byte[]>> shareConsumerCreator) {
+        run(args, shareConsumerCreator, Time.SYSTEM);
+    }
+
+    static void run(String[] args, Function<Properties, ShareConsumer<byte[], byte[]>> shareConsumerCreator, Time time) {
         try {
             LOG.info("Starting share consumer/consumers...");
             ShareConsumerPerfOptions options = new ShareConsumerPerfOptions(args);
@@ -88,9 +94,9 @@ public class ShareConsumerPerformance {
                 clientIds.add(shareConsumerClientId);
                 shareConsumers.add(shareConsumerCreator.apply(shareConsumerProps));
             }
-            long startMs = System.currentTimeMillis();
-            consume(shareConsumers, options, totalRecordsRead, totalBytesRead, startMs, clientIds);
-            long endMs = System.currentTimeMillis();
+            long startMs = time.milliseconds();
+            consume(shareConsumers, options, totalRecordsRead, totalBytesRead, startMs, clientIds, time);
+            long endMs = time.milliseconds();
 
             List<Map<MetricName, ? extends Metric>> shareConsumersMetrics = new ArrayList<>();
             if (options.printMetrics()) {
@@ -113,6 +119,9 @@ public class ShareConsumerPerformance {
         } catch (Throwable e) {
             System.err.println(e.getMessage());
             System.err.println(Utils.stackTrace(e));
+            // Throwing InterruptedException cleared the flag.
+            if (e instanceof InterruptedException)
+                Thread.currentThread().interrupt();
             Exit.exit(1);
         }
     }
@@ -127,7 +136,8 @@ public class ShareConsumerPerformance {
                                 AtomicLong totalRecordsRead,
                                 AtomicLong totalBytesRead,
                                 long startMs,
-                                List<String> clientIds) throws ExecutionException, InterruptedException {
+                                List<String> clientIds,
+                                Time time) throws ExecutionException, InterruptedException {
         long numRecords = options.numRecords();
         long recordFetchTimeoutMs = options.recordFetchTimeoutMs();
         shareConsumers.forEach(shareConsumer -> shareConsumer.subscribe(options.topic()));
@@ -138,47 +148,29 @@ public class ShareConsumerPerformance {
         List<ShareConsumerConsumption> shareConsumersConsumptionDetails = new ArrayList<>();
 
 
-        ExecutorService executorService = Executors.newFixedThreadPool(shareConsumers.size());
-        List<Future<?>> futures = new ArrayList<>();
-        for (int i = 0; i < shareConsumers.size(); i++) {
-            final int index = i;
-            ShareConsumerConsumption shareConsumerConsumption = new ShareConsumerConsumption(0, 0);
-            futures.add(executorService.submit(() -> {
-                try {
-                    consumeRecordsForSingleShareConsumer(shareConsumers.get(index), recordsRead, bytesRead, options,
-                        shareConsumerConsumption, index + 1);
-                } catch (InterruptedException e) {
-                    throw new RuntimeException(e);
-                }
-            }));
-            shareConsumersConsumptionDetails.add(shareConsumerConsumption);
-        }
-        LOG.debug("Shutting down of thread pool is started");
-        executorService.shutdown();
-
+        shareConsumers.forEach(c -> shareConsumersConsumptionDetails.add(new ShareConsumerConsumption(0, 0)));
+        var executor = Executors.newFixedThreadPool(shareConsumers.size());
         try {
-            // Wait a while for existing tasks to terminate.
-            // Adding 100 ms to the timeout so all the threads can finish before we reach this part of code.
-            if (!executorService.awaitTermination(recordFetchTimeoutMs + 100, TimeUnit.MILLISECONDS)) {
-                LOG.debug("Shutting down of thread pool could not be completed. It will retry cancelling the tasks using shutdownNow.");
-                executorService.shutdownNow(); // Cancel currently executing tasks
-                // Wait a while for tasks to respond to being cancelled
-                if (!executorService.awaitTermination(recordFetchTimeoutMs + 100, TimeUnit.MILLISECONDS))
-                    LOG.debug("Shutting down of thread pool could not be completed even after retrying cancellation of the tasks using shutdownNow.");
-            }
-        } catch (InterruptedException e) {
-            // (Re-)Cancel if current thread also interrupted
-            LOG.warn("Encountered InterruptedException while shutting down thread pool. It will retry cancelling the tasks using shutdownNow.");
-            executorService.shutdownNow();
-            // Preserve interrupt status
-            Thread.currentThread().interrupt();
-        }
-        for (Future<?> future : futures) {
-            future.get();
+            var futures = IntStream.range(0, shareConsumers.size())
+                    .mapToObj(index -> CompletableFuture.runAsync(() -> consumeRecordsForSingleShareConsumer(shareConsumers.get(index),
+                            recordsRead, bytesRead, options, shareConsumersConsumptionDetails.get(index), index + 1, time), executor))
+                    .toList();
+            // allOf() completes only when every task is done, even if one has failed, so fail it as soon as any task fails.
+            var all = CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new));
+            futures.forEach(future -> future.whenComplete((ignored, e) -> {
+                if (e != null)
+                    all.completeExceptionally(e);
+            }));
+            // get() and not join(): join() ignores interrupts, so interrupting this thread would not stop the tool.
+            all.get();
+        } finally {
+            executor.shutdownNow();
+            // Wait for the share consumer threads to stop.
+            ThreadUtils.shutdownExecutorServiceQuietly(executor, 5, TimeUnit.SECONDS);
         }
 
         if (options.showShareConsumerStats()) {
-            long endMs = System.currentTimeMillis();
+            long endMs = time.milliseconds();
             for (int index = 0; index < shareConsumersConsumptionDetails.size(); index++) {
                 // Print stats for share consumer.
                 double elapsedSec = (endMs - startMs) / 1_000.0;
@@ -202,9 +194,10 @@ public class ShareConsumerPerformance {
                                                               AtomicLong totalBytesRead,
                                                               ShareConsumerPerfOptions options,
                                                               ShareConsumerConsumption shareConsumerConsumption,
-                                                              int index) throws InterruptedException {
+                                                              int index,
+                                                              Time time) {
         SimpleDateFormat dateFormat = options.dateFormat();
-        long currentTimeMs = System.currentTimeMillis();
+        long currentTimeMs = time.milliseconds();
         long lastConsumedTimeMs = currentTimeMs;
         long lastReportTimeMs = currentTimeMs;
 
@@ -212,9 +205,11 @@ public class ShareConsumerPerformance {
         long lastRecordsRead = 0L;
         long recordsReadByConsumer = 0L;
         long bytesReadByConsumer = 0L;
-        while (totalRecordsRead.get() < options.numRecords() && currentTimeMs - lastConsumedTimeMs <= options.recordFetchTimeoutMs()) {
+        // poll() does not check the interrupt flag when it already has records to return, so check it here.
+        while (!Thread.currentThread().isInterrupted() && totalRecordsRead.get() < options.numRecords() &&
+                currentTimeMs - lastConsumedTimeMs <= options.recordFetchTimeoutMs()) {
             ConsumerRecords<byte[], byte[]> records = shareConsumer.poll(Duration.ofMillis(100));
-            currentTimeMs = System.currentTimeMillis();
+            currentTimeMs = time.milliseconds();
             if (!records.isEmpty())
                 lastConsumedTimeMs = currentTimeMs;
             for (ConsumerRecord<byte[], byte[]> record : records) {
