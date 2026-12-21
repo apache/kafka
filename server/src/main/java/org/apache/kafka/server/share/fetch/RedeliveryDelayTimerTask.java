@@ -16,7 +16,6 @@
  */
 package org.apache.kafka.server.share.fetch;
 
-import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.server.util.timer.TimerTask;
 
 /**
@@ -26,30 +25,20 @@ import org.apache.kafka.server.util.timer.TimerTask;
  */
 public class RedeliveryDelayTimerTask extends TimerTask {
 
-    private final long expirationMs;
     private final long firstOffset;
     private final long lastOffset;
     private final RedeliveryDelayHandler handler;
 
     public RedeliveryDelayTimerTask(
-        Time time,
         long delayMs,
         long firstOffset,
         long lastOffset,
         RedeliveryDelayHandler handler
     ) {
         super(delayMs);
-        this.expirationMs = time.hiResClockMs() + delayMs;
         this.firstOffset = firstOffset;
         this.lastOffset = lastOffset;
         this.handler = handler;
-    }
-
-    /**
-     * @return the time in milliseconds, as per {@link Time#hiResClockMs()}, at which the delay expires.
-     */
-    public long expirationMs() {
-        return expirationMs;
     }
 
     /**

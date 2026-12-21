@@ -14005,6 +14005,72 @@ public class SharePartitionTest {
     }
 
     @Test
+    public void testRedeliveryDelayNotStartedWhenStateWriteCompletesAfterFence() {
+        Persister persister = Mockito.mock(Persister.class);
+        SharePartition sharePartition = SharePartitionBuilder.builder()
+            .withState(SharePartitionState.ACTIVE)
+            .withPersister(persister)
+            .withReleaseBackoffMs(1000)
+            .build();
+        fetchAcquiredRecords(sharePartition, memoryRecords(5, 10), 10);
+
+        // The state write for the release is still in flight when the share partition is fenced and closed.
+        CompletableFuture<WriteShareGroupStateResult> writeResult = new CompletableFuture<>();
+        Mockito.when(persister.writeState(Mockito.any())).thenReturn(writeResult);
+        CompletableFuture<Void> ackResult = sharePartition.acknowledge(MEMBER_ID,
+            List.of(new ShareAcknowledgementBatch(5, 14, List.of(AcknowledgeType.RELEASE.id))));
+        sharePartition.markFenced();
+        sharePartition.close();
+
+        WriteShareGroupStateResult writeShareGroupStateResult = Mockito.mock(WriteShareGroupStateResult.class);
+        Mockito.when(writeShareGroupStateResult.topicsData()).thenReturn(List.of(
+            new TopicData<>(TOPIC_ID_PARTITION.topicId(), List.of(
+                PartitionFactory.newPartitionErrorData(0, Errors.NONE.code(), Errors.NONE.message())))));
+        writeResult.complete(writeShareGroupStateResult);
+        assertNull(ackResult.join());
+
+        // No redelivery delay is started once the write completes, so the timer does not retain the share partition.
+        assertNull(sharePartition.cachedState().get(5L).batchRedeliveryDelayTask());
+        assertEquals(0, sharePartition.timer().size());
+    }
+
+    @Test
+    public void testRedeliveryDelayTasksCancelledWhenClosed() {
+        SharePartition sharePartition = SharePartitionBuilder.builder()
+            .withState(SharePartitionState.ACTIVE)
+            .withReleaseBackoffMs(1000)
+            .build();
+        fetchAcquiredRecords(sharePartition, memoryRecords(5, 10), 10);
+        assertNull(sharePartition.acknowledge(MEMBER_ID,
+            List.of(new ShareAcknowledgementBatch(5, 14, List.of(AcknowledgeType.RELEASE.id)))).join());
+        assertEquals(1, sharePartition.timer().size());
+
+        // Closing cancels the pending redelivery delays, so the timer does not retain the share partition.
+        sharePartition.close();
+        assertEquals(0, sharePartition.timer().size());
+    }
+
+    @Test
+    public void testRedeliveryDelayExpiryIgnoredAfterFence() {
+        SharePartition sharePartition = SharePartitionBuilder.builder()
+            .withState(SharePartitionState.ACTIVE)
+            .withReleaseBackoffMs(1000)
+            .build();
+        fetchAcquiredRecords(sharePartition, memoryRecords(5, 10), 10);
+        assertNull(sharePartition.acknowledge(MEMBER_ID,
+            List.of(new ShareAcknowledgementBatch(5, 14, List.of(AcknowledgeType.RELEASE.id)))).join());
+        InFlightBatch inFlightBatch = sharePartition.cachedState().get(5L);
+        RedeliveryDelayTimerTask timerTask = inFlightBatch.batchRedeliveryDelayTask();
+
+        // The timer can run a task which expired just before the share partition was fenced and the task cancelled.
+        // The expiry is then ignored, so the delay of the records is not cleared.
+        sharePartition.markFenced();
+        timerTask.run();
+        assertSame(timerTask, inFlightBatch.batchRedeliveryDelayTask());
+        assertFalse(sharePartition.findNextFetchOffset());
+    }
+
+    @Test
     public void testReleaseDuringRedeliveryDelayFails() {
         SharePartition sharePartition = SharePartitionBuilder.builder()
             .withState(SharePartitionState.ACTIVE)
@@ -14098,8 +14164,8 @@ public class SharePartitionTest {
         // The broker's upper bound was lowered below the release backoff of the share group, which is capped to it.
         SharePartition sharePartition = SharePartitionBuilder.builder()
             .withState(SharePartitionState.ACTIVE)
-            .withMaxReleaseBackoffMs(500)
             .withReleaseBackoffMs(1000)
+            .withMaxReleaseBackoffMs(500)
             .build();
         fetchAcquiredRecords(sharePartition, memoryRecords(5, 10), 10);
         assertNull(sharePartition.acknowledge(MEMBER_ID,
@@ -14294,6 +14360,7 @@ public class SharePartitionTest {
         private Supplier<Boolean> shareGroupDlqEnableSupplier = () -> false;
         private ShareGroupDLQManager shareGroupDLQManager = new NoOpShareGroupDLQManager();
         private int maxReleaseBackoffMs = ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_DEFAULT;
+        private Map<String, String> groupConfig;
 
         private SharePartitionBuilder withMaxInflightRecords(int defaultMaxInflightRecords) {
             this.defaultMaxInflightRecords = defaultMaxInflightRecords;
@@ -14357,18 +14424,19 @@ public class SharePartitionTest {
 
         /**
          * Sets the broker's upper bound for the release backoff of share groups, which applies to the group config
-         * set by {@link #withGroupConfig(Map)} or {@link #withReleaseBackoffMs(int)}. It must be called before them.
+         * set by {@link #withGroupConfig(Map)} or {@link #withReleaseBackoffMs(int)}.
          */
         private SharePartitionBuilder withMaxReleaseBackoffMs(int maxReleaseBackoffMs) {
             this.maxReleaseBackoffMs = maxReleaseBackoffMs;
             return this;
         }
 
+        /**
+         * Sets the config of the share group. The config provider is built from it, instead of the one set by
+         * {@link #withConfigProvider(ShareGroupConfigProvider)}.
+         */
         private SharePartitionBuilder withGroupConfig(Map<String, String> groupConfig) {
-            GroupConfigManager groupConfigManager = Mockito.mock(GroupConfigManager.class);
-            Mockito.when(groupConfigManager.groupConfig(GROUP_ID)).thenReturn(Optional.of(new GroupConfig(groupConfig)));
-            Mockito.when(groupConfigManager.shareGroupMaxReleaseBackoffMs()).thenReturn(maxReleaseBackoffMs);
-            this.configProvider = new ShareGroupConfigProvider(groupConfigManager);
+            this.groupConfig = groupConfig;
             return this;
         }
 
@@ -14387,9 +14455,19 @@ public class SharePartitionTest {
 
         public SharePartition build() {
             return new SharePartition(GROUP_ID, TOPIC_ID_PARTITION, 0, defaultMaxInflightRecords, defaultMaxDeliveryCount,
-                defaultAcquisitionLockTimeoutMs, mockTimer, time, persister, metadataProvider, delayedRequestNotifier, configProvider,
+                defaultAcquisitionLockTimeoutMs, mockTimer, time, persister, metadataProvider, delayedRequestNotifier, buildConfigProvider(),
                 state, Mockito.mock(SharePartitionListener.class), sharePartitionMetrics, shareGroupDlqEnableSupplier,
                 shareGroupDLQManager);
+        }
+
+        private ShareGroupConfigProvider buildConfigProvider() {
+            if (groupConfig == null) {
+                return configProvider;
+            }
+            GroupConfigManager groupConfigManager = Mockito.mock(GroupConfigManager.class);
+            Mockito.when(groupConfigManager.groupConfig(GROUP_ID)).thenReturn(Optional.of(new GroupConfig(groupConfig)));
+            Mockito.when(groupConfigManager.shareGroupMaxReleaseBackoffMs()).thenReturn(maxReleaseBackoffMs);
+            return new ShareGroupConfigProvider(groupConfigManager);
         }
     }
 }

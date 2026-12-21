@@ -1708,9 +1708,6 @@ public class SharePartition implements AutoCloseable {
         try {
             int numRecords = 0;
             for (RedeliveryDelayTimerTask timerTask : pendingRedeliveryDelays) {
-                if (!isRedeliveryDelayed(timerTask)) {
-                    continue;
-                }
                 Map.Entry<Long, InFlightBatch> floorEntry = cachedState.floorEntry(timerTask.firstOffset());
                 long fromKey = floorEntry != null ? floorEntry.getKey() : timerTask.firstOffset();
                 for (InFlightBatch inFlightBatch : cachedState.subMap(fromKey, true, timerTask.lastOffset(), true).values()) {
@@ -2870,7 +2867,8 @@ public class SharePartition implements AutoCloseable {
 
     /**
      * The records are acquirable if they are available, have no ongoing state transition and are not
-     * waiting for their redelivery delay to expire.
+     * waiting for their redelivery delay to expire. The delay lasts until its timer task runs, not until
+     * the time elapses, so that all checks made while holding the lock agree with each other.
      *
      * @param inFlightState The state of the records.
      *
@@ -2879,7 +2877,7 @@ public class SharePartition implements AutoCloseable {
     private boolean isAcquirable(InFlightState inFlightState) {
         return inFlightState.state() == RecordState.AVAILABLE
             && !inFlightState.hasOngoingStateTransition()
-            && !isRedeliveryDelayed(inFlightState.redeliveryDelayTask());
+            && inFlightState.redeliveryDelayTask() == null;
     }
 
     /**
@@ -2893,13 +2891,7 @@ public class SharePartition implements AutoCloseable {
     private boolean isAcquirable(InFlightBatch inFlightBatch) {
         return inFlightBatch.batchState() == RecordState.AVAILABLE
             && !inFlightBatch.batchHasOngoingStateTransition()
-            && !isRedeliveryDelayed(inFlightBatch.batchRedeliveryDelayTask());
-    }
-
-    private boolean isRedeliveryDelayed(RedeliveryDelayTimerTask redeliveryDelayTask) {
-        // The expiry of the timer task clears the delay. The expiration time is checked as well so that the
-        // records become acquirable once the delay has elapsed, even if the timer task expiry is not processed.
-        return redeliveryDelayTask != null && time.hiResClockMs() < redeliveryDelayTask.expirationMs();
+            && inFlightBatch.batchRedeliveryDelayTask() == null;
     }
 
     /**
@@ -3275,12 +3267,15 @@ public class SharePartition implements AutoCloseable {
      * the same delay, including its jitter. If no delay applies, the records are available for redelivery
      * immediately.
      * <p>
+     * No delay is started once the share partition is not active. It can be fenced while the state of the
+     * records is being written, and its pending delays are cancelled then, so that the timer does not retain it.
+     * <p>
      * The method must be called while holding the write lock.
      *
      * @param candidates The records made available again, in increasing offset order.
      */
     private void applyRedeliveryDelay(List<RedeliveryDelayCandidate> candidates) {
-        if (candidates.isEmpty()) {
+        if (candidates.isEmpty() || partitionState != SharePartitionState.ACTIVE) {
             return;
         }
         // The release backoff is read once, so that every record uses the same configuration.
@@ -3301,7 +3296,7 @@ public class SharePartition implements AutoCloseable {
                 updateFindNextFetchOffset(true);
             } else {
                 long lastOffset = candidates.get(end).lastOffset();
-                RedeliveryDelayTimerTask timerTask = new RedeliveryDelayTimerTask(time, delayMs, first.firstOffset(),
+                RedeliveryDelayTimerTask timerTask = new RedeliveryDelayTimerTask(delayMs, first.firstOffset(),
                     lastOffset, redeliveryDelayHandler);
                 for (int i = start; i <= end; i++) {
                     candidates.get(i).state().startRedeliveryDelay(timerTask);
