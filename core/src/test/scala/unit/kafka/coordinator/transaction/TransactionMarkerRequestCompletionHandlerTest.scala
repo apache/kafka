@@ -62,6 +62,17 @@ class TransactionMarkerRequestCompletionHandlerTest {
       .thenReturn(Right(Some(new CoordinatorEpochAndTxnMetadata(coordinatorEpoch, txnMetadata))))
   }
 
+  private def newEntry(txnId: String, pid: Long, tp: TopicPartition): (PendingCompleteTxnAndMarkerEntry, TransactionMetadata) = {
+    val metadata = new TransactionMetadata(txnId, pid, pid, RecordBatch.NO_PRODUCER_ID,
+      producerEpoch, lastProducerEpoch, RecordBatch.NO_PRODUCER_EPOCH, txnTimeoutMs, TransactionState.PREPARE_COMMIT, util.Set.of(tp), 0L, 0L, TransactionVersion.TV_2)
+    when(txnStateManager.getTransactionState(ArgumentMatchers.eq(txnId)))
+      .thenReturn(Right(Some(new CoordinatorEpochAndTxnMetadata(coordinatorEpoch, metadata))))
+    val entry = new PendingCompleteTxnAndMarkerEntry(
+      new PendingCompleteTxn(txnId, coordinatorEpoch, metadata, metadata.prepareComplete(42)),
+      new WriteTxnMarkersRequest.TxnMarkerEntry(pid, producerEpoch, coordinatorEpoch, txnResult, util.List.of(tp), 0))
+    (entry, metadata)
+  }
+
   @Test
   def shouldReEnqueuePartitionsWhenBrokerDisconnected(): Unit = {
     mockCache()
@@ -72,6 +83,25 @@ class TransactionMarkerRequestCompletionHandlerTest {
     verify(markerChannelManager).addTxnMarkersToBrokerQueue(producerId,
       producerEpoch, txnResult, pendingCompleteTxnAndMarkers.get(0).pendingCompleteTxn,
       Set[TopicPartition](topicPartition))
+  }
+
+  @Test
+  def shouldReEnqueueRemainingMarkersWhenEntriesFailOnDisconnect(): Unit = {
+    when(txnStateManager.getTransactionState(transactionalId)).thenReturn(Right(None))
+    val tp2 = new TopicPartition("topic2", 0)
+    val (entry2, _) = newEntry("txnId2", 1L, tp2)
+    when(txnStateManager.getTransactionState("txnId2")).thenThrow(new IllegalStateException("Failed to load transaction state"))
+    val tp3 = new TopicPartition("topic3", 0)
+    val (entry3, _) = newEntry("txnId3", 2L, tp3)
+    val entries = util.List.of(pendingCompleteTxnAndMarkers.get(0), entry2, entry3)
+    val multiEntryHandler = new TransactionMarkerRequestCompletionHandler(brokerId, txnStateManager, markerChannelManager, entries)
+
+    multiEntryHandler.onComplete(new ClientResponse(new RequestHeader(ApiKeys.WRITE_TXN_MARKERS, 0, "client", 1),
+      null, null, 0, 0, true, null, null, null))
+
+    verify(markerChannelManager).removeMarkersForTxn(pendingCompleteTxnAndMarkers.get(0).pendingCompleteTxn)
+    verify(txnStateManager).getTransactionState("txnId2")
+    verify(markerChannelManager).addTxnMarkersToBrokerQueue(2L, producerEpoch, txnResult, entry3.pendingCompleteTxn, Set(tp3))
   }
 
   @Test
@@ -188,17 +218,6 @@ class TransactionMarkerRequestCompletionHandlerTest {
   @Test
   def shouldHandleRemainingEntriesWhenEntriesFail(): Unit = {
     mockCache()
-
-    def newEntry(txnId: String, pid: Long, tp: TopicPartition): (PendingCompleteTxnAndMarkerEntry, TransactionMetadata) = {
-      val metadata = new TransactionMetadata(txnId, pid, pid, RecordBatch.NO_PRODUCER_ID,
-        producerEpoch, lastProducerEpoch, RecordBatch.NO_PRODUCER_EPOCH, txnTimeoutMs, TransactionState.PREPARE_COMMIT, util.Set.of(tp), 0L, 0L, TransactionVersion.TV_2)
-      when(txnStateManager.getTransactionState(ArgumentMatchers.eq(txnId)))
-        .thenReturn(Right(Some(new CoordinatorEpochAndTxnMetadata(coordinatorEpoch, metadata))))
-      val entry = new PendingCompleteTxnAndMarkerEntry(
-        new PendingCompleteTxn(txnId, coordinatorEpoch, metadata, metadata.prepareComplete(42)),
-        new WriteTxnMarkersRequest.TxnMarkerEntry(pid, producerEpoch, coordinatorEpoch, txnResult, util.List.of(tp), 0))
-      (entry, metadata)
-    }
 
     val tp2 = new TopicPartition("topic2", 0)
     val tp3 = new TopicPartition("topic3", 0)
