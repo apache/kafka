@@ -21,6 +21,9 @@ org.apache.kafka.network.RequestTest:
 - testBuildEnvelopeResponse
 - testIncrementalAlterRequests
 - testJsonRequests
+- testLoggableForwardedRequests
+- testLoggableRequests
+- testLoggableResponses
 - testNonAlterRequestsNotTransformed
 org.apache.kafka.network.SocketServerConfigsTest:
 - testAnotherListenerListToEndPointsWithIpV6

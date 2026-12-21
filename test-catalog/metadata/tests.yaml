@@ -902,6 +902,7 @@ org.apache.kafka.metadata.authorizer.StandardAclRecordIteratorTest:
 - testIteration
 - testNoSuchElementException
 org.apache.kafka.metadata.authorizer.StandardAclTest:
+- testCanonicalHostIsDerivedFromHost
 - testCompareTo
 - testEquals
 - testToBindingRoundTrips
@@ -914,6 +915,7 @@ org.apache.kafka.metadata.authorizer.StandardAuthorizerPropertyTest:
 - matchingPrefixAllowWithNoMatchingDenyRules
 - matchingPrefixDenyOverridesAllAllowRules
 org.apache.kafka.metadata.authorizer.StandardAuthorizerTest:
+- testAclHostMatchesAnySpellingOfClientAddress
 - testAclWithCidrHost
 - testAclWithIpv6CidrHost
 - testAclsTotalCountMetric

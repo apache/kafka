@@ -5233,6 +5233,7 @@ org.apache.kafka.common.requests.RequestResponseTest:
 - testShareFetchResponseShouldNotHaveNullRecords
 - testStreamsGroupDescribeRequestV0RejectsIncludeTopologyDescription
 - testStreamsGroupDescribeResponseV0RejectsTopologyDescriptionFields
+- testToStringOverrides
 - testUnregisterBrokerResponseWithUnknownServerError
 - testUnregisterControllerResponseWithUnknownServerError
 - testValidApiVersionsRequest
@@ -6410,6 +6411,19 @@ org.apache.kafka.server.authorizer.internals.CidrUtilsTest:
 - testValidateIpv4MappedIpv6Cidr
 - testValidateValidIpv4Cidr
 - testValidateValidIpv6Cidr
+org.apache.kafka.server.authorizer.internals.HostPatternsTest:
+- testCanonicalizeIsIdempotent
+- testClientAddressZoneIsIgnored
+- testHostnameIsNeverResolved
+- testIpv4MappedIpv6CollapsesToIpv4
+- testIpv6SpellingsShareOneCanonicalForm
+- testIsIpLiteral
+- testLeadingZerosInIpv4AreDecimal
+- testMalformedScopeIsNotALiteral
+- testNonLiteralsAreReturnedUnchanged
+- testNullIsReturnedUnchanged
+- testPeerAddressMatchesAclSpelling
+- testZoneIsIgnored
 org.apache.kafka.server.policy.AlterConfigPolicyTest:
 - testRequestMetadataEquals
 org.apache.kafka.test.faultproxy.KafkaProtocolFaultProxyTest:
