@@ -33,6 +33,9 @@ import java.util.concurrent.TimeUnit;
  * recycled to begin recording the next sample.
  * 
  * Subclasses of this class define different statistics measured using this basic pattern.
+ * <p>
+ * Recording, measurement, and sample access require external synchronization. Unsynchronized
+ * readers access only the immutable window snapshot, never the mutable samples or cache fields.
  */
 @InterfaceAudience.Public
 public abstract class SampledStat implements MeasurableStat {
@@ -43,6 +46,7 @@ public abstract class SampledStat implements MeasurableStat {
     private Sample oldestSample;
     // A lower bound: recording can move a sample's last event forward without updating this value.
     private long oldestLastEventMs = Long.MIN_VALUE;
+    private volatile WindowSnapshot windowSnapshot;
     protected List<Sample> samples;
 
     public SampledStat(double initialValue) {
@@ -56,14 +60,17 @@ public abstract class SampledStat implements MeasurableStat {
         Sample sample = current(timeMs);
         if (sample.isComplete(timeMs, config))
             sample = advance(config, timeMs);
+        if (timeMs < oldestLastEventMs) {
+            windowSnapshot = null;
+            oldestLastEventMs = timeMs;
+        }
         update(sample, config, value, timeMs);
         sample.eventCount += 1;
         sample.lastEventMs = timeMs;
-        if (timeMs < oldestLastEventMs)
-            oldestLastEventMs = timeMs;
     }
 
     private Sample advance(MetricConfig config, long timeMs) {
+        windowSnapshot = null;
         // keep one extra placeholder for "overlapping sample" (see purgeObsoleteSamples() logic)
         int maxSamples = config.samples() + 1;
         this.current = (this.current + 1) % maxSamples;
@@ -91,6 +98,7 @@ public abstract class SampledStat implements MeasurableStat {
 
     public Sample current(long timeMs) {
         if (samples.isEmpty()) {
+            windowSnapshot = null;
             Sample sample = newSample(timeMs);
             this.samples.add(sample);
             oldestSample = sample;
@@ -101,22 +109,32 @@ public abstract class SampledStat implements MeasurableStat {
 
     public Sample oldest(long now) {
         if (samples.isEmpty()) {
+            windowSnapshot = null;
             Sample sample = newSample(now);
             this.samples.add(sample);
             oldestSample = sample;
             oldestLastEventMs = sample.lastEventMs;
         }
-        if (oldestSample == null) {
-            oldestSample = this.samples.get(0);
-            oldestLastEventMs = oldestSample.lastEventMs;
+        Sample oldest = oldestSample;
+        if (oldest == null) {
+            oldest = this.samples.get(0);
+            long oldestEventMs = oldest.lastEventMs;
             for (int i = 1; i < this.samples.size(); i++) {
                 Sample sample = this.samples.get(i);
-                if (sample.startTimeMs < oldestSample.startTimeMs)
-                    oldestSample = sample;
-                oldestLastEventMs = Math.min(oldestLastEventMs, sample.lastEventMs);
+                if (sample.startTimeMs < oldest.startTimeMs)
+                    oldest = sample;
+                oldestEventMs = Math.min(oldestEventMs, sample.lastEventMs);
             }
+            oldestSample = oldest;
+            oldestLastEventMs = oldestEventMs;
         }
-        return oldestSample;
+        if (windowSnapshot == null)
+            windowSnapshot = new WindowSnapshot(oldest.startTimeMs, oldestLastEventMs, timeWindowMs);
+        return oldest;
+    }
+
+    WindowSnapshot windowSnapshot() {
+        return windowSnapshot;
     }
 
     /**
@@ -126,6 +144,7 @@ public abstract class SampledStat implements MeasurableStat {
      * @param unit   the time unit for the window.
      */
     protected void withTimeWindow(long window, TimeUnit unit) {
+        windowSnapshot = null;
         this.timeWindowMs = TimeUnit.MILLISECONDS.convert(window, unit);
     }
 
@@ -151,17 +170,34 @@ public abstract class SampledStat implements MeasurableStat {
         if (oldestLastEventMs >= 0 && now >= oldestLastEventMs && now - oldestLastEventMs < expireAge)
             return;
 
-        oldestSample = null;
-        oldestLastEventMs = Long.MAX_VALUE;
+        windowSnapshot = null;
+        Sample oldest = null;
+        long oldestEventMs = Long.MAX_VALUE;
         for (Sample sample : samples) {
             // samples overlapping the monitored window are kept,
             // even if they started before it
             if (now - sample.lastEventMs >= expireAge) {
                 sample.reset(now);
             }
-            if (oldestSample == null || sample.startTimeMs < oldestSample.startTimeMs)
-                oldestSample = sample;
-            oldestLastEventMs = Math.min(oldestLastEventMs, sample.lastEventMs);
+            if (oldest == null || sample.startTimeMs < oldest.startTimeMs)
+                oldest = sample;
+            oldestEventMs = Math.min(oldestEventMs, sample.lastEventMs);
+        }
+        oldestSample = oldest;
+        oldestLastEventMs = oldestEventMs;
+    }
+
+    // Published under the metric lock. The last-event timestamp is a conservative lower bound,
+    // allowing forward recordings to reuse the snapshot without allocating or publishing another one.
+    static final class WindowSnapshot {
+        final long oldestStartTimeMs;
+        final long oldestLastEventMs;
+        final long timeWindowMs;
+
+        WindowSnapshot(long oldestStartTimeMs, long oldestLastEventMs, long timeWindowMs) {
+            this.oldestStartTimeMs = oldestStartTimeMs;
+            this.oldestLastEventMs = oldestLastEventMs;
+            this.timeWindowMs = timeWindowMs;
         }
     }
 

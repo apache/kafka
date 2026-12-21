@@ -34,8 +34,17 @@ public class SimpleRate extends Rate {
 
     @Override
     public long windowSize(MetricConfig config, long now) {
+        long snapshotWindowMs = RateWindow.tryWindowSize(this, config, now);
+        if (snapshotWindowMs > 0)
+            return snapshotWindowMs;
+
         stat.purgeObsoleteSamples(config, now);
-        long elapsed = now - stat.oldest(now).startTimeMs;
+        return windowSize(config, now, stat.oldest(now).startTimeMs);
+    }
+
+    @Override
+    long windowSize(MetricConfig config, long now, long oldestStartTimeMs) {
+        long elapsed = now - oldestStartTimeMs;
         return Math.max(elapsed, config.timeWindowMs());
     }
 }

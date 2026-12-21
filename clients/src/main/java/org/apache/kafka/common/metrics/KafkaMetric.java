@@ -23,6 +23,7 @@ import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
 import org.apache.kafka.common.utils.Time;
 
 import java.util.Objects;
+import java.util.function.Supplier;
 
 @InterfaceAudience.Public
 public final class KafkaMetric implements Metric {
@@ -115,6 +116,12 @@ public final class KafkaMetric implements Metric {
                 return ((Measurable) metricValueProvider).measure(config, timeMs);
             else
                 return 0;
+        }
+    }
+
+    <T> T withLock(Supplier<T> action) {
+        synchronized (lock) {
+            return action.get();
         }
     }
 
