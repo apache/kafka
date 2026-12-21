@@ -469,9 +469,16 @@ public class KafkaProducer<K, V> implements Producer<K, V> {
             boolean incremental = ProducerConfig.BUFFER_MEMORY_ALLOCATION_STRATEGY_INCREMENTAL.equals(allocationStrategy);
             // Use the incremental strategy only when a batch is at least one full chunk (batch.size >= CHUNK_SIZE)
             // and the pool holds at least one chunk (buffer.memory >= CHUNK_SIZE). Below either, the
-            // producer falls back to the full strategy instead.
+            // producer falls back to the full strategy instead, unless that could not allocate even one batch.
             boolean useIncremental = incremental && batchSize >= ChunkedRecordAccumulator.CHUNK_SIZE
                     && this.totalMemorySize >= ChunkedRecordAccumulator.CHUNK_SIZE;
+            if (incremental && !useIncremental && batchSize > this.totalMemorySize) {
+                // The full strategy reserves batch.size for every batch, which the pool could never grant.
+                throw new ConfigException(ProducerConfig.BATCH_SIZE_CONFIG + " (" + batchSize + " bytes) must not exceed "
+                        + ProducerConfig.BUFFER_MEMORY_CONFIG + " (" + this.totalMemorySize + " bytes) unless both are at"
+                        + " least the " + ChunkedRecordAccumulator.CHUNK_SIZE + " byte chunk size of the "
+                        + ProducerConfig.BUFFER_MEMORY_ALLOCATION_STRATEGY_INCREMENTAL + " strategy.");
+            }
             if (incremental && !useIncremental) {
                 log.warn("Ignoring {}={} and falling back to {}: {} ({} bytes) and {} ({} bytes) must both be " +
                                 "at least the {} byte chunk size.",

@@ -54,7 +54,8 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
     /**
      * Fixed size of every chunk, independent of {@code batch.size}. The incremental strategy is
      * only used when {@code batch.size >= CHUNK_SIZE} and {@code buffer.memory >= CHUNK_SIZE} (see
-     * {@code KafkaProducer}); below either, the producer uses the full strategy instead.
+     * {@code KafkaProducer}); below either, the producer uses the full strategy instead, or rejects the
+     * configuration if {@code batch.size > buffer.memory}.
      */
     public static final int CHUNK_SIZE = 16 * 1024;
 
@@ -282,22 +283,21 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
     }
 
     /**
-     * Bytes of chunk capacity to allocate for a new batch's first record (see the new-batch path in
-     * {@link #append}), given that record's size from {@link #estimateSingleRecordBatchSize}.
+     * Bytes of chunks to allocate for a new batch, given the estimated size of a batch holding only its first record
+     * (see {@link #estimateSingleRecordBatchSize}).
      * <p>
-     * Uncompressed, this is that size (the batch header plus the record's upper bound), which the bytes written
-     * never exceed. An uncompressed batch's stream is not growable (see {@link NewBatchBuffer}), so its chunks
-     * must cover the first record in full, which is also why this size is not capped at the pool like the
-     * compressed one.
+     * Uncompressed, this is that size, an upper bound on the bytes written. It is used as is: an uncompressed
+     * batch's stream can't grow (see {@link NewBatchBuffer}), so its chunks must hold the whole record.
      * <p>
-     * The compressed size is capped at the pool's total memory in whole chunks.
-     * {@code KafkaProducer.ensureValidRecordSize} bounds only the uncompressed upper bound by
-     * {@code buffer.memory}, so an estimate near or above 1.0 could otherwise size a record that passed that
-     * check past the whole pool, which {@link BufferPool#allocateChunks} rejects. That method rounds the
-     * request up to whole chunks and {@code buffer.memory} need not be a multiple of the chunk size, so the
-     * cap is rounded down to whole chunks. The stream is growable, so the cap is safe.
+     * Compressed, it is that size capped at the most {@link BufferPool#allocateChunks} can grant: the pool's total
+     * memory rounded down to whole chunks. The size scales the record's uncompressed upper bound by the compression
+     * ratio estimate plus a 5% margin. When the estimate is near or above 1.0 (its starting value, or for data that
+     * doesn't compress), the size can therefore exceed that bound, which is all
+     * {@code KafkaProducer.ensureValidRecordSize} checked against {@code buffer.memory}, and the pool would reject a
+     * record that passed that check. The cap is safe because a compressed batch's stream grows if the compressor writes
+     * more than its chunks hold.
      *
-     * @param estimatedSingleRecordBatchSize the first record's size from {@link #estimateSingleRecordBatchSize}
+     * @param estimatedSingleRecordBatchSize the estimated size of a batch holding only the first record
      */
     private int newBatchAllocationSize(int estimatedSingleRecordBatchSize) {
         if (compression.type() == CompressionType.NONE)
@@ -376,9 +376,11 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
         if (last instanceof ChunkedProducerBatch) {
             int extensionBytes = ((ChunkedProducerBatch) last).extensionBytesNeeded(timestamp, key, value, headers);
             if (extensionBytes > 0) {
-                // The extension factors in the compression ratio estimate, so with batch.size close to buffer.memory it
-                // can exceed the whole pool. It can never be satisfied, so treat the batch as full: the record starts a
-                // new batch.
+                // The pool can never grant more than its total memory in whole chunks, and a record can need more when
+                // batch.size is close to buffer.memory: hasRoomFor admits it by its uncompressed size, but a compressed
+                // batch's extension scales it by the compression ratio estimate plus a 5% margin, which is larger when
+                // the estimate is near or above 1.0. Treat the batch as full instead: close it, so the parent returns
+                // NEEDS_NEW_BATCH and the record starts a new batch, where it is sized on its own.
                 int chunkSize = chunkedFree.poolableSize();
                 long chunkAlignedSize = (long) BufferPool.numWholeChunks(extensionBytes, chunkSize) * chunkSize;
                 if (chunkAlignedSize <= chunkedFree.totalMemory())

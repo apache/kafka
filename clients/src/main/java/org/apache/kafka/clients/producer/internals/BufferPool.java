@@ -689,7 +689,8 @@ public class BufferPool {
 
     /**
      * The total memory managed by this pool, rounded down to a whole number of poolable-size buffers
-     * (the chunks of the incremental strategy)
+     * (the chunks of the incremental strategy). {@link #allocateChunks} rounds requests up to whole chunks, so
+     * this is the most it can grant.
      */
     public long chunkAlignedTotalMemory() {
         return this.chunkAlignedTotalMemory;

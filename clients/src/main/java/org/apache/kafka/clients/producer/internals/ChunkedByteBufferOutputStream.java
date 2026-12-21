@@ -31,19 +31,20 @@ import java.util.Set;
  * re-allocated buffer. Chunks are pre-supplied by the caller (initial chunks via the constructor,
  * additional chunks via {@link #addBuffers(List)}), sized ahead of each write.
  * <p>
- * A stream constructed {@code growable} also grows on its own mid-write to support the compressed case,
- * where the caller's sizing is only a ratio-based estimate of the compressor's output. Before a write that would
- * run past the attached chunks, the stream attaches all the chunks the write still needs. It takes as many as the
- * pool can hand out without blocking ({@link BufferPool#tryAllocateChunksUpTo}) and allocates the rest on the heap.
- * It cannot wait, because a partially written record can neither be rolled back nor blocked on. Growth is not left
- * unbounded, though: once a record's append falls back to the heap, or the bytes written reach the batch's write
- * limit, the owning batch is closed for appends after that record (see {@link ChunkedProducerBatch#tryAppend}). So
- * only the current record and the compressor's final flush can grow it further. Only bytes the compressor has flushed
- * count toward the write limit, so a codec that buffers its input until close can still overshoot it. The closed case
- * arises when a compressed batch is closed or aborted after the producer closed the pool (e.g. drained or aborted on
- * producer close) and the compressor flush grows the stream. Only pool-owned chunks are tracked in
- * {@code poolAllocatedChunks}, so heap-allocated fallback chunks are never returned to the pool on
- * {@link #deallocate()}; see {@link #heapAllocatedChunks()}.
+ * A stream constructed {@code growable} also grows on its own mid-write, for a compressed batch, whose sizing is only
+ * a ratio-based estimate of the compressor's output. Before a write that would run past the attached chunks, the stream
+ * attaches all the chunks the write still needs: as many as the pool can hand out without blocking
+ * ({@link BufferPool#tryAllocateChunksUpTo}), and the rest from the heap. It can neither wait nor fail, because a
+ * partially written record can't be rolled back. The pool refuses when it is exhausted or a thread is queued for
+ * memory, and also once it is closed: the producer closes the pool as soon as it starts closing, before it drains or
+ * aborts the batches still open, and closing those batches flushes their compressors, which can still grow their
+ * streams.
+ * <p>
+ * Growth is bounded: once a record's append falls back to the heap, or the bytes written reach the batch's write limit,
+ * the batch is closed for appends after that record (see {@link ChunkedProducerBatch#tryAppend}), so only that record
+ * and the compressor's final flush can grow it further. Only bytes the compressor has flushed count toward the write
+ * limit, so a codec that holds back its output can still overshoot it. Heap chunks are not tracked in
+ * {@code poolAllocatedChunks}, so they are never returned to the pool (see {@link #heapAllocatedChunks()}).
  * <p>
  * A non-growable stream (the uncompressed case, where the caller's sizing is an upper bound on the bytes
  * written) never grows on its own: a write that would run past the attached chunks throws

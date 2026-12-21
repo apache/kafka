@@ -544,18 +544,17 @@ public class KafkaProducerTest {
     }
 
     @Test
-    public void testIncrementalAllocationFallsBackToFullWhenBufferMemoryBelowChunkSize() {
+    public void testIncrementalAllocationRejectsBatchSizeAboveBufferMemoryBelowChunkSize() {
         Properties producerProps = new Properties();
         producerProps.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:9000");
         producerProps.put(ProducerConfig.BUFFER_MEMORY_ALLOCATION_STRATEGY_CONFIG,
                 ProducerConfig.BUFFER_MEMORY_ALLOCATION_STRATEGY_INCREMENTAL);
         producerProps.put(ProducerConfig.BATCH_SIZE_CONFIG, ChunkedRecordAccumulator.CHUNK_SIZE);
         producerProps.put(ProducerConfig.BUFFER_MEMORY_CONFIG, ChunkedRecordAccumulator.CHUNK_SIZE / 2L);
-        try (KafkaProducer<byte[], byte[]> producer =
-                     new KafkaProducer<>(producerProps, new ByteArraySerializer(), new ByteArraySerializer())) {
-            RecordAccumulator accumulator = TestUtils.fieldValue(producer, KafkaProducer.class, "accumulator");
-            assertEquals(RecordAccumulator.class, accumulator.getClass());
-        }
+        // The full strategy would reserve batch.size per batch, more than the whole pool, so no record could be sent.
+        KafkaException e = assertThrows(KafkaException.class,
+                () -> new KafkaProducer<>(producerProps, new ByteArraySerializer(), new ByteArraySerializer()));
+        assertInstanceOf(ConfigException.class, e.getCause());
     }
 
     @Test
