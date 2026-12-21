@@ -271,19 +271,9 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
     }
 
     /**
-     * Estimated size in bytes of a new batch holding only the given record. Uncompressed, it is the batch
-     * header plus the record's upper bound.
-     * <p>
-     * Compressed, per KIP-1332, it is the batch header plus the record's upper bound scaled by the topic's
-     * compression ratio estimate and padded by the 1.05 estimation factor: the same formula
-     * ({@link MemoryRecordsBuilder#estimatedCompressedSizeInBytes}) the batch's builder uses for its
-     * fullness checks, and so does {@link ChunkedProducerBatch#extensionBytesNeeded} for later records. Sizing
-     * it to the uncompressed upper bound was a rejected alternative, because it over-reserves pool memory
-     * for data that compresses. This is only an estimate, so a compressor overshoot is absorbed by the
-     * growable stream growing mid-write.
-     * <p>
-     * This size determines the new batch's chunks (see {@link #newBatchAllocationSize}) and bounds its write limit
-     * (see {@link #chunkedRecordsBuilder}).
+     * Estimated size in bytes of a new batch holding only the given record. For uncompressed batch, this is a
+     * true upper bound. For compressed batch, this is an estimate based on the observed compression ratio, and
+     * if the estimate is too low, the underlying buffer will grow automatically.
      */
     private int estimateSingleRecordBatchSize(String topic, byte[] key, byte[] value, Header[] headers) {
         int batchHeaderSize = AbstractRecords.recordBatchHeaderSizeInBytes(RecordBatch.CURRENT_MAGIC_VALUE, compression.type());
