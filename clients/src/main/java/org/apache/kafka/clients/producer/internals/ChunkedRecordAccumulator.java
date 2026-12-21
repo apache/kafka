@@ -114,7 +114,7 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
 
         appendsInProgress.incrementAndGet();
         // The buffer stream allocated to back a new batch (sized for its first record), paired
-        // with that size. Set and cleared together across retries; null when none is held.
+        // with the batch's write limit. Set and cleared together across retries; null when none is held.
         NewBatchBuffer newBatch = null;
         List<ByteBuffer> extensionChunks = List.of();
 
@@ -174,9 +174,7 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                     extensionChunks = allocateExtensionChunks(appendResult.extensionBytesNeeded(), batchToExtend, dq,
                             topic, effectivePartition);
                     if (extensionChunks.isEmpty()) {
-                        // Pool exhausted or closed. Retry, bounded by the deadline, unless closed: the retry bound would
-                        // report that as exhausted memory.
-                        if (closed) throw new KafkaException("Producer closed while send in progress");
+                        // Pool exhausted. Retry, bounded by the deadline.
                         nonBlockingMemoryAllocationDenied = true;
                         continue;
                     }
@@ -197,7 +195,7 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                     }
                     newBatch = new NewBatchBuffer(new ChunkedByteBufferOutputStream(initialChunks,
                             chunkedFree, compression.type() != CompressionType.NONE),
-                            estimatedSingleRecordBatchSize);
+                            Math.max(batchSize, estimatedSingleRecordBatchSize));
                 }
 
                 synchronized (dq) {
@@ -242,10 +240,9 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
                     // so bufferStream was allocated (this iteration or carried from a prior one).
                     if (newBatch == null)
                         throw new IllegalStateException("needsNewBatch path reached without an allocated buffer stream");
-                    // The write limit is batch.size, or the first record's size if that is larger.
                     final NewBatchBuffer pendingNewBatch = newBatch;
                     appendResult = appendNewBatch(tp, dq, timestamp, key, value, headers, callbacks,
-                            () -> chunkedRecordsBuilder(pendingNewBatch.stream, pendingNewBatch.firstAppendSize), nowMs);
+                            () -> chunkedRecordsBuilder(pendingNewBatch.stream, pendingNewBatch.writeLimit), nowMs);
                     if (appendResult.needsNewBatch())
                         throw new IllegalStateException("appendNewBatch must not return a needsNewBatch result");
                     if (appendResult.needsBufferExtension()) {
@@ -402,14 +399,10 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
     /**
      * Build a {@link MemoryRecordsBuilder} backed by the chunked stream.
      *
-     * @param bufferStream                   the chunked stream backing the batch
-     * @param estimatedSingleRecordBatchSize the first record's size (see {@link #estimateSingleRecordBatchSize}). The
-     *                                       builder's write limit, used by {@code hasRoomFor}/{@code isFull}, is the
-     *                                       larger of this and {@code batch.size}
+     * @param bufferStream the chunked stream backing the batch
+     * @param writeLimit   the builder's write limit, used by {@code hasRoomFor}/{@code isFull}
      */
-    private MemoryRecordsBuilder chunkedRecordsBuilder(ChunkedByteBufferOutputStream bufferStream,
-                                                       int estimatedSingleRecordBatchSize) {
-        int writeLimit = Math.max(batchSize, estimatedSingleRecordBatchSize);
+    private MemoryRecordsBuilder chunkedRecordsBuilder(ChunkedByteBufferOutputStream bufferStream, int writeLimit) {
         return new MemoryRecordsBuilder(bufferStream, RecordBatch.CURRENT_MAGIC_VALUE, compression,
                 TimestampType.CREATE_TIME, 0L, RecordBatch.NO_TIMESTAMP, RecordBatch.NO_PRODUCER_ID,
                 RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, false,
@@ -418,10 +411,8 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
 
     /**
      * A buffer stream allocated to back a new batch, with chunks sized for the batch's first record (see
-     * {@link #newBatchAllocationSize}), paired with {@code firstAppendSize}, that record's size from
-     * {@link #estimateSingleRecordBatchSize}. That size, not the chunk capacity, bounds the batch's write limit (see
-     * {@link #chunkedRecordsBuilder}). The two are always set and cleared together in {@link #append},
-     * including across retries.
+     * {@link #newBatchAllocationSize}), paired with the batch's write limit. The two are always set and cleared
+     * together in {@link #append}, including across retries.
      * <p>
      * The stream is growable only for a compressed batch, whose chunk sizing is a ratio-based estimate the
      * compressor may overshoot. An uncompressed batch's sizing (the first record's upper bound, then
@@ -430,11 +421,13 @@ public class ChunkedRecordAccumulator extends RecordAccumulator {
      */
     private static final class NewBatchBuffer {
         final ChunkedByteBufferOutputStream stream;
-        final int firstAppendSize;
+        // The write limit of the batch the stream will back: batch.size, or the size of a batch holding only its
+        // first record if that is larger.
+        final int writeLimit;
 
-        NewBatchBuffer(ChunkedByteBufferOutputStream stream, int firstAppendSize) {
+        NewBatchBuffer(ChunkedByteBufferOutputStream stream, int writeLimit) {
             this.stream = stream;
-            this.firstAppendSize = firstAppendSize;
+            this.writeLimit = writeLimit;
         }
     }
 }

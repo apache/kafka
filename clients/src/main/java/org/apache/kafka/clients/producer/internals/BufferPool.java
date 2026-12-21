@@ -357,16 +357,17 @@ public class BufferPool {
      * Non-blocking variant of {@link #allocateChunks} for callers that must not wait, such as the accumulator
      * extending an open batch. Returns the chunks if the memory is available right away, and an empty list
      * otherwise, without reserving anything, joining {@link #waiters} or recording a wait time. Also returns
-     * an empty list once the pool is closed, and while any thread is queued for memory, so non-blocking
-     * callers never take memory ahead of a waiter.
+     * an empty list while any thread is queued for memory, so non-blocking callers never take memory ahead
+     * of a waiter.
      * <p>
      * A stream growing mid-write, which can take a partial grant, uses {@link #tryAllocateChunksUpTo} instead.
      *
      * @param totalSize minimum total bytes of capacity required across the returned chunks
      * @return list of {@code ceil(totalSize / poolableSize())} {@code ByteBuffer}s, each of capacity
-     *         {@code poolableSize()}, or an empty list if the memory is not available right now or the pool is closed
+     *         {@code poolableSize()}, or an empty list if the memory is not available right now
      * @throws IllegalArgumentException if {@code totalSize <= 0}, or if the request rounded up to
      *         whole chunks exceeds {@code totalMemory()}
+     * @throws KafkaException           if the pool is closed
      */
     public List<ByteBuffer> tryAllocateChunks(int totalSize) {
         int chunkSize = poolableSize();
@@ -377,6 +378,8 @@ public class BufferPool {
 
         lock.lock();
         try {
+            if (this.closed)
+                throw new KafkaException("Producer closed while allocating memory");
             if (!mayTakeMemoryWithoutWaiting())
                 return List.of();
             pooled = reserveChunksIfAvailable(numChunks, chunkSize, memoryRequired);

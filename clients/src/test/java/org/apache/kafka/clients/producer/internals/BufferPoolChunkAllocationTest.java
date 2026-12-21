@@ -200,18 +200,17 @@ public class BufferPoolChunkAllocationTest {
     }
 
     /**
-     * Once the pool is closed, {@link BufferPool#tryAllocateChunks} returns an empty list even with memory
-     * free, where {@link BufferPool#allocateChunks} throws. A chunked stream growing while its batch is drained
-     * or aborted on producer close relies on this to fall back to the heap.
+     * Once the pool is closed, {@link BufferPool#tryAllocateChunks} throws even with memory free, as
+     * {@link BufferPool#allocateChunks} does.
      */
     @Test
-    public void testTryAllocateChunksReturnsEmptyWhenClosed() throws Exception {
+    public void testTryAllocateChunksThrowsWhenClosed() throws Exception {
         int chunkSize = 64;
         long total = 4L * chunkSize;
         BufferPool p = pool(total, chunkSize);
         p.close();
 
-        assertEquals(List.of(), p.tryAllocateChunks(chunkSize));
+        assertThrows(KafkaException.class, () -> p.tryAllocateChunks(chunkSize));
         assertThrows(KafkaException.class, () -> p.allocateChunks(chunkSize, 0));
         assertEquals(total, p.availableMemory());
     }
