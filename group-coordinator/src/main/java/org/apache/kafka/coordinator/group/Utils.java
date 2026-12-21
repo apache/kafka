@@ -190,26 +190,6 @@ public class Utils {
     }
 
     /**
-     * Converts a ConsumerProtocolAssignment to a map of topic id and partition set.
-     *
-     * @param consumerProtocolAssignment The ConsumerProtocolAssignment.
-     * @param metadataImage              The Metadata image.
-     * @return The converted map.
-     */
-    public static Map<Uuid, Set<Integer>> toTopicPartitionMap(
-        ConsumerProtocolAssignment consumerProtocolAssignment,
-        CoordinatorMetadataImage metadataImage
-    ) {
-        Map<Uuid, Set<Integer>> topicPartitionMap = new HashMap<>();
-        consumerProtocolAssignment.assignedPartitions().forEach(topicPartition -> {
-            metadataImage.topicMetadata(topicPartition.topic()).ifPresent(topicMetadata -> {
-                topicPartitionMap.put(topicMetadata.id(), new HashSet<>(topicPartition.partitions()));
-            });
-        });
-        return topicPartitionMap;
-    }
-
-    /**
      * Converts a ConsumerProtocolSubscription.TopicPartitionCollection to a list of ConsumerGroupHeartbeatRequestData.TopicPartitions.
      *
      * @param topicPartitionCollection The TopicPartitionCollection to convert.

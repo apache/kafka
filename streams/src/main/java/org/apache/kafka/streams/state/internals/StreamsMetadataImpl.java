@@ -44,35 +44,16 @@ public class StreamsMetadataImpl implements StreamsMetadata {
 
     private final Set<TopicPartition> standbyTopicPartitions;
 
-    private final String topologyName;
-
     public StreamsMetadataImpl(final HostInfo hostInfo,
                                final Set<String> stateStoreNames,
                                final Set<TopicPartition> topicPartitions,
                                final Set<String> standbyStoreNames,
                                final Set<TopicPartition> standbyTopicPartitions) {
-        this(
-            hostInfo,
-            stateStoreNames,
-            topicPartitions,
-            standbyStoreNames,
-            standbyTopicPartitions,
-            null
-        );
-    }
-
-    public StreamsMetadataImpl(final HostInfo hostInfo,
-                               final Set<String> stateStoreNames,
-                               final Set<TopicPartition> topicPartitions,
-                               final Set<String> standbyStoreNames,
-                               final Set<TopicPartition> standbyTopicPartitions,
-                               final String topologyName) {
         this.hostInfo = hostInfo;
         this.stateStoreNames = Collections.unmodifiableSet(stateStoreNames);
         this.topicPartitions = Collections.unmodifiableSet(topicPartitions);
         this.standbyTopicPartitions = Collections.unmodifiableSet(standbyTopicPartitions);
         this.standbyStateStoreNames = Collections.unmodifiableSet(standbyStoreNames);
-        this.topologyName = topologyName;
     }
 
     /**
@@ -137,10 +118,6 @@ public class StreamsMetadataImpl implements StreamsMetadata {
         return hostInfo.port();
     }
 
-    public String topologyName() {
-        return topologyName;
-    }
-
     @Override
     public boolean equals(final Object o) {
         if (this == o) {
@@ -155,8 +132,7 @@ public class StreamsMetadataImpl implements StreamsMetadata {
             && Objects.equals(stateStoreNames, that.stateStoreNames)
             && Objects.equals(topicPartitions, that.topicPartitions)
             && Objects.equals(standbyStateStoreNames, that.standbyStateStoreNames)
-            && Objects.equals(standbyTopicPartitions, that.standbyTopicPartitions)
-            && Objects.equals(topologyName, that.topologyName);
+            && Objects.equals(standbyTopicPartitions, that.standbyTopicPartitions);
     }
 
     @Override
@@ -166,19 +142,12 @@ public class StreamsMetadataImpl implements StreamsMetadata {
 
     @Override
     public String toString() {
-        final String str =
-            "StreamsMetadata {" +
+        return "StreamsMetadata {" +
                 "hostInfo=" + hostInfo +
                 ", stateStoreNames=" + stateStoreNames +
                 ", topicPartitions=" + topicPartitions +
                 ", standbyStateStoreNames=" + standbyStateStoreNames +
-                ", standbyTopicPartitions=" + standbyTopicPartitions;
-        if (topologyName == null) {
-            return str + '}';
-        } else {
-            return str +
-                ", topologyName=" + topologyName +
+                ", standbyTopicPartitions=" + standbyTopicPartitions +
                 '}';
-        }
     }
 }

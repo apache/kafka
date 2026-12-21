@@ -62,6 +62,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -95,13 +96,13 @@ import static org.apache.kafka.common.utils.Utils.intersection;
 import static org.apache.kafka.common.utils.Utils.mkEntry;
 import static org.apache.kafka.common.utils.Utils.mkMap;
 import static org.apache.kafka.common.utils.Utils.union;
-import static org.apache.kafka.streams.processor.internals.TopologyMetadata.UNNAMED_TOPOLOGY;
 import static org.apache.kafka.test.StreamsTestUtils.TaskBuilder.standbyTask;
 import static org.apache.kafka.test.StreamsTestUtils.TaskBuilder.statefulTask;
 import static org.apache.kafka.test.StreamsTestUtils.TaskBuilder.statelessTask;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -116,6 +117,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -421,11 +423,50 @@ public class TaskManagerTest {
         final TasksRegistry tasks = mock(TasksRegistry.class);
         final TaskManager taskManager = setUpTaskManager(ProcessingMode.AT_LEAST_ONCE, tasks);
         when(tasks.activeInitializedTasks()).thenReturn(Set.of(activeTask1, activeTask2));
+        final Set<TopicPartition> excludedPartitions = Set.of(t1p0);
 
-        taskManager.resumePollingForPartitionsWithAvailableSpace();
+        taskManager.resumePollingForPartitionsWithAvailableSpace(excludedPartitions);
 
-        verify(activeTask1).resumePollingForPartitionsWithAvailableSpace();
-        verify(activeTask2).resumePollingForPartitionsWithAvailableSpace();
+        verify(activeTask1).resumePollingForPartitionsWithAvailableSpace(excludedPartitions);
+        verify(activeTask2).resumePollingForPartitionsWithAvailableSpace(excludedPartitions);
+    }
+
+    @Test
+    public void shouldReturnInputPartitionsOfActiveInitializedTasks() {
+        final StreamTask activeTask1 = statefulTask(taskId00, taskId00ChangelogPartitions)
+            .inState(State.RUNNING)
+            .withInputPartitions(taskId00Partitions).build();
+        final StreamTask activeTask2 = statefulTask(taskId01, taskId01ChangelogPartitions)
+            .inState(State.RUNNING)
+            .withInputPartitions(taskId01Partitions).build();
+        final TasksRegistry tasks = mock(TasksRegistry.class);
+        final TaskManager taskManager = setUpTaskManager(ProcessingMode.AT_LEAST_ONCE, tasks);
+        when(tasks.activeInitializedTasks()).thenReturn(Set.of(activeTask1, activeTask2));
+
+        final Set<TopicPartition> expected = new HashSet<>(taskId00Partitions);
+        expected.addAll(taskId01Partitions);
+        assertEquals(expected, taskManager.activeInitializedInputPartitions());
+    }
+
+    @Test
+    public void shouldReturnEmptyPartitionsBlockingProcessingOfAllActiveInitializedTasks() {
+        final StreamTask activeTask1 = statefulTask(taskId00, taskId00ChangelogPartitions)
+            .inState(State.RUNNING)
+            .withInputPartitions(taskId00Partitions).build();
+        final StreamTask activeTask2 = statefulTask(taskId01, taskId01ChangelogPartitions)
+            .inState(State.RUNNING)
+            .withInputPartitions(taskId01Partitions).build();
+        final StreamTask activeTask3 = statefulTask(taskId02, taskId02ChangelogPartitions)
+            .inState(State.RUNNING)
+            .withInputPartitions(taskId02Partitions).build();
+        final TasksRegistry tasks = mock(TasksRegistry.class);
+        final TaskManager taskManager = setUpTaskManager(ProcessingMode.AT_LEAST_ONCE, tasks);
+        when(tasks.activeInitializedTasks()).thenReturn(Set.of(activeTask1, activeTask2, activeTask3));
+        when(activeTask1.emptyPartitionsBlockingProcessing()).thenReturn(Set.of(t1p0));
+        when(activeTask2.emptyPartitionsBlockingProcessing()).thenReturn(Set.of(t1p1));
+        when(activeTask3.emptyPartitionsBlockingProcessing()).thenReturn(Set.of());
+
+        assertEquals(Set.of(t1p0, t1p1), taskManager.emptyPartitionsBlockingProcessing());
     }
 
     @Test
@@ -1189,6 +1230,248 @@ public class TaskManagerTest {
         );
         verify(activeTaskToClose).closeClean();
         verify(standbyTaskCreator).createTasks(Collections.emptyMap());
+    }
+
+    @Test
+    public void shouldTransferPendingOffsetResetsBeforeInitializingReplacementTask() {
+        final Set<TopicPartition> previousPartitions = Set.of(t1p0, t2p0);
+        final TopicPartition newlyAssignedPartition = new TopicPartition("topic3", 0);
+        final Set<TopicPartition> newPartitions = Set.of(t1p0, newlyAssignedPartition);
+        final StreamTask taskWithPendingReset = statelessTask(taskId00)
+            .withInputPartitions(previousPartitions)
+            .inState(State.CREATED)
+            .build();
+        when(taskWithPendingReset.partitionsForOffsetReset()).thenReturn(previousPartitions);
+
+        final StreamTask taskWithoutPendingReset = statelessTask(taskId01)
+            .withInputPartitions(taskId01Partitions)
+            .inState(State.CREATED)
+            .build();
+
+        final Tasks tasks = new Tasks(new LogContext());
+        tasks.addPendingTasksToInit(Set.of(taskWithPendingReset, taskWithoutPendingReset));
+        taskManager = setUpTaskManager(ProcessingMode.AT_LEAST_ONCE, tasks);
+
+        final StreamTask replacementTaskWithPendingReset = statelessTask(taskId00)
+            .withInputPartitions(newPartitions)
+            .inState(State.CREATED)
+            .build();
+        final StreamTask replacementTaskWithoutPendingReset = statelessTask(taskId01)
+            .withInputPartitions(taskId01Partitions)
+            .inState(State.CREATED)
+            .build();
+
+        final Map<TaskId, Set<TopicPartition>> assignment = Map.of(
+            taskId00, newPartitions,
+            taskId01, taskId01Partitions
+        );
+        when(activeTaskCreator.createTasks(consumer, assignment))
+            .thenReturn(
+                List.of(replacementTaskWithPendingReset, replacementTaskWithoutPendingReset)
+            );
+
+        taskManager.handleAssignment(assignment, emptyMap());
+        assertEquals(
+            Set.of(t1p0),
+            taskManager.pendingOffsetsResets().get(taskId00)
+        );
+
+        assertTrue(taskManager.checkStateUpdater(time.milliseconds(), noOpResetter));
+        assertNull(taskManager.pendingOffsetsResets().get(taskId00));
+        verify(taskWithPendingReset).closeClean();
+        final InOrder order = inOrder(replacementTaskWithPendingReset, stateUpdater);
+        // Neither a removed input nor a newly assigned input inherits the reset obligation.
+        order.verify(replacementTaskWithPendingReset).addPartitionsForOffsetReset(taskId00Partitions);
+        order.verify(replacementTaskWithPendingReset).initializeIfNeeded();
+        order.verify(stateUpdater).add(replacementTaskWithPendingReset);
+        verify(replacementTaskWithoutPendingReset, never()).addPartitionsForOffsetReset(any());
+        verify(stateUpdater).add(replacementTaskWithoutPendingReset);
+    }
+
+    @Test
+    public void shouldPreservePendingOffsetResetsAcrossAssignmentsBeforeInitialization() {
+        setUpTaskManagerWithPendingOffsetReset(ProcessingMode.EXACTLY_ONCE_V2);
+        final StreamTask replacementTaskBeforeInitialization = statelessTask(taskId00)
+            .withInputPartitions(taskId00Partitions)
+            .inState(State.CREATED)
+            .build();
+        final StreamTask replacementTaskWithPendingReset = statelessTask(taskId00)
+            .withInputPartitions(taskId00Partitions)
+            .inState(State.CREATED)
+            .build();
+        when(activeTaskCreator.createTasks(consumer, taskId00Assignment))
+            .thenReturn(
+                List.of(replacementTaskBeforeInitialization), List.of(replacementTaskWithPendingReset)
+            );
+
+        taskManager.handleAssignment(taskId00Assignment, emptyMap());
+        assertEquals(
+            Set.of(t1p0),
+            taskManager.pendingOffsetsResets().get(taskId00)
+        );
+
+        taskManager.handleAssignment(taskId00Assignment, emptyMap());
+        assertEquals(
+            Set.of(t1p0),
+            taskManager.pendingOffsetsResets().get(taskId00)
+        );
+        assertTrue(taskManager.checkStateUpdater(time.milliseconds(), noOpResetter));
+        assertNull(taskManager.pendingOffsetsResets().get(taskId00));
+
+        verify(replacementTaskBeforeInitialization).closeClean();
+        verify(replacementTaskBeforeInitialization, never()).addPartitionsForOffsetReset(any());
+        verify(replacementTaskBeforeInitialization, never()).initializeIfNeeded();
+        final InOrder order = inOrder(replacementTaskWithPendingReset, stateUpdater);
+        order.verify(replacementTaskWithPendingReset).addPartitionsForOffsetReset(taskId00Partitions);
+        order.verify(replacementTaskWithPendingReset).initializeIfNeeded();
+        order.verify(stateUpdater).add(replacementTaskWithPendingReset);
+    }
+
+    @ParameterizedTest(name = "lockException={0}")
+    @ValueSource(booleans = {true, false})
+    public void shouldTransferPendingOffsetResetsOnlyOnceWhenInitializationIsRetried(final boolean lockException) {
+        setUpTaskManagerWithPendingOffsetReset(ProcessingMode.EXACTLY_ONCE_V2);
+        final StreamTask replacementTaskWithPendingReset = statelessTask(taskId00)
+            .withInputPartitions(taskId00Partitions)
+            .inState(State.CREATED)
+            .build();
+        when(activeTaskCreator.createTasks(consumer, taskId00Assignment))
+            .thenReturn(
+                List.of(replacementTaskWithPendingReset)
+            );
+        final RuntimeException exception = lockException ? new LockException("locked") : new TimeoutException("timeout");
+        doThrow(exception).doNothing().when(replacementTaskWithPendingReset).initializeIfNeeded();
+
+        taskManager.handleAssignment(taskId00Assignment, emptyMap());
+        assertEquals(
+            Set.of(t1p0),
+            taskManager.pendingOffsetsResets().get(taskId00)
+        );
+        assertFalse(taskManager.checkStateUpdater(time.milliseconds(), noOpResetter));
+        assertNull(taskManager.pendingOffsetsResets().get(taskId00));
+        verify(stateUpdater, never()).add(replacementTaskWithPendingReset);
+        time.sleep(5000);
+        assertTrue(taskManager.checkStateUpdater(time.milliseconds(), noOpResetter));
+        assertNull(taskManager.pendingOffsetsResets().get(taskId00));
+
+        final InOrder order = inOrder(replacementTaskWithPendingReset, stateUpdater);
+        order.verify(replacementTaskWithPendingReset).addPartitionsForOffsetReset(taskId00Partitions);
+        order.verify(replacementTaskWithPendingReset, times(2)).initializeIfNeeded();
+        order.verify(stateUpdater).add(replacementTaskWithPendingReset);
+        // The task owns the obligation after the first attempt; the manager must not deliver it again.
+        verify(replacementTaskWithPendingReset).addPartitionsForOffsetReset(any());
+    }
+
+    @Test
+    public void shouldDiscardPendingOffsetResetsWhenTaskIsRemovedFromAssignment() {
+        setUpTaskManagerWithPendingOffsetReset(ProcessingMode.EXACTLY_ONCE_V2);
+        final StreamTask replacementTaskBeforeInitialization = statelessTask(taskId00)
+            .withInputPartitions(taskId00Partitions)
+            .inState(State.CREATED)
+            .build();
+        final StreamTask reassignedTaskWithoutPendingReset = statelessTask(taskId00)
+            .withInputPartitions(taskId00Partitions)
+            .inState(State.CREATED)
+            .build();
+        when(activeTaskCreator.createTasks(consumer, taskId00Assignment))
+            .thenReturn(
+                List.of(replacementTaskBeforeInitialization), 
+                List.of(reassignedTaskWithoutPendingReset)
+            );
+
+        taskManager.handleAssignment(taskId00Assignment, emptyMap());
+        assertEquals(
+            Set.of(t1p0),
+            taskManager.pendingOffsetsResets().get(taskId00)
+        );
+        taskManager.handleAssignment(emptyMap(), emptyMap());
+        assertNull(taskManager.pendingOffsetsResets().get(taskId00));
+        
+        // Reacquiring the same task must not resurrect an obligation from the previous ownership.
+        taskManager.handleAssignment(taskId00Assignment, emptyMap());
+        assertNull(taskManager.pendingOffsetsResets().get(taskId00));
+        assertTrue(taskManager.checkStateUpdater(time.milliseconds(), noOpResetter));
+        assertNull(taskManager.pendingOffsetsResets().get(taskId00));
+
+        verify(replacementTaskBeforeInitialization).closeClean();
+        verify(reassignedTaskWithoutPendingReset, never()).addPartitionsForOffsetReset(any());
+        verify(stateUpdater).add(reassignedTaskWithoutPendingReset);
+    }
+
+    @Test
+    public void shouldDiscardPendingOffsetResetsWhenTaskBecomesStandby() {
+        setUpTaskManagerWithPendingOffsetReset(ProcessingMode.EXACTLY_ONCE_V2);
+        final StreamTask replacementTaskBeforeInitialization = statelessTask(taskId00)
+            .withInputPartitions(taskId00Partitions)
+            .inState(State.CREATED)
+            .build();
+        final StandbyTask standbyTask = standbyTask(taskId00, taskId00ChangelogPartitions)
+            .withInputPartitions(taskId00Partitions)
+            .inState(State.CREATED)
+            .build();
+        when(activeTaskCreator.createTasks(consumer, taskId00Assignment))
+            .thenReturn(
+                List.of(replacementTaskBeforeInitialization)
+            );
+
+        taskManager.handleAssignment(taskId00Assignment, emptyMap());
+        assertEquals(
+            Set.of(t1p0),
+            taskManager.pendingOffsetsResets().get(taskId00)
+        );
+        when(standbyTaskCreator.createTasks(taskId00Assignment)).thenReturn(List.of(standbyTask));
+        taskManager.handleAssignment(emptyMap(), taskId00Assignment);
+        assertNull(taskManager.pendingOffsetsResets().get(taskId00));
+        assertTrue(taskManager.checkStateUpdater(time.milliseconds(), noOpResetter));
+        assertNull(taskManager.pendingOffsetsResets().get(taskId00));
+
+        verify(replacementTaskBeforeInitialization).closeClean();
+        verify(standbyTask, never()).addPartitionsForOffsetReset(any());
+        verify(stateUpdater).add(standbyTask);
+    }
+
+    @ParameterizedTest
+    @EnumSource(ProcessingMode.class)
+    public void shouldDiscardPendingOffsetResetsWhenAllTasksAreLost(final ProcessingMode processingMode) {
+        setUpTaskManagerWithPendingOffsetReset(processingMode);
+        final StreamTask replacementTaskBeforeInitialization = statelessTask(taskId00)
+            .withInputPartitions(taskId00Partitions)
+            .inState(State.CREATED)
+            .build();
+        final StreamTask reassignedTaskWithoutPendingReset = statelessTask(taskId00)
+            .withInputPartitions(taskId00Partitions)
+            .inState(State.CREATED)
+            .build();
+        when(activeTaskCreator.createTasks(consumer, taskId00Assignment))
+            .thenReturn(
+                List.of(replacementTaskBeforeInitialization),
+                List.of(reassignedTaskWithoutPendingReset)
+            );
+
+        taskManager.handleAssignment(taskId00Assignment, emptyMap());
+        assertEquals(
+            Set.of(t1p0),
+            taskManager.pendingOffsetsResets().get(taskId00)
+        );
+        taskManager.handleLostAll();
+        assertNull(taskManager.pendingOffsetsResets().get(taskId00));
+        taskManager.handleAssignment(taskId00Assignment, emptyMap());
+        assertNull(taskManager.pendingOffsetsResets().get(taskId00));
+        assertTrue(taskManager.checkStateUpdater(time.milliseconds(), noOpResetter));
+        assertNull(taskManager.pendingOffsetsResets().get(taskId00));
+
+        verify(replacementTaskBeforeInitialization).closeClean();
+        verify(reassignedTaskWithoutPendingReset, never()).addPartitionsForOffsetReset(any());
+        verify(stateUpdater).add(reassignedTaskWithoutPendingReset);
+    }
+
+    private void setUpTaskManagerWithPendingOffsetReset(final ProcessingMode processingMode) {
+        final StreamTask taskWithPendingReset = statelessTask(taskId00)
+            .withInputPartitions(taskId00Partitions).inState(State.CREATED).build();
+        when(taskWithPendingReset.partitionsForOffsetReset()).thenReturn(taskId00Partitions);
+        final Tasks tasks = new Tasks(new LogContext());
+        tasks.addPendingTasksToInit(Set.of(taskWithPendingReset));
+        taskManager = setUpTaskManager(processingMode, tasks);
     }
 
     @Test
@@ -2072,23 +2355,17 @@ public class TaskManagerTest {
     }
 
     @Test
-    public void shouldReturnEmptyTaskOffsetSumSnapshotBeforeRefresh() {
-        final TasksRegistry tasks = mock(TasksRegistry.class);
-        final TaskManager taskManager = setUpTaskManager(ProcessingMode.AT_LEAST_ONCE, tasks);
-
-        assertTrue(taskManager.taskOffsetSumSnapshot().isEmpty());
-    }
-
-    @Test
     public void shouldNotPublishTaskOffsetSumSnapshotUnderClassicProtocol() {
         final TasksRegistry tasks = mock(TasksRegistry.class);
         final TaskManager taskManager = setUpTaskManager(ProcessingMode.AT_LEAST_ONCE, tasks);
+
+        when(stateUpdater.taskOffsetSumsSnapshot()).thenReturn(StreamsRebalanceData.TaskOffsetSums.EMPTY);
 
         taskManager.maybeUpdateTaskOffsetSumSnapshot();
 
         // the classic protocol reports offset sums through taskOffsetSums() instead, so the state directory is
         // never consulted for the snapshot
-        assertTrue(taskManager.taskOffsetSumSnapshot().isEmpty());
+        assertTrue(taskManager.taskOffsetSumsSnapshot().taskOffsetSum().isEmpty());
         verify(stateDirectory, never()).taskOffsetSums();
     }
 
@@ -2096,7 +2373,6 @@ public class TaskManagerTest {
     public void shouldPublishTaskOffsetSumSnapshotFromStateDirectoryExcludingRunningActiveTasks() {
         final StreamTask runningActiveTask = statefulTask(taskId00, taskId00ChangelogPartitions).inState(State.RUNNING).build();
         final StreamTask restoringActiveTask = statefulTask(taskId01, taskId01ChangelogPartitions).inState(State.RESTORING).build();
-        when(restoringActiveTask.changelogOffsets()).thenReturn(mkMap(mkEntry(t1p1changelog, 25L)));
         final StandbyTask standbyTask = standbyTask(taskId02, taskId02ChangelogPartitions).inState(State.RUNNING).build();
 
         final TasksRegistry tasks = mock(TasksRegistry.class);
@@ -2104,6 +2380,16 @@ public class TaskManagerTest {
         // running-active tasks are owned by the stream thread; restoring-active and standby tasks live in the state updater
         when(tasks.allInitializedTasksPerId()).thenReturn(mkMap(mkEntry(taskId00, runningActiveTask)));
         when(stateUpdater.tasks()).thenReturn(Set.of(restoringActiveTask, standbyTask));
+        when(stateUpdater.taskOffsetSumsSnapshot()).thenReturn(new StreamsRebalanceData.TaskOffsetSums(
+            Map.of(
+                new StreamsRebalanceData.TaskId("0", 1), 25L,
+                new StreamsRebalanceData.TaskId("0", 2), 35L
+            ),
+            Map.of(
+                new StreamsRebalanceData.TaskId("0", 1), 50L,
+                new StreamsRebalanceData.TaskId("0", 2), 60L
+            )
+        ));
         // StateDirectory holds sums for every stateful task with state on disk, including a dormant task (taskId03)
         // that is not currently assigned (not in allTasks()).
         when(stateDirectory.taskOffsetSums()).thenReturn(mkMap(
@@ -2115,15 +2401,21 @@ public class TaskManagerTest {
 
         taskManager.maybeUpdateTaskOffsetSumSnapshot();
 
-        // running-active taskId00 is omitted; restoring-active taskId01 reports its live sum (25L) rather than the
-        // stale 20L on disk; standby and dormant tasks are reported with their disk sums
+        // running-active taskId00 is omitted; the tasks in the state updater report the sums the state updater
+        // published rather than their sums on disk; the dormant task reports its sum on disk
         assertEquals(
-            Map.of(
-                new StreamsRebalanceData.TaskId("0", 1), 25L,
-                new StreamsRebalanceData.TaskId("0", 2), 30L,
-                new StreamsRebalanceData.TaskId("0", 3), 40L
+            new StreamsRebalanceData.TaskOffsetSums(
+                Map.of(
+                    new StreamsRebalanceData.TaskId("0", 1), 25L,
+                    new StreamsRebalanceData.TaskId("0", 2), 35L,
+                    new StreamsRebalanceData.TaskId("0", 3), 40L
+                ),
+                Map.of(
+                    new StreamsRebalanceData.TaskId("0", 1), 50L,
+                    new StreamsRebalanceData.TaskId("0", 2), 60L
+                )
             ),
-            taskManager.taskOffsetSumSnapshot());
+            taskManager.taskOffsetSumsSnapshot());
 
         // once restoration completes, taskId01 moves from the state updater to the stream thread, just like taskId00
         when(restoringActiveTask.state()).thenReturn(State.RUNNING);
@@ -2132,32 +2424,60 @@ public class TaskManagerTest {
             mkEntry(taskId01, restoringActiveTask)
         ));
         when(stateUpdater.tasks()).thenReturn(Set.of(standbyTask));
+        when(stateUpdater.taskOffsetSumsSnapshot()).thenReturn(new StreamsRebalanceData.TaskOffsetSums(
+            Map.of(new StreamsRebalanceData.TaskId("0", 2), 35L),
+            Map.of(new StreamsRebalanceData.TaskId("0", 2), 60L)
+        ));
 
         taskManager.maybeUpdateTaskOffsetSumSnapshot();
 
         // taskId01 is now dropped entirely, not merely left unrefreshed at its last restoring sum
         assertEquals(
-            Map.of(
-                new StreamsRebalanceData.TaskId("0", 2), 30L,
-                new StreamsRebalanceData.TaskId("0", 3), 40L
+            new StreamsRebalanceData.TaskOffsetSums(
+                Map.of(
+                    new StreamsRebalanceData.TaskId("0", 2), 35L,
+                    new StreamsRebalanceData.TaskId("0", 3), 40L
+                ),
+                Map.of(new StreamsRebalanceData.TaskId("0", 2), 60L)
             ),
-            taskManager.taskOffsetSumSnapshot());
+            taskManager.taskOffsetSumsSnapshot());
     }
 
     @Test
-    public void shouldPublishLiveOffsetsForOwnTasksInTaskOffsetSumSnapshot() {
-        final StandbyTask ownStandbyTask = standbyTask(taskId02, taskId02ChangelogPartitions).inState(State.RUNNING).build();
-        when(ownStandbyTask.changelogOffsets()).thenReturn(mkMap(mkEntry(t1p2changelog, 90L)));
+    public void shouldDropTheOffsetSumOfATaskTheStateUpdaterNoLongerReportsWithoutWaitingForTheStreamThread() {
+        final StreamTask restoringActiveTask = statefulTask(taskId01, taskId01ChangelogPartitions).inState(State.RESTORING).build();
 
         final TasksRegistry tasks = mock(TasksRegistry.class);
         final TaskManager taskManager = setUpTaskManager(ProcessingMode.AT_LEAST_ONCE, tasks, false, true);
         when(tasks.allInitializedTasksPerId()).thenReturn(Collections.emptyMap());
-        when(stateUpdater.tasks()).thenReturn(Set.of(ownStandbyTask));
+        when(stateUpdater.tasks()).thenReturn(Set.of(restoringActiveTask));
+        when(stateDirectory.taskOffsetSums()).thenReturn(mkMap(mkEntry(taskId01, 20L)));
+        taskManager.maybeUpdateTaskOffsetSumSnapshot();
+
+        // The state updater finished restoring the task and published a snapshot without it, while the stream thread
+        // has not refreshed its own snapshot since.
+        when(stateUpdater.taskOffsetSumsSnapshot()).thenReturn(StreamsRebalanceData.TaskOffsetSums.EMPTY);
+
+        assertEquals(Map.of(), taskManager.taskOffsetSumsSnapshot().taskOffsetSum(),
+            "the offset sum of a task the state updater no longer reports must not come from the stream thread's snapshot");
+    }
+
+    @Test
+    public void shouldPublishLiveOffsetsForOwnTasksInTaskOffsetSumSnapshot() {
+        final StreamTask ownSuspendedTask = statefulTask(taskId02, taskId02ChangelogPartitions).inState(State.SUSPENDED).build();
+        when(ownSuspendedTask.changelogOffsets()).thenReturn(mkMap(mkEntry(t1p2changelog, 90L)));
+
+        final TasksRegistry tasks = mock(TasksRegistry.class);
+        final TaskManager taskManager = setUpTaskManager(ProcessingMode.AT_LEAST_ONCE, tasks, false, true);
+        when(tasks.allInitializedTasksPerId()).thenReturn(mkMap(mkEntry(taskId02, ownSuspendedTask)));
+        when(stateUpdater.tasks()).thenReturn(Set.of());
         // the shared sums only cover what is recoverable from disk, so they can trail an open task's in-memory stores
         when(stateDirectory.taskOffsetSums()).thenReturn(mkMap(
             mkEntry(taskId02, 30L),
             mkEntry(taskId03, 40L)
         ));
+
+        when(stateUpdater.taskOffsetSumsSnapshot()).thenReturn(StreamsRebalanceData.TaskOffsetSums.EMPTY);
 
         taskManager.maybeUpdateTaskOffsetSumSnapshot();
 
@@ -2167,7 +2487,34 @@ public class TaskManagerTest {
                 new StreamsRebalanceData.TaskId("0", 2), 90L,
                 new StreamsRebalanceData.TaskId("0", 3), 40L
             ),
-            taskManager.taskOffsetSumSnapshot());
+            taskManager.taskOffsetSumsSnapshot().taskOffsetSum());
+    }
+
+    @Test
+    public void shouldTakeTheOffsetSumsAndTheEndOffsetSumsFromOneStateUpdaterSnapshot() {
+        final StreamTask restoringActiveTask = statefulTask(taskId01, taskId01ChangelogPartitions).inState(State.RESTORING).build();
+
+        final TasksRegistry tasks = mock(TasksRegistry.class);
+        final TaskManager taskManager = setUpTaskManager(ProcessingMode.AT_LEAST_ONCE, tasks, false, true);
+        when(tasks.allInitializedTasksPerId()).thenReturn(Collections.emptyMap());
+        when(stateUpdater.tasks()).thenReturn(Set.of(restoringActiveTask));
+        when(stateDirectory.taskOffsetSums()).thenReturn(mkMap(mkEntry(taskId03, 40L)));
+        taskManager.maybeUpdateTaskOffsetSumSnapshot();
+
+        // The state updater publishes a snapshot while restoring the task, and the next one after it restored the task.
+        final StreamsRebalanceData.TaskId restoringTaskId = new StreamsRebalanceData.TaskId("0", 1);
+        when(stateUpdater.taskOffsetSumsSnapshot()).thenReturn(
+            new StreamsRebalanceData.TaskOffsetSums(Map.of(restoringTaskId, 20L), Map.of(restoringTaskId, 100L)),
+            StreamsRebalanceData.TaskOffsetSums.EMPTY
+        );
+
+        assertEquals(
+            new StreamsRebalanceData.TaskOffsetSums(
+                Map.of(restoringTaskId, 20L, new StreamsRebalanceData.TaskId("0", 3), 40L),
+                Map.of(restoringTaskId, 100L)
+            ),
+            taskManager.taskOffsetSumsSnapshot(),
+            "the offset sums and the end-offset sums must come from the same state updater snapshot");
     }
 
     @Test
@@ -2370,8 +2717,8 @@ public class TaskManagerTest {
         when(tasks.allInitializedTaskIds()).thenReturn(Set.of(taskId00, taskId01));
 
         final ArrayList<TaskDirectory> taskFolders = new ArrayList<>(2);
-        taskFolders.add(new TaskDirectory(testFolder.resolve(taskId00.toString()).toFile(), null));
-        taskFolders.add(new TaskDirectory(testFolder.resolve(taskId01.toString()).toFile(), null));
+        taskFolders.add(new TaskDirectory(testFolder.resolve(taskId00.toString()).toFile()));
+        taskFolders.add(new TaskDirectory(testFolder.resolve(taskId01.toString()).toFile()));
 
         when(stateDirectory.listNonEmptyTaskDirectories())
             .thenReturn(taskFolders)
@@ -2659,6 +3006,145 @@ public class TaskManagerTest {
         verify(corruptedActive).postCommit(true);
         verify(corruptedActive).addPartitionsForOffsetReset(taskId00Partitions);
         verify(consumer, never()).commitSync(emptyMap());
+        verify(uncorruptedActive, never()).closeDirty();
+        verify(uncorruptedActive, never()).addPartitionsForOffsetReset(any());
+    }
+
+    @Test
+    public void shouldCloseAndReviveUncommittedTasksOnCorruptedActiveTaskDuringRebalanceWithEOS() {
+        final StreamTask corruptedActive = statefulTask(taskId00, taskId00ChangelogPartitions)
+            .withInputPartitions(taskId00Partitions)
+            .inState(State.RESTORING)
+            .build();
+        final StreamTask uncorruptedActive = statelessTask(taskId01)
+            .withInputPartitions(taskId01Partitions)
+            .inState(State.RUNNING)
+            .build();
+
+        final TasksRegistry tasks = mock(TasksRegistry.class);
+        when(tasks.initializedTask(taskId00)).thenReturn(corruptedActive);
+        when(tasks.allInitializedTasksPerId()).thenReturn(mkMap(
+            mkEntry(taskId00, corruptedActive),
+            mkEntry(taskId01, uncorruptedActive)
+        ));
+        when(tasks.activeInitializedTaskIds()).thenReturn(Set.of(taskId00, taskId01));
+        when(uncorruptedActive.commitNeeded()).thenReturn(true);
+        when(consumer.assignment()).thenReturn(union(HashSet::new, taskId00Partitions, taskId01Partitions));
+
+        final TaskManager taskManager = setUpTaskManager(ProcessingMode.EXACTLY_ONCE_V2, tasks);
+        taskManager.handleRebalanceStart(singleton(topic1));
+
+        assertTrue(taskManager.handleCorruption(singleton(taskId00)));
+
+        verify(uncorruptedActive, never()).prepareCommit(true);
+        verify(uncorruptedActive, never()).postCommit(anyBoolean());
+        verify(uncorruptedActive, never()).markChangelogAsCorrupted(any());
+        verify(uncorruptedActive).closeDirty();
+        verify(uncorruptedActive).addPartitionsForOffsetReset(taskId01Partitions);
+        verify(uncorruptedActive).revive();
+        verify(tasks).removeTask(uncorruptedActive);
+        verify(tasks).addPendingTasksToInit(Set.of(uncorruptedActive));
+        verify(corruptedActive).closeDirty();
+        verify(corruptedActive).addPartitionsForOffsetReset(taskId00Partitions);
+        verify(activeTaskCreator, never()).streamsProducer();
+    }
+
+    @Test
+    public void shouldNotCloseAndReviveTasksThatDoNotNeedCommitOnCorruptedActiveTaskDuringRebalanceWithEOS() {
+        final StreamTask corruptedActive = statefulTask(taskId00, taskId00ChangelogPartitions)
+            .withInputPartitions(taskId00Partitions)
+            .inState(State.RESTORING)
+            .build();
+        final StreamTask uncorruptedActive = statelessTask(taskId01)
+            .withInputPartitions(taskId01Partitions)
+            .inState(State.RUNNING)
+            .build();
+
+        final TasksRegistry tasks = mock(TasksRegistry.class);
+        when(tasks.initializedTask(taskId00)).thenReturn(corruptedActive);
+        when(tasks.allInitializedTasksPerId()).thenReturn(mkMap(
+            mkEntry(taskId00, corruptedActive),
+            mkEntry(taskId01, uncorruptedActive)
+        ));
+        when(tasks.activeInitializedTaskIds()).thenReturn(Set.of(taskId00, taskId01));
+        when(uncorruptedActive.commitNeeded()).thenReturn(false);
+        when(consumer.assignment()).thenReturn(union(HashSet::new, taskId00Partitions, taskId01Partitions));
+
+        final TaskManager taskManager = setUpTaskManager(ProcessingMode.EXACTLY_ONCE_V2, tasks);
+        taskManager.handleRebalanceStart(singleton(topic1));
+
+        taskManager.handleCorruption(singleton(taskId00));
+
+        verify(uncorruptedActive, never()).closeDirty();
+        verify(uncorruptedActive, never()).addPartitionsForOffsetReset(any());
+        verify(corruptedActive).closeDirty();
+        verify(corruptedActive).addPartitionsForOffsetReset(taskId00Partitions);
+    }
+
+    @Test
+    public void shouldNotCloseAndReviveUncommittedTasksOnCorruptedStandbyTaskOnlyDuringRebalanceWithEOS() {
+        final StandbyTask corruptedStandby = standbyTask(taskId00, taskId00ChangelogPartitions)
+            .withInputPartitions(taskId00Partitions)
+            .inState(State.RUNNING)
+            .build();
+        final StreamTask uncorruptedActive = statefulTask(taskId01, taskId01ChangelogPartitions)
+            .withInputPartitions(taskId01Partitions)
+            .inState(State.RUNNING)
+            .build();
+
+        final TasksRegistry tasks = mock(TasksRegistry.class);
+        when(tasks.initializedTask(taskId00)).thenReturn(corruptedStandby);
+        when(tasks.allInitializedTasksPerId()).thenReturn(mkMap(
+            mkEntry(taskId00, corruptedStandby),
+            mkEntry(taskId01, uncorruptedActive)
+        ));
+        when(tasks.activeInitializedTaskIds()).thenReturn(Set.of(taskId01));
+        lenient().when(uncorruptedActive.commitNeeded()).thenReturn(true);
+
+        final TaskManager taskManager = setUpTaskManager(ProcessingMode.EXACTLY_ONCE_V2, tasks);
+        taskManager.handleRebalanceStart(singleton(topic1));
+
+        assertFalse(taskManager.handleCorruption(singleton(taskId00)));
+
+        verify(corruptedStandby).closeDirty();
+        verify(corruptedStandby).revive();
+        verify(uncorruptedActive, never()).prepareCommit(anyBoolean());
+        verify(uncorruptedActive, never()).closeDirty();
+        verify(uncorruptedActive, never()).addPartitionsForOffsetReset(any());
+    }
+
+    @Test
+    public void shouldNotCloseAndReviveUncorruptedStandbyTasksOnCorruptedActiveTaskDuringRebalanceWithEOS() {
+        final StreamTask corruptedActive = statefulTask(taskId00, taskId00ChangelogPartitions)
+            .withInputPartitions(taskId00Partitions)
+            .inState(State.RESTORING)
+            .build();
+        final StandbyTask uncorruptedStandby = standbyTask(taskId02, taskId02ChangelogPartitions)
+            .withInputPartitions(taskId02Partitions)
+            .inState(State.RUNNING)
+            .build();
+
+        final TasksRegistry tasks = mock(TasksRegistry.class);
+        when(tasks.initializedTask(taskId00)).thenReturn(corruptedActive);
+        when(tasks.allInitializedTasksPerId()).thenReturn(mkMap(
+            mkEntry(taskId00, corruptedActive),
+            mkEntry(taskId02, uncorruptedStandby)
+        ));
+        when(tasks.activeInitializedTaskIds()).thenReturn(Set.of(taskId00));
+        lenient().when(uncorruptedStandby.commitNeeded()).thenReturn(true);
+        when(consumer.assignment()).thenReturn(taskId00Partitions);
+
+        final TaskManager taskManager = setUpTaskManager(ProcessingMode.EXACTLY_ONCE_V2, tasks);
+        taskManager.handleRebalanceStart(singleton(topic1));
+
+        assertTrue(taskManager.handleCorruption(singleton(taskId00)));
+
+        verify(uncorruptedStandby, never()).prepareCommit(anyBoolean());
+        verify(uncorruptedStandby, never()).closeDirty();
+        verify(uncorruptedStandby, never()).revive();
+        verify(tasks, never()).removeTask(uncorruptedStandby);
+        verify(corruptedActive).closeDirty();
+        verify(corruptedActive).addPartitionsForOffsetReset(taskId00Partitions);
     }
 
     @Test
@@ -5166,34 +5652,6 @@ public class TaskManagerTest {
     }
 
     @Test
-    public void shouldListNotPausedTasks() {
-        final StreamTask task00 = statefulTask(taskId00, taskId00ChangelogPartitions)
-            .withInputPartitions(taskId00Partitions)
-            .inState(State.RUNNING)
-            .build();
-
-        final StreamTask task01 = statefulTask(taskId01, taskId01ChangelogPartitions)
-            .withInputPartitions(taskId01Partitions)
-            .inState(State.RUNNING)
-            .build();
-
-        final TasksRegistry tasks = mock(TasksRegistry.class);
-        when(tasks.allInitializedTasks()).thenReturn(Set.of(task00, task01));
-
-        final TaskManager taskManager = setUpTaskManager(ProcessingMode.AT_LEAST_ONCE, tasks);
-
-        when(stateUpdater.tasks()).thenReturn(Collections.emptySet());
-
-        assertEquals(2, taskManager.notPausedTasks().size());
-        assertTrue(taskManager.notPausedTasks().containsKey(taskId00));
-        assertTrue(taskManager.notPausedTasks().containsKey(taskId01));
-
-        topologyMetadata.pauseTopology(UNNAMED_TOPOLOGY);
-
-        assertEquals(0, taskManager.notPausedTasks().size());
-    }
-
-    @Test
     public void shouldCreateActiveTaskFromStartupStateStore() {
         final Tasks taskRegistry = new Tasks(new LogContext());
         final TaskManager taskManager = setUpTaskManager(ProcessingMode.AT_LEAST_ONCE, taskRegistry);
@@ -5286,7 +5744,7 @@ public class TaskManagerTest {
             if (Files.notExists(path)) {
                 Files.createDirectories(path);
             }
-            taskFolders.add(new TaskDirectory(path.toFile(), null));
+            taskFolders.add(new TaskDirectory(path.toFile()));
         }
         when(stateDirectory.listNonEmptyTaskDirectories()).thenReturn(taskFolders);
     }

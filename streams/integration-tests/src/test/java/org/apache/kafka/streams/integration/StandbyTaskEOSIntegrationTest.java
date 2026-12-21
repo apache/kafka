@@ -174,7 +174,7 @@ public class StandbyTaskEOSIntegrationTest {
         final Properties props = props(stateDirPath, transactionalStateStores);
 
         final StateDirectory stateDirectory = new StateDirectory(
-            new StreamsConfig(props), new MockTime(), true, false);
+            new StreamsConfig(props), new MockTime(), true);
 
         new OffsetCheckpoint(new File(stateDirectory.getOrCreateDirectoryForTask(taskId), ".checkpoint"))
             .write(Collections.singletonMap(new TopicPartition("unknown-topic", 0), 5L));

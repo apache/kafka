@@ -16,9 +16,7 @@
  */
 package org.apache.kafka.coordinator.group.modern.consumer;
 
-import org.apache.kafka.clients.consumer.ConsumerPartitionAssignor;
 import org.apache.kafka.clients.consumer.internals.ConsumerProtocol;
-import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.GroupNotEmptyException;
 import org.apache.kafka.common.errors.IllegalGenerationException;
@@ -26,10 +24,8 @@ import org.apache.kafka.common.errors.StaleMemberEpochException;
 import org.apache.kafka.common.errors.UnknownMemberIdException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.ConsumerGroupDescribeResponseData;
-import org.apache.kafka.common.message.JoinGroupRequestData;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.utils.MockTime;
-import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.annotation.ApiKeyVersionsSource;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorMetadataImage;
@@ -42,8 +38,6 @@ import org.apache.kafka.coordinator.group.GroupCoordinatorRecordHelpers;
 import org.apache.kafka.coordinator.group.OffsetAndMetadata;
 import org.apache.kafka.coordinator.group.OffsetExpirationCondition;
 import org.apache.kafka.coordinator.group.OffsetExpirationConditionImpl;
-import org.apache.kafka.coordinator.group.classic.ClassicGroup;
-import org.apache.kafka.coordinator.group.classic.ClassicGroupMember;
 import org.apache.kafka.coordinator.group.generated.ConsumerGroupMemberMetadataValue;
 import org.apache.kafka.coordinator.group.modern.Assignment;
 import org.apache.kafka.coordinator.group.modern.MemberState;
@@ -79,7 +73,6 @@ import static org.apache.kafka.coordinator.group.Utils.computeTopicHash;
 import static org.apache.kafka.coordinator.group.Utils.toAssignmentWithEpochs;
 import static org.apache.kafka.coordinator.group.api.assignor.SubscriptionType.HETEROGENEOUS;
 import static org.apache.kafka.coordinator.group.api.assignor.SubscriptionType.HOMOGENEOUS;
-import static org.apache.kafka.coordinator.group.classic.ClassicGroupState.STABLE;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1489,122 +1482,6 @@ public class ConsumerGroupTest {
         }
 
         assertEquals(expectedResult, consumerGroup.allMembersUseClassicProtocolExcept(removedMembers));
-    }
-
-    @Test
-    public void testFromClassicGroup() {
-        MockTime time = new MockTime();
-        LogContext logContext = new LogContext();
-        String groupId = "group-id";
-        String memberId = Uuid.randomUuid().toString();
-
-        Uuid fooTopicId = Uuid.randomUuid();
-        String fooTopicName = "foo";
-        Uuid barTopicId = Uuid.randomUuid();
-        String barTopicName = "bar";
-
-        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
-            .addTopic(fooTopicId, fooTopicName, 1)
-            .addTopic(barTopicId, barTopicName, 1)
-            .addRacks()
-            .buildCoordinatorMetadataImage();
-
-        ClassicGroup classicGroup = new ClassicGroup(
-            logContext,
-            groupId,
-            STABLE,
-            time,
-            10,
-            Optional.of(ConsumerProtocol.PROTOCOL_TYPE),
-            Optional.of("range"),
-            Optional.empty(),
-            Optional.of(time.milliseconds())
-        );
-
-        ClassicGroupMember member = new ClassicGroupMember(
-            memberId,
-            Optional.empty(),
-            "client-id",
-            "client-host",
-            5000,
-            500,
-            ConsumerProtocol.PROTOCOL_TYPE,
-            new JoinGroupRequestData.JoinGroupRequestProtocolCollection(List.of(
-                new JoinGroupRequestData.JoinGroupRequestProtocol()
-                    .setName("range")
-                    .setMetadata(Utils.toArray(ConsumerProtocol.serializeSubscription(new ConsumerPartitionAssignor.Subscription(
-                            Arrays.asList(fooTopicName, barTopicName),
-                            null,
-                            Arrays.asList(
-                                new TopicPartition(fooTopicName, 0),
-                                new TopicPartition(barTopicName, 0))))))
-            ).iterator()),
-            Utils.toArray(ConsumerProtocol.serializeAssignment(new ConsumerPartitionAssignor.Assignment(Arrays.asList(
-                new TopicPartition(fooTopicName, 0),
-                new TopicPartition(barTopicName, 0)
-            ))))
-        );
-        classicGroup.add(member);
-
-        ConsumerGroup consumerGroup = ConsumerGroup.fromClassicGroup(
-            logContext,
-            new SnapshotRegistry(logContext),
-            classicGroup,
-            new HashMap<>(),
-            metadataImage
-        );
-
-        ConsumerGroup expectedConsumerGroup = new ConsumerGroup(
-            new LogContext(), 
-            new SnapshotRegistry(logContext),
-            groupId
-        );
-        expectedConsumerGroup.setGroupEpoch(10);
-        expectedConsumerGroup.setTargetAssignmentMetadata(10, 0L);
-        expectedConsumerGroup.updateTargetAssignment(memberId, new Assignment(mkAssignment(
-            mkTopicAssignment(fooTopicId, 0)
-        )));
-        expectedConsumerGroup.setMetadataHash(computeGroupHash(Map.of(
-            fooTopicName, computeTopicHash(fooTopicName, metadataImage),
-            barTopicName, computeTopicHash(barTopicName, metadataImage)
-        )));
-        expectedConsumerGroup.updateMember(new ConsumerGroupMember.Builder(memberId)
-            .setMemberEpoch(classicGroup.generationId())
-            .setState(MemberState.STABLE)
-            .setPreviousMemberEpoch(classicGroup.generationId())
-            .setInstanceId(null)
-            .setRackId(null)
-            .setRebalanceTimeoutMs(member.rebalanceTimeoutMs())
-            .setClientId(member.clientId())
-            .setClientHost(member.clientHost())
-            .setSubscribedTopicNames(Arrays.asList(fooTopicName, barTopicName))
-            .setAssignedPartitions(toAssignmentWithEpochs(mkAssignment(
-                mkTopicAssignment(fooTopicId, 0),
-                mkTopicAssignment(barTopicId, 0)), classicGroup.generationId()))
-            .setClassicMemberMetadata(
-                new ConsumerGroupMemberMetadataValue.ClassicMemberMetadata()
-                    .setSessionTimeoutMs(member.sessionTimeoutMs())
-                    .setSupportedProtocols(List.of(
-                        new ConsumerGroupMemberMetadataValue.ClassicProtocol()
-                            .setName("range")
-                            .setMetadata(Utils.toArray(ConsumerProtocol.serializeSubscription(new ConsumerPartitionAssignor.Subscription(
-                                Arrays.asList(fooTopicName, barTopicName),
-                                null,
-                                Arrays.asList(
-                                    new TopicPartition(fooTopicName, 0),
-                                    new TopicPartition(barTopicName, 0)))))))))
-            .build());
-
-        assertEquals(expectedConsumerGroup.groupId(), consumerGroup.groupId());
-        assertEquals(expectedConsumerGroup.groupEpoch(), consumerGroup.groupEpoch());
-        assertEquals(expectedConsumerGroup.assignmentEpoch(), consumerGroup.assignmentEpoch());
-        assertEquals(expectedConsumerGroup.assignmentTimestamp(), consumerGroup.assignmentTimestamp());
-        assertEquals(expectedConsumerGroup.state(), consumerGroup.state());
-        assertEquals(
-            expectedConsumerGroup.preferredServerAssignor(List.of("uniform", "range")),
-            consumerGroup.preferredServerAssignor(List.of("uniform", "range"))
-        );
-        assertEquals(expectedConsumerGroup.members(), consumerGroup.members());
     }
 
     @Test

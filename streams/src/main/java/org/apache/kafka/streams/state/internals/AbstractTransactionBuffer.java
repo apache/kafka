@@ -214,7 +214,7 @@ abstract class AbstractTransactionBuffer<K extends Comparable<K>> implements Tra
     // -- Internal helpers (package-private for subclass use) --
 
     /**
-     * Constructs an iteratator over a *snapshot* of the current transaction buffer state.
+     * Constructs an iterator over a *snapshot* of the current transaction buffer state.
      * This ensures snapshot-isolation for interactive queries, and prevents iterators suddenly becoming invalid when
      * the stream thread clears the transaction buffer state on commit/rollback.
      */

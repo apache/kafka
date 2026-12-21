@@ -53,7 +53,11 @@ public interface TaskMetadata {
     Map<TopicPartition, Long> committedOffsets();
 
     /**
-     * End offsets of the source topic partitions of the task.
+     * End offsets of the source topic partitions of the task, as of the main consumer's latest fetch: the high
+     * watermark, or the last stable offset if the main consumer uses {@code isolation.level=read_committed}, which
+     * exactly-once processing sets. The end offset of a partition is {@code -1} until its first fetch.
+     * Like {@link #committedOffsets()}, the offsets are exclusive, so a task that has processed all records of a
+     * partition reports the same end offset and committed offset.
      *
      * @return map source topic partition to end offsets
      */

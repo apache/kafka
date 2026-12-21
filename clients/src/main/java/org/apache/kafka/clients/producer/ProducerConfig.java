@@ -163,7 +163,7 @@ public class ProducerConfig extends AbstractConfig {
                                                 + "we get <code>" + BATCH_SIZE_CONFIG + "</code> worth of records for a partition it will be sent immediately regardless of this "
                                                 + "setting, however if we have fewer than this many bytes accumulated for this partition we will 'linger' for the "
                                                 + "specified time waiting for more records to show up. This setting defaults to 5 (i.e. 5ms delay). Increasing <code>" + LINGER_MS_CONFIG + "=50</code>, "
-                                                + "for example, would have the effect of reducing the number of requests sent but would add up to 50ms of latency to records sent in the absence of load."
+                                                + "for example, would have the effect of reducing the number of requests sent but would add up to 50ms of latency to records sent in the absence of load. "
                                                 + "The default changed from 0 to 5 in Apache Kafka 4.0 as the efficiency gains from larger batches typically result in "
                                                 + "similar or lower producer latency despite the increased linger.";
 
@@ -415,6 +415,15 @@ public class ProducerConfig extends AbstractConfig {
     /** <code>metadata.cluster.check.enable</code> */
     public static final String METADATA_CLUSTER_CHECK_ENABLE_CONFIG = CommonClientConfigs.METADATA_CLUSTER_CHECK_ENABLE_CONFIG;
 
+    /** <code>client.framework.name</code> */
+    public static final String CLIENT_FRAMEWORK_NAME_CONFIG = CommonClientConfigs.CLIENT_FRAMEWORK_NAME_CONFIG;
+
+    /** <code>client.framework.version</code> */
+    public static final String CLIENT_FRAMEWORK_VERSION_CONFIG = CommonClientConfigs.CLIENT_FRAMEWORK_VERSION_CONFIG;
+
+    /** <code>client.framework.id</code> */
+    public static final String CLIENT_FRAMEWORK_ID_CONFIG = CommonClientConfigs.CLIENT_FRAMEWORK_ID_CONFIG;
+
     private static final AtomicInteger PRODUCER_CLIENT_ID_SEQUENCE = new AtomicInteger(1);
 
     static {
@@ -624,6 +633,21 @@ public class ProducerConfig extends AbstractConfig {
                                         true,
                                         Importance.LOW,
                                         CommonClientConfigs.METADATA_CLUSTER_CHECK_ENABLE_DOC)
+                                .define(CLIENT_FRAMEWORK_NAME_CONFIG,
+                                        Type.STRING,
+                                        null,
+                                        Importance.LOW,
+                                        CommonClientConfigs.CLIENT_FRAMEWORK_NAME_DOC)
+                                .define(CLIENT_FRAMEWORK_VERSION_CONFIG,
+                                        Type.STRING,
+                                        null,
+                                        Importance.LOW,
+                                        CommonClientConfigs.CLIENT_FRAMEWORK_VERSION_DOC)
+                                .define(CLIENT_FRAMEWORK_ID_CONFIG,
+                                        Type.STRING,
+                                        null,
+                                        Importance.LOW,
+                                        CommonClientConfigs.CLIENT_FRAMEWORK_ID_DOC)
                                 .define(CONFIG_PROVIDERS_CONFIG,
                                         Type.LIST,
                                         List.of(),
