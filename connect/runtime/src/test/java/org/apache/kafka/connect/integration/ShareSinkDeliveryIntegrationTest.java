@@ -41,6 +41,10 @@ import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.connect.connector.Task;
 import org.apache.kafka.connect.errors.ConnectException;
 import org.apache.kafka.connect.runtime.rest.entities.ConnectorStateInfo;
+import org.apache.kafka.connect.sink.Ack;
+import org.apache.kafka.connect.sink.AckType;
+import org.apache.kafka.connect.sink.ShareSinkTask;
+import org.apache.kafka.connect.sink.ShareSinkTaskContext;
 import org.apache.kafka.connect.sink.SinkConnector;
 import org.apache.kafka.connect.sink.SinkRecord;
 import org.apache.kafka.connect.sink.SynchronousShareSinkTask;
@@ -59,12 +63,14 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -284,10 +290,58 @@ public class ShareSinkDeliveryIntegrationTest {
         assertAuditCoverage(readAudit(), 1);
     }
 
-    private Map<String, String> connectorConfig(int tasks) {
+    @Test
+    void asynchronousVerdictsAcknowledgeEachInputOnceItsWriteCompletes() throws Exception {
+        startConnector(AsyncAuditShareSinkConnector.class, 1);
+        produceInputs(0, 5);
+        awaitCompletedInputs(5);
+
+        List<ConsumerRecord<byte[], byte[]>> audit = readAudit();
+        assertAuditCoverage(audit, 5);
+        auditOccurrences(audit).forEach((input, count) ->
+                assertEquals(1L, count, "Input was written more than once: " + input));
+        Set<String> accepted = IntStream.range(0, 5).mapToObj(offset -> input(offset) + "=" + AckType.ACCEPT)
+                .collect(Collectors.toSet());
+        waitForCondition(() -> Set.copyOf(control.committedVerdicts).equals(accepted), TIMEOUT_MS,
+                "Asynchronous verdicts were not reported as committed");
+    }
+
+    @Test
+    void heldAsynchronousVerdictKeepsItsRecordLeasedUntilStopReleasesIt() throws Exception {
+        control.holdVerdicts.set(true);
+        startConnector(AsyncAuditShareSinkConnector.class, 1);
+        produceInputs(0, 1);
+        String input = input(0);
+        waitForCondition(() -> control.writtenInputs.contains(input), TIMEOUT_MS,
+                "Asynchronous destination write did not complete");
+
+        long holdDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2L * LOCK_DURATION_MS);
+        while (System.nanoTime() < holdDeadline) {
+            assertTasksHealthy();
+            Thread.sleep(200);
+        }
+        assertEquals(List.of(input), List.copyOf(control.putInputs), "A record with a held verdict was delivered again");
+        assertTrue(control.committedVerdicts.isEmpty(), "A record with a held verdict was acknowledged");
+
+        connect.stopConnector(CONNECTOR_NAME);
+        connect.assertions().assertConnectorIsStopped(CONNECTOR_NAME, "Share sink did not stop");
+        waitForCondition(() -> control.committedVerdicts.contains(input + "=" + AckType.RELEASE), TIMEOUT_MS,
+                "Stopping did not release the record without a verdict");
+
+        control.holdVerdicts.set(false);
+        connect.resumeConnector(CONNECTOR_NAME);
+        connect.assertions().assertConnectorAndExactlyNumTasksAreRunning(
+                CONNECTOR_NAME, 1, "Share sink did not resume");
+        awaitCompletedInputs(1);
+        assertEquals(2L, auditOccurrences(readAudit()).get(input), "The released record was not written again");
+        waitForCondition(() -> control.committedVerdicts.contains(input + "=" + AckType.ACCEPT), TIMEOUT_MS,
+                "The redelivered record was not accepted");
+    }
+
+    private Map<String, String> connectorConfig(Class<? extends SinkConnector> connectorClass, int tasks) {
         Map<String, String> result = new HashMap<>();
         result.put("name", CONNECTOR_NAME);
-        result.put("connector.class", AuditShareSinkConnector.class.getName());
+        result.put("connector.class", connectorClass.getName());
         result.put("tasks.max", Integer.toString(tasks));
         result.put("topics", INPUT_TOPIC);
         result.put("consumer.type", "share");
@@ -307,9 +361,17 @@ public class ShareSinkDeliveryIntegrationTest {
     }
 
     private void startConnector(int tasks) throws InterruptedException {
-        connect.configureConnector(CONNECTOR_NAME, connectorConfig(tasks));
+        startConnector(AuditShareSinkConnector.class, tasks);
+    }
+
+    private void startConnector(Class<? extends SinkConnector> connectorClass, int tasks) throws InterruptedException {
+        connect.configureConnector(CONNECTOR_NAME, connectorConfig(connectorClass, tasks));
         connect.assertions().assertConnectorAndExactlyNumTasksAreRunning(
                 CONNECTOR_NAME, tasks, "Share sink tasks did not start");
+    }
+
+    private String input(int offset) {
+        return inputTopicId + ":0:" + offset;
     }
 
     private void produceInputs(int first, int count) {
@@ -406,6 +468,43 @@ public class ShareSinkDeliveryIntegrationTest {
         private final Map<String, String> firstInputByTask = new ConcurrentHashMap<>();
         private final CountDownLatch releasePuts = new CountDownLatch(1);
         private volatile CountDownLatch expectedArrivals = new CountDownLatch(0);
+        private final AtomicBoolean holdVerdicts = new AtomicBoolean();
+        private final List<String> putInputs = new CopyOnWriteArrayList<>();
+        private final Set<String> writtenInputs = ConcurrentHashMap.newKeySet();
+        private final List<String> committedVerdicts = new CopyOnWriteArrayList<>();
+    }
+
+    private static Control control(Map<String, String> props) {
+        Control control = CONTROLS.get(props.get(CONTROL_ID_CONFIG));
+        if (control == null) {
+            throw new ConnectException("Missing test fault controller");
+        }
+        return control;
+    }
+
+    private static KafkaProducer<String, String> auditProducer(Map<String, String> props) {
+        Map<String, Object> producerProps = new HashMap<>();
+        producerProps.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, props.get(AUDIT_BOOTSTRAP_CONFIG));
+        producerProps.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+        producerProps.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+        producerProps.put(ProducerConfig.ACKS_CONFIG, "all");
+        producerProps.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true");
+        producerProps.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, "5000");
+        producerProps.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, "5000");
+        producerProps.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, "10000");
+        return new KafkaProducer<>(producerProps);
+    }
+
+    private static ProducerRecord<String, String> auditRecord(String auditTopic, String input, SinkRecord record,
+                                                              String taskId, String attempt) {
+        ProducerRecord<String, String> audit = new ProducerRecord<>(auditTopic, input, record.value().toString());
+        audit.headers().add("task.id", taskId.getBytes(StandardCharsets.UTF_8));
+        audit.headers().add("put.attempt", attempt.getBytes(StandardCharsets.UTF_8));
+        return audit;
+    }
+
+    private static String identity(String topicId, SinkRecord record) {
+        return topicId + ":" + record.originalKafkaPartition() + ":" + record.originalKafkaOffset();
     }
 
     public static class AuditShareSinkConnector extends SinkConnector {
@@ -458,24 +557,12 @@ public class ShareSinkDeliveryIntegrationTest {
 
         @Override
         public void start(Map<String, String> props) {
-            control = CONTROLS.get(props.get(CONTROL_ID_CONFIG));
-            if (control == null) {
-                throw new ConnectException("Missing test fault controller");
-            }
+            control = control(props);
             taskId = props.get(TASK_ID_CONFIG);
             auditTopic = props.get(AUDIT_TOPIC_CONFIG);
             topicId = props.get(INPUT_TOPIC_ID_CONFIG);
             instance = UUID.randomUUID().toString();
-            Map<String, Object> producerProps = new HashMap<>();
-            producerProps.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, props.get(AUDIT_BOOTSTRAP_CONFIG));
-            producerProps.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
-            producerProps.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
-            producerProps.put(ProducerConfig.ACKS_CONFIG, "all");
-            producerProps.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true");
-            producerProps.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, "5000");
-            producerProps.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, "5000");
-            producerProps.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, "10000");
-            producer = new KafkaProducer<>(producerProps);
+            producer = auditProducer(props);
         }
 
         @Override
@@ -486,7 +573,7 @@ public class ShareSinkDeliveryIntegrationTest {
             control.activePuts.incrementAndGet();
             try {
                 if (control.blockPuts.get()) {
-                    String firstInput = identity(records.iterator().next());
+                    String firstInput = identity(topicId, records.iterator().next());
                     if (control.firstInputByTask.putIfAbsent(taskId, firstInput) == null) {
                         control.expectedArrivals.countDown();
                     }
@@ -496,13 +583,11 @@ public class ShareSinkDeliveryIntegrationTest {
                 }
                 String attempt = instance + ":" + putAttempt++;
                 for (SinkRecord record : records) {
-                    ProducerRecord<String, String> audit = new ProducerRecord<>(auditTopic, identity(record), record.value().toString());
-                    audit.headers().add("task.id", taskId.getBytes(StandardCharsets.UTF_8));
-                    audit.headers().add("put.attempt", attempt.getBytes(StandardCharsets.UTF_8));
-                    producer.send(audit).get(TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                    producer.send(auditRecord(auditTopic, identity(topicId, record), record, taskId, attempt))
+                            .get(TIMEOUT_MS, TimeUnit.MILLISECONDS);
                 }
                 if (control.failAfterWrite.compareAndSet(true, false)) {
-                    control.failedInput.set(identity(records.iterator().next()));
+                    control.failedInput.set(identity(topicId, records.iterator().next()));
                     throw new ConnectException("Injected fatal failure after durable destination write");
                 }
             } catch (InterruptedException e) {
@@ -515,8 +600,86 @@ public class ShareSinkDeliveryIntegrationTest {
             }
         }
 
-        private String identity(SinkRecord record) {
-            return topicId + ":" + record.originalKafkaPartition() + ":" + record.originalKafkaOffset();
+        @Override
+        public void stop() {
+            if (producer != null) {
+                producer.close(Duration.ofSeconds(5));
+            }
+        }
+
+        @Override
+        public String version() {
+            return "test";
+        }
+    }
+
+    public static class AsyncAuditShareSinkConnector extends AuditShareSinkConnector {
+        @Override
+        public Class<? extends Task> taskClass() {
+            return AsyncAuditShareSinkTask.class;
+        }
+    }
+
+    // Returns from put at once and reports each verdict after its producer callback, like a buffering sink.
+    public static class AsyncAuditShareSinkTask implements ShareSinkTask {
+        private final Map<SinkRecord, Ack> ready = new IdentityHashMap<>();
+        private ShareSinkTaskContext context;
+        private KafkaProducer<String, String> producer;
+        private Control control;
+        private String taskId;
+        private String auditTopic;
+        private String topicId;
+        private String instance;
+        private long putAttempt;
+
+        @Override
+        public void initialize(ShareSinkTaskContext context) {
+            this.context = context;
+        }
+
+        @Override
+        public void start(Map<String, String> props) {
+            control = control(props);
+            taskId = props.get(TASK_ID_CONFIG);
+            auditTopic = props.get(AUDIT_TOPIC_CONFIG);
+            topicId = props.get(INPUT_TOPIC_ID_CONFIG);
+            instance = UUID.randomUUID().toString();
+            producer = auditProducer(props);
+        }
+
+        @Override
+        public void put(Collection<SinkRecord> records) {
+            String attempt = instance + ":" + putAttempt++;
+            for (SinkRecord record : records) {
+                String input = identity(topicId, record);
+                control.putInputs.add(input);
+                producer.send(auditRecord(auditTopic, input, record, taskId, attempt), (metadata, error) -> {
+                    if (error == null) {
+                        control.writtenInputs.add(input);
+                    }
+                    synchronized (ready) {
+                        ready.put(record, error == null ? Ack.ACCEPT : Ack.RELEASE);
+                    }
+                    context.requestAcknowledgements();
+                });
+            }
+        }
+
+        @Override
+        public Map<SinkRecord, Ack> acknowledgements() {
+            if (control.holdVerdicts.get()) {
+                return Map.of();
+            }
+            synchronized (ready) {
+                Map<SinkRecord, Ack> verdicts = new IdentityHashMap<>(ready);
+                ready.clear();
+                return verdicts;
+            }
+        }
+
+        @Override
+        public void acknowledgementsCommitted(Map<SinkRecord, AckType> records) {
+            records.forEach((record, verdict) -> control.committedVerdicts.add(identity(topicId, record) + "=" + verdict));
         }
 
         @Override
