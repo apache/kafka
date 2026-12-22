@@ -271,6 +271,8 @@ public class SaslServerAuthenticator implements Authenticator {
             try {
                 netInBuffer.readFrom(transportLayer);
             } catch (InvalidReceiveException e) {
+                // The rest of this receive can't be read, so a readable channel would be selected again at once
+                transportLayer.removeInterestOps(SelectionKey.OP_READ);
                 throw new SaslAuthenticationException("Failing SASL authentication due to invalid receive size", e);
             }
             if (!netInBuffer.complete())
