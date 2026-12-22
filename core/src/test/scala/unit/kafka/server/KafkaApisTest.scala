@@ -1108,6 +1108,68 @@ class KafkaApisTest extends Logging {
   }
 
   @ParameterizedTest
+  @ApiKeyVersionsSource(apiKey = ApiKeys.METADATA, fromVersion = 12)
+  def testMetadataRequestIgnoresTopicWithNullNameAndZeroTopicId(version: Short): Unit = {
+    def unidentifiedTopic = new MetadataRequestData.MetadataRequestTopic().setName(null).setTopicId(Uuid.ZERO_UUID)
+    addTopicToMetadataCache("topic1", 1)
+
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    when(authorizer.authorize(any[RequestContext], any[util.List[Action]])).thenAnswer { invocation =>
+      val actions = invocation.getArgument(1, classOf[util.List[Action]])
+      util.Collections.nCopies(actions.size, AuthorizationResult.ALLOWED)
+    }
+
+    def handle(
+      topics: util.List[MetadataRequestData.MetadataRequestTopic],
+      authorizer: Option[Authorizer]
+    ): MetadataResponse = {
+      // Disable the auto topic creation, since the mocked AutoTopicCreationManager accepts a null topic name.
+      val metadataRequestData = new MetadataRequestData().setTopics(topics).setAllowAutoTopicCreation(false)
+      val request = buildRequest(new MetadataRequest(metadataRequestData, version))
+      val kafkaApis = createKafkaApis(authorizer = authorizer)
+      try {
+        val capturedResponse: ArgumentCaptor[AbstractResponse] = ArgumentCaptor.forClass(classOf[AbstractResponse])
+        kafkaApis.handle(request, RequestLocal.withThreadConfinedCaching)
+        verify(requestChannel).sendResponse(
+          ArgumentMatchers.eq(request),
+          capturedResponse.capture()
+        )
+        reset(requestChannel)
+        capturedResponse.getValue.asInstanceOf[MetadataResponse]
+      } finally {
+        kafkaApis.close()
+      }
+    }
+
+    // A null topic name fails the topic name validation without an authorizer,
+    // and it fails the creation of the resource pattern with an authorizer.
+    Seq(None, Some(authorizer)).foreach { authorizer =>
+      // A request with only the unidentified topic gets an empty topic list.
+      val emptyResponse = handle(util.List.of(unidentifiedTopic), authorizer)
+      assertEquals(Errors.NONE.code, emptyResponse.data.errorCode)
+      assertEquals(0, emptyResponse.data.topics.size)
+
+      // When the topics are looked up by name, the unidentified topic is ignored and the named topic is returned.
+      val byNameResponse = handle(util.List.of(
+        new MetadataRequestData.MetadataRequestTopic().setName("topic1"), unidentifiedTopic), authorizer)
+      assertEquals(Errors.NONE.code, byNameResponse.data.errorCode)
+      assertEquals(1, byNameResponse.data.topics.size)
+      val byNameTopic = byNameResponse.data.topics.iterator.next()
+      assertEquals("topic1", byNameTopic.name)
+      assertEquals(Errors.NONE.code, byNameTopic.errorCode)
+
+      // When the topics are looked up by topic ID, the unidentified topic is ignored as well.
+      val unknownTopicId = Uuid.randomUuid()
+      val byIdResponse = handle(util.List.of(
+        new MetadataRequestData.MetadataRequestTopic().setName(null).setTopicId(unknownTopicId), unidentifiedTopic), authorizer)
+      assertEquals(1, byIdResponse.data.topics.size)
+      val byIdTopic = byIdResponse.data.topics.iterator.next()
+      assertEquals(unknownTopicId, byIdTopic.topicId)
+      assertEquals(Errors.UNKNOWN_TOPIC_ID.code, byIdTopic.errorCode)
+    }
+  }
+
+  @ParameterizedTest
   @ApiKeyVersionsSource(apiKey = ApiKeys.OFFSET_COMMIT)
   def testHandleOffsetCommitRequest(version: Short): Unit = {
     val topicName = "foo"
@@ -2182,7 +2244,8 @@ class KafkaApisTest extends Logging {
             ))
           )
         )
-      )
+      ),
+      ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(4.toShort)
     ).build(4.toShort)
     val request = buildRequest(addPartitionsToTxnRequest)
 
@@ -2250,7 +2313,7 @@ class KafkaApisTest extends Logging {
                     .setName(tp.topic)
                     .setPartitions(util.List.of(tp.partition))
                   )))
-              ))).build(version)
+              )), ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(version)).build(version)
 
       val requestChannelRequest = buildRequest(addPartitionsToTxnRequest, requestMetrics = requestMetrics)
 
@@ -2321,7 +2384,7 @@ class KafkaApisTest extends Logging {
                 .setName(tp0.topic)
                 .setPartitions(util.List.of[Integer](tp0.partition, tp1.partition()))
               )))
-          ))).build(version)
+          )), ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(version)).build(version)
 
     val requestChannelRequest = buildRequest(addPartitionsToTxnRequest)
     kafkaApis = createKafkaApis()

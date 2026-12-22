@@ -26,13 +26,21 @@ import org.apache.kafka.common.requests.AbstractRequest;
 import org.apache.kafka.common.requests.AbstractResponse;
 import org.apache.kafka.common.requests.AddPartitionsToTxnRequest;
 import org.apache.kafka.common.requests.AlterConfigsRequest;
+import org.apache.kafka.common.requests.AlterUserScramCredentialsRequest;
+import org.apache.kafka.common.requests.CreateDelegationTokenResponse;
+import org.apache.kafka.common.requests.DescribeDelegationTokenResponse;
 import org.apache.kafka.common.requests.DescribeQuorumResponse;
+import org.apache.kafka.common.requests.EnvelopeRequest;
 import org.apache.kafka.common.requests.EnvelopeResponse;
+import org.apache.kafka.common.requests.ExpireDelegationTokenRequest;
 import org.apache.kafka.common.requests.FetchRequest;
 import org.apache.kafka.common.requests.IncrementalAlterConfigsRequest;
+import org.apache.kafka.common.requests.RenewDelegationTokenRequest;
 import org.apache.kafka.common.requests.RequestAndSize;
 import org.apache.kafka.common.requests.RequestContext;
 import org.apache.kafka.common.requests.RequestHeader;
+import org.apache.kafka.common.requests.SaslAuthenticateRequest;
+import org.apache.kafka.common.requests.SaslAuthenticateResponse;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.network.metrics.RequestChannelMetrics;
 import org.apache.kafka.network.metrics.RequestMetrics;
@@ -257,7 +265,7 @@ public final class Request implements BaseRequest {
 
     public Optional<JsonNode> responseNode(AbstractResponse response) {
         if (isRequestLoggingEnabled(context.header)) {
-            return Optional.of(RequestConvertToJson.response(response, context.effectiveApiVersion()));
+            return Optional.of(RequestConvertToJson.response(loggableResponse(response), context.effectiveApiVersion()));
         }
         return Optional.empty();
     }
@@ -305,8 +313,39 @@ public final class Request implements BaseRequest {
                 );
             });
             return new IncrementalAlterConfigsRequest.Builder(newData).build(alterConfigs.version());
+        } else if (bodyAndSize.request instanceof AlterUserScramCredentialsRequest alterScram) {
+            var newData = alterScram.data().duplicate();
+            newData.upsertions().forEach(upsertion -> upsertion.setSalt(new byte[0]).setSaltedPassword(new byte[0]));
+            return new AlterUserScramCredentialsRequest.Builder(newData).build(alterScram.version());
+        } else if (bodyAndSize.request instanceof RenewDelegationTokenRequest renewToken) {
+            var newData = renewToken.data().duplicate().setHmac(new byte[0]);
+            return new RenewDelegationTokenRequest.Builder(newData).build(renewToken.version());
+        } else if (bodyAndSize.request instanceof ExpireDelegationTokenRequest expireToken) {
+            var newData = expireToken.data().duplicate().setHmac(new byte[0]);
+            return new ExpireDelegationTokenRequest.Builder(newData).build(expireToken.version());
+        } else if (bodyAndSize.request instanceof SaslAuthenticateRequest saslAuthenticate) {
+            var newData = saslAuthenticate.data().duplicate().setAuthBytes(new byte[0]);
+            return new SaslAuthenticateRequest.Builder(newData).build(saslAuthenticate.version());
+        } else if (bodyAndSize.request instanceof EnvelopeRequest envelopeRequest) {
+            var newData = envelopeRequest.data().duplicate().setRequestData(ByteBuffer.allocate(0));
+            return new EnvelopeRequest(newData, envelopeRequest.version());
         }
         return bodyAndSize.request;
+    }
+
+    static AbstractResponse loggableResponse(AbstractResponse response) {
+        if (response instanceof CreateDelegationTokenResponse createToken) {
+            var newData = createToken.data().duplicate().setTokenId("REDACTED").setHmac(new byte[0]);
+            return new CreateDelegationTokenResponse(newData);
+        } else if (response instanceof DescribeDelegationTokenResponse describeTokens) {
+            var newData = describeTokens.data().duplicate();
+            newData.tokens().forEach(token -> token.setTokenId("REDACTED").setHmac(new byte[0]));
+            return new DescribeDelegationTokenResponse(newData);
+        } else if (response instanceof SaslAuthenticateResponse saslAuthenticate) {
+            var newData = saslAuthenticate.data().duplicate().setAuthBytes(new byte[0]);
+            return new SaslAuthenticateResponse(newData);
+        }
+        return response;
     }
 
     public long requestThreadTimeNanos() {

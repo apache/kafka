@@ -34,6 +34,17 @@ authorizer.class.name=org.apache.kafka.metadata.authorizer.StandardAuthorizer
 
 Kafka ACLs are defined in the general format of "Principal {P} is [Allowed|Denied] Operation {O} From Host {H} on any Resource {R} matching ResourcePattern {RP}". You can read more about the ACL structure in [KIP-11](https://cwiki.apache.org/confluence/x/XIUWAw) and resource patterns in [KIP-290](https://cwiki.apache.org/confluence/x/QpvLB). In order to add, remove, or list ACLs, you can use the Kafka ACL CLI `kafka-acls.sh`. 
 
+### _Matching Hosts:_
+
+The host of an ACL is matched against the IP address the client connects from. The host `*` matches every client, and a CIDR range, such as `192.168.0.0/24` for IPv4 clients or `2001:db8::/32` for IPv6 clients, matches every client address in the range. An IP address matches a client connecting from that address, however the address is written:
+
+  * IPv6 addresses can be compressed or expanded, in upper or lower case. For example, `2001:db8::1`, `2001:DB8:0:0:0:0:0:1` and `2001:db8:0:0::0001` all match a client connecting from `2001:db8::1`.
+  * An IPv4-mapped IPv6 address matches the IPv4 address. For example, `::ffff:192.168.1.1` matches a client connecting from `192.168.1.1`.
+  * Leading zeros in an IPv4 address are read as decimal. For example, `010.0.0.1` matches a client connecting from `10.0.0.1`, not from `8.0.0.1`.
+  * The zone of an IPv6 address is ignored. For example, `fe80::1` and `fe80::1%eth0` both match a client connecting from `fe80::1` on any interface.
+
+Hostnames are never resolved, so an ACL whose host is a hostname matches no client. An ACL keeps its host as it was written, which is how `kafka-acls.sh --list` shows it. Filters that describe or delete ACLs compare this text exactly, including the filters that `kafka-acls.sh --remove` builds from `--allow-host` and `--deny-host`. For example, to remove an ACL added with `--deny-host 2001:db8::1`, use `--deny-host 2001:db8::1`, not `--deny-host 2001:db8:0:0:0:0:0:1`.
+
 ### _Behavior Without ACLs:_
 
 If a resource (R) does not have any ACLs defined, meaning that no ACL matches the resource, Kafka will restrict access to that resource. In this situation, only super users are allowed to access it.
@@ -105,6 +116,16 @@ An example of adding a rule to properly translate user@MYDOMAIN.COM to user whil
 ```java-properties
 sasl.kerberos.principal.to.local.rules=RULE:[1:$1@$0](.*@MYDOMAIN.COM)s/@.*//,DEFAULT
 ```
+
+**Note:** With the `DEFAULT` rule, and with the example above, principals that share their first component get the same user name, whether they have one component or two. For example, both `kafka@MYDOMAIN.COM` and `kafka/broker1.mydomain.com@MYDOMAIN.COM` map to `kafka`. So if `super.users` contains `User:kafka` for the brokers, anyone who can get a Kerberos ticket for `kafka@MYDOMAIN.COM` is also a super user. Check who can create principals in your realm. In Active Directory, for example, any domain user can create computer accounts by default (`ms-DS-MachineAccountQuota` is 10), and a KDC may let a computer account named `kafka$` authenticate as `kafka`.
+
+To avoid this, map only the broker principals to the user name in `super.users`, and give every other principal a prefix so that it can't map to that name. For example:
+
+```java-properties
+sasl.kerberos.principal.to.local.rules=RULE:[2:$1/$2@$0](kafka/broker[0-9]*.mydomain.com@MYDOMAIN.COM)s/.*/kafka/,RULE:[1:$1@$0](.*@MYDOMAIN.COM)s/(.*)@MYDOMAIN.COM/u_$1/,RULE:[2:$1@$0](.*@MYDOMAIN.COM)s/(.*)@MYDOMAIN.COM/s_$1/
+```
+
+These rules map `kafka/broker1.mydomain.com@MYDOMAIN.COM` to `kafka`, `alice@MYDOMAIN.COM` to `u_alice`, and other principals with two components, such as `connect/host1.mydomain.com@MYDOMAIN.COM`, to `s_connect`. ACLs then need to use these names, for example `User:u_alice`.
 
 ## Command Line Interface
 
