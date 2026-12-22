@@ -357,15 +357,7 @@ public class StandardAuthorizerData {
         // In addition to ACLs for this specific resource name, there can also be wildcard
         // ACLs that match any resource name. These are stored as type = LITERAL,
         // name = "*". We search these next.
-        exemplar = new StandardAcl(
-            action.resourcePattern().resourceType(),
-            WILDCARD,
-            LITERAL,
-            "",
-            "",
-            AclOperation.UNKNOWN,
-            AclPermissionType.UNKNOWN);
-        checkSection(aclCacheSnapshot, action, exemplar, matchingPrincipals, host, matchingRuleBuilder);
+        checkWildcardSection(aclCacheSnapshot, action, matchingPrincipals, host, matchingRuleBuilder);
         return matchingRuleBuilder.build();
     }
 
@@ -424,6 +416,37 @@ public class StandardAuthorizerData {
                 tailSet = aclCacheSnapshot.aclsByResource().tailSet(exemplar, true);
                 iterator = tailSet.iterator();
                 continue;
+            }
+            matchingRuleBuilder.hasResourceAcls = true;
+            AuthorizationResult result = findResult(action, matchingPrincipals, host, acl);
+            if (ALLOWED == result) {
+                matchingRuleBuilder.allowAcl = acl;
+            } else if (DENIED == result) {
+                matchingRuleBuilder.denyAcl = acl;
+                return;
+            }
+        }
+    }
+
+    private void checkWildcardSection(
+            AclCache aclCacheSnapshot, Action action,
+            Set<KafkaPrincipal> matchingPrincipals,
+            String host,
+            MatchingRuleBuilder matchingRuleBuilder
+    ) {
+        StandardAcl exemplar = new StandardAcl(
+            action.resourcePattern().resourceType(),
+            WILDCARD,
+            LITERAL,
+            "",
+            "",
+            AclOperation.UNKNOWN,
+            AclPermissionType.UNKNOWN);
+        for (StandardAcl acl : aclCacheSnapshot.aclsByResource().tailSet(exemplar, true)) {
+            if (!acl.resourceType().equals(action.resourcePattern().resourceType())
+                    || !acl.resourceName().equals(WILDCARD)
+                    || acl.patternType() != LITERAL) {
+                break;
             }
             matchingRuleBuilder.hasResourceAcls = true;
             AuthorizationResult result = findResult(action, matchingPrincipals, host, acl);

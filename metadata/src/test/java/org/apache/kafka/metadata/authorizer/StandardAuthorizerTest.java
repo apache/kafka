@@ -49,6 +49,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.InetAddress;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -78,6 +79,7 @@ import static org.apache.kafka.common.resource.PatternType.LITERAL;
 import static org.apache.kafka.common.resource.PatternType.PREFIXED;
 import static org.apache.kafka.common.resource.ResourceType.GROUP;
 import static org.apache.kafka.common.resource.ResourceType.TOPIC;
+import static org.apache.kafka.common.resource.ResourceType.TRANSACTIONAL_ID;
 import static org.apache.kafka.common.security.auth.KafkaPrincipal.USER_TYPE;
 import static org.apache.kafka.metadata.authorizer.StandardAuthorizer.ALLOW_EVERYONE_IF_NO_ACL_IS_FOUND_CONFIG;
 import static org.apache.kafka.metadata.authorizer.StandardAuthorizer.SUPER_USERS_CONFIG;
@@ -92,6 +94,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 
@@ -229,6 +232,75 @@ public class StandardAuthorizerTest {
                                 .build(),
                         singletonList(newAction(READ, TOPIC, "topic2"))
                 ));
+    }
+
+    @Test
+    public void testWildcardDenyAppliesToResourceNamesStartingWithAsterisk() throws Exception {
+        StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer();
+        List<StandardAclWithId> acls = asList(
+            withId(new StandardAcl(GROUP, "*test", LITERAL, "User:alice", WILDCARD, READ, ALLOW)),
+            withId(new StandardAcl(GROUP, "*pre", PREFIXED, "User:alice", WILDCARD, READ, ALLOW)),
+            withId(new StandardAcl(GROUP, WILDCARD, LITERAL, "User:alice", WILDCARD, ALL, DENY))
+        );
+        acls.forEach(acl -> authorizer.addAcl(acl.id(), acl.acl()));
+        assertEquals(asList(DENIED, DENIED, DENIED),
+            authorizer.authorize(
+                new MockAuthorizableRequestContext.Builder()
+                    .setPrincipal(new KafkaPrincipal(USER_TYPE, "alice"))
+                    .build(),
+                asList(newAction(READ, GROUP, "*test"),
+                    newAction(READ, GROUP, "*pre-x"),
+                    newAction(READ, GROUP, "test"))));
+    }
+
+    @Test
+    public void testWildcardDenyWithAllowEveryoneIfNoAclFound() throws Exception {
+        StandardAuthorizer authorizer = new StandardAuthorizer();
+        HashMap<String, Object> configs = new HashMap<>();
+        configs.put(SUPER_USERS_CONFIG, "User:superman");
+        configs.put(ALLOW_EVERYONE_IF_NO_ACL_IS_FOUND_CONFIG, "true");
+        authorizer.configure(configs);
+        authorizer.start(new AuthorizerTestServerInfo(Collections.singletonList(PLAINTEXT)));
+        authorizer.completeInitialLoad();
+        List<StandardAclWithId> acls = asList(
+            withId(new StandardAcl(GROUP, WILDCARD, LITERAL, "User:alice", WILDCARD, ALL, DENY)),
+            withId(new StandardAcl(TRANSACTIONAL_ID, WILDCARD, LITERAL, "User:alice", WILDCARD, ALL, DENY))
+        );
+        acls.forEach(acl -> authorizer.addAcl(acl.id(), acl.acl()));
+        assertEquals(asList(DENIED, DENIED, DENIED, DENIED),
+            authorizer.authorize(newRequestContext("alice"),
+                asList(newAction(READ, GROUP, "*group"),
+                    newAction(READ, GROUP, "group"),
+                    newAction(WRITE, TRANSACTIONAL_ID, "*txn"),
+                    newAction(WRITE, TRANSACTIONAL_ID, "txn"))));
+    }
+
+    @Test
+    public void testWildcardAllowAppliesToResourceNamesStartingWithAsterisk() throws Exception {
+        StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer();
+        StandardAclWithId acl = withId(new StandardAcl(GROUP, WILDCARD, LITERAL, "User:bob", WILDCARD, READ, ALLOW));
+        authorizer.addAcl(acl.id(), acl.acl());
+        assertEquals(asList(ALLOWED, ALLOWED),
+            authorizer.authorize(newRequestContext("bob"),
+                asList(newAction(READ, GROUP, "*group"),
+                    newAction(READ, GROUP, "group"))));
+    }
+
+    @Test
+    public void testResourceNamesSortingBeforeWildcard() throws Exception {
+        StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer();
+        List<StandardAclWithId> acls = asList(
+            withId(new StandardAcl(GROUP, "$group", LITERAL, "User:bob", WILDCARD, READ, ALLOW)),
+            withId(new StandardAcl(GROUP, "!", PREFIXED, "User:bob", WILDCARD, READ, ALLOW))
+        );
+        acls.forEach(acl -> authorizer.addAcl(acl.id(), acl.acl()));
+        AuthorizableRequestContext context = newRequestContext("bob");
+        assertEquals(asList(DENIED, DENIED, ALLOWED, ALLOWED),
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> authorizer.authorize(context,
+                asList(newAction(READ, GROUP, "$gx"),
+                    newAction(READ, GROUP, "$x"),
+                    newAction(READ, GROUP, "$group"),
+                    newAction(READ, GROUP, "!x")))));
     }
 
     @Test
