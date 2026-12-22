@@ -106,6 +106,12 @@ abstract class AbstractPartitionGroup {
 
     abstract int numBuffered(TopicPartition tp);
 
+    abstract long totalBytesBuffered();
+
+    abstract Set<TopicPartition> getNonEmptyTopicPartitions();
+
+    abstract Set<TopicPartition> emptyPartitionsBlockingProcessing();
+
     abstract void clear();
 
     abstract void updateLags();

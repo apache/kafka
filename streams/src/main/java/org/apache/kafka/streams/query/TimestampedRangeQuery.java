@@ -64,7 +64,7 @@ public final class TimestampedRangeQuery<K, V> implements Query<KeyValueIterator
 
     /**
      * Interactive range query using an upper bound to filter the keys returned.
-     * If both {@code <K,V>} are null, RangQuery returns a full range scan.
+     * If both {@code <K,V>} are null, TimestampedRangeQuery returns a full range scan.
      * @param upper The key that specifies the upper bound of the range
      * @param <K> The key type
      * @param <V> The value type
@@ -86,7 +86,7 @@ public final class TimestampedRangeQuery<K, V> implements Query<KeyValueIterator
     /**
      * Determines if the serialized byte[] of the keys in ascending or descending or unordered order.
      * Order is based on the serialized byte[] of the keys, not the 'logical' key order.
-     * @return return the order of return records base on the serialized byte[] of the keys (can be unordered, or in ascending, or in descending order).
+     * @return return the order of returned records based on the serialized byte[] of the keys (can be unordered, or in ascending, or in descending order).
      */
     public ResultOrder resultOrder() {
         return order;
@@ -95,7 +95,7 @@ public final class TimestampedRangeQuery<K, V> implements Query<KeyValueIterator
     /**
      * Set the query to return the serialized byte[] of the keys in descending order.
      * Order is based on the serialized byte[] of the keys, not the 'logical' key order.
-     * @return a new RangeQuery instance with descending flag set.
+     * @return a new TimestampedRangeQuery instance with descending flag set.
      */
     public TimestampedRangeQuery<K, V> withDescendingKeys() {
         return new TimestampedRangeQuery<>(this.lower, this.upper, ResultOrder.DESCENDING);
@@ -104,7 +104,7 @@ public final class TimestampedRangeQuery<K, V> implements Query<KeyValueIterator
     /**
      * Set the query to return the serialized byte[] of the keys in ascending order.
      * Order is based on the serialized byte[] of the keys, not the 'logical' key order.
-     * @return a new RangeQuery instance with ascending flag set.
+     * @return a new TimestampedRangeQuery instance with ascending flag set.
      */
     public TimestampedRangeQuery<K, V> withAscendingKeys() {
         return new TimestampedRangeQuery<>(this.lower, this.upper, ResultOrder.ASCENDING);

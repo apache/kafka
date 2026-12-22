@@ -684,9 +684,9 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
     }
 
     /**
-     * Reset member epoch to the value required for the leave the group heartbeat request, and
-     * transition to the {@link MemberState#LEAVING} state so that a heartbeat request is sent
-     * out with it.
+     * Reset the member epoch to the value required for the leave-group heartbeat and transition to
+     * {@link MemberState#LEAVING} so the next heartbeat notifies the coordinator that the member
+     * is leaving the group.
      *
      * @param dueToExpiredPollTimer True if the leave group is due to an expired poll timer. This
      *                              will indicate that the member must remain STALE after leaving,
@@ -781,9 +781,11 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
      */
     public void onHeartbeatRequestSkipped() {
         if (state == MemberState.LEAVING) {
-            log.warn("Heartbeat to leave group cannot be sent (most probably due to coordinator " +
-                    "not known/available). Member {} with epoch {} will transition to {}.",
-                memberId, memberEpoch, MemberState.UNSUBSCRIBED);
+            if (!shouldSkipLeaveHeartbeat()) {
+                log.warn("Heartbeat to leave group cannot be sent (most probably due to coordinator " +
+                        "not known/available). Member {} with epoch {} will transition to {}.",
+                    memberId, memberEpoch, MemberState.UNSUBSCRIBED);
+            }
             transitionTo(MemberState.UNSUBSCRIBED);
             maybeCompleteLeaveInProgress();
         }
@@ -806,6 +808,13 @@ public abstract class AbstractMembershipManager<R extends AbstractResponse, S ex
             state == MemberState.FATAL ||
             state == MemberState.STALE ||
             state == MemberState.FENCED;
+    }
+
+    /**
+     * @return true if the member should not send the leave heartbeat
+     */
+    protected boolean shouldSkipLeaveHeartbeat() {
+        return false;
     }
 
     /**

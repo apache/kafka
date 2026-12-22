@@ -27,6 +27,7 @@ import org.apache.kafka.metadata.Replicas;
 import org.apache.kafka.metadata.placement.DefaultDirProvider;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
 import org.apache.kafka.server.common.MetadataVersion;
+import org.apache.kafka.server.common.MinInSyncReplicas;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -87,7 +88,7 @@ public class PartitionChangeBuilder {
     private final int partitionId;
     private final IntPredicate isAcceptableLeader;
     private final MetadataVersion metadataVersion;
-    private final int minISR;
+    private final int minInSyncReplicas;
     private final Map<Integer, Uuid> targetDirectories;
     private List<Integer> targetIsr;
     private List<Integer> targetReplicas;
@@ -112,7 +113,7 @@ public class PartitionChangeBuilder {
         int partitionId,
         IntPredicate isAcceptableLeader,
         MetadataVersion metadataVersion,
-        int minISR,
+        int minInSyncReplicas,
         boolean eligibleLeaderReplicasEnabled
     ) {
         this.partition = partition;
@@ -121,7 +122,7 @@ public class PartitionChangeBuilder {
         this.isAcceptableLeader = isAcceptableLeader;
         this.metadataVersion = metadataVersion;
         this.eligibleLeaderReplicasEnabled = eligibleLeaderReplicasEnabled;
-        this.minISR = minISR;
+        this.minInSyncReplicas = minInSyncReplicas;
 
         this.targetIsr = Replicas.toList(partition.isr);
         this.targetReplicas = Replicas.toList(partition.replicas);
@@ -567,8 +568,11 @@ public class PartitionChangeBuilder {
     private void maybePopulateTargetElr() {
         if (!eligibleLeaderReplicasEnabled) return;
 
-        // If the ISR is larger or equal to the min ISR, clear the ELR and LastKnownElr.
-        if (targetIsr.size() >= minISR) {
+        // Use the target replicas, because a completed reassignment can change the replica count.
+        int effectiveMinIsr = MinInSyncReplicas.effectiveMinIsr(minInSyncReplicas, targetReplicas.size());
+
+        // If the ISR is larger or equal to the effective min ISR, clear the ELR and LastKnownElr.
+        if (targetIsr.size() >= effectiveMinIsr) {
             targetElr = List.of();
             targetLastKnownElr = List.of();
             return;
@@ -605,7 +609,7 @@ public class PartitionChangeBuilder {
             ", partitionId=" + partitionId +
             ", isAcceptableLeader=" + isAcceptableLeader +
             ", metadataVersion=" + metadataVersion +
-            ", minISR=" + minISR +
+            ", minInSyncReplicas=" + minInSyncReplicas +
             ", targetDirectories=" + targetDirectories +
             ", targetIsr=" + targetIsr +
             ", targetReplicas=" + targetReplicas +

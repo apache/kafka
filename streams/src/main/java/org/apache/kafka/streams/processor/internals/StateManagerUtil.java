@@ -47,6 +47,7 @@ import static org.apache.kafka.streams.state.internals.RecordConverters.identity
 import static org.apache.kafka.streams.state.internals.RecordConverters.rawValueToHeadersValue;
 import static org.apache.kafka.streams.state.internals.RecordConverters.rawValueToSessionHeadersValue;
 import static org.apache.kafka.streams.state.internals.RecordConverters.rawValueToTimestampedValue;
+import static org.apache.kafka.streams.state.internals.RecordConverters.rawValueToVersionedHeadersValue;
 import static org.apache.kafka.streams.state.internals.WrappedStateStore.isHeadersAware;
 import static org.apache.kafka.streams.state.internals.WrappedStateStore.isTimestamped;
 import static org.apache.kafka.streams.state.internals.WrappedStateStore.isVersioned;
@@ -100,6 +101,9 @@ final class StateManagerUtil {
         if (isHeadersAware(store)) {
             if (store instanceof SessionStore) {
                 return rawValueToSessionHeadersValue();
+            }
+            if (isVersioned(store)) {
+                return rawValueToVersionedHeadersValue();
             }
             return rawValueToHeadersValue();
         } else if (isTimestamped(store) && !isVersioned(store)) {
