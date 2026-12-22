@@ -634,10 +634,23 @@ public class ShareSessionHandlerTest {
         TopicIdPartition foo0 = new TopicIdPartition(fooId, 0, "foo");
         TopicIdPartition foo1 = new TopicIdPartition(fooId, 1, "foo");
         TopicIdPartition bar0 = new TopicIdPartition(barId, 0, "bar");
+        TopicIdPartition bar1 = new TopicIdPartition(barId, 1, "bar");
 
-        // foo0 is both fetched and acknowledged.
+        // Establish the session with bar1, because the initial ShareFetch cannot carry acknowledgements.
+        handler.addPartitionToFetch(bar1, null);
+        handler.newShareFetchBuilder(groupId, shareFetchConfig, false);
+        ShareFetchResponse resp = ShareFetchResponse.of(Errors.NONE,
+            0,
+            buildResponseData(new RespEntry("bar", 1, barId)),
+            List.of(),
+            0);
+        handler.handleResponse(resp, ApiKeys.SHARE_FETCH.latestVersion());
+
+        // foo0 is both fetched and acknowledged. Offsets 0 and 2 are not contiguous, so they need two batches.
         Acknowledgements acknowledgements = Acknowledgements.empty();
         acknowledgements.add(0L, AcknowledgeType.ACCEPT);
+        acknowledgements.add(2L, AcknowledgeType.ACCEPT);
+        handler.addPartitionToFetch(bar1, null);
         handler.addPartitionToFetch(foo0, acknowledgements);
         handler.addPartitionToFetch(foo1, null);
         handler.addPartitionToFetch(bar0, null);
@@ -650,6 +663,10 @@ public class ShareSessionHandlerTest {
                     new ShareFetchRequestData.AcknowledgementBatch()
                         .setFirstOffset(0L)
                         .setLastOffset(0L)
+                        .setAcknowledgeTypes(List.of(AcknowledgeType.ACCEPT.id)),
+                    new ShareFetchRequestData.AcknowledgementBatch()
+                        .setFirstOffset(2L)
+                        .setLastOffset(2L)
                         .setAcknowledgeTypes(List.of(AcknowledgeType.ACCEPT.id)))),
                 new ShareFetchRequestData.FetchPartition().setPartitionIndex(1))),
             new ShareFetchRequestData.FetchTopic().setTopicId(barId).setPartitions(List.of(
