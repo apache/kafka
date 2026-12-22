@@ -2636,18 +2636,15 @@ public class UnifiedLog implements AutoCloseable {
             }
         } else {
             LOG.info("{}Reloading from producer snapshot and rebuilding producer state from offset {}", logPrefix, lastOffset);
-            boolean isEmptyBeforeTruncation = producerStateManager.isEmpty() && producerStateManager.mapEndOffset() >= lastOffset;
             long producerStateLoadStart = time.milliseconds();
             producerStateManager.truncateAndReload(logStartOffset, lastOffset, time.milliseconds());
             long segmentRecoveryStart = time.milliseconds();
 
             // Only do the potentially expensive reloading if the last snapshot offset is lower than the log end
-            // offset (which would be the case on first startup) and there were active producers prior to truncation
-            // (which could be the case if truncating after initial loading). If there weren't, then truncating
-            // shouldn't change that fact (although it could cause a producerId to expire earlier than expected),
-            // and we can skip the loading. This is an optimization for users which are not yet using
-            // idempotent/transactional features yet.
-            if (lastOffset > producerStateManager.mapEndOffset() && !isEmptyBeforeTruncation) {
+            // offset (which would be the case on first startup or after a truncation). An empty producer state
+            // prior to truncation is not a reason to skip the loading: the truncated records may contain a
+            // MIRROR_PID_RESET control record, and the producers which it expired must be restored.
+            if (lastOffset > producerStateManager.mapEndOffset()) {
                 Optional<LogSegment> segmentOfLastOffset = segments.floorSegment(lastOffset);
 
                 for (LogSegment segment : segments.values(producerStateManager.mapEndOffset(), lastOffset)) {
