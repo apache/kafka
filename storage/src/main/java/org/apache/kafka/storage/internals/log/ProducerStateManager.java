@@ -376,16 +376,15 @@ public class ProducerStateManager {
     /**
      * Expire all the producer ids. This is used when a MIRROR_PID_RESET control record is found in the log.
      * The ongoing and the unreplicated transactions are kept, as they are still needed to compute the last
-     * stable offset. The record is expected to be written after the ongoing transactions are aborted, so an
-     * error is logged if a producer still has a transaction without an end marker.
+     * stable offset.
+     * <p>
+     * The record must follow the end markers of all the transactions. An append which breaks this rule is
+     * rejected before it reaches the log, so a producer can only have an ongoing transaction here when the log
+     * is replayed. In that case an error is logged and the reset is still applied, as failing would prevent the
+     * log from being loaded. The read_committed consumers may then read the records of that transaction.
      */
     public void resetProducers() {
-        // The ongoing transactions cannot be used for this check: a transaction which ends in the same append
-        // or replay as the reset is only completed after the reset is applied.
-        List<Long> producersInTransaction = producers.entrySet().stream()
-            .filter(entry -> entry.getValue().currentTxnFirstOffset().isPresent())
-            .map(Map.Entry::getKey)
-            .toList();
+        List<Long> producersInTransaction = producersWithOngoingTransaction();
         if (!producersInTransaction.isEmpty()) {
             log.error("Expiring all the producer ids while the producers {} have an ongoing transaction. " +
                 "The MIRROR_PID_RESET control record is expected to be written after the ongoing transactions are aborted.",
@@ -393,6 +392,18 @@ public class ProducerStateManager {
         }
         clearProducerIds();
         updateOldestTxnTimestamp();
+    }
+
+    /**
+     * The ids of the producers which have a transaction without an end marker. The ongoing transactions cannot
+     * be used for this: a transaction which ends in the same append or replay as a MIRROR_PID_RESET control
+     * record is only completed after the reset is applied.
+     */
+    public List<Long> producersWithOngoingTransaction() {
+        return producers.entrySet().stream()
+            .filter(entry -> entry.getValue().currentTxnFirstOffset().isPresent())
+            .map(Map.Entry::getKey)
+            .toList();
     }
 
     public ProducerAppendInfo prepareUpdate(long producerId, AppendOrigin origin) {

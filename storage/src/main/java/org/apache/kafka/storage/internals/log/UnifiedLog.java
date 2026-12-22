@@ -44,6 +44,7 @@ import org.apache.kafka.common.record.internal.Records;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.BufferSupplier;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.common.utils.internals.PrimitiveRef;
 import org.apache.kafka.server.common.OffsetAndEpoch;
@@ -79,7 +80,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.StringJoiner;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ScheduledFuture;
@@ -1225,7 +1228,8 @@ public class UnifiedLog implements AutoCloseable {
                             }
 
                             // update the epoch cache with the epoch stamped onto the message by the leader
-                            validRecords.batches().forEach(batch -> {
+                            boolean hasMirrorPidReset = false;
+                            for (MutableRecordBatch batch : validRecords.batches()) {
                                 if (batch.magic() >= RecordBatch.MAGIC_VALUE_V2) {
                                     assignEpochStartOffset(batch.partitionLeaderEpoch(), batch.baseOffset());
                                 } else {
@@ -1237,7 +1241,13 @@ public class UnifiedLog implements AutoCloseable {
                                         leaderEpochCache.clearAndFlush();
                                     }
                                 }
-                            });
+                                hasMirrorPidReset = hasMirrorPidReset || ControlRecordUtils.isMirrorPidResetBatch(batch);
+                            }
+
+                            // This must be done before the segment is rolled, so that a rejected append leaves the log unchanged
+                            if (hasMirrorPidReset) {
+                                validateNoOngoingTransactionAtMirrorPidReset(validRecords);
+                            }
 
                             // Like KAFKA-9617 for max.message.bytes, KAFKA-17375 lets followers replicate data accepted before segment.bytes was lowered.
                             if (origin != AppendOrigin.REPLICATION && validRecords.sizeInBytes() > config().segmentSize()) {
@@ -1413,6 +1423,34 @@ public class UnifiedLog implements AutoCloseable {
             boolean producersReset,
             List<CompletedTxn> completedTxns,
             Optional<BatchMetadata> maybeDuplicate) {
+    }
+
+    /**
+     * Reject the append if a transaction is still ongoing at a MIRROR_PID_RESET control record. The record
+     * expires the producer of the transaction, and the producer state snapshot stores the ongoing transactions
+     * in the producer entries. After a restart the transaction would no longer limit the last stable offset.
+     *
+     * @throws IllegalStateException if a producer has an ongoing transaction at a MIRROR_PID_RESET control record
+     */
+    private void validateNoOngoingTransactionAtMirrorPidReset(MemoryRecords records) {
+        Set<Long> producersInTransaction = new TreeSet<>(producerStateManager.producersWithOngoingTransaction());
+        for (MutableRecordBatch batch : records.batches()) {
+            if (batch.isControlBatch()) {
+                if (batch.hasProducerId()) {
+                    // An empty control batch, which the log cleaner can leave, does not end the transaction
+                    try (var recordIterator = batch.streamingIterator(BufferSupplier.NO_CACHING)) {
+                        if (recordIterator.hasNext())
+                            producersInTransaction.remove(batch.producerId());
+                    }
+                } else if (!producersInTransaction.isEmpty() && ControlRecordUtils.isMirrorPidResetBatch(batch)) {
+                    throw new IllegalStateException("Cannot append the MIRROR_PID_RESET control record at offset " + batch.baseOffset() +
+                        " to partition " + topicPartition() + " while the producers " + producersInTransaction +
+                        " have an ongoing transaction");
+                }
+            } else if (batch.isTransactional()) {
+                producersInTransaction.add(batch.producerId());
+            }
+        }
     }
 
     private AnalyzeAndValidateProducerStateResult analyzeAndValidateProducerState(LogOffsetMetadata appendOffsetMetadata,
