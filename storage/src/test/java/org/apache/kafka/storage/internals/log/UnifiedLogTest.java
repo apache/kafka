@@ -2609,14 +2609,15 @@ public class UnifiedLogTest {
         long pid2 = 2L;
         short epoch = 0;
 
-        ByteBuffer buffer = ByteBuffer.allocate(1024);
-        buffer.put(MemoryRecords.withIdempotentRecords(0L, Compression.NONE, pid1, epoch, 0, 0,
-                new SimpleRecord(mockTime.milliseconds(), "a".getBytes())).buffer());
-        buffer.put(mirrorPidResetRecords(1L, 0).buffer());
-        buffer.put(MemoryRecords.withIdempotentRecords(2L, Compression.NONE, pid2, epoch, 0, 0,
-                new SimpleRecord(mockTime.milliseconds(), "b".getBytes())).buffer());
-        buffer.flip();
-        appendAsFollower(log, MemoryRecords.readableRecords(buffer), 0);
+        // offset 0: a batch of the producer 1, replicated from the source cluster
+        MemoryRecords sourceData = MemoryRecords.withIdempotentRecords(0L, Compression.NONE, pid1, epoch, 0, 0,
+                new SimpleRecord(mockTime.milliseconds(), "a".getBytes()));
+        // offset 1
+        MemoryRecords reset = mirrorPidResetRecords(1L, 0);
+        // offset 2: a batch of the producer 2, written by a local producer
+        MemoryRecords localData = MemoryRecords.withIdempotentRecords(2L, Compression.NONE, pid2, epoch, 0, 0,
+                new SimpleRecord(mockTime.milliseconds(), "b".getBytes()));
+        appendAsFollower(log, concatenate(sourceData, reset, localData), 0);
 
         assertEquals(Set.of(pid2), log.producerStateManager().activeProducers().keySet());
     }
@@ -2727,13 +2728,9 @@ public class UnifiedLogTest {
         assertEquals(Optional.of(0L), log.firstUnstableOffset());
 
         // offset 2: the transaction is aborted and offset 3: the producer state is reset, in the same append
-        ByteBuffer buffer = ByteBuffer.allocate(512);
-        MemoryRecords.writeEndTransactionalMarker(buffer, 2L, mockTime.milliseconds(), 0, pid, epoch,
-                new EndTransactionMarker(ControlRecordType.ABORT, 0));
-        buffer.put(mirrorPidResetRecords(3L, 0).buffer());
-        buffer.flip();
+        MemoryRecords abortAndReset = concatenate(abortMarker(2L, pid, epoch), mirrorPidResetRecords(3L, 0));
         try (LogCaptureAppender appender = captureProducerStateManagerErrors()) {
-            appendAsFollower(log, MemoryRecords.readableRecords(buffer), 0);
+            appendAsFollower(log, abortAndReset, 0);
             assertEquals(List.of(), appender.getMessages());
         }
 
