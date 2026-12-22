@@ -56,6 +56,7 @@ import org.apache.kafka.common.message.DescribeClusterResponseData.DescribeClust
 import org.apache.kafka.common.message.DescribeQuorumResponseData;
 import org.apache.kafka.common.message.LeaveGroupRequestData.MemberIdentity;
 import org.apache.kafka.common.message.ListConfigResourcesResponseData;
+import org.apache.kafka.common.message.MetadataResponseData;
 import org.apache.kafka.common.message.RemoveRaftVoterRequestData;
 import org.apache.kafka.common.message.RemoveRaftVoterResponseData;
 import org.apache.kafka.common.message.UnregisterBrokerResponseData;
@@ -92,6 +93,7 @@ import org.apache.kafka.common.telemetry.internals.ClientTelemetrySender;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.test.MockMetricsReporter;
 import org.apache.kafka.test.TestUtils;
 
@@ -122,6 +124,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -408,6 +411,62 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
     @Test
     public void testUnreachableBootstrapServerNoRebootstrap() throws Exception {
         verifyUnreachableBootstrapServer(MetadataRecoveryStrategy.NONE);
+    }
+
+    @Test
+    public void testRebootstrapRequiredMetadataResponseWithRecoveryNone() throws Exception {
+        Cluster cluster = Cluster.bootstrap(singletonList(new InetSocketAddress("localhost", 8121)));
+        Node bootstrapNode = cluster.nodes().get(0);
+        try (final AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(Time.SYSTEM, cluster,
+                AdminClientConfig.METADATA_RECOVERY_STRATEGY_CONFIG, MetadataRecoveryStrategy.NONE.name)) {
+            Cluster discoveredCluster = mockCluster(3, 0);
+            env.kafkaClient().setNodeApiVersions(NodeApiVersions.create());
+            env.kafkaClient().prepareResponseFrom(body -> body instanceof MetadataRequest,
+                new MetadataResponse(new MetadataResponseData().setErrorCode(Errors.REBOOTSTRAP_REQUIRED.code()),
+                    ApiKeys.METADATA.latestVersion()), bootstrapNode);
+            // Without rebootstrap, the metadata update is retried
+            env.kafkaClient().prepareResponseFrom(body -> body instanceof MetadataRequest,
+                RequestTestUtils.metadataResponse(discoveredCluster.nodes(), discoveredCluster.clusterResource().clusterId(),
+                    1, Collections.emptyList()), bootstrapNode);
+            env.kafkaClient().prepareResponseFrom(body -> body instanceof CreateTopicsRequest,
+                prepareCreateTopicsResponse("myTopic", Errors.NONE), discoveredCluster.nodeById(1));
+
+            env.adminClient().createTopics(
+                singleton(new NewTopic("myTopic", Collections.singletonMap(0, asList(0, 1, 2)))),
+                new CreateTopicsOptions().timeoutMs(10000)).all().get();
+        }
+    }
+
+    @Test
+    public void testNoNodeAvailableInitiatesRebootstrap() throws Exception {
+        MockTime time = new MockTime();
+        AtomicInteger initiatedRebootstraps = new AtomicInteger();
+        AtomicInteger rebootstraps = new AtomicInteger();
+        try (MockClient mockClient = new MockClient(time)) {
+            AdminMetadataManager metadataManager = new AdminMetadataManager(new LogContext(), 100, 1000, 60000, false) {
+                @Override
+                public void initiateRebootstrap() {
+                    initiatedRebootstraps.incrementAndGet();
+                    super.initiateRebootstrap();
+                }
+
+                @Override
+                public void rebootstrap(long now) {
+                    rebootstraps.incrementAndGet();
+                    super.rebootstrap(now);
+                }
+            };
+            metadataManager.update(Cluster.bootstrap(singletonList(new InetSocketAddress("localhost", 8121))), time.milliseconds());
+            KafkaAdminClient admin = KafkaAdminClient.createInternal(
+                    new AdminClientConfig(Collections.emptyMap()), metadataManager, mockClient, mockClient.clientInstanceId(), time);
+            try {
+                admin.describeCluster();
+                TestUtils.waitForCondition(() -> initiatedRebootstraps.get() > 0, "Rebootstrap not initiated");
+                assertEquals(0, rebootstraps.get());
+            } finally {
+                admin.close(Duration.ZERO);
+            }
+        }
     }
 
     /**
