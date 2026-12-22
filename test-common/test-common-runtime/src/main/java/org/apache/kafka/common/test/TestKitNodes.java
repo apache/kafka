@@ -21,6 +21,7 @@ import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.test.api.TestKitDefaults;
+import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.metadata.bootstrap.BootstrapMetadata;
 import org.apache.kafka.metadata.properties.MetaProperties;
 import org.apache.kafka.metadata.properties.MetaPropertiesEnsemble;
@@ -29,6 +30,7 @@ import org.apache.kafka.server.common.Feature;
 import org.apache.kafka.server.common.MetadataVersion;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Collections;
@@ -165,8 +167,8 @@ public class TestKitNodes {
             if ((brokerSecurityProtocol == SecurityProtocol.SSL) != (controllerSecurityProtocol == SecurityProtocol.SSL)) {
                 throw new IllegalArgumentException("Mixed broker and controller SSL security protocol configurations are not yet supported");
             }
-            var customBaseDirectory = baseDirectory != null;
-            var baseDirectoryPath = (customBaseDirectory ? baseDirectory.toFile() : TestUtils.tempDirectory()).getAbsolutePath();
+            var temporaryBaseDirectory = baseDirectory == null;
+            var baseDirectoryPath = (temporaryBaseDirectory ? TestUtils.tempDirectory() : baseDirectory.toFile()).getAbsolutePath();
             if (clusterId == null) {
                 clusterId = Uuid.randomUuid().toString();
             }
@@ -219,13 +221,13 @@ public class TestKitNodes {
                 brokerNodes.put(id, brokerNode);
             }
 
-            return new TestKitNodes(baseDirectoryPath, customBaseDirectory, clusterId, bootstrapMetadata, disabledFeatures, controllerNodes,
+            return new TestKitNodes(baseDirectoryPath, temporaryBaseDirectory, clusterId, bootstrapMetadata, disabledFeatures, controllerNodes,
                 brokerNodes, brokerListenerName, brokerSecurityProtocol, controllerListenerName, controllerSecurityProtocol);
         }
     }
 
     private final String baseDirectory;
-    private final boolean customBaseDirectory;
+    private final boolean temporaryBaseDirectory;
     private final String clusterId;
     private final BootstrapMetadata bootstrapMetadata;
     private final Set<String> disabledFeatures;
@@ -238,7 +240,7 @@ public class TestKitNodes {
 
     private TestKitNodes(
         String baseDirectory,
-        boolean customBaseDirectory,
+        boolean temporaryBaseDirectory,
         String clusterId,
         BootstrapMetadata bootstrapMetadata,
         Set<String> disabledFeatures,
@@ -250,7 +252,7 @@ public class TestKitNodes {
         SecurityProtocol controllerSecurityProtocol
     ) {
         this.baseDirectory = Objects.requireNonNull(baseDirectory);
-        this.customBaseDirectory = customBaseDirectory;
+        this.temporaryBaseDirectory = temporaryBaseDirectory;
         this.clusterId = Objects.requireNonNull(clusterId);
         this.bootstrapMetadata = Objects.requireNonNull(bootstrapMetadata);
         this.disabledFeatures = Objects.requireNonNull(disabledFeatures);
@@ -270,8 +272,10 @@ public class TestKitNodes {
         return baseDirectory;
     }
 
-    boolean hasCustomBaseDirectory() {
-        return customBaseDirectory;
+    void deleteTemporaryBaseDirectory() throws IOException {
+        if (temporaryBaseDirectory) {
+            Utils.delete(new File(baseDirectory));
+        }
     }
 
     public String clusterId() {

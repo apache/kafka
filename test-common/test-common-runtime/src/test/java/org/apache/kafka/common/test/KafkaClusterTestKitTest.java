@@ -231,6 +231,18 @@ public class KafkaClusterTestKitTest {
     }
 
     @Test
+    public void testFailedBuildDeletesDefaultBaseDir() {
+        var nodes = new TestKitNodes.Builder()
+            .setNumBrokerNodes(1)
+            .setNumControllerNodes(1)
+            .build();
+        var builder = new KafkaClusterTestKit.Builder(nodes)
+            .setConfigProp(SocketServerConfigs.NUM_NETWORK_THREADS_CONFIG, 0);
+        assertThrows(ConfigException.class, builder::build);
+        assertFalse(Files.exists(Paths.get(nodes.baseDirectory())));
+    }
+
+    @Test
     public void testFailedBuildKeepsSpecificBaseDir() {
         var baseDirectory = TestUtils.tempDirectory().toPath();
         var builder = new KafkaClusterTestKit.Builder(
