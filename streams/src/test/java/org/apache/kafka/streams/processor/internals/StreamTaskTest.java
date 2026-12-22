@@ -117,6 +117,7 @@ import static org.apache.kafka.common.utils.Utils.mkMap;
 import static org.apache.kafka.common.utils.Utils.mkProperties;
 import static org.apache.kafka.streams.StreamsConfig.AT_LEAST_ONCE;
 import static org.apache.kafka.streams.StreamsConfig.EXACTLY_ONCE_V2;
+import static org.apache.kafka.streams.processor.internals.ClientUtils.consumerRecordSizeInBytes;
 import static org.apache.kafka.streams.processor.internals.Task.State.CREATED;
 import static org.apache.kafka.streams.processor.internals.Task.State.RESTORING;
 import static org.apache.kafka.streams.processor.internals.Task.State.RUNNING;
@@ -1259,6 +1260,50 @@ public class StreamTaskTest {
         )));
     }
 
+    /**
+     * KAFKA-14040: {@code StreamTask} hands the enforced-processing and input-buffer-bytes sensors to
+     * {@code PartitionGroup} as adjacent {@code Sensor} arguments. They were once passed in swapped order, which left
+     * {@code input-buffer-bytes-total} at 0 while every existence-only metric check still passed. Asserting the values
+     * through a real task catches that wiring mistake.
+     */
+    @Test
+    public void shouldRecordInputBufferBytesTotalMetric() {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        task = createStatelessTask(createConfig());
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        final ConsumerRecord<byte[], byte[]> record1 = getConsumerRecordWithOffsetAsTimestamp(partition1, 10, 101);
+        final ConsumerRecord<byte[], byte[]> record2 = getConsumerRecordWithOffsetAsTimestamp(partition2, 20, 201);
+        final long record1Bytes = consumerRecordSizeInBytes(record1);
+        final long record2Bytes = consumerRecordSizeInBytes(record2);
+
+        assertInputBufferBytesTotal(0L);
+
+        task.addRecords(partition1, singletonList(record1));
+        assertInputBufferBytesTotal(record1Bytes);
+        task.addRecords(partition2, singletonList(record2));
+        assertInputBufferBytesTotal(record1Bytes + record2Bytes);
+
+        // both partitions have buffered data, so this is not an enforced processing
+        assertTrue(task.process(0L));
+        assertInputBufferBytesTotal(record2Bytes);
+        assertEquals(0.0, getMetric("enforced-processing", "%s-total", task.id().toString()).metricValue());
+
+        task.addRecords(partition1, singletonList(getConsumerRecordWithOffsetAsTimestamp(partition1, 30, 102)));
+        task.suspend();
+        // suspending drops all buffered records
+        assertInputBufferBytesTotal(0L);
+    }
+
+    private void assertInputBufferBytesTotal(final long expectedBytes) {
+        assertEquals(
+            (double) expectedBytes,
+            getMetric("input-buffer-bytes", "%s-total", task.id().toString()).metricValue()
+        );
+    }
+
     private void testMetricsForBuiltInMetricsVersionLatest() {
         assertNull(getMetric("commit", "%s-latency-avg", "all"));
         assertNull(getMetric("commit", "%s-latency-max", "all"));
@@ -2114,6 +2159,102 @@ public class StreamTaskTest {
         assertFalse(task.canPunctuateSystemTime());
         assertFalse(task.maybePunctuateSystemTime());
         processorSystemTime.mockProcessor.checkAndClearPunctuateResult(PunctuationType.WALL_CLOCK_TIME, now + 10, now + 20, now + 30, now + 50);
+    }
+
+    @Test
+    public void shouldNotDuplicateSystemTimePunctuationAfterRevive() {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        task = createStatelessTask(createConfig("100"));
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        // closeDirtyAndRevive: suspend, close dirty, revive, then restore again
+        task.suspend();
+        task.closeDirty();
+        task.revive();
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        final long now = time.milliseconds();
+        time.sleep(10);
+        assertTrue(task.maybePunctuateSystemTime());
+
+        // the punctuator scheduled by Processor#init() must fire once per interval, not once per (re)init
+        processorSystemTime.mockProcessor.checkAndClearPunctuateResult(PunctuationType.WALL_CLOCK_TIME, now + 10);
+    }
+
+    @Test
+    public void shouldNotDuplicateStreamTimePunctuationAfterRevive() {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        task = createStatelessTask(createConfig());
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        // closeDirtyAndRevive: suspend, close dirty, revive, then restore again
+        task.suspend();
+        task.closeDirty();
+        task.revive();
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        task.resumePollingForPartitionsWithAvailableSpace();
+        task.addRecords(partition1, singletonList(getConsumerRecordWithOffsetAsTimestamp(partition1, 20)));
+        task.addRecords(partition2, singletonList(getConsumerRecordWithOffsetAsTimestamp(partition2, 25)));
+        task.updateLags();
+
+        assertTrue(task.process(0L));
+        assertTrue(task.maybePunctuateStreamTime());
+
+        // the punctuator scheduled by Processor#init() must fire once per interval, not once per (re)init
+        processorStreamTime.mockProcessor.checkAndClearPunctuateResult(PunctuationType.STREAM_TIME, 20);
+    }
+
+    @Test
+    public void shouldNotDuplicateSystemTimePunctuationAfterResume() {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        task = createStatelessTask(createConfig("100"));
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        // revoked then reassigned: suspend, resume, then restore again
+        task.suspend();
+        task.resume();
+        task.completeRestoration(noOpResetter -> { });
+
+        final long now = time.milliseconds();
+        time.sleep(10);
+        assertTrue(task.maybePunctuateSystemTime());
+
+        // the punctuator scheduled by Processor#init() must fire once per interval, not once per (re)init
+        processorSystemTime.mockProcessor.checkAndClearPunctuateResult(PunctuationType.WALL_CLOCK_TIME, now + 10);
+    }
+
+    @Test
+    public void shouldNotDuplicateStreamTimePunctuationAfterResume() {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        task = createStatelessTask(createConfig());
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        // revoked then reassigned: suspend, resume, then restore again
+        task.suspend();
+        task.resume();
+        task.completeRestoration(noOpResetter -> { });
+
+        task.resumePollingForPartitionsWithAvailableSpace();
+        task.addRecords(partition1, singletonList(getConsumerRecordWithOffsetAsTimestamp(partition1, 20)));
+        task.addRecords(partition2, singletonList(getConsumerRecordWithOffsetAsTimestamp(partition2, 25)));
+        task.updateLags();
+
+        assertTrue(task.process(0L));
+        assertTrue(task.maybePunctuateStreamTime());
+
+        // the punctuator scheduled by Processor#init() must fire once per interval, not once per (re)init
+        processorStreamTime.mockProcessor.checkAndClearPunctuateResult(PunctuationType.STREAM_TIME, 20);
     }
 
     @Test

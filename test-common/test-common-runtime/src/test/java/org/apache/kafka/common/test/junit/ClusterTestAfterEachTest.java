@@ -14,17 +14,31 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.apache.kafka.common.errors;
 
-/**
- * Source cluster metadata is not yet available during cluster mirroring.
- * This error occurs when the source cluster metadata has not yet been retrieved.
- * Clients should backoff and retry when this error is encountered.
- */
-public class SourceMetadataNotAvailableException extends InvalidMetadataException {
-    private static final long serialVersionUID = 1L;
+package org.apache.kafka.common.test.junit;
 
-    public SourceMetadataNotAvailableException(String message) {
-        super(message);
+import org.apache.kafka.common.test.ClusterInstance;
+import org.apache.kafka.common.test.api.ClusterTest;
+import org.apache.kafka.metadata.BrokerState;
+
+import org.junit.jupiter.api.AfterEach;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+public class ClusterTestAfterEachTest {
+    private final ClusterInstance clusterInstance;
+
+    ClusterTestAfterEachTest(ClusterInstance clusterInstance) {
+        this.clusterInstance = clusterInstance;
+    }
+
+    @AfterEach
+    void after() {
+        assertTrue(clusterInstance.brokers().values().stream()
+                .allMatch(broker -> broker.brokerState() == BrokerState.RUNNING));
+    }
+
+    @ClusterTest
+    public void testDefault() {
     }
 }

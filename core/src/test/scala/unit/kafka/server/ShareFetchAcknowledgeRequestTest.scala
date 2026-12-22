@@ -1998,6 +1998,66 @@ class ShareFetchAcknowledgeRequestTest(cluster: ClusterInstance) extends GroupCo
       new ClusterTest(
         serverProperties = Array(
           new ClusterConfigProperty(key = "offsets.topic.num.partitions", value = "1"),
+          new ClusterConfigProperty(key = "offsets.topic.replication.factor", value = "1")
+        )
+      ),
+      new ClusterTest(
+        serverProperties = Array(
+          new ClusterConfigProperty(key = "offsets.topic.num.partitions", value = "1"),
+          new ClusterConfigProperty(key = "offsets.topic.replication.factor", value = "1"),
+          new ClusterConfigProperty(key = "group.share.persister.class.name", value = "org.apache.kafka.server.share.persister.DefaultStatePersister"),
+          new ClusterConfigProperty(key = "share.coordinator.state.topic.replication.factor", value = "1"),
+          new ClusterConfigProperty(key = "share.coordinator.state.topic.num.partitions", value = "1")
+        )
+      ),
+    )
+  )
+  def testShareSessionRequestsFromAnotherConnection(): Unit = {
+    createTopicAndReturnLeaders(TOPIC, numPartitions = 3)
+    val topicIds = getTopicIds
+    val topicId = topicIds.get(TOPIC)
+    val topicIdPartition = new TopicIdPartition(topicId, new TopicPartition(TOPIC, PARTITION))
+
+    val send = util.List.of(topicIdPartition)
+
+    val socket1: Socket = connectAny()
+    val socket2: Socket = connectAny()
+
+    createOffsetsTopic()
+    shareHeartbeat(MEMBER_ID, GROUP_ID, util.Map.of[String, Int](TOPIC, 3))
+
+    sendFirstShareFetchRequest(MEMBER_ID, GROUP_ID, send, socket1)
+
+    val metadata = new ShareRequestMetadata(MEMBER_ID, ShareRequestMetadata.nextEpoch(ShareRequestMetadata.INITIAL_EPOCH))
+
+    val shareFetchResponse = IntegrationTestUtils.sendAndReceive[ShareFetchResponse](
+      createShareFetchRequest(GROUP_ID, metadata, send, util.List.of, util.Map.of), socket2)
+    assertEquals(Errors.SHARE_SESSION_NOT_FOUND.code, shareFetchResponse.data.errorCode)
+
+    val shareAcknowledgeResponse = IntegrationTestUtils.sendAndReceive[ShareAcknowledgeResponse](
+      createShareAcknowledgeRequest(GROUP_ID, metadata, util.Map.of), socket2)
+    assertEquals(Errors.SHARE_SESSION_NOT_FOUND.code, shareAcknowledgeResponse.data.errorCode)
+
+    val finalMetadata = new ShareRequestMetadata(MEMBER_ID, ShareRequestMetadata.FINAL_EPOCH)
+    val finalShareFetchResponse = IntegrationTestUtils.sendAndReceive[ShareFetchResponse](
+      createShareFetchRequest(GROUP_ID, finalMetadata, util.List.of, util.List.of, util.Map.of), socket2)
+    assertEquals(Errors.SHARE_SESSION_NOT_FOUND.code, finalShareFetchResponse.data.errorCode)
+
+    val otherMemberMetadata = new ShareRequestMetadata(Uuid.randomUuid(), ShareRequestMetadata.INITIAL_EPOCH)
+    val otherMemberResponse = IntegrationTestUtils.sendAndReceive[ShareFetchResponse](
+      createShareFetchRequest(GROUP_ID, otherMemberMetadata, send, util.List.of, util.Map.of), socket1)
+    assertEquals(Errors.SHARE_SESSION_NOT_FOUND.code, otherMemberResponse.data.errorCode)
+
+    val continuedResponse = IntegrationTestUtils.sendAndReceive[ShareFetchResponse](
+      createShareFetchRequest(GROUP_ID, metadata, send, util.List.of, util.Map.of), socket1)
+    assertEquals(Errors.NONE.code, continuedResponse.data.errorCode)
+  }
+
+  @ClusterTests(
+    Array(
+      new ClusterTest(
+        serverProperties = Array(
+          new ClusterConfigProperty(key = "offsets.topic.num.partitions", value = "1"),
           new ClusterConfigProperty(key = "offsets.topic.replication.factor", value = "1"),
           new ClusterConfigProperty(key = "group.share.max.share.sessions", value = "2"),
           new ClusterConfigProperty(key = "group.share.max.size", value = "2")

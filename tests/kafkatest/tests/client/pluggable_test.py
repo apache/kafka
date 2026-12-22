@@ -32,7 +32,7 @@ class PluggableConsumerTest(VerifiableConsumerTest):
                                 self.TOPIC : { 'partitions': self.NUM_PARTITIONS, 'replication-factor': 1 },
         })
 
-    @cluster(num_nodes=4)
+    @cluster(num_nodes=3)
     @matrix(metadata_quorum=quorum.all_non_upgrade)
     def test_start_stop(self, metadata_quorum=quorum.zk):
         """

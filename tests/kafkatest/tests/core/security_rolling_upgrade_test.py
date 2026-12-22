@@ -144,7 +144,7 @@ class TestSecurityRollingUpgrade(ProduceConsumeValidateTest):
         self.create_producer_and_consumer()
         self.run_produce_consume_validate(lambda: time.sleep(1))
 
-    @cluster(num_nodes=9)
+    @cluster(num_nodes=7)
     @parametrize(metadata_quorum=quorum.isolated_kraft)
     def test_enable_separate_interbroker_listener(self, metadata_quorum):
         """
@@ -162,7 +162,7 @@ class TestSecurityRollingUpgrade(ProduceConsumeValidateTest):
         self.run_produce_consume_validate(self.add_separate_broker_listener, SecurityConfig.SASL_SSL,
                                           SecurityConfig.SASL_MECHANISM_PLAIN)
 
-    @cluster(num_nodes=9)
+    @cluster(num_nodes=7)
     @parametrize(metadata_quorum=quorum.isolated_kraft)
     def test_disable_separate_interbroker_listener(self, metadata_quorum):
         """
