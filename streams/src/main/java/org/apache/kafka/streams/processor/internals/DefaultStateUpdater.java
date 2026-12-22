@@ -375,8 +375,10 @@ public class DefaultStateUpdater implements StateUpdater {
                     corruptedTask = updatingTasks.get(taskId);
                     corruptedUpdatingTasks.add(corruptedTask);
                 } else if (pausedTasks.containsKey(taskId)) {
-                    // A paused task's changelog partitions can still be assigned to the restore consumer,
-                    // so an invalid offset for one of them can result in a TaskCorruptedException naming this task.
+                    // The changelogs of a paused task stay assigned to the restore consumer and are only paused on it,
+                    // so no new fetch is sent for them. However, a fetch that was sent before the task was paused
+                    // can still return OFFSET_OUT_OF_RANGE, and the restore consumer raises that error on the
+                    // next poll even though the partition is paused by then.
                     corruptedTask = pausedTasks.get(taskId);
                     corruptedPausedTasks.add(corruptedTask);
                 } else {
