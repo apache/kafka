@@ -79,6 +79,19 @@ public interface MetadataUpdater extends Closeable {
     void handleServerDisconnect(long now, String nodeId, Optional<AuthenticationException> maybeAuthException);
 
     /**
+     * Handle a connection that the client closed because it was idle for longer than `connections.max.idle.ms`.
+     *
+     * By default, this is handled like a server disconnect. Implementations that count a server disconnect as a failed
+     * update should override it, because closing an idle connection says nothing about the node.
+     *
+     * @param now Current time in milliseconds
+     * @param nodeId The id of the node whose idle connection was closed
+     */
+    default void handleIdleDisconnect(long now, String nodeId) {
+        handleServerDisconnect(now, nodeId, Optional.empty());
+    }
+
+    /**
      * Handle a metadata request failure.
      *
      * @param now Current time in milliseconds
