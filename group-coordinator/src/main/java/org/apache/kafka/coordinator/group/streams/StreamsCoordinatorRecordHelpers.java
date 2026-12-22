@@ -119,6 +119,19 @@ public class StreamsCoordinatorRecordHelpers {
         );
     }
 
+    /**
+     * Creates a StreamsGroupMetadata record.
+     *
+     * @param groupId                        The streams group id.
+     * @param newGroupEpoch                  The streams group epoch.
+     * @param metadataHash                   The streams group metadata hash.
+     * @param validatedTopologyEpoch         The validated topology epoch.
+     * @param assignmentConfigs              The last used assignment configs.
+     * @param storedDescriptionTopologyEpoch The stored topology description epoch.
+     * @param failedDescriptionTopologyEpoch The failed topology description epoch.
+     * @param emptyStateTimestamp            The time at which the group became empty, or -1 if it is not empty or unknown.
+     * @return The record.
+     */
     public static CoordinatorRecord newStreamsGroupMetadataRecord(
         String groupId,
         int newGroupEpoch,

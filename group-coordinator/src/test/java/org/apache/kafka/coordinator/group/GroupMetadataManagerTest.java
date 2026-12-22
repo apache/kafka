@@ -5901,6 +5901,11 @@ public class GroupMetadataManagerTest {
             groupContext.groupMetadataManager.finalizeStoredDescriptionTopologyEpochAfterDelete(groupId);
         finalizeResult.records().forEach(groupContext::replay);
         assertEquals(emptyTimestampMs, group.emptyStateTimestamp());
+
+        CoordinatorResult<Void, CoordinatorRecord> setStoredResult =
+            groupContext.groupMetadataManager.setStoredDescriptionTopologyEpoch(groupId, 2);
+        setStoredResult.records().forEach(groupContext::replay);
+        assertEquals(emptyTimestampMs, group.emptyStateTimestamp());
     }
 
     @Test
