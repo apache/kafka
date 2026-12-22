@@ -96,15 +96,15 @@ import java.util.stream.Stream;
  *     on the same revision rather than against an older one.</li>
  * </ul>
  * <p>
- * {@link #randomFraction} controls how compressible each value is, and so the compression ratio of the
- * compressed strategies. A better ratio fits more records per batch, so fewer appends create a batch
+ * {@link #randomFraction} controls how compressible each value is under the compressed strategies, and so
+ * their compression ratio. The uncompressed strategies ignore it and always append the same zero-filled
+ * value. A better ratio fits more records per batch, so fewer appends create a batch
  * (or when {@code incremental-lz4} is used, fewer appends extend a batch).
  * <ul>
  * <li>{@code 0.0} — every append uses the same zero-filled value, a highly compressible
  *     payload.</li>
  * <li>Above {@code 0.0} (default {@code 0.5}) — appends rotate through
- *     {@value #PAYLOAD_VARIANTS} distinct values. The larger working set also slows the uncompressed
- *     strategies slightly, so compare those at {@code 0.0}.</li>
+ *     {@value #PAYLOAD_VARIANTS} distinct values.</li>
  * </ul>
  * <p>
  * Some examples of how to run it:
@@ -166,9 +166,9 @@ public class ProducerAppendPathBenchmark {
 
     /**
      * Fraction of each value that is random bytes, the rest zeros: {@code 0.0} is maximally
-     * compressible, {@code 1.0} effectively incompressible. Only the compressed strategies' batch sizes
-     * depend on it. Override the default on the command line with {@code -p}, for example
-     * {@code -p randomFraction=0.0} or {@code -p randomFraction=0.0,0.5,1.0}.
+     * compressible, {@code 1.0} effectively incompressible. Ignored by the uncompressed
+     * strategies, which always append zeros. Override the default on the command line with {@code -p},
+     * for example {@code -p randomFraction=0.0} or {@code -p randomFraction=0.0,0.5,1.0}.
      */
     @Param({"0.5"})
     private double randomFraction;
@@ -284,14 +284,17 @@ public class ProducerAppendPathBenchmark {
         }
     }
 
+    private boolean isCompressed() {
+        return FULL_LZ4.equals(strategy) || INCREMENTAL_LZ4.equals(strategy);
+    }
+
     private RecordAccumulator createAccumulator() {
         // Matches what KafkaProducer builds by default. Adaptive partitioning only takes effect once
         // ready() has computed load stats on the drain side; ready() is never called here, so the
         // partitioner picks uniformly at random and the adaptive branch of nextPartition is not exercised.
         RecordAccumulator.PartitionerConfig partitionerConfig =
                 new RecordAccumulator.PartitionerConfig(true, 0, false, "");
-        Compression compression = FULL_LZ4.equals(strategy) || INCREMENTAL_LZ4.equals(strategy)
-                ? Compression.lz4().build() : Compression.NONE;
+        Compression compression = isCompressed() ? Compression.lz4().build() : Compression.NONE;
         if (INCREMENTAL.equals(strategy) || INCREMENTAL_LZ4.equals(strategy)) {
             BufferPool pool = new BufferPool(TOTAL_MEMORY, ChunkedRecordAccumulator.CHUNK_SIZE, metrics, time,
                     "producer-metrics", BufferPool.AllocationMode.INCREMENTAL);
@@ -332,12 +335,13 @@ public class ProducerAppendPathBenchmark {
 
     /**
      * Values whose leading {@link #randomFraction} is random bytes and whose remainder is zeros. A
-     * single zero-filled value when there are no random bytes, since the variants would all be equal.
+     * single zero-filled value when there are no random bytes, since the variants would all be equal. That
+     * is always the case for the uncompressed strategies, which ignore {@link #randomFraction}.
      */
     private byte[][] buildValues() {
         if (randomFraction < 0.0 || randomFraction > 1.0)
             throw new IllegalArgumentException("randomFraction must be within [0.0, 1.0], but was " + randomFraction);
-        int randomBytes = (int) Math.round(valueSize * randomFraction);
+        int randomBytes = isCompressed() ? (int) Math.round(valueSize * randomFraction) : 0;
         if (randomBytes == 0)
             return new byte[][] {new byte[valueSize]};
         Random random = new Random(PAYLOAD_SEED);
