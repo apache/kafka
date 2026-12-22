@@ -68,7 +68,6 @@ import java.util.stream.Collectors;
 import static org.apache.kafka.clients.admin.AdminClientConfig.METRIC_REPORTER_CLASSES_CONFIG;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ClientTelemetryTest {
@@ -80,6 +79,59 @@ public class ClientTelemetryTest {
                 @ClusterConfigProperty(key = METRIC_REPORTER_CLASSES_CONFIG, value = "org.apache.kafka.clients.admin.ClientTelemetryTest$TelemetryExporter"),
             })
     public void testClientInstanceId(ClusterInstance clusterInstance) throws InterruptedException, ExecutionException {
+        Map<String, Object> configs = new HashMap<>();
+        configs.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, clusterInstance.bootstrapServers());
+        configs.put(AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG, true);
+        String testTopicName = "test_topic";
+        clusterInstance.createTopic(testTopicName, 1, (short) 1);
+        try (Admin admin = Admin.create(configs)) {
+            Map<String, Object> producerConfigs = new HashMap<>();
+            producerConfigs.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, clusterInstance.bootstrapServers());
+            producerConfigs.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+            producerConfigs.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+
+            try (Producer<String, String> producer = new KafkaProducer<>(producerConfigs)) {
+                producer.send(new ProducerRecord<>(testTopicName, 0, null, "bar")).get();
+                producer.flush();
+                Uuid producerClientId = producer.clientInstanceId();
+                assertNotNull(producerClientId);
+                assertEquals(producerClientId, producer.clientInstanceId());
+            }
+
+            Map<String, Object> consumerConfigs = new HashMap<>();
+            consumerConfigs.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, clusterInstance.bootstrapServers());
+            consumerConfigs.put(ConsumerConfig.GROUP_ID_CONFIG, UUID.randomUUID().toString());
+            consumerConfigs.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
+            consumerConfigs.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
+
+            try (Consumer<String, String> consumer = new KafkaConsumer<>(consumerConfigs)) {
+                consumer.assign(Collections.singletonList(new TopicPartition(testTopicName, 0)));
+                consumer.seekToBeginning(Collections.singletonList(new TopicPartition(testTopicName, 0)));
+                Uuid consumerClientId = consumer.clientInstanceId();
+                assertNotNull(consumerClientId);
+                List<String> values = new ArrayList<>();
+                ConsumerRecords<String, String> records = consumer.poll(Duration.ofSeconds(1));
+                for (ConsumerRecord<String, String> record : records) {
+                    values.add(record.value());
+                }
+                assertEquals(1, values.size());
+                assertEquals("bar", values.get(0));
+                assertEquals(consumerClientId, consumer.clientInstanceId());
+            }
+            Uuid uuid = admin.clientInstanceId();
+            assertNotNull(uuid);
+            assertEquals(uuid, admin.clientInstanceId());
+        }
+    }
+
+    @ClusterTest(
+        types = Type.KRAFT,
+        brokers = 3,
+        serverProperties = {
+            @ClusterConfigProperty(key = METRIC_REPORTER_CLASSES_CONFIG, value = "org.apache.kafka.clients.admin.ClientTelemetryTest$TelemetryExporter"),
+        })
+    @SuppressWarnings("removal")
+    public void testClientInstanceIdDeprecated(ClusterInstance clusterInstance) throws InterruptedException, ExecutionException {
         Map<String, Object> configs = new HashMap<>();
         configs.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, clusterInstance.bootstrapServers());
         configs.put(AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG, true);
@@ -109,8 +161,7 @@ public class ClientTelemetryTest {
                 consumer.assign(Collections.singletonList(new TopicPartition(testTopicName, 0)));
                 consumer.seekToBeginning(Collections.singletonList(new TopicPartition(testTopicName, 0)));
                 Uuid consumerClientId = consumer.clientInstanceId(Duration.ofSeconds(5));
-                //  before poll, the clientInstanceId will return null
-                assertNull(consumerClientId);
+                assertNotNull(consumerClientId);
                 List<String> values = new ArrayList<>();
                 ConsumerRecords<String, String> records = consumer.poll(Duration.ofSeconds(1));
                 for (ConsumerRecord<String, String> record : records) {
@@ -118,8 +169,6 @@ public class ClientTelemetryTest {
                 }
                 assertEquals(1, values.size());
                 assertEquals("bar", values.get(0));
-                consumerClientId = consumer.clientInstanceId(Duration.ofSeconds(3));
-                assertNotNull(consumerClientId);
                 assertEquals(consumerClientId, consumer.clientInstanceId(Duration.ofSeconds(3)));
             }
             Uuid uuid = admin.clientInstanceId(Duration.ofSeconds(3));
