@@ -19,7 +19,6 @@ package org.apache.kafka.coordinator.group.streams;
 import org.apache.kafka.common.errors.GroupIdNotFoundException;
 import org.apache.kafka.common.errors.NotCoordinatorException;
 import org.apache.kafka.common.errors.UnknownMemberIdException;
-import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopic;
 import org.apache.kafka.common.message.StreamsGroupDescribeResponseData;
 import org.apache.kafka.common.message.StreamsGroupHeartbeatResponseData;
 import org.apache.kafka.common.message.StreamsGroupTopologyDescriptionUpdateRequestData;
@@ -425,7 +424,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
     private static StreamsGroupHeartbeatResult heartbeatResultAtEpoch(int currentTopologyEpoch) {
         return new StreamsGroupHeartbeatResult(
             new StreamsGroupHeartbeatResponseData(),
-            Map.<String, CreatableTopic>of(),
+            Map.of(),
             currentTopologyEpoch,
             -1,
             -1);
@@ -1337,7 +1336,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         int failedTopologyEpoch
     ) {
         return new StreamsGroupHeartbeatResult(
-            data, Map.<String, CreatableTopic>of(), currentTopologyEpoch, storedTopologyEpoch, failedTopologyEpoch);
+            data, Map.of(), currentTopologyEpoch, storedTopologyEpoch, failedTopologyEpoch);
     }
 
     private static StreamsGroupDescribeResponseData.DescribedGroup describedGroupWithTopology(
