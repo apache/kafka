@@ -18,9 +18,11 @@
 package org.apache.kafka.common.test;
 
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.common.Endpoint;
 import org.apache.kafka.common.acl.AclBinding;
 import org.apache.kafka.common.acl.AclBindingFilter;
+import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.metadata.BrokerState;
 import org.apache.kafka.metadata.properties.MetaPropertiesEnsemble;
@@ -52,10 +54,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
@@ -188,6 +192,71 @@ public class KafkaClusterTestKitTest {
     }
 
     @Test
+    public void testCloseDeletesDefaultBaseDir() throws Exception {
+        var nodes = new TestKitNodes.Builder()
+            .setNumBrokerNodes(1)
+            .setNumControllerNodes(1)
+            .build();
+        var baseDirectory = Paths.get(nodes.baseDirectory());
+        try (var cluster = new KafkaClusterTestKit.Builder(nodes).build()) {
+            assertTrue(Files.exists(baseDirectory));
+        }
+        assertFalse(Files.exists(baseDirectory));
+    }
+
+    @Test
+    public void testRestartClusterFromSpecificBaseDir() throws Exception {
+        var baseDirectory = TestUtils.tempDirectory().toPath();
+        var nodes = new TestKitNodes.Builder()
+            .setBaseDirectory(baseDirectory)
+            .setNumBrokerNodes(1)
+            .setNumControllerNodes(1)
+            .build();
+        try (var cluster = new KafkaClusterTestKit.Builder(nodes).build()) {
+            cluster.format();
+            cluster.startup();
+            try (var admin = cluster.admin()) {
+                admin.createTopics(List.of(new NewTopic("foo", 1, (short) 1))).all().get();
+            }
+        }
+        assertTrue(Files.exists(baseDirectory));
+
+        try (var cluster = new KafkaClusterTestKit.Builder(nodes).build()) {
+            cluster.startup();
+            try (var admin = cluster.admin()) {
+                assertEquals(Set.of("foo"), admin.listTopics().names().get());
+            }
+        }
+        assertTrue(Files.exists(baseDirectory));
+    }
+
+    @Test
+    public void testFailedBuildDeletesDefaultBaseDir() {
+        var nodes = new TestKitNodes.Builder()
+            .setNumBrokerNodes(1)
+            .setNumControllerNodes(1)
+            .build();
+        var builder = new KafkaClusterTestKit.Builder(nodes)
+            .setConfigProp(SocketServerConfigs.NUM_NETWORK_THREADS_CONFIG, 0);
+        assertThrows(ConfigException.class, builder::build);
+        assertFalse(Files.exists(Paths.get(nodes.baseDirectory())));
+    }
+
+    @Test
+    public void testFailedBuildKeepsSpecificBaseDir() {
+        var baseDirectory = TestUtils.tempDirectory().toPath();
+        var builder = new KafkaClusterTestKit.Builder(
+            new TestKitNodes.Builder()
+                .setBaseDirectory(baseDirectory)
+                .setNumBrokerNodes(1)
+                .setNumControllerNodes(1)
+                .build())
+            .setConfigProp(SocketServerConfigs.NUM_NETWORK_THREADS_CONFIG, 0);
+        assertThrows(ConfigException.class, builder::build);
+        assertTrue(Files.exists(baseDirectory));
+    }
+
+    @Test
     public void testExposedFaultHandlers() {
         TestKitNodes nodes = new TestKitNodes.Builder()
             .setNumBrokerNodes(1)
@@ -227,6 +296,24 @@ public class KafkaClusterTestKitTest {
             var broker = cluster.brokers().values().iterator().next();
             broker.shutdown();
             broker.startup();
+        }
+    }
+
+    @Test
+    public void testRestartBrokerFailure() throws Exception {
+        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
+            new TestKitNodes.Builder()
+                .setNumBrokerNodes(1)
+                .setNumControllerNodes(1)
+                .build()).build()) {
+            cluster.format();
+            cluster.startup();
+            cluster.fatalFaultHandler().setIgnore(true);
+
+            var restart = cluster.restartBroker(0, Map.of("authorizer.class.name", BadAuthorizer.class.getName()));
+            ExecutionException exception = assertThrows(ExecutionException.class, () -> restart.get(30, TimeUnit.SECONDS));
+            assertEquals("test authorizer exception", exception.getCause().getMessage());
+            assertTrue(cluster.brokers().get(0).isShutdown());
         }
     }
 

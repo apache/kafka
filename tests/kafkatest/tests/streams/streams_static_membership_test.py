@@ -362,7 +362,7 @@ class StreamsStaticMembershipTest(Test):
         self.producer.stop()
         self.kafka.stop(timeout_sec=120)
 
-    @cluster(num_nodes=8)
+    @cluster(num_nodes=6)
     @matrix(
         broker_version=[str(LATEST_4_2)],
         metadata_quorum=[quorum.isolated_kraft]

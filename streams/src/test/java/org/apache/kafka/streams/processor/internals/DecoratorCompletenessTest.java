@@ -19,9 +19,11 @@ package org.apache.kafka.streams.processor.internals;
 import org.apache.kafka.streams.processor.StateStore;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.KeyValueStoreReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.SessionStoreReadOnlyDecorator;
+import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.SessionStoreWithHeadersReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.TimestampedKeyValueStoreReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.TimestampedKeyValueStoreReadOnlyDecoratorWithHeaders;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.TimestampedWindowStoreReadOnlyDecorator;
+import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.TimestampedWindowStoreWithHeadersReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.VersionedKeyValueStoreReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.WindowStoreReadOnlyDecorator;
 import org.apache.kafka.streams.processor.internals.AbstractReadWriteDecorator.KeyValueStoreReadWriteDecorator;
@@ -71,7 +73,7 @@ public class DecoratorCompletenessTest {
 
     // readOnly is NOT harmless: the default returns `this`, so the isolation level is not propagated to the
     // wrapped store even though ReadOnlyKeyValueStore#readOnly documents that wrapping stores propagate it.
-    // Tracked by KAFKA-21505; remove it from the allow-lists once the decorators override it.
+    // Tracked by KAFKA-21780; remove it from the allow-lists once the decorators override it.
     private static final String READ_ONLY = "readOnly(IsolationLevel)";
 
     // Deprecated StateStore#flush is a no-op default; read-write decorators intentionally do not forward it,
@@ -109,7 +111,9 @@ public class DecoratorCompletenessTest {
             Arguments.of(VersionedKeyValueStoreReadOnlyDecorator.class, VersionedKeyValueStore.class, readOnly),
             Arguments.of(WindowStoreReadOnlyDecorator.class, WindowStore.class, readOnlyWindow),
             Arguments.of(TimestampedWindowStoreReadOnlyDecorator.class, TimestampedWindowStore.class, readOnlyWindow),
-            Arguments.of(SessionStoreReadOnlyDecorator.class, SessionStore.class, readOnly)
+            Arguments.of(TimestampedWindowStoreWithHeadersReadOnlyDecorator.class, TimestampedWindowStoreWithHeaders.class, readOnlyWindow),
+            Arguments.of(SessionStoreReadOnlyDecorator.class, SessionStore.class, readOnly),
+            Arguments.of(SessionStoreWithHeadersReadOnlyDecorator.class, SessionStoreWithHeaders.class, readOnly)
         );
     }
 
