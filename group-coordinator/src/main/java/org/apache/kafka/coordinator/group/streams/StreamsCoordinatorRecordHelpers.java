@@ -107,6 +107,28 @@ public class StreamsCoordinatorRecordHelpers {
         int storedDescriptionTopologyEpoch,
         int failedDescriptionTopologyEpoch
     ) {
+        return newStreamsGroupMetadataRecord(
+            groupId,
+            newGroupEpoch,
+            metadataHash,
+            validatedTopologyEpoch,
+            assignmentConfigs,
+            storedDescriptionTopologyEpoch,
+            failedDescriptionTopologyEpoch,
+            -1L
+        );
+    }
+
+    public static CoordinatorRecord newStreamsGroupMetadataRecord(
+        String groupId,
+        int newGroupEpoch,
+        long metadataHash,
+        int validatedTopologyEpoch,
+        AssignmentConfigs assignmentConfigs,
+        int storedDescriptionTopologyEpoch,
+        int failedDescriptionTopologyEpoch,
+        long emptyStateTimestamp
+    ) {
         Objects.requireNonNull(groupId, "groupId should not be null here");
         Objects.requireNonNull(assignmentConfigs, "assignmentConfigs should not be null here");
 
@@ -127,7 +149,8 @@ public class StreamsCoordinatorRecordHelpers {
                     .setValidatedTopologyEpoch(validatedTopologyEpoch)
                     .setLastAssignmentConfigs(assignmentConfigList)
                     .setStoredDescriptionTopologyEpoch(storedDescriptionTopologyEpoch)
-                    .setFailedDescriptionTopologyEpoch(failedDescriptionTopologyEpoch),
+                    .setFailedDescriptionTopologyEpoch(failedDescriptionTopologyEpoch)
+                    .setEmptyStateTimestamp(emptyStateTimestamp),
                 (short) 0
             )
         );

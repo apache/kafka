@@ -5900,8 +5900,10 @@ public class GroupMetadataManager {
 
         List<CoordinatorRecord> records = new ArrayList<>(removeStreamsMember(group.groupId(), member.memberId()));
 
-        // We bump the group epoch.
+        // We bump the group epoch. If this is the last member, the group becomes
+        // empty and the offsets retention starts now.
         int groupEpoch = group.groupEpoch() + 1;
+        boolean groupBecomesEmpty = group.members().size() == 1;
 
         records.add(newStreamsGroupMetadataRecord(
             group.groupId(),
@@ -5910,7 +5912,8 @@ public class GroupMetadataManager {
             group.validatedTopologyEpoch(),
             group.lastAssignmentConfigs(),
             group.storedDescriptionTopologyEpoch(),
-            group.failedDescriptionTopologyEpoch()
+            group.failedDescriptionTopologyEpoch(),
+            groupBecomesEmpty ? time.milliseconds() : -1L
         ));
         maybeCancelStaleTargetAssignmentUpdate(group.groupId(), groupEpoch);
 
@@ -5919,7 +5922,7 @@ public class GroupMetadataManager {
         // use a timestamp of zero to mimic the behavior of a new group
         // so that the assignment interval does not delay the next
         // assignment computation.
-        if (group.members().size() == 1) {
+        if (groupBecomesEmpty) {
             records.add(newStreamsGroupTargetAssignmentMetadataRecord(
                 group.groupId(), groupEpoch, 0L));
             // A pending offloaded assignor run would overwrite the new assignment
@@ -7102,6 +7105,7 @@ public class GroupMetadataManager {
             streamsGroup.setValidatedTopologyEpoch(value.validatedTopologyEpoch());
             streamsGroup.setStoredDescriptionTopologyEpoch(value.storedDescriptionTopologyEpoch());
             streamsGroup.setFailedDescriptionTopologyEpoch(value.failedDescriptionTopologyEpoch());
+            streamsGroup.setEmptyStateTimestamp(value.emptyStateTimestamp());
 
             // A record without configs (written before they were persisted) yields the defaults, so the next
             // heartbeat only rebalances the group if any effective config differs from its default.
@@ -9752,7 +9756,8 @@ public class GroupMetadataManager {
             group.validatedTopologyEpoch(),
             group.lastAssignmentConfigs(),
             newStored,
-            newFailed
+            newFailed,
+            group.emptyStateTimestamp()
         );
         return new CoordinatorResult<>(List.of(record), null);
     }
@@ -9796,7 +9801,8 @@ public class GroupMetadataManager {
             streamsGroup.validatedTopologyEpoch(),
             streamsGroup.lastAssignmentConfigs(),
             newStored,
-            streamsGroup.failedDescriptionTopologyEpoch()
+            streamsGroup.failedDescriptionTopologyEpoch(),
+            streamsGroup.emptyStateTimestamp()
         );
         return new CoordinatorResult<>(List.of(record), null);
     }
@@ -9865,7 +9871,8 @@ public class GroupMetadataManager {
             streamsGroup.validatedTopologyEpoch(),
             streamsGroup.lastAssignmentConfigs(),
             StreamsGroup.STORED_TOPOLOGY_EPOCH_UNCERTAIN,
-            streamsGroup.failedDescriptionTopologyEpoch()
+            streamsGroup.failedDescriptionTopologyEpoch(),
+            streamsGroup.emptyStateTimestamp()
         );
         return new CoordinatorResult<>(List.of(record), Boolean.TRUE);
     }

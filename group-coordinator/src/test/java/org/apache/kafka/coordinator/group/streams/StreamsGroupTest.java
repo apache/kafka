@@ -1550,6 +1550,30 @@ public class StreamsGroupTest {
     }
 
     @Test
+    public void testOffsetExpirationConditionOfEmptyGroup() {
+        long offsetsRetentionMs = 10000L;
+        OffsetAndMetadata oldOffset = new OffsetAndMetadata(15000L, OptionalInt.empty(), "", 20000L, OptionalLong.empty(), Uuid.ZERO_UUID);
+        OffsetAndMetadata newOffset = new OffsetAndMetadata(15000L, OptionalInt.empty(), "", 45000L, OptionalLong.empty(), Uuid.ZERO_UUID);
+        StreamsGroup group = new StreamsGroup(LOG_CONTEXT, new SnapshotRegistry(LOG_CONTEXT), "group-id");
+        group.updateMember(new StreamsGroupMember.Builder("member").build());
+        group.removeMember("member");
+        assertTrue(group.isEmpty());
+        group.setEmptyStateTimestamp(40000L);
+
+        // The retention period starts when the group became empty, unless the offset was committed later.
+        OffsetExpirationConditionImpl condition = (OffsetExpirationConditionImpl) group.offsetExpirationCondition().get();
+        assertEquals(40000L, condition.baseTimestamp().apply(oldOffset));
+        assertEquals(45000L, condition.baseTimestamp().apply(newOffset));
+        assertFalse(condition.isOffsetExpired(oldOffset, 49999L, offsetsRetentionMs));
+        assertTrue(condition.isOffsetExpired(oldOffset, 50000L, offsetsRetentionMs));
+
+        // The retention period of a group that is not empty is based on the commit timestamp.
+        group.updateMember(new StreamsGroupMember.Builder("member").build());
+        condition = (OffsetExpirationConditionImpl) group.offsetExpirationCondition().get();
+        assertEquals(20000L, condition.baseTimestamp().apply(oldOffset));
+    }
+
+    @Test
     public void testAsDescribedGroup() {
         SnapshotRegistry snapshotRegistry = new SnapshotRegistry(new LogContext());
         StreamsGroup group = new StreamsGroup(LOG_CONTEXT, snapshotRegistry, "group-id-1");
