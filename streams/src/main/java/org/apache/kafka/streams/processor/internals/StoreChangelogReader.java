@@ -604,6 +604,12 @@ public class StoreChangelogReader implements ChangelogReader {
                     time.milliseconds(),
                     timeoutException
                 );
+            } catch (final StreamsException streamsException) {
+                // attach the failing task so the state updater reports only that task, not every restoring one
+                if (streamsException.taskId().isEmpty()) {
+                    streamsException.setTaskId(changelogs.get(partition).stateManager.taskId());
+                }
+                throw streamsException;
             }
         }
 
