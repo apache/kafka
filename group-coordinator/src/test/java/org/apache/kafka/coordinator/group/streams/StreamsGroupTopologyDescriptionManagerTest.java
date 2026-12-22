@@ -329,7 +329,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         runtime.validateSetTopologyResult = CompletableFuture.failedFuture(new UnknownMemberIdException("Member fenced from the group."));
         StreamsGroupTopologyDescriptionManager manager = new StreamsGroupTopologyDescriptionManager(
             new LogContext(), Optional.of(new MockUnreachablePlugin()), new MockTime(), new GroupCoordinatorMetrics(), runtime);
-        manager.armBackoff("group", 5);
+        manager.backoff().armOrExtend("group", 5);
         StreamsGroupTopologyDescriptionBackoff.Entry entryBeforePush = manager.backoff().entry("group");
 
         CompletableFuture<StreamsGroupTopologyDescriptionUpdateResponseData> result = manager.pushTopology(
@@ -559,7 +559,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
         when(plugin.setTopology(anyString(), anyInt(), any())).thenReturn(CompletableFuture.completedFuture(null));
         StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(plugin), runtime);
-        manager.armBackoff("foo", 3);
+        manager.backoff().armOrExtend("foo", 3);
         StreamsGroupTopologyDescriptionBackoff.Entry entryBeforePush = manager.backoff().entry("foo");
 
         CompletableFuture<StreamsGroupTopologyDescriptionUpdateResponseData> result = manager.pushTopology(
@@ -583,7 +583,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
         when(plugin.setTopology(anyString(), anyInt(), any())).thenReturn(CompletableFuture.completedFuture(null));
         StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(plugin), runtime);
-        manager.armBackoff("foo", 3);
+        manager.backoff().armOrExtend("foo", 3);
 
         CompletableFuture<StreamsGroupTopologyDescriptionUpdateResponseData> result = manager.pushTopology(
             "foo", "member", 3, new StreamsGroupTopologyDescriptionUpdateRequestData.TopologyDescription());
@@ -779,7 +779,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
         when(plugin.deleteTopology("foo")).thenReturn(CompletableFuture.failedFuture(new RuntimeException("plugin offline")));
         StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(plugin), new MockTopologyDescriptionRuntime());
-        manager.armBackoff("foo", 4);
+        manager.backoff().armOrExtend("foo", 4);
 
         manager.deleteTopologiesForDeleteGroups(List.of("foo")).join();
 
@@ -794,7 +794,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
         when(plugin.deleteTopology("foo")).thenReturn(CompletableFuture.completedFuture(null));
         StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(plugin), new MockTopologyDescriptionRuntime());
-        manager.armBackoff("foo", 4);
+        manager.backoff().armOrExtend("foo", 4);
 
         manager.deleteTopologiesForDeleteGroups(List.of("foo")).join();
 
@@ -902,7 +902,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
         when(plugin.deleteTopology("foo")).thenReturn(CompletableFuture.failedFuture(new RuntimeException("plugin offline")));
         StreamsGroupTopologyDescriptionManager manager = newStartedManager(plugin, runtime);
-        manager.armBackoff("foo", 4);
+        manager.backoff().armOrExtend("foo", 4);
 
         manager.runCleanupCycle().join();
 
@@ -921,7 +921,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
         when(plugin.deleteTopology("foo")).thenReturn(CompletableFuture.completedFuture(null));
         StreamsGroupTopologyDescriptionManager manager = newStartedManager(plugin, runtime);
-        manager.armBackoff("foo", 4);
+        manager.backoff().armOrExtend("foo", 4);
 
         manager.runCleanupCycle().join();
 

@@ -610,7 +610,7 @@ public class GroupCoordinatorServiceTopologyDescriptionTest {
             .thenReturn(CompletableFuture.completedFuture(null));
 
         GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-        service.runOneStreamsTopologyCleanupCycle();
+        service.streamsGroupTopologyDescriptionManager().runCleanupCycle();
 
         InOrder inOrder = inOrder(runtime, plugin);
         inOrder.verify(runtime).scheduleWriteOperation(eq("mark-topology-uncertain-batch"), any(), any());
