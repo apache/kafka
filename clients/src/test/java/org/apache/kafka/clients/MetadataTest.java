@@ -750,10 +750,7 @@ public class MetadataTest {
     public void testUnknownTopicIdWithoutNameRequestsUpdate() {
         Uuid topicId = Uuid.randomUuid();
         MetadataResponse response = RequestTestUtils.metadataUpdateWithIds(1, Map.of("topic", 1), Map.of("topic", topicId));
-        response.data().topics().add(new MetadataResponseTopic()
-                .setName(null)
-                .setTopicId(Uuid.randomUuid())
-                .setErrorCode(Errors.UNKNOWN_TOPIC_ID.code()));
+        response.data().topics().add(topicWithoutName(Uuid.randomUuid(), Errors.UNKNOWN_TOPIC_ID));
 
         metadata.updateWithCurrentRequestVersion(response, false, 0L);
 
@@ -762,13 +759,26 @@ public class MetadataTest {
     }
 
     @Test
+    public void testKnownTopicIsRemovedWhenReturnedWithoutName() {
+        Uuid topicId = Uuid.randomUuid();
+        metadata.updateWithCurrentRequestVersion(
+                RequestTestUtils.metadataUpdateWithIds(1, Map.of("topic", 1), Map.of("topic", topicId)), false, 0L);
+        assertEquals(Set.of("topic"), metadata.fetch().topics());
+        assertEquals(Map.of(topicId, "topic"), metadata.topicNames());
+
+        MetadataResponse response = RequestTestUtils.metadataUpdateWith(1, Map.of());
+        response.data().topics().add(topicWithoutName(topicId, Errors.UNKNOWN_TOPIC_ID));
+        metadata.updateWithCurrentRequestVersion(response, false, 1L);
+
+        assertEquals(Set.of(), metadata.fetch().topics());
+        assertEquals(Map.of(), metadata.topicNames());
+    }
+
+    @Test
     public void testUnauthorizedTopicIdWithoutNameDoesNotRequestUpdateOrThrow() {
         Uuid topicId = Uuid.randomUuid();
         MetadataResponse response = RequestTestUtils.metadataUpdateWithIds(1, Map.of("topic", 1), Map.of("topic", topicId));
-        response.data().topics().add(new MetadataResponseTopic()
-                .setName(null)
-                .setTopicId(Uuid.randomUuid())
-                .setErrorCode(Errors.TOPIC_AUTHORIZATION_FAILED.code()));
+        response.data().topics().add(topicWithoutName(Uuid.randomUuid(), Errors.TOPIC_AUTHORIZATION_FAILED));
 
         metadata.updateWithCurrentRequestVersion(response, false, 0L);
 
@@ -914,6 +924,13 @@ public class MetadataTest {
         assertNull(metadata.fetch().leaderFor(tp));
         assertEquals(Optional.of(10), metadata.lastSeenLeaderEpoch(tp));
         assertFalse(metadata.currentLeader(tp).leader.isPresent());
+    }
+
+    private static MetadataResponseTopic topicWithoutName(Uuid topicId, Errors error) {
+        return new MetadataResponseTopic()
+                .setName(null)
+                .setTopicId(topicId)
+                .setErrorCode(error.code());
     }
 
     private MetadataResponseTopicCollection buildTopicCollection(String topic, MetadataResponsePartition partitionMetadata) {
