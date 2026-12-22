@@ -391,6 +391,109 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
       new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "upgrade")
     )
   )
+  def testClassicSyncWithSelectedProtocolAfterUpgrade(): Unit = {
+    // Creates the __consumer_offsets topics because it won't be created automatically
+    // in this test because it does not use FindCoordinator API.
+    createOffsetsTopic()
+
+    // Create the topic.
+    createTopic(topic = "foo", numPartitions = 3)
+
+    // Classic member 1 lists consumer-range first and consumer-cooperative-sticky second. It joins
+    // the classic group and gets foo-0, foo-1 and foo-2 at generation 1.
+    val groupId = "grp"
+    val (memberId1, _) = joinDynamicConsumerGroupWithOldProtocol(
+      groupId = groupId,
+      protocolNames = List("consumer-range", "consumer-cooperative-sticky"),
+      metadata = metadata(List.empty),
+      assignment = assignment(List(0, 1, 2))
+    )
+
+    // Classic member 2 only lists consumer-cooperative-sticky. Its JoinGroup starts a rebalance and
+    // is answered only when member 1 rejoins, so it is sent in a Future.
+    val memberId2 = sendJoinRequest(
+      groupId = groupId,
+      protocolNames = List("consumer-cooperative-sticky"),
+      metadata = metadata(List.empty)
+    ).memberId
+    val joinFuture2 = Future {
+      sendJoinRequest(
+        groupId = groupId,
+        memberId = memberId2,
+        protocolNames = List("consumer-cooperative-sticky"),
+        metadata = metadata(List.empty)
+      )
+    }
+
+    TestUtils.waitUntilTrue(() => {
+      val described = describeGroups(groupIds = List(groupId))
+      ClassicGroupState.PREPARING_REBALANCE.toString == described.head.groupState
+    }, msg = s"The group is not in PREPARING_REBALANCE state.")
+
+    // Member 1 rejoins, which completes the join phase at generation 2 on
+    // consumer-cooperative-sticky, the only protocol that both members list. Both JoinGroup
+    // responses name it.
+    val rejoinGroupResponseData1 = sendJoinRequest(
+      groupId = groupId,
+      memberId = memberId1,
+      protocolNames = List("consumer-range", "consumer-cooperative-sticky"),
+      metadata = metadata(List(0, 1, 2))
+    )
+    val joinGroupResponseData2 = Await.result(joinFuture2, Duration.Inf)
+    assertEquals(
+      List(
+        (Errors.NONE.code, 2, "consumer-cooperative-sticky"),
+        (Errors.NONE.code, 2, "consumer-cooperative-sticky")
+      ),
+      List(rejoinGroupResponseData1, joinGroupResponseData2).map { response =>
+        (response.errorCode, response.generationId, response.protocolName)
+      }
+    )
+
+    // Consumer member 3 joins with the consumer protocol and converts the group before member 1
+    // sends its SyncGroup.
+    consumerGroupHeartbeat(
+      groupId = groupId,
+      memberId = Uuid.randomUuid.toString,
+      rebalanceTimeoutMs = 5 * 60 * 1000,
+      subscribedTopicNames = List("foo"),
+      topicPartitions = List.empty,
+      expectedError = Errors.NONE
+    )
+
+    // Member 1 sends its SyncGroup with the protocol named in its JoinGroup response.
+    val syncGroupResponseData = syncGroupWithOldProtocol(
+      groupId = groupId,
+      memberId = memberId1,
+      generationId = 2,
+      protocolName = "consumer-cooperative-sticky"
+    )
+    if (isConsumerAssignorOffloadEnabled && syncGroupResponseData.errorCode == Errors.NONE.code) {
+      // When assignor offload is enabled, the new target assignment may not be installed yet, so
+      // member 1 gets its current assignment.
+      assertEquals(
+        new SyncGroupResponseData()
+          .setErrorCode(Errors.NONE.code)
+          .setProtocolType("consumer")
+          .setProtocolName("consumer-cooperative-sticky")
+          .setAssignment(assignment(List(0, 1, 2))),
+        syncGroupResponseData
+      )
+    } else {
+      // The new target assignment is installed, so member 1 is asked to rejoin.
+      assertEquals(
+        new SyncGroupResponseData()
+          .setErrorCode(Errors.REBALANCE_IN_PROGRESS.code),
+        syncGroupResponseData
+      )
+    }
+  }
+
+  @ClusterTest(
+    serverProperties = Array(
+      new ClusterConfigProperty(key = GroupCoordinatorConfig.CONSUMER_GROUP_MIGRATION_POLICY_CONFIG, value = "upgrade")
+    )
+  )
   def testUpgradeMigrationPolicy(): Unit = {
     // Creates the __consumer_offsets topics because it won't be created automatically
     // in this test because it does not use FindCoordinator API.

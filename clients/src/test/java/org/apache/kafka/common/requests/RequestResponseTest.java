@@ -991,6 +991,20 @@ public class RequestResponseTest {
         assertEquals(customErrorMessage, response.data().errorMessage());
     }
 
+    @Test
+    public void testDescribeUserScramCredentialsErrorResponseWithNullUsers() {
+        DescribeUserScramCredentialsRequest request = new DescribeUserScramCredentialsRequest.Builder(
+            new DescribeUserScramCredentialsRequestData().setUsers(null)).build();
+        checkRequest(request);
+
+        var response = request.getErrorResponse(unknownServerException);
+        checkResponse(response, request.version());
+
+        assertEquals(new DescribeUserScramCredentialsResponseData()
+            .setErrorCode(Errors.UNKNOWN_SERVER_ERROR.code())
+            .setErrorMessage(null), response.data());
+    }
+
     private ApiVersionsResponse defaultApiVersionsResponse() {
         return TestUtils.defaultApiVersionsResponse(ApiMessageType.ListenerType.BROKER);
     }
@@ -4287,6 +4301,25 @@ public class RequestResponseTest {
         // Verify that the authBytes field is present but empty in the output
         assertTrue(responseString.contains("authBytes=[]"),
                 "authBytes field should be empty in toString() output");
+    }
+
+    @Test
+    public void testToStringOverrides() {
+        byte[] secret = {1, 2, 3};
+        AlterUserScramCredentialsRequestData scramData = new AlterUserScramCredentialsRequestData();
+        scramData.upsertions().add(new AlterUserScramCredentialsRequestData.ScramCredentialUpsertion()
+                .setName("user").setMechanism((byte) 1).setIterations(4096).setSalt(secret).setSaltedPassword(secret));
+        List<AbstractRequest> requests = List.of(
+                new AlterUserScramCredentialsRequest.Builder(scramData).build(),
+                new RenewDelegationTokenRequest.Builder(new RenewDelegationTokenRequestData().setHmac(secret)).build(),
+                new ExpireDelegationTokenRequest.Builder(new ExpireDelegationTokenRequestData().setHmac(secret)).build(),
+                new SaslAuthenticateRequest(new SaslAuthenticateRequestData().setAuthBytes(secret), (short) 2));
+
+        for (AbstractRequest request : requests) {
+            assertFalse(request.toString(true).contains("[1, 2, 3]"), request.toString(true));
+            assertFalse(request.toString(false).contains("[1, 2, 3]"), request.toString(false));
+            assertFalse(request.toString().contains("[1, 2, 3]"), request.toString());
+        }
     }
 
     @Test
