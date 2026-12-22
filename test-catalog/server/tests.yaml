@@ -260,6 +260,7 @@ org.apache.kafka.server.DefaultAutoTopicCreationManagerTest:
 - testErrorCacheTTL
 - testGetTopicCreationErrorsWithMultipleTopics
 - testInflightTopicsAreNotRetriedConcurrently
+- testRequestVersionFollowsRequestHeaderVersionChange
 - testTopicCreationErrorCaching
 - testTopicCreationErrorCachingOnNullResponse
 - testTopicCreationErrorCachingOnRequestFailure
@@ -389,6 +390,8 @@ org.apache.kafka.server.KRaftTopicCreatorTest:
 - testEnvelopeResponseSuccessfulParsing
 - testEnvelopeResponseWithEnvelopeError
 - testEnvelopeResponseWithTopicErrors
+- testInnerRequestVersionFollowsRequestHeaderVersion
+- testInnerRequestVersionWithoutControllerApiVersions
 - testRequestVersionFollowsRequestHeaderVersionChange
 - testTimeoutException
 - testUnexpectedResponseType
@@ -770,6 +773,7 @@ org.apache.kafka.server.share.dlq.ShareGroupDLQStateManagerTest:
 - testDlqCreateTopicPartialFailuresThenSucceeds
 - testDlqCreateTopicRetriesExhaustedFailsWithNetworkException
 - testDlqCreateTopicThenProduceSucceeds
+- testDlqCreateTopicsRequestVersionFollowsRequestHeaderVersionChange
 - testDlqEmptyTopicNameFailsValidation
 - testDlqExistingTopicWithoutDlqConfigAndPrefixMismatchReportsPrefixMismatch
 - testDlqExistingTopicWithoutDlqConfigFailsValidation
@@ -864,6 +868,9 @@ org.apache.kafka.server.transaction.AddPartitionsToTxnManagerTest:
 - testAddPartitionsToTxnManagerMetrics
 - testAddTxnData
 - testGenerateRequests
+- testGenerateRequestsWithOnlyInflightNodesDoesNotReadMetadataVersion
+- testRequestVersionFallsBackToMinimumMetadataVersion
+- testRequestVersionFollowsMetadataVersionChange
 - testTransactionCoordinatorResolution
 org.apache.kafka.server.util.NetworkPartitionMetadataClientTest:
 - testClose
@@ -888,6 +895,8 @@ org.apache.kafka.server.util.NetworkPartitionMetadataClientTest:
 - testListLatestOffsetsVersionMismatch
 - testMaxRetryAttemptsExhaustedOnDisconnect
 - testMaxRetryAttemptsExhaustedOnTimeout
+- testRequestVersionFallsBackToMinimumMetadataVersion
+- testRequestVersionFollowsMetadataVersionChange
 - testRetryOnDisconnect
 - testRetryOnTimeout
 org.apache.kafka.server.util.SchedulerTest:
