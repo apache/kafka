@@ -88,7 +88,6 @@ import org.apache.kafka.common.requests.UnregisterControllerResponse;
 import org.apache.kafka.common.requests.UpdateFeaturesRequest;
 import org.apache.kafka.common.requests.UpdateFeaturesResponse;
 import org.apache.kafka.common.telemetry.internals.ClientTelemetryReporter;
-import org.apache.kafka.common.telemetry.internals.ClientTelemetrySender;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.Utils;
@@ -1127,17 +1126,32 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
 
     @Test
     public void testClientInstanceId() {
-
         try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
             ClientTelemetryReporter clientTelemetryReporter = mock(ClientTelemetryReporter.class);
             clientTelemetryReporter.configure(any());
             mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
             
             try (AdminClientUnitTestEnv env = mockClientEnv(AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG, "true")) {
-                ClientTelemetrySender clientTelemetrySender = mock(ClientTelemetrySender.class);
                 Uuid expectedUuid = Uuid.randomUuid();
-                when(clientTelemetryReporter.telemetrySender()).thenReturn(clientTelemetrySender);
-                when(clientTelemetrySender.clientInstanceId(any())).thenReturn(Optional.of(expectedUuid));
+                when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
+
+                Uuid result = env.adminClient().clientInstanceId();
+                assertEquals(expectedUuid, result);
+            }
+        }
+    }
+
+    @Test
+    @SuppressWarnings("removal")
+    public void testClientInstanceIdDeprecated() {
+        try (MockedStatic<CommonClientConfigs> mockedCommonClientConfigs = mockStatic(CommonClientConfigs.class, new CallsRealMethods())) {
+            ClientTelemetryReporter clientTelemetryReporter = mock(ClientTelemetryReporter.class);
+            clientTelemetryReporter.configure(any());
+            mockedCommonClientConfigs.when(() -> CommonClientConfigs.telemetryReporter(anyString(), any(), any())).thenReturn(Optional.of(clientTelemetryReporter));
+
+            try (AdminClientUnitTestEnv env = mockClientEnv(AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG, "true")) {
+                Uuid expectedUuid = Uuid.randomUuid();
+                when(clientTelemetryReporter.clientInstanceId()).thenReturn(expectedUuid);
 
                 Uuid result = env.adminClient().clientInstanceId(Duration.ofSeconds(1));
                 assertEquals(expectedUuid, result);
@@ -1164,7 +1178,7 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
         props.setProperty(AdminClientConfig.ENABLE_METRICS_PUSH_CONFIG, "false");
 
         KafkaAdminClient admin = (KafkaAdminClient) AdminClient.create(props);
-        Exception exception = assertThrows(IllegalStateException.class, () -> admin.clientInstanceId(Duration.ofMillis(0)));
+        Exception exception = assertThrows(IllegalStateException.class, () -> admin.clientInstanceId());
         assertEquals("Telemetry is not enabled. Set config `enable.metrics.push` to `true`.", exception.getMessage());
 
         admin.close();
