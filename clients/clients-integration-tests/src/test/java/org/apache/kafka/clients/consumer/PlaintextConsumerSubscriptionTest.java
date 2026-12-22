@@ -43,6 +43,7 @@ import java.util.regex.Pattern;
 import static org.apache.kafka.clients.ClientsTestUtils.awaitAssignment;
 import static org.apache.kafka.clients.ClientsTestUtils.awaitRebalance;
 import static org.apache.kafka.clients.ClientsTestUtils.consumeAndVerifyRecords;
+import static org.apache.kafka.clients.ClientsTestUtils.pollUntilTrue;
 import static org.apache.kafka.clients.ClientsTestUtils.sendRecords;
 import static org.apache.kafka.clients.ClientsTestUtils.waitForPollThrowException;
 import static org.apache.kafka.clients.CommonClientConfigs.HEARTBEAT_INTERVAL_MS_CONFIG;
@@ -461,6 +462,60 @@ public class PlaintextConsumerSubscriptionTest {
             var tp = new TopicPartition(topic1, 0);
             sendRecords(cluster, tp, totalRecords, startingTimestamp);
             consumeAndVerifyRecords(consumer, tp, totalRecords, 0, 0, startingTimestamp);
+        }
+    }
+
+    @Timeout(120)
+    @ClusterTest
+    public void testAsyncConsumerRe2JPatternSubscriptionRecoversFromDeletedTopic() throws InterruptedException {
+        Map<String, Object> config = Map.of(
+            GROUP_PROTOCOL_CONFIG, GroupProtocol.CONSUMER.name().toLowerCase(Locale.ROOT),
+            ENABLE_AUTO_COMMIT_CONFIG, false
+        );
+        try (Consumer<byte[], byte[]> consumer = cluster.consumer(config)) {
+            var topic1 = "topic1"; // matches subscribed pattern
+            cluster.createTopic(topic1, 2, (short) BROKER_COUNT);
+
+            consumer.subscribe(new SubscriptionPattern("topic.*"));
+            awaitAssignment(consumer, Set.of(
+                new TopicPartition(topic, 0),
+                new TopicPartition(topic, 1),
+                new TopicPartition(topic1, 0),
+                new TopicPartition(topic1, 1)
+            ));
+
+            // Consume from topic1 so that it is being fetched when it is deleted. The fetch error is what makes
+            // the consumer request metadata for the deleted topic ID.
+            var totalRecords = 10;
+            var startingTimestamp = System.currentTimeMillis();
+            var topic1Partition = new TopicPartition(topic1, 0);
+            sendRecords(cluster, topic1Partition, totalRecords, startingTimestamp);
+            consumeAndVerifyRecords(consumer, topic1Partition, totalRecords, 0, 0, startingTimestamp);
+
+            cluster.deleteTopic(topic1);
+            Set<TopicPartition> remaining = Set.of(
+                new TopicPartition(topic, 0),
+                new TopicPartition(topic, 1)
+            );
+            pollUntilTrue(consumer, () -> consumer.assignment().equals(remaining), 30_000L,
+                "Deleted topic was not removed from the assignment");
+
+            var topic2 = "topic2"; // matches subscribed pattern
+            cluster.createTopic(topic2, 2, (short) BROKER_COUNT);
+            Set<TopicPartition> recovered = Set.of(
+                new TopicPartition(topic, 0),
+                new TopicPartition(topic, 1),
+                new TopicPartition(topic2, 0),
+                new TopicPartition(topic2, 1)
+            );
+            // Allow for the regex resolver's minimum refresh interval of 10 seconds.
+            pollUntilTrue(consumer, () -> consumer.assignment().equals(recovered), 45_000L,
+                "New matching topic was not assigned after the deletion");
+
+            startingTimestamp = System.currentTimeMillis();
+            var topic2Partition = new TopicPartition(topic2, 0);
+            sendRecords(cluster, topic2Partition, totalRecords, startingTimestamp);
+            consumeAndVerifyRecords(consumer, topic2Partition, totalRecords, 0, 0, startingTimestamp);
         }
     }
 
