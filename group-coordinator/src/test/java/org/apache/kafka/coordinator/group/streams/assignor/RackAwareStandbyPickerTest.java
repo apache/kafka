@@ -36,7 +36,6 @@ public class RackAwareStandbyPickerTest {
 
     private final Map<String, Double> loads = new HashMap<>();
     private final Set<String> processesWithoutRoom = new HashSet<>();
-    private int roomLimit;
     private List<String> processes;
     private RackAwareStandbyPicker<String> picker;
     // The last pick by candidates(), null when nothing is picked.
@@ -146,15 +145,15 @@ public class RackAwareStandbyPickerTest {
                 for (int check = 0; check < 3; check++) {
                     assertPickMatchesScan(tagKeys, clientTags, holders, "round " + round + ", task " + task + ", check " + check);
 
-                    // Before the next check, one change reported with updated, sometimes after up to two unreported
-                    // ones under a new room limit.
+                    // Before the next check, one change reported with updated, or up to three with updatedAll.
                     if (random.nextInt(4) == 0) {
-                        for (int change = 0, numChanges = random.nextInt(3); change < numChanges; change++) {
+                        for (int change = 0, numChanges = 1 + random.nextInt(3); change < numChanges; change++) {
                             changeLoadAndRoom(random);
                         }
-                        roomLimit++;
+                        picker.updatedAll();
+                    } else {
+                        picker.updated(changeLoadAndRoom(random));
                     }
-                    picker.updated(changeLoadAndRoom(random));
                 }
             }
         }
@@ -168,8 +167,7 @@ public class RackAwareStandbyPickerTest {
             processes,
             clientTagsByProcess::get,
             process -> loads.getOrDefault(process, 0.0),
-            process -> !processesWithoutRoom.contains(process),
-            () -> roomLimit
+            process -> !processesWithoutRoom.contains(process)
         );
     }
 

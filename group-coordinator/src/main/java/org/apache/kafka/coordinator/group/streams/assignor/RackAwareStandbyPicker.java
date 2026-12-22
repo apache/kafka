@@ -27,7 +27,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.function.Function;
-import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 import java.util.function.ToDoubleFunction;
 import java.util.stream.IntStream;
@@ -36,7 +35,7 @@ import java.util.stream.IntStream;
  * Picks the processes that make a task most rack-diverse as its next standby. An assignor calls
  * {@link #pick(Collection)} with the holders of the task once per standby until it returns null, and places the
  * standby on a candidate of the pick. It then reports the change to the load and room of that process with
- * {@link #updated(Object)}.
+ * {@link #updated(Object)}, or with {@link #updatedAll()} when those of other processes changed too.
  * <p>
  * A pick first finds its conditions: the tag keys in {@code rack.aware.assignment.tags} order, each kept if a process
  * with room meets it together with those kept so far. A process meets a tag key when it has a value for it that no
@@ -58,9 +57,6 @@ final class RackAwareStandbyPicker<P> {
 
     private final ToDoubleFunction<P> processLoad;
     private final Predicate<P> processHasRoom;
-    private final IntSupplier roomLimit;
-    // The room limit when the room of every process was last read.
-    private int lastRoomLimit;
     // The keys in the order of rack.aware.assignment.tags.
     private final List<TagKey> keys;
     // Per key index, the number of values.
@@ -82,24 +78,19 @@ final class RackAwareStandbyPicker<P> {
      * @param clientTags The client tags of a process.
      * @param load       The load of a process.
      * @param hasRoom    Whether a process can take another task; {@code process -> true} without a limit.
-     * @param roomLimit  The limit {@code hasRoom} checks against; a change of it can change the room of any process.
-     *                   {@code () -> 0} without a limit.
      */
     RackAwareStandbyPicker(
         final List<String> tagKeys,
         final Collection<P> processes,
         final Function<P, Map<String, String>> clientTags,
         final ToDoubleFunction<P> load,
-        final Predicate<P> hasRoom,
-        final IntSupplier roomLimit
+        final Predicate<P> hasRoom
     ) {
         if (tagKeys.isEmpty()) {
             throw new IllegalArgumentException("Tag keys must not be empty");
         }
         processLoad = load;
         processHasRoom = hasRoom;
-        this.roomLimit = roomLimit;
-        lastRoomLimit = roomLimit.getAsInt();
         // One level per tag key, so this is also the number of tag keys.
         final int treeHeight = tagKeys.size();
         // Per key, the index of each of its values, in the order the values first appear on the processes.
@@ -202,19 +193,14 @@ final class RackAwareStandbyPicker<P> {
         }
     }
 
-    /**
-     * Reads the load and room of the process again, and of every process if the room limit changed; call it after
-     * either changes.
-     */
+    /** Reads the load and room of the process again; call it after either changes. */
     void updated(final P process) {
-        final int limit = roomLimit.getAsInt();
-        if (limit == lastRoomLimit) {
-            queuedByProcess.put(process, requeue(queuedByProcess.get(process)));
-        } else {
-            // A changed limit can change the room of any process.
-            lastRoomLimit = limit;
-            queuedByProcess.replaceAll((__, queued) -> requeue(queued));
-        }
+        queuedByProcess.put(process, requeue(queuedByProcess.get(process)));
+    }
+
+    /** Reads the load and room of every process again; call it after a change that may affect many. */
+    void updatedAll() {
+        queuedByProcess.replaceAll((process, queued) -> requeue(queued));
     }
 
     /**
