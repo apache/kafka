@@ -3482,11 +3482,6 @@ public class WorkerTest {
         verify(plugins).newInternalConverter(eq(false), anyString(), anyMap());
     }
 
-    private void mockTaskConverter(ClassLoaderUsage classLoaderUsage, String converterClassConfig, Converter returning) {
-        when(plugins.newConverter(any(AbstractConfig.class), eq(converterClassConfig), eq(classLoaderUsage)))
-                       .thenReturn(returning);
-    }
-
     private void mockVersionedTaskConverterFromConnector(String converterClassConfig, String converterVersionConfig, Converter returning) {
         when(plugins.newConverter(any(ConnectorConfig.class), eq(converterClassConfig), eq(converterVersionConfig))).thenReturn(returning);
     }
@@ -3501,15 +3496,6 @@ public class WorkerTest {
 
     private void verifyVersionedTaskConverterFromWorker(String converterClassConfig, String converterVersionConfig) {
         verify(plugins).newConverter(any(WorkerConfig.class), eq(converterClassConfig), eq(converterVersionConfig));
-    }
-
-    private void mockTaskHeaderConverter(ClassLoaderUsage classLoaderUsage, HeaderConverter returning) {
-        when(plugins.newHeaderConverter(any(AbstractConfig.class), eq(WorkerConfig.HEADER_CONVERTER_CLASS_CONFIG), eq(classLoaderUsage)))
-               .thenReturn(returning);
-    }
-
-    private void verifyTaskHeaderConverter() {
-        verify(plugins).newHeaderConverter(any(AbstractConfig.class), eq(WorkerConfig.HEADER_CONVERTER_CLASS_CONFIG), eq(ClassLoaderUsage.CURRENT_CLASSLOADER));
     }
 
     private void mockVersionedTaskHeaderConverterFromConnector(HeaderConverter returning) {
@@ -3539,35 +3525,16 @@ public class WorkerTest {
         verify(loaderSwap, atLeastOnce()).close();
     }
 
-    private void mockConnectorIsolation(String connectorClass, Connector connector) {
-        mockGenericIsolation();
-        when(plugins.newConnector(connectorClass)).thenReturn(connector);
-        when(connector.version()).thenReturn("1.0");
-    }
-
     private void mockVersionedConnectorIsolation(String connectorClass, VersionRange range, Connector connector) {
         mockGenericIsolation();
         when(plugins.newConnector(connectorClass, range)).thenReturn(connector);
         when(connector.version()).thenReturn(range == null ? "unknown" : range.toString());
     }
 
-    private void verifyConnectorIsolation(Connector connector) {
-        verifyGenericIsolation();
-        verify(plugins).newConnector(anyString());
-        verify(connector, atLeastOnce()).version();
-    }
-
     private void verifyVersionedConnectorIsolation(String connectorClass, VersionRange range, Connector connector) {
         verifyGenericIsolation();
         verify(plugins).newConnector(connectorClass, range);
         verify(connector, atLeastOnce()).version();
-    }
-
-    private void mockTaskIsolation(Class<? extends Connector> connector, Class<? extends Task> taskClass, Task task) {
-        mockGenericIsolation();
-        doReturn(connector).when(plugins).connectorClass(connector.getName());
-        when(plugins.newTask(taskClass)).thenReturn(task);
-        when(task.version()).thenReturn("1.0");
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -3577,13 +3544,6 @@ public class WorkerTest {
         when(plugins.newTask(taskClass)).thenReturn(task);
         when(plugins.safeLoaderSwapper()).thenReturn(TestPlugins.noOpLoaderSwap());
         when(task.version()).thenReturn(range == null ? "unknown" : range.toString());
-    }
-
-    private void verifyTaskIsolation(Task task) {
-        verifyGenericIsolation();
-        verify(plugins).connectorClass(anyString());
-        verify(plugins).newTask(any());
-        verify(task).version();
     }
 
     private void verifyVersionedTaskIsolation(Class<? extends Connector> connectorClass, Class<? extends Task> taskClass, VersionRange range, Task task) {
