@@ -18,15 +18,15 @@
   "type": "request",
   "listeners": ["controller", "broker"],
   "name": "RemoveRaftVoterRequest",
-  // Version 1 uses the v3 request header (KIP-1313). It also allows VoterDirectoryId to be
-  // ZERO_UUID, in which case the server will derive the directory id from the current voter
-  // set (KIP-1141).
+  // Version 1 allows VoterDirectoryId to be ZERO_UUID, in which case the server will derive
+  // the directory id from the current voter set (KIP-1141).
+  // Version 2 uses the v3 request header (KIP-1313).
   "latestVersionUnstable": true,
-  "validVersions": "0-1",
+  "validVersions": "0-2",
   "flexibleVersions": "0+",
   "headerVersions": {
-    "0": "2",
-    "1+": "3"
+    "0-1": "2",
+    "2+": "3"
   },
   "fields": [
     { "name": "ClusterId", "type": "string", "versions": "0+", "nullableVersions": "0+",
