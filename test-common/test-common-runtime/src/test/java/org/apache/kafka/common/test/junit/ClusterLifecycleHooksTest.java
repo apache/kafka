@@ -72,6 +72,20 @@ public class ClusterLifecycleHooksTest {
             ClusterLifecycleHooks.beforeClusterStart(SubConfigHooks.class, new SubConfigHooks()));
     }
 
+    static class NullConfigHook {
+        @BeforeClusterStart
+        Map<String, String> configs() {
+            return null;
+        }
+    }
+
+    @Test
+    void testRejectNullConfigs() {
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+            () -> ClusterLifecycleHooks.beforeClusterStart(NullConfigHook.class, new NullConfigHook()));
+        assertTrue(e.getMessage().contains("configs()"), e.getMessage());
+    }
+
     static class SuperFailingStop {
         final List<String> stopped = new ArrayList<>();
 

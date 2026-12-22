@@ -53,6 +53,9 @@ final class ClusterLifecycleHooks {
         for (Method method : methods) {
             @SuppressWarnings("unchecked")
             Map<String, String> configs = (Map<String, String>) ReflectionSupport.invokeMethod(method, testInstance);
+            if (configs == null) {
+                throw new IllegalStateException("@BeforeClusterStart method " + method + " must not return null");
+            }
             for (String config : configs.keySet()) {
                 Method previous = methodsByConfig.put(config, method);
                 if (previous != null && previous.getDeclaringClass() == method.getDeclaringClass()) {

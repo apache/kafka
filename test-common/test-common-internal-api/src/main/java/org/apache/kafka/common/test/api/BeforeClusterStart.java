@@ -39,18 +39,18 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
  * config. The methods of the enclosing class of a {@code @Nested} test class are not called.
  *
  * <pre>{@code
- * private JwksServer server;
+ * private ExternalService service; // a placeholder for a service the cluster depends on
  *
  * @BeforeClusterStart
- * Map<String, String> startServer() {
- *     server = JwksServer.start();
- *     return Map.of("listener.name.external.oauthbearer.sasl.oauthbearer.jwks.endpoint.url", server.url());
+ * Map<String, String> startService() {
+ *     service = ExternalService.start();
+ *     return Map.of("listener.name.external.oauthbearer.sasl.oauthbearer.jwks.endpoint.url", service.url());
  * }
  *
  * @AfterClusterStop
- * void stopServer() throws Exception {
- *     // close() returns after the threads of the server have ended
- *     if (server != null) server.close();
+ * void stopService() throws Exception {
+ *     // close() must return after the threads of the service have ended
+ *     if (service != null) service.close();
  * }
  * }</pre>
  *
