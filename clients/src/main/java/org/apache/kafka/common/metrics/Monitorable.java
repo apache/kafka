@@ -27,6 +27,9 @@ public interface Monitorable {
 
     /**
      * Provides a {@link PluginMetrics} instance from the component that instantiates the plugin.
+     * This method will be called when the plugin is instantiated, after
+     * {@link org.apache.kafka.common.Configurable#configure(java.util.Map) configure()} if the plugin also
+     * implements {@link org.apache.kafka.common.Configurable}.
      * PluginMetrics can be used by the plugin to register and unregister metrics
      * at any point in their lifecycle prior to their close method being called.
      * Any metrics registered will be automatically removed when the plugin is closed.
