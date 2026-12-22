@@ -89,6 +89,9 @@ public class ApiMessageTypeTest {
         assertEquals((short) 2, ApiMessageType.CREATE_TOPICS.requestHeaderVersion((short) 5));
         assertEquals((short) 1, ApiMessageType.CREATE_TOPICS.responseHeaderVersion((short) 5));
 
+        assertEquals((short) 3, ApiMessageType.CREATE_TOPICS.requestHeaderVersion((short) 8));
+        assertEquals((short) 1, ApiMessageType.CREATE_TOPICS.responseHeaderVersion((short) 8));
+
         // SaslHandshake is non-flexible: header v1 request / v0 response at every version.
         assertEquals((short) 1, ApiMessageType.SASL_HANDSHAKE.requestHeaderVersion((short) 0));
         assertEquals((short) 0, ApiMessageType.SASL_HANDSHAKE.responseHeaderVersion((short) 0));
@@ -124,9 +127,12 @@ public class ApiMessageTypeTest {
         assertEquals((short) 3, ApiMessageType.ENVELOPE.requestHeaderVersion((short) 1));
         assertEquals((short) 1, ApiMessageType.ENVELOPE.responseHeaderVersion((short) 1));
 
-        // WriteTxnMarkers is flexible across its valid versions (1-2): header v2 request / v1 response.
+        // WriteTxnMarkers v1-2: header v2 request / v1 response.
+        // WriteTxnMarkers v3: header v3 request / v1 response (KIP-1313).
         assertEquals((short) 2, ApiMessageType.WRITE_TXN_MARKERS.requestHeaderVersion((short) 1));
         assertEquals((short) 1, ApiMessageType.WRITE_TXN_MARKERS.responseHeaderVersion((short) 1));
+        assertEquals((short) 3, ApiMessageType.WRITE_TXN_MARKERS.requestHeaderVersion((short) 3));
+        assertEquals((short) 1, ApiMessageType.WRITE_TXN_MARKERS.responseHeaderVersion((short) 3));
     }
 
     /**
