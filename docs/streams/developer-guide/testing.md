@@ -294,7 +294,7 @@ Once these are set, the context will continue returning the same values, until y
 
 **State stores**
 
-In case your punctuator is stateful, the mock context allows you to register state stores. You're encouraged to use a simple in-memory store of the appropriate type (KeyValue, Windowed, or Session), since the mock context does _not_ manage changelogs, state directories, etc. 
+In case your processor is stateful, the mock context allows you to register state stores. You're encouraged to use a simple in-memory store of the appropriate type (KeyValue, Windowed, or Session), since the mock context does _not_ manage changelogs, state directories, etc. 
     
     
     final KeyValueStore<String, Integer> store =
