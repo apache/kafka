@@ -72,7 +72,7 @@ public class StreamsMembershipManagerReconciliationTest {
     private static final int PARTITION_2 = 2;
 
     private final Time time = new MockTime(0);
-    private final Metrics metrics = new Metrics(time);
+    private final Metrics metrics = Metrics.Internal.of(time);
 
     private StreamsMembershipManager membershipManager;
     private ConsumerMetadata metadata;

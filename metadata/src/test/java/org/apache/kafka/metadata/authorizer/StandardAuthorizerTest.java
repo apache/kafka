@@ -794,7 +794,7 @@ public class StandardAuthorizerTest {
     @Test
     public void testAuthorizationRateMetrics() throws Exception {
         MockTime time = new MockTime();
-        try (Metrics rateMetrics = new Metrics(time)) {
+        try (Metrics rateMetrics = Metrics.Internal.of(time)) {
             StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer(Map.of(), rateMetrics);
             KafkaMetric allowedRate = rateMetrics.metric(rateMetrics.metricName("authorization-allowed-rate-per-minute", "plugins", "", Map.of()));
             KafkaMetric deniedRate = rateMetrics.metric(rateMetrics.metricName("authorization-denied-rate-per-minute", "plugins", "", Map.of()));

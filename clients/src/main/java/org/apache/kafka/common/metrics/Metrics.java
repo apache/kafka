@@ -92,7 +92,9 @@ public final class Metrics implements Closeable {
     /**
      * Create a metrics repository with no metric reporters and default configuration.
      * Expiration of Sensors is disabled.
+     * @deprecated Since 4.5. Use {@link #Metrics()} instead, which uses the system clock.
      */
+    @Deprecated(since = "4.5")
     @SuppressKafkaInternalApiUsage("KIP-1265: ctor leaks internal Time for test injection — pending KIP review to promote Time or refactor")
     public Metrics(Time time) {
         this(new MetricConfig(), new ArrayList<>(0), time);
@@ -101,7 +103,9 @@ public final class Metrics implements Closeable {
     /**
      * Create a metrics repository with no metric reporters and the given default configuration.
      * Expiration of Sensors is disabled.
+     * @deprecated Since 4.5. Use {@link #Metrics(MetricConfig)} instead, which uses the system clock.
      */
+    @Deprecated(since = "4.5")
     @SuppressKafkaInternalApiUsage("KIP-1265: ctor leaks internal Time for test injection — pending KIP review to promote Time or refactor")
     public Metrics(MetricConfig defaultConfig, Time time) {
         this(defaultConfig, new ArrayList<>(0), time);
@@ -118,12 +122,29 @@ public final class Metrics implements Closeable {
     }
 
     /**
+     * Create a metrics repository that uses the system clock.
+     * Each reporter receives the metrics context before it is initialized.
+     * @param defaultConfig The default config
+     * @param reporters The metrics reporters
+     * @param enableExpiration true to remove inactive sensors automatically, false otherwise
+     * @param metricsContext The metricsContext to initialize metrics reporter with
+     */
+    public Metrics(MetricConfig defaultConfig, List<MetricsReporter> reporters, boolean enableExpiration,
+                   MetricsContext metricsContext) {
+        this(defaultConfig, reporters, Time.SYSTEM, enableExpiration, metricsContext);
+    }
+
+    /**
      * Create a metrics repository with a default config and the given metric reporters.
      * Expiration of Sensors is disabled.
      * @param defaultConfig The default config
      * @param reporters The metrics reporters
      * @param time The time instance to use with the metrics
+     * @deprecated Since 4.5. Use {@link #Metrics(MetricConfig, List, boolean, MetricsContext)} instead,
+     *             which uses the system clock. Pass {@code false} and {@code new KafkaMetricsContext("")}
+     *             to keep the same behavior.
      */
+    @Deprecated(since = "4.5")
     @SuppressKafkaInternalApiUsage("KIP-1265: ctor leaks internal Time for test injection — pending KIP review to promote Time or refactor")
     public Metrics(MetricConfig defaultConfig, List<MetricsReporter> reporters, Time time) {
         this(defaultConfig, reporters, time, false);
@@ -136,7 +157,11 @@ public final class Metrics implements Closeable {
      * @param reporters The metrics reporters
      * @param time The time instance to use with the metrics
      * @param metricsContext The metricsContext to initialize metrics reporter with
+     * @deprecated Since 4.5. Use {@link #Metrics(MetricConfig, List, boolean, MetricsContext)} instead,
+     *             which uses the system clock. Pass {@code false} to keep expiration
+     *             of Sensors disabled.
      */
+    @Deprecated(since = "4.5")
     @SuppressKafkaInternalApiUsage("KIP-1265: ctor leaks internal Time for test injection — pending KIP review to promote Time or refactor")
     public Metrics(MetricConfig defaultConfig, List<MetricsReporter> reporters, Time time, MetricsContext metricsContext) {
         this(defaultConfig, reporters, time, false, metricsContext);
@@ -148,7 +173,11 @@ public final class Metrics implements Closeable {
      * @param reporters The metrics reporters
      * @param time The time instance to use with the metrics
      * @param enableExpiration true if the metrics instance can garbage collect inactive sensors, false otherwise
+     * @deprecated Since 4.5. Use {@link #Metrics(MetricConfig, List, boolean, MetricsContext)} instead,
+     *             which uses the system clock. Pass {@code new KafkaMetricsContext("")}
+     *             to keep the same behavior.
      */
+    @Deprecated(since = "4.5")
     @SuppressKafkaInternalApiUsage("KIP-1265: ctor leaks internal Time for test injection — pending KIP review to promote Time or refactor")
     public Metrics(MetricConfig defaultConfig, List<MetricsReporter> reporters, Time time, boolean enableExpiration) {
         this(defaultConfig, reporters, time, enableExpiration, new KafkaMetricsContext(""));
@@ -162,7 +191,10 @@ public final class Metrics implements Closeable {
      * @param time The time instance to use with the metrics
      * @param enableExpiration true if the metrics instance can garbage collect inactive sensors, false otherwise
      * @param metricsContext The metricsContext to initialize metrics reporter with
+     * @deprecated Since 4.5. Use {@link #Metrics(MetricConfig, List, boolean, MetricsContext)} instead,
+     *             which uses the system clock.
      */
+    @Deprecated(since = "4.5")
     @SuppressKafkaInternalApiUsage("KIP-1265: ctor leaks internal Time for test injection — pending KIP review to promote Time or refactor")
     public Metrics(MetricConfig defaultConfig, List<MetricsReporter> reporters, Time time, boolean enableExpiration,
                    MetricsContext metricsContext) {
@@ -706,5 +738,29 @@ public final class Metrics implements Closeable {
             }
         }
         log.info("Metrics reporters closed");
+    }
+
+    /**
+     * Not part of the public API. For Kafka code only.
+     *
+     * @hidden
+     */
+    @InterfaceAudience.Private
+    public static final class Internal {
+
+        private Internal() { }
+
+        public static Metrics of(Time time) {
+            return of(new MetricConfig(), time);
+        }
+
+        public static Metrics of(MetricConfig defaultConfig, Time time) {
+            return of(defaultConfig, new ArrayList<>(0), time, false, new KafkaMetricsContext(""));
+        }
+
+        public static Metrics of(MetricConfig defaultConfig, List<MetricsReporter> reporters, Time time,
+                                 boolean enableExpiration, MetricsContext metricsContext) {
+            return new Metrics(defaultConfig, reporters, time, enableExpiration, metricsContext);
+        }
     }
 }
