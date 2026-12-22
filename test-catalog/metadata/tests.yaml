@@ -944,9 +944,13 @@ org.apache.kafka.metadata.authorizer.StandardAuthorizerTest:
 - testOverlappingCidrSamePermissionBothAllow
 - testOverlappingCidrWithWildcardAllow
 - testPrefixAcls
+- testResourceNamesSortingBeforeWildcard
 - testSimpleAuthorizations
 - testStartWithEarlyStartListeners
 - testTopicAclWithOperationAll
+- testWildcardAllowAppliesToResourceNamesStartingWithAsterisk
+- testWildcardDenyAppliesToResourceNamesStartingWithAsterisk
+- testWildcardDenyWithAllowEveryoneIfNoAclFound
 org.apache.kafka.metadata.bootstrap.BootstrapMetadataTest:
 - testCopyWithModifiedFeatureRecord
 - testCopyWithNewFeatureRecord
