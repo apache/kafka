@@ -49,7 +49,7 @@ import org.junit.jupiter.api.Timeout;
 import java.net.Socket;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -207,6 +207,7 @@ public class FetchFromFollowerIntegrationTest {
         List<Integer> partitionList = cluster.brokers().keySet().stream()
                 .sorted()
                 .toList();
+        List<Integer> reversedPartitionList = partitionList.stream().sorted(Comparator.reverseOrder()).toList();
 
         String topicWithAllPartitionsOnAllRacks = "topicWithAllPartitionsOnAllRacks";
         cluster.createTopic(topicWithAllPartitionsOnAllRacks, BROKER_COUNT, (short) BROKER_COUNT);
@@ -219,7 +220,7 @@ public class FetchFromFollowerIntegrationTest {
         }
         cluster.createTopicWithAssignment(topicWithSingleRackPartitions, replicaAssignment);
 
-        List<HashMap<String, Object>> consumerConfigs = cluster.brokers().keySet().stream()
+        var consumerConfigs = cluster.brokers().keySet().stream()
                 .sorted()
                 .map(brokerId -> {
                     var config = new HashMap<String, Object>();
@@ -242,11 +243,11 @@ public class FetchFromFollowerIntegrationTest {
                 consumerConfigs.forEach(config -> consumers.add(cluster.consumer(config)));
 
                 // Rack-based assignment results in partitions assigned in reverse order since partition racks are in the reverse order.
-                verifyRackAwareAssignments(executor, consumers, producer, partitionList, topicWithSingleRackPartitions, reverseList(partitionList), List.of());
+                verifyRackAwareAssignments(executor, consumers, producer, partitionList, topicWithSingleRackPartitions, reversedPartitionList, List.of());
                 // Non-rack-aware assignment results in ordered partitions.
                 verifyRackAwareAssignments(executor, consumers, producer, partitionList, topicWithAllPartitionsOnAllRacks, partitionList, List.of());
                 // Rack-aware assignment with co-partitioning results in reverse assignment for both topics.
-                verifyRackAwareAssignments(executor, consumers, producer, partitionList, topicWithAllPartitionsOnAllRacks, reverseList(partitionList), List.of(topicWithSingleRackPartitions));
+                verifyRackAwareAssignments(executor, consumers, producer, partitionList, topicWithAllPartitionsOnAllRacks, reversedPartitionList, List.of(topicWithSingleRackPartitions));
 
                 // Perform reassignment for topicWithSingleRackPartitions to reverse the replica racks and
                 // verify that change in replica racks results in re-assignment based on new racks.
@@ -346,18 +347,14 @@ public class FetchFromFollowerIntegrationTest {
             int consumerIndex = i;
             Set<TopicPartition> expectedAssignment = expectedAssignment(topics, expectedPartitionOrder.get(i));
             recordFutures.add(executor.submit(() -> {
-                try {
-                    // Verify that the records came from the rack-aware assigned partitions, and not
-                    // merely that the expected number of records arrived. The assignment can change
-                    // between awaitConsumerAssignments and this consume, so re-check it here.
-                    Set<TopicPartition> consumedPartitions = consumeRecords(consumer, topics.size()).stream()
-                            .map(record -> new TopicPartition(record.topic(), record.partition()))
-                            .collect(Collectors.toSet());
-                    assertEquals(expectedAssignment, consumedPartitions,
-                            "Consumer " + consumerIndex + " consumed records from unexpected partitions");
-                } catch (Exception e) {
-                    throw new RuntimeException(e);
-                }
+                // Verify that the records came from the rack-aware assigned partitions, and not
+                // merely that the expected number of records arrived. The assignment can change
+                // between awaitConsumerAssignments and this consume, so re-check it here.
+                Set<TopicPartition> consumedPartitions = consumeRecords(consumer, topics.size()).stream()
+                        .map(record -> new TopicPartition(record.topic(), record.partition()))
+                        .collect(Collectors.toSet());
+                assertEquals(expectedAssignment, consumedPartitions,
+                        "Consumer " + consumerIndex + " consumed records from unexpected partitions");
                 return null;
             }));
         }
@@ -384,17 +381,13 @@ public class FetchFromFollowerIntegrationTest {
 
             Consumer<byte[], byte[]> consumer = consumers.get(i);
             assignmentFutures.add(executor.submit(() -> {
-                try {
-                    waitForCondition(
-                            () -> {
-                                consumer.poll(Duration.ofMillis(100));
-                                return consumer.assignment().equals(expectedAssignment);
-                            },
-                            "Timed out while awaiting expected assignment for consumer " + consumerIndex
-                    );
-                } catch (Exception e) {
-                    throw new RuntimeException(e);
-                }
+                waitForCondition(
+                        () -> {
+                            consumer.poll(Duration.ofMillis(100));
+                            return consumer.assignment().equals(expectedAssignment);
+                        },
+                        "Timed out while awaiting expected assignment for consumer " + consumerIndex
+                );
                 return null;
             }));
         }
@@ -408,11 +401,5 @@ public class FetchFromFollowerIntegrationTest {
         return topics.stream()
                 .map(topic -> new TopicPartition(topic, partition))
                 .collect(Collectors.toSet());
-    }
-
-    private static <T> List<T> reverseList(List<T> list) {
-        var reversed = new ArrayList<>(list);
-        Collections.reverse(reversed);
-        return reversed;
     }
 }
