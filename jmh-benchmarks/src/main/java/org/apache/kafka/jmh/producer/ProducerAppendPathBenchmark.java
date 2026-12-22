@@ -100,10 +100,11 @@ import java.util.stream.Stream;
  * compressed strategies. A better ratio fits more records per batch, so fewer appends create a batch
  * (or when {@code incremental-lz4} is used, fewer appends extend a batch).
  * <ul>
- * <li>{@code 0.0} (default) — every append uses the same zero-filled value, a highly compressible
+ * <li>{@code 0.0} — every append uses the same zero-filled value, a highly compressible
  *     payload.</li>
- * <li>Above {@code 0.0} — appends rotate through {@value #PAYLOAD_VARIANTS} distinct values. The larger
- *     working set also slows the uncompressed strategies slightly, so compare those at {@code 0.0}.</li>
+ * <li>Above {@code 0.0} (default {@code 0.5}) — appends rotate through
+ *     {@value #PAYLOAD_VARIANTS} distinct values. The larger working set also slows the uncompressed
+ *     strategies slightly, so compare those at {@code 0.0}.</li>
  * </ul>
  * <p>
  * Some examples of how to run it:
@@ -141,11 +142,12 @@ public class ProducerAppendPathBenchmark {
     private static final String INCREMENTAL_LZ4 = "incremental-lz4";
     /**
      * Distinct values rotated through when {@link #randomFraction} is above zero, so the compressor
-     * cannot match a record against identical earlier ones in the batch. A power of two, above the
-     * ~2,200 records an incompressible batch holds at {@code batchSize=262144}, {@code valueSize=100}.
+     * cannot match a record against an identical earlier one. LZ4 compresses each 64 KB block of input
+     * independently, so a value only has to be unique within its block: about 600 records at
+     * {@code valueSize=100}. A power of two, so appends can index with a mask.
      */
     private static final int PAYLOAD_VARIANTS = 4096;
-    /** Fixed so payloads, and so the compression ratio, are identical across forks and revisions. */
+    /** Fixed so payloads and the compression ratio are identical across runs */
     private static final long PAYLOAD_SEED = 42L;
 
     @Param({FULL, FULL_LZ4, INCREMENTAL, INCREMENTAL_LZ4})
@@ -165,9 +167,10 @@ public class ProducerAppendPathBenchmark {
     /**
      * Fraction of each value that is random bytes, the rest zeros: {@code 0.0} is maximally
      * compressible, {@code 1.0} effectively incompressible. Only the compressed strategies' batch sizes
-     * depend on it.
+     * depend on it. Override the default on the command line with {@code -p}, for example
+     * {@code -p randomFraction=0.0} or {@code -p randomFraction=0.0,0.5,1.0}.
      */
-    @Param({"0.0"})
+    @Param({"0.5"})
     private double randomFraction;
 
     private Time time;
