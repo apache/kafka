@@ -236,7 +236,7 @@ class StreamsGroupTopologyDescriptionRequestTest(cluster: ClusterInstance) exten
         topologyEpoch = 42,
         topologyDescription = createTopologyDescription(topicName)
       )
-      assertEquals(Errors.INVALID_REQUEST.code(), response.errorCode())
+      assertEquals(Errors.STREAMS_INVALID_TOPOLOGY_EPOCH.code(), response.errorCode())
       assertEquals(s"Topology epoch 42 does not match the group's current topology epoch $topologyEpoch.", response.errorMessage())
     } finally {
       admin.close()
@@ -382,8 +382,7 @@ class StreamsGroupTopologyDescriptionRequestTest(cluster: ClusterInstance) exten
       // persisted ratchet: neither a leftover back-off window from the original solicitation
       // nor a transient-failure back-off window would survive the restart.
       val brokerId = cluster.brokerIds().iterator().next()
-      cluster.restartBroker(brokerId, java.util.Collections.emptyMap())
-      cluster.waitForReadyBrokers()
+      cluster.restartBroker(brokerId, java.util.Collections.emptyMap()).get()
 
       val heartbeatAfterRestart = streamsGroupHeartbeat(
         groupId = groupId,

@@ -52,12 +52,14 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Properties;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -503,13 +505,14 @@ public abstract class TransactionsCommand {
                 return;
             }
 
-            List<List<String>> rows = new ArrayList<>();
-            for (Map.Entry<Integer, Collection<TransactionListing>> brokerListingsEntry : result.entrySet()) {
+            // One row per transactional id, showing the lowest broker id that listed it.
+            Map<String, List<String>> rowsByTransactionalId = new LinkedHashMap<>();
+            for (Map.Entry<Integer, Collection<TransactionListing>> brokerListingsEntry : new TreeMap<>(result).entrySet()) {
                 String coordinatorIdString = brokerListingsEntry.getKey().toString();
                 Collection<TransactionListing> listings = brokerListingsEntry.getValue();
 
                 for (TransactionListing listing : listings) {
-                    rows.add(List.of(
+                    rowsByTransactionalId.putIfAbsent(listing.transactionalId(), List.of(
                         listing.transactionalId(),
                         coordinatorIdString,
                         String.valueOf(listing.producerId()),
@@ -518,7 +521,7 @@ public abstract class TransactionsCommand {
                 }
             }
 
-            ToolsUtils.prettyPrintTable(HEADERS, rows, out);
+            ToolsUtils.prettyPrintTable(HEADERS, new ArrayList<>(rowsByTransactionalId.values()), out);
         }
     }
 
@@ -980,7 +983,7 @@ public abstract class TransactionsCommand {
 
     static ArgumentParser buildBaseParser() {
         ArgumentParser parser = ArgumentParsers
-            .newArgumentParser("kafka-transactions.sh");
+            .newFor("kafka-transactions.sh").build();
 
         parser.description("This tool is used to analyze the transactional state of producers in the cluster. " +
             "It can be used to detect and recover from hanging transactions.");

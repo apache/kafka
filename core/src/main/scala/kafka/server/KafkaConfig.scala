@@ -21,13 +21,13 @@ import kafka.utils.Implicits._
 import kafka.utils.Logging
 import org.apache.kafka.common.config.ConfigDef.ConfigKey
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs
-import org.apache.kafka.common.config.{ConfigDef, ConfigException, TopicConfig}
+import org.apache.kafka.common.config.{ConfigDef, ConfigException}
 import org.apache.kafka.common.internals.Plugin
 import org.apache.kafka.common.metrics.Metrics
 import org.apache.kafka.common.network.ListenerName
 import org.apache.kafka.common.security.auth.{KafkaPrincipalSerde, SecurityProtocol}
 import org.apache.kafka.common.utils.Utils
-import org.apache.kafka.common.{Endpoint, Reconfigurable}
+import org.apache.kafka.common.Reconfigurable
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig
 import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfig
 import org.apache.kafka.coordinator.share.ShareCoordinatorConfig
@@ -37,7 +37,6 @@ import org.apache.kafka.security.authorizer.AuthorizerUtils
 import org.apache.kafka.server.ProcessRole
 import org.apache.kafka.server.authorizer.Authorizer
 import org.apache.kafka.server.config.{AbstractKafkaConfig, QuotaConfig, ReplicationConfigs, ServerConfigs, ServerLogConfigs, DynamicBrokerConfig => JDynamicBrokerConfig}
-import org.apache.kafka.server.log.remote.storage.RemoteLogManagerConfig
 
 import java.util
 import java.util.Properties
@@ -153,9 +152,6 @@ class KafkaConfig private(doLog: Boolean, val props: util.Map[_, _], enforceProv
   def valuesFromThisConfigWithPrefixOverride(prefix: String): util.Map[String, AnyRef] =
     super.valuesWithPrefixOverride(prefix)
 
-  private val _remoteLogManagerConfig = new RemoteLogManagerConfig(this)
-  def remoteLogManagerConfig = _remoteLogManagerConfig
-
   private val _quorumConfig = new QuorumConfig(this)
   def quorumConfig: QuorumConfig = _quorumConfig
 
@@ -171,7 +167,6 @@ class KafkaConfig private(doLog: Boolean, val props: util.Map[_, _], enforceProv
 
   val controllerMaxRecordsPerBatch: Int = getInt(KRaftConfigs.CONTROLLER_MAX_RECORDS_PER_BATCH_CONFIG)
 
-  def maxDecompressedMessageBytes = getInt(ServerConfigs.MAX_DECOMPRESSED_MESSAGE_BYTES_CONFIG)
 
   /************* Authorizer Configuration ***********/
   def createNewAuthorizer(metrics: Metrics, role: String): Option[Plugin[Authorizer]] = {
@@ -184,8 +179,8 @@ class KafkaConfig private(doLog: Boolean, val props: util.Map[_, _], enforceProv
   }
 
   val earlyStartListeners: Set[ListenerName] = {
-    val listenersSet = listeners.map(l => ListenerName.normalised(l.listener)).toSet
-    val controllerListenersSet = controllerListeners.map(l => ListenerName.normalised(l.listener)).toSet
+    val listenersSet = listeners.asScala.map(l => ListenerName.normalised(l.listener)).toSet
+    val controllerListenersSet = controllerListeners.asScala.map(l => ListenerName.normalised(l.listener)).toSet
     Option(getList(ServerConfigs.EARLY_START_LISTENERS_CONFIG)) match {
       case None => controllerListenersSet
       case Some(list) =>
@@ -208,94 +203,17 @@ class KafkaConfig private(doLog: Boolean, val props: util.Map[_, _], enforceProv
     dynamicConfig.removeReconfigurable(reconfigurable)
   }
 
-  def listeners: Seq[Endpoint] =
-    AbstractKafkaConfig.listenerListToEndPoints(getList(SocketServerConfigs.LISTENERS_CONFIG), effectiveListenerSecurityProtocolMap).asScala
-
-  def controllerListeners: Seq[Endpoint] =
-    listeners.filter(l => controllerListenerNames.contains(l.listener))
-
-  def saslMechanismControllerProtocol: String = getString(KRaftConfigs.SASL_MECHANISM_CONTROLLER_PROTOCOL_CONFIG)
-
-  def dataPlaneListeners: Seq[Endpoint] = {
-    listeners.filterNot { listener =>
-      val name = listener.listener
-        controllerListenerNames.contains(name)
-    }
-  }
-
-  def effectiveAdvertisedControllerListeners: Seq[Endpoint] = {
-    val advertisedListenersProp = getList(SocketServerConfigs.ADVERTISED_LISTENERS_CONFIG)
-    val controllerAdvertisedListeners = if (advertisedListenersProp != null) {
-      AbstractKafkaConfig.listenerListToEndPoints(advertisedListenersProp, effectiveListenerSecurityProtocolMap, false).asScala
-        .filter(l => controllerListenerNames.contains(l.listener))
-    } else {
-      Seq.empty
-    }
-    val controllerListenersValue = controllerListeners
-
-    def nameToEndpoint(name: String, isDefault: Boolean): Option[Endpoint] = {
-      controllerAdvertisedListeners
-        .find(endpoint => ListenerName.normalised(endpoint.listener).equals(ListenerName.normalised(name)))
-        .orElse {
-          controllerListenersValue
-            .find(endpoint => ListenerName.normalised(endpoint.listener).equals(ListenerName.normalised(name)))
-            .map { endpoint =>
-              val voterListenerOverride = {
-                // the user did not provide an advertised listener for the default controller listener;
-                // if controller.quorum.voters defines an endpoint for this node, use that as the advertised listener
-                if (isDefault && (endpoint.host == null || endpoint.host == "0.0.0.0")) {
-                  val votersAddress = QuorumConfig.parseVoterConnections(quorumConfig.voters).asScala.get(nodeId())
-                  votersAddress.map { socketAddress =>
-                    new Endpoint(
-                      endpoint.listener,
-                      endpoint.securityProtocol,
-                      socketAddress.getHostString,
-                      socketAddress.getPort
-                    )
-                  }
-                } else {
-                  None
-                }
-              }
-              voterListenerOverride.getOrElse {
-                // Removing "0.0.0.0" host to avoid validation errors.
-                // This is to be compatible with the old behavior before 3.9.
-                // The null or "" host does a reverse lookup in ListenerInfo#withWildcardHostnamesResolved.
-                if (endpoint.host == "0.0.0.0") {
-                  new Endpoint(endpoint.listener, endpoint.securityProtocol, null, endpoint.port)
-                } else {
-                  endpoint
-                }
-              }
-            }
-        }
-    }
-
-    controllerListenerNames.asScala.toList match {
-      case Nil => Nil
-      case head :: tail => nameToEndpoint(head, true).toList ++ tail.flatMap(nameToEndpoint(_, false))
-    }
-  }
-
-  def effectiveAdvertisedBrokerListeners: Seq[Endpoint] = {
-    // Use advertised listeners if defined, fallback to listeners otherwise
-    val advertisedListenersProp = getList(SocketServerConfigs.ADVERTISED_LISTENERS_CONFIG)
-    val advertisedListeners = if (advertisedListenersProp != null) {
-      AbstractKafkaConfig.listenerListToEndPoints(advertisedListenersProp, effectiveListenerSecurityProtocolMap, false).asScala
-    } else {
-      listeners
-    }
-    // Only expose broker listeners
-    advertisedListeners.filterNot(l => controllerListenerNames.contains(l.listener))
-  }
-
   def validateCordonedLogDirs(): Unit = {
     val cordonedLogDirs = getList(ServerLogConfigs.CORDONED_LOG_DIRS_CONFIG)
     if (cordonedLogDirs.contains(ServerLogConfigs.CORDONED_LOG_DIRS_ALL)) {
       require(cordonedLogDirs.size == 1, s"When ${ServerLogConfigs.CORDONED_LOG_DIRS_CONFIG} is set to ${ServerLogConfigs.CORDONED_LOG_DIRS_ALL}, it must not contain other values")
     } else {
-      val unknownLogDirs = cordonedLogDirs.asScala.filter(!logDirs().contains(_))
-      require(unknownLogDirs.isEmpty, s"All entries in ${ServerLogConfigs.CORDONED_LOG_DIRS_CONFIG} must be present in ${ServerLogConfigs.LOG_DIRS_CONFIG} or ${ServerLogConfigs.LOG_DIR_CONFIG}. Missing entries : ${unknownLogDirs.mkString(", ")}")
+      val absoluteLogDirSet = absoluteLogDirs().asScala.toSet
+      val unknownLogDirs = cordonedLogDirs.asScala.zip(absoluteCordonedLogDirs().asScala).collect {
+        case (cordonedLogDir, absoluteCordonedLogDir) if !absoluteLogDirSet.contains(absoluteCordonedLogDir) =>
+          if (cordonedLogDir == absoluteCordonedLogDir) cordonedLogDir else s"$cordonedLogDir (absolute path: $absoluteCordonedLogDir)"
+      }
+      require(unknownLogDirs.isEmpty, s"All entries in ${ServerLogConfigs.CORDONED_LOG_DIRS_CONFIG} must match ${ServerLogConfigs.LOG_DIRS_CONFIG} or ${ServerLogConfigs.LOG_DIR_CONFIG} entries by absolute path. Missing entries: ${unknownLogDirs.mkString(", ")}")
     }
   }
 
@@ -324,7 +242,7 @@ class KafkaConfig private(doLog: Boolean, val props: util.Map[_, _], enforceProv
         s"Please increase ${KRaftConfigs.BROKER_SESSION_TIMEOUT_MS_CONFIG} or decrease ${KRaftConfigs.BROKER_HEARTBEAT_INTERVAL_MS_CONFIG}.")
     }
 
-    val advertisedBrokerListenerNames = effectiveAdvertisedBrokerListeners.map(l => ListenerName.normalised(l.listener)).toSet
+    val advertisedBrokerListenerNames = effectiveAdvertisedBrokerListeners.asScala.map(l => ListenerName.normalised(l.listener)).toSet
 
     // validate KRaft-related configs
     val voterIds = QuorumConfig.parseVoterIds(quorumConfig.voters)
@@ -343,11 +261,11 @@ class KafkaConfig private(doLog: Boolean, val props: util.Map[_, _], enforceProv
         s"If ${KRaftConfigs.PROCESS_ROLES_CONFIG} contains the 'controller' role, the node id $nodeId must be included in the set of voters ${QuorumConfig.QUORUM_VOTERS_CONFIG}=${voterIds.asScala.toSet}")
     }
     def validateAdvertisedControllerListenersNonEmptyForKRaftController(): Unit = {
-      require(effectiveAdvertisedControllerListeners.nonEmpty,
+      require(!effectiveAdvertisedControllerListeners.isEmpty,
         s"${KRaftConfigs.CONTROLLER_LISTENER_NAMES_CONFIG} must contain at least one value appearing in the '${SocketServerConfigs.LISTENERS_CONFIG}' configuration when running the KRaft controller role")
     }
     def validateControllerListenerNamesMustAppearInListenersForKRaftController(): Unit = {
-      val listenerNameValues = listeners.map(_.listener).toSet
+      val listenerNameValues = listeners.asScala.map(_.listener).toSet
       require(controllerListenerNames.stream().allMatch(cln => listenerNameValues.contains(cln)),
         s"${KRaftConfigs.CONTROLLER_LISTENER_NAMES_CONFIG} must only contain values appearing in the '${SocketServerConfigs.LISTENERS_CONFIG}' configuration when running the KRaft controller role")
     }
@@ -421,7 +339,7 @@ class KafkaConfig private(doLog: Boolean, val props: util.Map[_, _], enforceProv
       validateControllerListenerNamesMustAppearInListenersForKRaftController()
     }
 
-    val listenerNames = listeners.map(l => ListenerName.normalised(l.listener)).toSet
+    val listenerNames = listeners.asScala.map(l => ListenerName.normalised(l.listener)).toSet
     if (processRoles.contains(ProcessRole.BrokerRole)) {
       validateAdvertisedBrokerListenersNonEmptyForBroker()
       require(advertisedBrokerListenerNames.contains(interBrokerListenerName),
@@ -438,11 +356,11 @@ class KafkaConfig private(doLog: Boolean, val props: util.Map[_, _], enforceProv
       validateCordonedLogDirs()
     }
 
-    require(!effectiveAdvertisedBrokerListeners.exists(endpoint => endpoint.host=="0.0.0.0"),
+    require(!effectiveAdvertisedBrokerListeners.asScala.exists(endpoint => endpoint.host=="0.0.0.0"),
       s"${SocketServerConfigs.ADVERTISED_LISTENERS_CONFIG} cannot use the nonroutable meta-address 0.0.0.0. "+
       s"Use a routable IP address.")
 
-    require(!effectiveAdvertisedControllerListeners.exists(endpoint => endpoint.host=="0.0.0.0"),
+    require(!effectiveAdvertisedControllerListeners.asScala.exists(endpoint => endpoint.host=="0.0.0.0"),
       s"${SocketServerConfigs.ADVERTISED_LISTENERS_CONFIG} cannot use the nonroutable meta-address 0.0.0.0. "+
       s"Use a routable IP address.")
 
@@ -472,43 +390,4 @@ class KafkaConfig private(doLog: Boolean, val props: util.Map[_, _], enforceProv
       s"${BrokerSecurityConfigs.PRINCIPAL_BUILDER_CLASS_CONFIG} must implement KafkaPrincipalSerde")
   }
 
-  /**
-   * Copy the subset of properties that are relevant to Logs. The individual properties
-   * are listed here since the names are slightly different in each Config class...
-   */
-  def extractLogConfigMap: java.util.Map[String, Object] = {
-    val logProps = new java.util.HashMap[String, Object]()
-    logProps.put(TopicConfig.SEGMENT_BYTES_CONFIG, logSegmentBytes)
-    logProps.put(TopicConfig.SEGMENT_MS_CONFIG, logRollTimeMillis)
-    logProps.put(TopicConfig.SEGMENT_JITTER_MS_CONFIG, logRollTimeJitterMillis)
-    logProps.put(TopicConfig.SEGMENT_INDEX_BYTES_CONFIG, logIndexSizeMaxBytes)
-    logProps.put(TopicConfig.FLUSH_MESSAGES_INTERVAL_CONFIG, logFlushIntervalMessages)
-    logProps.put(TopicConfig.FLUSH_MS_CONFIG, logFlushIntervalMs)
-    logProps.put(TopicConfig.RETENTION_BYTES_CONFIG, logRetentionBytes)
-    logProps.put(TopicConfig.RETENTION_MS_CONFIG, logRetentionTimeMillis: java.lang.Long)
-    logProps.put(TopicConfig.MAX_MESSAGE_BYTES_CONFIG, messageMaxBytes)
-    logProps.put(TopicConfig.MAX_DECOMPRESSED_MESSAGE_BYTES_CONFIG, maxDecompressedMessageBytes)
-    logProps.put(TopicConfig.INDEX_INTERVAL_BYTES_CONFIG, logIndexIntervalBytes)
-    logProps.put(TopicConfig.DELETE_RETENTION_MS_CONFIG, logCleanerDeleteRetentionMs)
-    logProps.put(TopicConfig.MIN_COMPACTION_LAG_MS_CONFIG, logCleanerMinCompactionLagMs)
-    logProps.put(TopicConfig.MAX_COMPACTION_LAG_MS_CONFIG, logCleanerMaxCompactionLagMs)
-    logProps.put(TopicConfig.FILE_DELETE_DELAY_MS_CONFIG, logDeleteDelayMs)
-    logProps.put(TopicConfig.MIN_CLEANABLE_DIRTY_RATIO_CONFIG, logCleanerMinCleanRatio)
-    logProps.put(TopicConfig.CLEANUP_POLICY_CONFIG, logCleanupPolicy)
-    logProps.put(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, minInSyncReplicas)
-    logProps.put(TopicConfig.COMPRESSION_TYPE_CONFIG, compressionType)
-    logProps.put(TopicConfig.COMPRESSION_GZIP_LEVEL_CONFIG, gzipCompressionLevel)
-    logProps.put(TopicConfig.COMPRESSION_LZ4_LEVEL_CONFIG, lz4CompressionLevel)
-    logProps.put(TopicConfig.COMPRESSION_ZSTD_LEVEL_CONFIG, zstdCompressionLevel)
-    logProps.put(TopicConfig.UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG, uncleanLeaderElectionEnable)
-    logProps.put(TopicConfig.PREALLOCATE_CONFIG, logPreAllocateEnable)
-    logProps.put(TopicConfig.MESSAGE_TIMESTAMP_TYPE_CONFIG, logMessageTimestampType.name)
-    logProps.put(TopicConfig.MESSAGE_TIMESTAMP_BEFORE_MAX_MS_CONFIG, logMessageTimestampBeforeMaxMs: java.lang.Long)
-    logProps.put(TopicConfig.MESSAGE_TIMESTAMP_AFTER_MAX_MS_CONFIG, logMessageTimestampAfterMaxMs: java.lang.Long)
-    logProps.put(TopicConfig.LOCAL_LOG_RETENTION_MS_CONFIG, remoteLogManagerConfig.logLocalRetentionMs: java.lang.Long)
-    logProps.put(TopicConfig.LOCAL_LOG_RETENTION_BYTES_CONFIG, remoteLogManagerConfig.logLocalRetentionBytes: java.lang.Long)
-    logProps.put(TopicConfig.REMOTE_COPY_LAG_MS_CONFIG, remoteLogManagerConfig.logRemoteCopyLagMs: java.lang.Long)
-    logProps.put(TopicConfig.REMOTE_COPY_LAG_BYTES_CONFIG, remoteLogManagerConfig.logRemoteCopyLagBytes: java.lang.Long)
-    logProps
-  }
 }

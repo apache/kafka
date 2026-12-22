@@ -118,7 +118,6 @@ public class AdminMetadataTest {
 
     @ClusterTest
     public void testDescribeCluster() throws Exception {
-        clusterInstance.waitForReadyBrokers();
         try (Admin admin = clusterInstance.admin()) {
             DescribeClusterResult result = admin.describeCluster();
             Collection<Node> nodes = result.nodes().get();
@@ -162,7 +161,7 @@ public class AdminMetadataTest {
     }
 
     @ClusterTest
-    public void testCreateExistingTopicsThrowTopicExistsException() throws Exception {
+    public void testCreateExistingTopicsThrowTopicExistsException() {
         String topic = "mytopic";
         clusterInstance.createTopic(topic, 1, (short) 1);
         try (Admin admin = clusterInstance.admin()) {

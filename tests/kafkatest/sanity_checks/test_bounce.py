@@ -44,12 +44,14 @@ class TestBounce(Test):
         self.producer = VerifiableProducer(self.test_context, num_nodes=1, kafka=self.kafka, topic=self.topic,
                                            max_messages=self.num_messages, throughput=self.num_messages // 10)
 
-    # Isolated and Combined KRaft, quorum size = 3
     @cluster(num_nodes=4)
-    @matrix(metadata_quorum=quorum.all_kraft, quorum_size=[1])
-    # Isolated and Combined KRaft, quorum size = 3
+    @matrix(metadata_quorum=[quorum.isolated_kraft], quorum_size=[1])
+    @cluster(num_nodes=3)
+    @matrix(metadata_quorum=[quorum.combined_kraft], quorum_size=[1])
     @cluster(num_nodes=6)
-    @matrix(metadata_quorum=quorum.all_kraft, quorum_size=[3])
+    @matrix(metadata_quorum=[quorum.isolated_kraft], quorum_size=[3])
+    @cluster(num_nodes=5)
+    @matrix(metadata_quorum=[quorum.combined_kraft], quorum_size=[3])
     def test_simple_run(self, metadata_quorum, quorum_size):
         """
         Test that we can start VerifiableProducer on the current branch snapshot version, and

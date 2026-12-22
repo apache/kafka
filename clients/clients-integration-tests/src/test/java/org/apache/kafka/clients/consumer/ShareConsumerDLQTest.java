@@ -29,6 +29,7 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.config.TopicConfig;
 import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
@@ -52,7 +53,6 @@ import java.util.Set;
 import static org.apache.kafka.test.TestUtils.DEFAULT_MAX_WAIT_MS;
 import static org.apache.kafka.test.TestUtils.waitForCondition;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -273,6 +273,94 @@ public class ShareConsumerDLQTest extends ShareConsumerTestBase {
     }
 
     /**
+     * As {@link #testRejectedRecordsWrittenToDlqWithCopyRecordEnabled()}, but the source records also carry
+     * a custom header. Verifies that with record copy enabled, the original record's headers are preserved
+     * on the DLQ record alongside the standard DLQ context headers.
+     */
+    @ClusterTest
+    public void testDlqCopiesOriginalRecordHeaders() throws Exception {
+        String groupId = "dlq-copy-headers-group";
+        String dlqTopic = "dlq.copy.headers";
+        int recordCount = 3;
+        String originalHeaderKey = "original-header";
+        String originalHeaderValue = "original-value";
+
+        alterShareAutoOffsetReset(groupId, "earliest");
+        createDlqTopic(dlqTopic);
+        alterShareGroupConfig(groupId, GroupConfig.ERRORS_DEADLETTERQUEUE_TOPIC_NAME_CONFIG, dlqTopic);
+        // Enable record copy so the original key/value/headers are written onto the DLQ record.
+        alterShareGroupConfig(groupId, GroupConfig.ERRORS_DEADLETTERQUEUE_COPY_RECORD_ENABLE_CONFIG, "true");
+
+        Header originalHeader = new RecordHeader(originalHeaderKey, originalHeaderValue.getBytes(StandardCharsets.UTF_8));
+        try (Producer<byte[], byte[]> producer = createProducer()) {
+            for (int i = 0; i < recordCount; i++) {
+                producer.send(new ProducerRecord<>(tp.topic(), tp.partition(), "key".getBytes(StandardCharsets.UTF_8),
+                    "value".getBytes(StandardCharsets.UTF_8), List.of(originalHeader)));
+            }
+            producer.flush();
+        }
+        rejectRecords(groupId, recordCount);
+
+        List<ConsumerRecord<byte[], byte[]>> dlqRecords = readDlqPartition(dlqTopic, 0, recordCount);
+        assertEquals(recordCount, dlqRecords.size(), "Unexpected number of records on the DLQ topic");
+        for (ConsumerRecord<byte[], byte[]> record : dlqRecords) {
+            assertEquals(originalHeaderValue, headerValue(record, originalHeaderKey),
+                "DLQ record should carry the original record's header");
+            // The original header must coexist with (not replace) the standard DLQ context headers.
+            assertEquals(groupId, headerValue(record, HEADER_DLQ_ERRORS_GROUP));
+            assertEquals(tp.topic(), headerValue(record, HEADER_DLQ_ERRORS_TOPIC));
+        }
+        verifyDlqMetrics(groupId, recordCount);
+    }
+
+    /**
+     * As {@link #testDlqCopiesOriginalRecordHeaders()}, but the source record's custom header reuses one
+     * of the standard DLQ context header keys. Verifies the original header is dropped entirely by
+     * ShareGroupDLQRecordHelper.headers() - not merely shadowed - so only the DLQ-computed value for
+     * that key reaches the DLQ record.
+     */
+    @ClusterTest
+    public void testDlqOriginalHeaderCollidingWithDlqHeaderIsOverwritten() throws Exception {
+        String groupId = "dlq-copy-collide-group";
+        String dlqTopic = "dlq.copy.collide";
+        int recordCount = 3;
+
+        alterShareAutoOffsetReset(groupId, "earliest");
+        createDlqTopic(dlqTopic);
+        alterShareGroupConfig(groupId, GroupConfig.ERRORS_DEADLETTERQUEUE_TOPIC_NAME_CONFIG, dlqTopic);
+        alterShareGroupConfig(groupId, GroupConfig.ERRORS_DEADLETTERQUEUE_COPY_RECORD_ENABLE_CONFIG, "true");
+
+        // Reuses the "group" DLQ header's key, with a bogus value that must not survive.
+        Header collidingHeader = new RecordHeader(HEADER_DLQ_ERRORS_GROUP, "bogus-group".getBytes(StandardCharsets.UTF_8));
+        try (Producer<byte[], byte[]> producer = createProducer()) {
+            for (int i = 0; i < recordCount; i++) {
+                producer.send(new ProducerRecord<>(tp.topic(), tp.partition(), "key".getBytes(StandardCharsets.UTF_8),
+                    "value".getBytes(StandardCharsets.UTF_8), List.of(collidingHeader)));
+            }
+            producer.flush();
+        }
+        rejectRecords(groupId, recordCount);
+
+        List<ConsumerRecord<byte[], byte[]>> dlqRecords = readDlqPartition(dlqTopic, 0, recordCount);
+        assertEquals(recordCount, dlqRecords.size(), "Unexpected number of records on the DLQ topic");
+        for (ConsumerRecord<byte[], byte[]> record : dlqRecords) {
+            assertEquals(groupId, headerValue(record, HEADER_DLQ_ERRORS_GROUP),
+                "The DLQ-computed header must win over the original record's colliding, bogus header");
+            // Confirm the original header was dropped, not merely shadowed: exactly one header under
+            // this key, not two.
+            long matchingHeaderCount = 0;
+            for (Header h : record.headers()) {
+                if (h.key().equals(HEADER_DLQ_ERRORS_GROUP)) {
+                    matchingHeaderCount++;
+                }
+            }
+            assertEquals(1, matchingHeaderCount,
+                "Expected exactly one '" + HEADER_DLQ_ERRORS_GROUP + "' header, found " + matchingHeaderCount);
+        }
+        verifyDlqMetrics(groupId, recordCount);
+    }
+
+    /**
      * End-to-end DLQ copy when the source records have been tiered to remote storage. The source topic enables
      * tiered storage and rolls a segment per record, with a 45s total retention and a 5s local retention so the
      * early offsets are offloaded to remote storage and then deleted locally (well before the remote segments
@@ -365,7 +453,7 @@ public class ShareConsumerDLQTest extends ShareConsumerTestBase {
         // Record copy enabled: the DLQ fetcher must read the original records back to copy their key/value.
         alterShareGroupConfig(groupId, GroupConfig.ERRORS_DEADLETTERQUEUE_COPY_RECORD_ENABLE_CONFIG, "true");
 
-        // Tiered source topic: one segment per record, 45s total retention and 5s local retention so inactive
+        // Tiered source topic: one segment per record, 45s total retention and 10s local retention so inactive
         // segments are offloaded to remote storage and then deleted locally shortly after, while the remote
         // segments comfortably survive the rest of the test.
         createRemoteStorageSourceTopic(sourceTopic, 45_000L, 10_000L);
@@ -376,26 +464,39 @@ public class ShareConsumerDLQTest extends ShareConsumerTestBase {
         // earliest *local* offset has advanced past them, so reading those offsets must now hit remote storage.
         // The last record stays in the active (never-offloaded) segment, so the earliest local offset should
         // reach recordCount - 1. A generous timeout (well inside the 45s remote retention) absorbs remote-log
-        // metadata-manager startup; it normally resolves a few seconds after the 5s local retention elapses.
+        // metadata-manager startup; it normally resolves a few seconds after the 10s local retention elapses.
         waitForCondition(() -> earliestLocalOffset(sourceTopic, 0) >= recordCount - 1,
             30_000L, 500L,
             () -> "Source records were not tiered to remote storage and removed locally in time");
 
-        // Produce some more which stay in local.
-        produceTo(sourceTopic, 0, recordCount);
+        // The first batch is tiered. Stop local retention from being shorter than the total retention (-2 means
+        // "use retention.ms") so the second batch is not tiered while the test is still rejecting it.
+        alterTopicConfig(sourceTopic, TopicConfig.LOCAL_LOG_RETENTION_MS_CONFIG, "-2");
 
-        // Reject every record. Both the share fetch (to deliver them) and the DLQ record fetcher (to copy them)
-        // must read the tiered offsets back from remote storage.
-        rejectRecords(groupId, sourceTopic, recordCount * 2);
+        try (ShareConsumer<byte[], byte[]> shareConsumer = createShareConsumer(
+            groupId, Map.of(ConsumerConfig.SHARE_ACKNOWLEDGEMENT_MODE_CONFIG, EXPLICIT))) {
+            shareConsumer.subscribe(Set.of(sourceTopic));
+
+            // Reject the tiered records first. The share fetch (to deliver them) and the DLQ record fetcher
+            // (to copy them) must read the tiered offsets back from remote storage. Doing this before the
+            // second produce also guarantees the member has its assignment and is fetching: the assignment
+            // arrives a few heartbeats after joining, which would otherwise eat into the local retention of
+            // the second batch.
+            rejectRecords(shareConsumer, recordCount);
+
+            // Produce some more which stay in local, and reject them right away while still local.
+            produceTo(sourceTopic, 0, recordCount);
+            rejectRecords(shareConsumer, recordCount);
+        }
+
+        // Make sure not all offsets from second produce were tiered before being rejected. Checked right after
+        // rejecting: local retention eventually tiers this batch too, so a later check could lose that race.
+        assertTrue(earliestLocalOffset(sourceTopic, 0) < recordCount * 2 - 1,
+            "Offsets from second produce were tiered before being rejected");
 
         // Record copy is enabled, so every DLQ record must carry the original key/value. For the tiered offsets
         // (no longer present locally) that is only possible if the DLQ fetcher pulled them from remote storage.
         verifyDlqTopicRecords(dlqTopic, groupId, sourceTopic, 0, expectedSourceOffsets(recordCount * 2), true);
-
-        // Make sure not all offsets from second produce are tiered.
-        waitForCondition(() -> earliestLocalOffset(sourceTopic, 0) < recordCount * 2 - 1,
-            30_000L, 500L,
-            () -> "Offsets from second produce were tiered");
 
         verifyDlqMetrics(groupId, recordCount * 2);
     }
@@ -956,8 +1057,8 @@ public class ShareConsumerDLQTest extends ShareConsumerTestBase {
     }
 
     private void createDlqTopic(String topicName, int numPartitions) {
-        assertDoesNotThrow(() -> cluster.createTopic(topicName, numPartitions, (short) 1,
-            Map.of(TopicConfig.ERRORS_DEADLETTERQUEUE_GROUP_ENABLE_CONFIG, "true")), "Failed to create DLQ topic");
+        cluster.createTopic(topicName, numPartitions, (short) 1,
+            Map.of(TopicConfig.ERRORS_DEADLETTERQUEUE_GROUP_ENABLE_CONFIG, "true"));
     }
 
     // Creates a single-partition source topic with tiered storage enabled and one log segment per record (via
@@ -973,8 +1074,23 @@ public class ShareConsumerDLQTest extends ShareConsumerTestBase {
             // Roll a segment for every record so each inactive segment can be offloaded then deleted locally.
             TopicConfig.INDEX_INTERVAL_BYTES_CONFIG, "1",
             TopicConfig.SEGMENT_INDEX_BYTES_CONFIG, "12");
-        assertDoesNotThrow(() -> cluster.createTopic(topic, 1, (short) 1, configs),
-            "Failed to create remote-storage source topic");
+        cluster.createTopic(topic, 1, (short) 1, configs);
+    }
+
+    // Sets a single topic config and waits until the new value is visible on the topic.
+    private void alterTopicConfig(String topic, String configName, String value) throws Exception {
+        ConfigResource resource = new ConfigResource(ConfigResource.Type.TOPIC, topic);
+        try (Admin admin = createAdminClient()) {
+            admin.incrementalAlterConfigs(
+                Map.of(resource, List.of(new AlterConfigOp(new ConfigEntry(configName, value), AlterConfigOp.OpType.SET))),
+                new AlterConfigsOptions()
+            ).all().get();
+            waitForCondition(() -> {
+                Config config = admin.describeConfigs(List.of(resource)).all().get().get(resource);
+                ConfigEntry entry = config.get(configName);
+                return entry != null && entry.value().equals(value);
+            }, DEFAULT_MAX_WAIT_MS, 100L, () -> configName + "=" + value + " did not propagate on topic " + topic);
+        }
     }
 
     // The earliest offset still held in local storage. Offsets below this have been removed locally (e.g. after

@@ -41,12 +41,12 @@ import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.errors.ClusterAuthorizationException;
 import org.apache.kafka.common.errors.SaslAuthenticationException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
+import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.JaasUtils;
-import org.apache.kafka.common.test.api.AutoStart;
 import org.apache.kafka.common.test.api.ClusterConfig;
 import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTemplate;
@@ -80,8 +80,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-import scala.jdk.javaapi.CollectionConverters;
-
 import static org.apache.kafka.clients.consumer.ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG;
 import static org.apache.kafka.clients.consumer.ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG;
 import static org.apache.kafka.clients.consumer.GroupProtocol.CLASSIC;
@@ -105,7 +103,7 @@ public class ClusterTestExtensionsTest {
 
     private final ClusterInstance clusterInstance;
 
-    ClusterTestExtensionsTest(ClusterInstance clusterInstance) {     // Constructor injections
+    ClusterTestExtensionsTest(ClusterInstance clusterInstance) {
         this.clusterInstance = clusterInstance;
     }
 
@@ -217,13 +215,6 @@ public class ClusterTestExtensionsTest {
         }
     }
 
-    @ClusterTest(autoStart = AutoStart.NO)
-    public void testNoAutoStart() {
-        Assertions.assertThrows(RuntimeException.class, () -> clusterInstance.brokers().values().stream().map(KafkaBroker::socketServer).findFirst());
-        clusterInstance.start();
-        assertTrue(clusterInstance.brokers().values().stream().map(KafkaBroker::socketServer).findFirst().isPresent());
-    }
-
     @ClusterTest
     public void testDefaults(ClusterInstance clusterInstance) {
         assertEquals(MetadataVersion.latestTesting(), clusterInstance.config().metadataVersion());
@@ -277,8 +268,6 @@ public class ClusterTestExtensionsTest {
 
     @ClusterTest(types = {Type.CO_KRAFT, Type.KRAFT}, brokers = 4)
     public void testClusterAliveBrokers(ClusterInstance clusterInstance) throws Exception {
-        clusterInstance.waitForReadyBrokers();
-
         // Remove broker id 0
         clusterInstance.shutdownBroker(0);
         Assertions.assertFalse(clusterInstance.aliveBrokers().containsKey(0));
@@ -292,15 +281,17 @@ public class ClusterTestExtensionsTest {
 
 
     @ClusterTest(types = {Type.CO_KRAFT, Type.KRAFT}, brokers = 4)
-    public void testVerifyTopicDeletion(ClusterInstance clusterInstance) throws Exception {
+    public void testDeleteTopic(ClusterInstance clusterInstance) throws Exception {
         String testTopic = "testTopic";
         clusterInstance.createTopic(testTopic, 1, (short) 1);
         try (Admin admin = clusterInstance.admin()) {
-            admin.deleteTopics(List.of(testTopic));
-            clusterInstance.waitTopicDeletion(testTopic);
+            clusterInstance.deleteTopic(testTopic);
             Assertions.assertTrue(admin.listTopics().listings().get().stream().noneMatch(
                     topic -> topic.name().equals(testTopic)
             ));
+
+            assertInstanceOf(UnknownTopicOrPartitionException.class,
+                assertThrows(RuntimeException.class, () -> clusterInstance.deleteTopic("non-existent-topic")).getCause());
         }
     }
 
@@ -537,7 +528,7 @@ public class ClusterTestExtensionsTest {
 
     private static void assertSecurityProtocol(ClusterInstance clusterInstance, SecurityProtocol saslPlaintext, String message) {
         clusterInstance.aliveBrokers().values().forEach(broker -> {
-            List<Endpoint> endpoints = CollectionConverters.asJava(broker.config().dataPlaneListeners());
+            List<Endpoint> endpoints = broker.config().dataPlaneListeners();
             assertTrue(
                     endpoints.stream().anyMatch(ep -> ep.securityProtocol() == saslPlaintext),
                     message

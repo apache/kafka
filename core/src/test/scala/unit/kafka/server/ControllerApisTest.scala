@@ -21,12 +21,12 @@ import kafka.network.RequestChannel
 import org.apache.kafka.server.quota.QuotaFactory.QuotaManagers
 import org.apache.kafka.clients.admin.AlterConfigOp
 import org.apache.kafka.common.Uuid.ZERO_UUID
-import org.apache.kafka.common.acl.AclOperation
+import org.apache.kafka.common.acl.{AccessControlEntry, AclBinding, AclOperation, AclPermissionType}
 import org.apache.kafka.common.config.{ConfigResource, TopicConfig}
 import org.apache.kafka.common.errors._
 import org.apache.kafka.common.internals.{Plugin, Topic}
 import org.apache.kafka.common.memory.MemoryPool
-import org.apache.kafka.common.message.AlterConfigsRequestData.{AlterConfigsResource => OldAlterConfigsResource, AlterConfigsResourceCollection => OldAlterConfigsResourceCollection, AlterableConfig => OldAlterableConfig, AlterableConfigCollection => OldAlterableConfigCollection}
+import org.apache.kafka.common.message.AlterConfigsRequestData.{AlterConfigsResource => OldAlterConfigsResource, AlterableConfig => OldAlterableConfig}
 import org.apache.kafka.common.message.AlterConfigsResponseData.{AlterConfigsResourceResponse => OldAlterConfigsResourceResponse}
 import org.apache.kafka.common.message.ApiMessageType.ListenerType
 import org.apache.kafka.common.message.CreatePartitionsRequestData.CreatePartitionsTopic
@@ -40,7 +40,7 @@ import org.apache.kafka.common.message.IncrementalAlterConfigsResponseData.Alter
 import org.apache.kafka.common.message._
 import org.apache.kafka.common.network.{ClientInformation, ListenerName}
 import org.apache.kafka.common.protocol.Errors._
-import org.apache.kafka.common.protocol.{ApiKeys, ApiMessage, Errors}
+import org.apache.kafka.common.protocol.{ApiKeys, ApiMessage, Errors, MessageUtil}
 import org.apache.kafka.common.requests._
 import org.apache.kafka.common.resource.{PatternType, Resource, ResourcePattern, ResourceType}
 import org.apache.kafka.common.security.auth.{KafkaPrincipal, SecurityProtocol}
@@ -56,7 +56,7 @@ import org.apache.kafka.network.{Request, Session, SocketServerConfigs}
 import org.apache.kafka.network.metrics.RequestChannelMetrics
 import org.apache.kafka.raft.{KRaftConfigs, QuorumConfig, RaftManager}
 import org.apache.kafka.server.SimpleApiVersionManager
-import org.apache.kafka.server.authorizer.{Action, AuthorizableRequestContext, AuthorizationResult, Authorizer}
+import org.apache.kafka.server.authorizer.{AclCreateResult, Action, AuthorizableRequestContext, AuthorizationResult, Authorizer}
 import org.apache.kafka.server.common.{ApiMessageAndVersion, FinalizedFeatures, KRaftVersion, MetadataVersion, ProducerIdsBlock, RequestLocal}
 import org.apache.kafka.server.config.ServerConfigs
 import org.apache.kafka.server.quota.{ClientQuotaManager, ClientRequestQuotaManager, ControllerMutationQuota, ControllerMutationQuotaManager, ReplicationQuotaManager}
@@ -74,7 +74,7 @@ import org.slf4j.LoggerFactory
 import java.net.InetAddress
 import java.util
 import java.util.Collections.{singleton, singletonList, singletonMap}
-import java.util.concurrent.{CompletableFuture, ExecutionException, TimeUnit}
+import java.util.concurrent.{CompletableFuture, CompletionStage, ExecutionException, TimeUnit}
 import java.util.concurrent.atomic.AtomicReference
 import java.util.{Collections, Optional, Properties}
 import scala.jdk.CollectionConverters._
@@ -279,9 +279,8 @@ class ControllerApisTest {
       ArgumentMatchers.eq(initialTimeMs)
     )
 
-    assertEquals(localTimeDurationMs, TimeUnit.MILLISECONDS.convert(
-      request.apiLocalCompleteTimeNanos - initialTimeNanos,
-      TimeUnit.NANOSECONDS
+    assertEquals(localTimeDurationMs, TimeUnit.NANOSECONDS.toMillis(
+      request.apiLocalCompleteTimeNanos - initialTimeNanos
     ))
   }
 
@@ -321,39 +320,45 @@ class ControllerApisTest {
   def testUnauthorizedVote(): Unit = {
     assertThrows(classOf[ClusterAuthorizationException], () => {
       controllerApis = createControllerApis(Some(createDenyAllAuthorizer()), new MockController.Builder().build())
-      controllerApis.handleVote(buildRequest(new VoteRequest.Builder(new VoteRequestData()).build(0)))
+      controllerApis.handleVote(buildRequest(new VoteRequest.Builder(new VoteRequestData(), true).build(0)))
     })
   }
 
   @Test
   def testHandleLegacyAlterConfigsErrors(): Unit = {
     val requestData = new AlterConfigsRequestData().setResources(
-      new OldAlterConfigsResourceCollection(util.Arrays.asList(
+      util.Arrays.asList(
         new OldAlterConfigsResource().
           setResourceName("1").
           setResourceType(ConfigResource.Type.BROKER.id()).
-          setConfigs(new OldAlterableConfigCollection(util.Arrays.asList(new OldAlterableConfig().
+          setConfigs(util.Arrays.asList(new OldAlterableConfig().
             setName(CleanerConfig.LOG_CLEANER_BACKOFF_MS_PROP).
-            setValue("100000")))),
+            setValue("100000"))),
         new OldAlterConfigsResource().
           setResourceName("2").
           setResourceType(ConfigResource.Type.BROKER.id()).
-          setConfigs(new OldAlterableConfigCollection(util.Arrays.asList(new OldAlterableConfig().
+          setConfigs(util.Arrays.asList(new OldAlterableConfig().
             setName(CleanerConfig.LOG_CLEANER_BACKOFF_MS_PROP).
-            setValue("100000")))),
+            setValue("100000"))),
         new OldAlterConfigsResource().
           setResourceName("2").
           setResourceType(ConfigResource.Type.BROKER.id()).
-          setConfigs(new OldAlterableConfigCollection(util.Arrays.asList(new OldAlterableConfig().
+          setConfigs(util.Arrays.asList(new OldAlterableConfig().
             setName(CleanerConfig.LOG_CLEANER_BACKOFF_MS_PROP).
-            setValue("100000")))),
+            setValue("100000"))),
         new OldAlterConfigsResource().
           setResourceName("baz").
           setResourceType(123.toByte).
-          setConfigs(new OldAlterableConfigCollection(util.Arrays.asList(new OldAlterableConfig().
+          setConfigs(util.Arrays.asList(new OldAlterableConfig().
             setName("foo").
-            setValue("bar")))),
-        )))
+            setValue("bar"))),
+        new OldAlterConfigsResource().
+          setResourceName("mirror").
+          setResourceType(ConfigResource.Type.CLUSTER_MIRROR.id()).
+          setConfigs(util.Arrays.asList(new OldAlterableConfig().
+            setName("foo").
+            setValue("bar"))),
+        ))
     val request = buildRequest(new AlterConfigsRequest(requestData, 0))
     controllerApis = createControllerApis(Some(createDenyAllAuthorizer()), new MockController.Builder().build())
     controllerApis.handleLegacyAlterConfigs(request)
@@ -376,6 +381,11 @@ class ControllerApisTest {
         setResourceName("baz").
         setResourceType(123.toByte),
       new OldAlterConfigsResourceResponse().
+        setErrorCode(UNSUPPORTED_VERSION.code()).
+        setErrorMessage("Cluster mirror configs are not supported yet.").
+        setResourceName("mirror").
+        setResourceType(ConfigResource.Type.CLUSTER_MIRROR.id()),
+      new OldAlterConfigsResourceResponse().
         setErrorCode(CLUSTER_AUTHORIZATION_FAILED.code()).
         setErrorMessage("Cluster authorization failed.").
         setResourceName("1").
@@ -388,7 +398,7 @@ class ControllerApisTest {
     assertThrows(classOf[ClusterAuthorizationException], () => {
       controllerApis = createControllerApis(Some(createDenyAllAuthorizer()), new MockController.Builder().build())
       controllerApis.handleBeginQuorumEpoch(buildRequest(new BeginQuorumEpochRequest.Builder(
-        new BeginQuorumEpochRequestData()).build(0)))
+        new BeginQuorumEpochRequestData(), true).build(0)))
     })
   }
 
@@ -397,7 +407,7 @@ class ControllerApisTest {
     assertThrows(classOf[ClusterAuthorizationException], () => {
       controllerApis = createControllerApis(Some(createDenyAllAuthorizer()), new MockController.Builder().build())
       controllerApis.handleEndQuorumEpoch(buildRequest(new EndQuorumEpochRequest.Builder(
-        new EndQuorumEpochRequestData()).build(0)))
+        new EndQuorumEpochRequestData(), true).build(0)))
     })
   }
 
@@ -415,7 +425,7 @@ class ControllerApisTest {
     assertThrows(classOf[ClusterAuthorizationException], () => {
       controllerApis = createControllerApis(Some(createDenyAllAuthorizer()), new MockController.Builder().build())
       controllerApis.handleAlterPartitionRequest(buildRequest(new AlterPartitionRequest.Builder(
-        new AlterPartitionRequestData()).build(ApiKeys.ALTER_PARTITION.latestVersion)))
+        new AlterPartitionRequestData(), ApiKeys.ALTER_PARTITION.requestHeaderVersion(ApiKeys.ALTER_PARTITION.latestVersion)).build(ApiKeys.ALTER_PARTITION.latestVersion)))
     })
   }
 
@@ -424,7 +434,7 @@ class ControllerApisTest {
     assertThrows(classOf[ClusterAuthorizationException], () => {
       controllerApis = createControllerApis(Some(createDenyAllAuthorizer()), new MockController.Builder().build())
       controllerApis.handleBrokerHeartBeatRequest(buildRequest(new BrokerHeartbeatRequest.Builder(
-        new BrokerHeartbeatRequestData()).build(0)))
+        new BrokerHeartbeatRequestData(), true).build(0)))
     })
   }
 
@@ -458,7 +468,8 @@ class ControllerApisTest {
     val brokerRegistrationRequest = new BrokerRegistrationRequest.Builder(
       new BrokerRegistrationRequestData()
         .setBrokerId(nodeId)
-        .setRack(brokerRack)
+        .setRack(brokerRack),
+      true
     ).build()
 
     val request = buildRequest(brokerRegistrationRequest)
@@ -554,6 +565,73 @@ class ControllerApisTest {
   }
 
   @ParameterizedTest
+  @ValueSource(ints = Array(-1, 4, 127))
+  def testInvalidIncrementalAlterConfigsOperation(invalidOperation: Int): Unit = {
+    val invalidResource = new ConfigResource(ConfigResource.Type.TOPIC, "invalid")
+    val validResource = new ConfigResource(ConfigResource.Type.TOPIC, "valid")
+    val requestData = new IncrementalAlterConfigsRequestData().setResources(
+      new AlterConfigsResourceCollection(util.Arrays.asList(
+        new AlterConfigsResource().
+          setResourceName(invalidResource.name()).
+          setResourceType(invalidResource.`type`().id()).
+          setConfigs(new AlterableConfigCollection(util.Arrays.asList(
+            new AlterableConfig().
+              setName(TopicConfig.FLUSH_MS_CONFIG).
+              setValue("1000").
+              setConfigOperation(AlterConfigOp.OpType.SET.id()),
+            new AlterableConfig().
+              setName(TopicConfig.RETENTION_MS_CONFIG).
+              setValue("2000").
+              setConfigOperation(invalidOperation.toByte),
+            new AlterableConfig().
+              setName(TopicConfig.RETENTION_MS_CONFIG).
+              setValue("3000").
+              setConfigOperation(AlterConfigOp.OpType.SET.id()),
+            new AlterableConfig().
+              setName(TopicConfig.FLUSH_MS_CONFIG).
+              setValue("4000").
+              setConfigOperation(126.toByte)))),
+        new AlterConfigsResource().
+          setResourceName(validResource.name()).
+          setResourceType(validResource.`type`().id()).
+          setConfigs(new AlterableConfigCollection(util.Arrays.asList(new AlterableConfig().
+            setName(TopicConfig.FLUSH_MS_CONFIG).
+            setValue("1000").
+            setConfigOperation(AlterConfigOp.OpType.SET.id())))))))
+    requestData.resources().add(requestData.resources().asScala.last.duplicate().setResourceName(invalidResource.name()))
+    val request = buildRequest(new IncrementalAlterConfigsRequest.Builder(requestData).build(0))
+    val controller = spy(new MockController.Builder().build())
+    controllerApis = createControllerApis(None, controller)
+    controllerApis.handleIncrementalAlterConfigs(request).get()
+
+    val capturedChanges = ArgumentCaptor.forClass(
+      classOf[util.Map[ConfigResource, util.Map[String, util.Map.Entry[AlterConfigOp.OpType, String]]]])
+    verify(controller).incrementalAlterConfigs(any(classOf[ControllerRequestContext]),
+      capturedChanges.capture(), ArgumentMatchers.eq(false), ArgumentMatchers.eq(false))
+    assertEquals(Set(validResource), capturedChanges.getValue.keySet().asScala.toSet)
+    assertEquals(Map(TopicConfig.FLUSH_MS_CONFIG ->
+      new util.AbstractMap.SimpleEntry[AlterConfigOp.OpType, String](AlterConfigOp.OpType.SET, "1000")),
+      capturedChanges.getValue.get(validResource).asScala.toMap)
+
+    val capturedResponse = ArgumentCaptor.forClass(classOf[AbstractResponse])
+    verify(requestChannel).sendResponse(ArgumentMatchers.eq(request), capturedResponse.capture())
+    val response = capturedResponse.getValue.asInstanceOf[IncrementalAlterConfigsResponse]
+    assertEquals(2, response.data().responses().size())
+    assertEquals(Set(
+      new AlterConfigsResourceResponse().
+        setResourceName(invalidResource.name()).
+        setResourceType(invalidResource.`type`().id()).
+        setErrorCode(INVALID_REQUEST.code()).
+        setErrorMessage(s"Unknown operation type $invalidOperation"),
+      new AlterConfigsResourceResponse().
+        setResourceName(validResource.name()).
+        setResourceType(validResource.`type`().id()).
+        setErrorCode(NONE.code()).
+        setErrorMessage(null)),
+      response.data().responses().asScala.toSet)
+  }
+
+  @ParameterizedTest
   @ValueSource(booleans = Array(false, true))
   def testInvalidIncrementalAlterConfigsResources(denyAllAuthorizer: Boolean): Unit = {
     val requestData = new IncrementalAlterConfigsRequestData().setResources(
@@ -582,6 +660,13 @@ class ControllerApisTest {
         new AlterConfigsResource().
           setResourceName("foo").
           setResourceType(124.toByte).
+          setConfigs(new AlterableConfigCollection(util.Arrays.asList(new AlterableConfig().
+            setName("foo").
+            setValue("bar").
+            setConfigOperation(AlterConfigOp.OpType.SET.id())))),
+        new AlterConfigsResource().
+          setResourceName("mirror").
+          setResourceType(ConfigResource.Type.CLUSTER_MIRROR.id()).
           setConfigs(new AlterableConfigCollection(util.Arrays.asList(new AlterableConfig().
             setName("foo").
             setValue("bar").
@@ -661,6 +746,11 @@ class ControllerApisTest {
         setResourceName("foo").
         setResourceType(124.toByte),
       new AlterConfigsResourceResponse().
+        setErrorCode(UNSUPPORTED_VERSION.code()).
+        setErrorMessage("Cluster mirror configs are not supported yet.").
+        setResourceName("mirror").
+        setResourceType(ConfigResource.Type.CLUSTER_MIRROR.id()),
+      new AlterConfigsResourceResponse().
         setErrorCode(if (denyAllAuthorizer) CLUSTER_AUTHORIZATION_FAILED.code() else NONE.code()).
         setErrorMessage(if (denyAllAuthorizer) CLUSTER_AUTHORIZATION_FAILED.message() else null).
         setResourceName("sub").
@@ -697,7 +787,7 @@ class ControllerApisTest {
     assertThrows(classOf[ClusterAuthorizationException], () => {
       controllerApis = createControllerApis(Some(createDenyAllAuthorizer()), new MockController.Builder().build())
       controllerApis.handleAllocateProducerIdsRequest(buildRequest(new AllocateProducerIdsRequest.Builder(
-        new AllocateProducerIdsRequestData()).build()))
+        new AllocateProducerIdsRequestData(), ApiKeys.ALLOCATE_PRODUCER_IDS.requestHeaderVersion(ApiKeys.ALLOCATE_PRODUCER_IDS.latestVersion)).build()))
     })
   }
 
@@ -1209,7 +1299,8 @@ class ControllerApisTest {
     val request = new AllocateProducerIdsRequest.Builder(
       new AllocateProducerIdsRequestData()
         .setBrokerId(4)
-        .setBrokerEpoch(93234)
+        .setBrokerEpoch(93234),
+      ApiKeys.ALLOCATE_PRODUCER_IDS.requestHeaderVersion(ApiKeys.ALLOCATE_PRODUCER_IDS.latestVersion)
     ).build()
 
     when(controller.allocateProducerIds(
@@ -1227,7 +1318,8 @@ class ControllerApisTest {
     val authorizer = mock(classOf[Authorizer])
     val authorizerPlugin = Plugin.wrapInstance(authorizer, null, "authorizer.class.name")
     controllerApis = createControllerApis(Some(authorizerPlugin), controller)
-    val request = new AssignReplicasToDirsRequest.Builder(new AssignReplicasToDirsRequestData()).build()
+    val request = new AssignReplicasToDirsRequest.Builder(new AssignReplicasToDirsRequestData(),
+      ApiKeys.ASSIGN_REPLICAS_TO_DIRS.requestHeaderVersion(ApiKeys.ASSIGN_REPLICAS_TO_DIRS.latestVersion)).build()
 
     when(authorizer.authorize(any[RequestContext], ArgumentMatchers.eq(Collections.singletonList(new Action(
       AclOperation.CLUSTER_ACTION,
@@ -1240,6 +1332,74 @@ class ControllerApisTest {
 
     val response = handleRequest[AssignReplicasToDirsResponse](request, controllerApis)
     assertEquals(new AssignReplicasToDirsResponseData().setErrorCode(Errors.UNKNOWN_TOPIC_OR_PARTITION.code()), response.data)
+  }
+
+  private val topicAclBinding = new AclBinding(new ResourcePattern(ResourceType.TOPIC, "foo", PatternType.LITERAL),
+    new AccessControlEntry("User:*", "*", AclOperation.READ, AclPermissionType.ALLOW))
+  private val clusterMirrorAclBinding = new AclBinding(new ResourcePattern(ResourceType.CLUSTER_MIRROR, "mirror", PatternType.LITERAL),
+    new AccessControlEntry("User:*", "*", AclOperation.READ, AclPermissionType.ALLOW))
+
+  private def createAllowAllAclsAuthorizer(): Authorizer = {
+    val authorizer = mock(classOf[Authorizer])
+    when(authorizer.authorize(any(classOf[AuthorizableRequestContext]), any(classOf[util.List[Action]])))
+      .thenReturn(singletonList(AuthorizationResult.ALLOWED))
+    controllerApis = createControllerApis(Some(Plugin.wrapInstance(authorizer, null, "authorizer.class.name")),
+      new MockController.Builder().build())
+    authorizer
+  }
+
+  @Test
+  def testCreateAclsReturnsUnsupportedVersionForClusterMirrorBelowV4(): Unit = {
+    val authorizer = createAllowAllAclsAuthorizer()
+    when(authorizer.createAcls(any(), any())).thenAnswer { invocation =>
+      invocation.getArgument[util.List[AclBinding]](1).asScala
+        .map(_ => CompletableFuture.completedFuture(AclCreateResult.SUCCESS): CompletionStage[AclCreateResult]).asJava
+    }
+    val data = new CreateAclsRequestData().setCreations(util.List.of(
+      CreateAclsRequest.aclCreation(topicAclBinding),
+      CreateAclsRequest.aclCreation(clusterMirrorAclBinding)))
+    val version: Short = 3
+
+    val response = handleRequest[CreateAclsResponse](
+      CreateAclsRequest.parse(MessageUtil.toByteBufferAccessor(data, version), version), controllerApis)
+
+    assertEquals(List(NONE.code, UNSUPPORTED_VERSION.code), response.results.asScala.map(_.errorCode).toList)
+    verify(authorizer).createAcls(any(), ArgumentMatchers.eq(util.List.of(topicAclBinding)))
+  }
+
+  @Test
+  def testDeleteAclsReturnsUnsupportedVersionForClusterMirrorBelowV4(): Unit = {
+    val authorizer = createAllowAllAclsAuthorizer()
+    val data = new DeleteAclsRequestData().setFilters(util.List.of(
+      DeleteAclsRequest.deleteAclsFilter(topicAclBinding.toFilter),
+      DeleteAclsRequest.deleteAclsFilter(clusterMirrorAclBinding.toFilter)))
+    val version: Short = 3
+
+    val response = handleRequest[DeleteAclsResponse](
+      DeleteAclsRequest.parse(MessageUtil.toByteBufferAccessor(data, version), version), controllerApis)
+
+    assertEquals(List(UNSUPPORTED_VERSION.code, UNSUPPORTED_VERSION.code), response.filterResults.asScala.map(_.errorCode).toList)
+    verify(authorizer, never()).deleteAcls(any(), any())
+  }
+
+  @Test
+  def testDescribeAclsReturnsUnsupportedVersionForClusterMirrorBelowV4(): Unit = {
+    val authorizer = createAllowAllAclsAuthorizer()
+    val data = new DescribeAclsRequestData()
+      .setResourceTypeFilter(ResourceType.CLUSTER_MIRROR.code)
+      .setResourceNameFilter("mirror")
+      .setPatternTypeFilter(PatternType.LITERAL.code)
+      .setPrincipalFilter("User:*")
+      .setHostFilter("*")
+      .setOperation(AclOperation.READ.code)
+      .setPermissionType(AclPermissionType.ALLOW.code)
+    val version: Short = 3
+
+    val response = handleRequest[DescribeAclsResponse](
+      DescribeAclsRequest.parse(MessageUtil.toByteBufferAccessor(data, version), version), controllerApis)
+
+    assertEquals(UNSUPPORTED_VERSION, response.error.error)
+    verify(authorizer, never()).acls(any())
   }
 
   private def handleRequest[T <: AbstractResponse](
