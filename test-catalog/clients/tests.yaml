@@ -507,6 +507,8 @@ org.apache.kafka.clients.admin.ListGroupsOptionsTest:
 org.apache.kafka.clients.admin.ListTransactionsResultTest:
 - testAllFuturesFailIfLookupFails
 - testAllFuturesSucceed
+- testAllKeepsTheListingFromTheLowestBrokerIdWhenListingsDiffer
+- testAllReturnsEachTransactionalIdOnce
 - testPartialFailure
 org.apache.kafka.clients.admin.MemberDescriptionTest:
 - testEqualsWithGroupInstanceId
