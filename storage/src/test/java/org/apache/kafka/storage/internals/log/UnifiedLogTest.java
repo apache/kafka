@@ -55,6 +55,7 @@ import org.apache.kafka.common.record.internal.Records;
 import org.apache.kafka.common.record.internal.SimpleRecord;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
 import org.apache.kafka.common.requests.ListOffsetsResponse;
+import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.BufferSupplier;
 import org.apache.kafka.coordinator.transaction.TransactionLogConfig;
@@ -83,6 +84,7 @@ import org.apache.kafka.test.TestUtils;
 
 import com.yammer.metrics.core.Meter;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -2661,36 +2663,41 @@ public class UnifiedLogTest {
             case SEPARATE_APPENDS, UNCLEAN_SHUTDOWN, RELOAD_FROM_SNAPSHOT_BEFORE_SOURCE_DATA, RELOAD_FROM_SNAPSHOT_BEFORE_RESET ->
                 List.of(List.of(plainData), List.of(sourceData), List.of(sourceMarker), List.of(reset), List.of(localData));
         };
-        for (List<MemoryRecords> append : appends) {
-            if (append.get(0) == sourceData || append.get(0) == reset) {
-                log.producerStateManager().takeSnapshot();
-            }
-            ByteBuffer buffer = ByteBuffer.allocate(1024);
-            append.forEach(records -> buffer.put(records.buffer().duplicate()));
-            buffer.flip();
-            appendAsFollower(log, MemoryRecords.readableRecords(buffer), 0);
-        }
-
-        switch (mode) {
-            case UNCLEAN_SHUTDOWN -> {
-                // the producer state is rebuilt while the segment is recovered
-                log.close();
-                LogTestUtils.deleteProducerSnapshotFiles(logDir);
-                log = createLog(logDir, logConfig, 0L, 0L, brokerTopicStats, mockTime.scheduler, mockTime,
-                        producerStateManagerConfig, false, Optional.empty(), false);
-            }
-            case RELOAD_FROM_SNAPSHOT_BEFORE_SOURCE_DATA, RELOAD_FROM_SNAPSHOT_BEFORE_RESET -> {
-                // the producer state is rebuilt from a snapshot and the records which follow it
-                log.close();
-                long snapshotOffset = mode == MirrorPidResetReplay.RELOAD_FROM_SNAPSHOT_BEFORE_RESET ? 4L : 1L;
-                assertEquals(List.of(1L, 4L, 6L), LogTestUtils.listProducerSnapshotOffsets(logDir));
-                for (long offset : List.of(1L, 4L, 6L)) {
-                    if (offset != snapshotOffset)
-                        Files.delete(LogFileUtils.producerSnapshotFile(logDir, offset).toPath());
+        try (LogCaptureAppender appender = captureProducerStateManagerErrors()) {
+            for (List<MemoryRecords> append : appends) {
+                if (append.get(0) == sourceData || append.get(0) == reset) {
+                    log.producerStateManager().takeSnapshot();
                 }
-                log = createLog(logDir, logConfig);
+                ByteBuffer buffer = ByteBuffer.allocate(1024);
+                append.forEach(records -> buffer.put(records.buffer().duplicate()));
+                buffer.flip();
+                appendAsFollower(log, MemoryRecords.readableRecords(buffer), 0);
             }
-            default -> { }
+
+            switch (mode) {
+                case UNCLEAN_SHUTDOWN -> {
+                    // the producer state is rebuilt while the segment is recovered
+                    log.close();
+                    LogTestUtils.deleteProducerSnapshotFiles(logDir);
+                    log = createLog(logDir, logConfig, 0L, 0L, brokerTopicStats, mockTime.scheduler, mockTime,
+                            producerStateManagerConfig, false, Optional.empty(), false);
+                }
+                case RELOAD_FROM_SNAPSHOT_BEFORE_SOURCE_DATA, RELOAD_FROM_SNAPSHOT_BEFORE_RESET -> {
+                    // the producer state is rebuilt from a snapshot and the records which follow it
+                    log.close();
+                    long snapshotOffset = mode == MirrorPidResetReplay.RELOAD_FROM_SNAPSHOT_BEFORE_RESET ? 4L : 1L;
+                    assertEquals(List.of(1L, 4L, 6L), LogTestUtils.listProducerSnapshotOffsets(logDir));
+                    for (long offset : List.of(1L, 4L, 6L)) {
+                        if (offset != snapshotOffset)
+                            Files.delete(LogFileUtils.producerSnapshotFile(logDir, offset).toPath());
+                    }
+                    log = createLog(logDir, logConfig);
+                }
+                default -> { }
+            }
+
+            // The transaction is aborted before the reset, however the batches are grouped or replayed
+            assertEquals(List.of(), appender.getMessages());
         }
 
         assertEquals(Set.of(pid), log.producerStateManager().activeProducers().keySet());
@@ -2725,7 +2732,10 @@ public class UnifiedLogTest {
                 new EndTransactionMarker(ControlRecordType.ABORT, 0));
         buffer.put(mirrorPidResetRecords(3L, 0).buffer());
         buffer.flip();
-        appendAsFollower(log, MemoryRecords.readableRecords(buffer), 0);
+        try (LogCaptureAppender appender = captureProducerStateManagerErrors()) {
+            appendAsFollower(log, MemoryRecords.readableRecords(buffer), 0);
+            assertEquals(List.of(), appender.getMessages());
+        }
 
         assertEquals(Map.of(), log.producerStateManager().activeProducers());
         // the aborted transaction is still unreplicated, so the last stable offset must not move past it yet
@@ -2768,7 +2778,10 @@ public class UnifiedLogTest {
         // offsets 0-1: a transaction which is not aborted before the reset at offset 2
         appendAsFollower(log, MemoryRecords.withTransactionalRecords(0L, Compression.NONE, pid, epoch, 0, 0,
                 new SimpleRecord(mockTime.milliseconds(), "a".getBytes()), new SimpleRecord(mockTime.milliseconds(), "b".getBytes())), 0);
-        appendAsFollower(log, mirrorPidResetRecords(2L, 0), 0);
+        try (LogCaptureAppender appender = captureProducerStateManagerErrors()) {
+            appendAsFollower(log, mirrorPidResetRecords(2L, 0), 0);
+            assertEquals(1, appender.getMessages().size());
+        }
         assertEquals(Map.of(), log.producerStateManager().activeProducers());
 
         // The records of the transaction must not become visible to the read_committed consumers
@@ -2809,6 +2822,32 @@ public class UnifiedLogTest {
                 LogTestUtils.allAbortedTransactions(log));
     }
 
+    @Test
+    public void testTruncationDoesNotRestoreExpiredProducer() throws IOException {
+        UnifiedLog log = createLog(logDir, new LogTestUtils.LogConfigBuilder().build());
+        long pid = 5L;
+        short epoch = 0;
+
+        // offset 0: a batch of an idempotent producer, offset 1: a record without a producer id
+        log.appendAsLeader(MemoryRecords.withIdempotentRecords(Compression.NONE, pid, epoch, 0,
+                new SimpleRecord(mockTime.milliseconds(), "a".getBytes())), 0);
+        log.appendAsLeader(MemoryRecords.withRecords(Compression.NONE,
+                new SimpleRecord(mockTime.milliseconds(), "b".getBytes())), 0);
+
+        mockTime.sleep(producerStateManagerConfig.producerIdExpirationMs());
+        log.removeExpiredProducers(mockTime.milliseconds());
+        assertEquals(Map.of(), log.producerStateManager().activeProducers());
+
+        // The batch of the producer is below the truncation offset
+        log.truncateTo(1L);
+        assertEquals(Map.of(), log.producerStateManager().activeProducers());
+
+        // The sequence 1 is skipped, which is accepted only if the producer is unknown
+        LogAppendInfo appendInfo = log.appendAsLeader(MemoryRecords.withIdempotentRecords(Compression.NONE, pid, epoch, 2,
+                new SimpleRecord(mockTime.milliseconds(), "c".getBytes())), 0);
+        assertEquals(1L, appendInfo.firstOffset());
+    }
+
     private enum MirrorPidResetReplay {
         SEPARATE_APPENDS,
         SINGLE_APPEND,
@@ -2817,6 +2856,12 @@ public class UnifiedLogTest {
         UNCLEAN_SHUTDOWN,
         RELOAD_FROM_SNAPSHOT_BEFORE_SOURCE_DATA,
         RELOAD_FROM_SNAPSHOT_BEFORE_RESET
+    }
+
+    private LogCaptureAppender captureProducerStateManagerErrors() {
+        LogCaptureAppender appender = LogCaptureAppender.createAndRegister(ProducerStateManager.class);
+        appender.setClassLogger(ProducerStateManager.class, Level.ERROR);
+        return appender;
     }
 
     private MemoryRecords abortMarker(long offset, long producerId, short producerEpoch) {

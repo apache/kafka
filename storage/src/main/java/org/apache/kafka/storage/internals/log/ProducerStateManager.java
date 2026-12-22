@@ -376,13 +376,20 @@ public class ProducerStateManager {
     /**
      * Expire all the producer ids. This is used when a MIRROR_PID_RESET control record is found in the log.
      * The ongoing and the unreplicated transactions are kept, as they are still needed to compute the last
-     * stable offset. The record is expected to be written after the ongoing transactions are aborted.
+     * stable offset. The record is expected to be written after the ongoing transactions are aborted, so an
+     * error is logged if a producer still has a transaction without an end marker.
      */
     public void resetProducers() {
-        if (!ongoingTxns.isEmpty()) {
-            log.error("Expiring all the producer ids while {} transaction(s) are still ongoing, the first one starts at offset {}. " +
+        // The ongoing transactions cannot be used for this check: a transaction which ends in the same append
+        // or replay as the reset is only completed after the reset is applied.
+        List<Long> producersInTransaction = producers.entrySet().stream()
+            .filter(entry -> entry.getValue().currentTxnFirstOffset().isPresent())
+            .map(Map.Entry::getKey)
+            .toList();
+        if (!producersInTransaction.isEmpty()) {
+            log.error("Expiring all the producer ids while the producers {} have an ongoing transaction. " +
                 "The MIRROR_PID_RESET control record is expected to be written after the ongoing transactions are aborted.",
-                ongoingTxns.size(), ongoingTxns.firstKey());
+                producersInTransaction);
         }
         clearProducerIds();
         updateOldestTxnTimestamp();

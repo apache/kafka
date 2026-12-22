@@ -2639,6 +2639,7 @@ public class UnifiedLog implements AutoCloseable {
             }
         } else {
             LOG.info("{}Reloading from producer snapshot and rebuilding producer state from offset {}", logPrefix, lastOffset);
+            boolean isEmptyBeforeTruncation = producerStateManager.isEmpty() && producerStateManager.mapEndOffset() >= lastOffset;
             long producerStateLoadStart = time.milliseconds();
             producerStateManager.truncateAndReload(logStartOffset, lastOffset, time.milliseconds());
             long segmentRecoveryStart = time.milliseconds();
@@ -2668,6 +2669,11 @@ public class UnifiedLog implements AutoCloseable {
                         loadProducersFromRecords(producerStateManager, fetchDataInfo.records);
                     }
                 }
+            }
+            if (isEmptyBeforeTruncation) {
+                // The scan of the segments restores the producers whatever their age. The producers which were
+                // removed prior to truncation because they had expired must stay removed.
+                producerStateManager.removeExpiredProducers(time.milliseconds());
             }
             producerStateManager.updateMapEndOffset(lastOffset);
             producerStateManager.takeSnapshot();
