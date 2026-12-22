@@ -329,7 +329,7 @@ object ConfigAdminManager {
       setValidateOnly(request.validateOnly())
     request.resources().forEach(resource => {
       if (!processed.containsKey(resource)) {
-        copy.resources().mustAdd(resource.duplicate())
+        copy.resources().add(resource.duplicate())
       }
     })
     copy

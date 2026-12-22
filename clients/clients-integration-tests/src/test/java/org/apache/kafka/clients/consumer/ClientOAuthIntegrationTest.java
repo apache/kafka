@@ -46,7 +46,6 @@ import com.nimbusds.jose.jwk.RSAKey;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Disabled;
 
 import java.io.File;
 import java.nio.ByteBuffer;
@@ -318,13 +317,11 @@ public class ClientOAuthIntegrationTest {
         assertClientsCreated(cluster, configs, groupProtocol);
     }
 
-    @Disabled("KAFKA-19394: Failure in ConsumerNetworkThread.initializeResources() can cause hangs on AsyncKafkaConsumer.close()")
     @ClusterTemplate("clusterConfigs")
     public void testJwtBearerWithMalformedAssertionFileClassic(ClusterInstance cluster) throws Exception {
         verifyJwtBearerWithMalformedAssertionFile(cluster, GroupProtocol.CLASSIC);
     }
 
-    @Disabled("KAFKA-19394: Failure in ConsumerNetworkThread.initializeResources() can cause hangs on AsyncKafkaConsumer.close()")
     @ClusterTemplate("clusterConfigs")
     public void testJwtBearerWithMalformedAssertionFileConsumer(ClusterInstance cluster) throws Exception {
         verifyJwtBearerWithMalformedAssertionFile(cluster, GroupProtocol.CONSUMER);
@@ -352,13 +349,11 @@ public class ClientOAuthIntegrationTest {
         assertThrows(expected, () -> cluster.admin(configs).close());
     }
 
-    @Disabled("KAFKA-19394: Failure in ConsumerNetworkThread.initializeResources() can cause hangs on AsyncKafkaConsumer.close()")
     @ClusterTemplate("clusterConfigs")
     public void testJwtBearerWithEmptyAssertionFileClassic(ClusterInstance cluster) throws Exception {
         verifyJwtBearerWithEmptyAssertionFile(cluster, GroupProtocol.CLASSIC);
     }
 
-    @Disabled("KAFKA-19394: Failure in ConsumerNetworkThread.initializeResources() can cause hangs on AsyncKafkaConsumer.close()")
     @ClusterTemplate("clusterConfigs")
     public void testJwtBearerWithEmptyAssertionFileConsumer(ClusterInstance cluster) throws Exception {
         verifyJwtBearerWithEmptyAssertionFile(cluster, GroupProtocol.CONSUMER);
@@ -375,13 +370,11 @@ public class ClientOAuthIntegrationTest {
         assertClientsThrow(KafkaException.class, cluster, configs, groupProtocol);
     }
 
-    @Disabled("KAFKA-19394: Failure in ConsumerNetworkThread.initializeResources() can cause hangs on AsyncKafkaConsumer.close()")
     @ClusterTemplate("clusterConfigs")
     public void testJwtBearerWithMissingAssertionFileClassic(ClusterInstance cluster) {
         verifyJwtBearerWithMissingAssertionFile(cluster, GroupProtocol.CLASSIC);
     }
 
-    @Disabled("KAFKA-19394: Failure in ConsumerNetworkThread.initializeResources() can cause hangs on AsyncKafkaConsumer.close()")
     @ClusterTemplate("clusterConfigs")
     public void testJwtBearerWithMissingAssertionFileConsumer(ClusterInstance cluster) {
         verifyJwtBearerWithMissingAssertionFile(cluster, GroupProtocol.CONSUMER);

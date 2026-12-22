@@ -22,11 +22,10 @@ import org.apache.kafka.streams.processor.TaskId;
 
 import org.slf4j.Logger;
 
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
-import static org.apache.kafka.streams.processor.internals.TopologyMetadata.UNNAMED_TOPOLOGY;
 
 /**
  * Multi-threaded class that tracks the status of active tasks being processed. A single instance of this class is
@@ -35,15 +34,15 @@ import static org.apache.kafka.streams.processor.internals.TopologyMetadata.UNNA
 public class TaskExecutionMetadata {
     private static final long NOT_READY_LOG_INTERVAL_MS = 120_000L; // Log interval of not being ready (2 minutes)
 
-    private final Set<String> pausedTopologies;
+    private final AtomicBoolean paused;
     private final ProcessingMode processingMode;
     // map of task to last not ready logging time (not present means ready, >= 0 means not ready and tracks last log time)
     private final ConcurrentHashMap<TaskId, Long> taskToLastNotReadyLogTime = new ConcurrentHashMap<>();
     private final Logger log;
 
-    public TaskExecutionMetadata(final Set<String> pausedTopologies,
+    public TaskExecutionMetadata(final AtomicBoolean paused,
                                  final ProcessingMode processingMode) {
-        this.pausedTopologies = pausedTopologies;
+        this.paused = paused;
         this.processingMode = processingMode;
         this.log = new LogContext("").logger(TaskExecutionMetadata.class);
     }
@@ -54,7 +53,7 @@ public class TaskExecutionMetadata {
 
     public boolean canProcessTask(final Task task, final long now) {
         final boolean taskWasReady = !taskToLastNotReadyLogTime.containsKey(task.id());
-        final boolean canProcess = !pausedTopologies.contains(UNNAMED_TOPOLOGY);
+        final boolean canProcess = !paused.get();
         // KAFKA-21372: called for every task on every loop iteration, so build the message only when it's logged
         final Supplier<String> logMessage;
         if (canProcess) {
@@ -96,7 +95,7 @@ public class TaskExecutionMetadata {
     }
 
     public boolean canPunctuateTask(final Task task) {
-        return !pausedTopologies.contains(UNNAMED_TOPOLOGY);
+        return !paused.get();
     }
 
     void removeTaskFromNotReadyTracking(final Task task) {
