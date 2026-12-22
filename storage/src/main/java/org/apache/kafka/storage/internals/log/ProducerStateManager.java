@@ -379,6 +379,11 @@ public class ProducerStateManager {
      * stable offset. The record is expected to be written after the ongoing transactions are aborted.
      */
     public void resetProducers() {
+        if (!ongoingTxns.isEmpty()) {
+            log.error("Expiring all the producer ids while {} transaction(s) are still ongoing, the first one starts at offset {}. " +
+                "The MIRROR_PID_RESET control record is expected to be written after the ongoing transactions are aborted.",
+                ongoingTxns.size(), ongoingTxns.firstKey());
+        }
         clearProducerIds();
         updateOldestTxnTimestamp();
     }
