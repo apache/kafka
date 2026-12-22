@@ -1141,7 +1141,8 @@ public class UnifiedLog implements AutoCloseable {
         // This will ensure that any log data can be recovered with the correct topic ID in the case of failure.
         maybeFlushMetadataFile();
 
-        LogAppendInfo appendInfo = analyzeAndValidateRecords(records, origin, ignoreRecordSize, !validateAndAssignOffsets, leaderEpoch);
+        AnalyzedRecords analyzedRecords = analyzeAndValidateRecords(records, origin, ignoreRecordSize, !validateAndAssignOffsets, leaderEpoch);
+        LogAppendInfo appendInfo = analyzedRecords.appendInfo;
 
         // return if we have no valid messages or if this is a duplicate of the last appended entry
         if (appendInfo.validBytes() <= 0) {
@@ -1227,9 +1228,14 @@ public class UnifiedLog implements AutoCloseable {
                                 }
                             }
 
+                            // This must be done before the epoch cache is updated and the segment is rolled, so that a
+                            // rejected append leaves the log unchanged
+                            if (analyzedRecords.hasControlBatchWithoutProducerId) {
+                                validateNoOngoingTransactionAtMirrorPidReset(validRecords);
+                            }
+
                             // update the epoch cache with the epoch stamped onto the message by the leader
-                            boolean hasMirrorPidReset = false;
-                            for (MutableRecordBatch batch : validRecords.batches()) {
+                            validRecords.batches().forEach(batch -> {
                                 if (batch.magic() >= RecordBatch.MAGIC_VALUE_V2) {
                                     assignEpochStartOffset(batch.partitionLeaderEpoch(), batch.baseOffset());
                                 } else {
@@ -1241,13 +1247,7 @@ public class UnifiedLog implements AutoCloseable {
                                         leaderEpochCache.clearAndFlush();
                                     }
                                 }
-                                hasMirrorPidReset = hasMirrorPidReset || ControlRecordUtils.isMirrorPidResetBatch(batch);
-                            }
-
-                            // This must be done before the segment is rolled, so that a rejected append leaves the log unchanged
-                            if (hasMirrorPidReset) {
-                                validateNoOngoingTransactionAtMirrorPidReset(validRecords);
-                            }
+                            });
 
                             // Like KAFKA-9617 for max.message.bytes, KAFKA-17375 lets followers replicate data accepted before segment.bytes was lowered.
                             if (origin != AppendOrigin.REPLICATION && validRecords.sizeInBytes() > config().segmentSize()) {
@@ -1566,7 +1566,13 @@ public class UnifiedLog implements AutoCloseable {
      * <li> Whether any compression codec is used (if many are used, then the last one is given)
      * </ol>
      */
-    private LogAppendInfo analyzeAndValidateRecords(MemoryRecords records,
+    /**
+     * @param hasControlBatchWithoutProducerId true if the records may contain a MIRROR_PID_RESET control record.
+     *                                         The transaction markers have a producer id, so they do not set it.
+     */
+    private record AnalyzedRecords(LogAppendInfo appendInfo, boolean hasControlBatchWithoutProducerId) { }
+
+    private AnalyzedRecords analyzeAndValidateRecords(MemoryRecords records,
                                                     AppendOrigin origin,
                                                     boolean ignoreRecordSize,
                                                     boolean requireOffsetsMonotonic,
@@ -1581,6 +1587,7 @@ public class UnifiedLog implements AutoCloseable {
         boolean readFirstMessage = false;
         long lastOffsetOfFirstBatch = -1L;
         boolean skipRemainingBatches = false;
+        boolean hasControlBatchWithoutProducerId = false;
 
         for (MutableRecordBatch batch : records.batches()) {
             if (origin == AppendOrigin.RAFT_LEADER && batch.partitionLeaderEpoch() != leaderEpoch) {
@@ -1652,6 +1659,8 @@ public class UnifiedLog implements AutoCloseable {
                 if (batchCompression != CompressionType.NONE) {
                     sourceCompression = batchCompression;
                 }
+
+                hasControlBatchWithoutProducerId = hasControlBatchWithoutProducerId || (batch.isControlBatch() && !batch.hasProducerId());
             }
 
             if (requireOffsetsMonotonic && !monotonic) {
@@ -1668,9 +1677,10 @@ public class UnifiedLog implements AutoCloseable {
                 ? Optional.of(lastLeaderEpoch)
                 : Optional.empty();
 
-        return new LogAppendInfo(firstOffset, lastOffset, lastLeaderEpochOpt, maxTimestamp,
+        LogAppendInfo appendInfo = new LogAppendInfo(firstOffset, lastOffset, lastLeaderEpochOpt, maxTimestamp,
                 RecordBatch.NO_TIMESTAMP, logStartOffset, RecordValidationStats.EMPTY, sourceCompression,
                 validBytesCount, lastOffsetOfFirstBatch, List.of(), LeaderHwChange.NONE);
+        return new AnalyzedRecords(appendInfo, hasControlBatchWithoutProducerId);
     }
 
     /**

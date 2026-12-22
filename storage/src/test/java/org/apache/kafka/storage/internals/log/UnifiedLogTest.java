@@ -2832,12 +2832,14 @@ public class UnifiedLogTest {
         UnifiedLog log = createLog(logDir, new LogTestUtils.LogConfigBuilder().build());
         short epoch = 0;
 
-        // offset 0: a transaction of the producer 5, offset 1: reset, offset 2: reset
+        // offset 0: a transaction of the producer 5, offset 1: reset, offset 2: the ABORT marker, offset 3: reset
         MemoryRecords ongoingAtFirstReset = concatenate(
                 MemoryRecords.withTransactionalRecords(0L, Compression.NONE, 5L, epoch, 0, 0, new SimpleRecord(mockTime.milliseconds(), "a".getBytes())),
                 mirrorPidResetRecords(1L, 0),
-                mirrorPidResetRecords(2L, 0));
-        assertThrows(IllegalStateException.class, () -> appendAsFollower(log, ongoingAtFirstReset, 0));
+                abortMarker(2L, 5L, epoch),
+                mirrorPidResetRecords(3L, 0));
+        IllegalStateException exception = assertThrows(IllegalStateException.class, () -> appendAsFollower(log, ongoingAtFirstReset, 0));
+        assertTrue(exception.getMessage().contains("at offset 1 "), exception.getMessage());
         assertEquals(0L, log.logEndOffset());
 
         // offset 0: reset, offset 1: a transaction of the producer 5, offset 2: reset
@@ -2871,19 +2873,51 @@ public class UnifiedLogTest {
         long pid = 5L;
         short epoch = 0;
 
-        // offset 0: a transaction replicated before the leader compacted its log
+        // offset 0: a transaction replicated in the leader epoch 0, before the leader compacted its log
         appendAsFollower(log, MemoryRecords.withTransactionalRecords(0L, Compression.NONE, pid, epoch, 0, 0,
                 new SimpleRecord(mockTime.milliseconds(), "a".getBytes())), 0);
+        List<EpochEntry> epochEntries = log.leaderEpochCache().epochEntries();
+        List<String> epochCheckpoint = Files.readAllLines(LeaderEpochCheckpointFile.newFile(logDir).toPath());
+
         // offset 1: the ABORT marker, which the leader removed by compaction before the follower fetched it
-        // offset 2: the reset is the next batch which the follower fetches
-        assertThrows(IllegalStateException.class, () -> appendAsFollower(log, mirrorPidResetRecords(2L, 0), 0));
+        // offset 2: the reset, written in the leader epoch 1, is the next batch which the follower fetches
+        assertThrows(IllegalStateException.class, () -> appendAsFollower(log, mirrorPidResetRecords(2L, 1), 1));
         assertEquals(1L, log.logEndOffset());
+        assertEquals(epochEntries, log.leaderEpochCache().epochEntries());
+        assertEquals(epochCheckpoint, Files.readAllLines(LeaderEpochCheckpointFile.newFile(logDir).toPath()));
+        assertEquals(Map.entry(0, 1L), log.leaderEpochCache().endOffsetFor(0, log.logEndOffset()));
 
         // The aborted record is not returned to a read_committed consumer after a restart
         log.close();
         UnifiedLog reloadedLog = createLog(logDir, logConfig);
         reloadedLog.updateHighWatermark(reloadedLog.logEndOffset());
         assertEmptyFetch(reloadedLog, 0L, FetchIsolation.TXN_COMMITTED, 0L);
+
+        // The append is accepted once the ABORT marker is fetched as well
+        appendAsFollower(reloadedLog, abortMarker(1L, pid, epoch), 0);
+        appendAsFollower(reloadedLog, mirrorPidResetRecords(2L, 1), 1);
+        assertEquals(3L, reloadedLog.logEndOffset());
+        assertEquals(List.of(new EpochEntry(0, 0L), new EpochEntry(1, 2L)), reloadedLog.leaderEpochCache().epochEntries());
+    }
+
+    @Test
+    public void testMirrorPidResetRejectedAfterRetentionDeletedTheTransaction() throws IOException {
+        UnifiedLog log = createLog(logDir, new LogTestUtils.LogConfigBuilder().retentionMs(1000).build());
+        long pid = 5L;
+        short epoch = 0;
+
+        // offset 0: a transaction which is not aborted, and which retention then deletes
+        appendAsFollower(log, MemoryRecords.withTransactionalRecords(0L, Compression.NONE, pid, epoch, 0, 0,
+                new SimpleRecord(mockTime.milliseconds(), "a".getBytes())), 0);
+        log.updateHighWatermark(log.logEndOffset());
+        log.roll();
+        mockTime.sleep(1001);
+        assertTrue(log.deleteOldSegments() > 0);
+        assertEquals(1L, log.logStartOffset());
+
+        // offset 1: the reset is rejected, as the producer state still tracks the transaction
+        assertThrows(IllegalStateException.class, () -> appendAsFollower(log, mirrorPidResetRecords(1L, 0), 0));
+        assertEquals(1L, log.logEndOffset());
     }
 
     @Test
