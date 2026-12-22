@@ -1120,7 +1120,9 @@ kafka.server.AlterUserScramCredentialsRequestNotAuthorizedTest:
 kafka.server.AlterUserScramCredentialsRequestTest:
 - testAlterAndDescribe
 - testAlterEmptyUser
+- testAlterInvalidSaltedPasswordLength
 - testAlterNothing
+- testAlterSaltTooLong
 - testAlterSameThingTwice
 - testAlterTooFewIterations
 - testAlterTooManyIterations
@@ -1424,9 +1426,6 @@ kafka.server.DelegationTokenRequestsTest:
 - testDelegationTokenRequests
 kafka.server.DelegationTokenRequestsWithDisableTokenFeatureTest:
 - testDelegationTokenRequests
-kafka.server.DeleteGroupsRequestTest:
-- testDeleteGroupsWithNewConsumerGroupProtocol
-- testDeleteGroupsWithOldConsumerGroupProtocol
 kafka.server.DeleteRecordsRequestTest:
 - testDeleteRecordsHappyCase
 - testErrorWhenDeletingRecordsWithInvalidOffset

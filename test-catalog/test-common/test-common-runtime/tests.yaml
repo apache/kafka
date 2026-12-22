@@ -1,5 +1,6 @@
 org.apache.kafka.common.test.KafkaClusterTestKitTest:
 - testAuthorizerFailureFoundInControllerStartup
+- testCloseDeletesDefaultBaseDir
 - testClusterWithLowerCaseListeners
 - testCreateClusterAndClose
 - testCreateClusterAndRestartBrokerNode
@@ -11,7 +12,10 @@ org.apache.kafka.common.test.KafkaClusterTestKitTest:
 - testCreateClusterWithBadPerServerProperties
 - testCreateClusterWithSpecificBaseDir
 - testExposedFaultHandlers
+- testFailedBuildDeletesDefaultBaseDir
+- testFailedBuildKeepsSpecificBaseDir
 - testRestartBrokerFailure
+- testRestartClusterFromSpecificBaseDir
 org.apache.kafka.common.test.KafkaClusterThreadFactoryTest:
 - testGetThreadIds
 org.apache.kafka.common.test.TestKitNodeTest:

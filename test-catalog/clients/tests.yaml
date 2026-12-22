@@ -94,6 +94,8 @@ org.apache.kafka.clients.MetadataTest:
 - testTopicMetadataOnUpdatePartitionLeadership
 - testUpdateLastEpoch
 - testUpdateMetadataAllowedImmediatelyAfterBootstrap
+org.apache.kafka.clients.MockClientTest:
+- testTimedOutRequestDoesNotDropRequestToAnotherNode
 org.apache.kafka.clients.NetworkClientTest:
 - testApiVersionsRequest
 - testAuthenticationFailureWithInFlightMetadataRequest

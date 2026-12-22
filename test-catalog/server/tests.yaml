@@ -267,6 +267,9 @@ org.apache.kafka.server.DefaultAutoTopicCreationManagerTest:
 - testTopicCreationWithMetadataContext
 - testTopicsInBackoffAreNotRetried
 - testTopicsOutOfBackoffCanBeRetried
+org.apache.kafka.server.DeleteGroupsRequestTest:
+- testDeleteGroupsWithNewConsumerGroupProtocol
+- testDeleteGroupsWithOldConsumerGroupProtocol
 org.apache.kafka.server.DescribeUserScramCredentialsRequestNotAuthorizedTest:
 - testDescribeNotAuthorized
 org.apache.kafka.server.EligibleLeaderReplicasIntegrationTest:
