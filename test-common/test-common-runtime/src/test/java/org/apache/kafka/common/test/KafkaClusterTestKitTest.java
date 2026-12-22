@@ -318,6 +318,33 @@ public class KafkaClusterTestKitTest {
     }
 
     @Test
+    public void testRestartBrokerWithListenerPort() throws Exception {
+        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
+            new TestKitNodes.Builder()
+                .setNumBrokerNodes(2)
+                .setNumControllerNodes(1)
+                .build()).build()) {
+            cluster.format();
+            cluster.startup();
+            ListenerName listener = cluster.nodes().brokerListenerName();
+            int port0 = cluster.brokers().get(0).boundPort(listener);
+            int port1 = cluster.brokers().get(1).boundPort(listener);
+
+            cluster.restartBroker(0, Map.of()).get(30, TimeUnit.SECONDS);
+            assertEquals(port0, cluster.brokers().get(0).boundPort(listener));
+
+            cluster.brokers().get(0).shutdown();
+            cluster.brokers().get(1).shutdown();
+            cluster.restartBroker(0, Map.of(SocketServerConfigs.LISTENERS_CONFIG,
+                listener.value() + "://localhost:" + port1)).get(30, TimeUnit.SECONDS);
+            cluster.restartBroker(1, Map.of(SocketServerConfigs.LISTENERS_CONFIG,
+                listener.value() + "://localhost:" + port0)).get(30, TimeUnit.SECONDS);
+            assertEquals(port1, cluster.brokers().get(0).boundPort(listener));
+            assertEquals(port0, cluster.brokers().get(1).boundPort(listener));
+        }
+    }
+
+    @Test
     public void testCreateClusterAndWaitForBrokerInRunningState() throws Exception {
         try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
             new TestKitNodes.Builder()

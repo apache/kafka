@@ -58,7 +58,10 @@ public class PreboundSocketFactoryManager implements AutoCloseable {
                 // so the client can reconnect to the same port.
                 // Since those components would close the socket when they are restarted,
                 // we need to rebind the socket to the same port.
-                socketAddress = new InetSocketAddress(socketAddress.getHostString(), socketChannel.socket().getLocalPort());
+                // A non-zero port in the passed address is honored instead.
+                if (socketAddress.getPort() == 0) {
+                    socketAddress = new InetSocketAddress(socketAddress.getHostString(), socketChannel.socket().getLocalPort());
+                }
                 socketChannel = ServerSocketFactory.INSTANCE.openServerSocket(
                         listenerName,
                         socketAddress,
@@ -160,47 +163,6 @@ public class PreboundSocketFactoryManager implements AutoCloseable {
         }
         InetSocketAddress socketAddress = (InetSocketAddress) socketChannel.getLocalAddress();
         return socketAddress.getPort();
-    }
-
-    /**
-     * Swap the port numbers assigned to two nodes. This is used to simulate a network routing anomaly,
-     * such as a misconfigured proxy.
-     *
-     * @param nodeId1       The ID of the first node.
-     * @param nodeId2       The ID of the second node.
-     * @param listener      The listener for the socket.
-     * @param brokerPort1   The port number used by the first node, to be assigned to the second node.
-     * @param brokerPort2   The port number used by the second node, to be assigned to the first node.
-     */
-    public synchronized void swapPortsForListener(
-        int nodeId1,
-        int nodeId2,
-        String listener,
-        int brokerPort1,
-        int brokerPort2
-    ) throws IOException {
-        if (closed) {
-            throw new RuntimeException("Cannot open new socket: manager is closed.");
-        }
-        Map<String, ServerSocketChannel> socketsForNode1 = sockets.get(nodeId1);
-        Map<String, ServerSocketChannel> socketsForNode2 = sockets.get(nodeId2);
-        if (socketsForNode1 != null && socketsForNode2 != null) {
-            ServerSocketChannel socketChannel1 = ServerSocketFactory.INSTANCE.openServerSocket(
-                listener,
-                new InetSocketAddress(brokerPort2),
-                -1,
-                -1);
-            socketsForNode1.put(listener, socketChannel1);
-
-            ServerSocketChannel socketChannel2 = ServerSocketFactory.INSTANCE.openServerSocket(
-                listener,
-                new InetSocketAddress(brokerPort1),
-                -1,
-                -1);
-            socketsForNode2.put(listener, socketChannel2);
-        } else {
-            throw new RuntimeException("Cannot find sockets for both nodes to swap");
-        }
     }
 
     @Override

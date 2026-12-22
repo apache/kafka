@@ -607,67 +607,6 @@ public class KafkaClusterTestKit implements AutoCloseable {
     }
 
     /**
-     * Stops and restarts the brokers with swapped client listener ports. This simulates a network routing
-     * anomaly, such as a misconfigured proxy. Clients should rebootstrap, reconnect and continue working.
-     *
-     * @param nodeId1       The ID of the first broker.
-     * @param nodeId2       The ID of the second broker.
-     */
-    public void restartBrokersWithSwappedClientListenerPorts(int nodeId1, int nodeId2) throws IOException {
-        if (nodeId1 == nodeId2) {
-            throw new IllegalArgumentException("Broker IDs must not be equal");
-        }
-        BrokerServer broker1 = brokers.get(nodeId1);
-        if (broker1 == null) {
-            throw new IllegalArgumentException("Unknown broker ID " + nodeId1);
-        }
-        BrokerServer broker2 = brokers.get(nodeId2);
-        if (broker2 == null) {
-            throw new IllegalArgumentException("Unknown broker ID " + nodeId2);
-        }
-
-        String brokerListener = nodes.brokerListenerName().value();
-        int brokerPort1 = broker1.boundPort(ListenerName.normalised(brokerListener));
-        int brokerPort2 = broker2.boundPort(ListenerName.normalised(brokerListener));
-
-        broker1.shutdown();
-        broker2.shutdown();
-
-        socketFactoryManager.swapPortsForListener(nodeId1, nodeId2, brokerListener, brokerPort1, brokerPort2);
-
-        SharedServer sharedServer1 = new SharedServer(
-            broker1.config(),
-            broker1.sharedServer().metaPropsEnsemble(),
-            Time.SYSTEM,
-            new Metrics(),
-            CompletableFuture.completedFuture(
-                QuorumConfig.parseVoterConnections(broker1.config().quorumConfig().voters())),
-            QuorumConfig.parseBootstrapServers(broker1.config().quorumConfig().bootstrapServers()),
-            faultHandlerFactory,
-            socketFactoryManager.getOrCreateSocketFactory(nodeId1)
-        );
-        broker1 = new BrokerServer(sharedServer1);
-        brokers.put(nodeId1, broker1);
-
-        SharedServer sharedServer2 = new SharedServer(
-            broker2.config(),
-            broker2.sharedServer().metaPropsEnsemble(),
-            Time.SYSTEM,
-            new Metrics(),
-            CompletableFuture.completedFuture(
-                QuorumConfig.parseVoterConnections(broker2.config().quorumConfig().voters())),
-            QuorumConfig.parseBootstrapServers(broker2.config().quorumConfig().bootstrapServers()),
-            faultHandlerFactory,
-            socketFactoryManager.getOrCreateSocketFactory(nodeId2)
-        );
-        broker2 = new BrokerServer(sharedServer2);
-        brokers.put(nodeId2, broker2);
-
-        broker1.startup();
-        broker2.startup();
-    }
-
-    /**
      * Shuts down the given broker (if it isn't already) and starts it back up with a possibly
      * modified static configuration. This allows tests to change read-only configs, such as
      * {@code log.dirs}, which can only be applied when the broker process (re)starts.
@@ -675,7 +614,8 @@ public class KafkaClusterTestKit implements AutoCloseable {
      * The broker keeps its identity (node ID, cluster metadata, bound ports): a new
      * {@link SharedServer}/{@link BrokerServer} pair is created from the previous broker's
      * {@link MetaPropertiesEnsemble} and socket factory, but with a {@link KafkaConfig} derived
-     * from the previous one with {@code propOverrides} applied on top.
+     * from the previous one with {@code propOverrides} applied on top. A listener moves to a
+     * different port only if {@code propOverrides} sets a non-zero port for it.
      *
      * @param nodeId         The ID of the broker to restart.
      * @param propOverrides  Configs to override in the broker's static configuration.

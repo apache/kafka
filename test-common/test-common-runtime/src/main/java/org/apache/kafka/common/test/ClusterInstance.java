@@ -269,8 +269,6 @@ public interface ClusterInstance {
      */
     CompletableFuture<Void> restartBroker(int brokerId, Map<String, Object> propOverrides);
 
-    void restartBrokersWithSwappedClientListenerPorts(int brokerId1, int brokerId2);
-
     //---------------------------[wait]---------------------------//
 
     /**
