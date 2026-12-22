@@ -7195,7 +7195,7 @@ class KafkaApisTest extends Logging {
 
   @ParameterizedTest
   @ApiKeyVersionsSource(apiKey = ApiKeys.SHARE_ACKNOWLEDGE, fromVersion = 2)
-  def testHandleShareAcknowledgeRequestRenewAcknowledgementsWithoutIsRenewAck(version: Short): Unit = {
+  def testHandleShareAcknowledgeRequestRenewWithoutIsRenewAck(version: Short): Unit = {
     testHandleShareAcknowledgeRequestWithRenewAcknowledgements(version, isRenewAck = false, shouldFail = true)
   }
 
