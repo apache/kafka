@@ -93,7 +93,9 @@ public class TransactionDescription {
 
     /**
      * The last time the transaction coordinator updated the transaction metadata, as a timestamp
-     * in milliseconds. Empty if the broker does not support returning this information.
+     * in milliseconds. For a completed transaction, the coordinator records this timestamp
+     * before sending the transaction markers. Empty if the broker does not support returning
+     * this information.
      */
     public OptionalLong transactionLastUpdateTimeMs() {
         return transactionLastUpdateTimeMs;
