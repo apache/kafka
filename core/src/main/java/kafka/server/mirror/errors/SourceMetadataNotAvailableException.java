@@ -14,14 +14,15 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.apache.kafka.common.errors;
+package kafka.server.mirror.errors;
+
+import org.apache.kafka.common.KafkaException;
 
 /**
- * Source cluster metadata is not yet available during cluster mirroring.
- * This error occurs when the source cluster metadata has not yet been retrieved.
- * Clients should backoff and retry when this error is encountered.
+ * Source cluster metadata has not yet been retrieved during cluster mirroring.
+ * The caller should back off and retry when this exception is encountered.
  */
-public class SourceMetadataNotAvailableException extends InvalidMetadataException {
+public class SourceMetadataNotAvailableException extends KafkaException {
     private static final long serialVersionUID = 1L;
 
     public SourceMetadataNotAvailableException(String message) {

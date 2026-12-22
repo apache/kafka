@@ -23,6 +23,7 @@ import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.config.SslConfigs;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
+import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfig;
 import org.apache.kafka.coordinator.mirror.ClusterMirrorBrokerConfig;
 import org.apache.kafka.coordinator.share.ShareCoordinatorConfig;
 import org.apache.kafka.coordinator.transaction.TransactionLogConfig;
@@ -60,7 +61,8 @@ public class DynamicBrokerConfig {
     private static final Set<String> CLUSTER_LEVEL_LISTENER_CONFIGS = Set.of(
             SocketServerConfigs.MAX_CONNECTIONS_CONFIG,
             SocketServerConfigs.MAX_CONNECTION_CREATION_RATE_CONFIG,
-            SocketServerConfigs.NUM_NETWORK_THREADS_CONFIG);
+            SocketServerConfigs.NUM_NETWORK_THREADS_CONFIG,
+            BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG);
 
     private static final Set<String> PER_BROKER_CONFIGS = Stream.of(
             DYNAMIC_SECURITY_CONFIGS,
@@ -83,6 +85,7 @@ public class DynamicBrokerConfig {
             DYNAMIC_REPLICATION_CONFIGS,
             List.of(AbstractConfig.CONFIG_PROVIDERS_CONFIG),
             GroupCoordinatorConfig.RECONFIGURABLE_CONFIGS,
+            ShareGroupConfig.RECONFIGURABLE_CONFIGS,
             DynamicClusterMirrorConfig.RECONFIGURABLE_CONFIGS,
             DynamicQuotaConfig.RECONFIGURABLE_CONFIGS,
             ShareCoordinatorConfig.RECONFIGURABLE_CONFIGS)
@@ -263,7 +266,10 @@ public class DynamicBrokerConfig {
                 SocketServerConfigs.MAX_CONNECTION_CREATION_RATE_CONFIG,
 
                 // Network threads
-                SocketServerConfigs.NUM_NETWORK_THREADS_CONFIG);
+                SocketServerConfigs.NUM_NETWORK_THREADS_CONFIG,
+
+                // SslTransportLayer configs
+                BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG);
     }
 
     public static class DynamicQuotaConfig {

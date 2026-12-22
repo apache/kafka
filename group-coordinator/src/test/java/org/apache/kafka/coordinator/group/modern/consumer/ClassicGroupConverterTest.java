@@ -628,9 +628,182 @@ public class ClassicGroupConverterTest {
         );
     }
 
+    @Test
+    public void testBuildStoresSelectedProtocolFirst() {
+        // The classic group selected cooperative-sticky and is rebalancing. member-1 lists it
+        // second, member-2 lists it first and member-3, which rejoined with other protocols, does
+        // not list it.
+        ClassicGroupMember member1 = classicGroupMember(
+            "member-1",
+            Optional.empty(),
+            protocols("range", "cooperative-sticky"),
+            serializeAssignment(new TopicPartition(FOO_TOPIC_NAME, 0))
+        );
+        ClassicGroupMember member2 = classicGroupMember(
+            "member-2",
+            Optional.empty(),
+            protocols("cooperative-sticky", "range"),
+            serializeAssignment(new TopicPartition(FOO_TOPIC_NAME, 1))
+        );
+        ClassicGroupMember member3 = classicGroupMember(
+            "member-3",
+            Optional.empty(),
+            protocols("range", "roundrobin"),
+            serializeAssignment()
+        );
+
+        // The selected protocol is stored first for member-1 and member-2. member-3 keeps the
+        // order of its protocols.
+        Map<Uuid, Set<Integer>> assignment1 = Map.of(FOO_TOPIC_ID, Set.of(0));
+        Map<Uuid, Set<Integer>> assignment2 = Map.of(FOO_TOPIC_ID, Set.of(1));
+        assertGroup(
+            11,
+            10,
+            Map.of(
+                "member-1", withProtocols(
+                    expectedMember(member1, null, List.of(FOO_TOPIC_NAME), assignment1, Map.of(), 10),
+                    member1,
+                    List.of("cooperative-sticky", "range")
+                ),
+                "member-2", withProtocols(
+                    expectedMember(member2, null, List.of(FOO_TOPIC_NAME), assignment2, Map.of(), 10),
+                    member2,
+                    List.of("cooperative-sticky", "range")
+                ),
+                "member-3", withProtocols(
+                    expectedMember(member3, null, List.of(FOO_TOPIC_NAME), Map.of(), Map.of(), 10),
+                    member3,
+                    List.of("range", "roundrobin")
+                )
+            ),
+            Map.of(
+                "member-1", new Assignment(assignment1),
+                "member-2", new Assignment(assignment2),
+                "member-3", new Assignment(Map.of())
+            ),
+            metadataHash(FOO_TOPIC_NAME),
+            convert(classicGroup(
+                ClassicGroupState.PREPARING_REBALANCE,
+                10,
+                "cooperative-sticky",
+                member1,
+                member2,
+                member3
+            ))
+        );
+    }
+
+    @Test
+    public void testBuildWithoutSelectedProtocol() {
+        // The classic group has not completed its first join phase, so it has no selected protocol
+        // and the member has no assignment yet. The member keeps the order of its protocols.
+        ClassicGroupMember member = classicGroupMember(
+            "member",
+            Optional.empty(),
+            protocols("range", "cooperative-sticky"),
+            ClassicGroupMember.EMPTY_ASSIGNMENT
+        );
+
+        assertGroup(
+            2,
+            1,
+            Map.of("member", withProtocols(
+                expectedMember(member, null, List.of(FOO_TOPIC_NAME), Map.of(), Map.of(), 1),
+                member,
+                List.of("range", "cooperative-sticky")
+            )),
+            Map.of("member", new Assignment(Map.of())),
+            metadataHash(FOO_TOPIC_NAME),
+            convert(classicGroup(ClassicGroupState.PREPARING_REBALANCE, 0, (String) null, member))
+        );
+    }
+
+    @ParameterizedTest(name = "testBuildWithProtocolsWithDifferentSubscriptions[selectedProtocol={0}]")
+    @MethodSource("protocolsWithDifferentSubscriptions")
+    public void testBuildWithProtocolsWithDifferentSubscriptions(
+        String selectedProtocol,
+        String expectedRackId,
+        Map<Uuid, Set<Integer>> expectedPartitionsPendingRevocation,
+        List<String> expectedProtocolNames
+    ) {
+        // The member lists range first, without owned partitions or rack, and cooperative-sticky
+        // second, with foo-0 and foo-1 as owned partitions and a rack. Its last assignment gives it
+        // foo-0.
+        ClassicGroupMember member = classicGroupMember(
+            "member",
+            Optional.empty(),
+            new JoinGroupRequestData.JoinGroupRequestProtocolCollection(List.of(
+                protocol("range", List.of(), Optional.empty()),
+                protocol(
+                    "cooperative-sticky",
+                    List.of(new TopicPartition(FOO_TOPIC_NAME, 0), new TopicPartition(FOO_TOPIC_NAME, 1)),
+                    Optional.of("rack-1")
+                )
+            ).iterator()),
+            serializeAssignment(new TopicPartition(FOO_TOPIC_NAME, 0))
+        );
+
+        Map<Uuid, Set<Integer>> assignment = Map.of(FOO_TOPIC_ID, Set.of(0));
+        ConsumerGroupMember expectedMember = withProtocols(
+            expectedMember(
+                member,
+                expectedRackId,
+                List.of(FOO_TOPIC_NAME),
+                assignment,
+                expectedPartitionsPendingRevocation,
+                10
+            ),
+            member,
+            expectedProtocolNames
+        );
+        assertGroup(
+            11,
+            10,
+            Map.of("member", expectedMember),
+            Map.of("member", new Assignment(assignment)),
+            metadataHash(FOO_TOPIC_NAME),
+            convert(classicGroup(ClassicGroupState.PREPARING_REBALANCE, 10, selectedProtocol, member))
+        );
+    }
+
+    private static Stream<Arguments> protocolsWithDifferentSubscriptions() {
+        return Stream.of(
+            // The classic group selected cooperative-sticky. The member gets the owned partitions
+            // and the rack of cooperative-sticky, which is stored first, and keeps foo-1 as a
+            // partition pending revocation.
+            Arguments.of(
+                "cooperative-sticky",
+                "rack-1",
+                Map.of(FOO_TOPIC_ID, Set.of(1)),
+                List.of("cooperative-sticky", "range")
+            ),
+            // The classic group selected roundrobin, which the member does not list: the member
+            // rejoined with other protocols and the group has not completed its join phase yet. The
+            // member gets the subscription of range, its first protocol.
+            Arguments.of(
+                "roundrobin",
+                null,
+                Map.of(),
+                List.of("range", "cooperative-sticky")
+            )
+        );
+    }
+
     private static ClassicGroup classicGroup(
         ClassicGroupState state,
         int generationId,
+        ClassicGroupMember... members
+    ) {
+        return classicGroup(state, generationId, "range", members);
+    }
+
+    /**
+     * A classic group with the given selected protocol, or without one when it is null.
+     */
+    private static ClassicGroup classicGroup(
+        ClassicGroupState state,
+        int generationId,
+        String protocolName,
         ClassicGroupMember... members
     ) {
         MockTime time = new MockTime();
@@ -641,7 +814,7 @@ public class ClassicGroupConverterTest {
             time,
             generationId,
             Optional.of(ConsumerProtocol.PROTOCOL_TYPE),
-            Optional.of("range"),
+            Optional.ofNullable(protocolName),
             Optional.empty(),
             Optional.of(time.milliseconds())
         );
@@ -686,6 +859,37 @@ public class ClassicGroupConverterTest {
             protocols,
             assignment
         );
+    }
+
+    /**
+     * The protocols with the given names, in this order, of a member that subscribes to foo
+     * without a rack and owns no partitions.
+     */
+    private static JoinGroupRequestData.JoinGroupRequestProtocolCollection protocols(String... names) {
+        return new JoinGroupRequestData.JoinGroupRequestProtocolCollection(Arrays.stream(names)
+            .map(name -> protocol(name, List.of(), Optional.empty()))
+            .iterator());
+    }
+
+    /**
+     * A protocol of a member that subscribes to foo, with the given owned partitions and rack.
+     */
+    private static JoinGroupRequestData.JoinGroupRequestProtocol protocol(
+        String name,
+        List<TopicPartition> ownedPartitions,
+        Optional<String> rackId
+    ) {
+        return new JoinGroupRequestData.JoinGroupRequestProtocol()
+            .setName(name)
+            .setMetadata(Utils.toArray(ConsumerProtocol.serializeSubscription(
+                new ConsumerPartitionAssignor.Subscription(
+                    List.of(FOO_TOPIC_NAME),
+                    null,
+                    ownedPartitions,
+                    -1,
+                    rackId
+                )
+            )));
     }
 
     /**
@@ -784,6 +988,27 @@ public class ClassicGroupConverterTest {
                     .setSupportedProtocols(ConsumerGroupMember.classicProtocolListFromJoinRequestProtocolCollection(
                         member.supportedProtocols()
                     ))
+            )
+            .build();
+    }
+
+    /**
+     * The expected member with the protocols of the classic member stored in the given order.
+     */
+    private static ConsumerGroupMember withProtocols(
+        ConsumerGroupMember expectedMember,
+        ClassicGroupMember member,
+        List<String> protocolNames
+    ) {
+        return new ConsumerGroupMember.Builder(expectedMember)
+            .setClassicMemberMetadata(
+                new ConsumerGroupMemberMetadataValue.ClassicMemberMetadata()
+                    .setSessionTimeoutMs(member.sessionTimeoutMs())
+                    .setSupportedProtocols(protocolNames.stream()
+                        .map(name -> new ConsumerGroupMemberMetadataValue.ClassicProtocol()
+                            .setName(name)
+                            .setMetadata(member.metadata(name)))
+                        .toList())
             )
             .build();
     }

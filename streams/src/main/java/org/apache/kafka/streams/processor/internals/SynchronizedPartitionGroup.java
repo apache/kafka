@@ -97,6 +97,11 @@ class SynchronizedPartitionGroup extends AbstractPartitionGroup {
     }
 
     @Override
+    synchronized Set<TopicPartition> emptyPartitionsBlockingProcessing() {
+        return wrapped.emptyPartitionsBlockingProcessing();
+    }
+
+    @Override
     synchronized void clear() {
         wrapped.clear();
     }

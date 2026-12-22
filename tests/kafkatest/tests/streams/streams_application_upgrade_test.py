@@ -60,7 +60,7 @@ class StreamsUpgradeTest(Test):
             node.version = KafkaVersion(to_version)
             self.kafka.start_node(node)
 
-    @cluster(num_nodes=9)
+    @cluster(num_nodes=7)
     @matrix(from_version=smoke_test_versions, metadata_quorum=[quorum.combined_kraft])
     def test_app_upgrade(self, from_version, metadata_quorum):
         """
@@ -68,7 +68,7 @@ class StreamsUpgradeTest(Test):
         """
         self._run_app_transition(from_version, str(DEV_VERSION))
 
-    @cluster(num_nodes=9)
+    @cluster(num_nodes=7)
     @matrix(direction=["upgrade", "downgrade"], metadata_quorum=[quorum.combined_kraft])
     def test_suppress_headers_app_transition(self, direction, metadata_quorum):
         """

@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.streams.state.internals;
 
+import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.serialization.Serializer;
 import org.apache.kafka.streams.state.KeyValueIterator;
 import org.apache.kafka.streams.state.ReadOnlyKeyValueStore;
@@ -74,5 +75,10 @@ public class GenericReadOnlyKeyValueStoreFacade<K, InV, OutV> implements ReadOnl
     @Override
     public long approximateNumEntries() {
         return inner.approximateNumEntries();
+    }
+
+    @Override
+    public ReadOnlyKeyValueStore<K, OutV> readOnly(final IsolationLevel isolationLevel) {
+        return new GenericReadOnlyKeyValueStoreFacade<>(inner.readOnly(isolationLevel), valueConverter);
     }
 }

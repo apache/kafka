@@ -58,12 +58,13 @@ class DockerSanityTest(unittest.TestCase):
         self.update_file(filename, f"image: {self.IMAGE}", "image: {$IMAGE}")
         self.update_file(f"{self.FIXTURES_DIR}/{constants.SSL_CLIENT_CONFIG}", self.FIXTURES_DIR, "{$DIR}")
 
-    def create_topic(self, topic, topic_config):
+    def create_topic(self, topic, command_config, create_options=()):
         command = [f"{self.FIXTURES_DIR}/{constants.KAFKA_TOPICS}", "--create", "--topic", topic]
-        command.extend(topic_config)
+        command.extend(command_config)
+        command.extend(create_options)
         subprocess.run(command)
         check_command = [f"{self.FIXTURES_DIR}/{constants.KAFKA_TOPICS}", "--list"]
-        check_command.extend(topic_config)
+        check_command.extend(command_config)
         output = subprocess.check_output(check_command)
         if topic in output.decode("utf-8"):
             return True
@@ -74,8 +75,8 @@ class DockerSanityTest(unittest.TestCase):
         command.extend(producer_config)
         subprocess.run(["bash", "-c", " ".join(command)])
     
-    def consume_message(self, topic, consumer_config):
-        command = [f"{self.FIXTURES_DIR}/{constants.KAFKA_CONSOLE_CONSUMER}", "--topic", topic, "--formatter-property", "'print.key=true'", "--formatter-property", "'key.separator=:'", "--from-beginning", "--max-messages", "1", "--timeout-ms", f"{constants.CLIENT_TIMEOUT}"]
+    def consume_message(self, topic, consumer_config, max_messages=1):
+        command = [f"{self.FIXTURES_DIR}/{constants.KAFKA_CONSOLE_CONSUMER}", "--topic", topic, "--formatter-property", "'print.key=true'", "--formatter-property", "'key.separator=:'", "--from-beginning", "--max-messages", str(max_messages), "--timeout-ms", f"{constants.CLIENT_TIMEOUT}"]
         command.extend(consumer_config)
         message = subprocess.check_output(["bash", "-c", " ".join(command)])
         return message.decode("utf-8").strip()
@@ -231,6 +232,29 @@ class DockerSanityTest(unittest.TestCase):
 
         return errors
 
+    def compression_flow(self):
+        errors = []
+        bootstrap_config = ["--bootstrap-server", "localhost:9092"]
+        topic = constants.COMPRESSION_TOPIC
+        max_message_bytes = 1024
+        try:
+            self.assertTrue(self.create_topic(topic, bootstrap_config, create_options=["--config", f"max.message.bytes={max_message_bytes}"]))
+            expected_messages = []
+            for codec in constants.COMPRESSION_TYPES:
+                print(f"Running {constants.COMPRESSION_TESTS} for {codec}")
+                producer_config = bootstrap_config + ["--compression-codec", codec]
+                # Make the value twice the topic's size limit so the batch must be compressed to fit.
+                value = f"message-{codec}".ljust(max_message_bytes * 2, "x")
+                self.produce_message(topic, producer_config, "key", value)
+                expected_messages.append(f"key:{value}")
+
+            messages = self.consume_message(topic, bootstrap_config, max_messages=len(expected_messages))
+            self.assertEqual(messages.splitlines(), expected_messages)
+        except (AssertionError, subprocess.CalledProcessError) as e:
+            errors.append(f"{constants.COMPRESSION_ERROR_PREFIX} {e}")
+
+        return errors
+
     def broker_restart_flow(self):
         print(f"Running {constants.BROKER_RESTART_TESTS}")
         errors = []
@@ -289,6 +313,11 @@ class DockerSanityTest(unittest.TestCase):
             total_errors.extend(self.secure_flow('localhost:9095', constants.SASL_CLIENT_CONFIG, constants.SASL_FLOW_TESTS, constants.SASL_ERROR_PREFIX, constants.SASL_TOPIC))
         except Exception as e:
             print(constants.SASL_ERROR_PREFIX, str(e))
+            total_errors.append(str(e))
+        try:
+            total_errors.extend(self.compression_flow())
+        except Exception as e:
+            print(constants.COMPRESSION_ERROR_PREFIX, str(e))
             total_errors.append(str(e))
         try:
             total_errors.extend(self.broker_restart_flow())

@@ -279,9 +279,8 @@ class ControllerApisTest {
       ArgumentMatchers.eq(initialTimeMs)
     )
 
-    assertEquals(localTimeDurationMs, TimeUnit.MILLISECONDS.convert(
-      request.apiLocalCompleteTimeNanos - initialTimeNanos,
-      TimeUnit.NANOSECONDS
+    assertEquals(localTimeDurationMs, TimeUnit.NANOSECONDS.toMillis(
+      request.apiLocalCompleteTimeNanos - initialTimeNanos
     ))
   }
 
@@ -321,7 +320,7 @@ class ControllerApisTest {
   def testUnauthorizedVote(): Unit = {
     assertThrows(classOf[ClusterAuthorizationException], () => {
       controllerApis = createControllerApis(Some(createDenyAllAuthorizer()), new MockController.Builder().build())
-      controllerApis.handleVote(buildRequest(new VoteRequest.Builder(new VoteRequestData()).build(0)))
+      controllerApis.handleVote(buildRequest(new VoteRequest.Builder(new VoteRequestData(), true).build(0)))
     })
   }
 
@@ -399,7 +398,7 @@ class ControllerApisTest {
     assertThrows(classOf[ClusterAuthorizationException], () => {
       controllerApis = createControllerApis(Some(createDenyAllAuthorizer()), new MockController.Builder().build())
       controllerApis.handleBeginQuorumEpoch(buildRequest(new BeginQuorumEpochRequest.Builder(
-        new BeginQuorumEpochRequestData()).build(0)))
+        new BeginQuorumEpochRequestData(), true).build(0)))
     })
   }
 
@@ -408,7 +407,7 @@ class ControllerApisTest {
     assertThrows(classOf[ClusterAuthorizationException], () => {
       controllerApis = createControllerApis(Some(createDenyAllAuthorizer()), new MockController.Builder().build())
       controllerApis.handleEndQuorumEpoch(buildRequest(new EndQuorumEpochRequest.Builder(
-        new EndQuorumEpochRequestData()).build(0)))
+        new EndQuorumEpochRequestData(), true).build(0)))
     })
   }
 
@@ -435,7 +434,7 @@ class ControllerApisTest {
     assertThrows(classOf[ClusterAuthorizationException], () => {
       controllerApis = createControllerApis(Some(createDenyAllAuthorizer()), new MockController.Builder().build())
       controllerApis.handleBrokerHeartBeatRequest(buildRequest(new BrokerHeartbeatRequest.Builder(
-        new BrokerHeartbeatRequestData()).build(0)))
+        new BrokerHeartbeatRequestData(), true).build(0)))
     })
   }
 
@@ -469,7 +468,8 @@ class ControllerApisTest {
     val brokerRegistrationRequest = new BrokerRegistrationRequest.Builder(
       new BrokerRegistrationRequestData()
         .setBrokerId(nodeId)
-        .setRack(brokerRack)
+        .setRack(brokerRack),
+      true
     ).build()
 
     val request = buildRequest(brokerRegistrationRequest)

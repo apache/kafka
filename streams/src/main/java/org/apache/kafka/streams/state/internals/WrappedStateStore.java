@@ -28,6 +28,7 @@ import org.apache.kafka.streams.query.QueryResult;
 import org.apache.kafka.streams.state.HeadersBytesStore;
 import org.apache.kafka.streams.state.TimestampedBytesStore;
 import org.apache.kafka.streams.state.VersionedBytesStore;
+import org.apache.kafka.streams.state.VersionedKeyValueStore;
 
 import java.util.Map;
 
@@ -47,7 +48,9 @@ public abstract class WrappedStateStore<S extends StateStore, K, V> implements S
     }
 
     public static boolean isVersioned(final StateStore stateStore) {
-        if (stateStore instanceof VersionedBytesStore) {
+        // a RocksDB versioned store implements VersionedKeyValueStore, while the adapter around it
+        // implements VersionedBytesStore; check both, so a store is found without the adapter, too
+        if (stateStore instanceof VersionedBytesStore || stateStore instanceof VersionedKeyValueStore) {
             return true;
         } else if (stateStore instanceof WrappedStateStore) {
             return isVersioned(((WrappedStateStore<?, ?, ?>) stateStore).wrapped());

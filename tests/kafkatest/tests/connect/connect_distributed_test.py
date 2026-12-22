@@ -605,10 +605,18 @@ class ConnectDistributedTest(Test):
             err_msg="Log level for namespace '" + namespace + "'  was not adjusted in a reasonable amount of time."
         )
 
+    @cluster(num_nodes=5)
+    @matrix(
+        security_protocol=[SecurityConfig.PLAINTEXT],
+        exactly_once_source=[True, False], 
+        connect_protocol=['sessioned', 'compatible', 'eager'],
+        metadata_quorum=[quorum.isolated_kraft],
+        group_protocol=consumer_group.all_group_protocols
+    )
     @cluster(num_nodes=6)
     @matrix(
-        security_protocol=[SecurityConfig.PLAINTEXT, SecurityConfig.SASL_SSL],
-        exactly_once_source=[True, False], 
+        security_protocol=[SecurityConfig.SASL_SSL],
+        exactly_once_source=[True, False],
         connect_protocol=['sessioned', 'compatible', 'eager'],
         metadata_quorum=[quorum.isolated_kraft],
         group_protocol=consumer_group.all_group_protocols

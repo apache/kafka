@@ -24,7 +24,6 @@ from kafkatest.services.console_consumer import ConsoleConsumer
 from kafkatest.tests.produce_consume_validate import ProduceConsumeValidateTest
 from kafkatest.utils import is_int
 import random
-import time
 
 class ReassignPartitionsTest(ProduceConsumeValidateTest):
     """
@@ -88,15 +87,8 @@ class ReassignPartitionsTest(ProduceConsumeValidateTest):
             partition_info["partitions"][i]["partition"] = shuffled_list[i]
         self.logger.debug("Jumbled partitions: " + str(partition_info))
 
-        def check_all_partitions():
-            acked_partitions = self.producer.acked_by_partition
-            for i in range(self.num_partitions):
-                if TopicPartition(self.topic, i) not in acked_partitions:
-                    return False
-            return True
-
         # ensure all partitions have data so we don't hit OutOfOrderExceptions due to broker restarts
-        wait_until(check_all_partitions,
+        wait_until(lambda: self.all_partitions_acked(self.producer),
                    timeout_sec=60,
                    err_msg="Failed to produce to all partitions in 60s")
 
@@ -112,35 +104,36 @@ class ReassignPartitionsTest(ProduceConsumeValidateTest):
                    timeout_sec=self.timeout_sec, backoff_sec=.5)
 
     def move_start_offset(self):
-        """We move the start offset of the topic by writing really old messages
-        and waiting for them to be cleaned up.
-        """
+        """Move the log start offset of every partition above 0 with kafka-delete-records.sh."""
         producer = VerifiableProducer(self.test_context, 1, self.kafka, self.topic,
                                       throughput=-1, enable_idempotence=True,
-                                      create_time=1000)
+                                      repeating_keys=100)
         producer.start()
-        wait_until(lambda: producer.num_acked > 0,
+        wait_until(lambda: self.all_partitions_acked(producer),
                    timeout_sec=30,
-                   err_msg="Failed to get an acknowledgement for %ds" % 30)
-        # Wait 8 seconds to let the topic be seeded with messages that will
-        # be deleted. The 8 seconds is important, since we should get 2 deleted
-        # segments in this period based on the configured log roll time and the
-        # retention check interval.
-        time.sleep(8)
+                   err_msg="Failed to produce to all partitions in 30s")
         producer.stop()
-        self.logger.info("Seeded topic with %d messages which will be deleted" %\
-                         producer.num_acked)
-        # Since the configured check interval is 5 seconds, we wait another
-        # 12 seconds to ensure that at least one more cleaning so that the last
-        # segment is deleted. An alternate to using timeouts is to poll each
-        # partition until the log start offset matches the end offset. The
-        # latter is more robust.
-        time.sleep(12)
 
+        low_watermarks = self.kafka.delete_records(self.topic, range(self.num_partitions))
+        for partition in range(self.num_partitions):
+            assert low_watermarks.get((self.topic, partition), 0) > 0, \
+                "Log start offset of partition %d did not move: %s" % (partition, low_watermarks)
+
+    def all_partitions_acked(self, producer):
+        return all(TopicPartition(self.topic, partition) in producer.acked_by_partition
+                   for partition in range(self.num_partitions))
+
+    @cluster(num_nodes=7)
+    @matrix(
+        bounce_brokers=[True, False],
+        reassign_from_offset_zero=[True],
+        metadata_quorum=[quorum.isolated_kraft],
+        group_protocol=consumer_group.all_group_protocols
+    )
     @cluster(num_nodes=8)
     @matrix(
         bounce_brokers=[True, False],
-        reassign_from_offset_zero=[True, False],
+        reassign_from_offset_zero=[False],
         metadata_quorum=[quorum.isolated_kraft],
         group_protocol=consumer_group.all_group_protocols
     )

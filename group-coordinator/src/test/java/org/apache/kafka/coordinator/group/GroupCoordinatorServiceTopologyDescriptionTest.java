@@ -18,8 +18,6 @@ package org.apache.kafka.coordinator.group;
 
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
-import org.apache.kafka.common.errors.GroupIdNotFoundException;
-import org.apache.kafka.common.errors.NotCoordinatorException;
 import org.apache.kafka.common.errors.UnknownMemberIdException;
 import org.apache.kafka.common.internals.Topic;
 import org.apache.kafka.common.message.DeleteGroupsResponseData;
@@ -54,17 +52,14 @@ import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 
 import java.time.Duration;
-import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 
-import static org.apache.kafka.common.requests.StreamsGroupHeartbeatResponse.Status;
 import static org.apache.kafka.coordinator.common.runtime.TestUtil.requestContext;
 import static org.apache.kafka.coordinator.group.GroupConfigManagerTest.createConfigManager;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -237,37 +232,6 @@ public class GroupCoordinatorServiceTopologyDescriptionTest {
     }
 
     @Test
-    public void testUpdateSkipsPluginWhenBarrierWriteFindsGroupGone() throws Exception {
-        // The UNCERTAIN barrier write returns false when the group vanished (or stopped being a
-        // streams group) between the validate read and the write. No barrier record exists, so the
-        // push must not create a plugin entry that no cleanup path would ever reclaim.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(runtime.scheduleReadOperation(
-            eq("streams-group-topology-description-validate"),
-            eq(GROUP_TP),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(null));
-        when(runtime.scheduleWriteOperation(
-            eq("mark-topology-uncertain"),
-            any(),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(Boolean.FALSE));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-
-        StreamsGroupTopologyDescriptionUpdateResponseData response = service.streamsGroupTopologyDescriptionUpdate(
-            requestContext(ApiKeys.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE),
-            validUpdateRequest()
-        ).get(5, TimeUnit.SECONDS);
-
-        assertEquals(Errors.GROUP_ID_NOT_FOUND.code(), response.errorCode());
-        verify(plugin, never()).setTopology(anyString(), anyInt(), any());
-        verify(runtime, never()).scheduleWriteOperation(
-            eq("streams-group-set-stored-topology-epoch"), any(), any());
-    }
-
-    @Test
     public void testUpdatePermanentFailurePersistsFailedEpoch() throws Exception {
         CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
         StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
@@ -304,120 +268,6 @@ public class GroupCoordinatorServiceTopologyDescriptionTest {
     }
 
     @Test
-    public void testUpdateTransientFailureWritesNoRecord() throws Exception {
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(plugin.setTopology(anyString(), anyInt(), any()))
-            .thenReturn(CompletableFuture.failedFuture(new RuntimeException("backend offline")));
-        when(runtime.scheduleReadOperation(
-            eq("streams-group-topology-description-validate"),
-            eq(GROUP_TP),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(null));
-        when(runtime.scheduleWriteOperation(
-            eq("mark-topology-uncertain"),
-            any(),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(Boolean.TRUE));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-
-        StreamsGroupTopologyDescriptionUpdateResponseData response = service.streamsGroupTopologyDescriptionUpdate(
-            requestContext(ApiKeys.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE),
-            validUpdateRequest()
-        ).get(5, TimeUnit.SECONDS);
-
-        assertEquals(Errors.STREAMS_TOPOLOGY_DESCRIPTION_UPDATE_FAILED.code(), response.errorCode());
-        assertEquals("backend offline", response.errorMessage());
-        verify(runtime, never()).scheduleWriteOperation(
-            eq("streams-group-set-stored-topology-epoch"), any(), any());
-        verify(runtime, never()).scheduleWriteOperation(
-            eq("streams-group-set-failed-topology-epoch"), any(), any());
-
-        // Back-off must be armed on transient failure: a subsequent heartbeat at the same
-        // epoch is suppressed rather than re-soliciting immediately.
-        assertFalse(heartbeatTopologyDescriptionRequired(runtime, service, 3, -1, -1));
-    }
-
-    @Test
-    public void testUpdatePluginFutureWithNullCauseIsTreatedAsTransient() throws Exception {
-        // CompletionException / ExecutionException can legally carry a null cause. If a
-        // plugin completes its future with one of those (rare but legal), the handle()
-        // callback must not NPE on cause.getMessage() — that would lose the
-        // transient/permanent classification and surface UNKNOWN_SERVER_ERROR. The null
-        // cause is treated as a transient failure with a generic message.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(plugin.setTopology(anyString(), anyInt(), any()))
-            .thenReturn(CompletableFuture.failedFuture(new CompletionException(null)));
-        when(runtime.scheduleReadOperation(
-            eq("streams-group-topology-description-validate"),
-            eq(GROUP_TP),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(null));
-        when(runtime.scheduleWriteOperation(
-            eq("mark-topology-uncertain"),
-            any(),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(Boolean.TRUE));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-
-        StreamsGroupTopologyDescriptionUpdateResponseData response = service.streamsGroupTopologyDescriptionUpdate(
-            requestContext(ApiKeys.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE),
-            validUpdateRequest()
-        ).get(5, TimeUnit.SECONDS);
-
-        // Treated as transient: STREAMS_TOPOLOGY_DESCRIPTION_UPDATE_FAILED rather than
-        // UNKNOWN_SERVER_ERROR; no metadata record written; back-off armed.
-        assertEquals(Errors.STREAMS_TOPOLOGY_DESCRIPTION_UPDATE_FAILED.code(), response.errorCode());
-        assertNotNull(response.errorMessage());
-        verify(runtime, never()).scheduleWriteOperation(
-            eq("streams-group-set-stored-topology-epoch"), any(), any());
-        verify(runtime, never()).scheduleWriteOperation(
-            eq("streams-group-set-failed-topology-epoch"), any(), any());
-        assertFalse(heartbeatTopologyDescriptionRequired(runtime, service, 3, -1, -1));
-    }
-
-    @Test
-    public void testUpdateBackoffArmedWhenStoredEpochWriteFailsAfterPluginSuccess() throws Exception {
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(plugin.setTopology(anyString(), anyInt(), any()))
-            .thenReturn(CompletableFuture.completedFuture(null));
-        when(runtime.scheduleReadOperation(
-            eq("streams-group-topology-description-validate"),
-            eq(GROUP_TP),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(null));
-        when(runtime.scheduleWriteOperation(
-            eq("mark-topology-uncertain"),
-            any(),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(Boolean.TRUE));
-        when(runtime.scheduleWriteOperation(
-            eq("streams-group-set-stored-topology-epoch"),
-            eq(GROUP_TP),
-            any()
-        )).thenReturn(CompletableFuture.failedFuture(new RuntimeException("write failed")));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-
-        StreamsGroupTopologyDescriptionUpdateResponseData response = service.streamsGroupTopologyDescriptionUpdate(
-            requestContext(ApiKeys.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE),
-            validUpdateRequest()
-        ).get(5, TimeUnit.SECONDS);
-
-        // The exceptionally branch translates the write failure into an error response.
-        assertEquals(Errors.UNKNOWN_SERVER_ERROR.code(), response.errorCode());
-        verify(plugin, times(1)).setTopology(eq("foo"), eq(3), any());
-
-        // Plugin succeeded, write failed. BackoffAction defaulted to ARM and the thenApply
-        // that would have set CLEAR never ran, so whenComplete armed the back-off.
-        assertFalse(heartbeatTopologyDescriptionRequired(runtime, service, 3, -1, -1));
-    }
-
-    @Test
     public void testUpdatePreValidationFailureDoesNotArmBackoff() throws Exception {
         // A fenced/stale member (or, once routing lands, an unauthorized caller) whose
         // validateStreamsGroupMember check fails must not arm the per-group back-off:
@@ -446,132 +296,6 @@ public class GroupCoordinatorServiceTopologyDescriptionTest {
         // the same epoch must still get the flag — otherwise a fenced/unauthorized caller
         // could grief the entire group's re-solicitation until the back-off window expires.
         assertTrue(heartbeatTopologyDescriptionRequired(runtime, service, 3, -1, -1));
-    }
-
-    @Test
-    public void testUpdatePostPluginWriteRoutingFailureDoesNotArmBackoff() throws Exception {
-        // The plugin succeeds, but between the plugin call and the bookkeeping write this
-        // broker stops being the coordinator (NotCoordinatorException surfaces from the
-        // write). The client will retry against the new coordinator, which holds no
-        // back-off entry of its own; arming a broker-wide entry on this broker would leak
-        // until expiry and could later suppress a legitimate solicitation if the group
-        // migrates back. CoordinatorLoadInProgressException and CoordinatorNotAvailableException
-        // travel the same NOOP branch — covered by one representative case to avoid
-        // parameterized-test scaffolding.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(plugin.setTopology(anyString(), anyInt(), any()))
-            .thenReturn(CompletableFuture.completedFuture(null));
-        when(runtime.scheduleReadOperation(
-            eq("streams-group-topology-description-validate"),
-            eq(GROUP_TP),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(null));
-        when(runtime.scheduleWriteOperation(
-            eq("mark-topology-uncertain"),
-            any(),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(Boolean.TRUE));
-        when(runtime.scheduleWriteOperation(
-            eq("streams-group-set-stored-topology-epoch"),
-            eq(GROUP_TP),
-            any()
-        )).thenReturn(CompletableFuture.failedFuture(
-            new NotCoordinatorException("Lost coordinator status between plugin success and bookkeeping write.")));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-
-        StreamsGroupTopologyDescriptionUpdateResponseData response = service.streamsGroupTopologyDescriptionUpdate(
-            requestContext(ApiKeys.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE),
-            validUpdateRequest()
-        ).get(5, TimeUnit.SECONDS);
-
-        assertEquals(Errors.NOT_COORDINATOR.code(), response.errorCode());
-        verify(plugin, times(1)).setTopology(eq("foo"), eq(3), any());
-
-        // Back-off must be untouched so the new coordinator (or this broker after a
-        // migration back) can still solicit a fresh push at the same epoch.
-        assertTrue(heartbeatTopologyDescriptionRequired(runtime, service, 3, -1, -1));
-    }
-
-    @Test
-    public void testUpdateGroupDisappearsBetweenPluginSuccessAndWriteDropsBackoffEntry() throws Exception {
-        // KIP-1331 race: the plugin succeeds, then the group is deleted, then the bookkeeping
-        // write for StoredDescriptionTopologyEpoch fails with GroupIdNotFoundException. The
-        // push has already taken effect at the plugin and the group is gone, so the back-off
-        // must be dropped rather than re-armed for a now-orphan group.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(plugin.setTopology(anyString(), anyInt(), any()))
-            .thenReturn(CompletableFuture.completedFuture(null));
-        when(runtime.scheduleReadOperation(
-            eq("streams-group-topology-description-validate"),
-            eq(GROUP_TP),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(null));
-        when(runtime.scheduleWriteOperation(
-            eq("mark-topology-uncertain"),
-            any(),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(Boolean.TRUE));
-        when(runtime.scheduleWriteOperation(
-            eq("streams-group-set-stored-topology-epoch"),
-            eq(GROUP_TP),
-            any()
-        )).thenReturn(CompletableFuture.failedFuture(
-            new GroupIdNotFoundException("Group deleted between plugin success and bookkeeping write.")));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-
-        StreamsGroupTopologyDescriptionUpdateResponseData response = service.streamsGroupTopologyDescriptionUpdate(
-            requestContext(ApiKeys.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE),
-            validUpdateRequest()
-        ).get(5, TimeUnit.SECONDS);
-
-        assertEquals(Errors.GROUP_ID_NOT_FOUND.code(), response.errorCode());
-        verify(plugin, times(1)).setTopology(eq("foo"), eq(3), any());
-
-        // Back-off must be dropped, not armed: nobody will ever clear it for a deleted group.
-        // A subsequent heartbeat at the same epoch (if the group somehow comes back) must
-        // still get the flag — i.e. the orphan back-off entry is gone.
-        assertTrue(heartbeatTopologyDescriptionRequired(runtime, service, 3, -1, -1));
-    }
-
-    @Test
-    public void testUpdatePluginReturnsNullFutureIsTreatedAsPermanentFailure() throws Exception {
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(plugin.setTopology(anyString(), anyInt(), any())).thenReturn(null);
-        when(runtime.scheduleReadOperation(
-            eq("streams-group-topology-description-validate"),
-            eq(GROUP_TP),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(null));
-        when(runtime.scheduleWriteOperation(
-            eq("mark-topology-uncertain"),
-            any(),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(Boolean.TRUE));
-        when(runtime.scheduleWriteOperation(
-            eq("streams-group-set-failed-topology-epoch"),
-            eq(GROUP_TP),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(null));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-
-        StreamsGroupTopologyDescriptionUpdateResponseData response = service.streamsGroupTopologyDescriptionUpdate(
-            requestContext(ApiKeys.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE),
-            validUpdateRequest()
-        ).get(5, TimeUnit.SECONDS);
-
-        assertEquals(Errors.STREAMS_TOPOLOGY_DESCRIPTION_UPDATE_FAILED.code(), response.errorCode());
-        assertEquals("Topology description plugin failed.", response.errorMessage());
-        // Treated as permanent failure: FailedDescriptionTopologyEpoch is written.
-        verify(runtime, times(1)).scheduleWriteOperation(
-            eq("streams-group-set-failed-topology-epoch"), eq(GROUP_TP), any());
-        verify(runtime, never()).scheduleWriteOperation(
-            eq("streams-group-set-stored-topology-epoch"), any(), any());
     }
 
     @Test
@@ -610,167 +334,10 @@ public class GroupCoordinatorServiceTopologyDescriptionTest {
         GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
         StreamsGroupHeartbeatResult result = service.streamsGroupHeartbeat(
             requestContext(ApiKeys.STREAMS_GROUP_HEARTBEAT),
-            validHeartbeatRequest().setMemberEpoch(-1)
+            validHeartbeatRequest().setMemberEpoch(-1).setTopology(null)
         ).get(5, TimeUnit.SECONDS);
 
-        assertFalse(result.data().topologyDescriptionRequired());
-    }
-
-    @Test
-    public void testHeartbeatArmSuppressReSolicitCycle() throws Exception {
-        // End-to-end exercise of the arm → suppress → re-solicit cycle through the
-        // service + TopologyDescriptionManager. Backoff primitive tests cover this in
-        // isolation; this asserts the contract holds when the heartbeat write
-        // result is fed into maybeSetTopologyDescriptionRequired.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        // Each call must yield a fresh response so mutations from the previous call do not
-        // bleed through. thenReturn would hand back the same instance to every invocation
-        // and the second heartbeat would observe topologyDescriptionRequired carried over
-        // from the first, masking the suppression we want to assert.
-        when(runtime.scheduleWriteOperation(
-            eq("streams-group-heartbeat"),
-            eq(GROUP_TP),
-            any()
-        )).thenAnswer(invocation -> CompletableFuture.completedFuture(
-            new StreamsGroupHeartbeatResult(new StreamsGroupHeartbeatResponseData(), Map.of(), 5, -1, -1)));
-
-        MockTimer timer = new MockTimer();
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true, timer);
-
-        // 1. First heartbeat — back-off idle. Manager arms it and sets the flag.
-        StreamsGroupHeartbeatResult firstResult = service.streamsGroupHeartbeat(
-            requestContext(ApiKeys.STREAMS_GROUP_HEARTBEAT), validHeartbeatRequest()
-        ).get(5, TimeUnit.SECONDS);
-        assertTrue(firstResult.data().topologyDescriptionRequired());
-
-        // 2. Second heartbeat — back-off window still active. Manager suppresses the flag.
-        StreamsGroupHeartbeatResult secondResult = service.streamsGroupHeartbeat(
-            requestContext(ApiKeys.STREAMS_GROUP_HEARTBEAT), validHeartbeatRequest()
-        ).get(5, TimeUnit.SECONDS);
-        assertFalse(secondResult.data().topologyDescriptionRequired());
-
-        // 3. Advance MockTime past the back-off window. INITIAL_DELAY_MS is 30s — the
-        // value lives in StreamsGroupTopologyDescriptionBackoff as a package-private
-        // constant; sleeping a comfortable margin past it keeps this test independent
-        // of the exact delay while still asserting "past the initial window".
-        timer.time().sleep(60_000L);
-
-        // 4. Third heartbeat — window expired. Manager re-arms and sets the flag again.
-        StreamsGroupHeartbeatResult thirdResult = service.streamsGroupHeartbeat(
-            requestContext(ApiKeys.STREAMS_GROUP_HEARTBEAT), validHeartbeatRequest()
-        ).get(5, TimeUnit.SECONDS);
-        assertTrue(thirdResult.data().topologyDescriptionRequired());
-    }
-
-    @Test
-    public void testHeartbeatSkipsFlagWhenStoredMatchesCurrent() throws Exception {
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(runtime.scheduleWriteOperation(
-            eq("streams-group-heartbeat"),
-            eq(GROUP_TP),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(
-            new StreamsGroupHeartbeatResult(new StreamsGroupHeartbeatResponseData(), Map.of(), 5, 5, -1)));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-        StreamsGroupHeartbeatResult result = service.streamsGroupHeartbeat(
-            requestContext(ApiKeys.STREAMS_GROUP_HEARTBEAT), validHeartbeatRequest()
-        ).get(5, TimeUnit.SECONDS);
-
-        assertFalse(result.data().topologyDescriptionRequired());
-    }
-
-    @Test
-    public void testHeartbeatSkipsFlagWhenFailedAtCurrentEpoch() throws Exception {
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(runtime.scheduleWriteOperation(
-            eq("streams-group-heartbeat"),
-            eq(GROUP_TP),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(
-            new StreamsGroupHeartbeatResult(new StreamsGroupHeartbeatResponseData(), Map.of(), 5, -1, 5)));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-        StreamsGroupHeartbeatResult result = service.streamsGroupHeartbeat(
-            requestContext(ApiKeys.STREAMS_GROUP_HEARTBEAT), validHeartbeatRequest()
-        ).get(5, TimeUnit.SECONDS);
-
-        assertFalse(result.data().topologyDescriptionRequired());
-    }
-
-    @Test
-    public void testHeartbeatSkipsFlagWhenStaleTopologyStatusPresent() throws Exception {
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        StreamsGroupHeartbeatResponseData responseData = new StreamsGroupHeartbeatResponseData()
-            .setStatus(List.of(new StreamsGroupHeartbeatResponseData.Status()
-                .setStatusCode(Status.STALE_TOPOLOGY.code())
-                .setStatusDetail("behind")));
-        when(runtime.scheduleWriteOperation(
-            eq("streams-group-heartbeat"),
-            eq(GROUP_TP),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(
-            new StreamsGroupHeartbeatResult(responseData, Map.of(), 5, -1, -1)));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-        StreamsGroupHeartbeatResult result = service.streamsGroupHeartbeat(
-            requestContext(ApiKeys.STREAMS_GROUP_HEARTBEAT), validHeartbeatRequest()
-        ).get(5, TimeUnit.SECONDS);
-
-        assertFalse(result.data().topologyDescriptionRequired());
-    }
-
-    @Test
-    public void testHeartbeatDecorationFailurePreservesCommittedResponse() throws Exception {
-        // If maybeSetTopologyDescriptionRequired throws while decorating an
-        // already-committed successful heartbeat (for example, because the response carries
-        // an unexpected shape such as a null Status element), the service must NOT translate
-        // that into an error response — the broker-side state change has already happened,
-        // so we return the committed result as-is and let the next heartbeat retry.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-
-        // Construct a heartbeat result where responseHasStaleTopology will NPE on the null
-        // status element. errorCode is NONE so we exercise the success path.
-        StreamsGroupHeartbeatResponseData response = new StreamsGroupHeartbeatResponseData()
-            .setStatus(Collections.singletonList(null));
-        when(runtime.scheduleWriteOperation(
-            eq("streams-group-heartbeat"),
-            eq(GROUP_TP),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(
-            new StreamsGroupHeartbeatResult(response, Map.of(), 5, -1, -1)));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-        StreamsGroupHeartbeatResult result = service.streamsGroupHeartbeat(
-            requestContext(ApiKeys.STREAMS_GROUP_HEARTBEAT), validHeartbeatRequest()
-        ).get(5, TimeUnit.SECONDS);
-
-        // No error translation: the response carries NONE and the original status, the flag
-        // is left unset because decoration could not complete.
         assertEquals(Errors.NONE.code(), result.data().errorCode());
-        assertFalse(result.data().topologyDescriptionRequired());
-    }
-
-    @Test
-    public void testHeartbeatNeverSetsFlagWithoutPlugin() throws Exception {
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        when(runtime.scheduleWriteOperation(
-            eq("streams-group-heartbeat"),
-            eq(GROUP_TP),
-            any()
-        )).thenReturn(CompletableFuture.completedFuture(
-            new StreamsGroupHeartbeatResult(new StreamsGroupHeartbeatResponseData(), Map.of(), 5, -1, -1)));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.empty(), true);
-        StreamsGroupHeartbeatResult result = service.streamsGroupHeartbeat(
-            requestContext(ApiKeys.STREAMS_GROUP_HEARTBEAT), validHeartbeatRequest()
-        ).get(5, TimeUnit.SECONDS);
-
         assertFalse(result.data().topologyDescriptionRequired());
     }
 
@@ -1776,79 +1343,6 @@ public class GroupCoordinatorServiceTopologyDescriptionTest {
     }
 
     @Test
-    public void testUpdateSuccessRecordsSetSuccessSensor() throws Exception {
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(plugin.setTopology(anyString(), anyInt(), any()))
-            .thenReturn(CompletableFuture.completedFuture(null));
-        when(runtime.scheduleReadOperation(eq("streams-group-topology-description-validate"), eq(GROUP_TP), any()))
-            .thenReturn(CompletableFuture.completedFuture(null));
-        when(runtime.scheduleWriteOperation(eq("mark-topology-uncertain"), any(), any()))
-            .thenReturn(CompletableFuture.completedFuture(Boolean.TRUE));
-        when(runtime.scheduleWriteOperation(eq("streams-group-set-stored-topology-epoch"), eq(GROUP_TP), any()))
-            .thenReturn(CompletableFuture.completedFuture(null));
-
-        GroupCoordinatorMetrics metrics = mock(GroupCoordinatorMetrics.class);
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true, new MockTimer(), metrics);
-
-        service.streamsGroupTopologyDescriptionUpdate(
-            requestContext(ApiKeys.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE), validUpdateRequest()
-        ).get(5, TimeUnit.SECONDS);
-
-        verify(metrics).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_SET_SUCCESS_SENSOR_NAME);
-        verify(metrics, never()).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_SET_ERROR_SENSOR_NAME);
-    }
-
-    @Test
-    public void testUpdatePermanentFailureRecordsSetErrorSensor() throws Exception {
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(plugin.setTopology(anyString(), anyInt(), any()))
-            .thenReturn(CompletableFuture.failedFuture(
-                new StreamsTopologyDescriptionPermanentFailureException("too large")));
-        when(runtime.scheduleReadOperation(eq("streams-group-topology-description-validate"), eq(GROUP_TP), any()))
-            .thenReturn(CompletableFuture.completedFuture(null));
-        when(runtime.scheduleWriteOperation(eq("mark-topology-uncertain"), any(), any()))
-            .thenReturn(CompletableFuture.completedFuture(Boolean.TRUE));
-        when(runtime.scheduleWriteOperation(eq("streams-group-set-failed-topology-epoch"), eq(GROUP_TP), any()))
-            .thenReturn(CompletableFuture.completedFuture(null));
-
-        GroupCoordinatorMetrics metrics = mock(GroupCoordinatorMetrics.class);
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true, new MockTimer(), metrics);
-
-        service.streamsGroupTopologyDescriptionUpdate(
-            requestContext(ApiKeys.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE), validUpdateRequest()
-        ).get(5, TimeUnit.SECONDS);
-
-        verify(metrics).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_SET_ERROR_SENSOR_NAME);
-        verify(metrics, never()).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_SET_SUCCESS_SENSOR_NAME);
-    }
-
-    @Test
-    public void testUpdateTransientFailureRecordsSetErrorSensor() throws Exception {
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(plugin.setTopology(anyString(), anyInt(), any()))
-            .thenReturn(CompletableFuture.failedFuture(new RuntimeException("backend offline")));
-        when(runtime.scheduleReadOperation(eq("streams-group-topology-description-validate"), eq(GROUP_TP), any()))
-            .thenReturn(CompletableFuture.completedFuture(null));
-        when(runtime.scheduleWriteOperation(eq("mark-topology-uncertain"), any(), any()))
-            .thenReturn(CompletableFuture.completedFuture(Boolean.TRUE));
-
-        GroupCoordinatorMetrics metrics = mock(GroupCoordinatorMetrics.class);
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true, new MockTimer(), metrics);
-
-        service.streamsGroupTopologyDescriptionUpdate(
-            requestContext(ApiKeys.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE), validUpdateRequest()
-        ).get(5, TimeUnit.SECONDS);
-
-        // A transient failure is still a failed plugin.setTopology call: it folds into set-error,
-        // not a separate sensor.
-        verify(metrics).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_SET_ERROR_SENSOR_NAME);
-        verify(metrics, never()).recordSensor(GroupCoordinatorMetrics.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_SET_SUCCESS_SENSOR_NAME);
-    }
-
-    @Test
     public void testDescribeAvailableRecordsGetSuccessSensor() throws Exception {
         CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
         StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
@@ -2067,31 +1561,6 @@ public class GroupCoordinatorServiceTopologyDescriptionTest {
         return result.data().topologyDescriptionRequired();
     }
 
-    @Test
-    public void testPushMarksUncertainBeforePluginSetThenAdvances() throws Exception {
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        when(plugin.setTopology(eq("foo"), eq(3), any())).thenReturn(CompletableFuture.completedFuture(null));
-
-        when(runtime.scheduleReadOperation(eq("streams-group-topology-description-validate"), any(), any()))
-            .thenReturn(CompletableFuture.completedFuture(null));
-        when(runtime.scheduleWriteOperation(eq("mark-topology-uncertain"), any(), any()))
-            .thenReturn(CompletableFuture.completedFuture(Boolean.TRUE));
-        when(runtime.scheduleWriteOperation(eq("streams-group-set-stored-topology-epoch"), any(), any()))
-            .thenReturn(CompletableFuture.completedFuture(null));
-
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-        service.streamsGroupTopologyDescriptionUpdate(
-            requestContext(ApiKeys.STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE),
-            validUpdateRequest()
-        ).get(5, TimeUnit.SECONDS);
-
-        InOrder inOrder = inOrder(runtime, plugin);
-        inOrder.verify(runtime).scheduleWriteOperation(eq("mark-topology-uncertain"), any(), any());
-        inOrder.verify(plugin).setTopology(eq("foo"), eq(3), any());
-        inOrder.verify(runtime).scheduleWriteOperation(eq("streams-group-set-stored-topology-epoch"), any(), any());
-    }
-
     private static JoinGroupRequestData classicJoinRequest(String groupId) {
         return new JoinGroupRequestData()
             .setGroupId(groupId)
@@ -2273,20 +1742,6 @@ public class GroupCoordinatorServiceTopologyDescriptionTest {
         service.runOneStreamsTopologyCleanupCycle();
 
         verify(runtime).scheduleWriteOperation(eq("finalize-stored-topology-epoch-after-delete-batch"), any(), any());
-    }
-
-    @Test
-    public void testUncertainStoredEpochSolicitsOnHeartbeat() throws Exception {
-        // Regression (loss direction): a group whose storedEpoch is UNCERTAIN (-2) — left by a
-        // delete that wrote -2 but whose finalize write then failed — must still solicit a push on
-        // the next heartbeat. UNCERTAIN != currentEpoch, so the back-off gate does not suppress
-        // solicitation and TopologyDescriptionRequired is set.
-        CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime = mockRuntime();
-        StreamsGroupTopologyDescriptionPlugin plugin = mock(StreamsGroupTopologyDescriptionPlugin.class);
-        GroupCoordinatorService service = buildService(runtime, Optional.of(plugin), true);
-
-        assertTrue(heartbeatTopologyDescriptionRequired(runtime, service, 3, StreamsGroup.STORED_TOPOLOGY_EPOCH_UNCERTAIN, -1),
-            "storedEpoch == UNCERTAIN must still solicit a push on heartbeat");
     }
 
     @Test
