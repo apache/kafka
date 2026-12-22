@@ -253,6 +253,7 @@ public class KafkaStreamsTest {
                 any(StreamsMetadataState.class),
                 anyLong(),
                 anyLong(),
+                anyLong(),
                 any(StateDirectory.class),
                 any(StateRestoreListener.class),
                 any(StandbyUpdateListener.class),
@@ -974,6 +975,7 @@ public class KafkaStreamsTest {
                     any(StreamsMetricsImpl.class),
                     any(Time.class),
                     any(StreamsMetadataState.class),
+                    anyLong(),
                     anyLong(),
                     anyLong(),
                     any(StateDirectory.class),
@@ -2265,7 +2267,7 @@ public class KafkaStreamsTest {
         try (MockedConstruction<StateDirectory> stateDirectoryMockedConstruction = mockConstruction(StateDirectory.class,
             (mock, context) -> {
                 when(mock.initializeProcessId()).thenReturn(UUID.randomUUID());
-                assertEquals(4, context.arguments().size());
+                assertEquals(3, context.arguments().size());
                 assertEquals(shouldFilesExist, context.arguments().get(2));
             })) {
 

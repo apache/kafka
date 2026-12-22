@@ -34,7 +34,7 @@ import org.apache.kafka.coordinator.group.Group.GroupType;
 import org.apache.kafka.coordinator.group.GroupConfig;
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
 import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfig;
-import org.apache.kafka.coordinator.mirror.ClusterMirrorConfigs;
+import org.apache.kafka.coordinator.mirror.ClusterMirrorBrokerConfig;
 import org.apache.kafka.coordinator.share.ShareCoordinatorConfig;
 import org.apache.kafka.coordinator.transaction.AddPartitionsToTxnConfig;
 import org.apache.kafka.coordinator.transaction.TransactionLogConfig;
@@ -54,6 +54,9 @@ import org.apache.commons.validator.routines.InetAddressValidator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.File;
+import java.net.InetSocketAddress;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -98,7 +101,7 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
         BrokerSecurityConfigs.CONFIG_DEF,
         DelegationTokenManagerConfigs.CONFIG_DEF,
         AddPartitionsToTxnConfig.CONFIG_DEF,
-        ClusterMirrorConfigs.brokerConfigDef()
+        ClusterMirrorBrokerConfig.CONFIG_DEF
     ));
 
     public AbstractKafkaConfig(ConfigDef definition, Map<?, ?> originals, Map<String, ?> configProviderProps, boolean doLog) {
@@ -154,12 +157,26 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
         return Optional.ofNullable(getList(ServerLogConfigs.LOG_DIRS_CONFIG)).orElse(getList(ServerLogConfigs.LOG_DIR_CONFIG));
     }
 
+    public List<String> absoluteLogDirs() {
+        return toAbsolutePaths(logDirs());
+    }
+
     public List<String> cordonedLogDirs() {
         List<String> configuredCordonedLogDirs = getList(ServerLogConfigs.CORDONED_LOG_DIRS_CONFIG);
         if (configuredCordonedLogDirs.contains(ServerLogConfigs.CORDONED_LOG_DIRS_ALL)) {
             return logDirs();
         }
         return configuredCordonedLogDirs;
+    }
+
+    public List<String> absoluteCordonedLogDirs() {
+        return toAbsolutePaths(cordonedLogDirs());
+    }
+
+    private static List<String> toAbsolutePaths(List<String> paths) {
+        return paths.stream()
+            .map(path -> new File(path).getAbsolutePath())
+            .toList();
     }
 
     public int numIoThreads() {
@@ -199,8 +216,92 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
         return getList(KRaftConfigs.CONTROLLER_LISTENER_NAMES_CONFIG);
     }
 
+    public List<Endpoint> listeners() {
+        return listenerListToEndPoints(getList(SocketServerConfigs.LISTENERS_CONFIG), effectiveListenerSecurityProtocolMap());
+    }
+
+    public List<Endpoint> controllerListeners() {
+        return listeners().stream().filter(l -> controllerListenerNames().contains(l.listener())).toList();
+    }
+
+    public List<Endpoint> dataPlaneListeners() {
+        return listeners().stream().filter(listener -> !controllerListenerNames().contains(listener.listener())).toList();
+    }
+
+    public List<Endpoint> effectiveAdvertisedControllerListeners() {
+        List<String> advertisedListenersProp = getList(SocketServerConfigs.ADVERTISED_LISTENERS_CONFIG);
+        List<Endpoint> controllerAdvertisedListeners = advertisedListenersProp != null
+            ? listenerListToEndPoints(advertisedListenersProp, effectiveListenerSecurityProtocolMap(), false).stream()
+                .filter(l -> controllerListenerNames().contains(l.listener())).toList()
+            : List.of();
+        List<Endpoint> controllerListenersValue = controllerListeners();
+
+        List<Endpoint> result = new ArrayList<>();
+        List<String> names = controllerListenerNames();
+        for (int i = 0; i < names.size(); i++) {
+            nameToEndpoint(names.get(i), i == 0, controllerAdvertisedListeners, controllerListenersValue).ifPresent(result::add);
+        }
+        return Collections.unmodifiableList(result);
+    }
+
+    private Optional<Endpoint> nameToEndpoint(String name, boolean isDefault, List<Endpoint> controllerAdvertisedListeners, List<Endpoint> controllerListenersValue) {
+        Optional<Endpoint> advertised = controllerAdvertisedListeners.stream()
+            .filter(endpoint -> ListenerName.normalised(endpoint.listener()).equals(ListenerName.normalised(name)))
+            .findFirst();
+        if (advertised.isPresent())
+            return advertised;
+        return controllerListenersValue.stream()
+            .filter(endpoint -> ListenerName.normalised(endpoint.listener()).equals(ListenerName.normalised(name)))
+            .findFirst()
+            .map(endpoint -> {
+                Optional<Endpoint> voterListenerOverride = Optional.empty();
+                // the user did not provide an advertised listener for the default controller listener;
+                // if controller.quorum.voters defines an endpoint for this node, use that as the advertised listener
+                if (isDefault && (endpoint.host() == null || endpoint.host().equals("0.0.0.0"))) {
+                    InetSocketAddress socketAddress = QuorumConfig.parseVoterConnections(getList(QuorumConfig.QUORUM_VOTERS_CONFIG)).get(nodeId());
+                    if (socketAddress != null)
+                        voterListenerOverride = Optional.of(new Endpoint(
+                            endpoint.listener(),
+                            endpoint.securityProtocol(),
+                            socketAddress.getHostString(),
+                            socketAddress.getPort()
+                        ));
+                }
+                return voterListenerOverride.orElseGet(() -> {
+                    // Removing "0.0.0.0" host to avoid validation errors.
+                    // This is to be compatible with the old behavior before 3.9.
+                    // The null or "" host does a reverse lookup in ListenerInfo#withWildcardHostnamesResolved.
+                    if ("0.0.0.0".equals(endpoint.host())) {
+                        return new Endpoint(endpoint.listener(), endpoint.securityProtocol(), null, endpoint.port());
+                    } else {
+                        return endpoint;
+                    }
+                });
+            });
+    }
+
+    public List<Endpoint> effectiveAdvertisedBrokerListeners() {
+        // Use advertised listeners if defined, fallback to listeners otherwise
+        List<String> advertisedListenersProp = getList(SocketServerConfigs.ADVERTISED_LISTENERS_CONFIG);
+        List<Endpoint> advertisedListeners = advertisedListenersProp != null
+            ? listenerListToEndPoints(advertisedListenersProp, effectiveListenerSecurityProtocolMap(), false)
+            : listeners();
+        // Only expose broker listeners
+        return advertisedListeners.stream().filter(l -> !controllerListenerNames().contains(l.listener())).toList();
+    }
+
     public ListenerName interBrokerListenerName() {
         return interBrokerListenerNameAndSecurityProtocol().getKey();
+    }
+
+    public ListenerName controllerListenerName() {
+        return new ListenerName(controllerListenerNames().get(0));
+    }
+
+    public SecurityProtocol controllerSecurityProtocol() {
+        ListenerName listenerName = controllerListenerName();
+        return Optional.ofNullable(effectiveListenerSecurityProtocolMap().get(listenerName))
+            .orElseGet(() -> SecurityProtocol.forName(listenerName.value()));
     }
 
     public SecurityProtocol interBrokerSecurityProtocol() {
@@ -759,16 +860,9 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
     }
 
     public Set<ProcessRole> processRoles() {
-        Set<ProcessRole> result = new HashSet<>();
-        for (String role : getList(KRaftConfigs.PROCESS_ROLES_CONFIG)) {
-            switch (role) {
-                case "broker" -> result.add(ProcessRole.BrokerRole);
-                case "controller" -> result.add(ProcessRole.ControllerRole);
-                default -> throw new ConfigException("Unknown process role '" + role +
-                            "' (only 'broker' and 'controller' are allowed roles)");
-            }
-        }
-        return Collections.unmodifiableSet(result);
+        return getList(KRaftConfigs.PROCESS_ROLES_CONFIG).stream()
+            .map(ProcessRole::fromString)
+            .collect(Collectors.toUnmodifiableSet());
     }
 
     public String metadataLogDir() {
@@ -804,9 +898,7 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
     }
 
     public OptionalLong metadataMaxIdleIntervalNs() {
-        long value = TimeUnit.NANOSECONDS.convert(
-                getInt(MetadataLogConfig.METADATA_MAX_IDLE_INTERVAL_MS_CONFIG).longValue(),
-                TimeUnit.MILLISECONDS);
+        long value = TimeUnit.MILLISECONDS.toNanos(getInt(MetadataLogConfig.METADATA_MAX_IDLE_INTERVAL_MS_CONFIG));
         return value > 0 ? OptionalLong.of(value) : OptionalLong.empty();
     }
 
@@ -987,10 +1079,22 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
         return configured != null ? configured : saslMechanismInterBrokerProtocol();
     }
 
+    public String saslMechanismControllerProtocol() {
+        return getString(KRaftConfigs.SASL_MECHANISM_CONTROLLER_PROTOCOL_CONFIG);
+    }
+
     // ********* Fetch Configuration **********
 
     public int maxIncrementalFetchSessionCacheSlots() {
         return getInt(ServerConfigs.MAX_INCREMENTAL_FETCH_SESSION_CACHE_SLOTS_CONFIG);
+    }
+
+    public int maxPartitionsPerFetchSession() {
+        return getInt(ServerConfigs.MAX_PARTITIONS_PER_FETCH_SESSION_CONFIG);
+    }
+
+    public int messageMaxArrayLength() {
+        return getInt(ServerConfigs.MESSAGE_MAX_ARRAY_LENGTH_CONFIG);
     }
 
     public int fetchMaxBytes() {

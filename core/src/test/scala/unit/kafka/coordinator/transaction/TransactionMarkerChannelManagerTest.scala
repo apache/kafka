@@ -28,9 +28,14 @@ import org.apache.kafka.common.requests.{RequestHeader, TransactionResult, Write
 import org.apache.kafka.common.utils.MockTime
 import org.apache.kafka.common.utils.internals.LogContext
 import org.apache.kafka.common.metrics.Metrics
-import org.apache.kafka.common.{Node, TopicPartition}
+import org.apache.kafka.common.{Node, TopicPartition, Uuid}
+import org.apache.kafka.common.metadata.{PartitionChangeRecord, PartitionRecord, RegisterBrokerRecord, TopicRecord}
+import org.apache.kafka.common.metadata.RegisterBrokerRecord.{BrokerEndpoint, BrokerEndpointCollection}
+import org.apache.kafka.common.network.ListenerName
+import org.apache.kafka.common.protocol.ApiMessage
+import org.apache.kafka.common.security.auth.SecurityProtocol
 import org.apache.kafka.coordinator.transaction.{CoordinatorEpochAndTxnMetadata, TransactionMetadata, TransactionState}
-import org.apache.kafka.metadata.MetadataCache
+import org.apache.kafka.metadata.{LeaderConstants, MetadataCache, MetadataCacheFixtures}
 import org.apache.kafka.server.common.{MetadataVersion, TransactionVersion}
 import org.apache.kafka.server.metrics.{KafkaMetricsGroup, KafkaYammerMetrics}
 import org.apache.kafka.server.util.{InterBrokerSendThread, RequestAndCompletionHandler}
@@ -40,7 +45,7 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.{EnumSource, ValueSource}
 import org.mockito.ArgumentMatchers.any
 import org.mockito.{ArgumentCaptor, ArgumentMatchers}
-import org.mockito.Mockito.{clearInvocations, mock, mockConstruction, times, verify, verifyNoMoreInteractions, when}
+import org.mockito.Mockito.{clearInvocations, mock, mockConstruction, never, times, verify, verifyNoMoreInteractions, when}
 
 import scala.jdk.CollectionConverters._
 import scala.util.Try
@@ -68,12 +73,14 @@ class TransactionMarkerChannelManagerTest {
   private val txnTimeoutMs = 0
   private val txnResult = TransactionResult.COMMIT
   private val txnMetadata1 = new TransactionMetadata(transactionalId1, producerId1, producerId1, RecordBatch.NO_PRODUCER_ID,
-    producerEpoch, lastProducerEpoch, txnTimeoutMs, TransactionState.PREPARE_COMMIT, util.Set.of(partition1, partition2), 0L, 0L, TransactionVersion.TV_2)
+    producerEpoch, lastProducerEpoch, RecordBatch.NO_PRODUCER_EPOCH, txnTimeoutMs, TransactionState.PREPARE_COMMIT, util.Set.of(partition1, partition2), 0L, 0L, TransactionVersion.TV_2)
   private val txnMetadata2 = new TransactionMetadata(transactionalId2, producerId2, producerId2, RecordBatch.NO_PRODUCER_ID,
-    producerEpoch, lastProducerEpoch, txnTimeoutMs, TransactionState.PREPARE_COMMIT, util.Set.of(partition1), 0L, 0L, TransactionVersion.TV_2)
+    producerEpoch, lastProducerEpoch, RecordBatch.NO_PRODUCER_EPOCH, txnTimeoutMs, TransactionState.PREPARE_COMMIT, util.Set.of(partition1), 0L, 0L, TransactionVersion.TV_2)
 
   private val capturedErrorsCallback: ArgumentCaptor[Errors => Unit] = ArgumentCaptor.forClass(classOf[Errors => Unit])
   private val time = new MockTime
+  private val oldestRequestHeaderVersion = ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.oldestVersion)
+  private val latestRequestHeaderVersion = ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(ApiKeys.WRITE_TXN_MARKERS.latestVersion)
 
   private val channelManager = new TransactionMarkerChannelManager(
     KafkaConfig.fromProps(TestUtils.createBrokerConfig(1)),
@@ -91,8 +98,8 @@ class TransactionMarkerChannelManagerTest {
       .thenReturn(Right(Some(new CoordinatorEpochAndTxnMetadata(coordinatorEpoch, txnMetadata1))))
     when(txnStateManager.getTransactionState(ArgumentMatchers.eq(transactionalId2)))
       .thenReturn(Right(Some(new CoordinatorEpochAndTxnMetadata(coordinatorEpoch, txnMetadata2))))
-    when(metadataCache.metadataVersion())
-      .thenReturn(MetadataVersion.latestProduction())
+    when(metadataCache.maybeMetadataVersion())
+      .thenReturn(Optional.of(MetadataVersion.latestProduction()))
   }
 
   @Test
@@ -272,6 +279,7 @@ class TransactionMarkerChannelManagerTest {
   @Test
   def shouldGenerateEmptyMapWhenNoRequestsOutstanding(): Unit = {
     assertTrue(channelManager.generateRequests().isEmpty)
+    verify(metadataCache, never()).maybeMetadataVersion()
   }
 
   @Test
@@ -304,12 +312,14 @@ class TransactionMarkerChannelManagerTest {
       util.List.of(
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId1, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition1), TransactionVersion.TV_2.featureLevel()),
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId2, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition1), TransactionVersion.TV_2.featureLevel())
-      )
+      ),
+      latestRequestHeaderVersion
     ).build()
     val expectedBroker2Request = new WriteTxnMarkersRequest.Builder(
       util.List.of(
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId1, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition2), TransactionVersion.TV_2.featureLevel())
-      )
+      ),
+      latestRequestHeaderVersion
     ).build()
 
     val requests: Map[Node, WriteTxnMarkersRequest] = channelManager.generateRequests().asScala.map { handler =>
@@ -318,6 +328,34 @@ class TransactionMarkerChannelManagerTest {
 
     assertEquals(Map(broker1 -> expectedBroker1Request, broker2 -> expectedBroker2Request), requests)
     assertTrue(channelManager.generateRequests().isEmpty)
+  }
+
+  @Test
+  def testRequestVersionFollowsMetadataVersionChange(): Unit = {
+    mockCache()
+    when(metadataCache.getPartitionLeaderEndpoint(any(), any(), any())).thenReturn(Optional.of(broker1))
+    when(metadataCache.maybeMetadataVersion()).thenReturn(Optional.of(MetadataVersion.IBP_4_4_IV2))
+    channelManager.addTxnMarkersToSend(coordinatorEpoch, txnResult, txnMetadata1, txnMetadata1.prepareComplete(time.milliseconds()))
+    assertRequestVersion(channelManager.generateRequests().asScala.head.request.latestAllowedVersion, oldestRequestHeaderVersion)
+
+    when(metadataCache.maybeMetadataVersion()).thenReturn(Optional.of(MetadataVersion.IBP_4_5_IV0))
+    channelManager.addTxnMarkersToSend(coordinatorEpoch, txnResult, txnMetadata2, txnMetadata2.prepareComplete(time.milliseconds()))
+    assertRequestVersion(channelManager.generateRequests().asScala.head.request.latestAllowedVersion, latestRequestHeaderVersion)
+  }
+
+  @Test
+  def testRequestVersionFallsBackToMinimumMetadataVersion(): Unit = {
+    mockCache()
+    when(metadataCache.getPartitionLeaderEndpoint(any(), any(), any())).thenReturn(Optional.of(broker1))
+    when(metadataCache.maybeMetadataVersion()).thenReturn(Optional.empty())
+    channelManager.addTxnMarkersToSend(coordinatorEpoch, txnResult, txnMetadata1, txnMetadata1.prepareComplete(time.milliseconds()))
+    assertRequestVersion(channelManager.generateRequests().asScala.head.request.latestAllowedVersion,
+      MetadataVersion.MINIMUM_VERSION.writeTxnMarkersRequestHeaderVersion)
+  }
+
+  private def assertRequestVersion(requestVersion: Short, requestHeaderVersion: Short): Unit = {
+    assertEquals(ApiKeys.WRITE_TXN_MARKERS.latestVersionForRequestHeader(requestHeaderVersion), requestVersion)
+    assertEquals(requestHeaderVersion, ApiKeys.WRITE_TXN_MARKERS.requestHeaderVersion(requestVersion))
   }
 
   @Test
@@ -380,12 +418,14 @@ class TransactionMarkerChannelManagerTest {
       util.List.of(
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId1, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition1), TransactionVersion.TV_2.featureLevel()),
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId2, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition1), TransactionVersion.TV_2.featureLevel())
-      )
+      ),
+      latestRequestHeaderVersion
     ).build()
     val expectedBroker2Request = new WriteTxnMarkersRequest.Builder(
       util.List.of(
         new WriteTxnMarkersRequest.TxnMarkerEntry(producerId1, producerEpoch, coordinatorEpoch, txnResult, util.List.of(partition2), TransactionVersion.TV_2.featureLevel())
-      )
+      ),
+      latestRequestHeaderVersion
     ).build()
 
     val firstDrainedRequests: Map[Node, WriteTxnMarkersRequest] = channelManager.generateRequests().asScala.map { handler =>
@@ -399,6 +439,94 @@ class TransactionMarkerChannelManagerTest {
     }.toMap
 
     assertEquals(Map(broker1 -> expectedBroker1Request), secondDrainedRequests)
+  }
+
+  @ParameterizedTest
+  @EnumSource(classOf[TransactionResult])
+  def shouldRetryMarkersUntilLeaderEndpointIsAvailable(result: TransactionResult): Unit = {
+    mockCache()
+    txnMetadata2.state(if (result == TransactionResult.COMMIT) TransactionState.PREPARE_COMMIT else TransactionState.PREPARE_ABORT)
+    val expectedTransition = txnMetadata2.prepareComplete(time.milliseconds())
+    val cache = MetadataCacheFixtures.createCache()
+    val topicId = Uuid.randomUuid()
+    val listenerName = ListenerName.forSecurityProtocol(SecurityProtocol.PLAINTEXT)
+    MetadataCacheFixtures.updateCache(cache, util.List.of[ApiMessage](
+      new TopicRecord().setName(partition1.topic).setTopicId(topicId),
+      new PartitionRecord()
+        .setTopicId(topicId)
+        .setPartitionId(partition1.partition)
+        .setLeader(LeaderConstants.NO_LEADER)
+        .setReplicas(util.List.of[Integer](broker1.id))
+        .setIsr(util.List.of[Integer]())
+    ))
+
+    val manager = new TransactionMarkerChannelManager(
+      KafkaConfig.fromProps(TestUtils.createBrokerConfig(1)), cache, networkClient, txnStateManager, time)
+    try {
+      manager.addTxnMarkersToSend(coordinatorEpoch, result, txnMetadata2, expectedTransition)
+
+      // A known partition without a leader must retain its marker and remain pending.
+      assertTrue(manager.generateRequests().isEmpty)
+      assertEquals(1, manager.queueForUnknownBroker.totalNumMarkers)
+      assertEquals(1, manager.numTxnsWithPendingMarkers)
+      assertTrue(txnMetadata2.topicPartitions.contains(partition1))
+      verify(txnStateManager, times(0)).appendTransactionToLog(any(), any(), any(), any(), any(), any())
+
+      MetadataCacheFixtures.updateCache(cache, util.List.of[ApiMessage](
+        new PartitionChangeRecord()
+          .setTopicId(topicId)
+          .setPartitionId(partition1.partition)
+          .setLeader(broker1.id)
+          .setIsr(util.List.of[Integer](broker1.id))
+      ))
+
+      // Knowing the leader ID is insufficient while its broker registration is missing.
+      assertTrue(manager.generateRequests().isEmpty)
+      assertEquals(1, manager.queueForUnknownBroker.totalNumMarkers)
+      assertEquals(1, manager.numTxnsWithPendingMarkers)
+      assertTrue(txnMetadata2.topicPartitions.contains(partition1))
+      verify(txnStateManager, times(0)).appendTransactionToLog(any(), any(), any(), any(), any(), any())
+
+      MetadataCacheFixtures.updateCache(cache, util.List.of[ApiMessage](
+        new RegisterBrokerRecord()
+          .setBrokerId(broker1.id)
+          .setRack("rack1")
+          .setFenced(false)
+          .setEndPoints(new BrokerEndpointCollection(util.List.of(
+            new BrokerEndpoint()
+              .setHost(broker1.host)
+              .setPort(broker1.port)
+              .setSecurityProtocol(SecurityProtocol.PLAINTEXT.id)
+              .setName(listenerName.value)
+          )))
+      ))
+
+      val requests = manager.generateRequests().asScala.toList
+      assertEquals(1, requests.size)
+      assertEquals(new Node(broker1.id, broker1.host, broker1.port, "rack1"), requests.head.destination)
+      val request = requests.head.request.asInstanceOf[WriteTxnMarkersRequest.Builder].build()
+      assertEquals(util.List.of(new WriteTxnMarkersRequest.TxnMarkerEntry(
+        producerId2, producerEpoch, coordinatorEpoch, result, util.List.of(partition1), TransactionVersion.TV_2.featureLevel()
+      )), request.markers())
+      assertEquals(0, manager.queueForUnknownBroker.totalNumMarkers)
+      assertEquals(1, manager.numTxnsWithPendingMarkers)
+      verify(txnStateManager, times(0)).appendTransactionToLog(any(), any(), any(), any(), any(), any())
+
+      val response = new WriteTxnMarkersResponse(
+        util.Map.of(producerId2: java.lang.Long, util.Map.of(partition1, Errors.NONE)))
+      requests.head.handler.onComplete(new ClientResponse(
+        new RequestHeader(ApiKeys.WRITE_TXN_MARKERS, 0, "client", 1), null, null,
+        time.milliseconds(), time.milliseconds(), false, null, null, response))
+
+      assertTrue(txnMetadata2.topicPartitions.isEmpty)
+      assertEquals(0, manager.numTxnsWithPendingMarkers)
+      verify(txnStateManager).appendTransactionToLog(
+        ArgumentMatchers.eq(transactionalId2), ArgumentMatchers.eq(coordinatorEpoch),
+        ArgumentMatchers.eq(expectedTransition), any(), any(), any())
+      assertTrue(manager.generateRequests().isEmpty)
+    } finally {
+      manager.shutdown()
+    }
   }
 
   @Test
@@ -503,7 +631,7 @@ class TransactionMarkerChannelManagerTest {
       if (result == TransactionResult.COMMIT) (TransactionState.PREPARE_COMMIT, TransactionState.COMPLETE_COMMIT)
       else (TransactionState.PREPARE_ABORT, TransactionState.COMPLETE_ABORT)
     val txnMetadata = new TransactionMetadata(transactionalId1, producerId1, producerId1, RecordBatch.NO_PRODUCER_ID,
-      producerEpoch, lastProducerEpoch, txnTimeoutMs, prepareState, util.Set.of, 0L, 0L, TransactionVersion.TV_2)
+      producerEpoch, lastProducerEpoch, RecordBatch.NO_PRODUCER_EPOCH, txnTimeoutMs, prepareState, util.Set.of, 0L, 0L, TransactionVersion.TV_2)
     when(txnStateManager.getTransactionState(ArgumentMatchers.eq(transactionalId1)))
       .thenReturn(Right(Some(new CoordinatorEpochAndTxnMetadata(coordinatorEpoch, txnMetadata))))
 

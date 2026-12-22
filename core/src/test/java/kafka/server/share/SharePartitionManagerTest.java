@@ -59,6 +59,7 @@ import org.apache.kafka.server.purgatory.DelayedOperationPurgatory;
 import org.apache.kafka.server.quota.ReplicaQuota;
 import org.apache.kafka.server.share.CachedSharePartition;
 import org.apache.kafka.server.share.ErroneousAndValidPartitionData;
+import org.apache.kafka.server.share.ShareGroupListener;
 import org.apache.kafka.server.share.SharePartitionKey;
 import org.apache.kafka.server.share.acknowledge.ShareAcknowledgementBatch;
 import org.apache.kafka.server.share.context.FinalContext;
@@ -113,11 +114,14 @@ import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
@@ -127,13 +131,13 @@ import scala.collection.Seq;
 import scala.jdk.javaapi.CollectionConverters;
 
 import static kafka.server.share.DelayedShareFetchTest.mockTopicIdPartitionToReturnDataEqualToMinBytes;
-import static org.apache.kafka.server.share.fetch.ShareFetchTestUtils.validateRotatedListEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -458,7 +462,7 @@ public class SharePartitionManagerTest {
 
         // Test trying to create a new session with an invalid epoch
         assertThrows(InvalidShareSessionEpochException.class, () -> sharePartitionManager.newContext(groupId, reqData2, EMPTY_PART_LIST,
-            shareSessionKey2.memberId(), 5, true, "id-2"));
+            shareSessionKey2.memberId(), 5, true, CONNECTION_ID));
 
         // Test trying to create a new session with a non-existent session key
         String memberId4 = Uuid.randomUuid().toString();
@@ -509,7 +513,7 @@ public class SharePartitionManagerTest {
 
         // Close the session.
         CompletableFuture<Map<TopicIdPartition, ShareAcknowledgeResponseData.PartitionData>> releaseResponse =
-            sharePartitionManager.releaseSession(groupId, memberId);
+            sharePartitionManager.releaseSession(groupId, memberId, CONNECTION_ID);
         assertTrue(releaseResponse.isDone());
         assertFalse(releaseResponse.isCompletedExceptionally());
         assertEquals(0, cache.size());
@@ -524,7 +528,7 @@ public class SharePartitionManagerTest {
 
         assertThrows(InvalidShareSessionEpochException.class,
             () -> sharePartitionManager.acknowledgeSessionUpdate("grp",
-                Uuid.randomUuid().toString(), ShareRequestMetadata.INITIAL_EPOCH));
+                Uuid.randomUuid().toString(), ShareRequestMetadata.INITIAL_EPOCH, CONNECTION_ID));
     }
 
     @Test
@@ -537,7 +541,7 @@ public class SharePartitionManagerTest {
         // The share session corresponding to this memberId has not been created yet. This should throw an exception.
         assertThrows(ShareSessionNotFoundException.class,
             () -> sharePartitionManager.acknowledgeSessionUpdate("grp",
-                Uuid.randomUuid().toString(), ShareRequestMetadata.nextEpoch(ShareRequestMetadata.INITIAL_EPOCH)));
+                Uuid.randomUuid().toString(), ShareRequestMetadata.nextEpoch(ShareRequestMetadata.INITIAL_EPOCH), CONNECTION_ID));
     }
 
     @Test
@@ -563,7 +567,7 @@ public class SharePartitionManagerTest {
         // The expected epoch from the share session should be 1, but we are passing 2. This should throw an exception.
         assertThrows(InvalidShareSessionEpochException.class,
             () -> sharePartitionManager.acknowledgeSessionUpdate("grp",
-                memberId, ShareRequestMetadata.nextEpoch(ShareRequestMetadata.nextEpoch(ShareRequestMetadata.INITIAL_EPOCH))));
+                memberId, ShareRequestMetadata.nextEpoch(ShareRequestMetadata.nextEpoch(ShareRequestMetadata.INITIAL_EPOCH)), CONNECTION_ID));
     }
 
     @Test
@@ -589,7 +593,7 @@ public class SharePartitionManagerTest {
         // The expected epoch from the share session should be 1, and we are passing the same. So, execution should be successful.
         assertDoesNotThrow(
             () -> sharePartitionManager.acknowledgeSessionUpdate("grp",
-                memberId, ShareRequestMetadata.nextEpoch(ShareRequestMetadata.INITIAL_EPOCH)));
+                memberId, ShareRequestMetadata.nextEpoch(ShareRequestMetadata.INITIAL_EPOCH), CONNECTION_ID));
     }
 
     @Test
@@ -615,7 +619,105 @@ public class SharePartitionManagerTest {
         // The expected epoch from the share session should be 1, but we are passing the Final Epoch (-1). This should throw an exception.
         assertDoesNotThrow(
             () -> sharePartitionManager.acknowledgeSessionUpdate("grp",
-                memberId, ShareRequestMetadata.FINAL_EPOCH));
+                memberId, ShareRequestMetadata.FINAL_EPOCH, CONNECTION_ID));
+    }
+
+    @Test
+    public void testShareSessionRequestFromAnotherConnection() {
+        ShareSessionCache cache = new ShareSessionCache(10);
+        sharePartitionManager = SharePartitionManagerBuilder.builder()
+            .withCache(cache)
+            .build();
+
+        TopicIdPartition tp0 = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0));
+        String groupId = "grp";
+        String memberId = Uuid.randomUuid().toString();
+        ShareSessionKey key = new ShareSessionKey(groupId, memberId);
+        sharePartitionManager.newContext(groupId, List.of(tp0), EMPTY_PART_LIST, memberId, ShareRequestMetadata.INITIAL_EPOCH, false, CONNECTION_ID);
+        assertEquals(CONNECTION_ID, cache.get(key).connectionId());
+
+        // Subsequent and final epoch requests from another connection are rejected.
+        assertThrows(ShareSessionNotFoundException.class, () -> sharePartitionManager.newContext(groupId, EMPTY_PART_LIST, EMPTY_PART_LIST,
+            memberId, 1, false, "id-2"));
+        assertThrows(ShareSessionNotFoundException.class, () -> sharePartitionManager.newContext(groupId, EMPTY_PART_LIST, EMPTY_PART_LIST,
+            memberId, ShareRequestMetadata.FINAL_EPOCH, false, "id-2"));
+        assertThrows(ShareSessionNotFoundException.class, () -> sharePartitionManager.acknowledgeSessionUpdate(groupId,
+            memberId, 1, "id-2"));
+        assertThrows(ShareSessionNotFoundException.class, () -> sharePartitionManager.acknowledgeSessionUpdate(groupId,
+            memberId, ShareRequestMetadata.FINAL_EPOCH, "id-2"));
+
+        // The session update from original connection id works.
+        assertDoesNotThrow(() -> sharePartitionManager.acknowledgeSessionUpdate(groupId, memberId, 1, CONNECTION_ID));
+
+        // An initial epoch request from another connection takes over the session, as a client does when it
+        // reconnects, after which the original connection is the one rejected.
+        assertDoesNotThrow(() -> sharePartitionManager.newContext(groupId, List.of(tp0), EMPTY_PART_LIST,
+            memberId, ShareRequestMetadata.INITIAL_EPOCH, false, "id-2"));
+        assertEquals("id-2", cache.get(key).connectionId());
+        assertThrows(ShareSessionNotFoundException.class, () -> sharePartitionManager.newContext(groupId, EMPTY_PART_LIST, EMPTY_PART_LIST,
+            memberId, 1, false, CONNECTION_ID));
+        assertThrows(ShareSessionNotFoundException.class, () -> sharePartitionManager.acknowledgeSessionUpdate(groupId,
+            memberId, 1, CONNECTION_ID));
+        assertDoesNotThrow(() -> sharePartitionManager.acknowledgeSessionUpdate(groupId, memberId, 1, "id-2"));
+    }
+
+    @Test
+    public void testShareSessionRequestWithAnotherMemberIdOnSameConnection() {
+        sharePartitionManager = SharePartitionManagerBuilder.builder()
+            .withCache(new ShareSessionCache(10))
+            .build();
+
+        TopicIdPartition tp0 = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0));
+        String groupId = "grp";
+        String memberId1 = Uuid.randomUuid().toString();
+        String memberId2 = Uuid.randomUuid().toString();
+        sharePartitionManager.newContext(groupId, List.of(tp0), EMPTY_PART_LIST, memberId1, ShareRequestMetadata.INITIAL_EPOCH, false, CONNECTION_ID);
+        sharePartitionManager.newContext(groupId, List.of(tp0), EMPTY_PART_LIST, memberId2, ShareRequestMetadata.INITIAL_EPOCH, false, "id-2");
+
+        assertThrows(ShareSessionNotFoundException.class, () -> sharePartitionManager.newContext(groupId, List.of(tp0), EMPTY_PART_LIST,
+            memberId2, ShareRequestMetadata.INITIAL_EPOCH, false, CONNECTION_ID));
+        assertThrows(ShareSessionNotFoundException.class, () -> sharePartitionManager.acknowledgeSessionUpdate(groupId,
+            memberId2, ShareRequestMetadata.FINAL_EPOCH, CONNECTION_ID));
+        assertDoesNotThrow(() -> sharePartitionManager.acknowledgeSessionUpdate(groupId, memberId1, 1, CONNECTION_ID));
+        assertDoesNotThrow(() -> sharePartitionManager.acknowledgeSessionUpdate(groupId, memberId2, 1, "id-2"));
+    }
+
+    @Test
+    public void testShareSessionRequestWithAnotherMemberIdAfterSessionReleased() {
+        sharePartitionManager = SharePartitionManagerBuilder.builder()
+            .withCache(new ShareSessionCache(10))
+            .build();
+
+        TopicIdPartition tp0 = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0));
+        String groupId = "grp";
+        String memberId1 = Uuid.randomUuid().toString();
+        String memberId2 = Uuid.randomUuid().toString();
+        sharePartitionManager.newContext(groupId, List.of(tp0), EMPTY_PART_LIST, memberId1, ShareRequestMetadata.INITIAL_EPOCH, false, CONNECTION_ID);
+        sharePartitionManager.releaseSession(groupId, memberId1, CONNECTION_ID).join();
+
+        assertDoesNotThrow(() -> sharePartitionManager.newContext(groupId, List.of(tp0), EMPTY_PART_LIST,
+            memberId2, ShareRequestMetadata.INITIAL_EPOCH, false, CONNECTION_ID));
+        assertDoesNotThrow(() -> sharePartitionManager.acknowledgeSessionUpdate(groupId, memberId2, 1, CONNECTION_ID));
+    }
+
+    @Test
+    public void testReleaseSessionFromAnotherConnection() {
+        ShareSessionCache cache = new ShareSessionCache(10);
+        sharePartitionManager = SharePartitionManagerBuilder.builder()
+            .withCache(cache)
+            .build();
+
+        TopicIdPartition tp0 = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0));
+        String groupId = "grp";
+        String memberId = Uuid.randomUuid().toString();
+        sharePartitionManager.newContext(groupId, List.of(tp0), EMPTY_PART_LIST, memberId, ShareRequestMetadata.INITIAL_EPOCH, false, "id-2");
+
+        CompletableFuture<Map<TopicIdPartition, ShareAcknowledgeResponseData.PartitionData>> resultFuture =
+            sharePartitionManager.releaseSession(groupId, memberId, CONNECTION_ID);
+        assertTrue(resultFuture.isCompletedExceptionally());
+        Throwable exception = assertThrows(ExecutionException.class, resultFuture::get);
+        assertInstanceOf(ShareSessionNotFoundException.class, exception.getCause());
+        assertEquals("id-2", cache.get(new ShareSessionKey(groupId, memberId)).connectionId());
     }
 
     @Test
@@ -678,6 +780,51 @@ public class SharePartitionManagerTest {
         assertEquals(1, resp2.data().responses().stream().findFirst().get().partitions().size());
         assertEquals(0, resp2.data().responses().stream().findFirst().get().partitions().get(0).partitionIndex());
         assertEquals(1, resp2.responseData(topicNames).size());
+    }
+
+    @Test
+    public void testSubsequentShareSessionPartitionOrder() {
+        sharePartitionManager = SharePartitionManagerBuilder.builder().build();
+        Uuid fooId = Uuid.randomUuid();
+        TopicIdPartition tp0 = new TopicIdPartition(fooId, new TopicPartition("foo", 0));
+        TopicIdPartition tp1 = new TopicIdPartition(fooId, new TopicPartition("foo", 1));
+        TopicIdPartition tp2 = new TopicIdPartition(fooId, new TopicPartition("foo", 2));
+
+        String groupId = "grp";
+        String memberId = Uuid.randomUuid().toString();
+
+        // Create a new share session with foo-0, foo-1 and foo-2, the initial fetch does not re-order the partitions.
+        ShareFetchContext context = sharePartitionManager.newContext(groupId, List.of(tp0, tp1, tp2), EMPTY_PART_LIST,
+            memberId, ShareRequestMetadata.INITIAL_EPOCH, false, CONNECTION_ID);
+        assertInstanceOf(ShareSessionContext.class, context);
+        context.updateAndGenerateResponseData(groupId, memberId, responseData(List.of(tp0, tp1, tp2), Set.of(tp0)));
+        assertEquals(List.of(tp0, tp1, tp2), cachedTopicIdPartitionsInShareSession(sharePartitionManager, groupId, memberId));
+
+        // Only foo-0 returns records, hence it moves to the end and the other partitions keep their order.
+        context = sharePartitionManager.newContext(groupId, EMPTY_PART_LIST, EMPTY_PART_LIST, memberId, 1, true, CONNECTION_ID);
+        context.updateAndGenerateResponseData(groupId, memberId, responseData(List.of(tp0, tp1, tp2), Set.of(tp0)));
+        assertEquals(List.of(tp1, tp2, tp0), cachedTopicIdPartitionsInShareSession(sharePartitionManager, groupId, memberId));
+
+        // Fetched in the session order foo-1, foo-2, foo-0 where foo-1 and foo-2 return records. The partition
+        // without records is first, then the partitions with records where the one read first is the last.
+        context = sharePartitionManager.newContext(groupId, EMPTY_PART_LIST, EMPTY_PART_LIST, memberId, 2, true, CONNECTION_ID);
+        context.updateAndGenerateResponseData(groupId, memberId, responseData(List.of(tp1, tp2, tp0), Set.of(tp1, tp2)));
+        assertEquals(List.of(tp0, tp2, tp1), cachedTopicIdPartitionsInShareSession(sharePartitionManager, groupId, memberId));
+
+        // All the partitions return records, hence the partition read first moves to the end and the first
+        // position rotates.
+        context = sharePartitionManager.newContext(groupId, EMPTY_PART_LIST, EMPTY_PART_LIST, memberId, 3, true, CONNECTION_ID);
+        context.updateAndGenerateResponseData(groupId, memberId, responseData(List.of(tp0, tp2, tp1), Set.of(tp0, tp1, tp2)));
+        assertEquals(List.of(tp2, tp1, tp0), cachedTopicIdPartitionsInShareSession(sharePartitionManager, groupId, memberId));
+
+        context = sharePartitionManager.newContext(groupId, EMPTY_PART_LIST, EMPTY_PART_LIST, memberId, 4, true, CONNECTION_ID);
+        context.updateAndGenerateResponseData(groupId, memberId, responseData(List.of(tp2, tp1, tp0), Set.of(tp0, tp1, tp2)));
+        assertEquals(List.of(tp1, tp0, tp2), cachedTopicIdPartitionsInShareSession(sharePartitionManager, groupId, memberId));
+
+        // No partition returns records, hence the order is unchanged.
+        context = sharePartitionManager.newContext(groupId, EMPTY_PART_LIST, EMPTY_PART_LIST, memberId, 5, true, CONNECTION_ID);
+        context.updateAndGenerateResponseData(groupId, memberId, responseData(List.of(tp1, tp0, tp2), Set.of()));
+        assertEquals(List.of(tp1, tp0, tp2), cachedTopicIdPartitionsInShareSession(sharePartitionManager, groupId, memberId));
     }
 
     @Test
@@ -902,7 +1049,7 @@ public class SharePartitionManagerTest {
 
         // Close the session.
         CompletableFuture<Map<TopicIdPartition, ShareAcknowledgeResponseData.PartitionData>> releaseResponse =
-            sharePartitionManager.releaseSession(groupId, memberId2);
+            sharePartitionManager.releaseSession(groupId, memberId2, CONNECTION_ID);
         assertTrue(releaseResponse.isDone());
         assertFalse(releaseResponse.isCompletedExceptionally());
         assertEquals(0, cache.size());
@@ -1016,7 +1163,7 @@ public class SharePartitionManagerTest {
             .withCache(cache)
             .build();
 
-        List<TopicIdPartition> result = sharePartitionManager.cachedTopicIdPartitionsInShareSession("grp", Uuid.randomUuid().toString());
+        List<TopicIdPartition> result = cachedTopicIdPartitionsInShareSession(sharePartitionManager, "grp", Uuid.randomUuid().toString());
         assertTrue(result.isEmpty());
     }
 
@@ -1070,12 +1217,12 @@ public class SharePartitionManagerTest {
         assertEquals(Errors.NONE, resp1.error());
 
         assertEquals(Set.of(tp0, tp1),
-                new HashSet<>(sharePartitionManager.cachedTopicIdPartitionsInShareSession(groupId, memberId1)));
+                new HashSet<>(cachedTopicIdPartitionsInShareSession(sharePartitionManager, groupId, memberId1)));
 
         // Create a new share session with an initial share fetch request.
         List<TopicIdPartition> reqData2 = List.of(tp2);
 
-        ShareFetchContext context2 = sharePartitionManager.newContext(groupId, reqData2, EMPTY_PART_LIST, memberId2, ShareRequestMetadata.INITIAL_EPOCH, false, CONNECTION_ID);
+        ShareFetchContext context2 = sharePartitionManager.newContext(groupId, reqData2, EMPTY_PART_LIST, memberId2, ShareRequestMetadata.INITIAL_EPOCH, false, "id-2");
         assertInstanceOf(ShareSessionContext.class, context2);
         assertFalse(((ShareSessionContext) context2).isSubsequent());
 
@@ -1087,7 +1234,7 @@ public class SharePartitionManagerTest {
         ShareFetchResponse resp2 = context2.updateAndGenerateResponseData(groupId, memberId2, respData2);
         assertEquals(Errors.NONE, resp2.error());
 
-        assertEquals(List.of(tp2), sharePartitionManager.cachedTopicIdPartitionsInShareSession(groupId, memberId2));
+        assertEquals(List.of(tp2), cachedTopicIdPartitionsInShareSession(sharePartitionManager, groupId, memberId2));
 
         // Continue the first share session we created.
         List<TopicIdPartition> reqData3 = List.of(tp2);
@@ -1102,12 +1249,12 @@ public class SharePartitionManagerTest {
         assertEquals(Errors.NONE, resp3.error());
 
         assertEquals(Set.of(tp0, tp1, tp2),
-                new HashSet<>(sharePartitionManager.cachedTopicIdPartitionsInShareSession(groupId, memberId1)));
+                new HashSet<>(cachedTopicIdPartitionsInShareSession(sharePartitionManager, groupId, memberId1)));
 
         // Continue the second session we created.
         List<TopicIdPartition> reqData4 = List.of(tp3);
         ShareFetchContext context4 = sharePartitionManager.newContext(groupId, reqData4, List.of(tp2),
-                shareSessionKey2.memberId(), 1, true, CONNECTION_ID);
+                shareSessionKey2.memberId(), 1, true, "id-2");
         assertInstanceOf(ShareSessionContext.class, context4);
         assertTrue(((ShareSessionContext) context4).isSubsequent());
 
@@ -1116,7 +1263,7 @@ public class SharePartitionManagerTest {
         ShareFetchResponse resp4 = context4.updateAndGenerateResponseData(groupId, memberId2, respData4);
         assertEquals(Errors.NONE, resp4.error());
 
-        assertEquals(List.of(tp3), sharePartitionManager.cachedTopicIdPartitionsInShareSession(groupId, memberId2));
+        assertEquals(List.of(tp3), cachedTopicIdPartitionsInShareSession(sharePartitionManager, groupId, memberId2));
 
         // Get the final share session.
         ShareFetchContext context5 = sharePartitionManager.newContext(groupId, EMPTY_PART_LIST, EMPTY_PART_LIST,
@@ -1127,15 +1274,15 @@ public class SharePartitionManagerTest {
         ShareFetchResponse resp5 = context5.updateAndGenerateResponseData(groupId, memberId1, respData5);
         assertEquals(Errors.NONE, resp5.error());
 
-        assertFalse(sharePartitionManager.cachedTopicIdPartitionsInShareSession(groupId, memberId1).isEmpty());
+        assertFalse(cachedTopicIdPartitionsInShareSession(sharePartitionManager, groupId, memberId1).isEmpty());
 
         // Close the first session.
-        sharePartitionManager.releaseSession(groupId, memberId1);
-        assertTrue(sharePartitionManager.cachedTopicIdPartitionsInShareSession(groupId, memberId1).isEmpty());
+        sharePartitionManager.releaseSession(groupId, memberId1, CONNECTION_ID);
+        assertTrue(cachedTopicIdPartitionsInShareSession(sharePartitionManager, groupId, memberId1).isEmpty());
 
         // Continue the second share session .
         ShareFetchContext context6 = sharePartitionManager.newContext(groupId, EMPTY_PART_LIST, List.of(tp3),
-                shareSessionKey2.memberId(), 2, true, CONNECTION_ID);
+                shareSessionKey2.memberId(), 2, true, "id-2");
         assertInstanceOf(ShareSessionContext.class, context6);
         assertTrue(((ShareSessionContext) context6).isSubsequent());
 
@@ -1143,7 +1290,7 @@ public class SharePartitionManagerTest {
         ShareFetchResponse resp6 = context6.updateAndGenerateResponseData(groupId, memberId2, respData6);
         assertEquals(Errors.NONE, resp6.error());
 
-        assertEquals(EMPTY_PART_LIST, sharePartitionManager.cachedTopicIdPartitionsInShareSession(groupId, memberId2));
+        assertEquals(EMPTY_PART_LIST, cachedTopicIdPartitionsInShareSession(sharePartitionManager, groupId, memberId2));
     }
 
     @Test
@@ -1208,18 +1355,18 @@ public class SharePartitionManagerTest {
         doAnswer(invocation -> buildLogReadResult(topicIdPartitions)).when(mockReplicaManager).readFromLog(any(), any(), any(ReplicaQuota.class), anyBoolean());
 
         CompletableFuture<Map<TopicIdPartition, PartitionData>> future = sharePartitionManager.fetchMessages(
-            groupId, memberId1.toString(), FETCH_PARAMS, BATCH_OPTIMIZED, 1, MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
+            groupId, memberId1.toString(), FETCH_PARAMS, BATCH_OPTIMIZED, MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         assertTrue(future.isDone());
         Mockito.verify(mockReplicaManager, times(1)).readFromLog(
             any(), any(), any(ReplicaQuota.class), anyBoolean());
 
-        future = sharePartitionManager.fetchMessages(groupId, memberId1.toString(), FETCH_PARAMS, BATCH_OPTIMIZED, 3,
+        future = sharePartitionManager.fetchMessages(groupId, memberId1.toString(), FETCH_PARAMS, BATCH_OPTIMIZED,
             MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         assertTrue(future.isDone());
         Mockito.verify(mockReplicaManager, times(2)).readFromLog(
             any(), any(), any(ReplicaQuota.class), anyBoolean());
 
-        future = sharePartitionManager.fetchMessages(groupId, memberId1.toString(), FETCH_PARAMS, BATCH_OPTIMIZED, 10,
+        future = sharePartitionManager.fetchMessages(groupId, memberId1.toString(), FETCH_PARAMS, BATCH_OPTIMIZED,
             MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         assertTrue(future.isDone());
         Mockito.verify(mockReplicaManager, times(3)).readFromLog(
@@ -1263,7 +1410,7 @@ public class SharePartitionManagerTest {
             .build();
 
         CompletableFuture<Map<TopicIdPartition, ShareFetchResponseData.PartitionData>> future =
-            sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+            sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED,
                 MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         Mockito.verify(mockReplicaManager, times(0)).readFromLog(
             any(), any(), any(ReplicaQuota.class), anyBoolean());
@@ -1302,7 +1449,7 @@ public class SharePartitionManagerTest {
 
         doAnswer(invocation -> buildLogReadResult(topicIdPartitions)).when(mockReplicaManager).readFromLog(any(), any(), any(ReplicaQuota.class), anyBoolean());
 
-        sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+        sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED,
             MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         // Since the nextFetchOffset does not point to endOffset + 1, i.e. some of the records in the cachedState are AVAILABLE,
         // even though the maxInFlightMessages limit is exceeded, replicaManager.readFromLog should be called
@@ -1350,8 +1497,7 @@ public class SharePartitionManagerTest {
 
         ShareSessionCache cache = mock(ShareSessionCache.class);
         ShareSession shareSession = mock(ShareSession.class);
-        when(cache.get(new ShareSessionKey(groupId, memberId))).thenReturn(shareSession);
-        when(cache.remove(new ShareSessionKey(groupId, memberId))).thenReturn(shareSession);
+        when(cache.removeIfConnectionMatches(new ShareSessionKey(groupId, memberId), CONNECTION_ID)).thenReturn(shareSession);
 
         ImplicitLinkedHashCollection<CachedSharePartition> partitionMap = new ImplicitLinkedHashCollection<>(3);
         partitionMap.add(new CachedSharePartition(tp1));
@@ -1370,7 +1516,7 @@ public class SharePartitionManagerTest {
             .build();
 
         CompletableFuture<Map<TopicIdPartition, ShareAcknowledgeResponseData.PartitionData>> resultFuture =
-                sharePartitionManager.releaseSession(groupId, memberId);
+                sharePartitionManager.releaseSession(groupId, memberId, CONNECTION_ID);
         Map<TopicIdPartition, ShareAcknowledgeResponseData.PartitionData> result = resultFuture.join();
         assertEquals(3, result.size());
         assertTrue(result.containsKey(tp1));
@@ -1402,7 +1548,7 @@ public class SharePartitionManagerTest {
 
         ShareSessionCache cache = mock(ShareSessionCache.class);
         ShareSession shareSession = mock(ShareSession.class);
-        when(cache.get(new ShareSessionKey(groupId, memberId))).thenReturn(shareSession);
+        when(cache.removeIfConnectionMatches(new ShareSessionKey(groupId, memberId), CONNECTION_ID)).thenReturn(shareSession);
 
         ImplicitLinkedHashCollection<CachedSharePartition> partitionMap = new ImplicitLinkedHashCollection<>(3);
         partitionMap.add(new CachedSharePartition(tp1));
@@ -1414,7 +1560,7 @@ public class SharePartitionManagerTest {
 
         // Calling releaseSession with incorrect groupId.
         CompletableFuture<Map<TopicIdPartition, ShareAcknowledgeResponseData.PartitionData>> resultFuture =
-                sharePartitionManager.releaseSession("grp-2", memberId);
+                sharePartitionManager.releaseSession("grp-2", memberId, CONNECTION_ID);
         assertTrue(resultFuture.isDone());
         assertTrue(resultFuture.isCompletedExceptionally());
         Throwable exception = assertThrows(ExecutionException.class, resultFuture::get);
@@ -1431,7 +1577,7 @@ public class SharePartitionManagerTest {
         ShareSessionCache cache = mock(ShareSessionCache.class);
         ShareSession shareSession = mock(ShareSession.class);
         // Member with random Uuid so that it does not match the memberId.
-        when(cache.get(new ShareSessionKey(groupId, Uuid.randomUuid().toString()))).thenReturn(shareSession);
+        when(cache.removeIfConnectionMatches(new ShareSessionKey(groupId, Uuid.randomUuid().toString()), CONNECTION_ID)).thenReturn(shareSession);
 
         ImplicitLinkedHashCollection<CachedSharePartition> partitionMap = new ImplicitLinkedHashCollection<>(3);
         partitionMap.add(new CachedSharePartition(tp1));
@@ -1442,7 +1588,7 @@ public class SharePartitionManagerTest {
             .build();
 
         CompletableFuture<Map<TopicIdPartition, ShareAcknowledgeResponseData.PartitionData>> resultFuture =
-                sharePartitionManager.releaseSession(groupId, memberId);
+                sharePartitionManager.releaseSession(groupId, memberId, CONNECTION_ID);
         assertTrue(resultFuture.isDone());
         assertTrue(resultFuture.isCompletedExceptionally());
         Throwable exception = assertThrows(ExecutionException.class, resultFuture::get);
@@ -1456,8 +1602,7 @@ public class SharePartitionManagerTest {
 
         ShareSessionCache cache = mock(ShareSessionCache.class);
         ShareSession shareSession = mock(ShareSession.class);
-        when(cache.get(new ShareSessionKey(groupId, memberId))).thenReturn(shareSession);
-        when(cache.remove(new ShareSessionKey(groupId, memberId))).thenReturn(shareSession);
+        when(cache.removeIfConnectionMatches(new ShareSessionKey(groupId, memberId), CONNECTION_ID)).thenReturn(shareSession);
         when(shareSession.partitionMap()).thenReturn(new ImplicitLinkedHashCollection<>());
 
         sharePartitionManager = SharePartitionManagerBuilder.builder()
@@ -1466,7 +1611,7 @@ public class SharePartitionManagerTest {
 
         // Empty list of TopicIdPartitions to releaseSession. This should return an empty map.
         CompletableFuture<Map<TopicIdPartition, ShareAcknowledgeResponseData.PartitionData>> resultFuture =
-                sharePartitionManager.releaseSession(groupId, memberId);
+                sharePartitionManager.releaseSession(groupId, memberId, CONNECTION_ID);
         Map<TopicIdPartition, ShareAcknowledgeResponseData.PartitionData> result = resultFuture.join();
         assertEquals(0, result.size());
     }
@@ -1477,19 +1622,16 @@ public class SharePartitionManagerTest {
         String memberId = Uuid.randomUuid().toString();
 
         ShareSessionCache cache = mock(ShareSessionCache.class);
-        // Null share session in get response so empty topic partitions should be returned.
-        when(cache.get(new ShareSessionKey(groupId, memberId))).thenReturn(null);
-        // Make the response not null for remove so can further check for the return value from topic partitions.
-        when(cache.remove(new ShareSessionKey(groupId, memberId))).thenReturn(mock(ShareSession.class));
+        when(cache.removeIfConnectionMatches(new ShareSessionKey(groupId, memberId), CONNECTION_ID)).thenReturn(null);
 
         sharePartitionManager = SharePartitionManagerBuilder.builder()
             .withCache(cache)
             .build();
 
         CompletableFuture<Map<TopicIdPartition, ShareAcknowledgeResponseData.PartitionData>> resultFuture =
-            sharePartitionManager.releaseSession(groupId, memberId);
-        Map<TopicIdPartition, ShareAcknowledgeResponseData.PartitionData> result = resultFuture.join();
-        assertEquals(0, result.size());
+            sharePartitionManager.releaseSession(groupId, memberId, CONNECTION_ID);
+        CompletionException exception = assertThrows(CompletionException.class, resultFuture::join);
+        assertInstanceOf(ShareSessionNotFoundException.class, exception.getCause());
     }
 
     @Test
@@ -1993,7 +2135,7 @@ public class SharePartitionManagerTest {
 
         ShareSessionCache cache = mock(ShareSessionCache.class);
         ShareSession shareSession = mock(ShareSession.class);
-        when(cache.remove(new ShareSessionKey(groupId, memberId))).thenReturn(shareSession);
+        when(cache.removeIfConnectionMatches(new ShareSessionKey(groupId, memberId), CONNECTION_ID)).thenReturn(shareSession);
 
         // mocked share partitions sp1 and sp2 can be acquired once there is a release acquired records on session close request for it.
         doAnswer(invocation -> {
@@ -2062,12 +2204,15 @@ public class SharePartitionManagerTest {
         assertEquals(2, delayedShareFetchPurgatory.watched());
 
         // The share session for this share group member returns tp1 and tp3, tp1 is common in both the delayed fetch request and the share session.
-        when(sharePartitionManager.cachedTopicIdPartitionsInShareSession(groupId, memberId)).thenReturn(List.of(tp1, tp3));
+        ImplicitLinkedHashCollection<CachedSharePartition> partitionMap = new ImplicitLinkedHashCollection<>(2);
+        partitionMap.add(new CachedSharePartition(tp1));
+        partitionMap.add(new CachedSharePartition(tp3));
+        when(shareSession.partitionMap()).thenReturn(partitionMap);
 
         doAnswer(invocation -> buildLogReadResult(Map.of(tp1, new LogOffsetMetadata(0, 1, 0)))).when(mockReplicaManager).readFromLog(any(), any(), any(ReplicaQuota.class), anyBoolean());
         when(sp1.acquire(anyString(), any(), anyInt(), anyInt(), anyLong(), any(), any())).thenReturn(new ShareAcquiredRecords(EMPTY_ACQUIRED_RECORDS, 0));
         // Release acquired records on session close request for tp1 and tp3.
-        sharePartitionManager.releaseSession(groupId, memberId);
+        sharePartitionManager.releaseSession(groupId, memberId, CONNECTION_ID);
 
         // Since sp1's request to release acquired records on session close is completed, the delayedShareFetchPurgatory
         // should have 1 watched key corresponding to sp2.
@@ -2096,7 +2241,7 @@ public class SharePartitionManagerTest {
 
         ShareSessionCache cache = mock(ShareSessionCache.class);
         ShareSession shareSession = mock(ShareSession.class);
-        when(cache.remove(new ShareSessionKey(groupId, memberId))).thenReturn(shareSession);
+        when(cache.removeIfConnectionMatches(new ShareSessionKey(groupId, memberId), CONNECTION_ID)).thenReturn(shareSession);
 
         // mocked share partitions sp1, sp2 and sp3 can be acquired once there is a release acquired records on session close for it.
         doAnswer(invocation -> {
@@ -2170,10 +2315,12 @@ public class SharePartitionManagerTest {
 
         // The share session for this share group member returns tp1 and tp3. No topic partition is common in
         // both the delayed fetch request and the share session.
-        when(sharePartitionManager.cachedTopicIdPartitionsInShareSession(groupId, memberId)).thenReturn(List.of(tp3));
+        ImplicitLinkedHashCollection<CachedSharePartition> partitionMap = new ImplicitLinkedHashCollection<>(1);
+        partitionMap.add(new CachedSharePartition(tp3));
+        when(shareSession.partitionMap()).thenReturn(partitionMap);
 
         // Release acquired records on session close for sp3.
-        sharePartitionManager.releaseSession(groupId, memberId);
+        sharePartitionManager.releaseSession(groupId, memberId, CONNECTION_ID);
 
         // Since neither sp1 and sp2 are a part of the release acquired records request on session close, the
         // delayedShareFetchPurgatory should have 2 watched keys.
@@ -2221,7 +2368,7 @@ public class SharePartitionManagerTest {
             .build();
 
         CompletableFuture<Map<TopicIdPartition, ShareFetchResponseData.PartitionData>> future =
-            sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+            sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED,
                 MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         // Verify that the fetch request is completed.
         TestUtils.waitForCondition(
@@ -2291,7 +2438,7 @@ public class SharePartitionManagerTest {
             .build();
 
         CompletableFuture<Map<TopicIdPartition, ShareFetchResponseData.PartitionData>> future =
-            sharePartitionManager.fetchMessages(groupId, Uuid.randomUuid().toString(), FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+            sharePartitionManager.fetchMessages(groupId, Uuid.randomUuid().toString(), FETCH_PARAMS, BATCH_OPTIMIZED,
                 MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         // Verify that the fetch request is completed.
         TestUtils.waitForCondition(
@@ -2353,15 +2500,15 @@ public class SharePartitionManagerTest {
 
         // Send 3 requests for share fetch for same share partition.
         CompletableFuture<Map<TopicIdPartition, ShareFetchResponseData.PartitionData>> future1 =
-            sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+            sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED,
                 MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
 
         CompletableFuture<Map<TopicIdPartition, ShareFetchResponseData.PartitionData>> future2 =
-            sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+            sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED,
                 MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
 
         CompletableFuture<Map<TopicIdPartition, ShareFetchResponseData.PartitionData>> future3 =
-            sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+            sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED,
                 MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
 
         Mockito.verify(sp0, times(3)).maybeInitialize();
@@ -2420,7 +2567,7 @@ public class SharePartitionManagerTest {
         // Return LeaderNotAvailableException to simulate initialization failure.
         when(sp0.maybeInitialize()).thenReturn(CompletableFuture.failedFuture(new LeaderNotAvailableException("Leader not available")));
         CompletableFuture<Map<TopicIdPartition, ShareFetchResponseData.PartitionData>> future =
-            sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+            sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED,
                 MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         TestUtils.waitForCondition(
             future::isDone,
@@ -2436,7 +2583,7 @@ public class SharePartitionManagerTest {
 
         // Return IllegalStateException to simulate initialization failure.
         when(sp0.maybeInitialize()).thenReturn(CompletableFuture.failedFuture(new IllegalStateException("Illegal state")));
-        future = sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+        future = sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED,
             MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         TestUtils.waitForCondition(
             future::isDone,
@@ -2450,7 +2597,7 @@ public class SharePartitionManagerTest {
         partitionCache.put(new SharePartitionKey(groupId, tp0), sp0);
         // Return CoordinatorNotAvailableException to simulate initialization failure.
         when(sp0.maybeInitialize()).thenReturn(CompletableFuture.failedFuture(new CoordinatorNotAvailableException("Coordinator not available")));
-        future = sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+        future = sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED,
             MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         TestUtils.waitForCondition(
             future::isDone,
@@ -2464,7 +2611,7 @@ public class SharePartitionManagerTest {
         partitionCache.put(new SharePartitionKey(groupId, tp0), sp0);
         // Return InvalidRequestException to simulate initialization failure.
         when(sp0.maybeInitialize()).thenReturn(CompletableFuture.failedFuture(new InvalidRequestException("Invalid request")));
-        future = sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+        future = sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED,
             MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         TestUtils.waitForCondition(
             future::isDone,
@@ -2478,7 +2625,7 @@ public class SharePartitionManagerTest {
         partitionCache.put(new SharePartitionKey(groupId, tp0), sp0);
         // Return FencedStateEpochException to simulate initialization failure.
         when(sp0.maybeInitialize()).thenReturn(CompletableFuture.failedFuture(new FencedStateEpochException("Fenced state epoch")));
-        future = sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+        future = sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED,
             MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         TestUtils.waitForCondition(
             future::isDone,
@@ -2492,7 +2639,7 @@ public class SharePartitionManagerTest {
         partitionCache.put(new SharePartitionKey(groupId, tp0), sp0);
         // Return NotLeaderOrFollowerException to simulate initialization failure.
         when(sp0.maybeInitialize()).thenReturn(CompletableFuture.failedFuture(new NotLeaderOrFollowerException("Not leader or follower")));
-        future = sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+        future = sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED,
             MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         TestUtils.waitForCondition(
             future::isDone,
@@ -2506,7 +2653,7 @@ public class SharePartitionManagerTest {
         partitionCache.put(new SharePartitionKey(groupId, tp0), sp0);
         // Return RuntimeException to simulate initialization failure.
         when(sp0.maybeInitialize()).thenReturn(CompletableFuture.failedFuture(new RuntimeException("Runtime exception")));
-        future = sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+        future = sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED,
             MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         TestUtils.waitForCondition(
             future::isDone,
@@ -2541,7 +2688,7 @@ public class SharePartitionManagerTest {
             .build();
 
         CompletableFuture<Map<TopicIdPartition, ShareFetchResponseData.PartitionData>> future =
-            sharePartitionManager.fetchMessages(groupId, Uuid.randomUuid().toString(), FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+            sharePartitionManager.fetchMessages(groupId, Uuid.randomUuid().toString(), FETCH_PARAMS, BATCH_OPTIMIZED,
                 MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         TestUtils.waitForCondition(
             future::isDone,
@@ -2582,7 +2729,7 @@ public class SharePartitionManagerTest {
 
         // Validate when exception is thrown.
         CompletableFuture<Map<TopicIdPartition, ShareFetchResponseData.PartitionData>> future =
-            sharePartitionManager.fetchMessages(groupId, Uuid.randomUuid().toString(), FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+            sharePartitionManager.fetchMessages(groupId, Uuid.randomUuid().toString(), FETCH_PARAMS, BATCH_OPTIMIZED,
                 MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         TestUtils.waitForCondition(
             future::isDone,
@@ -2592,7 +2739,7 @@ public class SharePartitionManagerTest {
         assertTrue(partitionCache.isEmpty());
 
         // Validate when partition is not leader.
-        future = sharePartitionManager.fetchMessages(groupId, Uuid.randomUuid().toString(), FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+        future = sharePartitionManager.fetchMessages(groupId, Uuid.randomUuid().toString(), FETCH_PARAMS, BATCH_OPTIMIZED,
             MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         TestUtils.waitForCondition(
             future::isDone,
@@ -2660,7 +2807,7 @@ public class SharePartitionManagerTest {
 
         // Validate when exception is thrown.
         CompletableFuture<Map<TopicIdPartition, ShareFetchResponseData.PartitionData>> future =
-            sharePartitionManager.fetchMessages(groupId, Uuid.randomUuid().toString(), FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+            sharePartitionManager.fetchMessages(groupId, Uuid.randomUuid().toString(), FETCH_PARAMS, BATCH_OPTIMIZED,
                 MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         assertTrue(future.isDone());
         assertFalse(future.isCompletedExceptionally());
@@ -2718,7 +2865,7 @@ public class SharePartitionManagerTest {
             .build();
 
         CompletableFuture<Map<TopicIdPartition, ShareFetchResponseData.PartitionData>> future =
-            sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+            sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED,
                 MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         validateShareFetchFutureException(future, tp0, Errors.UNKNOWN_SERVER_ERROR, "Exception");
         // Verify that the share partition is still in the cache on exception.
@@ -2727,7 +2874,7 @@ public class SharePartitionManagerTest {
         // Throw NotLeaderOrFollowerException from replica manager fetch which should evict instance from the cache.
         doThrow(new NotLeaderOrFollowerException("Leader exception")).when(mockReplicaManager).readFromLog(any(), any(), any(ReplicaQuota.class), anyBoolean());
 
-        future = sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+        future = sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED,
             MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         validateShareFetchFutureException(future, tp0, Errors.NOT_LEADER_OR_FOLLOWER, "Leader exception");
         assertTrue(partitionCache.isEmpty());
@@ -2780,7 +2927,7 @@ public class SharePartitionManagerTest {
             .build();
 
         CompletableFuture<Map<TopicIdPartition, ShareFetchResponseData.PartitionData>> future =
-            sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+            sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED,
                 MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         validateShareFetchFutureException(future, tp0, Errors.FENCED_STATE_EPOCH, "Fenced exception");
         // Verify that tp1 is still in the cache on exception.
@@ -2795,7 +2942,7 @@ public class SharePartitionManagerTest {
         // Throw FencedStateEpochException from replica manager fetch which should evict instance from the cache.
         doThrow(new FencedStateEpochException("Fenced exception again")).when(mockReplicaManager).readFromLog(any(), any(), any(ReplicaQuota.class), anyBoolean());
 
-        future = sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+        future = sharePartitionManager.fetchMessages(groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED,
             MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         validateShareFetchFutureException(future, List.of(tp0, tp1), Errors.FENCED_STATE_EPOCH, "Fenced exception again");
         assertTrue(partitionCache.isEmpty());
@@ -2828,7 +2975,7 @@ public class SharePartitionManagerTest {
             .build();
 
         CompletableFuture<Map<TopicIdPartition, PartitionData>> future = sharePartitionManager.fetchMessages(
-            groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED, 0, MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
+            groupId, memberId, FETCH_PARAMS, BATCH_OPTIMIZED, MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         assertTrue(future.isDone());
         // Validate that the listener is registered.
         verify(mockReplicaManager, times(2)).maybeAddListener(any(), any());
@@ -2881,59 +3028,24 @@ public class SharePartitionManagerTest {
     }
 
     @Test
-    public void testFetchMessagesRotatePartitions() {
+    public void testFetchMessagesPreservesPartitionOrder() {
         String groupId = "grp";
         Uuid memberId1 = Uuid.randomUuid();
         TopicIdPartition tp0 = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0));
         TopicIdPartition tp1 = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 1));
         TopicIdPartition tp2 = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("bar", 0));
         TopicIdPartition tp3 = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("bar", 1));
-        TopicIdPartition tp4 = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 2));
-        TopicIdPartition tp5 = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("bar", 2));
-        TopicIdPartition tp6 = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 3));
-        List<TopicIdPartition> topicIdPartitions = List.of(tp0, tp1, tp2, tp3, tp4, tp5, tp6);
+        List<TopicIdPartition> topicIdPartitions = List.of(tp0, tp1, tp2, tp3);
 
         sharePartitionManager = Mockito.spy(SharePartitionManagerBuilder.builder().withBrokerTopicStats(brokerTopicStats).build());
         // Capture the arguments passed to processShareFetch.
         ArgumentCaptor<ShareFetch> captor = ArgumentCaptor.forClass(ShareFetch.class);
 
-        sharePartitionManager.fetchMessages(groupId, memberId1.toString(), FETCH_PARAMS, BATCH_OPTIMIZED, 0,
+        // The partitions are fetched in the order of the share session.
+        sharePartitionManager.fetchMessages(groupId, memberId1.toString(), FETCH_PARAMS, BATCH_OPTIMIZED,
             MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
         verify(sharePartitionManager, times(1)).processShareFetch(captor.capture());
-        // Verify the partitions rotation, no rotation.
-        ShareFetch resultShareFetch = captor.getValue();
-        validateRotatedListEquals(resultShareFetch.topicIdPartitions(), topicIdPartitions, 0);
-
-        // Single rotation.
-        sharePartitionManager.fetchMessages(groupId, memberId1.toString(), FETCH_PARAMS, BATCH_OPTIMIZED, 1,
-            MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
-        verify(sharePartitionManager, times(2)).processShareFetch(captor.capture());
-        // Verify the partitions rotation, rotate by 1.
-        resultShareFetch = captor.getValue();
-        validateRotatedListEquals(topicIdPartitions, resultShareFetch.topicIdPartitions(), 1);
-
-        // Rotation by 3, less that the number of partitions.
-        sharePartitionManager.fetchMessages(groupId, memberId1.toString(), FETCH_PARAMS, BATCH_OPTIMIZED, 3,
-            MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
-        verify(sharePartitionManager, times(3)).processShareFetch(captor.capture());
-        // Verify the partitions rotation, rotate by 3.
-        resultShareFetch = captor.getValue();
-        validateRotatedListEquals(topicIdPartitions, resultShareFetch.topicIdPartitions(), 3);
-
-        // Rotation by 12, more than the number of partitions.
-        sharePartitionManager.fetchMessages(groupId, memberId1.toString(), FETCH_PARAMS, BATCH_OPTIMIZED, 12,
-            MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
-        verify(sharePartitionManager, times(4)).processShareFetch(captor.capture());
-        // Verify the partitions rotation, rotate by 5 (12 % 7).
-        resultShareFetch = captor.getValue();
-        validateRotatedListEquals(topicIdPartitions, resultShareFetch.topicIdPartitions(), 5);
-        // Rotation by Integer.MAX_VALUE, boundary test.
-        sharePartitionManager.fetchMessages(groupId, memberId1.toString(), FETCH_PARAMS, BATCH_OPTIMIZED, Integer.MAX_VALUE,
-            MAX_FETCH_RECORDS, BATCH_SIZE, topicIdPartitions);
-        verify(sharePartitionManager, times(5)).processShareFetch(captor.capture());
-        // Verify the partitions rotation, rotate by 1 (2147483647 % 7).
-        resultShareFetch = captor.getValue();
-        validateRotatedListEquals(topicIdPartitions, resultShareFetch.topicIdPartitions(), 1);
+        assertEquals(topicIdPartitions, captor.getValue().topicIdPartitions());
     }
 
     @Test
@@ -3056,6 +3168,151 @@ public class SharePartitionManagerTest {
         Mockito.verify(sp0, times(1)).markFenced();
         Mockito.verify(sp1, times(1)).markFenced();
         Mockito.verify(mockReplicaManager, times(2)).removeListener(any(), any());
+    }
+
+    @Test
+    public void testShareGroupListenerReleasesAcquiredRecordsOnGenuineMemberLeave() {
+        String groupId = "grp";
+        TopicIdPartition tp0 = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0));
+        String memberId = Uuid.randomUuid().toString();
+
+        SharePartition sp0 = mock(SharePartition.class);
+        when(sp0.releaseAcquiredRecords(memberId)).thenReturn(CompletableFuture.completedFuture(null));
+
+        ImplicitLinkedHashCollection<CachedSharePartition> partitionMap = new ImplicitLinkedHashCollection<>();
+        partitionMap.add(new CachedSharePartition(tp0, false));
+
+        ShareSessionCache cache = new ShareSessionCache(10);
+        cache.maybeCreateSession(groupId, memberId, partitionMap, CONNECTION_ID);
+
+        SharePartitionCache partitionCache = new SharePartitionCache();
+        partitionCache.computeIfAbsent(new SharePartitionKey(groupId, tp0), k -> sp0);
+
+        sharePartitionManager = SharePartitionManagerBuilder.builder()
+            .withCache(cache)
+            .withPartitionCache(partitionCache)
+            .withReplicaManager(mockReplicaManager)
+            .build();
+
+        assertEquals(1, cache.size());
+
+        // Simulate a genuine disconnect (the member never reconnected): its acquired records must be released.
+        cache.connectionDisconnectListener().onDisconnect(CONNECTION_ID);
+
+        assertEquals(0, cache.size());
+        Mockito.verify(sp0, times(1)).releaseAcquiredRecords(memberId);
+    }
+
+    @Test
+    public void testShareGroupListenerSkipsReleaseWhenSessionAlreadyReplacedByReconnect() {
+        String groupId = "grp";
+        TopicIdPartition tp0 = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0));
+        String memberId = Uuid.randomUuid().toString();
+
+        SharePartition sp0 = mock(SharePartition.class);
+        when(sp0.releaseAcquiredRecords(memberId)).thenReturn(CompletableFuture.completedFuture(null));
+
+        ImplicitLinkedHashCollection<CachedSharePartition> partitionMap = new ImplicitLinkedHashCollection<>();
+        partitionMap.add(new CachedSharePartition(tp0, false));
+
+        ShareSessionCache cache = new ShareSessionCache(10);
+        cache.maybeCreateSession(groupId, memberId, partitionMap, CONNECTION_ID);
+
+        SharePartitionCache partitionCache = new SharePartitionCache();
+        partitionCache.computeIfAbsent(new SharePartitionKey(groupId, tp0), k -> sp0);
+
+        sharePartitionManager = SharePartitionManagerBuilder.builder()
+            .withCache(cache)
+            .withPartitionCache(partitionCache)
+            .withReplicaManager(mockReplicaManager)
+            .build();
+
+        // Simulate the member reconnecting on a new connection before the broker processes the old
+        // connection's disconnect (e.g. disconnect detection lagged behind the reconnect).
+        ImplicitLinkedHashCollection<CachedSharePartition> newPartitionMap = new ImplicitLinkedHashCollection<>();
+        newPartitionMap.add(new CachedSharePartition(tp0, false));
+        cache.remove(new ShareSessionKey(groupId, memberId));
+        cache.maybeCreateSession(groupId, memberId, newPartitionMap, "new-connection");
+
+        // The disconnect notification for the OLD connection now arrives.
+        cache.connectionDisconnectListener().onDisconnect(CONNECTION_ID);
+
+        // The reconnected member's session and acquired records must be left untouched.
+        assertEquals(1, cache.size());
+        assertNotNull(cache.get(new ShareSessionKey(groupId, memberId)));
+        Mockito.verify(sp0, times(0)).releaseAcquiredRecords(memberId);
+    }
+
+    @Test
+    public void testMemberLeaveRacingWithReconnectDoesNotEvictOrReleaseNewSession() {
+        String groupId = "grp";
+        TopicIdPartition tp0 = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("foo", 0));
+        String memberId = Uuid.randomUuid().toString();
+        ShareSessionKey key = new ShareSessionKey(groupId, memberId);
+
+        SharePartition sp0 = mock(SharePartition.class);
+        when(sp0.releaseAcquiredRecords(memberId)).thenReturn(CompletableFuture.completedFuture(null));
+        SharePartitionCache partitionCache = new SharePartitionCache();
+        partitionCache.computeIfAbsent(new SharePartitionKey(groupId, tp0), k -> sp0);
+
+        // Capture the listener which the share partition manager registers with the cache.
+        AtomicReference<ShareGroupListener> registeredListener = new AtomicReference<>();
+        ShareSessionCache cache = new ShareSessionCache(10) {
+            @Override
+            public synchronized void registerShareGroupListener(ShareGroupListener shareGroupListener) {
+                registeredListener.set(shareGroupListener);
+                super.registerShareGroupListener(shareGroupListener);
+            }
+        };
+        sharePartitionManager = SharePartitionManagerBuilder.builder()
+            .withCache(cache)
+            .withPartitionCache(partitionCache)
+            .withReplicaManager(mockReplicaManager)
+            .build();
+        ShareGroupListener managerListener = registeredListener.get();
+        assertNotNull(managerListener);
+
+        // Establish the share session on the old connection.
+        sharePartitionManager.newContext(groupId, List.of(tp0), EMPTY_PART_LIST, memberId, ShareRequestMetadata.INITIAL_EPOCH, false, CONNECTION_ID);
+        assertEquals(CONNECTION_ID, cache.get(key).connectionId());
+
+        // The cache notifies the listener of a member leave outside its lock. Register a listener which reconnects
+        // the member on a new connection within that window, before delegating to the manager's listener, to
+        // reproduce the race between the handling of the disconnect and the reconnect of the member.
+        AtomicInteger memberLeaveNotifications = new AtomicInteger();
+        cache.registerShareGroupListener(new ShareGroupListener() {
+            @Override
+            public void onMemberLeave(String leaveGroupId, String leaveMemberId, String connectionId) {
+                memberLeaveNotifications.incrementAndGet();
+                sharePartitionManager.newContext(groupId, List.of(tp0), EMPTY_PART_LIST, memberId, ShareRequestMetadata.INITIAL_EPOCH, false, "conn-new");
+                managerListener.onMemberLeave(leaveGroupId, leaveMemberId, connectionId);
+            }
+
+            @Override
+            public void onGroupEmpty(String emptyGroupId) {
+                managerListener.onGroupEmpty(emptyGroupId);
+            }
+        });
+
+        // The disconnect of the old connection is processed.
+        cache.connectionDisconnectListener().onDisconnect(CONNECTION_ID);
+
+        // The session established by the reconnect must survive both the manager's listener and the cache's
+        // trailing removal, the member must still be counted and its acquired records must not be released.
+        assertEquals(1, memberLeaveNotifications.get());
+        assertEquals(1, cache.size());
+        assertEquals(1, cache.numMembers(groupId));
+        assertEquals("conn-new", cache.get(key).connectionId());
+        verify(sp0, times(0)).releaseAcquiredRecords(memberId);
+
+        // The new connection continues to use the session, and a genuine disconnect of the new connection
+        // releases the session and the acquired records.
+        assertDoesNotThrow(() -> sharePartitionManager.newContext(groupId, EMPTY_PART_LIST, EMPTY_PART_LIST, memberId, 1, false, "conn-new"));
+        cache.registerShareGroupListener(managerListener);
+        cache.connectionDisconnectListener().onDisconnect("conn-new");
+        assertEquals(0, cache.size());
+        assertNull(cache.numMembers(groupId));
+        verify(sp0, times(1)).releaseAcquiredRecords(memberId);
     }
 
     @Test
@@ -3261,13 +3518,34 @@ public class SharePartitionManagerTest {
     }
 
     static Seq<Tuple2<TopicIdPartition, LogReadResult>> buildLogReadResult(List<TopicIdPartition> topicIdPartitions) {
-        return buildLogReadResult(topicIdPartitions, MemoryRecords.withRecords(
-            Compression.NONE, new SimpleRecord("test-key".getBytes(), "test-value".getBytes())));
+        return buildLogReadResult(topicIdPartitions, defaultTestRecords());
     }
 
     static Seq<Tuple2<TopicIdPartition, LogReadResult>> buildLogReadResult(Map<TopicIdPartition, LogOffsetMetadata> fetchOffsetMetadata) {
-        return buildLogReadResult(fetchOffsetMetadata, MemoryRecords.withRecords(
-            Compression.NONE, new SimpleRecord("test-key".getBytes(), "test-value".getBytes())));
+        return buildLogReadResult(fetchOffsetMetadata, defaultTestRecords());
+    }
+
+    /**
+     * Returns the topic-partitions cached in the share session of the member, in the order the session holds them,
+     * or an empty list when the member has no share session.
+     */
+    private static List<TopicIdPartition> cachedTopicIdPartitionsInShareSession(
+        SharePartitionManager sharePartitionManager,
+        String groupId,
+        String memberId
+    ) {
+        ShareSession shareSession = sharePartitionManager.shareSessionCache().get(new ShareSessionKey(groupId, memberId));
+        if (shareSession == null) {
+            return List.of();
+        }
+        List<TopicIdPartition> topicIdPartitions = new ArrayList<>();
+        shareSession.partitionMap().forEach(cachedSharePartition -> topicIdPartitions.add(
+            new TopicIdPartition(cachedSharePartition.topicId(), new TopicPartition(cachedSharePartition.topic(), cachedSharePartition.partition()))));
+        return topicIdPartitions;
+    }
+
+    private static MemoryRecords defaultTestRecords() {
+        return MemoryRecords.withRecords(Compression.NONE, new SimpleRecord("test-key".getBytes(), "test-value".getBytes()));
     }
 
     static Seq<Tuple2<TopicIdPartition, LogReadResult>> buildEmptyLogReadResult(List<TopicIdPartition> topicIdPartitions) {
@@ -3325,6 +3603,26 @@ public class SharePartitionManagerTest {
         long totalShareAcknowledgementRequestCount,
         long failedShareAcknowledgementRequestCount
     ) { }
+
+    /**
+     * Builds the response data in the given fetch order, with records for the given partitions only.
+     */
+    private LinkedHashMap<TopicIdPartition, ShareFetchResponseData.PartitionData> responseData(
+        List<TopicIdPartition> fetchOrder,
+        Set<TopicIdPartition> partitionsWithRecords
+    ) {
+        LinkedHashMap<TopicIdPartition, ShareFetchResponseData.PartitionData> responseData = new LinkedHashMap<>();
+        fetchOrder.forEach(tp -> {
+            ShareFetchResponseData.PartitionData partitionData = new ShareFetchResponseData.PartitionData()
+                .setPartitionIndex(tp.partition());
+            if (partitionsWithRecords.contains(tp)) {
+                partitionData.setRecords(MemoryRecords.withRecords(Compression.NONE,
+                    new SimpleRecord("test-key".getBytes(), "test-value".getBytes())));
+            }
+            responseData.put(tp, partitionData);
+        });
+        return responseData;
+    }
 
     static class SharePartitionManagerBuilder {
         private final Persister persister = new NoOpStatePersister();

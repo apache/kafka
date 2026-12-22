@@ -21,11 +21,11 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.config.TopicConfig;
 import org.apache.kafka.common.errors.KafkaStorageException;
+import org.apache.kafka.common.network.FileReadException;
 import org.apache.kafka.common.record.internal.FileRecords;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.SimpleRecord;
-import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.server.util.MockTime;
 import org.apache.kafka.server.util.Scheduler;
 import org.apache.kafka.test.TestUtils;
@@ -64,6 +64,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -262,7 +263,7 @@ class LocalLogTest {
     @Test
     public void testLogAppend() throws IOException {
         FetchDataInfo fetchDataInfoBeforeAppend = readRecords(1);
-        assertFalse(fetchDataInfoBeforeAppend.records.records().iterator().hasNext());
+        assertFalse(TestUtils.records(fetchDataInfoBeforeAppend.records).iterator().hasNext());
 
         MOCK_TIME.sleep(1);
         List<KeyValue> keyValues = List.of(new KeyValue("abc", "ABC"), new KeyValue("de", "DE"));
@@ -270,8 +271,8 @@ class LocalLogTest {
         assertEquals(2L, log.logEndOffset());
         assertEquals(0L, log.recoveryPoint());
         FetchDataInfo fetchDataInfo = readRecords(0L);
-        assertEquals(2L, Utils.toList(fetchDataInfo.records.records()).size());
-        assertEquals(keyValues, recordsToKvs(fetchDataInfo.records.records()));
+        assertEquals(2L, TestUtils.records(fetchDataInfo.records).size());
+        assertEquals(keyValues, recordsToKvs(TestUtils.records(fetchDataInfo.records)));
     }
 
     @Test
@@ -297,6 +298,59 @@ class LocalLogTest {
         }
     }
 
+    /**
+     * A failed read that the network channel reported as such takes the log dir offline without reading the region
+     * again, which could succeed by then, for instance after a transient media error.
+     */
+    @Test
+    public void testReportedReadFailureMarksLogDirOfflineWithoutReread() throws IOException {
+        try {
+            appendRecords(kvsToRecords(List.of(new KeyValue("abc", "ABC"))), 0L);
+            FileRecords records = assertInstanceOf(FileRecords.class, readRecords(0L).records);
+            FileRecords spiedRecords = spy(records);
+            FileReadException readFailure = new FileReadException(7, new IOException("Input/output error"));
+
+            records.transferFailureHandler().onTransferFailure(spiedRecords, 0, records.sizeInBytes(), readFailure);
+
+            verify(spiedRecords, never()).readFailure(anyLong(), anyInt());
+            assertTrue(logDirFailureChannel.hasOfflineLogDir(logDir.getParent()));
+            assertThrows(KafkaStorageException.class, () -> readRecords(0L));
+        } finally {
+            log.closeQuietly();
+        }
+    }
+
+    /**
+     * A failed read that the network channel reported takes the log dir offline right away, also while a re-read after
+     * a failure that the network channel could not tell apart is running in the same log dir.
+     */
+    @Test
+    public void testReportedReadFailureIsNotDroppedByRunningReadCheck() throws IOException {
+        List<Runnable> scheduled = new ArrayList<>();
+        Scheduler scheduler = capturingScheduler(scheduled);
+        LogConfig config = new LogConfig(new Properties());
+        // Its own log dir, which is taken offline
+        File parentDir = TestUtils.tempDirectory();
+        LocalLog firstLog = createLocalLogWithActiveSegment(
+            TestUtils.randomPartitionLogDir(parentDir), config, scheduler);
+        LocalLog secondLog = createLocalLogWithActiveSegment(
+            TestUtils.randomPartitionLogDir(parentDir), config, scheduler);
+        try {
+            FileRecords first = fetchedRecords(firstLog);
+            FileRecords second = fetchedRecords(secondLog);
+            first.transferFailureHandler().onTransferFailure(first, 0, 10, new IOException("Broken pipe"));
+            assertEquals(1, scheduled.size());
+
+            second.transferFailureHandler().onTransferFailure(second, 0, 10,
+                new FileReadException(0, new IOException("Input/output error")));
+            assertTrue(logDirFailureChannel.hasOfflineLogDir(firstLog.parentDir()));
+            assertEquals(1, scheduled.size());
+        } finally {
+            firstLog.closeQuietly();
+            secondLog.closeQuietly();
+        }
+    }
+
     @Test
     public void testTransferFailureOnReadableRegionKeepsLogDirOnline() throws IOException {
         appendRecords(kvsToRecords(List.of(new KeyValue("abc", "ABC"))), 0L);
@@ -305,7 +359,7 @@ class LocalLogTest {
         records.transferFailureHandler().onTransferFailure(records, 0, records.sizeInBytes(), new IOException("Broken pipe"));
 
         assertFalse(logDirFailureChannel.hasOfflineLogDir(logDir.getParent()));
-        assertEquals(1, Utils.toList(readRecords(0L).records.records()).size());
+        assertEquals(1, TestUtils.records(readRecords(0L).records).size());
     }
 
     /**
@@ -315,11 +369,7 @@ class LocalLogTest {
     @Test
     public void testOneReadCheckAtATimePerLogDir() throws IOException {
         List<Runnable> scheduled = new ArrayList<>();
-        Scheduler scheduler = mock(Scheduler.class);
-        when(scheduler.scheduleOnce(anyString(), any(Runnable.class))).thenAnswer(invocation -> {
-            scheduled.add(invocation.getArgument(1));
-            return mock(ScheduledFuture.class);
-        });
+        Scheduler scheduler = capturingScheduler(scheduled);
         LogConfig config = new LogConfig(new Properties());
         LocalLog firstLog = createLocalLogWithActiveSegment(TestUtils.randomPartitionLogDir(tmpDir), config, scheduler);
         LocalLog secondLog = createLocalLogWithActiveSegment(TestUtils.randomPartitionLogDir(tmpDir), config, scheduler);
@@ -347,6 +397,31 @@ class LocalLogTest {
             firstLog.closeQuietly();
             secondLog.closeQuietly();
             otherDirLog.closeQuietly();
+        }
+    }
+
+    /**
+     * A check that fails, for instance because the re-read throws unexpectedly, must not stop the next failed write
+     * from being checked either.
+     */
+    @Test
+    public void testFailedReadCheckDoesNotBlockTheNextOne() throws IOException {
+        List<Runnable> scheduled = new ArrayList<>();
+        LocalLog otherLog = createLocalLogWithActiveSegment(TestUtils.randomPartitionLogDir(tmpDir),
+            new LogConfig(new Properties()), capturingScheduler(scheduled));
+        try {
+            FileRecords records = fetchedRecords(otherLog);
+            FileRecords failingRecords = spy(records);
+            IllegalStateException failure = new IllegalStateException("Unexpected");
+            doThrow(failure).when(failingRecords).readFailure(anyLong(), anyInt());
+            FileRecords.TransferFailureHandler handler = records.transferFailureHandler();
+
+            handler.onTransferFailure(failingRecords, 0, 10, new IOException("Broken pipe"));
+            assertSame(failure, assertThrows(IllegalStateException.class, () -> scheduled.get(0).run()));
+            handler.onTransferFailure(records, 0, 10, new IOException("Broken pipe"));
+            assertEquals(2, scheduled.size());
+        } finally {
+            otherLog.closeQuietly();
         }
     }
 
@@ -400,6 +475,16 @@ class LocalLogTest {
     private static FileRecords fetchedRecords(LocalLog log) throws IOException {
         log.append(0L, MemoryRecords.withRecords(0L, Compression.NONE, 0, new SimpleRecord("a".getBytes())));
         return assertInstanceOf(FileRecords.class, log.read(0L, 1024, false, log.logEndOffsetMetadata(), false).records);
+    }
+
+    // A scheduler that keeps the tasks it is given in scheduled instead of running them
+    private static Scheduler capturingScheduler(List<Runnable> scheduled) {
+        Scheduler scheduler = mock(Scheduler.class);
+        when(scheduler.scheduleOnce(anyString(), any(Runnable.class))).thenAnswer(invocation -> {
+            scheduled.add(invocation.getArgument(1));
+            return mock(ScheduledFuture.class);
+        });
+        return scheduler;
     }
 
     private static FileRecords unreadableRecords(File file, IOException readFailure) {
@@ -527,7 +612,7 @@ class LocalLogTest {
         assertEquals(0L, log.recoveryPoint());
         assertEquals(newOffset, log.logEndOffset());
         FetchDataInfo fetchDataInfo = readRecords(newOffset);
-        assertFalse(fetchDataInfo.records.records().iterator().hasNext());
+        assertFalse(TestUtils.records(fetchDataInfo.records).iterator().hasNext());
     }
 
     @Test
@@ -552,7 +637,7 @@ class LocalLogTest {
         assertEquals(0L, log.recoveryPoint());
         assertEquals(10L, log.logEndOffset());
         FetchDataInfo fetchDataInfo = readRecords(10L);
-        assertFalse(fetchDataInfo.records.records().iterator().hasNext());
+        assertFalse(TestUtils.records(fetchDataInfo.records).iterator().hasNext());
     }
 
     @Test
@@ -567,28 +652,28 @@ class LocalLogTest {
 
         // case-0: valid case, `startOffset` < `maxOffsetMetadata.offset`
         var fetchDataInfo = readRecords(3L, new LogOffsetMetadata(4L, 4L, 0));
-        assertEquals(1, Utils.toList(fetchDataInfo.records.records()).size());
+        assertEquals(1, TestUtils.records(fetchDataInfo.records).size());
         assertEquals(new LogOffsetMetadata(3, 2L, 69), fetchDataInfo.fetchOffsetMetadata);
 
         // case-1: `startOffset` == `maxOffsetMetadata.offset`
         fetchDataInfo = readRecords(4L, new LogOffsetMetadata(4L, 4L, 0));
-        assertFalse(fetchDataInfo.records.records().iterator().hasNext());
+        assertFalse(TestUtils.records(fetchDataInfo.records).iterator().hasNext());
         assertEquals(new LogOffsetMetadata(4L, 4L, 0), fetchDataInfo.fetchOffsetMetadata);
 
         // case-2: `startOffset` > `maxOffsetMetadata.offset`
         fetchDataInfo = readRecords(5L, new LogOffsetMetadata(4L, 4L, 0));
-        assertFalse(fetchDataInfo.records.records().iterator().hasNext());
+        assertFalse(TestUtils.records(fetchDataInfo.records).iterator().hasNext());
         assertEquals(new LogOffsetMetadata(5L, 4L, 69), fetchDataInfo.fetchOffsetMetadata);
 
         // case-3: `startOffset` < `maxMessageOffset.offset` but `maxMessageOffset.messageOnlyOffset` is true
         fetchDataInfo = readRecords(3L, new LogOffsetMetadata(4L, -1L, -1));
-        assertFalse(fetchDataInfo.records.records().iterator().hasNext());
+        assertFalse(TestUtils.records(fetchDataInfo.records).iterator().hasNext());
         assertEquals(new LogOffsetMetadata(3L, 2L, 69), fetchDataInfo.fetchOffsetMetadata);
 
         // case-4: `startOffset` < `maxMessageOffset.offset`, `maxMessageOffset.messageOnlyOffset` is false, but
         // `maxOffsetMetadata.segmentBaseOffset` < `startOffset.segmentBaseOffset`
         fetchDataInfo = readRecords(3L, new LogOffsetMetadata(4L, 0L, 40));
-        assertFalse(fetchDataInfo.records.records().iterator().hasNext());
+        assertFalse(TestUtils.records(fetchDataInfo.records).iterator().hasNext());
         assertEquals(new LogOffsetMetadata(3L, 2L, 69), fetchDataInfo.fetchOffsetMetadata);
     }
 
@@ -612,8 +697,8 @@ class LocalLogTest {
         assertEquals(0L, log.recoveryPoint());
         assertEquals(7L, log.logEndOffset());
         FetchDataInfo fetchDataInfo = readRecords(6L);
-        assertEquals(1, Utils.toList(fetchDataInfo.records.records()).size());
-        assertEquals(List.of(new KeyValue("", "a")), recordsToKvs(fetchDataInfo.records.records()));
+        assertEquals(1, TestUtils.records(fetchDataInfo.records).size());
+        assertEquals(List.of(new KeyValue("", "a")), recordsToKvs(TestUtils.records(fetchDataInfo.records)));
 
         // Verify that we can still append to the active segment
         SimpleRecord record = new SimpleRecord(MOCK_TIME.milliseconds(), "a".getBytes());
@@ -799,8 +884,8 @@ class LocalLogTest {
                 1L);
         assertEquals(2, log.logEndOffset(), "Expect two records in the log");
         FetchDataInfo readResult = readRecords(0L);
-        assertEquals(2L, Utils.toList(readResult.records.records()).size());
-        assertEquals(Stream.concat(keyValues1.stream(), keyValues2.stream()).toList(), recordsToKvs(readResult.records.records()));
+        assertEquals(2L, TestUtils.records(readResult.records).size());
+        assertEquals(Stream.concat(keyValues1.stream(), keyValues2.stream()).toList(), recordsToKvs(TestUtils.records(readResult.records)));
 
         // roll so that active segment is empty
         log.roll(0L);
