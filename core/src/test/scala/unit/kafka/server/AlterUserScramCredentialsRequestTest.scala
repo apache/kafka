@@ -276,7 +276,7 @@ class AlterUserScramCredentialsRequestTest extends BaseRequestTest {
     assertEquals("AlterUserScramCredentialsRequestData(" +
       "deletions=[ScramCredentialDeletion(name='" + user2 + "', mechanism=" + ScramMechanism.SCRAM_SHA_256.`type` + ")], " +
       "upsertions=[ScramCredentialUpsertion(name='" + user1 + "', mechanism=" + ScramMechanism.SCRAM_SHA_256.`type` +
-      ", iterations=4096, salt=[], saltedPassword=[])])", request1_0.toString)
+      ", iterations=4096, salt=[], saltedPassword=[])])", request1_0.toString())
     val results1_0 = sendAlterUserScramCredentialsRequest(request1_0).data.results
     assertEquals(2, results1_0.size)
     assertEquals(1, results1_0.asScala.count(_.errorCode == Errors.RESOURCE_NOT_FOUND.code()))
@@ -303,8 +303,8 @@ class AlterUserScramCredentialsRequestTest extends BaseRequestTest {
             .setSalt(saltBytes)
             .setSaltedPassword(saltedPasswordBytes),
         ))).build()
-    assertFalse(request1_1.toString.contains(saltBytes))
-    assertFalse(request1_1.toString.contains(saltedPasswordBytes))
+    assertFalse(request1_1.toString().contains(saltBytes))
+    assertFalse(request1_1.toString().contains(saltedPasswordBytes))
     val results1_1 = sendAlterUserScramCredentialsRequest(request1_1).data.results
     assertEquals(3, results1_1.size)
     checkNoErrorsAlteringCredentials(results1_1)
