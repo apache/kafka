@@ -20,6 +20,7 @@ package org.apache.kafka.common.protocol;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.record.internal.BaseRecords;
 import org.apache.kafka.common.record.internal.MemoryRecords;
+import org.apache.kafka.common.record.internal.MultiBufferRecords;
 import org.apache.kafka.common.record.internal.UnalignedMemoryRecords;
 
 import java.nio.ByteBuffer;
@@ -43,6 +44,10 @@ public interface Writable {
         } else if (records instanceof UnalignedMemoryRecords) {
             UnalignedMemoryRecords memRecords = (UnalignedMemoryRecords) records;
             writeByteBuffer(memRecords.buffer());
+        } else if (records instanceof MultiBufferRecords) {
+            for (ByteBuffer buf : ((MultiBufferRecords) records).buffers()) {
+                writeByteBuffer(buf.duplicate());
+            }
         } else {
             throw new UnsupportedOperationException("Unsupported record type " + records.getClass());
         }

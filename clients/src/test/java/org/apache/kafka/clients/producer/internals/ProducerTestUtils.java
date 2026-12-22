@@ -16,6 +16,9 @@
  */
 package org.apache.kafka.clients.producer.internals;
 
+import org.apache.kafka.common.record.internal.BaseRecords;
+import org.apache.kafka.common.record.internal.MemoryRecords;
+
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -41,5 +44,17 @@ public class ProducerTestUtils {
             sender.runOnce();
         }
         assertTrue(condition.get(), "Condition not satisfied after " + maxTries + " tries");
+    }
+
+    /**
+     * The batch's records in a readable form. The incremental allocation strategy builds send-only
+     * multi-buffer records, which are flattened here so a test can read them back.
+     */
+    static MemoryRecords memoryRecords(ProducerBatch batch) {
+        BaseRecords records = batch.records();
+        if (records instanceof CompositeMemoryRecords) {
+            return ((CompositeMemoryRecords) records).flatten();
+        }
+        return (MemoryRecords) records;
     }
 }
