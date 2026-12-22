@@ -72,6 +72,17 @@ public class DynamicBrokerConfig {
         .filter(c -> !CLUSTER_LEVEL_LISTENER_CONFIGS.contains(c))
         .collect(Collectors.toUnmodifiableSet());
 
+    /**
+     * The dynamic configs which can only be updated as cluster-wide defaults, not for a single broker, because
+     * a value for a single node would make the behavior of the cluster depend on which node reads it. For example,
+     * the controller validates the share group release backoffs against group.share.max.release.backoff.ms, so a
+     * value for a single controller would make the same request succeed or fail depending on which controller is
+     * active. A value for a single broker is rejected when it is altered through a broker, and ignored if it is
+     * stored anyway, for example by an alter sent to the controller, which does not validate broker configs.
+     */
+    private static final Set<String> CLUSTER_WIDE_ONLY_CONFIGS = Set.of(
+            ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG);
+
     public static final Set<String> ALL_DYNAMIC_CONFIGS = Stream.of(
             DYNAMIC_SECURITY_CONFIGS,
             LogCleaner.RECONFIGURABLE_CONFIGS,
@@ -142,6 +153,9 @@ public class DynamicBrokerConfig {
         if (!perBrokerConfig) {
             checkInvalidProps(perBrokerConfigs(propsResolved),
                     "Cannot update these configs at default cluster level, broker id must be specified");
+        } else {
+            checkInvalidProps(clusterWideOnlyConfigs(propsResolved),
+                    "Cannot update these configs for a single broker, only at default cluster level");
         }
     }
 
@@ -191,6 +205,12 @@ public class DynamicBrokerConfig {
         return perBrokerConfigs;
     }
 
+    public static Set<String> clusterWideOnlyConfigs(Properties props) {
+        Set<String> clusterWideOnlyConfigs = new HashSet<>(props.stringPropertyNames());
+        clusterWideOnlyConfigs.retainAll(CLUSTER_WIDE_ONLY_CONFIGS);
+        return clusterWideOnlyConfigs;
+    }
+
     public static Set<String> nonDynamicConfigs(Properties props) {
         Set<String> nonDynamicConfigs = new HashSet<>(props.stringPropertyNames());
         nonDynamicConfigs.retainAll(DynamicConfig.Broker.nonDynamicProps());
@@ -211,9 +231,19 @@ public class DynamicBrokerConfig {
     public static Map<String, String> dynamicConfigUpdateModes() {
         return ALL_DYNAMIC_CONFIGS.stream().collect(Collectors.toMap(
                 Function.identity(),
-                name -> PER_BROKER_CONFIGS.contains(name) ? "per-broker" : "cluster-wide"
+                DynamicBrokerConfig::dynamicConfigUpdateMode
             )
         );
+    }
+
+    private static String dynamicConfigUpdateMode(String name) {
+        if (PER_BROKER_CONFIGS.contains(name)) {
+            return "per-broker";
+        } else if (CLUSTER_WIDE_ONLY_CONFIGS.contains(name)) {
+            return "cluster-wide-only";
+        } else {
+            return "cluster-wide";
+        }
     }
 
     public static class DynamicListenerConfig {

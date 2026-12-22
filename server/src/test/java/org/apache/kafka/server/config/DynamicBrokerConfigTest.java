@@ -19,6 +19,7 @@ package org.apache.kafka.server.config;
 import org.apache.kafka.common.config.AbstractConfig;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.provider.FileConfigProvider;
+import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfig;
 import org.apache.kafka.coordinator.mirror.ClusterMirrorBrokerConfig;
 import org.apache.kafka.server.config.DynamicBrokerConfig.DynamicClusterMirrorConfig;
 
@@ -30,6 +31,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -85,6 +87,28 @@ public class DynamicBrokerConfigTest {
         assertEquals(List.of("listener.name.CONFIG"), DynamicBrokerConfig.brokerConfigSynonyms("listener.name.CONFIG", false));
 
         assertEquals(List.of("anything"), DynamicBrokerConfig.brokerConfigSynonyms("anything", false));
+    }
+
+    @Test
+    public void testClusterWideOnlyConfigs() {
+        Properties props = new Properties();
+        props.setProperty(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG, "10000");
+        assertEquals(Set.of(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG), DynamicBrokerConfig.clusterWideOnlyConfigs(props));
+        assertEquals("cluster-wide-only",
+                DynamicBrokerConfig.dynamicConfigUpdateModes().get(ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG));
+
+        // It can be updated as a cluster-wide default, but not for a single broker.
+        assertDoesNotThrow(() -> DynamicBrokerConfig.validateConfigs(props, props, false));
+        ConfigException e = assertThrows(ConfigException.class, () -> DynamicBrokerConfig.validateConfigs(props, props, true));
+        assertEquals("Cannot update these configs for a single broker, only at default cluster level: [" +
+                ShareGroupConfig.SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG + "]", e.getMessage());
+
+        // The other cluster-wide configs can still be updated for a single broker.
+        Properties otherProps = new Properties();
+        otherProps.setProperty(ServerConfigs.NUM_IO_THREADS_CONFIG, "16");
+        assertEquals(Set.of(), DynamicBrokerConfig.clusterWideOnlyConfigs(otherProps));
+        assertEquals("cluster-wide", DynamicBrokerConfig.dynamicConfigUpdateModes().get(ServerConfigs.NUM_IO_THREADS_CONFIG));
+        assertDoesNotThrow(() -> DynamicBrokerConfig.validateConfigs(otherProps, otherProps, true));
     }
 
     @Test

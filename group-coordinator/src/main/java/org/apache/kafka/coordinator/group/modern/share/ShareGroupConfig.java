@@ -102,7 +102,8 @@ public class ShareGroupConfig {
     public static final String SHARE_GROUP_DLQ_MANAGER_FETCHER_THREAD_COUNT_DOC = "Number of threads used for source record fetcher in the share group DLQ manager.";
 
     /**
-     * The share group configs which can be updated dynamically, as cluster-wide defaults or for each broker.
+     * The share group configs which can be updated dynamically. They can only be updated as cluster-wide defaults,
+     * not for a single broker.
      */
     public static final Set<String> RECONFIGURABLE_CONFIGS = Set.of(
         SHARE_GROUP_MAX_RELEASE_BACKOFF_MS_CONFIG
