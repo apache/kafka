@@ -927,7 +927,8 @@ class KafkaApis(val requestChannel: RequestChannel,
     else if (useTopicId)
       knownTopicNames
     else
-      metadataRequest.topics.asScala.toSet
+      // The topics with neither a topic ID nor a name are ignored.
+      metadataRequest.topics.asScala.filter(_ != null).toSet
 
     val authorizedForDescribeTopics = authHelper.filterByAuthorized(request.context, DESCRIBE, TOPIC,
       topics.asJava, true, !metadataRequest.isAllTopics, (t: String) => t)
