@@ -34,7 +34,6 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-import static org.apache.kafka.common.acl.AclOperation.ALTER_CONFIGS;
 import static org.apache.kafka.common.protocol.Errors.UNSUPPORTED_VERSION;
 import static org.apache.kafka.common.resource.ResourceType.CLUSTER_MIRROR;
 import static org.apache.kafka.common.resource.ResourceType.TOPIC;
@@ -67,7 +66,8 @@ public class MirrorApis {
     }
 
     /**
-     * The error a broker returns instead of forwarding, or empty when mirroring is enabled.
+     * The error to return when mirroring is disabled, or empty when it is enabled. A broker checks
+     * this before forwarding, and the controller checks it again in {@link #authorizeMirrorRequest}.
      */
     public Optional<ApiError> disabledError(Request request) {
         if (MirrorVersion.isEnabled(finalizedFeatures.get().finalizedFeatures())) {
@@ -92,15 +92,18 @@ public class MirrorApis {
             throw new ClusterMirrorAuthorizationException(
                 "Request " + request + " needs " + operation + " permission on ClusterMirror:" + mirrorName + ".");
         }
-        if (disabledError(request).isPresent()) {
-            throw MIRRORING_DISABLED.exception();
-        }
+        disabledError(request).ifPresent(error -> {
+            throw error.exception();
+        });
         if (!request.isForwarded()) {
             throw new InvalidRequestException("This request must be sent to a broker, not directly to the controller.");
         }
     }
 
-    public <T> Set<String> authorizedTopics(Request request, Collection<T> topics, Function<T, String> topicName) {
-        return authHelper.filterByAuthorized(request.context(), ALTER_CONFIGS, TOPIC, topics, topicName);
+    public <T> Set<String> authorizedTopics(Request request,
+                                            AclOperation operation,
+                                            Collection<T> topics,
+                                            Function<T, String> topicName) {
+        return authHelper.filterByAuthorized(request.context(), operation, TOPIC, topics, topicName);
     }
 }

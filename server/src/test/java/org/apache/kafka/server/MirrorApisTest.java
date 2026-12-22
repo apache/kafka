@@ -40,6 +40,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 import java.util.Map;
@@ -138,8 +139,9 @@ public class MirrorApisTest {
         assertEquals("This request must be sent to a broker, not directly to the controller.", error.getMessage());
     }
 
-    @Test
-    public void testAuthorizedTopicsBatchesIntoOneCall() {
+    @ParameterizedTest
+    @EnumSource(value = AclOperation.class, names = {"ALTER_CONFIGS", "DESCRIBE_CONFIGS"})
+    public void testAuthorizedTopicsBatchesIntoOneCall(AclOperation operation) {
         Authorizer authorizer = mock(Authorizer.class);
         when(authorizer.authorize(any(), anyList())).thenAnswer(invocation -> {
             List<Action> actions = invocation.getArgument(1);
@@ -149,15 +151,18 @@ public class MirrorApisTest {
                 .toList();
         });
         Set<String> authorized = mirrorApis(authorizer, true)
-            .authorizedTopics(request(true), List.of("topic-a", "topic-b"), name -> name);
+            .authorizedTopics(request(true), operation, List.of("topic-a", "topic-b"), name -> name);
         assertEquals(Set.of("topic-a"), authorized);
         // One authorize call for the whole batch rather than one per topic.
-        verify(authorizer, times(1)).authorize(any(), anyList());
+        ArgumentCaptor<List<Action>> actions = ArgumentCaptor.captor();
+        verify(authorizer, times(1)).authorize(any(), actions.capture());
+        assertEquals(List.of(operation, operation),
+            actions.getValue().stream().map(Action::operation).toList());
     }
 
     @Test
     public void testAuthorizedTopicsWithoutAuthorizer() {
         assertEquals(Set.of("topic-a", "topic-b"), mirrorApis(null, true)
-            .authorizedTopics(request(true), List.of("topic-a", "topic-b"), name -> name));
+            .authorizedTopics(request(true), AclOperation.ALTER_CONFIGS, List.of("topic-a", "topic-b"), name -> name));
     }
 }
