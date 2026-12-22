@@ -702,8 +702,8 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
             .addTopic(Uuid.randomUuid(), changelogTopicName, 1)
             .buildCoordinatorMetadataImage();
 
-        // Two members of one process left with epoch -2. The first one held the active task of the only, stateful,
-        // task. Both rejoin from a new process.
+        // Two members of one process left with epoch -2. There is a single stateful task, which the first member
+        // owned as active. Both members rejoin from a new process.
         GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
             .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
             .withStreamsGroupTaskAssignors(List.of(new StickyTaskAssignor()))
@@ -748,6 +748,75 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
         assertEquals(TasksTupleWithEpochs.EMPTY, group.getMemberOrThrow(rejoinMemberId1).assignedTasks());
         assertNull(group.currentActiveTaskProcessId(subtopologyId, 0));
         assertEquals(Set.of(newProcessId), group.currentStandbyTaskProcessIds(subtopologyId, 0));
+    }
+
+    @Test
+    public void testStaticMemberRejoinFromNewProcessDropsStandbyTaskHeldThereAsActive() {
+        String groupId = "fooup";
+        int groupEpoch = DEFAULT_GROUP_EPOCH;
+
+        String instanceId1 = Uuid.randomUuid().toString();
+        String instanceId2 = Uuid.randomUuid().toString();
+        String oldMemberId1 = Uuid.randomUuid().toString();
+        String oldMemberId2 = Uuid.randomUuid().toString();
+        String rejoinMemberId1 = Uuid.randomUuid().toString();
+        String rejoinMemberId2 = Uuid.randomUuid().toString();
+
+        String oldProcessId1 = "old-process-id-1";
+        String oldProcessId2 = "old-process-id-2";
+        String newProcessId = "new-process-id";
+
+        String subtopologyId = "subtopology1";
+        StreamsTopicFixture topic = streamsTopicFixture(subtopologyId, "foo", 1);
+        TasksTuple standbyTarget = mkTasksTuple(TaskRole.STANDBY, mkTasks(subtopologyId, 0));
+        TasksTuple activeTarget = mkTasksTuple(TaskRole.ACTIVE, mkTasks(subtopologyId, 0));
+
+        // Two static members of different processes left with epoch -2. There is a single task, which the first
+        // member held as standby and the second member owned as active. Both members rejoin from the same new process.
+        MockTaskAssignor assignor = new MockTaskAssignor("sticky");
+        assignor.prepareGroupAssignment(Map.of(oldMemberId1, standbyTarget, rejoinMemberId2, activeTarget));
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
+            .withStreamsGroupTaskAssignors(List.of(assignor))
+            .withMetadataImage(topic.metadataImage())
+            .withStreamsGroup(new StreamsGroupBuilder(groupId, groupEpoch)
+                .withMember(streamsGroupMemberBuilderWithDefaults(oldMemberId1, instanceId1)
+                    .setMemberEpoch(LEAVE_GROUP_STATIC_MEMBER_EPOCH)
+                    .setPreviousMemberEpoch(groupEpoch)
+                    .setProcessId(oldProcessId1)
+                    .setAssignedTasks(mkTasksTupleWithCommonEpoch(TaskRole.STANDBY, groupEpoch, mkTasks(subtopologyId, 0)))
+                    .build())
+                .withMember(streamsGroupMemberBuilderWithDefaults(oldMemberId2, instanceId2)
+                    .setMemberEpoch(LEAVE_GROUP_STATIC_MEMBER_EPOCH)
+                    .setPreviousMemberEpoch(groupEpoch)
+                    .setProcessId(oldProcessId2)
+                    .setAssignedTasks(mkTasksTupleWithCommonEpoch(TaskRole.ACTIVE, groupEpoch, mkTasks(subtopologyId, 0)))
+                    .build())
+                .withTargetAssignment(oldMemberId1, standbyTarget)
+                .withTargetAssignment(oldMemberId2, activeTarget)
+                .withTargetAssignmentEpoch(groupEpoch)
+                .withTopology(StreamsTopology.fromHeartbeatRequest(topic.topology()))
+                .withValidatedTopologyEpoch(0)
+                .withMetadataHash(topic.metadataHash())
+                .withLastAssignmentConfigs(AssignmentConfigsImpl.DEFAULT))
+            .build();
+        StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
+
+        // The second member rejoins first and keeps its active task, which no member holds on the new process.
+        CoordinatorResult<StreamsGroupHeartbeatResult, CoordinatorRecord> result = context.streamsGroupHeartbeat(
+            staticJoinHeartbeat(groupId, rejoinMemberId2, instanceId2, newProcessId)
+        );
+        assertEquals(mkResponseTasks(subtopologyId, 0), result.response().data().activeTasks());
+
+        // The first member copies its old member's standby task, which the second member already runs on the new
+        // process as an active task, so the copy drops it.
+        result = context.streamsGroupHeartbeat(
+            staticJoinHeartbeat(groupId, rejoinMemberId1, instanceId1, newProcessId)
+        );
+        assertEquals(List.of(), result.response().data().standbyTasks());
+        assertEquals(TasksTupleWithEpochs.EMPTY, group.getMemberOrThrow(rejoinMemberId1).assignedTasks());
+        assertEquals(newProcessId, group.currentActiveTaskProcessId(subtopologyId, 0));
+        assertEquals(Set.of(), group.currentStandbyTaskProcessIds(subtopologyId, 0));
     }
 
     @Test

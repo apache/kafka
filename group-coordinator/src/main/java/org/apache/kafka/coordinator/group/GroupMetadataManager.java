@@ -3783,7 +3783,8 @@ public class GroupMetadataManager {
         if (processId != null && !processId.equals(previousStaticMemberOrNull.processId())) {
             // The member re-joins from another process, and the tasks it keeps move to that process with it. The
             // reconciler only checks that a process never holds a task twice when it grants a task, so drop the tasks
-            // that another member already holds on the new process, and let the reconciler grant them again.
+            // that another member already holds on the new process. They stay in the target assignment, so the
+            // reconciler can grant them once no other member holds them on this process.
             newMemberBuilder.setAssignedTasks(
                 withoutTasksHeldOnProcess(group, previousStaticMemberOrNull.assignedTasks(), processId));
         }
