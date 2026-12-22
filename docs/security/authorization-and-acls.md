@@ -117,6 +117,16 @@ An example of adding a rule to properly translate user@MYDOMAIN.COM to user whil
 sasl.kerberos.principal.to.local.rules=RULE:[1:$1@$0](.*@MYDOMAIN.COM)s/@.*//,DEFAULT
 ```
 
+**Note:** With the `DEFAULT` rule, and with the example above, principals that share their first component get the same user name, whether they have one component or two. For example, both `kafka@MYDOMAIN.COM` and `kafka/broker1.mydomain.com@MYDOMAIN.COM` map to `kafka`. So if `super.users` contains `User:kafka` for the brokers, anyone who can get a Kerberos ticket for `kafka@MYDOMAIN.COM` is also a super user. Check who can create principals in your realm. In Active Directory, for example, any domain user can create computer accounts by default (`ms-DS-MachineAccountQuota` is 10), and a KDC may let a computer account named `kafka$` authenticate as `kafka`.
+
+To avoid this, map only the broker principals to the user name in `super.users`, and give every other principal a prefix so that it can't map to that name. For example:
+
+```java-properties
+sasl.kerberos.principal.to.local.rules=RULE:[2:$1/$2@$0](kafka/broker[0-9]*.mydomain.com@MYDOMAIN.COM)s/.*/kafka/,RULE:[1:$1@$0](.*@MYDOMAIN.COM)s/(.*)@MYDOMAIN.COM/u_$1/,RULE:[2:$1@$0](.*@MYDOMAIN.COM)s/(.*)@MYDOMAIN.COM/s_$1/
+```
+
+These rules map `kafka/broker1.mydomain.com@MYDOMAIN.COM` to `kafka`, `alice@MYDOMAIN.COM` to `u_alice`, and other principals with two components, such as `connect/host1.mydomain.com@MYDOMAIN.COM`, to `s_connect`. ACLs then need to use these names, for example `User:u_alice`.
+
 ## Command Line Interface
 
 Kafka Authorization management CLI can be found under bin directory with all the other CLIs. The CLI script is called **kafka-acls.sh**. Following lists all the options that the script supports:   
