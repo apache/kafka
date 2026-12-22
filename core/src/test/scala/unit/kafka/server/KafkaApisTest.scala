@@ -2244,7 +2244,8 @@ class KafkaApisTest extends Logging {
             ))
           )
         )
-      )
+      ),
+      ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(4.toShort)
     ).build(4.toShort)
     val request = buildRequest(addPartitionsToTxnRequest)
 
@@ -2312,7 +2313,7 @@ class KafkaApisTest extends Logging {
                     .setName(tp.topic)
                     .setPartitions(util.List.of(tp.partition))
                   )))
-              ))).build(version)
+              )), ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(version)).build(version)
 
       val requestChannelRequest = buildRequest(addPartitionsToTxnRequest, requestMetrics = requestMetrics)
 
@@ -2383,7 +2384,7 @@ class KafkaApisTest extends Logging {
                 .setName(tp0.topic)
                 .setPartitions(util.List.of[Integer](tp0.partition, tp1.partition()))
               )))
-          ))).build(version)
+          )), ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(version)).build(version)
 
     val requestChannelRequest = buildRequest(addPartitionsToTxnRequest)
     kafkaApis = createKafkaApis()
