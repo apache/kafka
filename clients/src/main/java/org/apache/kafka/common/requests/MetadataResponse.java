@@ -89,7 +89,8 @@ public class MetadataResponse extends AbstractResponse {
     }
 
     /**
-     * Get a map of the topics which had metadata errors. Topics without a name are skipped.
+     * Get a map of the topics which had metadata errors. Topics without a name are skipped;
+     * use {@link #errorsByTopicId()} for those.
      * @return the map
      */
     public Map<String, Errors> errors() {
