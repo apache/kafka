@@ -1276,7 +1276,7 @@ public class RequestResponseTest {
             case BROKER_REGISTRATION: return createBrokerRegistrationResponse();
             case BROKER_HEARTBEAT: return createBrokerHeartbeatResponse();
             case UNREGISTER_BROKER: return createUnregisterBrokerResponse();
-            case DESCRIBE_TRANSACTIONS: return createDescribeTransactionsResponse(version);
+            case DESCRIBE_TRANSACTIONS: return createDescribeTransactionsResponse();
             case LIST_TRANSACTIONS: return createListTransactionsResponse();
             case ALLOCATE_PRODUCER_IDS: return createAllocateProducerIdsResponse();
             case CONSUMER_GROUP_HEARTBEAT: return createConsumerGroupHeartbeatResponse();
@@ -3772,8 +3772,8 @@ public class RequestResponseTest {
         return new DescribeTransactionsRequest.Builder(data).build(version);
     }
 
-    private DescribeTransactionsResponse createDescribeTransactionsResponse(short version) {
-        long lastUpdateTimeMs = version >= 1 ? 13490218404L : 0L;
+    private DescribeTransactionsResponse createDescribeTransactionsResponse() {
+        long lastUpdateTimeMs = 13490218404L;
         DescribeTransactionsResponseData data = new DescribeTransactionsResponseData();
         data.setTransactionStates(asList(
             new DescribeTransactionsResponseData.TransactionState()
@@ -3806,7 +3806,7 @@ public class RequestResponseTest {
                 .setErrorCode(Errors.NOT_COORDINATOR.code())
                 .setTransactionalId("t3")
         ));
-        return new DescribeTransactionsResponse(data, version);
+        return new DescribeTransactionsResponse(data);
     }
 
     private ListTransactionsRequest createListTransactionsRequest(short version) {

@@ -223,7 +223,7 @@ public class KafkaAdminClientTransactionTest extends KafkaAdminClientTestBase {
                         .setTransactionLastUpdateTimeMs(4000L)
                         .setTransactionState(expected.state().toString())
                     )
-                ), (short) 1),
+                )),
                 coordinator
             );
 
@@ -273,7 +273,7 @@ public class KafkaAdminClientTransactionTest extends KafkaAdminClientTestBase {
                         .setErrorCode(Errors.NOT_COORDINATOR.code())
                         .setTransactionalId(transactionalId)
                     )
-                ), (short) 1),
+                )),
                 coordinator1
             );
 
@@ -305,7 +305,7 @@ public class KafkaAdminClientTransactionTest extends KafkaAdminClientTestBase {
                         .setTransactionLastUpdateTimeMs(4000L)
                         .setTransactionState(expected.state().toString())
                     )
-                ), (short) 1),
+                )),
                 coordinator2
             );
 

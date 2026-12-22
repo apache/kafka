@@ -75,7 +75,7 @@ public class DescribeTransactionsHandlerTest {
 
         Set<CoordinatorKey> keys = coordinatorKeys(transactionalIds);
         DescribeTransactionsResponse response = new DescribeTransactionsResponse(new DescribeTransactionsResponseData()
-            .setTransactionStates(asList(transactionState1, transactionState2)), (short) 1);
+            .setTransactionStates(asList(transactionState1, transactionState2)));
 
         ApiResult<CoordinatorKey, TransactionDescription> result = handler.handleResponse(
             node, keys, response);
@@ -94,10 +94,8 @@ public class DescribeTransactionsHandlerTest {
         CoordinatorKey key = CoordinatorKey.byTransactionalId(transactionalId);
         DescribeTransactionsHandler handler = new DescribeTransactionsHandler(logContext);
 
-        DescribeTransactionsResponseData.TransactionState transactionState = sampleTransactionState1(transactionalId)
-            .setTransactionLastUpdateTimeMs(0L);
         DescribeTransactionsResponseData responseData = new DescribeTransactionsResponseData()
-            .setTransactionStates(List.of(transactionState));
+            .setTransactionStates(List.of(sampleTransactionState1(transactionalId)));
         DescribeTransactionsResponse response = DescribeTransactionsResponse.parse(
             MessageUtil.toByteBufferAccessor(responseData, version), version);
 
@@ -186,7 +184,7 @@ public class DescribeTransactionsHandlerTest {
             .setTransactionalId(transactionalId);
 
         DescribeTransactionsResponse response = new DescribeTransactionsResponse(new DescribeTransactionsResponseData()
-            .setTransactionStates(singletonList(transactionState)), (short) 1);
+            .setTransactionStates(singletonList(transactionState)));
 
         ApiResult<CoordinatorKey, TransactionDescription> result = handler.handleResponse(node, keys, response);
         assertEquals(emptyMap(), result.completedKeys);

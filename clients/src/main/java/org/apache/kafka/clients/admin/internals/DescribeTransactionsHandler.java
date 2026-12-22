@@ -123,9 +123,9 @@ public class DescribeTransactionsHandler extends AdminApiHandler.Batched<Coordin
             OptionalLong transactionStartTimeMs = transactionState.transactionStartTimeMs() < 0 ?
                 OptionalLong.empty() :
                 OptionalLong.of(transactionState.transactionStartTimeMs());
-            OptionalLong transactionLastUpdateTimeMs = response.hasTransactionLastUpdateTimeMs() ?
-                OptionalLong.of(transactionState.transactionLastUpdateTimeMs()) :
-                OptionalLong.empty();
+            OptionalLong transactionLastUpdateTimeMs = transactionState.transactionLastUpdateTimeMs() < 0 ?
+                OptionalLong.empty() :
+                OptionalLong.of(transactionState.transactionLastUpdateTimeMs());
 
             completed.put(transactionalIdKey, new TransactionDescription(
                 broker.id(),

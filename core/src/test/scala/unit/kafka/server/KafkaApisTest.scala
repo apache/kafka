@@ -11242,7 +11242,7 @@ class KafkaApisTest extends Logging {
     assertEquals(2, response.data.transactionStates.size)
 
     val fooState = response.data.transactionStates.asScala.find(_.transactionalId == "foo").get
-    val expectedLastUpdateTimeMs = if (version >= 1) time.milliseconds() + 100 else 0L
+    val expectedLastUpdateTimeMs = if (version >= 1) time.milliseconds() + 100 else -1L
     assertEquals(Errors.NONE.code, fooState.errorCode)
     assertEquals(12345L, fooState.producerId)
     assertEquals(15, fooState.producerEpoch)

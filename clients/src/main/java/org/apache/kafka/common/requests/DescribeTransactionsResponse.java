@@ -27,21 +27,15 @@ import java.util.Map;
 
 public class DescribeTransactionsResponse extends AbstractResponse {
     private final DescribeTransactionsResponseData data;
-    private final boolean hasTransactionLastUpdateTimeMs;
 
-    public DescribeTransactionsResponse(DescribeTransactionsResponseData data, short version) {
+    public DescribeTransactionsResponse(DescribeTransactionsResponseData data) {
         super(ApiKeys.DESCRIBE_TRANSACTIONS);
         this.data = data;
-        this.hasTransactionLastUpdateTimeMs = version >= 1;
     }
 
     @Override
     public DescribeTransactionsResponseData data() {
         return data;
-    }
-
-    public boolean hasTransactionLastUpdateTimeMs() {
-        return hasTransactionLastUpdateTimeMs;
     }
 
     @Override
@@ -55,7 +49,8 @@ public class DescribeTransactionsResponse extends AbstractResponse {
     }
 
     public static DescribeTransactionsResponse parse(Readable readable, short version) {
-        return new DescribeTransactionsResponse(new DescribeTransactionsResponseData(readable, version), version);
+        return new DescribeTransactionsResponse(new DescribeTransactionsResponseData(
+            readable, version));
     }
 
     @Override
