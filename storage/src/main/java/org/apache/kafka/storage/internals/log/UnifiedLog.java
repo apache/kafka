@@ -1548,6 +1548,12 @@ public class UnifiedLog implements AutoCloseable {
     }
 
     /**
+     * @param hasControlBatchWithoutProducerId true if the records may contain a MIRROR_PID_RESET control record.
+     *                                         The transaction markers have a producer id, so they do not set it.
+     */
+    private record AnalyzedRecords(LogAppendInfo appendInfo, boolean hasControlBatchWithoutProducerId) { }
+
+    /**
      * Validate the following:
      * <ol>
      * <li> each message matches its CRC
@@ -1566,17 +1572,11 @@ public class UnifiedLog implements AutoCloseable {
      * <li> Whether any compression codec is used (if many are used, then the last one is given)
      * </ol>
      */
-    /**
-     * @param hasControlBatchWithoutProducerId true if the records may contain a MIRROR_PID_RESET control record.
-     *                                         The transaction markers have a producer id, so they do not set it.
-     */
-    private record AnalyzedRecords(LogAppendInfo appendInfo, boolean hasControlBatchWithoutProducerId) { }
-
     private AnalyzedRecords analyzeAndValidateRecords(MemoryRecords records,
-                                                    AppendOrigin origin,
-                                                    boolean ignoreRecordSize,
-                                                    boolean requireOffsetsMonotonic,
-                                                    int leaderEpoch) {
+                                                      AppendOrigin origin,
+                                                      boolean ignoreRecordSize,
+                                                      boolean requireOffsetsMonotonic,
+                                                      int leaderEpoch) {
         int validBytesCount = 0;
         long firstOffset = UnifiedLog.UNKNOWN_OFFSET;
         long lastOffset = -1L;
