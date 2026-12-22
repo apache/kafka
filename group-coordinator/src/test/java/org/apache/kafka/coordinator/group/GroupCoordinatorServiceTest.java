@@ -1016,7 +1016,8 @@ public class GroupCoordinatorServiceTest {
             Map.of(
                 TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_COMPACT,
                 TopicConfig.COMPRESSION_TYPE_CONFIG, BrokerCompressionType.PRODUCER.name,
-                TopicConfig.SEGMENT_BYTES_CONFIG, "1000"
+                TopicConfig.SEGMENT_BYTES_CONFIG, "1000",
+                TopicConfig.UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG, "false"
             ),
             service.groupMetadataTopicConfigs()
         );

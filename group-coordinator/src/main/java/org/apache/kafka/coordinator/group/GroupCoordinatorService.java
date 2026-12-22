@@ -2629,7 +2629,8 @@ public class GroupCoordinatorService implements GroupCoordinator {
         return Map.of(
             TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_COMPACT,
             TopicConfig.COMPRESSION_TYPE_CONFIG, BrokerCompressionType.PRODUCER.name,
-            TopicConfig.SEGMENT_BYTES_CONFIG, String.valueOf(config.offsetsTopicSegmentBytes())
+            TopicConfig.SEGMENT_BYTES_CONFIG, String.valueOf(config.offsetsTopicSegmentBytes()),
+            TopicConfig.UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG, "false"
         );
     }
 
