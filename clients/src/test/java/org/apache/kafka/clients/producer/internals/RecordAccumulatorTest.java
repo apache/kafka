@@ -1102,6 +1102,92 @@ public class RecordAccumulatorTest {
         assertFalse(accumulator.hasUndrained());
     }
 
+    @ParameterizedTest
+    @MethodSource("allocationStrategies")
+    public void testPartitionAtBrokerDeduplicationWindowIsNotReady(String allocationStrategy) throws Exception {
+        int batchSize = 1025;
+        int deliveryTimeoutMs = 3200;
+        int lingerMs = 10;
+        long totalSize = 10 * batchSize;
+        long retryBackoffMs = 100L;
+
+        TransactionManager transactionManager = Mockito.mock(TransactionManager.class);
+        RecordAccumulator accumulator = createTestRecordAccumulator(allocationStrategy, transactionManager,
+            deliveryTimeoutMs, batchSize, totalSize, Compression.NONE, lingerMs);
+
+        ProducerIdAndEpoch producerIdAndEpoch = new ProducerIdAndEpoch(12345L, (short) 5);
+        Mockito.when(transactionManager.producerIdAndEpoch()).thenReturn(producerIdAndEpoch);
+        Mockito.when(transactionManager.isSendToPartitionAllowed(Mockito.any())).thenReturn(true);
+        Mockito.when(transactionManager.firstInFlightSequence(Mockito.any())).thenReturn(RecordBatch.NO_SEQUENCE);
+        // tp1 has already filled up the window the broker retains for duplicate detection.
+        Mockito.when(transactionManager.wouldExceedBrokerDeduplicationWindow(tp1)).thenReturn(true);
+
+        accumulator.append(topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null, maxBlockTimeMs,
+            time.milliseconds(), cluster);
+        time.sleep(lingerMs + 1);
+
+        // The batch has lingered long enough, but drain() would not take it. Its leader must not be reported as
+        // ready, otherwise the sender would loop without sending anything. The partition is checked again after
+        // a back-off instead.
+        RecordAccumulator.ReadyCheckResult result = accumulator.ready(metadataCache, time.milliseconds());
+        assertEquals(Set.of(), result.readyNodes);
+        assertEquals(retryBackoffMs, result.nextReadyCheckDelayMs);
+
+        // Once tp1 has room again its leader is ready.
+        Mockito.when(transactionManager.wouldExceedBrokerDeduplicationWindow(tp1)).thenReturn(false);
+        result = accumulator.ready(metadataCache, time.milliseconds());
+        assertEquals(Set.of(node1), result.readyNodes);
+    }
+
+    @ParameterizedTest
+    @MethodSource("allocationStrategies")
+    public void testPartitionWithRetriedBatchBehindFirstInFlightSequenceIsNotReady(String allocationStrategy) throws Exception {
+        int batchSize = 1025;
+        int deliveryTimeoutMs = 3200;
+        int lingerMs = 10;
+        long totalSize = 10 * batchSize;
+        long retryBackoffMs = 100L;
+
+        TransactionManager transactionManager = Mockito.mock(TransactionManager.class);
+        RecordAccumulator accumulator = createTestRecordAccumulator(allocationStrategy, transactionManager,
+            deliveryTimeoutMs, batchSize, totalSize, Compression.NONE, lingerMs);
+
+        ProducerIdAndEpoch producerIdAndEpoch = new ProducerIdAndEpoch(12345L, (short) 5);
+        Mockito.when(transactionManager.producerIdAndEpoch()).thenReturn(producerIdAndEpoch);
+        Mockito.when(transactionManager.isSendToPartitionAllowed(Mockito.any())).thenReturn(true);
+        Mockito.when(transactionManager.firstInFlightSequence(Mockito.any())).thenReturn(RecordBatch.NO_SEQUENCE);
+        Mockito.when(transactionManager.sequenceNumber(tp1)).thenReturn(1);
+
+        // Drain a batch for tp1, which is assigned sequence 1, and re-enqueue it for a retry while an earlier
+        // batch with sequence 0 is still in flight.
+        accumulator.append(topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null, maxBlockTimeMs,
+            time.milliseconds(), cluster);
+        time.sleep(lingerMs + 1);
+        Map<Integer, List<ProducerBatch>> drained = accumulator.drain(metadataCache, Set.of(node1),
+            Integer.MAX_VALUE, time.milliseconds());
+        ProducerBatch batch = drained.get(node1.id()).get(0);
+        assertEquals(1, batch.baseSequence());
+        Mockito.when(transactionManager.hasInflightBatches(tp1)).thenReturn(true);
+        Mockito.when(transactionManager.firstInFlightSequence(tp1)).thenReturn(0);
+        accumulator.reenqueue(batch, time.milliseconds());
+        // Wait until the retry is no longer backing off.
+        time.sleep(2 * retryBackoffMs);
+
+        // The retry is sendable, but drain() would not take it before the batch with sequence 0 completes. Its
+        // leader must not be reported as ready, otherwise the sender would loop without sending anything. The
+        // partition is checked again after a back-off instead.
+        RecordAccumulator.ReadyCheckResult result = accumulator.ready(metadataCache, time.milliseconds());
+        assertEquals(Set.of(), result.readyNodes);
+        assertEquals(retryBackoffMs, result.nextReadyCheckDelayMs);
+        drained = accumulator.drain(metadataCache, Set.of(node1), Integer.MAX_VALUE, time.milliseconds());
+        assertEquals(List.of(), drained.get(node1.id()));
+
+        // Once the retry is the next batch in sequence its leader is ready.
+        Mockito.when(transactionManager.firstInFlightSequence(tp1)).thenReturn(1);
+        result = accumulator.ready(metadataCache, time.milliseconds());
+        assertEquals(Set.of(node1), result.readyNodes);
+    }
+
     @Test
     public void testSplitAndReenqueue() throws ExecutionException, InterruptedException {
         long now = time.milliseconds();
