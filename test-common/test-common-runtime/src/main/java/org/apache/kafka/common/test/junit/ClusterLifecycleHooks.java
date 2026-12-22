@@ -53,9 +53,6 @@ final class ClusterLifecycleHooks {
         for (Method method : methods) {
             @SuppressWarnings("unchecked")
             Map<String, String> configs = (Map<String, String>) ReflectionSupport.invokeMethod(method, testInstance);
-            if (configs == null) {
-                continue;
-            }
             for (String config : configs.keySet()) {
                 Method previous = methodsByConfig.put(config, method);
                 if (previous != null && previous.getDeclaringClass() == method.getDeclaringClass()) {
@@ -109,11 +106,11 @@ final class ClusterLifecycleHooks {
             }
             Type returnType = method.getGenericReturnType();
             if (annotation == BeforeClusterStart.class) {
-                if (returnType != void.class && !(returnType instanceof ParameterizedType type
+                if (!(returnType instanceof ParameterizedType type
                         && type.getRawType() == Map.class
                         && Arrays.equals(type.getActualTypeArguments(), new Type[] {String.class, String.class}))) {
                     throw new IllegalStateException("@BeforeClusterStart method " + method +
-                        " must return void or Map<String, String>");
+                        " must return Map<String, String>");
                 }
             } else if (returnType != void.class) {
                 throw new IllegalStateException("@AfterClusterStop method " + method + " must return void");

@@ -28,6 +28,7 @@ import org.junit.jupiter.api.extension.ExtensionContext;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -40,7 +41,7 @@ public class RaftClusterInvocationContextTest {
         final List<String> events = new ArrayList<>();
 
         @BeforeClusterStart
-        void beforeClusterStart() {
+        Map<String, String> beforeClusterStart() {
             events.add("beforeClusterStart");
             throw new IllegalStateException("before cluster start");
         }

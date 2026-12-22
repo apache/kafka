@@ -27,7 +27,7 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
  * Marks a method that runs before the cluster of each cluster test invocation starts. It can start a service that
  * the cluster depends on, such as a mock OAuth server.
  *
- * The method must not be static, takes no arguments and returns either void or a {@code Map<String, String>}. The
+ * The method must not be static, takes no arguments and returns a {@code Map<String, String>}. The
  * methods, and the {@link AfterClusterStop} ones, are checked before any of them runs. It runs
  * on the test instance of the invocation, before the cluster is created, so it must not use the
  * {@code ClusterInstance}. The returned configs are added to the server properties of every node and are visible

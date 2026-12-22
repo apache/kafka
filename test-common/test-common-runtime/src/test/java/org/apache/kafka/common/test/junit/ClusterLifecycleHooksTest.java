@@ -72,22 +72,6 @@ public class ClusterLifecycleHooksTest {
             ClusterLifecycleHooks.beforeClusterStart(SubConfigHooks.class, new SubConfigHooks()));
     }
 
-    static class VoidHook {
-        boolean called = false;
-
-        @BeforeClusterStart
-        void start() {
-            called = true;
-        }
-    }
-
-    @Test
-    void testBeforeClusterStartAcceptsVoid() {
-        VoidHook hook = new VoidHook();
-        assertEquals(Map.of(), ClusterLifecycleHooks.beforeClusterStart(VoidHook.class, hook));
-        assertTrue(hook.called);
-    }
-
     static class SuperFailingStop {
         final List<String> stopped = new ArrayList<>();
 
@@ -134,7 +118,8 @@ public class ClusterLifecycleHooksTest {
 
     static class StaticHook {
         @BeforeClusterStart
-        static void start() {
+        static Map<String, String> start() {
+            return Map.of();
         }
 
         @AfterClusterStop
@@ -152,7 +137,8 @@ public class ClusterLifecycleHooksTest {
 
     static class HookWithArguments {
         @BeforeClusterStart
-        void start(String ignored) {
+        Map<String, String> start(String ignored) {
+            return Map.of();
         }
 
         @AfterClusterStop
@@ -172,8 +158,9 @@ public class ClusterLifecycleHooksTest {
         boolean started = false;
 
         @BeforeClusterStart
-        void start() {
+        Map<String, String> start() {
             started = true;
+            return Map.of();
         }
 
         @BeforeClusterStart
@@ -195,8 +182,9 @@ public class ClusterLifecycleHooksTest {
         boolean started = false;
 
         @BeforeClusterStart
-        void start() {
+        Map<String, String> start() {
             started = true;
+            return Map.of();
         }
 
         @AfterClusterStop

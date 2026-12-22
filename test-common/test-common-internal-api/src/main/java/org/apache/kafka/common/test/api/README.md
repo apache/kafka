@@ -142,7 +142,7 @@ For each generated test invocation we have the following lifecycle:
 after the cluster has started but before the test method is run.
 
 `@BeforeClusterStart` and `@AfterClusterStop` methods are for services the cluster depends on. A
-`@BeforeClusterStart` method can return a `Map<String, String>` of server properties, which are added
+`@BeforeClusterStart` method returns a `Map<String, String>` of server properties, which are added
 to every node and override the server properties given by the cluster config, but not the per-server
 properties. `@AfterClusterStop` methods also run when the setup fails, for example when the cluster
 fails to start. A service must be stopped in an `@AfterClusterStop` method, and its threads must end
