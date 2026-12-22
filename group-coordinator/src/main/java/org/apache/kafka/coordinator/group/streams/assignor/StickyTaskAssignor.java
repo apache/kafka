@@ -364,6 +364,14 @@ public class StickyTaskAssignor implements TaskAssignor {
                 if (hasUnfulfilledActiveTaskQuota(localState, processState, prevMember, stateful)) {
                     addActiveTask(localState, processState, prevMember, task, stateful);
                     it.remove();
+                } else if (stateful) {
+                    // The members of a process share its state directory, so the least-loaded member of the process
+                    // can start from the same local state as the previous standby holder.
+                    final Member leastLoadedMember = new Member(processState.processId(), processState.leastLoadedMember());
+                    if (hasUnfulfilledActiveTaskQuota(localState, processState, leastLoadedMember, stateful)) {
+                        addActiveTask(localState, processState, leastLoadedMember, task, stateful);
+                        it.remove();
+                    }
                 }
             }
         }

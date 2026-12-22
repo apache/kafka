@@ -122,6 +122,19 @@ public class ProcessState {
         return newTaskCount;
     }
 
+    /** Returns the ID of the member of this process with the fewest assigned tasks, or null if it has no members. */
+    public String leastLoadedMember() {
+        String leastLoaded = null;
+        int leastLoad = Integer.MAX_VALUE;
+        for (final Map.Entry<String, Integer> memberToTaskCount : memberToTaskCounts.entrySet()) {
+            if (memberToTaskCount.getValue() < leastLoad) {
+                leastLoaded = memberToTaskCount.getKey();
+                leastLoad = memberToTaskCount.getValue();
+            }
+        }
+        return leastLoaded;
+    }
+
     /**
      * Assigns a task to the least loaded member of this process.
      *

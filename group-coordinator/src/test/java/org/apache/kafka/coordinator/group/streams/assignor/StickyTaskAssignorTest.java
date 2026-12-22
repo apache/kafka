@@ -22,6 +22,8 @@ import org.apache.kafka.coordinator.group.api.streams.assignor.MemberAssignment;
 import org.apache.kafka.coordinator.group.api.streams.assignor.TopologyDescriber;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.internal.util.collections.Sets;
 
 import java.util.ArrayList;
@@ -1592,6 +1594,83 @@ public class StickyTaskAssignorTest {
         assertEquals(Set.of(1), getActiveTasks(result, "test-subtopology", "member2"));
         assertEquals(Set.of(2), getActiveTasks(result, "test-subtopology", "member3"));
         assertEquals(Set.of(3), getActiveTasks(result, "test-subtopology", "member4"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    public void shouldGiveActiveTaskToSiblingMemberOfStandbyHolderWhenStandbyHolderIsAtQuota(final int numStandbyReplicas) {
+        // Task 0 has no active owner and the quota is 2 active tasks per member. member1 holds task 0 as a standby but
+        // is at the quota. member2 runs on the same process and shares member1's state directory, so it takes task 0
+        // instead of a member of process2, which has no local state of task 0. A standby may not run on the process
+        // of its active task, so a standby of task 0 goes to process2.
+        final Map<String, MemberMetadataAndStateImpl> members = mkMap(
+            mkEntry("member1", createMemberMetadata("process1",
+                mkMap(mkEntry("test-subtopology", Set.of(1, 2))),
+                mkMap(mkEntry("test-subtopology", Set.of(0))),
+                Map.of())),
+            mkEntry("member2", createMemberMetadata("process1")),
+            mkEntry("member3", createMemberMetadata("process2")),
+            mkEntry("member4", createMemberMetadata("process2")));
+
+        final GroupAssignment result = assignor.assign(
+            new GroupSpecImpl(members, AssignmentConfigsImpl.DEFAULT.withNumStandbyReplicas(numStandbyReplicas)),
+            new TopologyDescriberImpl(8, true, List.of("test-subtopology"))
+        );
+
+        assertEquals(Set.of(1, 2), getActiveTasks(result, "test-subtopology", "member1"));
+        assertTrue(getActiveTasks(result, "test-subtopology", "member2").contains(0));
+        assertEquals(2, getActiveTasks(result, "test-subtopology", "member2").size());
+        assertFalse(getStandbyTasks(result, "test-subtopology", "member1", "member2").contains(0));
+        assertEquals(numStandbyReplicas == 1, getStandbyTasks(result, "test-subtopology", "member3", "member4").contains(0));
+    }
+
+    @Test
+    public void shouldNotGiveStatelessActiveTaskToSiblingMemberOfStandbyHolderWhenStandbyHolderIsAtQuota() {
+        // Task 0 is stateless, has no active owner, and the quota is 2 active tasks per member. member1 holds task 0
+        // as a standby but is at the quota. A stateless task has no local state to start from, so task 0 goes to the
+        // less-loaded process2 rather than to member1's sibling member2.
+        final Map<String, MemberMetadataAndStateImpl> members = mkMap(
+            mkEntry("member1", createMemberMetadata("process1",
+                mkMap(mkEntry("test-subtopology", Set.of(1, 2))),
+                mkMap(mkEntry("test-subtopology", Set.of(0))),
+                Map.of())),
+            mkEntry("member2", createMemberMetadata("process1")),
+            mkEntry("member3", createMemberMetadata("process2")),
+            mkEntry("member4", createMemberMetadata("process2")));
+
+        final GroupAssignment result = assignor.assign(
+            new GroupSpecImpl(members, AssignmentConfigsImpl.DEFAULT),
+            new TopologyDescriberImpl(8, false, List.of("test-subtopology"))
+        );
+
+        assertEquals(Set.of(1, 2), getActiveTasks(result, "test-subtopology", "member1"));
+        assertTrue(getActiveTasks(result, "test-subtopology", "member3", "member4").contains(0));
+    }
+
+    @Test
+    public void shouldAssignActiveTaskToOtherProcessWhenStandbyHolderAndSiblingMembersAreAtQuota() {
+        // Task 0 has no active owner and the quota is 2 active tasks per member. member1 holds task 0 as a standby,
+        // but both members of process1 are at the quota, so task 0 goes to a member of process2.
+        final Map<String, MemberMetadataAndStateImpl> members = mkMap(
+            mkEntry("member1", createMemberMetadata("process1",
+                mkMap(mkEntry("test-subtopology", Set.of(1, 2))),
+                mkMap(mkEntry("test-subtopology", Set.of(0))),
+                Map.of())),
+            mkEntry("member2", createMemberMetadata("process1",
+                mkMap(mkEntry("test-subtopology", Set.of(3, 4))),
+                Map.of(),
+                Map.of())),
+            mkEntry("member3", createMemberMetadata("process2")),
+            mkEntry("member4", createMemberMetadata("process2")));
+
+        final GroupAssignment result = assignor.assign(
+            new GroupSpecImpl(members, AssignmentConfigsImpl.DEFAULT),
+            new TopologyDescriberImpl(8, true, List.of("test-subtopology"))
+        );
+
+        assertEquals(Set.of(1, 2), getActiveTasks(result, "test-subtopology", "member1"));
+        assertEquals(Set.of(3, 4), getActiveTasks(result, "test-subtopology", "member2"));
+        assertTrue(getActiveTasks(result, "test-subtopology", "member3", "member4").contains(0));
     }
 
     @Test
