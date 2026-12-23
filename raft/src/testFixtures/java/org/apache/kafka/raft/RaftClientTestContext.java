@@ -52,6 +52,7 @@ import org.apache.kafka.common.protocol.ApiMessage;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
 import org.apache.kafka.common.protocol.DataOutputStreamWritable;
 import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.protocol.MessageUtil;
 import org.apache.kafka.common.protocol.ObjectSerializationCache;
 import org.apache.kafka.common.record.internal.ControlRecordType;
 import org.apache.kafka.common.record.internal.ControlRecordUtils;
@@ -993,7 +994,11 @@ public final class RaftClientTestContext {
             versionedRequest,
             time.milliseconds()
         );
-        client.handle(inboundRequest).whenComplete((response, exception) -> {
+        client.handle(inboundRequest).thenApply(response -> {
+            // The server serializes every response, so check that this one can be serialized
+            MessageUtil.toByteBufferAccessor(response.data(), version);
+            return response;
+        }).whenComplete((response, exception) -> {
             if (exception != null) {
                 uncaughtExceptions.add(exception);
             } else {
