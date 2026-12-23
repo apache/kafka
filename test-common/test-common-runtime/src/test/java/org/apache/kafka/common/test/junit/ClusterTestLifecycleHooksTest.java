@@ -26,53 +26,85 @@ import org.apache.kafka.common.test.api.Type;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.platform.launcher.core.LauncherConfig;
+import org.junit.platform.launcher.core.LauncherFactory;
+import org.junit.platform.launcher.listeners.SummaryGeneratingListener;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.platform.engine.discovery.DiscoverySelectors.selectClass;
+import static org.junit.platform.launcher.core.LauncherDiscoveryRequestBuilder.request;
 
-@ClusterTestDefaults(types = {Type.KRAFT})
+@Tag("integration")
+@Timeout(120)
 public class ClusterTestLifecycleHooksTest {
     private static final String CONFIG = "log.retention.ms";
     private static final String VALUE = "123456";
 
-    private final List<String> events = new ArrayList<>();
+    private static final List<String> EVENTS = new CopyOnWriteArrayList<>();
 
-    private final ClusterInstance cluster;
+    @Test
+    public void testLifecycleHooksOrder() {
+        EVENTS.clear();
+        var launcherWithoutTestCatalogFilter = LauncherFactory.create(LauncherConfig.builder()
+            .enablePostDiscoveryFilterAutoRegistration(false)
+            .build());
+        var listener = new SummaryGeneratingListener();
 
-    ClusterTestLifecycleHooksTest(ClusterInstance cluster) {
-        this.cluster = cluster;
+        launcherWithoutTestCatalogFilter.execute(request()
+            .selectors(selectClass(LifecycleHooks.class))
+            .configurationParameter("junit.jupiter.conditions.deactivate", "org.junit.*DisabledCondition")
+            .build(), listener);
+
+        var summary = listener.getSummary();
+        assertEquals(List.of(), summary.getFailures().stream().map(failure -> failure.getException().toString()).toList());
+        assertEquals(1, summary.getTestsSucceededCount());
+        assertEquals(List.of("beforeClusterStart", "beforeEach", "test", "afterEach", "afterClusterStop"), EVENTS);
     }
 
-    @BeforeClusterStart
-    Map<String, String> beforeClusterStart() {
-        events.add("beforeClusterStart");
-        return Map.of(CONFIG, VALUE);
-    }
+    @Disabled
+    @ClusterTestDefaults(types = {Type.KRAFT})
+    static class LifecycleHooks {
+        private final ClusterInstance cluster;
 
-    @BeforeEach
-    void beforeEach() {
-        events.add("beforeEach");
-    }
+        LifecycleHooks(ClusterInstance cluster) {
+            this.cluster = cluster;
+        }
 
-    @AfterEach
-    void afterEach() {
-        events.add("afterEach");
-    }
+        @BeforeClusterStart
+        Map<String, String> beforeClusterStart() {
+            EVENTS.add("beforeClusterStart");
+            return Map.of(CONFIG, VALUE);
+        }
 
-    @AfterClusterStop
-    void afterClusterStop() {
-        // A failure here fails the test invocation
-        assertEquals(List.of("beforeClusterStart", "beforeEach", "test", "afterEach"), events);
-    }
+        @BeforeEach
+        void beforeEach() {
+            EVENTS.add("beforeEach");
+        }
 
-    @ClusterTest(serverProperties = @ClusterConfigProperty(key = CONFIG, value = "1000"))
-    void testConfigsFromBeforeClusterStart() {
-        events.add("test");
-        assertEquals(VALUE, cluster.config().serverProperties().get(CONFIG));
-        cluster.brokers().values().forEach(broker -> assertEquals(VALUE, broker.config().originals().get(CONFIG)));
-        cluster.controllers().values().forEach(controller -> assertEquals(VALUE, controller.config().originals().get(CONFIG)));
+        @AfterEach
+        void afterEach() {
+            EVENTS.add("afterEach");
+        }
+
+        @AfterClusterStop
+        void afterClusterStop() {
+            EVENTS.add(cluster.aliveBrokers().isEmpty() ? "afterClusterStop" : "afterClusterStop with alive brokers");
+        }
+
+        @ClusterTest(serverProperties = @ClusterConfigProperty(key = CONFIG, value = "1000"))
+        void testConfigsFromBeforeClusterStart() {
+            EVENTS.add("test");
+            assertEquals(VALUE, cluster.config().serverProperties().get(CONFIG));
+            cluster.brokers().values().forEach(broker -> assertEquals(VALUE, broker.config().originals().get(CONFIG)));
+            cluster.controllers().values().forEach(controller -> assertEquals(VALUE, controller.config().originals().get(CONFIG)));
+        }
     }
 }
