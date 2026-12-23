@@ -208,6 +208,8 @@ import org.apache.kafka.common.message.OffsetForLeaderEpochRequestData.OffsetFor
 import org.apache.kafka.common.message.OffsetForLeaderEpochResponseData;
 import org.apache.kafka.common.message.OffsetForLeaderEpochResponseData.EpochEndOffset;
 import org.apache.kafka.common.message.OffsetForLeaderEpochResponseData.OffsetForLeaderTopicResult;
+import org.apache.kafka.common.message.PauseMirrorTopicsRequestData;
+import org.apache.kafka.common.message.PauseMirrorTopicsResponseData;
 import org.apache.kafka.common.message.ProduceRequestData;
 import org.apache.kafka.common.message.ProduceResponseData;
 import org.apache.kafka.common.message.PushTelemetryRequestData;
@@ -1209,6 +1211,7 @@ public class RequestResponseTest {
             case DELETE_SHARE_GROUP_OFFSETS: return createDeleteShareGroupOffsetsRequest(version);
             case STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE: return createStreamsGroupTopologyDescriptionUpdateRequest(version);
             case UNREGISTER_CONTROLLER: return createUnregisterControllerRequest(version);
+            case PAUSE_MIRROR_TOPICS: return createPauseMirrorTopicsRequest(version);
             default: throw new IllegalArgumentException("Unknown API key " + apikey);
         }
     }
@@ -1306,6 +1309,7 @@ public class RequestResponseTest {
             case DELETE_SHARE_GROUP_OFFSETS: return createDeleteShareGroupOffsetsResponse();
             case STREAMS_GROUP_TOPOLOGY_DESCRIPTION_UPDATE: return createStreamsGroupTopologyDescriptionUpdateResponse();
             case UNREGISTER_CONTROLLER: return createUnregisterControllerResponse();
+            case PAUSE_MIRROR_TOPICS: return createPauseMirrorTopicsResponse();
             default: throw new IllegalArgumentException("Unknown API key " + apikey);
         }
     }
@@ -3755,6 +3759,20 @@ public class RequestResponseTest {
 
     private UnregisterBrokerResponse createUnregisterBrokerResponse() {
         return new UnregisterBrokerResponse(new UnregisterBrokerResponseData());
+    }
+
+    private PauseMirrorTopicsRequest createPauseMirrorTopicsRequest(short version) {
+        PauseMirrorTopicsRequestData data = new PauseMirrorTopicsRequestData()
+            .setMirrorName("mirror-a")
+            .setTopicPatterns(List.of("topic-.*"))
+            .setTopics(null)
+            .setStateOffset(42)
+            .setTimeoutMs(30_000);
+        return new PauseMirrorTopicsRequest.Builder(data, true).build(version);
+    }
+
+    private PauseMirrorTopicsResponse createPauseMirrorTopicsResponse() {
+        return new PauseMirrorTopicsResponse(new PauseMirrorTopicsResponseData());
     }
 
     private UnregisterControllerRequest createUnregisterControllerRequest(short version) {
