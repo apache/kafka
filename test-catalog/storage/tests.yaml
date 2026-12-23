@@ -164,6 +164,7 @@ org.apache.kafka.server.log.remote.storage.RemoteLogManagerConfigTest:
 - testValidConfigs
 - testValidateEmptyStringConfig
 org.apache.kafka.server.log.remote.storage.RemoteLogManagerTest:
+- logStartOffset
 - testBuildFilteredLeaderEpochMap
 - testBuildRetentionSizeData
 - testCandidateLogSegmentsSkipsActiveSegment
@@ -251,6 +252,7 @@ org.apache.kafka.server.log.remote.storage.RemoteLogManagerTest:
 - testTopicIdCacheUpdates
 - testUpdateRemoteStorageFollowerThreads
 - testUpdateRemoteStorageReaderThreads
+- testWarnOnBecomingLeaderWhenLeaderEpochCacheMissesRemoteRange
 org.apache.kafka.server.log.remote.storage.RemoteLogMetadataManagerTest:
 - testFetchSegments
 - testRemotePartitionDeletion
