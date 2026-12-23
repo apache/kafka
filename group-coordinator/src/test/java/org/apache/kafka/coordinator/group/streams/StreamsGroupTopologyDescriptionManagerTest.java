@@ -246,9 +246,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
     @Test
     public void testPushTopologySuccessSetsStoredEpoch() {
         MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
-        StreamsGroupTopologyDescriptionManager manager = new StreamsGroupTopologyDescriptionManager(
-            new LogContext(), Optional.of(new MockSetTopologyPlugin(CompletableFuture.completedFuture(null))),
-            new MockTime(), new GroupCoordinatorMetrics(), runtime);
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(new MockSetTopologyPlugin(CompletableFuture.completedFuture(null))), runtime);
 
         StreamsGroupTopologyDescriptionUpdateResponseData response = manager.pushTopology(
             "group", "member", 5, new StreamsGroupTopologyDescriptionUpdateRequestData.TopologyDescription()
@@ -264,8 +262,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
         StreamsGroupTopologyDescriptionPlugin plugin = new MockSetTopologyPlugin(
             CompletableFuture.failedFuture(new StreamsTopologyDescriptionPermanentFailureException("rejected: too large")));
-        StreamsGroupTopologyDescriptionManager manager = new StreamsGroupTopologyDescriptionManager(
-            new LogContext(), Optional.of(plugin), new MockTime(), new GroupCoordinatorMetrics(), runtime);
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(plugin), runtime);
 
         StreamsGroupTopologyDescriptionUpdateResponseData response = manager.pushTopology(
             "group", "member", 5, new StreamsGroupTopologyDescriptionUpdateRequestData.TopologyDescription()
@@ -282,8 +279,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
         StreamsGroupTopologyDescriptionPlugin plugin = new MockSetTopologyPlugin(
             CompletableFuture.failedFuture(new RuntimeException("transient boom")));
-        StreamsGroupTopologyDescriptionManager manager = new StreamsGroupTopologyDescriptionManager(
-            new LogContext(), Optional.of(plugin), new MockTime(), new GroupCoordinatorMetrics(), runtime);
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(plugin), runtime);
 
         StreamsGroupTopologyDescriptionUpdateResponseData response = manager.pushTopology(
             "group", "member", 5, new StreamsGroupTopologyDescriptionUpdateRequestData.TopologyDescription()
@@ -300,8 +296,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
     public void testPushTopologyFailsWithGroupIdNotFoundWhenMarkUncertainReturnsFalse() {
         MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
         runtime.markTopologyUncertainResult = CompletableFuture.completedFuture(false);
-        StreamsGroupTopologyDescriptionManager manager = new StreamsGroupTopologyDescriptionManager(
-            new LogContext(), Optional.of(new MockUnreachablePlugin()), new MockTime(), new GroupCoordinatorMetrics(), runtime);
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(new MockUnreachablePlugin()), runtime);
 
         CompletableFuture<StreamsGroupTopologyDescriptionUpdateResponseData> result = manager.pushTopology(
             "group", "member", 5, new StreamsGroupTopologyDescriptionUpdateRequestData.TopologyDescription());
@@ -315,8 +310,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
     public void testPushTopologyValidateFailureShortCircuitsBeforePluginCall() {
         MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
         runtime.validateSetTopologyResult = CompletableFuture.failedFuture(new UnknownMemberIdException("Member fenced from the group."));
-        StreamsGroupTopologyDescriptionManager manager = new StreamsGroupTopologyDescriptionManager(
-            new LogContext(), Optional.of(new MockUnreachablePlugin()), new MockTime(), new GroupCoordinatorMetrics(), runtime);
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(new MockUnreachablePlugin()), runtime);
         manager.armBackoff("group", 5);
         StreamsGroupTopologyDescriptionBackoff.Entry entryBeforePush = manager.backoff().entry("group");
 
@@ -331,8 +325,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
     @Test
     public void testRunCleanupCycleNoOpWhenNoPluginConfigured() {
         MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
-        StreamsGroupTopologyDescriptionManager manager = new StreamsGroupTopologyDescriptionManager(
-            new LogContext(), Optional.empty(), new MockTime(), new GroupCoordinatorMetrics(), runtime);
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.empty(), runtime);
 
         assertTrue(manager.runCleanupCycle().isDone());
         assertFalse(runtime.listGroupsNeedingCleanupBatchesCalled);
@@ -342,9 +335,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
     public void testRunCleanupCycleMarksDeletesAndFinalizesEligibleGroup() {
         MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
         runtime.listGroupsNeedingCleanupBatchesResult = List.of(CompletableFuture.completedFuture(Set.of("g1")));
-        StreamsGroupTopologyDescriptionManager manager = new StreamsGroupTopologyDescriptionManager(
-            new LogContext(), Optional.of(new MockDeleteTopologyPlugin(Set.of())),
-            new MockTime(), new GroupCoordinatorMetrics(), runtime);
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(new MockDeleteTopologyPlugin(Set.of())), runtime);
         // Only startCleanupCycle's running flag matters here; the timer never advances so the
         // task it schedules never fires, and this test drives runCleanupCycle directly instead.
         manager.startCleanupCycle(new MockTimer(), 1000L, manager::runCleanupCycle);
@@ -359,8 +350,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
     public void testDeleteTopologiesForDeleteGroupsSkipsMarkWhenNoGroupsHaveStoredTopology() {
         MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
         runtime.groupsWithStoredTopologyDescriptionResult = CompletableFuture.completedFuture(Set.of());
-        StreamsGroupTopologyDescriptionManager manager = new StreamsGroupTopologyDescriptionManager(
-            new LogContext(), Optional.of(new MockUnreachablePlugin()), new MockTime(), new GroupCoordinatorMetrics(), runtime);
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(new MockUnreachablePlugin()), runtime);
 
         Map<String, ApiError> result = manager.deleteTopologiesForDeleteGroups(List.of("g1")).join();
 
@@ -373,9 +363,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
         runtime.groupsWithStoredTopologyDescriptionResult = CompletableFuture.completedFuture(Set.of("g1", "g2"));
         runtime.markTopologyUncertainBatchResult = CompletableFuture.completedFuture(Set.of("g1", "g2"));
-        StreamsGroupTopologyDescriptionManager manager = new StreamsGroupTopologyDescriptionManager(
-            new LogContext(), Optional.of(new MockDeleteTopologyPlugin(Set.of("g2"))),
-            new MockTime(), new GroupCoordinatorMetrics(), runtime);
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(new MockDeleteTopologyPlugin(Set.of("g2"))), runtime);
 
         Map<String, ApiError> result = manager.deleteTopologiesForDeleteGroups(List.of("g1", "g2")).join();
 
@@ -387,8 +375,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
     @Test
     public void testDecorateHeartbeatResultNoOpWhenNoPluginConfigured() {
         MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
-        StreamsGroupTopologyDescriptionManager manager = new StreamsGroupTopologyDescriptionManager(
-            new LogContext(), Optional.empty(), new MockTime(), new GroupCoordinatorMetrics(), runtime);
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.empty(), runtime);
         CompletableFuture<StreamsGroupHeartbeatResult> heartbeat = CompletableFuture.completedFuture(
             heartbeatResultAtEpoch(5));
 
@@ -398,8 +385,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
     @Test
     public void testDecorateHeartbeatResultSetsTopologyDescriptionRequired() {
         MockTopologyDescriptionRuntime runtime = new MockTopologyDescriptionRuntime();
-        StreamsGroupTopologyDescriptionManager manager = new StreamsGroupTopologyDescriptionManager(
-            new LogContext(), Optional.of(new MockUnreachablePlugin()), new MockTime(), new GroupCoordinatorMetrics(), runtime);
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(new MockUnreachablePlugin()), runtime);
         CompletableFuture<StreamsGroupHeartbeatResult> heartbeat = CompletableFuture.completedFuture(
             heartbeatResultAtEpoch(5));
 
@@ -420,8 +406,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
     @Test
     public void testCloseInvokesPluginCloseOnlyOnce() throws Exception {
         MockUnreachablePlugin plugin = new MockUnreachablePlugin();
-        StreamsGroupTopologyDescriptionManager manager = new StreamsGroupTopologyDescriptionManager(
-            new LogContext(), Optional.of(plugin), new MockTime(), new GroupCoordinatorMetrics(), new MockTopologyDescriptionRuntime());
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(plugin), new MockTopologyDescriptionRuntime());
 
         manager.close();
         manager.close();
@@ -431,9 +416,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
 
     @Test
     public void testStopCleanupCycleNoOpWhenNotRunning() {
-        StreamsGroupTopologyDescriptionManager manager = new StreamsGroupTopologyDescriptionManager(
-            new LogContext(), Optional.of(new MockUnreachablePlugin()), new MockTime(), new GroupCoordinatorMetrics(),
-            new MockTopologyDescriptionRuntime());
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(new MockUnreachablePlugin()), new MockTopologyDescriptionRuntime());
 
         manager.stopCleanupCycle();
 
@@ -443,9 +426,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
 
     @Test
     public void testStopCleanupCycleCancelsScheduledTask() {
-        StreamsGroupTopologyDescriptionManager manager = new StreamsGroupTopologyDescriptionManager(
-            new LogContext(), Optional.of(new MockUnreachablePlugin()), new MockTime(), new GroupCoordinatorMetrics(),
-            new MockTopologyDescriptionRuntime());
+        StreamsGroupTopologyDescriptionManager manager = newManager(Optional.of(new MockUnreachablePlugin()), new MockTopologyDescriptionRuntime());
         manager.startCleanupCycle(new MockTimer(), 1000L, manager::runCleanupCycle);
         assertTrue(manager.isRunning());
         assertFalse(manager.scheduledCleanupTask().isCancelled());
@@ -646,7 +627,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         MockTime time = new MockTime();
         StreamsGroupTopologyDescriptionManager manager = new StreamsGroupTopologyDescriptionManager(
             new LogContext(), Optional.of(mock(StreamsGroupTopologyDescriptionPlugin.class)), time,
-            new GroupCoordinatorMetrics(), new MockTopologyDescriptionRuntime());
+            mock(GroupCoordinatorMetrics.class), new MockTopologyDescriptionRuntime());
 
         // 1. First heartbeat — back-off idle. Manager arms it and sets the flag.
         assertTrue(manager.decorateHeartbeatResult(
@@ -760,7 +741,7 @@ public class StreamsGroupTopologyDescriptionManagerTest {
         Optional<StreamsGroupTopologyDescriptionPlugin> plugin,
         TopologyDescriptionRuntime runtime
     ) {
-        return newManager(plugin, runtime, new GroupCoordinatorMetrics());
+        return newManager(plugin, runtime, mock(GroupCoordinatorMetrics.class));
     }
 
     private static StreamsGroupTopologyDescriptionManager newManager(

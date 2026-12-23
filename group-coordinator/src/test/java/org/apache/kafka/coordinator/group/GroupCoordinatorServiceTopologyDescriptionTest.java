@@ -110,7 +110,7 @@ public class GroupCoordinatorServiceTopologyDescriptionTest {
         boolean startup,
         MockTimer timer
     ) {
-        return buildService(runtime, plugin, startup, timer, new GroupCoordinatorMetrics());
+        return buildService(runtime, plugin, startup, timer, mock(GroupCoordinatorMetrics.class));
     }
 
     private static GroupCoordinatorService buildService(
