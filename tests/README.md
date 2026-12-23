@@ -116,9 +116,9 @@ You can explicitly set it to `docker` or `podman` using this environment variabl
     ```
 
 * Notes
-  - The scripts to run tests creates and destroys docker network named *ducknet*.
+  - The test scripts create and destroy a network named *ducknet*.
    This network can't be used for any other purpose.
-  - The docker containers are named ducker01, ducker02  etc.
+  - The containers are named ducker01, ducker02, etc.
    These nodes can't be used for any other purpose.
 
 * Exposing ports using --expose-ports option of `ducker-ak up` command
@@ -128,7 +128,7 @@ You can explicitly set it to `docker` or `podman` using this environment variabl
     or a combination of port/port-range separated by comma (like 2181,9092 or 2181,5005-5008).
     By default, only port 5678 on ducker01 is exposed for debugging.
     
-    The exposed port mapping can be seen by executing the `docker ps`or `podman ps` command. The PORTS column
+    The exposed port mapping can be seen by executing the `docker ps` or `podman ps` command. The PORTS column
     of the output shows the mapping like this (maps port 33891 on host to port 2182 in container):
 
     0.0.0.0:33891->2182/tcp
@@ -141,10 +141,10 @@ You can explicitly set it to `docker` or `podman` using this environment variabl
     The exposed port(s) are useful to attach a remote debugger to the process running
     in the container. For example if port 5005 was exposed and is mapped to an ephemeral
     port (say 33891), then a debugger attaching to port 33891 on host will be connecting to
-    a debug session started at port 5005 in the container. As an example, for above port
-    numbers, run following commands iin the container (say by ssh using `./docker/ducker-ak ssh ducker02`):
+    a debug session started at port 5005 in the container. For example, connect to `ducker02`
+    with `tests/docker/ducker-ak ssh ducker02` and run the following commands in the container.
 
-    > $ export KAFKA_OPTS="-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=*5005"
+    > $ export KAFKA_OPTS="-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=*:5005"
     
     > $ /opt/kafka-dev/bin/kafka-topics.sh --bootstrap-server ducker03:9092 --topic __consumer_offsets --describe
 
@@ -203,7 +203,7 @@ Preparation
 In these steps, we will create an IAM role which has permission to launch and terminate EC2 instances,
 set up a key pair used for SSH access to the test driver and worker machines, and create a security group to allow the test driver and workers to all communicate via TCP.
 
-* [Create an IAM role](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-user.html). We'll give this role the ability to launch or terminate additional EC2 instances.
+* [Create an IAM role](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-service.html). We'll give this role the ability to launch or terminate additional EC2 instances.
  - Create role "kafkatest-master"
  - Trusted entity type: AWS service
  - Use case: EC2
@@ -239,11 +239,11 @@ Set Up the Test Driver
 ----------------------
 The following steps assume you have connected to the test driver instance via SSH.
 
-* Start by making sure you're up to date, and install Git and ducktape:
+* Update the system and install Git, JDK 17 and the Python packages needed for ducktape.
 
-        $ sudo apt-get update && sudo apt-get -y upgrade && sudo apt-get install -y python3-pip git
-* Create and activate a Python virtual environment to avoid conflicts with system packages.
-* 
+        $ sudo apt-get update && sudo apt-get -y upgrade && sudo apt-get install -y git openjdk-17-jdk-headless python3-pip python3-venv
+
+* Install ducktape in a virtual environment to avoid conflicts with system packages.
 
         $ python3 -m venv venv
         $ source venv/bin/activate
@@ -251,7 +251,7 @@ The following steps assume you have connected to the test driver instance via SS
 
 * Get Kafka:
 
-        $ git clone https://github .com/apache/kafka.git kafka
+        $ git clone https://github.com/apache/kafka.git kafka
 
 * Update your AWS credentials:
 
@@ -287,7 +287,8 @@ The following steps assume you have connected to the test driver instance via SS
 
 * Build Kafka:
 
-        $ ./gradlew systemTestLibs # Workers get a copy of this repo when they are brought up, so build it 
+        # Workers get a copy of this repository when they start.
+        $ ./gradlew systemTestLibs
 
 * Start up the instances:
 
