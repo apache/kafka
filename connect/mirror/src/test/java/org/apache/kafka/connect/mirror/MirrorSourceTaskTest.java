@@ -341,6 +341,145 @@ public class MirrorSourceTaskTest {
         verify(offsetSyncWriter, times(2)).firePendingOffsetSyncs();
     }
 
+    @Test
+    public void testCycleDetectionDisabledByDefault() {
+        // Even if a record already carries hop headers, cycle detection must be a no-op when disabled,
+        // and no new hop header should be added -- preserving prior behavior exactly.
+        RecordHeaders headers = new RecordHeaders();
+        headers.add(MirrorSourceTask.CLUSTER_HOPS_HEADER_KEY, "target2".getBytes());
+        ConsumerRecord<byte[], byte[]> consumerRecord = new ConsumerRecord<>("topic1", 0, 0L, 0L,
+                TimestampType.CREATE_TIME, 0, 0, "k".getBytes(), "v".getBytes(), headers, Optional.empty());
+
+        MirrorSourceTask task = new MirrorSourceTask(null, null, "source1",
+                new DefaultReplicationPolicy(), null, "target2", false);
+        SourceRecord converted = task.convertRecord(consumerRecord);
+
+        assertEquals(1, headerCount(converted, MirrorSourceTask.CLUSTER_HOPS_HEADER_KEY),
+                "no new hop header should be added when cycle detection is disabled");
+    }
+
+    @Test
+    public void testCycleDetectionStampsFirstHop() {
+        // A record with no existing hop headers (i.e. produced directly to the source cluster, never
+        // previously replicated) should be replicated normally, with a single hop header recording the
+        // source cluster it is leaving.
+        ConsumerRecord<byte[], byte[]> consumerRecord = new ConsumerRecord<>("topic1", 0, 0L, 0L,
+                TimestampType.CREATE_TIME, 0, 0, "k".getBytes(), "v".getBytes(), new RecordHeaders(), Optional.empty());
+
+        MirrorSourceTask task = new MirrorSourceTask(null, null, "source1",
+                new DefaultReplicationPolicy(), null, "target2", true);
+        SourceRecord converted = task.convertRecord(consumerRecord);
+
+        assertEquals("source1", new String((byte[]) converted.headers().lastWithName(MirrorSourceTask.CLUSTER_HOPS_HEADER_KEY).value()));
+        assertEquals(1, headerCount(converted, MirrorSourceTask.CLUSTER_HOPS_HEADER_KEY));
+    }
+
+    @Test
+    public void testCycleDetectionDropsRecordReturningToVisitedCluster() {
+        // Simulates the reported bidirectional loop: a record that was already replicated through the
+        // target cluster (i.e. it carries a hop header equal to this task's target cluster alias) must
+        // not be replicated back into it.
+        RecordHeaders headers = new RecordHeaders();
+        headers.add(MirrorSourceTask.CLUSTER_HOPS_HEADER_KEY, "target2".getBytes());
+        ConsumerRecord<byte[], byte[]> consumerRecord = new ConsumerRecord<>("topic1", 0, 0L, 0L,
+                TimestampType.CREATE_TIME, 0, 0, "k".getBytes(), "v".getBytes(), headers, Optional.empty());
+
+        MirrorSourceTask task = new MirrorSourceTask(null, null, "source1",
+                new IdentityReplicationPolicy(), null, "target2", true);
+
+        assertEquals(null, task.convertRecord(consumerRecord), "record should be dropped to prevent a cycle");
+    }
+
+    @Test
+    public void testCycleDetectionForwardsThroughUnvisitedClusterInMesh() {
+        // In a mesh of 3+ clusters, a record already carrying hops through other clusters should still be
+        // forwarded (and gain another hop entry) as long as it has never passed through this task's target.
+        RecordHeaders headers = new RecordHeaders();
+        headers.add(MirrorSourceTask.CLUSTER_HOPS_HEADER_KEY, "clusterA".getBytes());
+        ConsumerRecord<byte[], byte[]> consumerRecord = new ConsumerRecord<>("topic1", 0, 0L, 0L,
+                TimestampType.CREATE_TIME, 0, 0, "k".getBytes(), "v".getBytes(), headers, Optional.empty());
+
+        MirrorSourceTask task = new MirrorSourceTask(null, null, "clusterB",
+                new IdentityReplicationPolicy(), null, "clusterC", true);
+        SourceRecord converted = task.convertRecord(consumerRecord);
+
+        assertEquals(2, headerCount(converted, MirrorSourceTask.CLUSTER_HOPS_HEADER_KEY));
+        List<String> hops = new ArrayList<>();
+        converted.headers().allWithName(MirrorSourceTask.CLUSTER_HOPS_HEADER_KEY)
+                .forEachRemaining(h -> hops.add(new String((byte[]) h.value())));
+        assertTrue(hops.contains("clusterA"), "existing hop should be preserved");
+        assertTrue(hops.contains("clusterB"), "new hop should be appended");
+    }
+
+    @Test
+    public void testIsReplicationCycleIgnoresNullHeaderValue() {
+        // A hop header with a null value (e.g. corrupted or produced by a non-conforming client) must never
+        // match and must never throw.
+        RecordHeaders headers = new RecordHeaders();
+        headers.add(new RecordHeader(MirrorSourceTask.CLUSTER_HOPS_HEADER_KEY, null));
+
+        MirrorSourceTask task = new MirrorSourceTask(null, null, "source1",
+                new DefaultReplicationPolicy(), null, "target2", true);
+
+        assertFalse(task.isReplicationCycle(headers));
+    }
+
+    @Test
+    public void testIsReplicationCycleNullSafety() {
+        MirrorSourceTask taskWithNullTarget = new MirrorSourceTask(null, null, "source1",
+                new DefaultReplicationPolicy(), null, null, true);
+        RecordHeaders headers = new RecordHeaders();
+        headers.add(MirrorSourceTask.CLUSTER_HOPS_HEADER_KEY, "target2".getBytes());
+
+        assertFalse(taskWithNullTarget.isReplicationCycle(headers),
+                "a null target cluster alias should never match, not throw");
+        assertFalse(taskWithNullTarget.isReplicationCycle(null),
+                "null headers should never match, not throw");
+    }
+
+    @Test
+    public void testPollDropsRecordsThatWouldCycle() {
+        byte[] key = "k".getBytes();
+        byte[] value = "v".getBytes();
+        String topicName = "test";
+
+        RecordHeaders passThroughHeaders = new RecordHeaders();
+        RecordHeaders cyclingHeaders = new RecordHeaders();
+        cyclingHeaders.add(MirrorSourceTask.CLUSTER_HOPS_HEADER_KEY, "target2".getBytes());
+
+        List<ConsumerRecord<byte[], byte[]>> consumerRecordsList = new ArrayList<>();
+        consumerRecordsList.add(new ConsumerRecord<>(topicName, 0, 0, System.currentTimeMillis(),
+                TimestampType.CREATE_TIME, key.length, value.length, key, value, passThroughHeaders, Optional.empty()));
+        consumerRecordsList.add(new ConsumerRecord<>(topicName, 0, 1, System.currentTimeMillis(),
+                TimestampType.CREATE_TIME, key.length, value.length, key, value, cyclingHeaders, Optional.empty()));
+        final TopicPartition tp = new TopicPartition(topicName, 0);
+        ConsumerRecords<byte[], byte[]> consumerRecords =
+                new ConsumerRecords<>(Map.of(tp, consumerRecordsList), Map.of(tp, new OffsetAndMetadata(2, Optional.empty(), "")));
+
+        @SuppressWarnings("unchecked")
+        KafkaConsumer<byte[], byte[]> consumer = mock(KafkaConsumer.class);
+        when(consumer.poll(any())).thenReturn(consumerRecords);
+        MirrorSourceLegacyMetrics metrics = mock(MirrorSourceLegacyMetrics.class);
+
+        MirrorSourceTask task = new MirrorSourceTask(consumer, metrics, "source1",
+                new IdentityReplicationPolicy(), null, "target2", true);
+
+        List<SourceRecord> sourceRecords = task.poll();
+
+        assertEquals(1, sourceRecords.size(), "the cycling record should have been dropped");
+        assertEquals(0L, MirrorUtils.unwrapOffset(sourceRecords.get(0).sourceOffset()).longValue());
+    }
+
+    private static int headerCount(SourceRecord record, String key) {
+        int count = 0;
+        for (org.apache.kafka.connect.header.Header header : record.headers()) {
+            if (key.equals(header.key())) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     private void compareHeaders(List<Header> expectedHeaders, List<org.apache.kafka.connect.header.Header> taskHeaders) {
         assertEquals(expectedHeaders.size(), taskHeaders.size());
         for (int i = 0; i < expectedHeaders.size(); i++) {

@@ -104,6 +104,18 @@ public class MirrorSourceConfig extends MirrorConnectorConfig {
             " If set to false, heartbeats topics will only be replicated if the topic filter allows.";
     public static final boolean HEARTBEATS_REPLICATION_ENABLED_DEFAULT = true;
 
+    public static final String REPLICATION_CYCLE_PREVENTION_ENABLED = "replication.cycle.prevention" + ENABLED_SUFFIX;
+    private static final String REPLICATION_CYCLE_PREVENTION_ENABLED_DOC = "Whether to detect and drop records that would otherwise be " +
+            "replicated back into a cluster they have already passed through, in order to prevent infinite replication cycles." +
+            " When enabled, every replicated record is stamped with a header (one entry per hop) recording the aliases of every cluster" +
+            " it has already been produced to. Before replicating a record, MirrorSourceTask checks whether the target cluster alias is" +
+            " already present among those hops and, if so, drops the record instead of replicating it again." +
+            " This is primarily useful for bidirectional (active/active) replication flows that use " + IdentityReplicationPolicy.class.getSimpleName() +
+            ", since that policy does not rename remote topics, so MirrorMaker cannot otherwise distinguish, by topic name alone, an originally-produced" +
+            " record from one that arrived via an earlier replication hop. Leaving this disabled preserves prior behavior and avoids the overhead of" +
+            " adding headers to every replicated record.";
+    public static final boolean REPLICATION_CYCLE_PREVENTION_ENABLED_DEFAULT = false;
+
     public static final String METRIC_NAMES_FORMAT = "metric.names.formats";
     public static final List<String> METRIC_NAMES_FORMAT_DEFAULT = List.of(METRIC_NAMES_LEGACY);
     public static final String METRIC_NAMES_FORMAT_DOC = "Deprecated. The formats in which metrics are emitted. Valid values are legacy and new. " +
@@ -219,6 +231,10 @@ public class MirrorSourceConfig extends MirrorConnectorConfig {
 
     boolean heartbeatsReplicationEnabled() {
         return getBoolean(HEARTBEATS_REPLICATION_ENABLED);
+    }
+
+    boolean replicationCyclePreventionEnabled() {
+        return getBoolean(REPLICATION_CYCLE_PREVENTION_ENABLED);
     }
 
     List<String> metricNamesFormats() {
@@ -340,6 +356,13 @@ public class MirrorSourceConfig extends MirrorConnectorConfig {
                         HEARTBEATS_REPLICATION_ENABLED_DEFAULT,
                         ConfigDef.Importance.LOW,
                         HEARTBEATS_REPLICATION_ENABLED_DOC
+                )
+                .define(
+                        REPLICATION_CYCLE_PREVENTION_ENABLED,
+                        ConfigDef.Type.BOOLEAN,
+                        REPLICATION_CYCLE_PREVENTION_ENABLED_DEFAULT,
+                        ConfigDef.Importance.LOW,
+                        REPLICATION_CYCLE_PREVENTION_ENABLED_DOC
                 )
                 .define(
                         METRIC_NAMES_FORMAT,
