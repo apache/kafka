@@ -47,6 +47,7 @@ import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.server.util.CommandLineUtils;
+import org.apache.kafka.tools.DescribedPartitions;
 import org.apache.kafka.tools.GroupOffsetsResetter;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -601,11 +602,10 @@ public class ConsumerGroupCommand {
                     consumerIdOpt, hostOpt, clientIdOpt, logEndOffsetOpt, leaderEpoch);
             };
 
-            List<TopicPartition> topicPartitionsWithoutLeader = groupOffsetsResetter.filterNoneLeaderPartitions(topicPartitions);
-            List<TopicPartition> topicPartitionsWithLeader = topicPartitions.stream().filter(tp -> !topicPartitionsWithoutLeader.contains(tp)).toList();
+            DescribedPartitions describedPartitions = DescribedPartitions.describe(adminClient, topicPartitions, withTimeoutMs(new DescribeTopicsOptions()));
 
             // prepare data for partitions with leaders
-            List<PartitionAssignmentState> existLeaderAssignments = groupOffsetsResetter.getLogEndOffsets(topicPartitionsWithLeader).entrySet().stream().map(logEndOffsetResult -> {
+            List<PartitionAssignmentState> existLeaderAssignments = groupOffsetsResetter.getLogEndOffsets(describedPartitions.withLeader()).entrySet().stream().map(logEndOffsetResult -> {
                 if (logEndOffsetResult.getValue() instanceof GroupOffsetsResetter.LogOffset)
                     return getDescribePartitionResult.apply(
                         logEndOffsetResult.getKey(),
@@ -619,12 +619,12 @@ public class ConsumerGroupCommand {
                 throw new IllegalStateException("Unknown LogOffset subclass: " + logEndOffsetResult.getValue());
             }).toList();
 
-            // prepare data for partitions without leaders
-            List<PartitionAssignmentState> noneLeaderAssignments = topicPartitionsWithoutLeader.stream()
+            // prepare data for partitions that do not exist or have no leader. They have no log end offset.
+            List<PartitionAssignmentState> noLogEndOffsetAssignments = Stream.concat(describedPartitions.nonExistent().stream(), describedPartitions.withoutLeader().stream())
                     .map(tp -> getDescribePartitionResult.apply(tp, Optional.empty())).toList();
 
             // concat the data and then sort them
-            return Stream.concat(existLeaderAssignments.stream(), noneLeaderAssignments.stream())
+            return Stream.concat(existLeaderAssignments.stream(), noLogEndOffsetAssignments.stream())
                     .sorted(Comparator.<PartitionAssignmentState, String>comparing(
                             state -> state.topic().orElse(""), String::compareTo)
                             .thenComparingInt(state -> state.partition().orElse(-1)))
