@@ -265,9 +265,7 @@ class DynamicBrokerConfig(private val kafkaConfig: KafkaConfig) extends Logging 
   private[server] def updateBrokerConfig(brokerId: Int, persistentProps: Properties, doLog: Boolean = true): Unit = inWriteLock[Exception](lock, () => {
     try {
       val props = fromPersistentProps(persistentProps, perBrokerConfig = true)
-      dynamicBrokerConfigs.clear()
-      dynamicBrokerConfigs ++= props.asScala
-      updateCurrentConfig(doLog)
+      updateCurrentConfig(doLog, dynamicDefaultConfigs, props.asScala)
     } catch {
       case e: Exception => error(s"Per-broker configs of $brokerId could not be applied: ${persistentProps.keySet()}", e)
     }
@@ -276,9 +274,7 @@ class DynamicBrokerConfig(private val kafkaConfig: KafkaConfig) extends Logging 
   private[server] def updateDefaultConfig(persistentProps: Properties, doLog: Boolean = true): Unit = inWriteLock[Exception](lock, () => {
     try {
       val props = fromPersistentProps(persistentProps, perBrokerConfig = false)
-      dynamicDefaultConfigs.clear()
-      dynamicDefaultConfigs ++= props.asScala
-      updateCurrentConfig(doLog)
+      updateCurrentConfig(doLog, props.asScala, dynamicBrokerConfigs)
     } catch {
       case e: Exception => error(s"Cluster default configs could not be applied: ${persistentProps.keySet()}", e)
     }
@@ -413,11 +409,15 @@ class DynamicBrokerConfig(private val kafkaConfig: KafkaConfig) extends Logging 
     }
   }
 
-  private def updateCurrentConfig(doLog: Boolean): Unit = {
+  private def updateCurrentConfig(
+    doLog: Boolean,
+    newDynamicDefaultConfigs: mutable.Map[String, String],
+    newDynamicBrokerConfigs: mutable.Map[String, String]
+  ): Unit = {
     val newProps = mutable.Map[String, String]()
     newProps ++= staticBrokerConfigs
-    overrideProps(newProps, dynamicDefaultConfigs)
-    overrideProps(newProps, dynamicBrokerConfigs)
+    overrideProps(newProps, newDynamicDefaultConfigs)
+    overrideProps(newProps, newDynamicBrokerConfigs)
     // The 2-arg AbstractConfig ctor used for clamping enforces org.apache.kafka.automatic.config.providers.
     // That allowlist is meant to gate providers supplied via dynamic config changes, not ones already
     // declared in server.properties, which are trusted regardless of it. Without this exclusion, a
@@ -430,6 +430,14 @@ class DynamicBrokerConfig(private val kafkaConfig: KafkaConfig) extends Logging 
 
     val oldConfig = currentConfig
     val (newConfig, brokerReconfigurablesToUpdate) = processReconfiguration(newProps, validateOnly = false, doLog)
+    if (newDynamicDefaultConfigs ne dynamicDefaultConfigs) {
+      dynamicDefaultConfigs.clear()
+      dynamicDefaultConfigs ++= newDynamicDefaultConfigs
+    }
+    if (newDynamicBrokerConfigs ne dynamicBrokerConfigs) {
+      dynamicBrokerConfigs.clear()
+      dynamicBrokerConfigs ++= newDynamicBrokerConfigs
+    }
     if (newConfig ne currentConfig) {
       currentConfig = newConfig
       kafkaConfig.updateCurrentConfig(newConfig)

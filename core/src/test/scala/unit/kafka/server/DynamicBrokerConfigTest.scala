@@ -1137,6 +1137,80 @@ class DynamicBrokerConfigTest {
     config.removeReconfigurable(reconfigurable)
     assertFalse(config.dynamicConfig.reconfigurables.contains(reconfigurable))
   }
+
+  @Test
+  def testFailedUpdateBrokerConfigPreservesPreviousDynamicConfigs(): Unit = {
+    val config = KafkaConfig(TestUtils.createBrokerConfig(0, port = 8181))
+    config.dynamicConfig.initialize(None)
+    config.dynamicConfig.addBrokerReconfigurable(new BrokerReconfigurable {
+      override def reconfigurableConfigs: util.Set[String] =
+        util.Set.of(ServerConfigs.NUM_IO_THREADS_CONFIG)
+
+      override def validateReconfiguration(newConfig: AbstractKafkaConfig): Unit = {
+        if (newConfig.numIoThreads > 16)
+          throw new ConfigException(s"Invalid ${ServerConfigs.NUM_IO_THREADS_CONFIG}: ${newConfig.numIoThreads}")
+      }
+
+      override def reconfigure(oldConfig: AbstractKafkaConfig, newConfig: AbstractKafkaConfig): Unit = {}
+    })
+
+    val validBrokerProps = new Properties()
+    validBrokerProps.put(ServerConfigs.NUM_IO_THREADS_CONFIG, "10")
+    config.dynamicConfig.updateBrokerConfig(0, validBrokerProps)
+    assertEquals("10", config.originals.get(ServerConfigs.NUM_IO_THREADS_CONFIG))
+    assertEquals(Map(ServerConfigs.NUM_IO_THREADS_CONFIG -> "10"), config.dynamicConfig.currentDynamicBrokerConfigs)
+
+    val invalidBrokerProps = new Properties()
+    invalidBrokerProps.put(ServerConfigs.NUM_IO_THREADS_CONFIG, "100")
+    config.dynamicConfig.updateBrokerConfig(0, invalidBrokerProps)
+    assertEquals("10", config.originals.get(ServerConfigs.NUM_IO_THREADS_CONFIG))
+    assertEquals(Map(ServerConfigs.NUM_IO_THREADS_CONFIG -> "10"), config.dynamicConfig.currentDynamicBrokerConfigs)
+
+    val validDefaultProps = new Properties()
+    validDefaultProps.put(ServerConfigs.BACKGROUND_THREADS_CONFIG, "12")
+    config.dynamicConfig.validate(validDefaultProps, perBrokerConfig = false)
+    config.dynamicConfig.updateDefaultConfig(validDefaultProps)
+    assertEquals("12", config.originals.get(ServerConfigs.BACKGROUND_THREADS_CONFIG))
+    assertEquals(Map(ServerConfigs.BACKGROUND_THREADS_CONFIG -> "12"), config.dynamicConfig.currentDynamicDefaultConfigs)
+    assertEquals(Map(ServerConfigs.NUM_IO_THREADS_CONFIG -> "10"), config.dynamicConfig.currentDynamicBrokerConfigs)
+  }
+
+  @Test
+  def testFailedUpdateDefaultConfigPreservesPreviousDynamicConfigs(): Unit = {
+    val config = KafkaConfig(TestUtils.createBrokerConfig(0, port = 8181))
+    config.dynamicConfig.initialize(None)
+    config.dynamicConfig.addBrokerReconfigurable(new BrokerReconfigurable {
+      override def reconfigurableConfigs: util.Set[String] =
+        util.Set.of(ServerConfigs.NUM_IO_THREADS_CONFIG)
+
+      override def validateReconfiguration(newConfig: AbstractKafkaConfig): Unit = {
+        if (newConfig.numIoThreads > 16)
+          throw new ConfigException(s"Invalid ${ServerConfigs.NUM_IO_THREADS_CONFIG}: ${newConfig.numIoThreads}")
+      }
+
+      override def reconfigure(oldConfig: AbstractKafkaConfig, newConfig: AbstractKafkaConfig): Unit = {}
+    })
+
+    val validDefaultProps = new Properties()
+    validDefaultProps.put(ServerConfigs.NUM_IO_THREADS_CONFIG, "10")
+    config.dynamicConfig.updateDefaultConfig(validDefaultProps)
+    assertEquals("10", config.originals.get(ServerConfigs.NUM_IO_THREADS_CONFIG))
+    assertEquals(Map(ServerConfigs.NUM_IO_THREADS_CONFIG -> "10"), config.dynamicConfig.currentDynamicDefaultConfigs)
+
+    val invalidDefaultProps = new Properties()
+    invalidDefaultProps.put(ServerConfigs.NUM_IO_THREADS_CONFIG, "100")
+    config.dynamicConfig.updateDefaultConfig(invalidDefaultProps)
+    assertEquals("10", config.originals.get(ServerConfigs.NUM_IO_THREADS_CONFIG))
+    assertEquals(Map(ServerConfigs.NUM_IO_THREADS_CONFIG -> "10"), config.dynamicConfig.currentDynamicDefaultConfigs)
+
+    val validBrokerProps = new Properties()
+    validBrokerProps.put(ServerConfigs.BACKGROUND_THREADS_CONFIG, "12")
+    config.dynamicConfig.validate(validBrokerProps, perBrokerConfig = true)
+    config.dynamicConfig.updateBrokerConfig(0, validBrokerProps)
+    assertEquals("12", config.originals.get(ServerConfigs.BACKGROUND_THREADS_CONFIG))
+    assertEquals(Map(ServerConfigs.BACKGROUND_THREADS_CONFIG -> "12"), config.dynamicConfig.currentDynamicBrokerConfigs)
+    assertEquals(Map(ServerConfigs.NUM_IO_THREADS_CONFIG -> "10"), config.dynamicConfig.currentDynamicDefaultConfigs)
+  }
 }
 
 class TestDynamicThreadPool extends BrokerReconfigurable {
