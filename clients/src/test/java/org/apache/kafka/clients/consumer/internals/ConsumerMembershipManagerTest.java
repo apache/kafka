@@ -277,6 +277,22 @@ public class ConsumerMembershipManagerTest {
     }
 
     @Test
+    public void testApplyAssignmentWhileFencedMarksPendingRevocation() {
+        ConsumerMembershipManager membershipManager = createMemberInStableState();
+        SortedSet<TopicPartition> assignedPartitions = topicPartitions("topic1", 0);
+
+        membershipManager.transitionToFenced();
+        assertEquals(MemberState.FENCED, membershipManager.state());
+
+        // Apply a delayed assignment before the application thread processes the lost event.
+        membershipManager.applyAssignment(assignedPartitions, assignedPartitions);
+
+        InOrder inOrder = inOrder(subscriptionState);
+        inOrder.verify(subscriptionState).assignFromSubscribedAwaitingCallback(assignedPartitions, assignedPartitions);
+        inOrder.verify(subscriptionState).markPendingRevocation(assignedPartitions);
+    }
+
+    @Test
     public void testTransitionToFencedMarksPendingRevocationBeforeSignalingPartitionsLost() {
         ConsumerMembershipManager membershipManager = createMemberInStableState();
         String topicName = "topic1";
@@ -759,6 +775,13 @@ public class ConsumerMembershipManagerTest {
 
         // Get fenced, commit completes
         membershipManager.transitionToFenced();
+        performCallback(
+            membershipManager,
+            consumerRebalanceListenerInvoker(),
+            ConsumerRebalanceListenerMethodName.ON_PARTITIONS_LOST,
+            Collections.emptySortedSet(),
+            true
+        );
 
         assertEquals(MemberState.JOINING, membershipManager.state());
         assertTrue(membershipManager.currentAssignment().isNone());
@@ -3095,6 +3118,13 @@ public class ConsumerMembershipManagerTest {
         mockMemberHasAutoAssignedPartition();
 
         membershipManager.transitionToFenced();
+        performCallback(
+            membershipManager,
+            consumerRebalanceListenerInvoker(),
+            ConsumerRebalanceListenerMethodName.ON_PARTITIONS_LOST,
+            topicPartitions("topic1", 0),
+            true
+        );
         assertEquals(0, membershipManager.memberEpoch());
         assertEquals(MemberState.JOINING, membershipManager.state());
     }
