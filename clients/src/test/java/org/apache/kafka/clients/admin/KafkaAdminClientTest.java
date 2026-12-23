@@ -417,19 +417,21 @@ public class KafkaAdminClientTest extends KafkaAdminClientTestBase {
     public void testRebootstrapRequiredMetadataResponseWithRecoveryNone() throws Exception {
         Cluster cluster = Cluster.bootstrap(singletonList(new InetSocketAddress("localhost", 8121)));
         Node bootstrapNode = cluster.nodes().get(0);
-        try (final AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(Time.SYSTEM, cluster,
+        MockTime time = new MockTime();
+        try (final AdminClientUnitTestEnv env = new AdminClientUnitTestEnv(time, cluster,
                 AdminClientConfig.METADATA_RECOVERY_STRATEGY_CONFIG, MetadataRecoveryStrategy.NONE.name)) {
             Cluster discoveredCluster = mockCluster(3, 0);
             env.kafkaClient().setNodeApiVersions(NodeApiVersions.create());
-            env.kafkaClient().prepareResponseFrom(body -> body instanceof MetadataRequest,
-                new MetadataResponse(new MetadataResponseData().setErrorCode(Errors.REBOOTSTRAP_REQUIRED.code()),
-                    ApiKeys.METADATA.latestVersion()), bootstrapNode);
+            TestUtils.waitForCondition(env.kafkaClient()::hasInFlightRequests, "Timed out waiting for metadata request");
             // Without rebootstrap, the metadata update is retried
             env.kafkaClient().prepareResponseFrom(body -> body instanceof MetadataRequest,
                 RequestTestUtils.metadataResponse(discoveredCluster.nodes(), discoveredCluster.clusterResource().clusterId(),
                     1, Collections.emptyList()), bootstrapNode);
             env.kafkaClient().prepareResponseFrom(body -> body instanceof CreateTopicsRequest,
                 prepareCreateTopicsResponse("myTopic", Errors.NONE), discoveredCluster.nodeById(1));
+            env.kafkaClient().respondFrom(new MetadataResponse(new MetadataResponseData().setErrorCode(Errors.REBOOTSTRAP_REQUIRED.code()),
+                ApiKeys.METADATA.latestVersion()), bootstrapNode);
+            time.sleep(CommonClientConfigs.DEFAULT_RETRY_BACKOFF_MS);
 
             env.adminClient().createTopics(
                 singleton(new NewTopic("myTopic", Collections.singletonMap(0, asList(0, 1, 2)))),
