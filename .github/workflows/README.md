@@ -138,6 +138,13 @@ This one is straightforward. Using the "actions/stale" GitHub Action, we automat
 label and eventually close PRs which have not had activity for some time. See the
 [stale.yml](stale.yml) workflow file for specifics.
 
+### Fork Branch Cleanup
+
+[fork-branch-cleanup.yml](fork-branch-cleanup.yml) runs only in forks. When a contributor
+syncs `trunk`, it deletes the branches of their merged PRs from the fork. To use it, enable
+Actions in your fork and turn on "Automatically delete head branches" in the fork's settings.
+To see the list without deleting anything, run the workflow manually.
+
 ## GitHub Actions Quirks
 
 ### Composite Actions
