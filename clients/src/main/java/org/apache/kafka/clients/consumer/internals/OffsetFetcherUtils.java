@@ -465,10 +465,10 @@ class OffsetFetcherUtils {
      */
     static class ListOffsetData {
         final long offset;
-        final Long timestamp; //  null if the broker does not support returning timestamps
+        final long timestamp;
         final Optional<Integer> leaderEpoch; // empty if the leader epoch is not known
 
-        ListOffsetData(long offset, Long timestamp, Optional<Integer> leaderEpoch) {
+        ListOffsetData(long offset, long timestamp, Optional<Integer> leaderEpoch) {
             this.offset = offset;
             this.timestamp = timestamp;
             this.leaderEpoch = leaderEpoch;

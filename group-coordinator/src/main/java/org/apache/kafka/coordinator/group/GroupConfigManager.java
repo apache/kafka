@@ -28,9 +28,9 @@ import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * The group config manager is responsible for config modification and cleaning.
+ * The group config manager is responsible for config modification.
  */
-public class GroupConfigManager implements AutoCloseable {
+public class GroupConfigManager {
 
     /**
      * The group configs for each group.
@@ -116,10 +116,12 @@ public class GroupConfigManager implements AutoCloseable {
     }
 
     /**
-     * Remove all group configs.
+     * The broker-level upper bound of the release backoff configs of share groups. It is a dynamic broker
+     * config, hence the current value is returned.
+     *
+     * @return The maximum release backoff in milliseconds.
      */
-    @Override
-    public void close() {
-        configMap.clear();
+    public int shareGroupMaxReleaseBackoffMs() {
+        return shareGroupConfig.shareGroupMaxReleaseBackoffMs();
     }
 }

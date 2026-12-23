@@ -36,11 +36,19 @@ public class CreateTopicsRequest extends AbstractRequest {
             this.data = data;
         }
 
+        /**
+         * @param data                 the request data
+         * @param requestHeaderVersion the latest request header version which may be used
+         */
+        public Builder(CreateTopicsRequestData data, short requestHeaderVersion) {
+            super(ApiKeys.CREATE_TOPICS,
+                ApiKeys.CREATE_TOPICS.oldestVersion(),
+                ApiKeys.CREATE_TOPICS.latestVersionForRequestHeader(requestHeaderVersion));
+            this.data = data;
+        }
+
         @Override
         public CreateTopicsRequest build(short version) {
-            if (data.validateOnly() && version == 0)
-                throw new UnsupportedProtocolFieldException("validateOnly", apiKey().name(), version, 1);
-
             final List<String> topicsWithDefaults = data.topics()
                 .stream()
                 .filter(topic -> topic.assignments().isEmpty())
@@ -93,9 +101,7 @@ public class CreateTopicsRequest extends AbstractRequest {
     @Override
     public AbstractResponse getErrorResponse(int throttleTimeMs, Throwable e) {
         CreateTopicsResponseData response = new CreateTopicsResponseData();
-        if (version() >= 2) {
-            response.setThrottleTimeMs(throttleTimeMs);
-        }
+        response.setThrottleTimeMs(throttleTimeMs);
         ApiError apiError = ApiError.fromThrowable(e);
         for (CreatableTopic topic : data.topics()) {
             response.topics().add(new CreatableTopicResult().

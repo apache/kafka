@@ -288,4 +288,16 @@ public interface RaftClient<T> extends AutoCloseable {
         KRaftVersion version,
         boolean validateOnly
     );
+
+    /**
+     * Returns the node information of the current leader for a given listener.
+     *
+     * @param listenerName the name of the listener
+     * @return the node information if the leader is known and has an endpoint for the listener,
+     *         otherwise {@code Optional.empty()}
+     */
+    default Optional<Node> leaderNode(ListenerName listenerName) {
+        var leaderId = leaderAndEpoch().leaderId();
+        return leaderId.isPresent() ? voterNode(leaderId.getAsInt(), listenerName) : Optional.empty();
+    }
 }

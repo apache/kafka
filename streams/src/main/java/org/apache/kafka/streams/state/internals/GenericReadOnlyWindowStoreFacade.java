@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.streams.state.internals;
 
+import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.streams.kstream.Windowed;
 import org.apache.kafka.streams.state.KeyValueIterator;
 import org.apache.kafka.streams.state.ReadOnlyWindowStore;
@@ -97,5 +98,10 @@ public class GenericReadOnlyWindowStoreFacade<K, InV, OutV> implements ReadOnlyW
     @Override
     public KeyValueIterator<Windowed<K>, OutV> backwardAll() {
         return new GenericKeyValueIteratorFacade<>(inner.backwardAll(), valueConverter);
+    }
+
+    @Override
+    public ReadOnlyWindowStore<K, OutV> readOnly(final IsolationLevel isolationLevel) {
+        return new GenericReadOnlyWindowStoreFacade<>(inner.readOnly(isolationLevel), valueConverter);
     }
 }

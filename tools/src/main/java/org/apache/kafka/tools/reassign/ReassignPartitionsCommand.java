@@ -54,7 +54,6 @@ import org.apache.kafka.tools.AdminOperationException;
 import org.apache.kafka.tools.TerseException;
 import org.apache.kafka.tools.ToolsUtils;
 
-import com.fasterxml.jackson.core.JsonParseException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonMappingException;
 
@@ -736,7 +735,7 @@ public class ReassignPartitionsCommand {
      * @return                       A tuple of brokers to reassign, topics to reassign
      */
     static Entry<List<Integer>, List<String>> parseGenerateAssignmentArgs(String reassignmentJson,
-                                                                          String brokerList) throws JsonMappingException {
+                                                                          String brokerList) throws JsonProcessingException {
         List<Integer> brokerListToReassign = Stream.of(brokerList.split(",")).map(Integer::parseInt).collect(Collectors.toList());
         Set<Integer> duplicateReassignments = ToolsUtils.duplicates(brokerListToReassign);
         if (!duplicateReassignments.isEmpty())
@@ -1358,15 +1357,10 @@ public class ReassignPartitionsCommand {
         return Json.encodeAsString(results);
     }
 
-    private static List<String> parseTopicsData(String jsonData) throws JsonMappingException {
-        Optional<JsonValue> parsed = Json.parseFull(jsonData);
-        if (parsed.isPresent()) {
-            JsonValue js = parsed.get();
-            Optional<JsonValue> version = js.asJsonObject().get("version");
-            return parseTopicsData(version.isPresent() ? version.get().to(INT) : EARLIEST_TOPICS_JSON_VERSION, js);
-        } else {
-            throw new AdminOperationException("The input string is not a valid JSON");
-        }
+    private static List<String> parseTopicsData(String jsonData) throws JsonProcessingException {
+        JsonValue js = Json.tryParseFull(jsonData);
+        Optional<JsonValue> version = js.asJsonObject().get("version");
+        return parseTopicsData(version.isPresent() ? version.get().to(INT) : EARLIEST_TOPICS_JSON_VERSION, js);
     }
 
     private static List<String> parseTopicsData(int version, JsonValue js) throws JsonMappingException {
@@ -1387,12 +1381,7 @@ public class ReassignPartitionsCommand {
     private static Entry<List<Entry<TopicPartition, List<Integer>>>, Map<TopicPartitionReplica, String>> parsePartitionReassignmentData(
         String jsonData
     ) throws JsonProcessingException {
-        JsonValue js;
-        try {
-            js = Json.tryParseFull(jsonData);
-        } catch (JsonParseException f) {
-            throw new AdminOperationException(f);
-        }
+        JsonValue js = Json.tryParseFull(jsonData);
         Optional<JsonValue> version = js.asJsonObject().get("version");
         return parsePartitionReassignmentData(version.isPresent() ? version.get().to(INT) : EARLIEST_VERSION, js);
     }

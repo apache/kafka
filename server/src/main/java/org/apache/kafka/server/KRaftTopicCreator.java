@@ -33,6 +33,7 @@ import org.apache.kafka.server.common.NodeToControllerChannelManager;
 
 import java.io.IOException;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 
 /**
  * KRaft implementation of TopicCreator that forwards CreateTopics requests to the controller.
@@ -42,9 +43,11 @@ import java.util.concurrent.CompletableFuture;
 public class KRaftTopicCreator implements TopicCreator {
 
     private final NodeToControllerChannelManager channelManager;
+    private final Supplier<Short> requestHeaderVersionSupplier;
 
-    public KRaftTopicCreator(NodeToControllerChannelManager channelManager) {
+    public KRaftTopicCreator(NodeToControllerChannelManager channelManager, Supplier<Short> requestHeaderVersionSupplier) {
         this.channelManager = channelManager;
+        this.requestHeaderVersionSupplier = requestHeaderVersionSupplier;
     }
 
     @Override
@@ -55,8 +58,9 @@ public class KRaftTopicCreator implements TopicCreator {
         CompletableFuture<CreateTopicsResponse> responseFuture = new CompletableFuture<>();
 
         short requestVersion = channelManager.controllerApiVersions()
-            .map(v -> v.latestUsableVersion(ApiKeys.CREATE_TOPICS))
-            .orElse(ApiKeys.CREATE_TOPICS.latestVersion());
+            .map(v -> v.latestUsableVersion(ApiKeys.CREATE_TOPICS, createTopicsRequest.oldestAllowedVersion(), createTopicsRequest.latestAllowedVersion()))
+            // Controllers reject unstable versions unless they enable them.
+            .orElse((short) Math.min(createTopicsRequest.latestAllowedVersion(), ApiKeys.CREATE_TOPICS.latestVersion(false)));
 
         RequestHeader requestHeader = new RequestHeader(
             ApiKeys.CREATE_TOPICS,
@@ -68,7 +72,8 @@ public class KRaftTopicCreator implements TopicCreator {
         AbstractRequest.Builder<? extends AbstractRequest> envelopeRequest = ForwardingManagerUtil.buildEnvelopeRequest(
             requestContext,
             createTopicsRequest.build(requestHeader.apiVersion())
-                .serializeWithHeader(requestHeader)
+                .serializeWithHeader(requestHeader),
+            requestHeaderVersionSupplier.get()
         );
 
         ControllerRequestCompletionHandler handler = new ControllerRequestCompletionHandler() {

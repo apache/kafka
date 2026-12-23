@@ -20,7 +20,9 @@ package org.apache.kafka.test;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.streams.processor.StateRestoreListener;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 public class MockStateRestoreListener implements StateRestoreListener {
@@ -29,8 +31,8 @@ public class MockStateRestoreListener implements StateRestoreListener {
     public final Map<String, String> storeNameCalledStates = new HashMap<>();
     public long restoreStartOffset;
     public long restoreEndOffset;
-    public long restoredBatchOffset;
     public long numBatchRestored;
+    public final List<Long> lastBatchOffsets = new ArrayList<>();
     public long totalNumRestored;
     public TopicPartition restoreTopicPartition;
 
@@ -53,12 +55,12 @@ public class MockStateRestoreListener implements StateRestoreListener {
     @Override
     public void onBatchRestored(final TopicPartition topicPartition,
                                 final String storeName,
-                                final long batchEndOffset,
+                                final long lastBatchOffset,
                                 final long numRestored) {
         restoreTopicPartition = topicPartition;
         storeNameCalledStates.put(RESTORE_BATCH, storeName);
-        restoredBatchOffset = batchEndOffset;
         numBatchRestored = numRestored;
+        lastBatchOffsets.add(lastBatchOffset);
     }
 
     @Override
@@ -85,7 +87,7 @@ public class MockStateRestoreListener implements StateRestoreListener {
                "storeNameCalledStates=" + storeNameCalledStates +
                ", restoreStartOffset=" + restoreStartOffset +
                ", restoreEndOffset=" + restoreEndOffset +
-               ", restoredBatchOffset=" + restoredBatchOffset +
+               ", lastBatchOffsets=" + lastBatchOffsets +
                ", numBatchRestored=" + numBatchRestored +
                ", totalNumRestored=" + totalNumRestored +
                ", restoreTopicPartition=" + restoreTopicPartition +

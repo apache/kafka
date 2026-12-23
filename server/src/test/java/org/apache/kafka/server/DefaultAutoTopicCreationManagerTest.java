@@ -17,6 +17,7 @@
 
 package org.apache.kafka.server;
 
+import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopic;
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopicConfig;
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopicConfigCollection;
@@ -40,11 +41,11 @@ import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
 import org.apache.kafka.coordinator.share.ShareCoordinatorConfig;
 import org.apache.kafka.coordinator.transaction.TransactionLogConfig;
 import org.apache.kafka.raft.KRaftConfigs;
+import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.config.AbstractKafkaConfig;
 import org.apache.kafka.server.config.ReplicationConfigs;
 import org.apache.kafka.server.config.ServerConfigs;
 import org.apache.kafka.server.config.ServerLogConfigs;
-import org.apache.kafka.server.quota.ControllerMutationQuota;
 import org.apache.kafka.server.util.MockTime;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -60,6 +61,7 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import static org.apache.kafka.common.internals.Topic.GROUP_METADATA_TOPIC_NAME;
@@ -70,6 +72,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class DefaultAutoTopicCreationManagerTest {
+
+    private static final short OLDEST_REQUEST_HEADER_VERSION = MetadataVersion.MINIMUM_VERSION.createTopicsRequestHeaderVersion();
+    private static final short LATEST_REQUEST_HEADER_VERSION =
+            ApiKeys.CREATE_TOPICS.requestHeaderVersion(ApiKeys.CREATE_TOPICS.latestVersion());
 
     private final int requestTimeout = 100;
     private final int testCacheCapacity = 3;
@@ -136,6 +142,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -176,6 +183,37 @@ public class DefaultAutoTopicCreationManagerTest {
     }
 
     @Test
+    public void testRequestVersionFollowsRequestHeaderVersionChange() {
+        AtomicInteger requestHeaderVersion = new AtomicInteger(OLDEST_REQUEST_HEADER_VERSION);
+        autoTopicCreationManager = new DefaultAutoTopicCreationManager(
+                config,
+                Map::of,
+                Map::of,
+                Map::of,
+                topicCreator,
+                () -> (short) requestHeaderVersion.get(),
+                mockTime,
+                testCacheCapacity);
+        var createTopicsResponseData = new CreateTopicsResponseData();
+        createTopicsResponseData.topics().add(new CreatableTopicResult()
+                .setName("topic")
+                .setErrorCode(Errors.NONE.code()));
+        topicCreator.setResponseForWithoutPrincipal(new CreateTopicsResponse(createTopicsResponseData));
+
+        autoTopicCreationManager.createTopics(Set.of("topic"));
+        assertRequestVersion(topicCreator.getWithoutPrincipalCalls().get(0).latestAllowedVersion(), OLDEST_REQUEST_HEADER_VERSION);
+
+        requestHeaderVersion.set(LATEST_REQUEST_HEADER_VERSION);
+        autoTopicCreationManager.createTopics(Set.of("topic"));
+        assertRequestVersion(topicCreator.getWithoutPrincipalCalls().get(1).latestAllowedVersion(), LATEST_REQUEST_HEADER_VERSION);
+    }
+
+    private static void assertRequestVersion(short requestVersion, short requestHeaderVersion) {
+        assertEquals(ApiKeys.CREATE_TOPICS.latestVersionForRequestHeader(requestHeaderVersion), requestVersion);
+        assertEquals(requestHeaderVersion, ApiKeys.CREATE_TOPICS.requestHeaderVersion(requestVersion));
+    }
+
+    @Test
     public void testTopicCreationWithMetadataContext() throws UnknownHostException {
         autoTopicCreationManager = new DefaultAutoTopicCreationManager(
                 config,
@@ -183,6 +221,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -208,7 +247,7 @@ public class DefaultAutoTopicCreationManagerTest {
         var response = new CreateTopicsResponse(createTopicsResponseData);
         topicCreator.setResponseForWithPrincipal(response);
 
-        autoTopicCreationManager.createTopics(Set.of(topicName), ControllerMutationQuota.UNBOUNDED_CONTROLLER_MUTATION_QUOTA, requestContext);
+        autoTopicCreationManager.createTopics(Set.of(topicName), requestContext);
 
         assertEquals(1, topicCreator.withPrincipalCallCount(),
                 "Should have called createTopicWithPrincipal once");
@@ -243,6 +282,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -284,6 +324,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -310,6 +351,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -337,6 +379,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -371,6 +414,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -404,6 +448,46 @@ public class DefaultAutoTopicCreationManagerTest {
     }
 
     @Test
+    public void testTopicCreationErrorCachingUsesDefaultErrorMessageWhenMissing() throws UnknownHostException {
+        autoTopicCreationManager = new DefaultAutoTopicCreationManager(
+                config,
+                Map::of,
+                Map::of,
+                Map::of,
+                topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
+                mockTime,
+                testCacheCapacity);
+
+        var topics = Map.of(
+                "null-message-topic",
+                new CreatableTopic().setName("null-message-topic").setNumPartitions(1).setReplicationFactor((short) 1),
+                "empty-message-topic",
+                new CreatableTopic().setName("empty-message-topic").setNumPartitions(1).setReplicationFactor((short) 1));
+        var requestContext = initializeRequestContextWithUserPrincipal();
+
+        var createTopicsResponseData = new CreateTopicsResponseData();
+        createTopicsResponseData.topics().add(new CreatableTopicResult()
+                .setName("null-message-topic")
+                .setErrorCode(Errors.INVALID_TOPIC_EXCEPTION.code())
+                .setErrorMessage(null));
+        createTopicsResponseData.topics().add(new CreatableTopicResult()
+                .setName("empty-message-topic")
+                .setErrorCode(Errors.TOPIC_ALREADY_EXISTS.code())
+                .setErrorMessage(""));
+        topicCreator.setResponseForWithPrincipal(new CreateTopicsResponse(createTopicsResponseData));
+
+        autoTopicCreationManager.createStreamsInternalTopics(topics, requestContext,
+                new GroupCoordinatorConfig(config).streamsGroupHeartbeatIntervalMs() * 2L);
+
+        var cachedErrors = autoTopicCreationManager.getStreamsInternalTopicCreationErrors(
+                Set.of("null-message-topic", "empty-message-topic"), mockTime.milliseconds());
+        assertEquals(Map.of(
+                "null-message-topic", Errors.INVALID_TOPIC_EXCEPTION.message(),
+                "empty-message-topic", Errors.TOPIC_ALREADY_EXISTS.message()), cachedErrors);
+    }
+
+    @Test
     public void testErrorCacheTTL() throws UnknownHostException {
         autoTopicCreationManager = new DefaultAutoTopicCreationManager(
                 config,
@@ -411,6 +495,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -454,6 +539,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 3);
 
@@ -503,6 +589,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -543,6 +630,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -583,6 +671,58 @@ public class DefaultAutoTopicCreationManagerTest {
     }
 
     @Test
+    public void testTopicCreationErrorCachingOnRequestFailure() throws UnknownHostException {
+        autoTopicCreationManager = new DefaultAutoTopicCreationManager(
+                config,
+                Map::of,
+                Map::of,
+                Map::of,
+                topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
+                mockTime,
+                testCacheCapacity);
+
+        var topics = Map.of(
+                "topic-1", new CreatableTopic().setName("topic-1").setNumPartitions(1).setReplicationFactor((short) 1),
+                "topic-2", new CreatableTopic().setName("topic-2").setNumPartitions(1).setReplicationFactor((short) 1));
+        var requestContext = initializeRequestContextWithUserPrincipal();
+        topicCreator.setFutureForWithPrincipal(
+                CompletableFuture.failedFuture(new TimeoutException("Request timed out")));
+
+        autoTopicCreationManager.createStreamsInternalTopics(topics, requestContext, 5000L);
+
+        // Every requested topic is cached with the exception message
+        var cachedErrors = autoTopicCreationManager.getStreamsInternalTopicCreationErrors(
+                Set.of("topic-1", "topic-2"), mockTime.milliseconds());
+        assertEquals(Map.of("topic-1", "Request timed out", "topic-2", "Request timed out"), cachedErrors);
+    }
+
+    @Test
+    public void testTopicCreationErrorCachingOnNullResponse() throws UnknownHostException {
+        autoTopicCreationManager = new DefaultAutoTopicCreationManager(
+                config,
+                Map::of,
+                Map::of,
+                Map::of,
+                topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
+                mockTime,
+                testCacheCapacity);
+
+        var topics = Map.of(
+                "topic-1", new CreatableTopic().setName("topic-1").setNumPartitions(1).setReplicationFactor((short) 1));
+        var requestContext = initializeRequestContextWithUserPrincipal();
+        topicCreator.setFutureForWithPrincipal(CompletableFuture.completedFuture(null));
+
+        autoTopicCreationManager.createStreamsInternalTopics(topics, requestContext, 5000L);
+
+        var cachedErrors = autoTopicCreationManager.getStreamsInternalTopicCreationErrors(
+                Set.of("topic-1"), mockTime.milliseconds());
+        assertEquals(Map.of("topic-1", "CreateTopicsResponse future completed with null response and no exception"),
+                cachedErrors);
+    }
+
+    @Test
     public void testInflightTopicsAreNotRetriedConcurrently() throws UnknownHostException {
         autoTopicCreationManager = new DefaultAutoTopicCreationManager(
                 config,
@@ -590,6 +730,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -624,6 +765,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -710,7 +852,7 @@ public class DefaultAutoTopicCreationManagerTest {
             String topicName,
             boolean isInternal
     ) {
-        var topicResponses = autoTopicCreationManager.createTopics(Set.of(topicName), ControllerMutationQuota.UNBOUNDED_CONTROLLER_MUTATION_QUOTA);
+        var topicResponses = autoTopicCreationManager.createTopics(Set.of(topicName));
 
         var expectedResponses = List.of(new MetadataResponseTopic()
                 .setErrorCode(error.code())

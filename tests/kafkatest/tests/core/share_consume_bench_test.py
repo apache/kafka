@@ -62,7 +62,7 @@ class ShareConsumeBenchTest(Test):
         produce_workload.wait_for_done(timeout_sec=180)
         self.logger.debug("Produce workload finished")
 
-    @cluster(num_nodes=10)
+    @cluster(num_nodes=9)
     @matrix(
         metadata_quorum=[quorum.isolated_kraft],
     )
@@ -89,7 +89,7 @@ class ShareConsumeBenchTest(Test):
         tasks = self.trogdor.tasks()
         self.logger.info("TASKS: %s\n" % json.dumps(tasks, sort_keys=True, indent=2))
 
-    @cluster(num_nodes=10)
+    @cluster(num_nodes=9)
     @matrix(
         metadata_quorum=[quorum.isolated_kraft],
     )
@@ -117,7 +117,7 @@ class ShareConsumeBenchTest(Test):
         tasks = self.trogdor.tasks()
         self.logger.info("TASKS: %s\n" % json.dumps(tasks, sort_keys=True, indent=2))
 
-    @cluster(num_nodes=10)
+    @cluster(num_nodes=9)
     @matrix(
         metadata_quorum=[quorum.isolated_kraft],
     )
@@ -144,7 +144,7 @@ class ShareConsumeBenchTest(Test):
         tasks = self.trogdor.tasks()
         self.logger.info("TASKS: %s\n" % json.dumps(tasks, sort_keys=True, indent=2))
 
-    @cluster(num_nodes=10)
+    @cluster(num_nodes=9)
     @matrix(
         metadata_quorum=[quorum.isolated_kraft],
     )

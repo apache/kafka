@@ -1059,4 +1059,31 @@ public abstract class AbstractSessionBytesStoreTest {
             assertEquals(valuesToSet(iterator), Set.of(2L, 3L, 4L));
         }
     }
+
+    @Test
+    public void shouldRegisterStoreBeforeMarkingItOpen() {
+        final Properties streamsConfig = StreamsTestUtils.getStreamsConfig();
+        if (transactional()) {
+            streamsConfig.put(StreamsConfig.TRANSACTIONAL_STATE_STORES_CONFIG, true);
+        }
+        final InternalMockProcessorContext<?, ?> newContext = new InternalMockProcessorContext<>(
+            TestUtils.tempDirectory(),
+            Serdes.String(),
+            Serdes.Long(),
+            new MockRecordCollector(),
+            new ThreadCache(
+                new LogContext("testCache"),
+                0,
+                new MockStreamsMetrics(new Metrics())),
+            new StreamsConfig(streamsConfig));
+        newContext.setTime(1L);
+
+        final SessionStore<String, Long> store = buildSessionStore(RETENTION_PERIOD, Serdes.String(), Serdes.Long());
+        try {
+            assertFalse(StateStoreInitTestUtils.isOpenWhenRegistered(store, newContext));
+            assertTrue(store.isOpen());
+        } finally {
+            store.close();
+        }
+    }
 }
