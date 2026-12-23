@@ -63,8 +63,12 @@ public class AddPartitionsToTxnRequest extends AbstractRequest {
                     .setV3AndBelowTopics(topics));
         }
         
-        public static Builder forBroker(AddPartitionsToTxnTransactionCollection transactions) {
-            return new Builder(EARLIEST_BROKER_VERSION, ApiKeys.ADD_PARTITIONS_TO_TXN.latestVersion(),
+        /**
+         * @param transactions         the list of transactions to add or verify partitions for
+         * @param requestHeaderVersion the latest request header version which may be used
+         */
+        public static Builder forBroker(AddPartitionsToTxnTransactionCollection transactions, short requestHeaderVersion) {
+            return new Builder(EARLIEST_BROKER_VERSION, ApiKeys.ADD_PARTITIONS_TO_TXN.latestVersionForRequestHeader(requestHeaderVersion),
                 new AddPartitionsToTxnRequestData()
                     .setTransactions(transactions));
         }

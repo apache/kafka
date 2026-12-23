@@ -45,6 +45,7 @@ import static org.apache.kafka.coordinator.group.AssignmentTestUtil.mkTopicAssig
 import static org.apache.kafka.coordinator.group.CompactionReplayTestContext.BAR_TOPIC_NAME;
 import static org.apache.kafka.coordinator.group.CompactionReplayTestContext.FOO_TOPIC_NAME;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.mock;
 
 /**
  * Compaction replay tests for the group coordinator. Tests capture written records,
@@ -80,7 +81,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 public class GroupCoordinatorShardCompactionReplayTest {
 
     private static final GroupCoordinatorConfig REPLAY_CONFIG = GroupCoordinatorConfig.fromProps(Map.of());
-    private static final GroupCoordinatorMetrics REPLAY_METRICS = new GroupCoordinatorMetrics();
+    private static final GroupCoordinatorMetrics REPLAY_METRICS = mock(GroupCoordinatorMetrics.class);
 
     private Uuid fooTopicId;
     private Uuid barTopicId;

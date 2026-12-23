@@ -17,6 +17,7 @@
 package org.apache.kafka.server;
 
 import org.apache.kafka.common.TopicIdPartition;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.message.FetchResponseData;
 import org.apache.kafka.common.protocol.Errors;
@@ -28,9 +29,12 @@ import org.apache.kafka.server.metrics.KafkaMetricsGroup;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -43,6 +47,7 @@ public class FetchSession {
     static final String NUM_INCREMENTAL_FETCH_SESSIONS = "NumIncrementalFetchSessions";
     static final String NUM_INCREMENTAL_FETCH_PARTITIONS_CACHED = "NumIncrementalFetchPartitionsCached";
     static final String INCREMENTAL_FETCH_SESSIONS_EVICTIONS_PER_SEC = "IncrementalFetchSessionEvictionsPerSec";
+    static final String FETCH_SESSION_PARTITION_LIMIT_EXCEEDED_PER_SEC = "FetchSessionPartitionLimitExceededPerSec";
     static final String EVICTIONS = "evictions";
 
     /**
@@ -160,31 +165,51 @@ public class FetchSession {
             .map(partition -> partition.fetchOffset);
     }
 
+    // Copy the cached partitions into fetch data for a sessionless fetch.
+    synchronized Map<TopicIdPartition, FetchRequest.PartitionData> toSessionlessFetchData(Map<Uuid, String> topicNames) {
+        Map<TopicIdPartition, FetchRequest.PartitionData> fetchData = new LinkedHashMap<>();
+        partitionMap.forEach(part -> {
+            if (usesTopicIds)
+                part.maybeResolveUnknownName(topicNames);
+            fetchData.put(new TopicIdPartition(part.topicId(), new TopicPartition(part.topic(), part.partition())), part.reqData());
+        });
+        return fetchData;
+    }
+
     // Update the cached partition data based on the request.
     synchronized List<List<TopicIdPartition>> update(Map<TopicIdPartition, FetchRequest.PartitionData> fetchData,
-                                                     List<TopicIdPartition> toForget) {
+                                                     List<TopicIdPartition> toForget,
+                                                     int maxPartitions) {
         List<TopicIdPartition> added = new ArrayList<>();
         List<TopicIdPartition> updated = new ArrayList<>();
         List<TopicIdPartition> removed = new ArrayList<>();
-
-        fetchData.forEach((topicPart, reqData) -> {
-            CachedPartition cachedPartitionKey = new CachedPartition(topicPart, reqData);
-            CachedPartition cachedPart = partitionMap.find(cachedPartitionKey);
-            if (cachedPart == null) {
-                partitionMap.mustAdd(cachedPartitionKey);
-                added.add(topicPart);
-            } else {
-                cachedPart.updateRequestParams(reqData);
-                updated.add(topicPart);
-            }
-        });
+        List<TopicIdPartition> notAdded = new ArrayList<>();
+        Set<TopicIdPartition> fetchedAndForgotten = new HashSet<>();
 
         toForget.forEach(p -> {
             if (partitionMap.remove(new CachedPartition(p)))
                 removed.add(p);
+            if (fetchData.containsKey(p))
+                fetchedAndForgotten.add(p);
         });
 
-        return List.of(added, updated, removed);
+        fetchData.forEach((topicPart, reqData) -> {
+            if (fetchedAndForgotten.contains(topicPart))
+                return;
+            CachedPartition cachedPartitionKey = new CachedPartition(topicPart, reqData);
+            CachedPartition cachedPart = partitionMap.find(cachedPartitionKey);
+            if (cachedPart != null) {
+                cachedPart.updateRequestParams(reqData);
+                updated.add(topicPart);
+            } else if (partitionMap.size() < maxPartitions) {
+                partitionMap.mustAdd(cachedPartitionKey);
+                added.add(topicPart);
+            } else {
+                notAdded.add(topicPart);
+            }
+        });
+
+        return List.of(added, updated, removed, notAdded);
     }
 
     @Override

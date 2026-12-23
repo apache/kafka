@@ -60,6 +60,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalInt;
@@ -225,6 +226,46 @@ public class TransactionsCommandTest {
         List<String> expectedHeaders = TransactionsCommand.ListTransactionsCommand.HEADERS;
         assertEquals(expectedHeaders, table.get(0));
 
+        Set<List<String>> expectedRows = Set.of(
+            List.of("foo", "0", "12345", "Ongoing"),
+            List.of("bar", "0", "98765", "PrepareAbort"),
+            List.of("baz", "1", "13579", "CompleteCommit")
+        );
+        assertEquals(expectedRows, new HashSet<>(table.subList(1, table.size())));
+    }
+
+    @Test
+    public void testListTransactionsShowsEachTransactionOnceWhenSeveralBrokersListIt() throws Exception {
+        String[] args = new String[] {
+            "--bootstrap-server",
+            "localhost:9092",
+            "list"
+        };
+
+        // "foo" is listed by brokers 0 and 2, and "baz" by brokers 1 and 2. The mocked admin returns
+        // this map as is, so broker 2 is put first to check that the command orders brokers by id.
+        Map<Integer, Collection<TransactionListing>> transactions = new LinkedHashMap<>();
+        transactions.put(2, List.of(
+            new TransactionListing("foo", 12345L, TransactionState.ONGOING),
+            new TransactionListing("baz", 13579L, TransactionState.COMPLETE_COMMIT)
+        ));
+        transactions.put(0, List.of(
+            new TransactionListing("foo", 12345L, TransactionState.ONGOING),
+            new TransactionListing("bar", 98765L, TransactionState.PREPARE_ABORT)
+        ));
+        transactions.put(1, List.of(
+            new TransactionListing("baz", 13579L, TransactionState.COMPLETE_COMMIT)
+        ));
+        expectListTransactions(transactions);
+
+        execute(args);
+        assertNormalExit();
+
+        List<List<String>> table = readOutputAsTable();
+        assertEquals(4, table.size());
+        assertEquals(TransactionsCommand.ListTransactionsCommand.HEADERS, table.get(0));
+
+        // One row per transactional id, with the lowest broker id that listed it.
         Set<List<String>> expectedRows = Set.of(
             List.of("foo", "0", "12345", "Ongoing"),
             List.of("bar", "0", "98765", "PrepareAbort"),

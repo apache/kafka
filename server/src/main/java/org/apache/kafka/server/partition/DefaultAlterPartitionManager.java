@@ -18,6 +18,7 @@
 package org.apache.kafka.server.partition;
 
 import org.apache.kafka.clients.ClientResponse;
+import org.apache.kafka.common.Node;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.OperationNotAttemptedException;
 import org.apache.kafka.common.message.AlterPartitionRequestData;
@@ -29,7 +30,6 @@ import org.apache.kafka.common.requests.AlterPartitionResponse;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.metadata.LeaderAndIsr;
 import org.apache.kafka.metadata.LeaderRecoveryState;
-import org.apache.kafka.server.ControllerInformation;
 import org.apache.kafka.server.NodeToControllerChannelManagerImpl;
 import org.apache.kafka.server.common.ControllerRequestCompletionHandler;
 import org.apache.kafka.server.common.NodeToControllerChannelManager;
@@ -74,7 +74,7 @@ public class DefaultAlterPartitionManager implements AlterPartitionManager {
 
     public static DefaultAlterPartitionManager create(AbstractKafkaConfig config,
                                                       Scheduler scheduler,
-                                                      Supplier<ControllerInformation> controllerNodeProvider,
+                                                      Supplier<Optional<Node>> controllerNodeProvider,
                                                       Time time,
                                                       Metrics metrics,
                                                       String threadNamePrefix,
