@@ -284,6 +284,10 @@ while [ $# -gt 0 ]; do
   COMMAND=$1
   case $COMMAND in
     -name)
+      if [ $# -lt 2 ]; then
+        echo "Error: -name requires a service name." >&2
+        exit 1
+      fi
       DAEMON_NAME=$2
       CONSOLE_OUTPUT_FILE=$LOG_DIR/$DAEMON_NAME.out
       shift 2
