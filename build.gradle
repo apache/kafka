@@ -1430,13 +1430,16 @@ project(':core') {
     from(project(':streams:examples').jar) { into("libs/") }
     from(project(':streams:examples').configurations.runtimeClasspath) { into("libs/") }
     duplicatesStrategy = 'exclude'
-    eachFile {
-      if (name.endsWith(".sh") || name.endsWith(".bat")) {
-        permissions {
-          user.execute = true
-          other.execute = true
-        }
+    filePermissions {
+      unix('rw-r--r--')
+    }
+    filesMatching('**/*.sh') {
+      permissions {
+        unix('rwxr-xr-x')
       }
+    }
+    dirPermissions {
+      unix('rwxr-xr-x')
     }
   }
 
