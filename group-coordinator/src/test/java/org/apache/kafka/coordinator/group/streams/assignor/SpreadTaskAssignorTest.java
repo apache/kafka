@@ -21,8 +21,8 @@ import org.apache.kafka.coordinator.group.api.streams.assignor.GroupAssignment;
 import org.apache.kafka.coordinator.group.api.streams.assignor.MemberAssignment;
 import org.apache.kafka.coordinator.group.api.streams.assignor.TaskAssignorException;
 import org.apache.kafka.coordinator.group.api.streams.assignor.TopologyDescriber;
-import org.apache.kafka.coordinator.group.streams.assignor.BalancedTaskAssignor.ProcessTasks;
-import org.apache.kafka.coordinator.group.streams.assignor.BalancedTaskAssignor.RackDiversity;
+import org.apache.kafka.coordinator.group.streams.assignor.SpreadTaskAssignor.ProcessTasks;
+import org.apache.kafka.coordinator.group.streams.assignor.SpreadTaskAssignor.RackDiversity;
 
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
@@ -445,7 +445,7 @@ public class SpreadTaskAssignorTest {
         b.standbyTasks.addAll(THREE_TASKS);
         final List<ProcessTasks> processes = List.of(a, b, d);
 
-        BalancedTaskAssignor.balanceTasksOverProcesses(
+        SpreadTaskAssignor.balanceTasksOverProcesses(
             processes,
             process -> process.standbyTasks,
             new RackDiversity(processes, THREE_TASKS.size(), CLUSTER_AND_ZONE)
@@ -466,7 +466,7 @@ public class SpreadTaskAssignorTest {
         b.standbyTasks.addAll(THREE_TASKS);
         final List<ProcessTasks> processes = List.of(a, b, e);
 
-        BalancedTaskAssignor.balanceTasksOverProcesses(
+        SpreadTaskAssignor.balanceTasksOverProcesses(
             processes,
             process -> process.standbyTasks,
             new RackDiversity(processes, THREE_TASKS.size(), CLUSTER_AND_ZONE)
