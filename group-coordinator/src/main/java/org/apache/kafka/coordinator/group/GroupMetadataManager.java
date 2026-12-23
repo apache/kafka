@@ -2523,10 +2523,7 @@ public class GroupMetadataManager {
         Map<String, CreatableTopic> internalTopicsToBeCreated = Map.of();
         if (updatedConfiguredTopology.topicConfigurationException().isPresent()) {
             TopicConfigurationException exception = updatedConfiguredTopology.topicConfigurationException().get();
-            internalTopicsToBeCreated = updatedConfiguredTopology.internalTopicsToBeCreated()
-                .entrySet()
-                .stream()
-                .collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().duplicate()));
+            internalTopicsToBeCreated = updatedConfiguredTopology.internalTopicsToBeCreated();
             returnedStatus.add(
                 new StreamsGroupHeartbeatResponseData.Status()
                     .setStatusCode(exception.status().code())

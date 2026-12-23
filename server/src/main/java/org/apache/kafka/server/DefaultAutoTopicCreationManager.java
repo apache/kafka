@@ -215,7 +215,7 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
 
     private CreateTopicsRequest.Builder makeCreateTopicsRequestBuilder(Map<String, CreatableTopic> creatableTopics) {
         var topicsToCreate = new CreateTopicsRequestData.CreatableTopicCollection(creatableTopics.size());
-        topicsToCreate.addAll(creatableTopics.values());
+        creatableTopics.values().forEach(topic -> topicsToCreate.add(topic.duplicate()));
         return new CreateTopicsRequest.Builder(
                 new CreateTopicsRequestData()
                         .setTimeoutMs(config.requestTimeoutMs())
