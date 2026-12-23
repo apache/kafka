@@ -40,10 +40,8 @@ public class ShareAcknowledgeRequest extends AbstractRequest {
                                                                   List<ShareAcknowledgeRequestData.AcknowledgeTopic> acknowledgeTopics) {
             ShareAcknowledgeRequestData data = new ShareAcknowledgeRequestData();
             data.setGroupId(groupId);
-            if (metadata != null) {
-                data.setMemberId(metadata.memberId().toString());
-                data.setShareSessionEpoch(metadata.epoch());
-            }
+            data.setMemberId(metadata.memberId().toString());
+            data.setShareSessionEpoch(metadata.epoch());
             data.setIsRenewAck(isRenewAck);
             data.setTopics(acknowledgeTopics);
             return new ShareAcknowledgeRequest.Builder(data);
