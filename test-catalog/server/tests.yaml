@@ -332,6 +332,8 @@ org.apache.kafka.server.FetchSessionTest:
 - testLastFetchedEpoch
 - testMaybeResolveUnknownName
 - testNewSessionId
+- testPartitionBothFetchedAndForgottenDoesNotCountTowardsLimit
+- testPartitionBothFetchedAndForgottenIsNotServedWhenSessionIsFull
 - testPartitionBothFetchedAndForgottenIsRemovedFromSession
 - testPrivilegedSessionHandling
 - testResizeCachedSessions
