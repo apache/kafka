@@ -54,6 +54,9 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ConsumerIntegrationTest {
@@ -439,6 +442,81 @@ public class ConsumerIntegrationTest {
                     1L == (Long) broker1Metrics.metric(activeNumPartitions).metricValue(),
                 "Incorrect num-partitions metric after partition reassignment to the new coordinator"
             );
+        }
+    }
+
+    @ClusterTest(serverProperties = {
+        @ClusterConfigProperty(key = "offsets.topic.num.partitions", value = "1"),
+        @ClusterConfigProperty(key = "offsets.topic.replication.factor", value = "1"),
+        @ClusterConfigProperty(key = "transaction.state.log.num.partitions", value = "1"),
+        @ClusterConfigProperty(key = "transaction.state.log.replication.factor", value = "1"),
+        @ClusterConfigProperty(key = "transaction.state.log.min.isr", value = "1")
+    })
+    public void testTransactionalOffsetCommitIsFencedAfterUnsubscribeWithGroupProtocolClassic(ClusterInstance clusterInstance)
+            throws InterruptedException, ExecutionException {
+        testTransactionalOffsetCommitIsFencedAfterUnsubscribe(clusterInstance, GroupProtocol.CLASSIC);
+    }
+
+    @ClusterTest(serverProperties = {
+        @ClusterConfigProperty(key = "offsets.topic.num.partitions", value = "1"),
+        @ClusterConfigProperty(key = "offsets.topic.replication.factor", value = "1"),
+        @ClusterConfigProperty(key = "transaction.state.log.num.partitions", value = "1"),
+        @ClusterConfigProperty(key = "transaction.state.log.replication.factor", value = "1"),
+        @ClusterConfigProperty(key = "transaction.state.log.min.isr", value = "1")
+    })
+    public void testTransactionalOffsetCommitIsFencedAfterUnsubscribeWithGroupProtocolConsumer(ClusterInstance clusterInstance)
+            throws InterruptedException, ExecutionException {
+        testTransactionalOffsetCommitIsFencedAfterUnsubscribe(clusterInstance, GroupProtocol.CONSUMER);
+    }
+
+    /**
+     * A consumer which has left the group by unsubscribing must not be able to commit offsets in a
+     * transaction using its group metadata. The group metadata keeps the last known generation and
+     * member id so that the group coordinator rejects the stale member.
+     */
+    private static void testTransactionalOffsetCommitIsFencedAfterUnsubscribe(ClusterInstance clusterInstance, GroupProtocol groupProtocol)
+            throws InterruptedException, ExecutionException {
+        var topic = "topic";
+        var group = "test-group";
+        var topicPartition = new TopicPartition(topic, 0);
+        clusterInstance.createTopic(topic, 1, (short) 1);
+
+        try (var producer = clusterInstance.<byte[], byte[]>producer()) {
+            producer.send(new ProducerRecord<>(topic, "key".getBytes(), "value".getBytes()));
+            producer.flush();
+        }
+
+        try (var consumer = clusterInstance.<byte[], byte[]>consumer(Map.of(
+                ConsumerConfig.GROUP_ID_CONFIG, group,
+                ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name(),
+                ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false));
+             var txnProducer = clusterInstance.<byte[], byte[]>producer(Map.of(
+                ProducerConfig.TRANSACTIONAL_ID_CONFIG, "test-transactional-id"));
+             var admin = clusterInstance.admin()) {
+            consumer.subscribe(List.of(topic));
+            TestUtils.waitForCondition(() -> consumer.poll(Duration.ofSeconds(1)).count() == 1,
+                    "failed to poll data");
+
+            // While the consumer is a member of the group, its group metadata identifies the member.
+            var groupMetadata = consumer.groupMetadata();
+            assertTrue(groupMetadata.generationId() > 0);
+            assertNotEquals("", groupMetadata.memberId());
+
+            consumer.unsubscribe();
+
+            // After leaving the group, the group metadata still identifies the stale member.
+            assertEquals(groupMetadata, consumer.groupMetadata());
+
+            txnProducer.initTransactions();
+            txnProducer.beginTransaction();
+            assertThrows(CommitFailedException.class, () -> txnProducer.sendOffsetsToTransaction(
+                    Map.of(topicPartition, new OffsetAndMetadata(1L)),
+                    consumer.groupMetadata()));
+            txnProducer.abortTransaction();
+
+            // No offset has been committed for the group.
+            var committedOffsets = admin.listConsumerGroupOffsets(group).partitionsToOffsetAndMetadata().get();
+            assertNull(committedOffsets.get(topicPartition));
         }
     }
 
