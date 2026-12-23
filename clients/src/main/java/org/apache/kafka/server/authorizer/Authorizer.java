@@ -160,7 +160,12 @@ public interface Authorizer extends Configurable, Closeable {
     /**
      * Get the current number of ACLs, for the purpose of metrics. Authorizers that don't implement this function
      * will simply return -1.
+     *
+     * @deprecated Since 4.5. Implement {@link org.apache.kafka.common.metrics.Monitorable} and
+     *             register the metric through {@link org.apache.kafka.common.metrics.PluginMetrics}
+     *             instead. This method will be removed in 5.0.
      */
+    @Deprecated(since = "4.5", forRemoval = true)
     default int aclCount() {
         return -1;
     }

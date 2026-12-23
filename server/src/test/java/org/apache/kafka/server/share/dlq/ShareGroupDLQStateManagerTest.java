@@ -135,6 +135,10 @@ class ShareGroupDLQStateManagerTest {
     private static final short OLDEST_REQUEST_HEADER_VERSION = MetadataVersion.MINIMUM_VERSION.produceRequestHeaderVersion();
     private static final short LATEST_REQUEST_HEADER_VERSION =
         ApiKeys.PRODUCE.requestHeaderVersion(ApiKeys.PRODUCE.latestVersion());
+    private static final short OLDEST_CREATE_TOPICS_REQUEST_HEADER_VERSION =
+        MetadataVersion.MINIMUM_VERSION.createTopicsRequestHeaderVersion();
+    private static final short LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION =
+        ApiKeys.CREATE_TOPICS.requestHeaderVersion(ApiKeys.CREATE_TOPICS.latestVersion());
 
     private final MockTimer mockTimer = new MockTimer(MOCK_TIME);
     private final ShareGroupMetrics mockMetrics = mock(ShareGroupMetrics.class);
@@ -245,6 +249,7 @@ class ShareGroupDLQStateManagerTest {
         when(helper.isShareGroupDlqCopyRecordEnabled(GROUP_ID)).thenReturn(false);
         when(helper.dlqTopicMaxMessageBytes(anyString())).thenReturn(DEFAULT_MAX_MESSAGE_BYTES);
         when(helper.produceRequestHeaderVersion()).thenReturn(LATEST_REQUEST_HEADER_VERSION);
+        when(helper.createTopicsRequestHeaderVersion()).thenReturn(LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
         return helper;
     }
 
@@ -682,6 +687,42 @@ class ShareGroupDLQStateManagerTest {
         verify(mockMetrics).recordDLQRecordWrite(GROUP_ID, 3);
     }
 
+    @Test
+    public void testDlqCreateTopicsRequestVersionFollowsRequestHeaderVersionChange() throws Exception {
+        AtomicInteger requestHeaderVersion = new AtomicInteger(OLDEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
+        ShareGroupDLQMetadataCacheHelper cacheHelper = cacheHelper(DEFAULT_LEADER);
+        when(cacheHelper.containsTopic(DLQ_TOPIC)).thenReturn(false);
+        when(cacheHelper.createTopicsRequestHeaderVersion()).thenAnswer(invocation -> (short) requestHeaderVersion.get());
+        MockClient client = new MockClient(MOCK_TIME);
+        List<CreateTopicsRequest> capturedCreateTopics = new ArrayList<>();
+        MockClient.RequestMatcher captureCreateTopics = body -> {
+            if (body instanceof CreateTopicsRequest request) {
+                capturedCreateTopics.add(request);
+                return true;
+            }
+            return false;
+        };
+        client.prepareResponseFrom(captureCreateTopics, successfulCreateTopicsResponse(), DEFAULT_LEADER);
+        client.prepareResponseFrom(body -> body instanceof ProduceRequest, successfulProduceResponse(0), DEFAULT_LEADER);
+        client.prepareResponseFrom(captureCreateTopics, successfulCreateTopicsResponse(), DEFAULT_LEADER);
+        client.prepareResponseFrom(body -> body instanceof ProduceRequest, successfulProduceResponse(0), DEFAULT_LEADER);
+
+        stateManager = builder().withClient(client).withCacheHelper(cacheHelper).build();
+        stateManager.start();
+        assertNull(stateManager.dlq(param()).get(10, TimeUnit.SECONDS));
+        requestHeaderVersion.set(LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
+        assertNull(stateManager.dlq(param()).get(10, TimeUnit.SECONDS));
+
+        assertEquals(2, capturedCreateTopics.size());
+        assertCreateTopicsRequestVersion(capturedCreateTopics.get(0), OLDEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
+        assertCreateTopicsRequestVersion(capturedCreateTopics.get(1), LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
+    }
+
+    private static void assertCreateTopicsRequestVersion(CreateTopicsRequest request, short requestHeaderVersion) {
+        assertEquals(ApiKeys.CREATE_TOPICS.latestVersionForRequestHeader(requestHeaderVersion), request.version());
+        assertEquals(requestHeaderVersion, ApiKeys.CREATE_TOPICS.requestHeaderVersion(request.version()));
+    }
+
     private static void assertProduceRequestVersion(ProduceRequest request, short requestHeaderVersion) {
         assertEquals(ApiKeys.PRODUCE.latestVersionForRequestHeader(requestHeaderVersion), request.version());
         assertEquals(requestHeaderVersion, ApiKeys.PRODUCE.requestHeaderVersion(request.version()));
@@ -763,6 +804,7 @@ class ShareGroupDLQStateManagerTest {
     @Test
     public void testDlqCreateTopicThenProduceSucceeds() throws Exception {
         ShareGroupDLQMetadataCacheHelper cacheHelper = mock(ShareGroupDLQMetadataCacheHelper.class);
+        when(cacheHelper.createTopicsRequestHeaderVersion()).thenReturn(LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
         when(cacheHelper.produceRequestHeaderVersion()).thenReturn(LATEST_REQUEST_HEADER_VERSION);
         when(cacheHelper.shareGroupDlqTopic(GROUP_ID)).thenReturn(Optional.of(DLQ_TOPIC));
         when(cacheHelper.shareGroupDlqTopicPrefix()).thenReturn(Optional.empty());
@@ -843,6 +885,7 @@ class ShareGroupDLQStateManagerTest {
     @Test
     public void testDlqCreateTopicFatalErrorFailsFuture() throws Exception {
         ShareGroupDLQMetadataCacheHelper cacheHelper = mock(ShareGroupDLQMetadataCacheHelper.class);
+        when(cacheHelper.createTopicsRequestHeaderVersion()).thenReturn(LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
         when(cacheHelper.shareGroupDlqTopic(GROUP_ID)).thenReturn(Optional.of(DLQ_TOPIC));
         when(cacheHelper.shareGroupDlqTopicPrefix()).thenReturn(Optional.empty());
         when(cacheHelper.isDlqAutoTopicCreateEnabled()).thenReturn(true);
@@ -891,6 +934,7 @@ class ShareGroupDLQStateManagerTest {
         int maxAttempts = 3;
         // Force the create-topic path: configured DLQ topic does not yet exist in metadata.
         ShareGroupDLQMetadataCacheHelper cacheHelper = mock(ShareGroupDLQMetadataCacheHelper.class);
+        when(cacheHelper.createTopicsRequestHeaderVersion()).thenReturn(LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
         when(cacheHelper.shareGroupDlqTopic(GROUP_ID)).thenReturn(Optional.of(DLQ_TOPIC));
         when(cacheHelper.shareGroupDlqTopicPrefix()).thenReturn(Optional.empty());
         when(cacheHelper.isDlqAutoTopicCreateEnabled()).thenReturn(true);
@@ -932,6 +976,7 @@ class ShareGroupDLQStateManagerTest {
     public void testDlqCreateTopicPartialFailuresThenSucceeds() throws Exception {
         int maxAttempts = 3;
         ShareGroupDLQMetadataCacheHelper cacheHelper = mock(ShareGroupDLQMetadataCacheHelper.class);
+        when(cacheHelper.createTopicsRequestHeaderVersion()).thenReturn(LATEST_CREATE_TOPICS_REQUEST_HEADER_VERSION);
         when(cacheHelper.produceRequestHeaderVersion()).thenReturn(LATEST_REQUEST_HEADER_VERSION);
         when(cacheHelper.shareGroupDlqTopic(GROUP_ID)).thenReturn(Optional.of(DLQ_TOPIC));
         when(cacheHelper.shareGroupDlqTopicPrefix()).thenReturn(Optional.empty());

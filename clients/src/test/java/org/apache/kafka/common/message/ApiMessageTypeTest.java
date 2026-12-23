@@ -89,6 +89,9 @@ public class ApiMessageTypeTest {
         assertEquals((short) 2, ApiMessageType.CREATE_TOPICS.requestHeaderVersion((short) 5));
         assertEquals((short) 1, ApiMessageType.CREATE_TOPICS.responseHeaderVersion((short) 5));
 
+        assertEquals((short) 3, ApiMessageType.CREATE_TOPICS.requestHeaderVersion((short) 8));
+        assertEquals((short) 1, ApiMessageType.CREATE_TOPICS.responseHeaderVersion((short) 8));
+
         // SaslHandshake is non-flexible: header v1 request / v0 response at every version.
         assertEquals((short) 1, ApiMessageType.SASL_HANDSHAKE.requestHeaderVersion((short) 0));
         assertEquals((short) 0, ApiMessageType.SASL_HANDSHAKE.responseHeaderVersion((short) 0));
