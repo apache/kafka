@@ -120,11 +120,7 @@ public final class GeneratedRequestConvertToJsonGenerator implements TypeClassGe
 
             buffer.printf("case %s ->%n", upperSnake);
             buffer.incrementIndent();
-            if (spec.name().equals("ProduceRequest")) {
-                buffer.printf("%s.write((%s) request.data(), request.version(), false);%n", converterClass, dataClass);
-            } else {
-                buffer.printf("%s.write((%s) request.data(), request.version());%n", converterClass, dataClass);
-            }
+            buffer.printf("%s.write((%s) request.data(), request.version(), false);%n", converterClass, dataClass);
             buffer.decrementIndent();
         }
         buffer.printf("default ->%n");
@@ -160,11 +156,7 @@ public final class GeneratedRequestConvertToJsonGenerator implements TypeClassGe
 
             buffer.printf("case %s ->%n", upperSnake);
             buffer.incrementIndent();
-            if (spec.name().equals("FetchResponse")) {
-                buffer.printf("%s.write((%s) response.data(), version, false);%n", converterClass, dataClass);
-            } else {
-                buffer.printf("%s.write((%s) response.data(), version);%n", converterClass, dataClass);
-            }
+            buffer.printf("%s.write((%s) response.data(), version, false);%n", converterClass, dataClass);
             buffer.decrementIndent();
         }
         buffer.printf("default ->%n");
