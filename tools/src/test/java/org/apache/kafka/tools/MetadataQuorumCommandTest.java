@@ -20,7 +20,6 @@ import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.ClusterTests;
-import org.apache.kafka.common.test.api.Flaky;
 import org.apache.kafka.common.test.api.Type;
 import org.apache.kafka.test.TestUtils;
 
@@ -43,14 +42,12 @@ class MetadataQuorumCommandTest {
      * 2. More brokers than controllers
      * 3. Fewer brokers than controllers
      */
-    @Flaky("KAFKA-15104")
     @ClusterTests({
         @ClusterTest(brokers = 2, controllers = 2),
         @ClusterTest(brokers = 2, controllers = 1),
         @ClusterTest(brokers = 1, controllers = 2),
     })
-    public void testDescribeQuorumReplicationSuccessful(ClusterInstance cluster) throws InterruptedException {
-        cluster.waitForReadyBrokers();
+    public void testDescribeQuorumReplicationSuccessful(ClusterInstance cluster) {
         String describeOutput = ToolsTestUtils.captureStandardOut(() ->
             MetadataQuorumCommand.mainNoExit("--bootstrap-server", cluster.bootstrapServers(), "describe", "--replication")
         );
@@ -91,14 +88,12 @@ class MetadataQuorumCommandTest {
         @ClusterTest(brokers = 2, controllers = 1),
         @ClusterTest(brokers = 1, controllers = 2),
     })
-    public void testDescribeQuorumStatusSuccessful(ClusterInstance cluster) throws InterruptedException {
+    public void testDescribeQuorumStatusSuccessful(ClusterInstance cluster) {
         testDescribeQuorumStatusSuccessful(cluster, false);
         testDescribeQuorumStatusSuccessful(cluster, true);
     }
 
-    private void testDescribeQuorumStatusSuccessful(ClusterInstance cluster, boolean usingBootstrapController) throws InterruptedException {
-        cluster.waitForReadyBrokers();
-
+    private void testDescribeQuorumStatusSuccessful(ClusterInstance cluster, boolean usingBootstrapController) {
         String describeOutput = ToolsTestUtils.captureStandardOut(
             () -> MetadataQuorumCommand.mainNoExit(
                 usingBootstrapController ? "--bootstrap-controller" : "--bootstrap-server",

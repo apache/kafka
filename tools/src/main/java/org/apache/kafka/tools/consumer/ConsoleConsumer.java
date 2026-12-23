@@ -29,6 +29,7 @@ import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.Timer;
 import org.apache.kafka.common.utils.internals.Exit;
 
 import org.slf4j.Logger;
@@ -163,14 +164,19 @@ public class ConsoleConsumer {
     }
 
     public static class ConsumerWrapper {
-        final Time time = Time.SYSTEM;
+        final Time time;
         final long timeoutMs;
         final Consumer<byte[], byte[]> consumer;
 
         Iterator<ConsumerRecord<byte[], byte[]>> recordIter = Collections.emptyIterator();
 
         public ConsumerWrapper(ConsoleConsumerOptions opts, Consumer<byte[], byte[]> consumer) {
+            this(opts, consumer, Time.SYSTEM);
+        }
+
+        ConsumerWrapper(ConsoleConsumerOptions opts, Consumer<byte[], byte[]> consumer, Time time) {
             this.consumer = consumer;
+            this.time = time;
             timeoutMs = opts.timeoutMs();
             Optional<String> topic = opts.topicArg();
 
@@ -209,10 +215,11 @@ public class ConsoleConsumer {
         }
 
         ConsumerRecord<byte[], byte[]> receive() {
-            long startTimeMs = time.milliseconds();
+            Timer timer = time.timer(timeoutMs);
             while (!recordIter.hasNext()) {
-                recordIter = consumer.poll(Duration.ofMillis(timeoutMs)).iterator();
-                if (!recordIter.hasNext() && (time.milliseconds() - startTimeMs > timeoutMs)) {
+                recordIter = consumer.poll(Duration.ofMillis(timer.remainingMs())).iterator();
+                timer.update();
+                if (!recordIter.hasNext() && timer.isExpired()) {
                     throw new TimeoutException();
                 }
             }

@@ -25,6 +25,9 @@
   // Version 2 introduces Renew acknowledgements (KIP-1222).
   "validVersions": "1-2",
   "flexibleVersions": "0+",
+  "headerVersions": {
+    "0+": "2"
+  },
   "fields": [
     { "name": "GroupId", "type": "string", "versions": "0+", "nullableVersions": "0+", "default": "null", "entityType": "groupId",
       "about": "The group identifier." },
@@ -36,10 +39,10 @@
       "about": "Whether Renew type acknowledgements present in AcknowledgementBatches." },
     { "name": "Topics", "type": "[]AcknowledgeTopic", "versions": "0+",
       "about": "The topics containing records to acknowledge.", "fields": [
-      { "name": "TopicId", "type": "uuid", "versions": "0+", "about": "The unique topic ID.", "mapKey": true },
+      { "name": "TopicId", "type": "uuid", "versions": "0+", "about": "The unique topic ID." },
       { "name": "Partitions", "type": "[]AcknowledgePartition", "versions": "0+",
         "about": "The partitions containing records to acknowledge.", "fields": [
-        { "name": "PartitionIndex", "type": "int32", "versions": "0+", "mapKey": true,
+        { "name": "PartitionIndex", "type": "int32", "versions": "0+",
           "about": "The partition index." },
         { "name": "AcknowledgementBatches", "type": "[]AcknowledgementBatch", "versions": "0+",
           "about": "Record batches to acknowledge.", "fields": [

@@ -37,6 +37,7 @@ import static org.apache.kafka.server.common.MetadataVersion.IBP_3_7_IV2;
 import static org.apache.kafka.server.common.MetadataVersion.IBP_4_0_IV1;
 import static org.apache.kafka.server.common.MetadataVersion.IBP_4_2_IV1;
 import static org.apache.kafka.server.common.MetadataVersion.IBP_4_3_IV0;
+import static org.apache.kafka.server.common.MetadataVersion.IBP_4_5_IV0;
 import static org.apache.kafka.server.common.MetadataVersion.LATEST_PRODUCTION;
 import static org.apache.kafka.server.common.MetadataVersion.MINIMUM_VERSION;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -176,7 +177,9 @@ class MetadataVersionTest {
     @EnumSource(value = MetadataVersion.class)
     public void testPartitionChangeRecordVersion(MetadataVersion metadataVersion) {
         final short expectedVersion;
-        if (metadataVersion.isElrSupported()) {
+        if (metadataVersion.isClusterMirroringSupported()) {
+            expectedVersion = (short) 3;
+        } else if (metadataVersion.isElrSupported()) {
             expectedVersion = (short) 2;
         } else if (metadataVersion.isDirectoryAssignmentSupported()) {
             expectedVersion = (short) 1;
@@ -219,8 +222,9 @@ class MetadataVersionTest {
     @Test
     public void testProductionMetadataDontUseUnstableApiVersion() {
         MetadataVersion mv = MetadataVersion.latestProduction();
-        assertTrue(mv.listOffsetRequestVersion() <= ApiKeys.LIST_OFFSETS.latestVersion(false));
-        assertTrue(mv.fetchRequestVersion() <= ApiKeys.FETCH.latestVersion(false));
+        assertTrue(mv.listOffsetRequestVersion(true) <= ApiKeys.LIST_OFFSETS.latestVersion(false));
+        assertTrue(mv.fetchRequestVersion(true) <= ApiKeys.FETCH.latestVersion(false));
+        assertTrue(mv.offsetForLeaderEpochRequestVersion(true) <= ApiKeys.OFFSET_FOR_LEADER_EPOCH.latestVersion(false));
     }
 
     @Test
@@ -238,9 +242,120 @@ class MetadataVersionTest {
     public void testListOffsetsValueVersion(MetadataVersion metadataVersion) {
         final short expectedVersion = 11;
         if (metadataVersion.isAtLeast(IBP_4_2_IV1)) {
-            assertEquals(expectedVersion, metadataVersion.listOffsetRequestVersion());
+            assertEquals(expectedVersion, metadataVersion.listOffsetRequestVersion(false));
         } else {
-            assertTrue(metadataVersion.listOffsetRequestVersion() < expectedVersion);
+            assertTrue(metadataVersion.listOffsetRequestVersion(false) < expectedVersion);
         }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MetadataVersion.class)
+    public void testFetchRequestVersion(MetadataVersion metadataVersion) {
+        if (metadataVersion.isAtLeast(IBP_4_5_IV0)) {
+            assertEquals((short) 19, metadataVersion.fetchRequestVersion(true));
+            assertEquals(ApiKeys.FETCH.latestVersion(false), metadataVersion.fetchRequestVersion(false));
+        } else {
+            assertEquals(metadataVersion.fetchRequestVersion(true), metadataVersion.fetchRequestVersion(false));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MetadataVersion.class)
+    public void testListOffsetRequestVersion(MetadataVersion metadataVersion) {
+        if (metadataVersion.isAtLeast(IBP_4_5_IV0)) {
+            assertEquals((short) 12, metadataVersion.listOffsetRequestVersion(true));
+            assertEquals(ApiKeys.LIST_OFFSETS.latestVersion(false), metadataVersion.listOffsetRequestVersion(false));
+        } else {
+            assertEquals(metadataVersion.listOffsetRequestVersion(true), metadataVersion.listOffsetRequestVersion(false));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MetadataVersion.class)
+    public void testOffsetForLeaderEpochRequestVersion(MetadataVersion metadataVersion) {
+        if (metadataVersion.isAtLeast(IBP_4_5_IV0)) {
+            assertEquals((short) 5, metadataVersion.offsetForLeaderEpochRequestVersion(true));
+            assertEquals(ApiKeys.OFFSET_FOR_LEADER_EPOCH.latestVersion(false), metadataVersion.offsetForLeaderEpochRequestVersion(false));
+        } else {
+            assertEquals((short) 4, metadataVersion.offsetForLeaderEpochRequestVersion(false));
+            assertEquals(metadataVersion.offsetForLeaderEpochRequestVersion(true), metadataVersion.offsetForLeaderEpochRequestVersion(false));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MetadataVersion.class)
+    public void testAlterPartitionRequestHeaderVersion(MetadataVersion metadataVersion) {
+        short expectedVersion = metadataVersion.isAtLeast(IBP_4_5_IV0) ? (short) 3 : (short) 2;
+        assertEquals(expectedVersion, metadataVersion.alterPartitionRequestHeaderVersion());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MetadataVersion.class)
+    public void testAssignReplicasToDirsRequestHeaderVersion(MetadataVersion metadataVersion) {
+        short expectedVersion = metadataVersion.isAtLeast(IBP_4_5_IV0) ? (short) 3 : (short) 2;
+        assertEquals(expectedVersion, metadataVersion.assignReplicasToDirsRequestHeaderVersion());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MetadataVersion.class)
+    public void testAllocateProducerIdsRequestHeaderVersion(MetadataVersion metadataVersion) {
+        short expectedVersion = metadataVersion.isAtLeast(IBP_4_5_IV0) ? (short) 3 : (short) 2;
+        assertEquals(expectedVersion, metadataVersion.allocateProducerIdsRequestHeaderVersion());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MetadataVersion.class)
+    public void testControllerRegistrationRequestHeaderVersion(MetadataVersion metadataVersion) {
+        short expectedVersion = metadataVersion.isAtLeast(IBP_4_5_IV0) ? (short) 3 : (short) 2;
+        assertEquals(expectedVersion, metadataVersion.controllerRegistrationRequestHeaderVersion());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MetadataVersion.class)
+    public void testEnvelopeRequestHeaderVersion(MetadataVersion metadataVersion) {
+        short expectedVersion = metadataVersion.isAtLeast(IBP_4_5_IV0) ? (short) 3 : (short) 2;
+        assertEquals(expectedVersion, metadataVersion.envelopeRequestHeaderVersion());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MetadataVersion.class)
+    public void testProduceRequestHeaderVersion(MetadataVersion metadataVersion) {
+        short expectedVersion = metadataVersion.isAtLeast(IBP_4_5_IV0) ? (short) 3 : (short) 2;
+        assertEquals(expectedVersion, metadataVersion.produceRequestHeaderVersion());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MetadataVersion.class)
+    public void testWriteTxnMarkersRequestHeaderVersion(MetadataVersion metadataVersion) {
+        short expectedVersion = metadataVersion.isAtLeast(IBP_4_5_IV0) ? (short) 3 : (short) 2;
+        assertEquals(expectedVersion, metadataVersion.writeTxnMarkersRequestHeaderVersion());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MetadataVersion.class)
+    public void testCreateTopicsRequestHeaderVersion(MetadataVersion metadataVersion) {
+        short expectedVersion = metadataVersion.isAtLeast(IBP_4_5_IV0) ? (short) 3 : (short) 2;
+        assertEquals(expectedVersion, metadataVersion.createTopicsRequestHeaderVersion());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MetadataVersion.class)
+    public void testFindCoordinatorRequestHeaderVersion(MetadataVersion metadataVersion) {
+        short expectedVersion = metadataVersion.isAtLeast(IBP_4_5_IV0) ? (short) 3 : (short) 2;
+        assertEquals(expectedVersion, metadataVersion.findCoordinatorRequestHeaderVersion());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MetadataVersion.class)
+    public void testAddPartitionsToTxnRequestHeaderVersion(MetadataVersion metadataVersion) {
+        short expectedVersion = metadataVersion.isAtLeast(IBP_4_5_IV0) ? (short) 3 : (short) 2;
+        assertEquals(expectedVersion, metadataVersion.addPartitionsToTxnRequestHeaderVersion());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MetadataVersion.class)
+    public void testListOffsetsRequestHeaderVersion(MetadataVersion metadataVersion) {
+        short expectedVersion = metadataVersion.isAtLeast(IBP_4_5_IV0) ? (short) 3 : (short) 2;
+        assertEquals(expectedVersion, metadataVersion.listOffsetsRequestHeaderVersion());
     }
 }

@@ -22,12 +22,11 @@ import org.apache.kafka.clients.consumer.CloseOptions;
 import org.apache.kafka.clients.consumer.CloseOptions.GroupMembershipOperation;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
-import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
-import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.InvalidOffsetException;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.consumer.OffsetAndTimestamp;
+import org.apache.kafka.clients.consumer.RebalanceListener;
 import org.apache.kafka.clients.consumer.internals.AsyncKafkaConsumer;
 import org.apache.kafka.clients.consumer.internals.AutoOffsetResetStrategy;
 import org.apache.kafka.clients.consumer.internals.StreamsRebalanceData;
@@ -85,18 +84,16 @@ import org.slf4j.LoggerFactory;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Queue;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -247,6 +244,10 @@ public class StreamThread extends Thread implements ProcessingThread {
         this.lastPartitionAssignedMs = lastPartitionAssignedMs;
     }
 
+    void setAllTasksResolved(final boolean allTasksResolved) {
+        this.allTasksResolved = allTasksResolved;
+    }
+
     /**
      * Sets the state
      *
@@ -342,17 +343,23 @@ public class StreamThread extends Thread implements ProcessingThread {
     private long now;
     private long lastPollMs;
     private long lastCommitMs;
+    private boolean processingPausedForUncommittedBytes = false;
     private long lastPurgeMs;
     private long lastPartitionAssignedMs = -1L;
     private int numIterations;
     private boolean streamsGroupReady = false;
+
+    // Default to true because the classic protocol does not report task resolution status.
+    // For the Streams protocol, DefaultStreamsRebalanceListener must update this flag
+    // when applying an assignment.
+    private boolean allTasksResolved = true;
     private volatile State state = State.CREATED;
     private volatile ThreadMetadata threadMetadata;
     private StreamThread.StateListener stateListener;
     private final Optional<String> groupInstanceID;
 
     private final ChangelogReader changelogReader;
-    private final ConsumerRebalanceListener rebalanceListener;
+    private final RebalanceListener rebalanceListener;
     private final Optional<DefaultStreamsRebalanceListener> defaultStreamsRebalanceListener;
     private final Consumer<byte[], byte[]> mainConsumer;
     private final Consumer<byte[], byte[]> restoreConsumer;
@@ -360,23 +367,28 @@ public class StreamThread extends Thread implements ProcessingThread {
     private final TopologyMetadata topologyMetadata;
     private final java.util.function.Consumer<Long> cacheResizer;
 
-    private BiConsumer<Throwable, Boolean> streamsUncaughtExceptionHandler;
+    private java.util.function.Consumer<Throwable> streamsUncaughtExceptionHandler;
     private final Runnable shutdownErrorHook;
 
     // These must be Atomic references as they are shared and used to signal between the assignor and the stream thread
     private final AtomicInteger assignmentErrorCode;
     private final AtomicLong nextProbingRebalanceMs;
-    // recoverable errors (don't require killing thread) that we need to invoke the exception
-    // handler for, eg MissingSourceTopicException with named topologies
-    private final Queue<StreamsException> nonFatalExceptionsToHandle;
 
     private final Optional<StreamsRebalanceData> streamsRebalanceData;
     private final StreamsMetadataState streamsMetadataState;
 
     // These are used to signal from outside the stream thread, but the variables themselves are internal to the thread
     private final AtomicLong cacheResizeSize = new AtomicLong(-1L);
+    private final AtomicLong maxBufferSizeInBytes = new AtomicLong();
+
+    // Tracked separately so we don't resume partitions paused by rebalance settle / offset reset.
+    private final Set<TopicPartition> partitionsPausedForBufferOverflow = new HashSet<>();
     private final AtomicReference<org.apache.kafka.streams.CloseOptions.GroupMembershipOperation> leaveGroupRequested =
         new AtomicReference<>(org.apache.kafka.streams.CloseOptions.GroupMembershipOperation.DEFAULT);
+    // Makes the shutdown-state transition and the operation write atomic, so that the
+    // failure-path default cannot overwrite the operation of a caller that already initiated
+    // this thread's shutdown: the owner of the transition to PENDING_SHUTDOWN decides.
+    private final Object leaveGroupRequestedLock = new Object();
     private final AtomicLong lastShutdownWarningTimestamp = new AtomicLong(0L);
     private final boolean eosEnabled;
     private final boolean processingThreadsEnabled;
@@ -409,12 +421,13 @@ public class StreamThread extends Thread implements ProcessingThread {
                                       final StreamsMetadataState streamsMetadataState,
                                       final long cacheSizeBytes,
                                       final long maxUncommittedBytesPerThread,
+                                      final long maxBufferSizeInBytes,
                                       final StateDirectory stateDirectory,
                                       final StateRestoreListener userStateRestoreListener,
                                       final StandbyUpdateListener userStandbyUpdateListener,
                                       final int threadIdx,
                                       final Runnable shutdownErrorHook,
-                                      final BiConsumer<Throwable, Boolean> streamsUncaughtExceptionHandler) {
+                                      final java.util.function.Consumer<Throwable> streamsUncaughtExceptionHandler) {
 
         final String threadId = clientId + THREAD_ID_SUBSTRING + threadIdx;
         final String stateUpdaterId = threadId.replace(THREAD_ID_SUBSTRING, STATE_UPDATER_ID_SUBSTRING);
@@ -440,6 +453,7 @@ public class StreamThread extends Thread implements ProcessingThread {
             restorationLogContext,
             adminClient,
             restoreConsumer,
+            restoreConsumerConfigs,
             userStateRestoreListener,
             userStandbyUpdateListener
         );
@@ -521,12 +535,14 @@ public class StreamThread extends Thread implements ProcessingThread {
             clientSupplier,
             processId,
             consumerConfigs,
-            taskManager::taskOffsetSumSnapshot,
-            taskManager::taskEndOffsetSumSnapshot
+            taskManager::taskOffsetSumsSnapshot
         );
 
         taskManager.setMainConsumer(mainConsumerSetup.mainConsumer);
         referenceContainer.mainConsumer = mainConsumerSetup.mainConsumer;
+        mainConsumerSetup.streamsRebalanceData.ifPresent(
+            streamsRebalanceData -> changelogReader.setTaskOffsetIntervalMs(streamsRebalanceData::taskOffsetIntervalMs)
+        );
 
         final StreamsThreadMetricsDelegatingReporter metricsReporter = new StreamsThreadMetricsDelegatingReporter(mainConsumerSetup.mainConsumer, threadId, Optional.of(stateUpdaterId));
         streamsMetrics.metricsRegistry().addReporter(metricsReporter);
@@ -548,10 +564,10 @@ public class StreamThread extends Thread implements ProcessingThread {
             logContext,
             referenceContainer.assignmentErrorCode,
             referenceContainer.nextScheduledRebalanceMs,
-            referenceContainer.nonFatalExceptionsToHandle,
             shutdownErrorHook,
             streamsUncaughtExceptionHandler,
             cache::resize,
+            maxBufferSizeInBytes,
             mainConsumerSetup.streamsRebalanceData,
             streamsMetadataState,
             metricsReporter,
@@ -566,12 +582,8 @@ public class StreamThread extends Thread implements ProcessingThread {
                                                        final KafkaClientSupplier clientSupplier,
                                                        final UUID processId,
                                                        final Map<String, Object> consumerConfigs,
-                                                       final Supplier<Map<StreamsRebalanceData.TaskId, Long>> taskOffsetSum,
-                                                       final Supplier<Map<StreamsRebalanceData.TaskId, Long>> taskEndOffsetSum) {
+                                                       final Supplier<StreamsRebalanceData.TaskOffsetSums> taskOffsetSums) {
         if (streamsProtocolEnabled(config)) {
-            if (topologyMetadata.hasNamedTopologies()) {
-                throw new IllegalStateException("Named topologies and the STREAMS protocol cannot be used at the same time.");
-            }
             final Optional<StreamsRebalanceData> streamsRebalanceData = Optional.of(
                 initStreamsRebalanceData(
                     processId,
@@ -579,8 +591,7 @@ public class StreamThread extends Thread implements ProcessingThread {
                     parseHostInfo(config.getString(StreamsConfig.APPLICATION_SERVER_CONFIG)),
                     parseRackId((String) config.originals().get(CommonClientConfigs.CLIENT_RACK_CONFIG)),
                     topologyMetadata,
-                    taskOffsetSum,
-                    taskEndOffsetSum
+                    taskOffsetSums
                 )
             );
             final ByteArrayDeserializer keyDeserializer = new ByteArrayDeserializer();
@@ -706,9 +717,8 @@ public class StreamThread extends Thread implements ProcessingThread {
                                                                  final Optional<StreamsRebalanceData.HostInfo> endpoint,
                                                                  final Optional<String> rackId,
                                                                  final TopologyMetadata topologyMetadata,
-                                                                 final Supplier<Map<StreamsRebalanceData.TaskId, Long>> taskOffsetSum,
-                                                                 final Supplier<Map<StreamsRebalanceData.TaskId, Long>> taskEndOffsetSum) {
-        final InternalTopologyBuilder internalTopologyBuilder = topologyMetadata.lookupBuilderForNamedTopology(null);
+                                                                 final Supplier<StreamsRebalanceData.TaskOffsetSums> taskOffsetSums) {
+        final InternalTopologyBuilder internalTopologyBuilder = topologyMetadata.builder();
 
         final Map<String, StreamsRebalanceData.Subtopology> subtopologies = initBrokerTopology(config, internalTopologyBuilder);
 
@@ -718,8 +728,7 @@ public class StreamThread extends Thread implements ProcessingThread {
             rackId,
             subtopologies,
             config.getClientTags(),
-            taskOffsetSum,
-            taskEndOffsetSum
+            taskOffsetSums
         );
 
         if (config.getBoolean(StreamsConfig.TOPOLOGY_DESCRIPTION_PUSH_ENABLED_CONFIG)) {
@@ -817,10 +826,10 @@ public class StreamThread extends Thread implements ProcessingThread {
                         final LogContext logContext,
                         final AtomicInteger assignmentErrorCode,
                         final AtomicLong nextProbingRebalanceMs,
-                        final Queue<StreamsException> nonFatalExceptionsToHandle,
                         final Runnable shutdownErrorHook,
-                        final BiConsumer<Throwable, Boolean> streamsUncaughtExceptionHandler,
+                        final java.util.function.Consumer<Throwable> streamsUncaughtExceptionHandler,
                         final java.util.function.Consumer<Long> cacheResizer,
+                        final long maxBufferSizeInBytes,
                         final Optional<StreamsRebalanceData> streamsRebalanceData,
                         final StreamsMetadataState streamsMetadataState,
                         final StreamsThreadMetricsDelegatingReporter metricsReporter,
@@ -848,6 +857,7 @@ public class StreamThread extends Thread implements ProcessingThread {
         this.shutdownErrorHook = shutdownErrorHook;
         this.streamsUncaughtExceptionHandler = streamsUncaughtExceptionHandler;
         this.cacheResizer = cacheResizer;
+        this.maxBufferSizeInBytes.set(maxBufferSizeInBytes);
         this.metricsConfig = streamsMetrics.metricsRegistry().config();
         this.metricsReporter = metricsReporter;
 
@@ -885,7 +895,6 @@ public class StreamThread extends Thread implements ProcessingThread {
 
         this.time = time;
         this.topologyMetadata = topologyMetadata;
-        this.topologyMetadata.registerThread(getName());
         this.logPrefix = logContext.logPrefix();
         this.log = logContext.logger(StreamThread.class);
         this.rebalanceListener = new StreamsRebalanceListener(time, taskManager, this, this.log, this.assignmentErrorCode);
@@ -907,7 +916,6 @@ public class StreamThread extends Thread implements ProcessingThread {
         this.changelogReader = changelogReader;
         this.originalReset = originalReset;
         this.nextProbingRebalanceMs = nextProbingRebalanceMs;
-        this.nonFatalExceptionsToHandle = nonFatalExceptionsToHandle;
         this.groupInstanceID = mainConsumer.groupMetadata().groupInstanceId();
 
         this.pollTime = Duration.ofMillis(config.getLong(StreamsConfig.POLL_MS_CONFIG));
@@ -948,17 +956,30 @@ public class StreamThread extends Thread implements ProcessingThread {
             return;
         }
         boolean cleanRun = false;
+        // An interrupt that stops the run loop must not leak into the exception handler or the shutdown:
+        // with the flag set, the task removal waits give up immediately and the tasks are closed dirty,
+        // and a replacement thread cannot be created on the dying thread. The flag is cleared before
+        // either runs and restored once the shutdown completes.
+        boolean interrupted = false;
         try {
             taskManager.init();
             initLatencyWindowsIfNeeded(time.milliseconds());
             cleanRun = runLoop();
         } catch (final Throwable e) {
+            interrupted = Thread.interrupted();
             failedStreamThreadSensor.record();
-            leaveGroupRequested.set(org.apache.kafka.streams.CloseOptions.GroupMembershipOperation.LEAVE_GROUP);
-            streamsUncaughtExceptionHandler.accept(e, false);
+            requestLeaveGroupOnFailure();
+            streamsUncaughtExceptionHandler.accept(e);
             // Note: the above call currently rethrows the exception, so nothing below this line will be executed
         } finally {
-            completeShutdown(cleanRun);
+            interrupted |= Thread.interrupted();
+            try {
+                completeShutdown(cleanRun);
+            } finally {
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
         }
     }
 
@@ -981,14 +1002,6 @@ public class StreamThread extends Thread implements ProcessingThread {
         // until the rebalance is completed before we close and commit the tasks
         while (isRunning() || taskManager.rebalanceInProgress()) {
             try {
-                checkForTopologyUpdates();
-                // If we received the shutdown signal while waiting for a topology to be added, we can
-                // stop polling regardless of the rebalance status since we know there are no tasks left
-                if (!isRunning() && topologyMetadata.isEmpty()) {
-                    log.info("Shutting down thread with empty topology.");
-                    break;
-                }
-
                 maybeSendShutdown();
                 final long size = cacheResizeSize.getAndSet(-1L);
                 if (size != -1L) {
@@ -1041,7 +1054,7 @@ public class StreamThread extends Thread implements ProcessingThread {
                           StreamsConfig.EXACTLY_ONCE_V2);
                 }
                 failedStreamThreadSensor.record();
-                this.streamsUncaughtExceptionHandler.accept(new StreamsException(e), false);
+                this.streamsUncaughtExceptionHandler.accept(new StreamsException(e));
                 return false;
             } catch (final StreamsException e) {
                 throw e;
@@ -1112,7 +1125,7 @@ public class StreamThread extends Thread implements ProcessingThread {
      *
      * @param streamsUncaughtExceptionHandler the user handler wrapped in shell to execute the action
      */
-    public void setStreamsUncaughtExceptionHandler(final BiConsumer<Throwable, Boolean> streamsUncaughtExceptionHandler) {
+    public void setStreamsUncaughtExceptionHandler(final java.util.function.Consumer<Throwable> streamsUncaughtExceptionHandler) {
         this.streamsUncaughtExceptionHandler = streamsUncaughtExceptionHandler;
     }
 
@@ -1191,7 +1204,8 @@ public class StreamThread extends Thread implements ProcessingThread {
                 throw new IllegalArgumentException("Pattern subscription is not yet supported with the Streams rebalance " +
                     "protocol");
             }
-            mainConsumer.subscribe(topologyMetadata.sourceTopicPattern(), rebalanceListener);
+            mainConsumer.setRebalanceListener(rebalanceListener);
+            mainConsumer.subscribe(topologyMetadata.sourceTopicPattern());
         } else {
             if (streamsRebalanceData.isPresent()) {
                 if (mainConsumer instanceof ConsumerWrapper) {
@@ -1206,13 +1220,54 @@ public class StreamThread extends Thread implements ProcessingThread {
                     );
                 }
             } else {
-                mainConsumer.subscribe(topologyMetadata.allFullSourceTopicNames(), rebalanceListener);
+                mainConsumer.setRebalanceListener(rebalanceListener);
+                mainConsumer.subscribe(topologyMetadata.allFullSourceTopicNames());
             }
         }
     }
 
-    public void resizeCache(final long size) {
-        cacheResizeSize.set(size);
+    public void resizeCacheAndBufferMemory(final long cacheSize, final long maxBufferSize) {
+        cacheResizeSize.set(cacheSize);
+        maxBufferSizeInBytes.set(maxBufferSize);
+    }
+
+    // Drop revoked partitions so we never later resume one now owned by another path (reset/rebalance).
+    void removePartitionsFromBufferOverflowTracking(final Collection<TopicPartition> revokedPartitions) {
+        partitionsPausedForBufferOverflow.removeAll(revokedPartitions);
+    }
+
+    // All tasks are gone (streams-protocol onAllTasksLost), so no tracked partition is ours to resume.
+    void clearBufferOverflowTracking() {
+        partitionsPausedForBufferOverflow.clear();
+    }
+
+    private void maybeResumePartitionsPausedForBufferOverflow() {
+        if (partitionsPausedForBufferOverflow.isEmpty()) {
+            return;
+        }
+        final Set<TopicPartition> toResume;
+        if (taskManager.getInputBufferSizeInBytes() > maxBufferSizeInBytes.get()) {
+            // Still above the bound: resume only a drained partition of a task that still holds records of its other
+            // partitions. That task waits on the drained partition, so the buffer might never drop.
+            final Set<TopicPartition> blocking = taskManager.emptyPartitionsBlockingProcessing();
+            if (blocking.isEmpty()) {
+                return;
+            }
+            toResume = new HashSet<>(blocking);
+            toResume.retainAll(partitionsPausedForBufferOverflow);
+            if (toResume.isEmpty()) {
+                return;
+            }
+        } else {
+            toResume = new HashSet<>(partitionsPausedForBufferOverflow);
+        }
+        partitionsPausedForBufferOverflow.removeAll(toResume);
+        toResume.retainAll(mainConsumer.assignment());
+        // closeDirtyAndRevive keeps a corrupted task's partitions assigned but removes the task and pauses them
+        // for offset reset; resuming them would break the reset and poll records getActiveTask cannot route.
+        toResume.retainAll(taskManager.activeInitializedInputPartitions());
+        log.debug("Resuming partitions paused by buffer overflow {} (buffer bound {})", toResume, maxBufferSizeInBytes.get());
+        mainConsumer.resume(toResume);
     }
 
     /**
@@ -1239,7 +1294,12 @@ public class StreamThread extends Thread implements ProcessingThread {
         now = startMs;
 
         final long pollLatency;
-        taskManager.resumePollingForPartitionsWithAvailableSpace();
+        // skip partitions the bytes guard paused, so the legacy per-partition resume cannot undo that pause
+        // when both guards are active (only the deprecated buffered.records.per.partition set).
+        taskManager.resumePollingForPartitionsWithAvailableSpace(partitionsPausedForBufferOverflow);
+        // resume here too (mirrors runOnceWithProcessingThreads) so a drain outside a processing
+        // state still resumes paused partitions.
+        maybeResumePartitionsPausedForBufferOverflow();
         pollLatency = pollPhase();
         totalPolledSinceLastSummary += 1;
 
@@ -1291,10 +1351,20 @@ public class StreamThread extends Thread implements ProcessingThread {
 
                 checkStateUpdater();
 
-                log.debug("Processing tasks with {} iterations.", numIterations);
-                final int processed = taskManager.process(numIterations, time);
+                // maybeCommit() commits at the end of every iteration when the uncommitted bytes exceed the limit, so
+                // they only exceed it here when that commit was skipped (during a rebalance) or failed
+                final boolean processingPaused = maybePauseProcessingForUncommittedBytes();
+
+                final int processed;
+                if (processingPaused) {
+                    processed = 0;
+                } else {
+                    log.debug("Processing tasks with {} iterations.", numIterations);
+                    processed = taskManager.process(numIterations, time);
+                }
                 final long processLatency = advanceNowAndComputeLatency();
                 totalProcessLatency += processLatency;
+                maybeResumePartitionsPausedForBufferOverflow();
                 if (processed > 0) {
                     // It makes no difference to the outcome of these metrics when we record "0",
                     // so we can just avoid the method call when we didn't process anything.
@@ -1314,7 +1384,7 @@ public class StreamThread extends Thread implements ProcessingThread {
                           processed,
                           numIterations);
 
-                final int punctuated = taskManager.punctuate();
+                final int punctuated = processingPaused ? 0 : taskManager.punctuate();
                 totalPunctuatorsSinceLastSummary += punctuated;
                 final long punctuateLatency = advanceNowAndComputeLatency();
                 totalPunctuateLatency += punctuateLatency;
@@ -1398,7 +1468,10 @@ public class StreamThread extends Thread implements ProcessingThread {
         now = startMs;
 
         final long pollLatency;
-        taskManager.resumePollingForPartitionsWithAvailableSpace();
+        // skip partitions the bytes guard paused (see runOnceWithoutProcessingThreads)
+        taskManager.resumePollingForPartitionsWithAvailableSpace(partitionsPausedForBufferOverflow);
+        // processor threads drain async, so the bytes-guard resume check runs here each iteration.
+        maybeResumePartitionsPausedForBufferOverflow();
         pollLatency = pollPhase();
 
         if (streamsRebalanceData.isPresent()) {
@@ -1411,6 +1484,9 @@ public class StreamThread extends Thread implements ProcessingThread {
             taskManager.maybeUpdateTaskOffsetSumSnapshot();
 
             if (!streamsGroupReady) {
+                // the group can become not ready while this thread keeps its tasks, and the task executors keep
+                // processing them, so the byte limit must still apply even though nothing commits
+                maybePauseProcessingForUncommittedBytes();
                 return;
             }
         }
@@ -1447,6 +1523,10 @@ public class StreamThread extends Thread implements ProcessingThread {
                         taskManager.activeTaskIds(), taskManager.standbyTaskIds(), commitLatency);
                 }
             }
+
+            // maybeCommit() commits when the uncommitted bytes exceed the limit, so they only exceed it here when that
+            // commit was skipped (during a rebalance) or failed, or when the task executors wrote more since the commit
+            maybePauseProcessingForUncommittedBytes();
         }
 
         now = time.milliseconds();
@@ -1468,24 +1548,8 @@ public class StreamThread extends Thread implements ProcessingThread {
         final java.util.function.Consumer<Set<TopicPartition>> offsetResetter = partitions -> resetOffsets(partitions, null);
         final State stateSnapshot = state;
         final boolean allRunning = taskManager.checkStateUpdater(now, offsetResetter);
-        if (allRunning && stateSnapshot == State.PARTITIONS_ASSIGNED) {
+        if (allRunning && stateSnapshot == State.PARTITIONS_ASSIGNED && allTasksResolved) {
             setState(State.RUNNING);
-        }
-    }
-
-    // Check if the topology has been updated since we last checked, ie via #addNamedTopology or #removeNamedTopology
-    private void checkForTopologyUpdates() {
-        if (topologyMetadata.isEmpty() || topologyMetadata.needsUpdate(getName())) {
-            log.info("StreamThread has detected an update to the topology");
-
-            taskManager.handleTopologyUpdates();
-
-            topologyMetadata.maybeWaitForNonEmptyTopology(() -> state);
-
-            // We don't need to manually trigger a rebalance to pick up tasks from the new topology, as
-            // a rebalance will always occur when the metadata is updated after a change in subscription
-            log.info("Updating consumer subscription following topology update");
-            subscribeConsumer();
         }
     }
 
@@ -1515,13 +1579,7 @@ public class StreamThread extends Thread implements ProcessingThread {
 
         final int numRecords = records.count();
 
-        for (final TopicPartition topicPartition: records.partitions()) {
-            records
-                .records(topicPartition)
-                .stream()
-                .max(Comparator.comparing(ConsumerRecord::offset))
-                .ifPresent(t -> taskManager.updateTaskEndMetadata(topicPartition, t.offset()));
-        }
+        updateTaskEndOffsets(records);
 
         log.debug("Main Consumer poll completed in {} ms and fetched {} records from partitions {}",
             pollLatency, numRecords, records.partitions());
@@ -1536,10 +1594,39 @@ public class StreamThread extends Thread implements ProcessingThread {
             taskManager.updateNextOffsets(records.nextOffsets());
         }
 
-        while (!nonFatalExceptionsToHandle.isEmpty()) {
-            streamsUncaughtExceptionHandler.accept(nonFatalExceptionsToHandle.poll(), true);
+        // soft cap — read isn't atomic across tasks, so small overshoots are fine.
+        final long bufferSize = taskManager.getInputBufferSizeInBytes();
+        if (bufferSize > maxBufferSizeInBytes.get()) {
+            // pause only non-empty partitions; pausing empty ones risks ordering deadlock (KAFKA-13152).
+            // copy first — nonEmptyPartitions may be immutable, and pausing an unassigned partition
+            // throws, so intersect with assignment (mirrors resume side).
+            final Set<TopicPartition> nonEmptyPartitions = new HashSet<>(taskManager.nonEmptyPartitions());
+            nonEmptyPartitions.retainAll(mainConsumer.assignment());
+            if (!nonEmptyPartitions.isEmpty()) {
+                log.debug("Buffered records size {} bytes exceeds {}. Pausing partitions {} from the consumer",
+                    bufferSize, maxBufferSizeInBytes.get(), nonEmptyPartitions);
+                mainConsumer.pause(nonEmptyPartitions);
+                partitionsPausedForBufferOverflow.addAll(nonEmptyPartitions);
+            }
         }
         return pollLatency;
+    }
+
+    /**
+     * Sets the end offset of each partition in {@link ConsumerRecords#nextOffsets()} to its next offset plus the main
+     * consumer's current lag: the high watermark, or the last stable offset under read_committed, of the partition's
+     * latest fetch response. The next offset can pass the last returned record, as control records and aborted
+     * transactions are skipped. {@link Consumer#position(TopicPartition)} is not usable here: it blocks while the
+     * position is validated after a leader change, and throws if that validation times out.
+     */
+    private void updateTaskEndOffsets(final ConsumerRecords<byte[], byte[]> records) {
+        for (final Map.Entry<TopicPartition, OffsetAndMetadata> nextOffset : records.nextOffsets().entrySet()) {
+            final TopicPartition partition = nextOffset.getKey();
+            final OptionalLong lag = mainConsumer.currentLag(partition);
+            if (lag.isPresent()) {
+                taskManager.updateTaskEndMetadata(partition, nextOffset.getValue().offset() + lag.getAsLong());
+            }
+        }
     }
 
     /**
@@ -1674,73 +1761,67 @@ public class StreamThread extends Thread implements ProcessingThread {
         for (final TopicPartition partition : partitions) {
             final Optional<AutoOffsetResetStrategy> offsetResetStrategy = topologyMetadata.offsetResetStrategy(partition.topic());
 
-            // TODO
-            // This may be null if the task we are currently processing was part of a named topology that was just removed.
-            // After named topologies are removed, we can update `topologyMetadata.offsetResetStrategy()` so it
-            // will not return null any longer, and we can remove this check
-            if (offsetResetStrategy != null) {
-                if (offsetResetStrategy.isPresent()) {
-                    final AutoOffsetResetStrategy resetPolicy = offsetResetStrategy.get();
+            if (offsetResetStrategy.isPresent()) {
+                final AutoOffsetResetStrategy resetPolicy = offsetResetStrategy.get();
 
-                    if (resetPolicy == AutoOffsetResetStrategy.NONE) {
-                        notReset.add(partition);
-                    } else if (resetPolicy == AutoOffsetResetStrategy.EARLIEST) {
-                        addToResetList(
-                            partition,
-                            seekToBeginning,
-                            "Setting topic '{}' to consume from 'earliest' offset",
-                            loggedTopics
-                        );
-                    } else if (resetPolicy == AutoOffsetResetStrategy.LATEST) {
-                        addToResetList(
-                            partition,
-                            seekToEnd,
-                            "Setting topic '{}' to consume from 'latest' offset",
-                            loggedTopics
-                        );
-                    } else if (resetPolicy.type() == AutoOffsetResetStrategy.StrategyType.BY_DURATION) {
-                        addToResetList(
-                            partition,
-                            seekByDuration,
-                            resetPolicy.duration().get(),
-                            "Setting topic '{}' to consume from 'by_duration:{}'",
-                            resetPolicy.duration().get().toString(),
-                            loggedTopics
-                        );
-                    } else {
-                        throw new IllegalStateException("Unknown reset policy " + resetPolicy);
-                    }
+                if (resetPolicy == AutoOffsetResetStrategy.NONE) {
+                    notReset.add(partition);
+                } else if (resetPolicy == AutoOffsetResetStrategy.EARLIEST) {
+                    addToResetList(
+                        partition,
+                        seekToBeginning,
+                        "Setting topic '{}' to consume from 'earliest' offset",
+                        loggedTopics
+                    );
+                } else if (resetPolicy == AutoOffsetResetStrategy.LATEST) {
+                    addToResetList(
+                        partition,
+                        seekToEnd,
+                        "Setting topic '{}' to consume from 'latest' offset",
+                        loggedTopics
+                    );
+                } else if (resetPolicy.type() == AutoOffsetResetStrategy.StrategyType.BY_DURATION) {
+                    addToResetList(
+                        partition,
+                        seekByDuration,
+                        resetPolicy.duration().get(),
+                        "Setting topic '{}' to consume from 'by_duration:{}'",
+                        resetPolicy.duration().get().toString(),
+                        loggedTopics
+                    );
                 } else {
-                    final AutoOffsetResetStrategy resetPolicy = AutoOffsetResetStrategy.fromString(originalReset);
+                    throw new IllegalStateException("Unknown reset policy " + resetPolicy);
+                }
+            } else {
+                final AutoOffsetResetStrategy resetPolicy = AutoOffsetResetStrategy.fromString(originalReset);
 
-                    if (resetPolicy == AutoOffsetResetStrategy.NONE) {
-                        notReset.add(partition);
-                    } else if (resetPolicy == AutoOffsetResetStrategy.EARLIEST) {
-                        addToResetList(
-                            partition,
-                            seekToBeginning,
-                            "No custom setting defined for topic '{}' using original config 'earliest' for offset reset",
-                            loggedTopics
-                        );
-                    } else if (resetPolicy == AutoOffsetResetStrategy.LATEST) {
-                        addToResetList(
-                            partition,
-                            seekToEnd,
-                            "No custom setting defined for topic '{}' using original config 'latest' for offset reset",
-                            loggedTopics
-                        );
-                    } else if (resetPolicy.type() == AutoOffsetResetStrategy.StrategyType.BY_DURATION) {
-                        addToResetList(
-                            partition,
-                            seekByDuration,
-                            resetPolicy.duration().get(),
-                            "No custom setting defined for topic '{}' using original config 'by_duration:{}' for offset reset",
-                            resetPolicy.duration().get().toString(),
-                            loggedTopics
-                        );
-                    } else {
-                        throw new IllegalStateException("Unknown reset policy " + resetPolicy);
-                    }
+                if (resetPolicy == AutoOffsetResetStrategy.NONE) {
+                    notReset.add(partition);
+                } else if (resetPolicy == AutoOffsetResetStrategy.EARLIEST) {
+                    addToResetList(
+                        partition,
+                        seekToBeginning,
+                        "No custom setting defined for topic '{}' using original config 'earliest' for offset reset",
+                        loggedTopics
+                    );
+                } else if (resetPolicy == AutoOffsetResetStrategy.LATEST) {
+                    addToResetList(
+                        partition,
+                        seekToEnd,
+                        "No custom setting defined for topic '{}' using original config 'latest' for offset reset",
+                        loggedTopics
+                    );
+                } else if (resetPolicy.type() == AutoOffsetResetStrategy.StrategyType.BY_DURATION) {
+                    addToResetList(
+                        partition,
+                        seekByDuration,
+                        resetPolicy.duration().get(),
+                        "No custom setting defined for topic '{}' using original config 'by_duration:{}' for offset reset",
+                        resetPolicy.duration().get().toString(),
+                        loggedTopics
+                    );
+                } else {
+                    throw new IllegalStateException("Unknown reset policy " + resetPolicy);
                 }
             }
         }
@@ -1896,10 +1977,32 @@ public class StreamThread extends Thread implements ProcessingThread {
         return committed;
     }
 
+    /**
+     * Records and punctuators both write to the state stores, so while the uncommitted bytes exceed the limit, they must
+     * wait for a commit to succeed, or the uncommitted bytes grow without bound.
+     *
+     * @return true if processing and punctuation must not run
+     */
+    private boolean maybePauseProcessingForUncommittedBytes() {
+        final boolean paused = shouldCommitDueToUncommittedBytes();
+        if (paused != processingPausedForUncommittedBytes) {
+            processingPausedForUncommittedBytes = paused;
+            taskManager.setProcessingThreadsPaused(paused);
+            if (paused) {
+                log.info("Pausing processing until a commit succeeds, because state stores contain more than {} " +
+                             "uncommitted bytes and the last commit was skipped or failed.", maxUncommittedBytesPerThread);
+            } else {
+                log.info("Resuming processing, because the uncommitted state store bytes were committed.");
+            }
+        }
+        return paused;
+    }
+
     private boolean shouldCommitDueToUncommittedBytes() {
         final long limit = maxUncommittedBytesPerThread;
         if (limit <= 0) return false;
-        return taskManager.totalUncommittedBytes() > limit;
+        // stores commit one at a time, and a commit can need extra memory up to the size of the store's uncommitted data
+        return taskManager.totalUncommittedBytes() + taskManager.maxStoreUncommittedBytes() > limit;
     }
 
     public void resizeMaxUncommittedBytes(final long maxUncommittedBytesPerThread) {
@@ -1926,14 +2029,42 @@ public class StreamThread extends Thread implements ProcessingThread {
      * (e.g., in testing), hence the state is set only the first time
      *
      * @param operation the group membership operation to apply on shutdown. Must be one of LEAVE_GROUP or REMAIN_IN_GROUP.
+     * @return true if this call initiated the shutdown, i.e., transitioned the thread to
+     *         {@code PENDING_SHUTDOWN}; false if the thread was already shutting down or dead,
+     *         in which case the group membership operation of the earlier shutdown request is kept
      */
-    public void shutdown(final org.apache.kafka.streams.CloseOptions.GroupMembershipOperation operation) {
+    public boolean shutdown(final org.apache.kafka.streams.CloseOptions.GroupMembershipOperation operation) {
         log.info("Informed to shut down");
-        final State oldState = setState(State.PENDING_SHUTDOWN);
-        leaveGroupRequested.set(operation);
+        final State oldState;
+        synchronized (leaveGroupRequestedLock) {
+            oldState = setState(State.PENDING_SHUTDOWN);
+            if (oldState == null) {
+                // Shutdown was already requested by another caller (a concurrent removal, thread
+                // replacement, or client close); that caller owns this thread's death.
+                return false;
+            }
+            leaveGroupRequested.set(operation);
+        }
         if (oldState == State.CREATED) {
             // The thread may not have been started. Take responsibility for shutting down
             completeShutdown(true);
+        }
+        return true;
+    }
+
+    /**
+     * A failing thread leaves the group by default so that its tasks are reassigned promptly.
+     * The write goes through the same protocol as every other operation update: if another
+     * caller already initiated this thread's shutdown, that caller's operation takes precedence
+     * and the default is not applied.
+     */
+    private void requestLeaveGroupOnFailure() {
+        synchronized (leaveGroupRequestedLock) {
+            final State currentState = state();
+            if (currentState == State.PENDING_SHUTDOWN || currentState == State.DEAD) {
+                return;
+            }
+            leaveGroupRequested.set(org.apache.kafka.streams.CloseOptions.GroupMembershipOperation.LEAVE_GROUP);
         }
     }
 
@@ -1951,11 +2082,6 @@ public class StreamThread extends Thread implements ProcessingThread {
             taskManager.shutdown(cleanRun);
         } catch (final Throwable e) {
             log.error("Failed to close task manager due to the following error:", e);
-        }
-        try {
-            topologyMetadata.unregisterThread(threadMetadata.threadName());
-        } catch (final Throwable e) {
-            log.error("Failed to unregister thread due to the following error:", e);
         }
         try {
             changelogReader.clear();
@@ -2180,7 +2306,7 @@ public class StreamThread extends Thread implements ProcessingThread {
         return numIterations;
     }
 
-    ConsumerRebalanceListener rebalanceListener() {
+    RebalanceListener rebalanceListener() {
         return rebalanceListener;
     }
 

@@ -17,29 +17,57 @@
 
 package org.apache.kafka.common.test;
 
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.common.Endpoint;
+import org.apache.kafka.common.acl.AclBinding;
+import org.apache.kafka.common.acl.AclBindingFilter;
+import org.apache.kafka.common.config.ConfigException;
+import org.apache.kafka.common.network.ListenerName;
+import org.apache.kafka.metadata.BrokerState;
 import org.apache.kafka.metadata.properties.MetaPropertiesEnsemble;
+import org.apache.kafka.network.SocketServerConfigs;
+import org.apache.kafka.server.authorizer.AclCreateResult;
+import org.apache.kafka.server.authorizer.AclDeleteResult;
+import org.apache.kafka.server.authorizer.Action;
+import org.apache.kafka.server.authorizer.AuthorizableRequestContext;
+import org.apache.kafka.server.authorizer.AuthorizationResult;
+import org.apache.kafka.server.authorizer.Authorizer;
+import org.apache.kafka.server.authorizer.AuthorizerServerInfo;
+import org.apache.kafka.server.config.ReplicationConfigs;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+@Tag("integration")
+@Timeout(120)
 public class KafkaClusterTestKitTest {
     @ParameterizedTest
     @ValueSource(ints = {0, -1})
@@ -164,6 +192,71 @@ public class KafkaClusterTestKitTest {
     }
 
     @Test
+    public void testCloseDeletesDefaultBaseDir() throws Exception {
+        var nodes = new TestKitNodes.Builder()
+            .setNumBrokerNodes(1)
+            .setNumControllerNodes(1)
+            .build();
+        var baseDirectory = Paths.get(nodes.baseDirectory());
+        try (var cluster = new KafkaClusterTestKit.Builder(nodes).build()) {
+            assertTrue(Files.exists(baseDirectory));
+        }
+        assertFalse(Files.exists(baseDirectory));
+    }
+
+    @Test
+    public void testRestartClusterFromSpecificBaseDir() throws Exception {
+        var baseDirectory = TestUtils.tempDirectory().toPath();
+        var nodes = new TestKitNodes.Builder()
+            .setBaseDirectory(baseDirectory)
+            .setNumBrokerNodes(1)
+            .setNumControllerNodes(1)
+            .build();
+        try (var cluster = new KafkaClusterTestKit.Builder(nodes).build()) {
+            cluster.format();
+            cluster.startup();
+            try (var admin = cluster.admin()) {
+                admin.createTopics(List.of(new NewTopic("foo", 1, (short) 1))).all().get();
+            }
+        }
+        assertTrue(Files.exists(baseDirectory));
+
+        try (var cluster = new KafkaClusterTestKit.Builder(nodes).build()) {
+            cluster.startup();
+            try (var admin = cluster.admin()) {
+                assertEquals(Set.of("foo"), admin.listTopics().names().get());
+            }
+        }
+        assertTrue(Files.exists(baseDirectory));
+    }
+
+    @Test
+    public void testFailedBuildDeletesDefaultBaseDir() {
+        var nodes = new TestKitNodes.Builder()
+            .setNumBrokerNodes(1)
+            .setNumControllerNodes(1)
+            .build();
+        var builder = new KafkaClusterTestKit.Builder(nodes)
+            .setConfigProp(SocketServerConfigs.NUM_NETWORK_THREADS_CONFIG, 0);
+        assertThrows(ConfigException.class, builder::build);
+        assertFalse(Files.exists(Paths.get(nodes.baseDirectory())));
+    }
+
+    @Test
+    public void testFailedBuildKeepsSpecificBaseDir() {
+        var baseDirectory = TestUtils.tempDirectory().toPath();
+        var builder = new KafkaClusterTestKit.Builder(
+            new TestKitNodes.Builder()
+                .setBaseDirectory(baseDirectory)
+                .setNumBrokerNodes(1)
+                .setNumControllerNodes(1)
+                .build())
+            .setConfigProp(SocketServerConfigs.NUM_NETWORK_THREADS_CONFIG, 0);
+        assertThrows(ConfigException.class, builder::build);
+        assertTrue(Files.exists(baseDirectory));
+    }
+
+    @Test
     public void testExposedFaultHandlers() {
         TestKitNodes nodes = new TestKitNodes.Builder()
             .setNumBrokerNodes(1)
@@ -174,6 +267,158 @@ public class KafkaClusterTestKitTest {
             assertNotNull(cluster.nonFatalFaultHandler(), "Non-fatal fault handler should not be null");
         } catch (Exception e) {
             fail("Failed to initialize cluster", e);
+        }
+    }
+
+    @Test
+    public void testCreateClusterAndClose() throws Exception {
+        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
+            new TestKitNodes.Builder()
+                .setNumBrokerNodes(1)
+                .setNumControllerNodes(1)
+                .build())
+            .build()) {
+            cluster.format();
+            cluster.startup();
+        }
+    }
+
+    @Test
+    public void testCreateClusterAndRestartBrokerNode() throws Exception {
+        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
+            new TestKitNodes.Builder()
+                .setNumBrokerNodes(1)
+                .setNumControllerNodes(1)
+                .build())
+            .build()) {
+            cluster.format();
+            cluster.startup();
+            var broker = cluster.brokers().values().iterator().next();
+            broker.shutdown();
+            broker.startup();
+        }
+    }
+
+    @Test
+    public void testRestartBrokerFailure() throws Exception {
+        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
+            new TestKitNodes.Builder()
+                .setNumBrokerNodes(1)
+                .setNumControllerNodes(1)
+                .build()).build()) {
+            cluster.format();
+            cluster.startup();
+            cluster.fatalFaultHandler().setIgnore(true);
+
+            var restart = cluster.restartBroker(0, Map.of("authorizer.class.name", BadAuthorizer.class.getName()));
+            ExecutionException exception = assertThrows(ExecutionException.class, () -> restart.get(30, TimeUnit.SECONDS));
+            assertEquals("test authorizer exception", exception.getCause().getMessage());
+            assertTrue(cluster.brokers().get(0).isShutdown());
+        }
+    }
+
+    @Test
+    public void testCreateClusterAndWaitForBrokerInRunningState() throws Exception {
+        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
+            new TestKitNodes.Builder()
+                .setNumBrokerNodes(1)
+                .setNumControllerNodes(1)
+                .build())
+            .build()) {
+            cluster.format();
+            cluster.startup();
+            TestUtils.waitForCondition(() -> cluster.brokers().get(0).brokerState() == BrokerState.RUNNING,
+                "Broker never made it to RUNNING state.");
+            TestUtils.waitForCondition(() -> cluster.raftManagers().get(0).client().leaderAndEpoch().leaderId().isPresent(),
+                "RaftManager was not initialized.");
+            try (Admin admin = cluster.admin()) {
+                assertEquals(cluster.nodes().clusterId(),
+                    admin.describeCluster().clusterId().get());
+            }
+        }
+    }
+
+    @Test
+    public void testClusterWithLowerCaseListeners() throws Exception {
+        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
+            new TestKitNodes.Builder()
+                .setNumBrokerNodes(1)
+                .setBrokerListenerName(new ListenerName("external"))
+                .setNumControllerNodes(3)
+                .build())
+            .build()) {
+            cluster.format();
+            cluster.startup();
+            cluster.brokers().forEach((brokerId, broker) -> {
+                assertEquals(List.of("external://localhost:0"), broker.config().get(SocketServerConfigs.LISTENERS_CONFIG));
+                assertEquals("external", broker.config().get(ReplicationConfigs.INTER_BROKER_LISTENER_NAME_CONFIG));
+                assertEquals("external:PLAINTEXT,CONTROLLER:PLAINTEXT", broker.config().get(SocketServerConfigs.LISTENER_SECURITY_PROTOCOL_MAP_CONFIG));
+            });
+            TestUtils.waitForCondition(() -> cluster.brokers().get(0).brokerState() == BrokerState.RUNNING,
+                "Broker never made it to RUNNING state.");
+            TestUtils.waitForCondition(() -> cluster.raftManagers().get(0).client().leaderAndEpoch().leaderId().isPresent(),
+                "RaftManager was not initialized.");
+            try (Admin admin = cluster.admin()) {
+                assertEquals(cluster.nodes().clusterId(),
+                    admin.describeCluster().clusterId().get());
+            }
+        }
+    }
+
+    @Test
+    public void testAuthorizerFailureFoundInControllerStartup() throws Exception {
+        try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
+            new TestKitNodes.Builder()
+                .setNumControllerNodes(3).build())
+            .setConfigProp("authorizer.class.name", BadAuthorizer.class.getName())
+            .build()) {
+            cluster.format();
+            ExecutionException exception = assertThrows(ExecutionException.class,
+                cluster::startup);
+            assertEquals("java.lang.IllegalStateException: test authorizer exception",
+                exception.getMessage());
+            cluster.fatalFaultHandler().setIgnore(true);
+        }
+    }
+
+    public static class BadAuthorizer implements Authorizer {
+        // Default constructor needed for reflection object creation
+        public BadAuthorizer() {
+        }
+
+        @Override
+        public Map<Endpoint, ? extends CompletionStage<Void>> start(AuthorizerServerInfo serverInfo) {
+            throw new IllegalStateException("test authorizer exception");
+        }
+
+        @Override
+        public List<AuthorizationResult> authorize(AuthorizableRequestContext requestContext, List<Action> actions) {
+            return null;
+        }
+
+        @Override
+        public List<? extends CompletionStage<AclCreateResult>> createAcls(AuthorizableRequestContext requestContext,
+            List<AclBinding> aclBindings) {
+            return null;
+        }
+
+        @Override
+        public List<? extends CompletionStage<AclDeleteResult>> deleteAcls(AuthorizableRequestContext requestContext,
+            List<AclBindingFilter> aclBindingFilters) {
+            return null;
+        }
+
+        @Override
+        public Iterable<AclBinding> acls(AclBindingFilter filter) {
+            return null;
+        }
+
+        @Override
+        public void close() throws IOException {
+        }
+
+        @Override
+        public void configure(Map<String, ?> configs) {
         }
     }
 }

@@ -26,6 +26,7 @@ import org.apache.kafka.streams.processor.internals.Task.TaskType;
 
 import java.io.File;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 public class GlobalStateManagerStub implements GlobalStateManager {
@@ -37,6 +38,7 @@ public class GlobalStateManagerStub implements GlobalStateManager {
     public boolean closed;
     public boolean committed;
     public long approximateNumUncommittedBytes;
+    public long maxStoreUncommittedBytes;
 
     public GlobalStateManagerStub(final Set<String> storeNames,
                                   final Map<TopicPartition, Long> offsets,
@@ -50,9 +52,9 @@ public class GlobalStateManagerStub implements GlobalStateManager {
     public void setGlobalProcessorContext(final InternalProcessorContext processorContext) {}
 
     @Override
-    public Set<String> initialize() {
+    public Optional<Set<String>> initialize() {
         initialized = true;
-        return storeNames;
+        return Optional.of(storeNames);
     }
 
     @Override
@@ -73,6 +75,11 @@ public class GlobalStateManagerStub implements GlobalStateManager {
     @Override
     public long approximateNumUncommittedBytes() {
         return approximateNumUncommittedBytes;
+    }
+
+    @Override
+    public long maxStoreUncommittedBytes() {
+        return maxStoreUncommittedBytes;
     }
 
     @Override

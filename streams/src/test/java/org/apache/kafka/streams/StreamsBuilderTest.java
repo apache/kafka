@@ -46,6 +46,9 @@ import org.apache.kafka.streams.kstream.TableJoined;
 import org.apache.kafka.streams.kstream.TimeWindows;
 import org.apache.kafka.streams.kstream.Windowed;
 import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.processor.api.FixedKeyProcessor;
+import org.apache.kafka.streams.processor.api.FixedKeyProcessorSupplier;
+import org.apache.kafka.streams.processor.api.FixedKeyRecord;
 import org.apache.kafka.streams.processor.api.Processor;
 import org.apache.kafka.streams.processor.api.ProcessorContext;
 import org.apache.kafka.streams.processor.api.ProcessorSupplier;
@@ -78,6 +81,8 @@ import org.apache.kafka.test.StreamsTestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -90,6 +95,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.FutureTask;
 import java.util.regex.Pattern;
 
 import static java.util.Arrays.asList;
@@ -170,6 +176,28 @@ public class StreamsBuilderTest {
 
         final StreamsBuilder builder = new StreamsBuilder();
         builder.build(properties);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {StreamsConfig.NO_OPTIMIZATION, StreamsConfig.OPTIMIZE})
+    public void shouldBuildDeepLinearTopology(final String optimization) throws Exception {
+        final int depth = 10_000;
+        KStream<String, String> stream = builder.stream(STREAM_TOPIC);
+        for (int i = 0; i < depth; i++) {
+            stream = stream.mapValues(v -> v);
+        }
+        final Properties buildProps = new Properties();
+        buildProps.put(StreamsConfig.TOPOLOGY_OPTIMIZATION_CONFIG, optimization);
+
+        // Build on a thread with a fixed 1 MB stack (the common JVM default), so the result does not depend on
+        // the stack size of the test runner's thread.
+        final FutureTask<TopologyDescription> buildTask = new FutureTask<>(() -> builder.build(buildProps).describe());
+        final Thread buildThread = new Thread(null, buildTask, "build-deep-topology", 1024 * 1024);
+        buildThread.start();
+        final TopologyDescription description = buildTask.get();
+
+        assertEquals(1, description.subtopologies().size());
+        assertEquals(depth + 1, description.subtopologies().iterator().next().nodes().size());
     }
 
     @Test
@@ -1277,6 +1305,78 @@ public class StreamsBuilderTest {
         builder.build();
         final ProcessorTopology topology = builder.internalTopologyBuilder.rewriteTopology(new StreamsConfig(props)).buildTopology();
         assertNamesForOperation(topology, "KSTREAM-SOURCE-0000000000", "test-fixed-key-processor");
+    }
+
+    @Test
+    public void shouldPlaceProcessorsLinkedByStoreBuilderInSameSubtopology() {
+        final StoreBuilder<KeyValueStore<String, String>> store =
+            Stores.keyValueStoreBuilder(
+                Stores.persistentKeyValueStore("store"),
+                Serdes.String(),
+                Serdes.String());
+
+        final StreamsBuilder localBuilder = new StreamsBuilder();
+        localBuilder.stream("topic1")
+            .processValues(new StoreLinkedFixedKeyProcessorSupplier<>(Set.of(store)));
+        localBuilder.stream("topic2")
+            .processValues(new StoreLinkedFixedKeyProcessorSupplier<>(Set.of(store)));
+
+        assertSingleSubtopologyWithBothProcessorsUsingStore(localBuilder, "store");
+    }
+
+    @Test
+    public void shouldPlaceProcessorsInSameSubtopologyWhenMixingStoreNameAndStoreBuilderLinking() {
+        final StoreBuilder<KeyValueStore<String, String>> store =
+            Stores.keyValueStoreBuilder(
+                Stores.persistentKeyValueStore("store"),
+                Serdes.String(),
+                Serdes.String());
+
+        final StreamsBuilder localBuilder = new StreamsBuilder();
+        localBuilder.addStateStore(store);
+        localBuilder.stream("topic1")
+            .processValues(new StoreLinkedFixedKeyProcessorSupplier<>(Set.of()), store.name());
+        localBuilder.stream("topic2")
+            .processValues(new StoreLinkedFixedKeyProcessorSupplier<>(Set.of(store)));
+
+        assertSingleSubtopologyWithBothProcessorsUsingStore(localBuilder, "store");
+    }
+
+    private static void assertSingleSubtopologyWithBothProcessorsUsingStore(final StreamsBuilder builder,
+                                                                           final String storeName) {
+        final Set<TopologyDescription.Subtopology> subtopologies = builder.build().describe().subtopologies();
+        assertEquals(1, subtopologies.size());
+
+        int processorCount = 0;
+        for (final TopologyDescription.Node node : subtopologies.iterator().next().nodes()) {
+            if (node instanceof TopologyDescription.Processor) {
+                processorCount++;
+                assertEquals(Set.of(storeName), ((TopologyDescription.Processor) node).stores());
+            }
+        }
+        assertEquals(2, processorCount);
+    }
+
+    private static class StoreLinkedFixedKeyProcessorSupplier<K, V> implements FixedKeyProcessorSupplier<K, V, V> {
+        private final Set<StoreBuilder<?>> stores;
+
+        StoreLinkedFixedKeyProcessorSupplier(final Set<StoreBuilder<?>> stores) {
+            this.stores = stores;
+        }
+
+        @Override
+        public Set<StoreBuilder<?>> stores() {
+            return stores;
+        }
+
+        @Override
+        public FixedKeyProcessor<K, V, V> get() {
+            return new FixedKeyProcessor<>() {
+                @Override
+                public void process(final FixedKeyRecord<K, V> record) {
+                }
+            };
+        }
     }
 
     @Test

@@ -86,7 +86,7 @@ public class ExpireDelegationTokenRequest extends AbstractRequest {
 
     // Do not print Hmac, overwrite a temp copy of the data with empty content
     @Override
-    public String toString() {
+    public String toString(boolean verbose) {
         return maskData(data);
     }
 }

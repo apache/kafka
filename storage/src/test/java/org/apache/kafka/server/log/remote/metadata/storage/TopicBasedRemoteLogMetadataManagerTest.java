@@ -16,12 +16,12 @@
  */
 package org.apache.kafka.server.log.remote.metadata.storage;
 
+import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.Config;
 import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.clients.admin.DescribeConfigsResult;
 import org.apache.kafka.clients.admin.DescribeTopicsResult;
-import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.TopicIdPartition;
@@ -43,8 +43,10 @@ import org.apache.kafka.test.TestUtils;
 import org.junit.jupiter.api.AfterEach;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -56,8 +58,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -94,10 +99,9 @@ public class TopicBasedRemoteLogMetadataManagerTest {
 
     @ClusterTest
     public void testDoesTopicExist() throws ExecutionException, InterruptedException {
+        String topic = "test-topic-exist";
+        clusterInstance.createTopic(topic, 1, (short) 1);
         try (Admin admin = clusterInstance.admin()) {
-            String topic = "test-topic-exist";
-            admin.createTopics(List.of(new NewTopic(topic, 1, (short) 1))).all().get();
-            clusterInstance.waitTopicCreation(topic, 1);
             boolean doesTopicExist = topicBasedRlmm().doesTopicExist(admin, topic);
             assertTrue(doesTopicExist);
         }
@@ -144,13 +148,9 @@ public class TopicBasedRemoteLogMetadataManagerTest {
         // Create topics.
         String leaderTopic = "new-leader";
         String followerTopic = "new-follower";
-        try (Admin admin = clusterInstance.admin()) {
-            // Set broker id 0 as the first entry which is taken as the leader.
-            admin.createTopics(List.of(new NewTopic(leaderTopic, Map.of(0, List.of(0, 1, 2))))).all().get();
-            clusterInstance.waitTopicCreation(leaderTopic, 1);
-            admin.createTopics(List.of(new NewTopic(followerTopic, Map.of(0, List.of(1, 2, 0))))).all().get();
-            clusterInstance.waitTopicCreation(followerTopic, 1);
-        }
+        // Set broker id 0 as the first entry which is taken as the leader.
+        clusterInstance.createTopicWithAssignment(leaderTopic, Map.of(0, List.of(0, 1, 2)));
+        clusterInstance.createTopicWithAssignment(followerTopic, Map.of(0, List.of(1, 2, 0)));
 
         final TopicIdPartition newLeaderTopicIdPartition = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition(leaderTopic, 0));
         final TopicIdPartition newFollowerTopicIdPartition = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition(followerTopic, 0));
@@ -375,6 +375,164 @@ public class TopicBasedRemoteLogMetadataManagerTest {
             // Restore default exit procedure
             Exit.resetExitProcedure();
         }
+    }
+
+    @ClusterTest
+    public void testInitializationFailureDoesNotDeadlockOnClose() throws Exception {
+        CountDownLatch closeCompleted = new CountDownLatch(1);
+        CountDownLatch releaseExit = new CountDownLatch(1);
+        AtomicInteger exitCode = new AtomicInteger(-1);
+        TopicBasedRemoteLogMetadataManager rlmm = new TopicBasedRemoteLogMetadataManager();
+
+        // Simulate JVM Shutdown.exit(1): block on the exiting thread until the shutdown hook finishes close().
+        Exit.setExitProcedure((statusCode, message) -> {
+            exitCode.set(statusCode);
+            Thread shutdownHook = new Thread(() -> {
+                try {
+                    rlmm.close();
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                } finally {
+                    closeCompleted.countDown();
+                    releaseExit.countDown();
+                }
+            }, "test-kafka-shutdown-hook");
+            shutdownHook.start();
+            try {
+                releaseExit.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        try {
+            Map<String, Object> configs = Map.of(
+                TopicBasedRemoteLogMetadataManagerConfig.LOG_DIR, TestUtils.tempDirectory("rlmm_segs_").getAbsolutePath(),
+                TopicBasedRemoteLogMetadataManagerConfig.NODE_ID, 0
+            );
+            rlmm.configure(configs);
+            rlmm.onBrokerReady();
+
+            assertTrue(closeCompleted.await(10, TimeUnit.SECONDS),
+                "close() invoked from shutdown hook should not deadlock with initialization failure exit");
+            assertEquals(1, exitCode.get());
+        } finally {
+            releaseExit.countDown();
+            Exit.resetExitProcedure();
+            rlmm.close();
+        }
+    }
+
+    @ClusterTest
+    public void testCloseBeforeOnBrokerReady() throws Exception {
+        AtomicBoolean exitCalled = new AtomicBoolean(false);
+        Exit.setExitProcedure((statusCode, message) -> exitCalled.set(true));
+
+        TopicBasedRemoteLogMetadataManager rlmm = new TopicBasedRemoteLogMetadataManager();
+        try {
+            Map<String, Object> configs = Map.of(
+                TopicBasedRemoteLogMetadataManagerConfig.LOG_DIR, TestUtils.tempDirectory("rlmm_segs_").getAbsolutePath(),
+                TopicBasedRemoteLogMetadataManagerConfig.NODE_ID, 0
+            );
+            rlmm.configure(configs);
+            assertTimeoutPreemptively(Duration.ofSeconds(5), rlmm::close);
+            rlmm.onBrokerReady();
+
+            assertFalse(rlmm.isInitializationStarted());
+            assertFalse(rlmm.isInitialized());
+            assertFalse(exitCalled.get());
+        } finally {
+            Exit.resetExitProcedure();
+        }
+    }
+
+    @ClusterTest
+    public void testCloseWakesRetrySleepWithoutExit() throws Exception {
+        AtomicBoolean exitCalled = new AtomicBoolean(false);
+        Exit.setExitProcedure((statusCode, message) -> exitCalled.set(true));
+
+        TopicBasedRemoteLogMetadataManager rlmm = new TopicBasedRemoteLogMetadataManager();
+        try {
+            Map<String, Object> configs = Map.of(
+                TopicBasedRemoteLogMetadataManagerConfig.REMOTE_LOG_METADATA_COMMON_CLIENT_PREFIX
+                    + CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, clusterInstance.bootstrapServers(),
+                TopicBasedRemoteLogMetadataManagerConfig.LOG_DIR, TestUtils.tempDirectory("rlmm_segs_").getAbsolutePath(),
+                TopicBasedRemoteLogMetadataManagerConfig.NODE_ID, 0,
+                TopicBasedRemoteLogMetadataManagerConfig.REMOTE_LOG_METADATA_TOPIC_REPLICATION_FACTOR_PROP, (short) 4,
+                TopicBasedRemoteLogMetadataManagerConfig.REMOTE_LOG_METADATA_INITIALIZATION_RETRY_INTERVAL_MS_PROP, 60_000L,
+                TopicBasedRemoteLogMetadataManagerConfig.REMOTE_LOG_METADATA_INITIALIZATION_RETRY_MAX_TIMEOUT_MS_PROP, 120_000L
+            );
+            rlmm.configure(configs);
+            rlmm.onBrokerReady();
+
+            TestUtils.waitForCondition(() -> Thread.getAllStackTraces().keySet().stream()
+                    .anyMatch(t -> "RLMMInitializationThread".equals(t.getName())
+                        && t.getState() == Thread.State.TIMED_WAITING),
+                15_000L, "RLMMInitializationThread did not enter retry sleep");
+            assertTimeoutPreemptively(Duration.ofSeconds(15), rlmm::close);
+            assertFalse(rlmm.isInitialized());
+            assertFalse(exitCalled.get());
+        } finally {
+            Exit.resetExitProcedure();
+            rlmm.close();
+        }
+    }
+
+    @ClusterTest
+    public void testCloseDoesNotBlockOnDataPlaneReadLock() throws Exception {
+        CountDownLatch readLockAcquired = new CountDownLatch(1);
+        CountDownLatch releaseReadLock = new CountDownLatch(1);
+        RemotePartitionMetadataStore spyStore = spy(new RemotePartitionMetadataStore());
+        doAnswer(invocation -> {
+            readLockAcquired.countDown();
+            releaseReadLock.await(15, TimeUnit.SECONDS);
+            return Optional.empty();
+        }).when(spyStore).remoteLogSegmentMetadata(any(), anyLong(), anyInt());
+
+        TopicBasedRemoteLogMetadataManager rlmm = RemoteLogMetadataManagerTestUtils.builder()
+            .bootstrapServers(clusterInstance.bootstrapServers())
+            .remotePartitionMetadataStore(() -> spyStore)
+            .build();
+        TopicIdPartition topicIdPartition = new TopicIdPartition(Uuid.randomUuid(), new TopicPartition("test-close-lock", 0));
+        Thread reader = new Thread(() -> {
+            try {
+                rlmm.remoteLogSegmentMetadata(topicIdPartition, 0, 0L);
+            } catch (Exception ignored) {
+            }
+        }, "test-rlmm-reader");
+        reader.start();
+        try {
+            assertTrue(readLockAcquired.await(10, TimeUnit.SECONDS),
+                "Reader thread did not acquire data-plane read lock");
+            assertTimeoutPreemptively(Duration.ofSeconds(5), rlmm::close);
+        } finally {
+            releaseReadLock.countDown();
+            reader.join(5_000L);
+            rlmm.close();
+        }
+    }
+
+    @ClusterTest
+    public void testCloseWhenPartitionerFactoryThrows() throws Exception {
+        CountDownLatch factoryInvoked = new CountDownLatch(1);
+        TopicBasedRemoteLogMetadataManager rlmm = new TopicBasedRemoteLogMetadataManager(
+            partitions -> {
+                factoryInvoked.countDown();
+                throw new RuntimeException("partitioner factory failure");
+            },
+            RemotePartitionMetadataStore::new
+        );
+        Map<String, Object> configs = Map.of(
+            TopicBasedRemoteLogMetadataManagerConfig.LOG_DIR, TestUtils.tempDirectory("rlmm_segs_").getAbsolutePath(),
+            TopicBasedRemoteLogMetadataManagerConfig.NODE_ID, 0
+        );
+        rlmm.configure(configs);
+        rlmm.onBrokerReady();
+
+        assertTrue(factoryInvoked.await(10, TimeUnit.SECONDS),
+            "Partitioner factory was not invoked");
+        assertTimeoutPreemptively(Duration.ofSeconds(5), rlmm::close);
+        assertFalse(rlmm.isInitialized());
     }
 
     @ClusterTest

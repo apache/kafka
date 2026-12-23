@@ -20,9 +20,9 @@ from ducktape.tests.test import Test
 from ducktape.utils.util import wait_until
 from kafkatest.services.kafka import KafkaService, quorum
 from kafkatest.services.streams import StreamsSmokeTestDriverService, StreamsSmokeTestJobRunnerService
-from kafkatest.version import LATEST_2_2, LATEST_2_3, LATEST_2_4, LATEST_2_5, LATEST_2_6, LATEST_2_7, LATEST_2_8, \
+from kafkatest.version import LATEST_2_4, LATEST_2_5, LATEST_2_6, LATEST_2_7, LATEST_2_8, \
   LATEST_3_0, LATEST_3_1, LATEST_3_2, LATEST_3_3, LATEST_3_4, LATEST_3_5, LATEST_3_6, LATEST_3_7, LATEST_3_8, \
-  LATEST_3_9, LATEST_4_0, LATEST_4_1, LATEST_4_2, LATEST_4_3, DEV_VERSION, KafkaVersion
+  LATEST_3_9, LATEST_4_0, LATEST_4_1, LATEST_4_2, LATEST_4_3, LATEST_4_4, DEV_VERSION, KafkaVersion
 
 
 smoke_test_versions = [str(LATEST_2_4), str(LATEST_2_5), str(LATEST_2_6),
@@ -31,9 +31,9 @@ smoke_test_versions = [str(LATEST_2_4), str(LATEST_2_5), str(LATEST_2_6),
                        str(LATEST_3_4), str(LATEST_3_5), str(LATEST_3_6),
                        str(LATEST_3_7), str(LATEST_3_8), str(LATEST_3_9),
                        str(LATEST_4_0), str(LATEST_4_1), str(LATEST_4_2),
-                       str(LATEST_4_3)]
+                       str(LATEST_4_3), str(LATEST_4_4)]
 
-# The headers-aware suppress buffer (KAFKA-20413) is only on trunk, so 4.3 is the newest
+# The headers-aware suppress buffer (KAFKA-20413) shipped in 4.4.0, so 4.3 is the newest
 # release that still writes plain V3 suppress-changelog records even with this config set.
 DSL_STORE_FORMAT_CONFIG = "dsl.store.format"
 DSL_STORE_FORMAT_HEADERS = "HEADERS"
@@ -50,13 +50,6 @@ class StreamsUpgradeTest(Test):
     of version 4.0
     """
 
-    def __init__(self, test_context):
-        super(StreamsUpgradeTest, self).__init__(test_context)
-        self.topics = {
-            'echo' : { 'partitions': 5 },
-            'data' : { 'partitions': 5 },
-        }
-
     processed_msg = "processed [0-9]* records"
     base_version_number = str(DEV_VERSION).split("-")[0]
 
@@ -67,7 +60,7 @@ class StreamsUpgradeTest(Test):
             node.version = KafkaVersion(to_version)
             self.kafka.start_node(node)
 
-    @cluster(num_nodes=9)
+    @cluster(num_nodes=7)
     @matrix(from_version=smoke_test_versions, metadata_quorum=[quorum.combined_kraft])
     def test_app_upgrade(self, from_version, metadata_quorum):
         """
@@ -75,7 +68,7 @@ class StreamsUpgradeTest(Test):
         """
         self._run_app_transition(from_version, str(DEV_VERSION))
 
-    @cluster(num_nodes=9)
+    @cluster(num_nodes=7)
     @matrix(direction=["upgrade", "downgrade"], metadata_quorum=[quorum.combined_kraft])
     def test_suppress_headers_app_transition(self, direction, metadata_quorum):
         """
@@ -131,8 +124,8 @@ class StreamsUpgradeTest(Test):
             'dif' : { 'partitions': 5, 'replication-factor': 1 },
             'cnt' : { 'partitions': 5, 'replication-factor': 1 },
             'avg' : { 'partitions': 5, 'replication-factor': 1 },
-            'wcnt' : { 'partitions': 5, 'replication-factor': 1 },
-            'tagg' : { 'partitions': 5, 'replication-factor': 1 }
+            'tagg' : { 'partitions': 5, 'replication-factor': 1 },
+            'fk' : { 'partitions': 5, 'replication-factor': 1 }
         }, controller_num_nodes_override=1)
         self.kafka.start()
 

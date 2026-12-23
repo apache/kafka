@@ -17,6 +17,7 @@
 package org.apache.kafka.clients;
 
 import org.apache.kafka.common.Node;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.AuthenticationException;
 import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
@@ -69,6 +70,7 @@ public class MockClient implements KafkaClient {
 
     }
 
+    private final Uuid clientInstanceId = Uuid.randomUuid();
     private int correlation;
     private Runnable wakeupHook;
     private boolean advanceTimeDuringPoll;
@@ -356,8 +358,8 @@ public class MockClient implements KafkaClient {
     private void checkTimeoutOfPendingRequests(long nowMs) {
         ClientRequest request = requests.peek();
         while (request != null && elapsedTimeMs(nowMs, request.createdTimeMs()) >= request.requestTimeoutMs()) {
+            // Removes every pending request to this node, including the timed out one
             disconnect(request.destination());
-            requests.poll();
             request = requests.peek();
         }
     }
@@ -573,7 +575,7 @@ public class MockClient implements KafkaClient {
                                           boolean expectResponse,
                                           int requestTimeoutMs,
                                           RequestCompletionHandler callback) {
-        return new ClientRequest(nodeId, requestBuilder, correlation++, "mockClientId", createdTimeMs,
+        return new ClientRequest(nodeId, requestBuilder, correlation++, "mockClientId", clientInstanceId, createdTimeMs,
                 expectResponse, requestTimeoutMs, callback);
     }
 
@@ -585,6 +587,10 @@ public class MockClient implements KafkaClient {
     @Override
     public boolean active() {
         return active;
+    }
+
+    public Uuid clientInstanceId() {
+        return clientInstanceId;
     }
 
     @Override

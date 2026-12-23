@@ -28,4 +28,8 @@ public interface ShareCoordinatorMetadataCacheHelper {
     Node getShareCoordinator(SharePartitionKey key, String internalTopicName);
 
     List<Node> getClusterNodes();
+
+    short requestHeaderVersion();
+
+    short findCoordinatorRequestHeaderVersion();
 }

@@ -23,8 +23,6 @@ import org.apache.kafka.common.message.{DescribeUserScramCredentialsRequestData,
 import org.apache.kafka.common.message.DescribeUserScramCredentialsRequestData.UserName
 import org.apache.kafka.common.protocol.Errors
 import org.apache.kafka.common.requests.{DescribeUserScramCredentialsRequest, DescribeUserScramCredentialsResponse}
-import org.apache.kafka.common.security.auth.{AuthenticationContext, KafkaPrincipal}
-import org.apache.kafka.common.security.authenticator.DefaultKafkaPrincipalBuilder
 import org.apache.kafka.server.config.ServerConfigs
 import org.junit.jupiter.api.{BeforeEach, Test, TestInfo}
 import org.junit.jupiter.api.Assertions._
@@ -33,7 +31,7 @@ import scala.jdk.CollectionConverters._
 
 /**
  * Test DescribeUserScramCredentialsRequest/Response API for the cases where no credentials exist
- * or failure is expected due to lack of authorization, sending the request to a non-controller broker, or some other issue.
+ * in the cluster, including requests to a non-controller broker and requests for duplicate or unknown users.
  * Testing the API for the case where there are actually credentials to describe is performed elsewhere.
  */
 class DescribeUserScramCredentialsRequestTest extends BaseRequestTest {
@@ -109,22 +107,5 @@ class DescribeUserScramCredentialsRequestTest extends BaseRequestTest {
 
   private def sendDescribeUserScramCredentialsRequest(request: DescribeUserScramCredentialsRequest, socketServer: SocketServer = adminSocketServer): DescribeUserScramCredentialsResponse = {
     connectAndReceive[DescribeUserScramCredentialsResponse](request, destination = socketServer)
-  }
-}
-
-object DescribeCredentialsTest {
-  val UnauthorizedPrincipal = new KafkaPrincipal(KafkaPrincipal.USER_TYPE, "Unauthorized")
-  val AuthorizedPrincipal = KafkaPrincipal.ANONYMOUS
-
-  class TestPrincipalBuilderReturningAuthorized extends DefaultKafkaPrincipalBuilder(null, null) {
-    override def build(context: AuthenticationContext): KafkaPrincipal = {
-      AuthorizedPrincipal
-    }
-  }
-
-  class TestPrincipalBuilderReturningUnauthorized extends DefaultKafkaPrincipalBuilder(null, null) {
-    override def build(context: AuthenticationContext): KafkaPrincipal = {
-      UnauthorizedPrincipal
-    }
   }
 }

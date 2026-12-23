@@ -206,8 +206,8 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
                  consumer_group_migration_policy=None,
                  dynamicRaftQuorum=False,
                  use_transactions_v2=False,
-                 use_streams_groups=False,
                  enable_assignment_batching=None,
+                 enable_assignment_offload=None,
                  share_version=None
                  ):
         """
@@ -272,8 +272,8 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
         :param consumer_group_migration_policy: The config that enables converting the non-empty classic group using the consumer embedded protocol to the non-empty consumer group using the consumer group protocol and vice versa.
         :param dynamicRaftQuorum: When true, controller_quorum_bootstrap_servers, and bootstraps the first controller using the standalone flag
         :param use_transactions_v2: When true, uses transaction.version=2 which utilizes the new transaction protocol introduced in KIP-890
-        :param use_streams_groups: When true, enables the use of streams groups introduced in KIP-1071
         :param enable_assignment_batching: When true, enables assignment batching introduced in KIP-1263. If not specified, defaults to True.
+        :param enable_assignment_offload: When true, enables assignor offloading introduced in KIP-1263. If not specified, defaults to True.
         :param share_version: When set, bootstraps the cluster with --feature share.version=<value> (KIP-932/KIP-1191).
         """
 
@@ -289,7 +289,6 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
         self.dynamicRaftQuorum = False
 
         self.use_transactions_v2 = use_transactions_v2
-        self.use_streams_groups = use_streams_groups
         self.share_version = share_version
 
         # Set consumer_group_migration_policy based on context and arguments.
@@ -312,6 +311,18 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
             if enable_assignment_batching is None:
                 enable_assignment_batching = True
         self.enable_assignment_batching = enable_assignment_batching
+
+        # Set enable_assignment_offload based on context and arguments.
+        # If not specified, defaults to true.
+        if enable_assignment_offload is None:
+            arg_name = 'enable_assignment_offload'
+            if context.injected_args is not None:
+                enable_assignment_offload = context.injected_args.get(arg_name)
+            if enable_assignment_offload is None:
+                enable_assignment_offload = context.globals.get(arg_name)
+            if enable_assignment_offload is None:
+                enable_assignment_offload = True
+        self.enable_assignment_offload = enable_assignment_offload
 
         if num_nodes < 1:
             raise Exception("Must set a positive number of nodes: %i" % num_nodes)
@@ -363,8 +374,8 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
                     isolated_kafka=self, allow_zk_with_kraft=self.allow_zk_with_kraft,
                     server_prop_overrides=server_prop_overrides, dynamicRaftQuorum=self.dynamicRaftQuorum,
                     use_transactions_v2=self.use_transactions_v2,
-                    use_streams_groups=self.use_streams_groups,
                     enable_assignment_batching=self.enable_assignment_batching,
+                    enable_assignment_offload=self.enable_assignment_offload,
                     share_version=self.share_version
                 )
                 self.controller_quorum = self.isolated_controller_quorum
@@ -680,6 +691,11 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
                     topic_cfg = {}
 
                 topic_cfg["topic"] = topic
+                if self.quorum_info.using_kraft:
+                    # A KRaft controller can commit a CreateTopics request and lose leadership before it
+                    # responds. The retried request then fails with TopicExistsException. The cluster has
+                    # just started, so an existing topic can only come from that first attempt.
+                    topic_cfg.setdefault("if-not-exists", True)
                 self.create_topic(topic_cfg)
         self.concurrent_start = False # in case it was True and this method was invoked directly instead of via start_concurrently()
 
@@ -786,10 +802,6 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
         for prop in self.per_node_server_prop_overrides.get(self.idx(node), []):
             override_configs[prop[0]] = prop[1]
 
-        if self.use_streams_groups is True:
-            override_configs[config_property.UNSTABLE_API_VERSIONS_ENABLE] = str(True)
-            override_configs[config_property.UNSTABLE_FEATURE_VERSIONS_ENABLE] = str(True)
-
         if self.enable_assignment_batching:
             # Assignment batching is enabled by default in Kafka
             pass
@@ -797,6 +809,14 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
             override_configs[config_property.CONSUMER_GROUP_ASSIGNMENT_INTERVAL_MS] = "0"
             override_configs[config_property.SHARE_GROUP_ASSIGNMENT_INTERVAL_MS] = "0"
             override_configs[config_property.STREAMS_GROUP_ASSIGNMENT_INTERVAL_MS] = "0"
+
+        if self.enable_assignment_offload:
+            # Assignor offloading is enabled by default in Kafka
+            pass
+        else:
+            override_configs[config_property.CONSUMER_GROUP_ASSIGNOR_OFFLOAD_ENABLE] = "false"
+            override_configs[config_property.SHARE_GROUP_ASSIGNOR_OFFLOAD_ENABLE] = "false"
+            override_configs[config_property.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE] = "false"
 
         #update template configs with test override configs
         configs.update(override_configs)
@@ -815,12 +835,15 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
             s += "%s=%s\n" % (k, str(configs[k]))
         return s
 
+    def runs_native(self, node):
+        return self.context.globals.get("kafka_mode", "") == "native" and get_version(node) == DEV_BRANCH
+
     def start_cmd(self, node):
         """
         To bring up kafka using native image, pass following in ducktape options
         --globals '{"kafka_mode": "native"}'
         """
-        kafka_mode = self.context.globals.get("kafka_mode", "")
+        kafka_mode = "native" if self.runs_native(node) else "jvm"
         cmd = f"export KAFKA_MODE={kafka_mode}; "
         cmd += "export JMX_PORT=%d; " % self.jmx_port
         cmd += "export KAFKA_LOG4J_OPTS=\"%s%s\"; " % (get_log4j_config_param(node), os.path.join(self.PERSISTENT_ROOT, get_log4j_config(node)))
@@ -934,7 +957,7 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
 
     def wait_for_start(self, node, monitor, timeout_sec=60):
         # Kafka 1.0.0 and higher don't have a space between "Kafka" and "Server"
-        monitor.wait_until("Kafka\s*Server.*started", timeout_sec=timeout_sec, backoff_sec=.25,
+        monitor.wait_until(r"Kafka\s*Server.*started", timeout_sec=timeout_sec, backoff_sec=.25,
                            err_msg="Kafka server didn't finish startup in %d seconds" % timeout_sec)
 
         if self.quorum_info.using_zk or self.quorum_info.has_brokers: # TODO: SCRAM currently unsupported for controller quorum
@@ -972,6 +995,8 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
     def pids(self, node):
         """Return process ids associated with running processes on the given node."""
         try:
+            if self.runs_native(node):
+                return [int(pid) for pid in node.account.ssh_capture(f"pgrep {self.java_class_name()}", allow_fail=True)]
             return node.account.java_pids(self.java_class_name())
         except (RemoteCommandError, ValueError) as e:
             return []
@@ -1519,6 +1544,33 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
 
         self.logger.debug("Verify partition reassignment:")
         self.logger.debug(output)
+
+    def delete_records(self, topic, partitions, node=None):
+        """Run kafka-delete-records.sh to delete all records in the given partitions.
+        Returns {(topic, partition): low_watermark}.
+        """
+        if node is None:
+            node = self.nodes[0]
+        json_file = "/tmp/%s_delete_records.json" % str(time.time())
+        payload = {"version": 1,
+                   "partitions": [{"topic": topic, "partition": partition, "offset": -1}
+                                  for partition in partitions]}
+        json_str = json.dumps(json.dumps(payload))
+
+        cmd = fix_opts_for_new_jvm(node)
+        cmd += "echo %s > %s && " % (json_str, json_file)
+        cmd += "%s " % self.path.script("kafka-delete-records.sh", node)
+        cmd += "--bootstrap-server %s " % self.bootstrap_servers(self.security_protocol)
+        cmd += "--offset-json-file %s" % json_file
+        cmd += " && rm -f %s" % json_file
+
+        self.logger.info("Deleting records...")
+        output = self.run_cli_tool(node, cmd)
+
+        low_watermarks = {}
+        for match in re.finditer(r"partition: (\S+)-(\d+)\tlow_watermark: (\d+)", output):
+            low_watermarks[(match.group(1), int(match.group(2)))] = int(match.group(3))
+        return low_watermarks
 
     def search_data_files(self, topic, messages):
         """Check if a set of messages made it into the Kafka data files. Note that
@@ -2113,7 +2165,7 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
         raise Exception("No offset returned for %s:%d" % (topic, partition))
 
     def java_class_name(self):
-        return "kafka\.Kafka"
+        return r"kafka\.Kafka"
 
     def describe_consumer_group_members(self, group, node=None, command_config=None):
         """ Describe a consumer group.

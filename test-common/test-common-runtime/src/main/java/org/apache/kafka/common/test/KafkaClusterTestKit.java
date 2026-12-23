@@ -17,7 +17,6 @@
 
 package org.apache.kafka.common.test;
 
-import kafka.raft.KafkaRaftManager;
 import kafka.server.BrokerServer;
 import kafka.server.ControllerServer;
 import kafka.server.FaultHandlerFactory;
@@ -49,6 +48,7 @@ import org.apache.kafka.raft.DynamicVoters;
 import org.apache.kafka.raft.KRaftConfigs;
 import org.apache.kafka.raft.MetadataLogConfig;
 import org.apache.kafka.raft.QuorumConfig;
+import org.apache.kafka.server.KafkaRaftManager;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
 import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.config.ServerConfigs;
@@ -73,6 +73,8 @@ import java.util.Map.Entry;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -129,7 +131,6 @@ public class KafkaClusterTestKit implements AutoCloseable {
         private final String controllerSecurityProtocol;
         private boolean standalone;
         private Optional<Map<Integer, Uuid>> initialVoterSet = Optional.empty();
-        private boolean deleteOnClose;
 
         public Builder(TestKitNodes nodes) {
             this.nodes = nodes;
@@ -137,7 +138,6 @@ public class KafkaClusterTestKit implements AutoCloseable {
             this.controllerListenerName = nodes.controllerListenerName().value();
             this.brokerSecurityProtocol = nodes.brokerListenerProtocol().name;
             this.controllerSecurityProtocol = nodes.controllerListenerProtocol().name;
-            this.deleteOnClose = true;
         }
 
         public Builder setConfigProp(String key, Object value) {
@@ -241,7 +241,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
         }
 
         private void setSecurityProtocolProps(
-            Map<String, Object> props, 
+            Map<String, Object> props,
             String securityProtocol,
             Map<String, Object> sslConfig
         ) {
@@ -286,7 +286,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
                     new JaasUtils.JaasSection(JaasUtils.KAFKA_SERVER_CONTEXT_NAME,
                         List.of(
                             JaasUtils.plainLoginModule(
-                                JaasUtils.KAFKA_PLAIN_ADMIN, 
+                                JaasUtils.KAFKA_PLAIN_ADMIN,
                                 JaasUtils.KAFKA_PLAIN_ADMIN_PASSWORD,
                                 true,
                                 Map.of(
@@ -302,21 +302,22 @@ public class KafkaClusterTestKit implements AutoCloseable {
             return Optional.empty();
         }
 
-        public Builder setDeleteOnClose(boolean deleteOnClose) {
-            this.deleteOnClose = deleteOnClose;
-            return this;
-        }
-
         public KafkaClusterTestKit build() throws Exception {
             Map<Integer, ControllerServer> controllers = new HashMap<>();
             Map<Integer, BrokerServer> brokers = new HashMap<>();
             Map<Integer, SharedServer> jointServers = new HashMap<>();
-            File baseDirectory = null;
             Optional<File> jaasFile = maybeSetupJaasFile();
             SslManager sslManager = new SslManager();
             Map<String, Object> sslConfig = sslManager.createSslConfig();
+            AutoCloseable cleanup = () -> {
+                if (jaasFile.isPresent()) {
+                    Utils.delete(jaasFile.get());
+                }
+                sslManager.close();
+                nodes.deleteTemporaryBaseDirectory();
+            };
             try {
-                baseDirectory = new File(nodes.baseDirectory());
+                var baseDirectory = new File(nodes.baseDirectory());
                 for (TestKitNode node : nodes.controllerNodes().values()) {
                     socketFactoryManager.getOrCreatePortForListener(node.id(), controllerListenerName);
                 }
@@ -383,9 +384,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
                 for (ControllerServer controller : controllers.values()) {
                     controller.shutdown();
                 }
-                if (baseDirectory != null) {
-                    Utils.delete(baseDirectory);
-                }
+                cleanup.close();
                 socketFactoryManager.close();
                 throw e;
             }
@@ -393,14 +392,12 @@ public class KafkaClusterTestKit implements AutoCloseable {
                     nodes,
                     controllers,
                     brokers,
-                    baseDirectory,
                     faultHandlerFactory,
                     socketFactoryManager,
-                    jaasFile,
                     sslManager,
+                    cleanup,
                     standalone,
-                    initialVoterSet,
-                    deleteOnClose);
+                    initialVoterSet);
         }
 
         private String listeners(int node) {
@@ -440,28 +437,24 @@ public class KafkaClusterTestKit implements AutoCloseable {
     private final TestKitNodes nodes;
     private final Map<Integer, ControllerServer> controllers;
     private final Map<Integer, BrokerServer> brokers;
-    private final File baseDirectory;
     private final SimpleFaultHandlerFactory faultHandlerFactory;
     private final PreboundSocketFactoryManager socketFactoryManager;
     private final String controllerListenerName;
-    private final Optional<File> jaasFile;
     private final SslManager sslManager;
+    private final AutoCloseable cleanup;
     private final boolean standalone;
     private final Optional<Map<Integer, Uuid>> initialVoterSet;
-    private final boolean deleteOnClose;
 
     private KafkaClusterTestKit(
         TestKitNodes nodes,
         Map<Integer, ControllerServer> controllers,
         Map<Integer, BrokerServer> brokers,
-        File baseDirectory,
         SimpleFaultHandlerFactory faultHandlerFactory,
         PreboundSocketFactoryManager socketFactoryManager,
-        Optional<File> jaasFile,
         SslManager sslManager,
+        AutoCloseable cleanup,
         boolean standalone,
-        Optional<Map<Integer, Uuid>> initialVoterSet,
-        boolean deleteOnClose
+        Optional<Map<Integer, Uuid>> initialVoterSet
     ) {
         /*
           Number of threads = Total number of brokers + Total number of controllers + Total number of Raft Managers
@@ -472,16 +465,14 @@ public class KafkaClusterTestKit implements AutoCloseable {
         this.executorService = Executors.newFixedThreadPool(numOfExecutorThreads, threadFactory);
         this.nodes = nodes;
         this.controllers = controllers;
-        this.brokers = brokers;
-        this.baseDirectory = baseDirectory;
+        this.brokers = new ConcurrentHashMap<>(brokers);
         this.faultHandlerFactory = faultHandlerFactory;
         this.socketFactoryManager = socketFactoryManager;
         this.controllerListenerName = nodes.controllerListenerName().value();
-        this.jaasFile = jaasFile;
         this.sslManager = sslManager;
+        this.cleanup = cleanup;
         this.standalone = standalone;
         this.initialVoterSet = initialVoterSet;
-        this.deleteOnClose = deleteOnClose;
     }
 
     public void format() throws Exception {
@@ -588,25 +579,31 @@ public class KafkaClusterTestKit implements AutoCloseable {
     }
 
     public void startup() throws ExecutionException, InterruptedException {
-        List<Future<?>> futures = new ArrayList<>();
+        List<Future<?>> controllerFutures = new ArrayList<>();
+        List<Future<?>> brokerFutures = new ArrayList<>();
         try {
-            // Note the startup order here is chosen to be consistent with
-            // `KafkaRaftServer`. See comments in that class for an explanation.
+            // Startup order matches `KafkaRaftServer`: controllers before brokers.
+            // Submit all controllers concurrently (avoids deadlocking a multi-controller
+            // quorum), then await them before starting brokers so a broker can't fail
+            // catching up to a not-yet-ready controller and leak threads (KAFKA-15104).
             for (ControllerServer controller : controllers.values()) {
-                futures.add(executorService.submit(controller::startup));
+                controllerFutures.add(executorService.submit(controller::startup));
+            }
+            for (Future<?> future : controllerFutures) {
+                future.get();
             }
             for (BrokerServer broker : brokers.values()) {
-                futures.add(executorService.submit(broker::startup));
+                brokerFutures.add(executorService.submit(broker::startup));
             }
-            for (Future<?> future: futures) {
+            for (Future<?> future : brokerFutures) {
                 future.get();
             }
         } catch (Exception e) {
-            for (Future<?> future: futures) {
-                future.cancel(true);
-            }
+            brokerFutures.forEach(future -> future.cancel(true));
+            controllerFutures.forEach(future -> future.cancel(true));
             throw e;
         }
+        waitForReadyBrokers();
     }
 
     /**
@@ -682,53 +679,68 @@ public class KafkaClusterTestKit implements AutoCloseable {
      *
      * @param nodeId         The ID of the broker to restart.
      * @param propOverrides  Configs to override in the broker's static configuration.
+     * @return A future which completes once the broker has started up and all the live brokers are ready.
      */
-    public void restartBroker(int nodeId, Map<String, Object> propOverrides) {
-        BrokerServer broker = brokers.get(nodeId);
+    public CompletableFuture<Void> restartBroker(int nodeId, Map<String, Object> propOverrides) {
+        var broker = brokers.get(nodeId);
         if (broker == null) {
             throw new IllegalArgumentException("Unknown broker ID " + nodeId);
         }
-        if (!broker.isShutdown()) {
-            broker.shutdown();
-        }
-        broker.awaitShutdown();
-
-        Map<String, Object> props = new HashMap<>(broker.config().originals());
-        props.putAll(propOverrides);
-        KafkaConfig newConfig = new KafkaConfig(props, false);
-
-        SharedServer sharedServer = new SharedServer(
-            newConfig,
-            broker.sharedServer().metaPropsEnsemble(),
-            Time.SYSTEM,
-            new Metrics(),
-            CompletableFuture.completedFuture(
-                QuorumConfig.parseVoterConnections(newConfig.quorumConfig().voters())),
-            QuorumConfig.parseBootstrapServers(newConfig.quorumConfig().bootstrapServers()),
-            faultHandlerFactory,
-            socketFactoryManager.getOrCreateSocketFactory(nodeId)
-        );
-        broker = new BrokerServer(sharedServer);
-        brokers.put(nodeId, broker);
-
-        broker.startup();
+        return CompletableFuture.runAsync(() -> {
+            if (!broker.isShutdown()) {
+                broker.shutdown();
+            }
+            broker.awaitShutdown();
+            var props = new HashMap<>(broker.config().originals());
+            props.putAll(propOverrides);
+            var newConfig = new KafkaConfig(props, false);
+            var sharedServer = new SharedServer(
+                newConfig,
+                broker.sharedServer().metaPropsEnsemble(),
+                Time.SYSTEM,
+                new Metrics(),
+                CompletableFuture.completedFuture(
+                    QuorumConfig.parseVoterConnections(newConfig.quorumConfig().voters())),
+                QuorumConfig.parseBootstrapServers(newConfig.quorumConfig().bootstrapServers()),
+                faultHandlerFactory,
+                socketFactoryManager.getOrCreateSocketFactory(nodeId)
+            );
+            var newBroker = new BrokerServer(sharedServer);
+            brokers.put(nodeId, newBroker);
+            newBroker.startup();
+            try {
+                waitForReadyBrokers();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new CompletionException(e);
+            } catch (ExecutionException e) {
+                throw new CompletionException(e.getCause());
+            }
+        }, executorService);
     }
 
     /**
-     * Wait for a controller to mark all the brokers as ready (registered and unfenced).
-     * And also wait for the metadata cache up-to-date in each broker server.
+     * Wait for a controller to mark all the live brokers as ready (registered and unfenced).
+     * And also wait for the metadata cache up-to-date in each live broker server.
      */
-    public void waitForReadyBrokers() throws ExecutionException, InterruptedException {
+    private void waitForReadyBrokers() throws ExecutionException, InterruptedException {
+        List<BrokerServer> liveBrokers = brokers.values().stream()
+            .filter(broker -> !broker.isShutdown())
+            .toList();
+        if (liveBrokers.isEmpty()) {
+            return;
+        }
+
         // We can choose any controller, not just the active controller.
         // If we choose a standby controller, we will wait slightly longer.
         ControllerServer controllerServer = controllers.values().iterator().next();
         Controller controller = controllerServer.controller();
-        controller.waitForReadyBrokers(brokers.size()).get();
+        controller.waitForReadyBrokers(liveBrokers.size()).get();
 
-        // make sure metadata cache in each broker server is up-to-date
+        // make sure metadata cache in each live broker server is up-to-date
         TestUtils.waitForCondition(() ->
-                brokers.values().stream().map(BrokerServer::metadataCache)
-                    .allMatch(cache -> brokers.values().stream().map(b -> b.config().brokerId()).allMatch(cache::hasAliveBroker)),
+                liveBrokers.stream().map(BrokerServer::metadataCache)
+                    .allMatch(cache -> liveBrokers.stream().map(b -> b.config().brokerId()).allMatch(cache::hasAliveBroker)),
             "Failed to wait for publisher to publish the metadata update to each broker.");
     }
 
@@ -869,7 +881,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
     public SslManager sslManager() {
         return sslManager;
     }
-    
+
     @Override
     public void close() throws Exception {
         List<Entry<String, Future<?>>> futureEntries = new ArrayList<>();
@@ -892,13 +904,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
             }
             waitForAllFutures(futureEntries);
             futureEntries.clear();
-            if (deleteOnClose) {
-                Utils.delete(baseDirectory);
-                if (jaasFile.isPresent()) {
-                    Utils.delete(jaasFile.get());
-                }
-                sslManager.close();
-            }
+            cleanup.close();
         } catch (Exception e) {
             for (Entry<String, Future<?>> entry : futureEntries) {
                 entry.getValue().cancel(true);
