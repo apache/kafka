@@ -1515,7 +1515,7 @@ public class AbstractHerderTest {
             throw new RuntimeException("Couldn't create connector", e);
         }
         if (countOfCallingNewConnector > 0) {
-            mockValidationIsolation(connectorClass.getName(), connector);
+            mockValidationIsolation(connector);
         }
         return herder;
     }
@@ -1533,7 +1533,7 @@ public class AbstractHerderTest {
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private void mockValidationIsolation(String connectorClass, Connector connector) {
+    private void mockValidationIsolation(Connector connector) {
         when(workerConfig.getClass(WorkerConfig.HEADER_CONVERTER_CLASS_CONFIG)).thenReturn((Class) SimpleHeaderConverter.class);
         when(worker.config()).thenReturn(workerConfig);
         when(plugins.newConnector(anyString(), any())).thenReturn(connector);
