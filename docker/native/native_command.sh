@@ -20,7 +20,7 @@
 # $3 - The path of the directory that contains the Apache Kafka libs.
 # $4 - The path of the resulting Kafka native binary after the build process.
 
-$1 --no-fallback \
+"$1" --no-fallback \
   --enable-http \
   --enable-https \
   --allow-incomplete-classpath \
