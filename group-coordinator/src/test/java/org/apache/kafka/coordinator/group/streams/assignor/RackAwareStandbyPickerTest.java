@@ -187,7 +187,7 @@ public class RackAwareStandbyPickerTest {
         final Set<String> candidates = new HashSet<>();
         if (pick != null) {
             for (final String process : processes) {
-                if (pick.isMostRackDiverse(process)) {
+                if (pick.isCandidate(process)) {
                     candidates.add(process);
                 }
             }

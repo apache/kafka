@@ -381,7 +381,7 @@ final class RackAwareStandbyPicker<P> {
         }
 
         /** Whether the process is a candidate: no process with room makes the task more rack-diverse. */
-        boolean isMostRackDiverse(final P process) {
+        boolean isCandidate(final P process) {
             return picker.isCandidate(process, conditions);
         }
     }

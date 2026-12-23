@@ -602,7 +602,7 @@ public class StickyTaskAssignor implements TaskAssignor {
         for (final TaskId task : standbyTasks) {
             final List<ProcessState> standbys = new ArrayList<>();
             rackAwareStandbys.put(task, standbys);
-            // A task without previous members has no standby to re-assign.
+            // A task without previous members cannot be placed in sticky fashion
             if (localState.activeTaskToPrevMember.containsKey(task) || localState.standbyTaskToPrevMember.containsKey(task)) {
                 placeRackAwareStandbys(localState, picker, task, standbys, true);
             }
@@ -620,6 +620,8 @@ public class StickyTaskAssignor implements TaskAssignor {
      * which holds those placed by an earlier call. Among the candidates of a pick, a standby goes to the previous active
      * member, else the least-loaded previous standby member, each while below the quota, else to the least-loaded
      * candidate. With {@code stickyOnly}, stops at the first standby with no previous member to go to.
+     *
+     * @param standbys The processes of the standbys placed for {@code task} so far; this call appends to it.
      */
     private static void placeRackAwareStandbys(
         final LocalState localState,
@@ -645,7 +647,7 @@ public class StickyTaskAssignor implements TaskAssignor {
                 task,
                 member -> {
                     final ProcessState process = localState.processIdToState.get(member.processId);
-                    return pick.isMostRackDiverse(process) && hasUnfulfilledTaskQuota(localState, process, member);
+                    return pick.isCandidate(process) && hasUnfulfilledTaskQuota(localState, process, member);
                 }
             );
             final ProcessState process;
