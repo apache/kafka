@@ -98,10 +98,8 @@ public final class RecordsDecodingStrategy<T> {
      * @return the decoded batch
      */
     public Batch<T> readBatch(DefaultRecordBatch batch, BufferSupplier bufferSupplier, int maxRecordSize) {
-        Integer numRecords = batch.countOrNull();
-        if (numRecords == null) {
-            throw new IllegalStateException("Expected a record count for the records batch");
-        }
+        // A DefaultRecordBatch always has a record count
+        int numRecords = batch.countOrNull();
         // A record of an uncompressed batch is never larger than the batch, but a record of a compressed batch can be
         int recordSizeLimit = Math.max(maxRecordSize, batch.sizeInBytes());
 
