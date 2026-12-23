@@ -86,10 +86,7 @@ public class ListOffsetsRequest extends AbstractRequest {
          * @param requestHeaderVersion the latest request header version which may be used
          */
         public static Builder forConsumer(IsolationLevel isolationLevel, short requestHeaderVersion) {
-            short minVersion = ApiKeys.LIST_OFFSETS.oldestVersion();
-            if (isolationLevel == IsolationLevel.READ_COMMITTED)
-                minVersion = 2;
-            return new Builder(minVersion,
+            return new Builder(forConsumer(isolationLevel).oldestAllowedVersion(),
                 ApiKeys.LIST_OFFSETS.latestVersionForRequestHeader(requestHeaderVersion),
                 CONSUMER_REPLICA_ID,
                 isolationLevel);
