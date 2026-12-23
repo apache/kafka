@@ -93,7 +93,8 @@ public final class RecordsDecodingStrategy<T> {
      *
      * @param batch the batch to decode
      * @param bufferSupplier supplier used to allocate buffers while decoding the records
-     * @param maxRecordSize the maximum size of a record; a larger record is rejected before its buffer is allocated
+     * @param maxRecordSize the maximum size of a record; a record as large as the batch is always allowed. A larger
+     *                      record is rejected before its buffer is allocated
      * @return the decoded batch
      */
     public Batch<T> readBatch(DefaultRecordBatch batch, BufferSupplier bufferSupplier, int maxRecordSize) {
@@ -101,12 +102,14 @@ public final class RecordsDecodingStrategy<T> {
         if (numRecords == null) {
             throw new IllegalStateException("Expected a record count for the records batch");
         }
+        // A record of an uncompressed batch is never larger than the batch, but a record of a compressed batch can be
+        int recordSizeLimit = Math.max(maxRecordSize, batch.sizeInBytes());
 
         if (batch.isControlBatch()) {
-            return decodeControlRecords ? readControlBatch(batch, bufferSupplier, maxRecordSize, numRecords) : skippedBatch(batch, numRecords);
+            return decodeControlRecords ? readControlBatch(batch, bufferSupplier, recordSizeLimit, numRecords) : skippedBatch(batch, numRecords);
         } else {
             return serde
-                .map(value -> readDataBatch(batch, value, bufferSupplier, maxRecordSize, numRecords))
+                .map(value -> readDataBatch(batch, value, bufferSupplier, recordSizeLimit, numRecords))
                 .orElseGet(() -> skippedBatch(batch, numRecords));
         }
     }

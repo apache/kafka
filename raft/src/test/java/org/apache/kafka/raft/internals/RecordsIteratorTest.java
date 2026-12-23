@@ -160,7 +160,7 @@ public final class RecordsIteratorTest {
     }
 
     @ParameterizedTest
-    @EnumSource(CompressionType.class)
+    @EnumSource(value = CompressionType.class, names = "NONE", mode = EnumSource.Mode.EXCLUDE)
     void testRecordLargerThanMaxRecordSize(CompressionType compressionType) {
         int maxRecordSize = 1024;
         TestBatch<String> batch = new TestBatch<>(0, 1, 0, List.of("a".repeat(maxRecordSize + 1)));
@@ -168,6 +168,17 @@ public final class RecordsIteratorTest {
         try (RecordsIterator<String> iterator = createIterator(records, BufferSupplier.NO_CACHING, maxRecordSize, true)) {
             RuntimeException e = assertThrows(RuntimeException.class, iterator::next);
             assertTrue(e.getMessage().contains("is larger than the maximum record size"), e.getMessage());
+        }
+    }
+
+    @Test
+    void testUncompressedRecordLargerThanMaxRecordSize() {
+        int maxRecordSize = 1024;
+        TestBatch<String> batch = new TestBatch<>(0, 1, 0, List.of("a".repeat(maxRecordSize + 1)));
+        MemoryRecords records = buildBatch(CompressionType.NONE, batch);
+        try (RecordsIterator<String> iterator = createIterator(records, BufferSupplier.NO_CACHING, maxRecordSize, true)) {
+            assertEquals(batch.records, iterator.next().records());
+            assertFalse(iterator.hasNext());
         }
     }
 
