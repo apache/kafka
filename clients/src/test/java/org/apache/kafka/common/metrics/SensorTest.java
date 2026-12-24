@@ -27,6 +27,8 @@ import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.util.ArrayList;
@@ -214,6 +216,82 @@ public class SensorTest {
             if (needShutdown) {
                 service.shutdownNow();
             }
+        }
+    }
+
+    /**
+     * Pauses a standalone quota check while another thread registers metrics. Previously, registration
+     * invalidated the check's iterator and caused ConcurrentModificationException. The check must finish
+     * successfully, and later checks must enforce the newly registered quota.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testCheckQuotasDuringMetricRegistration(boolean compoundStat) throws Exception {
+        Time time = new MockTime();
+        MetricConfig config = new MetricConfig().quota(Quota.upperBound(1));
+        CountDownLatch measurementStarted = new CountDownLatch(1);
+        CountDownLatch releaseMeasurement = new CountDownLatch(1);
+        try (Metrics metrics = new Metrics(config, Collections.emptyList(), time)) {
+            Sensor sensor = metrics.sensor("sensor");
+            long now = time.milliseconds();
+            MeasurableStat blockingStat = Mockito.mock(MeasurableStat.class);
+            Mockito.when(blockingStat.measure(config, now)).thenAnswer(invocation -> {
+                measurementStarted.countDown();
+                assertTrue(releaseMeasurement.await(10, TimeUnit.SECONDS), "Measurement was not released");
+                return 0.0;
+            });
+            assertTrue(sensor.add(metrics.metricName("first", "test-group"), blockingStat));
+            // A second metric ensures the quota-check iterator advances after the blocked measurement.
+            assertTrue(sensor.add(metrics.metricName("second", "test-group"), new CumulativeCount()));
+
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                Future<?> quotaCheck = executor.submit(() -> sensor.checkQuotas(now));
+                assertTrue(measurementStarted.await(10, TimeUnit.SECONDS), "Quota check did not start measuring");
+
+                // Now add the third metric after iterator on all metrics has started
+                MetricName addedMetricName = metrics.metricName("third", "test-group");
+                MetricConfig addedConfig = new MetricConfig().quota(Quota.upperBound(0));
+                if (compoundStat) {
+                    assertTrue(sensor.add(new Meter(metrics.metricName("third-rate", "test-group"), addedMetricName), addedConfig));
+                } else {
+                    assertTrue(sensor.add(addedMetricName, new CumulativeCount(), addedConfig));
+                }
+                releaseMeasurement.countDown();
+
+                // All values are within quota; concurrent registration must not make the check fail.
+                quotaCheck.get(10, TimeUnit.SECONDS);
+
+                sensor.record(1, now, false);
+                QuotaViolationException exception = assertThrows(QuotaViolationException.class, () -> sensor.checkQuotas(now));
+                assertEquals(addedMetricName, exception.metric().metricName());
+            } finally {
+                releaseMeasurement.countDown();
+                executor.shutdownNow();
+                assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS), "Quota checker did not terminate");
+            }
+        }
+    }
+
+    @Test
+    public void testCheckQuotasAfterPartialCompoundStatRegistration() {
+        Time time = new MockTime();
+        try (Metrics metrics = new Metrics(new MetricConfig(), Collections.emptyList(), time)) {
+            Sensor sensor = metrics.sensor("sensor");
+            MetricName rateName = metrics.metricName("rate", "test-group");
+            MetricName totalName = metrics.metricName("total", "test-group");
+            assertTrue(metrics.sensor("another-sensor").add(rateName, new Rate()));
+
+            // Meter registers the total before the rate, whose name conflicts with another sensor.
+            MetricConfig config = new MetricConfig().quota(Quota.upperBound(0));
+            assertThrows(IllegalArgumentException.class, () -> sensor.add(new Meter(rateName, totalName), config));
+            assertEquals(1, sensor.metrics().size());
+            assertEquals(totalName, sensor.metrics().get(0).metricName());
+
+            long now = time.milliseconds();
+            sensor.record(1, now, false);
+            QuotaViolationException exception = assertThrows(QuotaViolationException.class, () -> sensor.checkQuotas(now));
+            assertEquals(totalName, exception.metric().metricName());
         }
     }
 
