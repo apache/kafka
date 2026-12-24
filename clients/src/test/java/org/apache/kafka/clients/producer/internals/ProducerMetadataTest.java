@@ -16,19 +16,32 @@
  */
 package org.apache.kafka.clients.producer.internals;
 
+import org.apache.kafka.clients.ApiVersions;
+import org.apache.kafka.clients.BootstrapConfiguration;
 import org.apache.kafka.clients.CommonClientConfigs;
+import org.apache.kafka.clients.MetadataRecoveryStrategy;
+import org.apache.kafka.clients.NetworkClient;
 import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.Node;
 import org.apache.kafka.common.errors.AuthenticationException;
 import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.internals.ClusterResourceListeners;
+import org.apache.kafka.common.network.NetworkReceive;
+import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.requests.MetadataResponse;
+import org.apache.kafka.common.requests.RequestHeader;
 import org.apache.kafka.common.requests.RequestTestUtils;
+import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.internals.LogContext;
+import org.apache.kafka.test.MockSelector;
+import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -37,12 +50,14 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ProducerMetadataTest {
     private static final long METADATA_IDLE_MS = 60 * 1000;
+    private static final long RECONNECT_BACKOFF_MS = 10;
     private final long refreshBackoffMs = 100;
     private final long refreshBackoffMaxMs = 1000;
     private final long metadataExpireMs = 1000;
@@ -208,6 +223,70 @@ public class ProducerMetadataTest {
     }
 
     @Test
+    public void testAuthenticationExceptionClearedBySuccessfulUpdate() throws InterruptedException {
+        metadata.fatalError(new AuthenticationException("Fatal exception from test"));
+        metadata.updateWithCurrentRequestVersion(responseWithCurrentTopics(), false, Time.SYSTEM.milliseconds());
+
+        // A later wait, e.g. for a new or idle topic, must not throw the earlier authentication error
+        metadata.awaitUpdate(0, Time.SYSTEM.timer(1000));
+    }
+
+    @Test
+    public void testNonAuthenticationFatalExceptionNotClearedBySuccessfulUpdate() {
+        metadata.fatalError(new UnsupportedVersionException("Fatal exception from test"));
+        metadata.updateWithCurrentRequestVersion(responseWithCurrentTopics(), false, Time.SYSTEM.milliseconds());
+
+        assertThrows(UnsupportedVersionException.class, () -> metadata.awaitUpdate(0, Time.SYSTEM.timer(1000)));
+    }
+
+    @Test
+    public void testAuthenticationFailureClearedAfterReconnectAndMetadataUpdate() throws InterruptedException {
+        MockTime time = new MockTime();
+        MockSelector selector = new MockSelector(time);
+        NetworkClient client = networkClient(selector, time);
+        MetadataResponse response = RequestTestUtils.metadataUpdateWith(1, Collections.emptyMap());
+        metadata.updateWithCurrentRequestVersion(response, false, time.milliseconds());
+        Node node = metadata.fetch().nodes().get(0);
+
+        failAuthentication(client, selector, time, node);
+
+        // The failure itself requests a metadata update, so polling is enough to reconnect and fetch metadata
+        assertEquals(node.idString(), completeMetadataUpdate(client, selector, time, response));
+        assertNull(client.authenticationException(node));
+
+        metadata.awaitUpdate(0, time.timer(0));
+    }
+
+    @Test
+    public void testAuthenticationFailureClearedByMetadataUpdateFromAnotherBroker() throws InterruptedException {
+        MockTime time = new MockTime();
+        MockSelector selector = new MockSelector(time);
+        NetworkClient client = networkClient(selector, time);
+        MetadataResponse response = RequestTestUtils.metadataUpdateWith(2, Collections.emptyMap());
+        metadata.updateWithCurrentRequestVersion(response, false, time.milliseconds());
+        Node healthyNode = metadata.fetch().nodes().get(0);
+        Node failingNode = metadata.fetch().nodes().get(1);
+
+        assertFalse(client.ready(healthyNode, time.milliseconds()));
+        client.poll(0, time.milliseconds());
+        assertTrue(client.isReady(healthyNode, time.milliseconds()));
+
+        // The error is thrown if the producer waits for metadata before the next successful update
+        failAuthentication(client, selector, time, failingNode);
+        assertThrows(AuthenticationException.class, () -> metadata.awaitUpdate(0, time.timer(0)));
+
+        // A successful update from the healthy broker clears the error, although the other broker is still failing
+        failAuthentication(client, selector, time, failingNode);
+        assertEquals(healthyNode.idString(), completeMetadataUpdate(client, selector, time, response));
+        assertNotNull(client.authenticationException(failingNode));
+        metadata.awaitUpdate(0, time.timer(0));
+
+        // A failure after that update is recorded again
+        failAuthentication(client, selector, time, failingNode);
+        assertThrows(AuthenticationException.class, () -> metadata.awaitUpdate(0, time.timer(0)));
+    }
+
+    @Test
     public void testMetadataPartialUpdate() {
         long now = 10000;
 
@@ -330,6 +409,54 @@ public class ProducerMetadataTest {
         for (String topic : topics)
             partitionCounts.put(topic, 1);
         return RequestTestUtils.metadataUpdateWith(1, partitionCounts);
+    }
+
+    private NetworkClient networkClient(MockSelector selector, Time time) {
+        return new NetworkClient(selector, metadata, "mock", Integer.MAX_VALUE,
+                RECONNECT_BACKOFF_MS, RECONNECT_BACKOFF_MS, 64 * 1024, 64 * 1024, 1000, 10 * 1000, 127 * 1000,
+                time, false, new ApiVersions(), new LogContext(),
+                MetadataRecoveryStrategy.NONE, BootstrapConfiguration.DISABLED, false);
+    }
+
+    /**
+     * Connect to the node and fail authentication, without reaching the time of the next metadata update.
+     */
+    private void failAuthentication(NetworkClient client, MockSelector selector, Time time, Node node) {
+        time.sleep(2 * RECONNECT_BACKOFF_MS);
+        assertFalse(client.ready(node, time.milliseconds()));
+        selector.serverAuthenticationFailed(node.idString());
+        client.poll(0, time.milliseconds());
+        selector.clear();
+        assertNotNull(client.authenticationException(node));
+    }
+
+    /**
+     * Poll until the client sends a metadata request, then complete it with the given response.
+     *
+     * @return the id of the node that the request was sent to
+     */
+    private String completeMetadataUpdate(NetworkClient client, MockSelector selector, Time time,
+                                          MetadataResponse response) throws InterruptedException {
+        int updateVersion = metadata.updateVersion();
+        time.sleep(2 * refreshBackoffMaxMs);
+        TestUtils.waitForCondition(() -> {
+            client.poll(0, time.milliseconds());
+            return !selector.completedSends().isEmpty();
+        }, "Client did not send a metadata request");
+
+        String nodeId = selector.completedSends().get(0).destinationId();
+        ByteBuffer request = selector.completedSendBuffers().get(0).buffer();
+        request.getInt(); // skip size
+        RequestHeader header = RequestHeader.parse(request.slice());
+        assertEquals(ApiKeys.METADATA, header.apiKey());
+        selector.clear();
+
+        selector.completeReceive(new NetworkReceive(nodeId,
+                RequestTestUtils.serializeResponseWithHeader(response, header.apiVersion(), header.correlationId())));
+        client.poll(0, time.milliseconds());
+        selector.clear();
+        assertEquals(updateVersion + 1, metadata.updateVersion());
+        return nodeId;
     }
 
     private void clearBackgroundError() {

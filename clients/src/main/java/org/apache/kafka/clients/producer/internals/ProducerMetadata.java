@@ -173,6 +173,11 @@ public class ProducerMetadata extends Metadata {
     public synchronized void update(int requestVersion, MetadataResponse response, boolean isPartialUpdate, long nowMs) {
         super.update(requestVersion, response, isPartialUpdate, nowMs);
         errors = response.errors();
+        // The producer only throws a recorded fatal error when it next waits for metadata, which may be much later
+        // (e.g. for a new topic or one that has gone idle). Drop any authentication error now that metadata can be
+        // fetched, even though the broker that caused it may still be failing. If it is, the next failed connection
+        // attempt records the error again.
+        clearFatalAuthenticationException();
 
         // Remove all topics in the response that are in the new topic set. Note that if an error was encountered for a
         // new topic's metadata, then any work to resolve the error will include the topic in a full metadata update.

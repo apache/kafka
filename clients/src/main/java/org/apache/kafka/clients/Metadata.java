@@ -22,6 +22,7 @@ import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.errors.AuthenticationException;
 import org.apache.kafka.common.errors.InvalidMetadataException;
 import org.apache.kafka.common.errors.InvalidTopicException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
@@ -685,6 +686,19 @@ public class Metadata implements Closeable {
      */
     public synchronized void fatalError(KafkaException exception) {
         this.fatalException = exception;
+    }
+
+    /**
+     * Clear a recorded fatal error if it is an {@link AuthenticationException}. Other fatal errors are kept.
+     * Used after a successful metadata update, which shows that the client can fetch metadata from some broker. It
+     * does not show that the broker which rejected the client now accepts it.
+     */
+    protected synchronized void clearFatalAuthenticationException() {
+        if (fatalException instanceof AuthenticationException) {
+            log.info("Clearing recorded authentication error after a successful metadata update: {}",
+                fatalException.getMessage());
+            fatalException = null;
+        }
     }
 
     /**
