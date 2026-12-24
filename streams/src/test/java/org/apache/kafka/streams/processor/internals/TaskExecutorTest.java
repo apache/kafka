@@ -17,21 +17,27 @@
 package org.apache.kafka.streams.processor.internals;
 
 import org.apache.kafka.clients.consumer.ConsumerGroupMetadata;
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.streams.errors.StreamsException;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.stubbing.Answer;
 
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.apache.kafka.streams.internals.StreamsConfigUtils.ProcessingMode.EXACTLY_ONCE_V2;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -44,8 +50,58 @@ public class TaskExecutorTest {
 
         final TaskExecutor taskExecutor = new TaskExecutor(tasks, taskManager, metadata, new LogContext());
 
-        taskExecutor.punctuate();
+        taskExecutor.punctuate(() -> { });
         verify(tasks).activeInitializedTasks();
+    }
+
+    @Test
+    public void shouldCallBackAfterEachPunctuation() {
+        final Tasks tasks = mock(Tasks.class);
+        final TaskManager taskManager = mock(TaskManager.class);
+        final TaskExecutionMetadata metadata = mock(TaskExecutionMetadata.class);
+        final StreamTask task = mock(StreamTask.class);
+        final Runnable afterPunctuation = mock(Runnable.class);
+
+        when(tasks.activeInitializedTasks()).thenReturn(Collections.singleton(task));
+        when(metadata.canPunctuateTask(task)).thenReturn(true);
+        when(task.maybePunctuateStreamTime(any())).thenAnswer(punctuations(2));
+        when(task.maybePunctuateSystemTime(any())).thenAnswer(punctuations(1));
+
+        final TaskExecutor taskExecutor = new TaskExecutor(tasks, taskManager, metadata, new LogContext());
+
+        // one for stream and one for system time
+        assertEquals(2, taskExecutor.punctuate(afterPunctuation));
+        verify(afterPunctuation, times(3)).run();
+    }
+
+    @Test
+    public void shouldNotHandleExceptionFromCallbackAsPunctuationFailure() {
+        final Tasks tasks = mock(Tasks.class);
+        final TaskManager taskManager = mock(TaskManager.class);
+        final TaskExecutionMetadata metadata = mock(TaskExecutionMetadata.class);
+        final StreamTask task = mock(StreamTask.class);
+        final Runnable afterPunctuation = mock(Runnable.class);
+        final KafkaException exception = new KafkaException("KABOOM!");
+
+        when(tasks.activeInitializedTasks()).thenReturn(Collections.singleton(task));
+        when(metadata.canPunctuateTask(task)).thenReturn(true);
+        when(task.maybePunctuateStreamTime(any())).thenAnswer(punctuations(1));
+        doThrow(exception).when(afterPunctuation).run();
+
+        final TaskExecutor taskExecutor = new TaskExecutor(tasks, taskManager, metadata, new LogContext());
+
+        assertSame(exception, assertThrows(KafkaException.class, () -> taskExecutor.punctuate(afterPunctuation)));
+    }
+
+    // a task that runs the given number of punctuators, and the callback after each of them
+    private static Answer<Boolean> punctuations(final int numPunctuations) {
+        return invocation -> {
+            final Runnable afterPunctuation = invocation.getArgument(0);
+            for (int i = 0; i < numPunctuations; i++) {
+                afterPunctuation.run();
+            }
+            return true;
+        };
     }
 
     @Test
