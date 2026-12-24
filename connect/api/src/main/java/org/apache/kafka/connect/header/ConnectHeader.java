@@ -73,7 +73,7 @@ class ConnectHeader implements Header {
 
     @Override
     public int hashCode() {
-        return Objects.hash(key, schemaAndValue);
+        return Objects.hash(key, Objects.hash(schema(), value()));
     }
 
     @Override

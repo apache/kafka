@@ -39,11 +39,14 @@ import java.util.Arrays;
 import java.util.Calendar;
 import java.util.GregorianCalendar;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TimeZone;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -111,6 +114,74 @@ public class ConnectHeadersTest {
 
         headers.addString("wow", "some value");
         assertNotEquals(headers, other);
+    }
+
+    @Test
+    public void shouldHashEqualHeadersWithInferredStructSchemas() {
+        Header explicit = headers.addStruct(key, structValue("value")).lastWithName(key);
+        Header inferred = explicit.with(null, structValue("value"));
+
+        assertNotSame(explicit.value(), inferred.value());
+        assertNotSame(explicit.schema(), inferred.schema());
+        assertEquals(explicit.schema(), inferred.schema());
+        assertEqualInHashCollections(explicit, inferred);
+    }
+
+    @Test
+    public void shouldHashEqualHeaderCollectionsWithInferredStructSchemas() {
+        Header explicit = headers.addStruct(key, structValue("value")).lastWithName(key);
+        Headers inferred = new ConnectHeaders().add(explicit.with(null, structValue("value")));
+
+        assertEqualInHashCollections(headers, inferred);
+    }
+
+    @Test
+    public void shouldHashEqualHeadersWithExplicitSchemas() {
+        headers.addString(key, "value");
+        headers.addStruct(key, structValue("value"));
+        headers.addString(key, null);
+        headers.add(key, null, null);
+
+        for (Header each : headers) {
+            assertEqualInHashCollections(each, each.with(each.schema(), each.value()));
+        }
+    }
+
+    @Test
+    public void shouldDistinguishHeaderKeysSchemasAndValues() {
+        Header header = headers.addString(key, "value").lastWithName(key);
+
+        for (Header each : List.of(header.rename(other), header.with(Schema.OPTIONAL_STRING_SCHEMA, "value"),
+                header.with(Schema.STRING_SCHEMA, "other value"))) {
+            assertNotEquals(header, each);
+            assertNotEquals(each, header);
+        }
+    }
+
+    private static Struct structValue(String value) {
+        Schema schema = SchemaBuilder.struct().field("field", Schema.STRING_SCHEMA).build();
+        return new Struct(schema).put("field", value);
+    }
+
+    private static <T> void assertEqualInHashCollections(T first, T second) {
+        Set<T> firstSet = new HashSet<>();
+        firstSet.add(first);
+        Set<T> secondSet = new HashSet<>();
+        secondSet.add(second);
+        Map<T, String> firstMap = new HashMap<>();
+        firstMap.put(first, "value");
+        Map<T, String> secondMap = new HashMap<>();
+        secondMap.put(second, "value");
+
+        assertAll(
+            () -> assertEquals(first, second),
+            () -> assertEquals(second, first),
+            () -> assertEquals(first.hashCode(), second.hashCode()),
+            () -> assertTrue(firstSet.contains(second)),
+            () -> assertTrue(secondSet.contains(first)),
+            () -> assertEquals("value", firstMap.get(second)),
+            () -> assertEquals("value", secondMap.get(first))
+        );
     }
 
     @Test
