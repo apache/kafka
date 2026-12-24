@@ -17,6 +17,8 @@
 package org.apache.kafka.server.log.remote.metadata.storage;
 
 import org.apache.kafka.common.TopicIdPartition;
+import org.apache.kafka.common.metrics.Monitorable;
+import org.apache.kafka.common.metrics.PluginMetrics;
 import org.apache.kafka.server.log.remote.storage.RemoteLogMetadataManager;
 import org.apache.kafka.server.log.remote.storage.RemoteLogSegmentMetadata;
 import org.apache.kafka.server.log.remote.storage.RemoteLogSegmentMetadataUpdate;
@@ -35,7 +37,7 @@ import java.util.concurrent.CompletableFuture;
  * A wrapper class of {@link RemoteLogMetadataManager} that sets the context class loader when calling the respective
  * methods.
  */
-public class ClassLoaderAwareRemoteLogMetadataManager implements RemoteLogMetadataManager {
+public class ClassLoaderAwareRemoteLogMetadataManager implements RemoteLogMetadataManager, Monitorable {
     private final RemoteLogMetadataManager delegate;
     private final ClassLoader loader;
 
@@ -122,6 +124,16 @@ public class ClassLoaderAwareRemoteLogMetadataManager implements RemoteLogMetada
             delegate.configure(configs);
             return null;
         });
+    }
+
+    @Override
+    public void withPluginMetrics(PluginMetrics metrics) {
+        if (delegate instanceof Monitorable monitorable) {
+            withClassLoader(() -> {
+                monitorable.withPluginMetrics(metrics);
+                return null;
+            });
+        }
     }
 
     @Override
