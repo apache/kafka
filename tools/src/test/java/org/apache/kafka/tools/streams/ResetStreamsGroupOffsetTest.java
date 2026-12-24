@@ -219,6 +219,22 @@ public class ResetStreamsGroupOffsetTest {
         }
     }
 
+    @Test
+    public void testResetOffsetsDryRunWithDeleteInternalTopicOption() {
+        final String[] args = new String[]{"--bootstrap-server", "localhost:9092", "--reset-offsets", "--dry-run", "--all-groups", "--all-input-topics", "--to-offset", "5", "--delete-internal-topic", "foo"};
+        AtomicBoolean exited = new AtomicBoolean(false);
+        Exit.setExitProcedure(((statusCode, message) -> {
+            assertNotEquals(0, statusCode);
+            assertTrue(message.contains("Option [delete-internal-topic] takes [reset-offsets] when [execute] is used."));
+            exited.set(true);
+        }));
+        try (StreamsGroupCommand.StreamsGroupService ignored = getStreamsGroupService(args)) {
+            assertTrue(exited.get());
+        } finally {
+            Exit.resetExitProcedure();
+        }
+    }
+
     @ClusterTest
     public void testResetInputTopicWithNewPartition(ClusterInstance cluster) throws Exception {
         String appId = generateRandomAppId();
