@@ -29,16 +29,14 @@ public class TestUtilsTest {
     @Test
     public void testWaitForConditionDetailsDescribeTheLastAttempt() {
         AtomicInteger attempts = new AtomicInteger();
+        TestCondition neverMet = () -> {
+            attempts.incrementAndGet();
+            return false;
+        };
 
         // A timeout of zero allows exactly one attempt.
-        AssertionError error = assertThrows(AssertionError.class, () -> TestUtils.waitForCondition(
-            () -> {
-                attempts.incrementAndGet();
-                return false;
-            },
-            0,
-            () -> "Attempts: " + attempts.get() + "."
-        ));
+        AssertionError error = assertThrows(AssertionError.class,
+            () -> TestUtils.waitForCondition(neverMet, 0, () -> "Attempts: " + attempts + "."));
 
         assertEquals(1, attempts.get());
         assertTrue(error.getMessage().contains("Attempts: 1."), error.getMessage());
