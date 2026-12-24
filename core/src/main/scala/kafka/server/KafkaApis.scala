@@ -25,6 +25,7 @@ import kafka.server.share.SharePartitionManager
 import kafka.utils.Logging
 import org.apache.kafka.clients.CommonClientConfigs
 import org.apache.kafka.clients.admin.EndpointType
+import org.apache.kafka.clients.consumer.internals.ShareAcquireMode
 import org.apache.kafka.common.acl.AclOperation
 import org.apache.kafka.common.acl.AclOperation._
 import org.apache.kafka.common.config.ConfigResource
@@ -719,7 +720,7 @@ class KafkaApis(val requestChannel: RequestChannel,
             requestHelper.throttle(quotas.request, request, requestThrottleTimeMs)
           }
           // If throttling is required, return an empty response.
-          fetchContext.getThrottledResponse(maxThrottleTimeMs, nodeEndpoints.values.toSeq.asJava)
+          fetchContext.getThrottledResponse(maxThrottleTimeMs, partitions, nodeEndpoints.values.toSeq.asJava)
         } else {
           // Get the actual response. This will update the fetch context.
           val fetchResponse = fetchContext.updateAndGenerateResponseData(partitions, nodeEndpoints.values.toSeq.asJava)
@@ -798,10 +799,17 @@ class KafkaApis(val requestChannel: RequestChannel,
         .setOffset(ListOffsetsResponse.UNKNOWN_OFFSET)
     }
 
-    val partitionResult = authHelper.partitionByAuthorized(request.context,
-        DESCRIBE, TOPIC, offsetRequest.topics, (t: ListOffsetsRequestData.ListOffsetsTopic) => t.name)
-    val authorizedRequestInfo = partitionResult.authorized.asScala
-    val unauthorizedRequestInfo = partitionResult.unauthorized.asScala
+    val (authorizedRequestInfo, unauthorizedRequestInfo) =
+      if (offsetRequest.replicaId != ListOffsetsRequest.CONSUMER_REPLICA_ID) {
+        if (authHelper.authorize(request.context, CLUSTER_ACTION, CLUSTER, CLUSTER_NAME))
+          (offsetRequest.topics.asScala.toSeq, Seq.empty[ListOffsetsRequestData.ListOffsetsTopic])
+        else
+          (Seq.empty[ListOffsetsRequestData.ListOffsetsTopic], offsetRequest.topics.asScala.toSeq)
+      } else {
+        val partitionResult = authHelper.partitionByAuthorized(request.context,
+          DESCRIBE, TOPIC, offsetRequest.topics, (t: ListOffsetsRequestData.ListOffsetsTopic) => t.name)
+        (partitionResult.authorized.asScala.toSeq, partitionResult.unauthorized.asScala.toSeq)
+      }
 
     val unauthorizedResponseStatus = unauthorizedRequestInfo.map(topic =>
       new ListOffsetsTopicResponse()
@@ -919,7 +927,8 @@ class KafkaApis(val requestChannel: RequestChannel,
     else if (useTopicId)
       knownTopicNames
     else
-      metadataRequest.topics.asScala.toSet
+      // The topics with neither a topic ID nor a name are ignored.
+      metadataRequest.topics.asScala.filter(_ != null).toSet
 
     val authorizedForDescribeTopics = authHelper.filterByAuthorized(request.context, DESCRIBE, TOPIC,
       topics.asJava, true, !metadataRequest.isAllTopics, (t: String) => t)
@@ -3024,6 +3033,10 @@ class KafkaApis(val requestChannel: RequestChannel,
           }
 
           // Clients are not allowed to see topics that are not authorized for Describe.
+          //
+          // Only the structured topology is checked: its topics are resolved against broker metadata, so
+          // returning them could reveal whether a topic exists. The topology description holds client-pushed
+          // strings that the broker returns as-is, so it needs only DESCRIBE on the group.
           if (authorizerPlugin.isDefined) {
             val topicsToCheck = response.groups.stream()
               .filter(group => group.topology != null)
@@ -3076,6 +3089,10 @@ class KafkaApis(val requestChannel: RequestChannel,
 
   def handleGetTelemetrySubscriptionsRequest(request: Request): Unit = {
     val subscriptionRequest = request.body(classOf[GetTelemetrySubscriptionsRequest])
+    if (!clientMetricsManager.isTelemetryExporterConfigured) {
+      requestHelper.sendMaybeThrottle(request, subscriptionRequest.getErrorResponse(Errors.UNSUPPORTED_VERSION.exception))
+      return
+    }
     try {
       requestHelper.sendMaybeThrottle(request, clientMetricsManager.processGetTelemetrySubscriptionRequest(subscriptionRequest, request.context))
     } catch {
@@ -3086,6 +3103,10 @@ class KafkaApis(val requestChannel: RequestChannel,
 
   private def handlePushTelemetryRequest(request: Request): Unit = {
     val pushTelemetryRequest = request.body(classOf[PushTelemetryRequest])
+    if (!clientMetricsManager.isTelemetryExporterConfigured) {
+      requestHelper.sendMaybeThrottle(request, pushTelemetryRequest.getErrorResponse(Errors.UNSUPPORTED_VERSION.exception))
+      return
+    }
     try {
       requestHelper.sendMaybeThrottle(request, clientMetricsManager.processPushTelemetryRequest(pushTelemetryRequest, request.context))
     } catch {
@@ -3333,6 +3354,15 @@ class KafkaApis(val requestChannel: RequestChannel,
       return CompletableFuture.completedFuture[Unit](())
     }
 
+    // The shareAcquireMode is available from version 2 and must be the id of a known ShareAcquireMode.
+    val shareAcquireMode = shareFetchRequest.data.shareAcquireMode
+    if (!ShareAcquireMode.values.exists(_.id == shareAcquireMode)) {
+      val errorMsg = s"Unknown share acquire mode $shareAcquireMode."
+      error(errorMsg)
+      requestHelper.sendMaybeThrottle(request, shareFetchRequest.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, Errors.INVALID_REQUEST.exception(errorMsg)))
+      return CompletableFuture.completedFuture[Unit](())
+    }
+
     // KIP-1222 enforces setting the maxBytes, minBytes, maxRecords, maxWaitMs
     // values to 0, in case isRenewAck is true.
     if (shareFetchRequest.version >= 2 && shareFetchRequest.data.isRenewAck) {
@@ -3506,7 +3536,7 @@ class KafkaApis(val requestChannel: RequestChannel,
           }
 
           if (shareSessionEpoch == ShareRequestMetadata.FINAL_EPOCH) {
-            sharePartitionManager.releaseSession(groupId, memberId).
+            sharePartitionManager.releaseSession(groupId, memberId, request.context.connectionId).
               whenComplete((releaseAcquiredRecordsData, throwable) =>
                 if (throwable != null) {
                   error(s"Releasing share session close with correlation from client ${request.header.clientId}  " +
@@ -3701,7 +3731,7 @@ class KafkaApis(val requestChannel: RequestChannel,
 
     try {
       // Updating the cache for Share Session Handling
-      sharePartitionManager.acknowledgeSessionUpdate(groupId, memberId, shareSessionEpoch)
+      sharePartitionManager.acknowledgeSessionUpdate(groupId, memberId, shareSessionEpoch, request.context.connectionId)
     } catch {
       case e: Exception =>
         requestHelper.sendMaybeThrottle(request, shareAcknowledgeRequest.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, e))
@@ -3740,7 +3770,7 @@ class KafkaApis(val requestChannel: RequestChannel,
           requestHelper.sendMaybeThrottle(request, shareAcknowledgeRequest.getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, exception))
         } else {
           if (shareSessionEpoch == ShareRequestMetadata.FINAL_EPOCH) {
-            sharePartitionManager.releaseSession(groupId, memberId).
+            sharePartitionManager.releaseSession(groupId, memberId, request.context.connectionId).
               whenComplete{ (releaseAcquiredRecordsData, throwable) =>
                 if (throwable != null) {
                   debug(s"Releasing share session close with correlation from client ${request.header.clientId}  " +

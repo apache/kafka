@@ -22,6 +22,7 @@ import org.apache.kafka.common.errors.FencedMemberEpochException;
 import org.apache.kafka.common.errors.GroupIdNotFoundException;
 import org.apache.kafka.common.errors.GroupMaxSizeReachedException;
 import org.apache.kafka.common.errors.InvalidRequestException;
+import org.apache.kafka.common.errors.StreamsInvalidTopologyEpochException;
 import org.apache.kafka.common.errors.UnknownMemberIdException;
 import org.apache.kafka.common.errors.UnreleasedInstanceIdException;
 import org.apache.kafka.common.message.StreamsGroupHeartbeatRequestData;
@@ -59,6 +60,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
@@ -92,6 +94,8 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -1626,9 +1630,70 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
         assertEquals(groupEpoch, result.response().data().memberEpoch());
         assertEquals(
             oldTargetAssignment.activeTasks(),
-            streamsGroup.refinedAssignment(groupEpoch).get(rejoinMemberId).activeTasks()
+            streamsGroup.refinedAssignment(groupEpoch, streamsGroup.targetAssignment())
+                .get(rejoinMemberId)
+                .activeTasks()
         );
-        assertFalse(streamsGroup.refinedAssignment(groupEpoch).containsKey(oldMemberId));
+        assertFalse(
+            streamsGroup.refinedAssignment(groupEpoch, streamsGroup.targetAssignment()).containsKey(oldMemberId)
+        );
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"rejected-member", "another-member"})
+    public void testStaticMemberRejoinAfterTopologyRejection(String retryMemberId) {
+        String groupId = "group";
+        String instanceId = "instance";
+        String oldMemberId = "old-member";
+        String rejectedMemberId = "rejected-member";
+        int epoch = DEFAULT_GROUP_EPOCH;
+        StreamsTopicFixture topic = streamsTopicFixture("subtopology1", "foo", 1);
+        TasksTuple assignment = topic.targetAssignment(0);
+
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_NUM_WARMUP_REPLICAS_CONFIG, 1)
+            .withMetadataImage(topic.metadataImage())
+            .withStreamsGroup(new StreamsGroupBuilder(groupId, epoch)
+                .withMember(streamsGroupMemberBuilderWithDefaults(oldMemberId, instanceId)
+                    .setMemberEpoch(epoch)
+                    .setAssignedTasks(topic.assignedTasks(epoch, 0))
+                    .build())
+                .withTargetAssignment(oldMemberId, assignment)
+                .withTargetAssignmentEpoch(epoch)
+                .withTopology(StreamsTopology.fromHeartbeatRequest(topic.topology()))
+                .withValidatedTopologyEpoch(0)
+                .withMetadataHash(topic.metadataHash())
+                .withLastAssignmentConfigs(AssignmentConfigsImpl.DEFAULT))
+            .build();
+
+        StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
+        // Cache a copy of the intermediate assignment: the no-op refiner caches the target assignment itself, which
+        // the records of a static replacement relabel, so only a copy shows whether the cache was relabeled.
+        group.setRefinedAssignment(epoch, Map.of(oldMemberId, assignment));
+        context.streamsGroupHeartbeat(staticHeartbeat(groupId, oldMemberId, instanceId, LEAVE_GROUP_STATIC_MEMBER_EPOCH));
+        Map<String, TasksTuple> targetAssignment = group.targetAssignment();
+        assertNotSame(
+            targetAssignment,
+            group.refinedAssignment(epoch, targetAssignment),
+            "the cache must hold a copy, not the target assignment itself"
+        );
+        assertEquals(Map.of(oldMemberId, assignment), group.refinedAssignment(epoch, targetAssignment));
+
+        Topology differentTopology = topic.topology().duplicate();
+        differentTopology.subtopologies().get(0).setSourceTopics(List.of("foo", "bar"));
+
+        // A different topology at the same epoch must be rejected without moving the old member's cached assignment
+        assertThrows(StreamsInvalidTopologyEpochException.class, () -> context.streamsGroupHeartbeat(
+            staticJoinHeartbeat(groupId, rejectedMemberId, instanceId, topic).setTopology(differentTopology)
+        ));
+        assertEquals(Map.of(oldMemberId, assignment), group.refinedAssignment(epoch, group.targetAssignment()));
+
+        StreamsGroupHeartbeatResponseData response = context.streamsGroupHeartbeat(
+            staticJoinHeartbeat(groupId, retryMemberId, instanceId, topic)
+        ).response().data();
+        assertEquals(topic.responseTasks(0), response.activeTasks());
+        assertEquals(epoch, response.memberEpoch());
+        assertEquals(Map.of(retryMemberId, assignment), group.refinedAssignment(epoch, group.targetAssignment()));
     }
 
     @Test
@@ -1688,7 +1753,7 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
             staticJoinHeartbeat(groupId, memberId1, instanceId2, topic)
         ));
 
-        assertEquals(refinedAssignment, streamsGroup.refinedAssignment(groupEpoch));
+        assertEquals(refinedAssignment, streamsGroup.refinedAssignment(groupEpoch, streamsGroup.targetAssignment()));
     }
 
     @Test
@@ -1745,7 +1810,108 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
             staticHeartbeat(groupId, memberId1, instanceId2, groupEpoch)
         ));
 
-        assertEquals(refinedAssignment, streamsGroup.refinedAssignment(groupEpoch));
+        assertEquals(refinedAssignment, streamsGroup.refinedAssignment(groupEpoch, streamsGroup.targetAssignment()));
+    }
+
+    @Test
+    public void testStaticMemberRejoinFromNewProcessKeepsStatefulTaskWithWarmupsEnabled() {
+        String groupId = "fooup";
+        String oldMemberId = Uuid.randomUuid().toString();
+        String rejoinMemberId = Uuid.randomUuid().toString();
+        String instanceId = Uuid.randomUuid().toString();
+        TasksTuple targetAssignment = mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks("subtopology1", 0));
+
+        // The new process ID bumps the group epoch, so the target assignment is computed and refined in the
+        // rejoining heartbeat.
+        MockTaskAssignor assignor = new MockTaskAssignor("sticky");
+        assignor.prepareGroupAssignment(Map.of(rejoinMemberId, targetAssignment));
+        GroupMetadataManagerTestContext context =
+            streamsGroupWithLeftStaticMemberRunningStatefulTask(groupId, oldMemberId, instanceId, assignor);
+
+        CoordinatorResult<StreamsGroupHeartbeatResult, CoordinatorRecord> result = context.streamsGroupHeartbeat(
+            staticJoinHeartbeat(groupId, rejoinMemberId, instanceId, "new-process-id")
+        );
+
+        // The refiner has to see the replacing member, which the target assignment is keyed by. Otherwise it keeps
+        // the task on the replaced member, which no client runs, and the replacing member gets nothing.
+        StreamsGroup streamsGroup = context.groupMetadataManager.streamsGroup(groupId);
+        assertEquals(mkResponseTasks("subtopology1", 0), result.response().data().activeTasks());
+        assertEquals(Map.of(rejoinMemberId, targetAssignment), streamsGroup.refinedAssignment(streamsGroup.assignmentEpoch(), streamsGroup.targetAssignment()));
+    }
+
+    @Test
+    public void testStaticMemberRejoinWithoutCachedIntermediateAssignmentKeepsStatefulTask() {
+        String groupId = "fooup";
+        String oldMemberId = Uuid.randomUuid().toString();
+        String rejoinMemberId = Uuid.randomUuid().toString();
+        String instanceId = Uuid.randomUuid().toString();
+        TasksTuple targetAssignment = mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks("subtopology1", 0));
+
+        GroupMetadataManagerTestContext context = streamsGroupWithLeftStaticMemberRunningStatefulTask(
+            groupId, oldMemberId, instanceId, new MockTaskAssignor("sticky"));
+
+        // The coordinator has just loaded the group, as after a failover. No intermediate assignment is cached for
+        // the epoch, so the rejoining heartbeat refines the relabelled target assignment of the unchanged epoch, and
+        // every active task has to stay with the member that holds it.
+        context.groupMetadataManager.onLoaded();
+        StreamsGroup streamsGroup = context.groupMetadataManager.streamsGroup(groupId);
+        assertNull(streamsGroup.refinedAssignment(DEFAULT_GROUP_EPOCH, streamsGroup.targetAssignment()));
+
+        CoordinatorResult<StreamsGroupHeartbeatResult, CoordinatorRecord> result = context.streamsGroupHeartbeat(
+            staticJoinHeartbeat(groupId, rejoinMemberId, instanceId, DEFAULT_PROCESS_ID)
+        );
+
+        assertEquals(mkResponseTasks("subtopology1", 0), result.response().data().activeTasks());
+        assertEquals(Map.of(rejoinMemberId, targetAssignment), streamsGroup.refinedAssignment(DEFAULT_GROUP_EPOCH, streamsGroup.targetAssignment()));
+    }
+
+    /**
+     * A streams group at the default epoch with one stateful task, whose static member has left the group with
+     * epoch -2. Warm-up tasks are enabled, as by default, and the real refiner is used. The assignor is not
+     * offloaded, so a new target assignment is computed in the heartbeat that asks for it.
+     */
+    private static GroupMetadataManagerTestContext streamsGroupWithLeftStaticMemberRunningStatefulTask(
+        String groupId,
+        String memberId,
+        String instanceId,
+        MockTaskAssignor assignor
+    ) {
+        // Only a task with a changelog can be warmed up, so the subtopology has to be stateful for the refiner to
+        // hold anything back.
+        StreamsGroupHeartbeatRequestData.Topology topology = new StreamsGroupHeartbeatRequestData.Topology()
+            .setSubtopologies(List.of(
+                new StreamsGroupHeartbeatRequestData.Subtopology()
+                    .setSubtopologyId("subtopology1")
+                    .setSourceTopics(List.of("foo"))
+                    .setStateChangelogTopics(List.of(new StreamsGroupHeartbeatRequestData.TopicInfo().setName("changelog")))
+            ));
+        CoordinatorMetadataImage metadataImage = new MetadataImageBuilder()
+            .addTopic(Uuid.randomUuid(), "foo", 1)
+            .addTopic(Uuid.randomUuid(), "changelog", 1)
+            .buildCoordinatorMetadataImage();
+
+        return new GroupMetadataManagerTestContext.Builder()
+            .withStreamsGroupTaskAssignors(List.of(assignor))
+            .withStreamsGroupAssignmentRefiner(new AssignmentRefinerImpl())
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
+            .withMetadataImage(metadataImage)
+            .withStreamsGroup(new StreamsGroupBuilder(groupId, DEFAULT_GROUP_EPOCH)
+                .withMember(streamsGroupMemberBuilderWithDefaults(memberId, instanceId)
+                    .setMemberEpoch(LEAVE_GROUP_STATIC_MEMBER_EPOCH)
+                    .setPreviousMemberEpoch(DEFAULT_GROUP_EPOCH)
+                    .setAssignedTasks(mkTasksTupleWithCommonEpoch(TaskRole.ACTIVE, 0, TaskAssignmentTestUtil.mkTasks("subtopology1", 0)))
+                    .build())
+                .withTargetAssignment(memberId, mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks("subtopology1", 0)))
+                .withTargetAssignmentEpoch(DEFAULT_GROUP_EPOCH)
+                .withTopology(StreamsTopology.fromHeartbeatRequest(topology))
+                .withValidatedTopologyEpoch(0)
+                .withMetadataHash(computeGroupHash(Map.of(
+                    "foo", computeTopicHash("foo", metadataImage),
+                    "changelog", computeTopicHash("changelog", metadataImage)
+                )))
+                .withLastAssignmentConfigs(AssignmentConfigsImpl.DEFAULT))
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_INITIAL_REBALANCE_DELAY_MS_CONFIG, GroupCoordinatorConfig.STREAMS_GROUP_INITIAL_REBALANCE_DELAY_MS_DEFAULT)
+            .build();
     }
 
     @Test
@@ -2691,7 +2857,7 @@ class StreamsGroupStaticMemberGroupMetadataManagerTest {
                 memberB, mkTasksTuple(TaskRole.ACTIVE, TaskAssignmentTestUtil.mkTasks(SUBTOPOLOGY_1, 0, 1, 2)),
                 memberS, mkTasksTuple(TaskRole.WARMUP, TaskAssignmentTestUtil.mkTasks(SUBTOPOLOGY_1, 2))
             ),
-            group.refinedAssignment(11)
+            group.refinedAssignment(11, group.targetAssignment())
         );
 
         // The warm-up task catches up while the group is still RECONCILING, so no refinement step is derived yet.

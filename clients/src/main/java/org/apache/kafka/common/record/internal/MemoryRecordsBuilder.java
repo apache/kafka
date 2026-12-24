@@ -835,25 +835,51 @@ public class MemoryRecordsBuilder implements AutoCloseable {
         if (compression.type() == CompressionType.NONE) {
             return batchHeaderSizeInBytes + uncompressedSize;
         } else {
-            return batchHeaderSizeInBytes + (int) (uncompressedSize * estimatedCompressionRatio * COMPRESSION_RATE_ESTIMATION_FACTOR);
+            return estimatedCompressedSizeInBytes(batchHeaderSizeInBytes, uncompressedSize, estimatedCompressionRatio);
         }
     }
 
     /**
-     * Projected value of {@link #estimatedBytesWritten} after appending one more record with the
-     * given fields, using the record's worst-case (upper-bound) per-record size. Used by the
-     * incremental strategy to size mid-batch chunk extensions.
+     * Estimated size of a compressed batch: the batch header plus {@code uncompressedSize} bytes of records
+     * scaled by the compression ratio estimate, padded by {@link #COMPRESSION_RATE_ESTIMATION_FACTOR} (5%)
+     * because the estimate is an average and an individual batch can compress worse. This is the formula
+     * the builder's fullness checks use for a compressed batch; it is exposed so the incremental strategy
+     * can size a new batch's first record the same way.
+     *
+     * @param batchHeaderSizeInBytes    the size of the batch header, which is not compressed
+     * @param uncompressedSize          the total uncompressed size of the batch's records
+     * @param estimatedCompressionRatio the compression ratio estimate, compressed size over uncompressed size
      */
-    public int estimatedBytesWrittenAfter(byte[] key, byte[] value, Header[] headers) {
-        ByteBuffer keyBuffer = wrapNullable(key);
-        ByteBuffer valueBuffer = wrapNullable(value);
-        final int recordSize;
-        if (magic < RecordBatch.MAGIC_VALUE_V2) {
-            recordSize = Records.LOG_OVERHEAD + LegacyRecord.recordSize(magic, keyBuffer, valueBuffer);
-        } else {
-            recordSize = DefaultRecord.recordSizeUpperBound(keyBuffer, valueBuffer, headers);
-        }
+    public static int estimatedCompressedSizeInBytes(int batchHeaderSizeInBytes, int uncompressedSize,
+                                                     float estimatedCompressionRatio) {
+        return batchHeaderSizeInBytes + (int) (uncompressedSize * estimatedCompressionRatio * COMPRESSION_RATE_ESTIMATION_FACTOR);
+    }
+
+    /**
+     * Projected value of {@link #estimatedBytesWritten} after appending one more record with the
+     * given fields, using the same per-record size as {@link #hasRoomFor(long, byte[], byte[], Header[])}:
+     * the size the record will have as the next record of this batch. The two therefore agree on whether
+     * a record fits. For an uncompressed batch the projection is exact, so a record that
+     * {@code hasRoomFor} accepts never extends past the write limit. For a compressed batch it is only an
+     * estimate, and the compressed output can extend past the write limit.
+     * Used by the incremental strategy to size mid-batch chunk extensions.
+     */
+    public int estimatedBytesWrittenAfter(long timestamp, byte[] key, byte[] value, Header[] headers) {
+        final int recordSize = nextRecordSizeInBytes(timestamp, wrapNullable(key), wrapNullable(value), headers);
         return estimatedBytesWritten(uncompressedRecordsSizeInBytes + recordSize);
+    }
+
+    /**
+     * The uncompressed size the given record would have if appended as the next record of this batch.
+     */
+    public int nextRecordSizeInBytes(long timestamp, ByteBuffer keyBuffer, ByteBuffer valueBuffer, Header[] headers) {
+        if (magic < RecordBatch.MAGIC_VALUE_V2) {
+            return Records.LOG_OVERHEAD + LegacyRecord.recordSize(magic, keyBuffer, valueBuffer);
+        } else {
+            final int nextOffsetDelta = lastOffset == null ? 0 : (int) (lastOffset - baseOffset + 1);
+            final long timestampDelta = baseTimestamp == null ? 0 : timestamp - baseTimestamp;
+            return DefaultRecord.sizeInBytes(nextOffsetDelta, timestampDelta, keyBuffer, valueBuffer, headers);
+        }
     }
 
     /**
@@ -887,17 +913,8 @@ public class MemoryRecordsBuilder implements AutoCloseable {
         if (numRecords == 0)
             return true;
 
-        final int recordSize;
-        if (magic < RecordBatch.MAGIC_VALUE_V2) {
-            recordSize = Records.LOG_OVERHEAD + LegacyRecord.recordSize(magic, key, value);
-        } else {
-            int nextOffsetDelta = lastOffset == null ? 0 : (int) (lastOffset - baseOffset + 1);
-            long timestampDelta = baseTimestamp == null ? 0 : timestamp - baseTimestamp;
-            recordSize = DefaultRecord.sizeInBytes(nextOffsetDelta, timestampDelta, key, value, headers);
-        }
-
         // Be conservative and not take compression of the new record into consideration.
-        return this.writeLimit >= estimatedBytesWritten() + recordSize;
+        return this.writeLimit >= estimatedBytesWritten() + nextRecordSizeInBytes(timestamp, key, value, headers);
     }
 
     /**
@@ -910,6 +927,10 @@ public class MemoryRecordsBuilder implements AutoCloseable {
 
     public int maxAllowedBytes() {
         return this.writeLimit - this.batchHeaderSizeInBytes;
+    }
+
+    public int writeLimit() {
+        return this.writeLimit;
     }
 
     public boolean isClosed() {

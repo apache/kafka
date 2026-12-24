@@ -156,29 +156,6 @@ public class TierStateMachine {
         }
     }
 
-    private void buildProducerSnapshotFile(UnifiedLog unifiedLog,
-                                           long nextOffset,
-                                           RemoteLogSegmentMetadata remoteLogSegmentMetadata,
-                                           RemoteLogManager rlm) throws IOException, RemoteStorageException {
-        // Restore producer snapshot
-        File snapshotFile = LogFileUtils.producerSnapshotFile(unifiedLog.dir(), nextOffset);
-        Path tmpSnapshotFile = Paths.get(snapshotFile.getAbsolutePath() + ".tmp");
-        // Copy it to snapshot file in atomic manner.
-        try (InputStream inputStream = rlm.storageManager().fetchIndex(remoteLogSegmentMetadata, RemoteStorageManager.IndexType.PRODUCER_SNAPSHOT)) {
-            Files.copy(inputStream, tmpSnapshotFile, StandardCopyOption.REPLACE_EXISTING);
-        }
-        // The truncation wrote an empty snapshot at nextOffset and the producer state manager tracks it. Remove it
-        // first, otherwise the reload below deletes the restored snapshot because it is moved to the same path.
-        unifiedLog.producerStateManager().truncateFullyAndReloadSnapshots();
-        // The restored snapshot cannot be rebuilt from the local log, so flush the file and its parent directory.
-        Utils.flushPath(tmpSnapshotFile);
-        Utils.atomicMoveWithFallback(tmpSnapshotFile, snapshotFile.toPath());
-
-        // Reload producer snapshots.
-        unifiedLog.producerStateManager().truncateFullyAndReloadSnapshots();
-        unifiedLog.loadProducerState(nextOffset);
-    }
-
     /**
      * It tries to build the required state for this partition from leader and remote storage so that it can start
      * fetching records from the leader. The return value is the next offset to fetch from the leader, which is the
@@ -247,7 +224,17 @@ public class TierStateMachine {
         // Assign nextOffset with the offset from which next fetch should happen.
         long nextOffset = remoteLogSegmentMetadata.endOffset() + 1;
 
-        // Truncate the existing local log before restoring the leader epoch cache and producer snapshots.
+        // Read everything needed from remote storage before modifying the local log, so that a failed read
+        // leaves the local log and its leader epoch cache untouched and the next fetch retries this state machine.
+        List<EpochEntry> epochs = readLeaderEpochCheckpoint(rlm, remoteLogSegmentMetadata);
+        // Download the producer snapshot to a temp file. It is moved to the snapshot file after the truncation.
+        File snapshotFile = LogFileUtils.producerSnapshotFile(unifiedLog.dir(), nextOffset);
+        Path tmpSnapshotFile = Paths.get(snapshotFile.getAbsolutePath() + ".tmp");
+        try (InputStream inputStream = rlm.storageManager().fetchIndex(remoteLogSegmentMetadata, RemoteStorageManager.IndexType.PRODUCER_SNAPSHOT)) {
+            Files.copy(inputStream, tmpSnapshotFile, StandardCopyOption.REPLACE_EXISTING);
+        }
+
+        // Truncate the existing local log, then restore the leader epoch cache and the producer snapshot.
         Partition partition = replicaMgr.getPartitionOrException(topicPartition);
         partition.truncateFullyAndStartAt(nextOffset, useFutureLog, Optional.of(leaderLogStartOffset));
         // Increment start offsets
@@ -255,12 +242,21 @@ public class TierStateMachine {
         unifiedLog.maybeIncrementLocalLogStartOffset(nextOffset, LeaderOffsetIncremented);
 
         // Build leader epoch cache.
-        List<EpochEntry> epochs = readLeaderEpochCheckpoint(rlm, remoteLogSegmentMetadata);
         unifiedLog.leaderEpochCache().assign(epochs);
 
         log.info("Updated the epoch cache from remote tier till offset: {} with size: {} for {}", leaderLocalLogStartOffset, epochs.size(), partition);
 
-        buildProducerSnapshotFile(unifiedLog, nextOffset, remoteLogSegmentMetadata, rlm);
+        // Restore producer snapshot. Move it to the snapshot file in atomic manner.
+        // The truncation wrote an empty snapshot at nextOffset and the producer state manager tracks it. Remove it
+        // first, otherwise the reload below deletes the restored snapshot because it is moved to the same path.
+        unifiedLog.producerStateManager().truncateFullyAndReloadSnapshots();
+        // The restored snapshot cannot be rebuilt from the local log, so flush the file and its parent directory.
+        Utils.flushPath(tmpSnapshotFile);
+        Utils.atomicMoveWithFallback(tmpSnapshotFile, snapshotFile.toPath());
+
+        // Reload producer snapshots.
+        unifiedLog.producerStateManager().truncateFullyAndReloadSnapshots();
+        unifiedLog.loadProducerState(nextOffset);
 
         log.debug("Built the leader epoch cache and producer snapshots from remote tier for {}, " +
                         "with active producers size: {}, leaderLogStartOffset: {}, and logEndOffset: {}",

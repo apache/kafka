@@ -35,7 +35,7 @@ import org.apache.kafka.common.utils.internals.LogContext
 import org.apache.kafka.common.{Node, Reconfigurable, TopicPartition}
 import org.apache.kafka.coordinator.transaction.{PendingCompleteTxn, PendingCompleteTxnAndMarkerEntry, TransactionMetadata, TxnMarkerQueue, TxnTransitMetadata}
 import org.apache.kafka.metadata.MetadataCache
-import org.apache.kafka.server.common.RequestLocal
+import org.apache.kafka.server.common.{MetadataVersion, RequestLocal}
 import org.apache.kafka.server.metrics.KafkaMetricsGroup
 import org.apache.kafka.server.util.{InterBrokerSendThread, RequestAndCompletionHandler}
 
@@ -207,16 +207,21 @@ class TransactionMarkerChannelManager(
     }
 
     val currentTimeMs = time.milliseconds()
-    markersQueuePerBroker.values.map { brokerRequestQueue =>
+    val markerEntriesPerBroker = markersQueuePerBroker.values.map { brokerRequestQueue =>
       val pendingCompleteTxnAndMarkerEntries = new util.ArrayList[PendingCompleteTxnAndMarkerEntry]()
       brokerRequestQueue.forEachTxnTopicPartition { (_, queue) =>
         queue.drainTo(pendingCompleteTxnAndMarkerEntries)
       }
       (brokerRequestQueue.destination, pendingCompleteTxnAndMarkerEntries)
-    }.filter { case (_, entries) => !entries.isEmpty }.map { case (node, entries) =>
+    }.filter { case (_, entries) => !entries.isEmpty }
+    if (markerEntriesPerBroker.isEmpty) return util.List.of()
+
+    // The metadata version is unknown until the first metadata image is loaded.
+    val metadataVersion = metadataCache.maybeMetadataVersion().orElse(MetadataVersion.MINIMUM_VERSION)
+    markerEntriesPerBroker.map { case (node, entries) =>
       val markersToSend = entries.asScala.map(_.txnMarkerEntry).asJava
       val requestCompletionHandler = new TransactionMarkerRequestCompletionHandler(node.id, txnStateManager, this, entries)
-      val request = new WriteTxnMarkersRequest.Builder(markersToSend)
+      val request = new WriteTxnMarkersRequest.Builder(markersToSend, metadataVersion.writeTxnMarkersRequestHeaderVersion)
 
       new RequestAndCompletionHandler(
         currentTimeMs,

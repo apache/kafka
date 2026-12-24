@@ -30,11 +30,15 @@
   //
   // Version 6 adds support for share groups (KIP-932).
   // For key type SHARE (2), the coordinator key format is "groupId:topicId:partition".
-  "validVersions": "0-6",
+  //
+  // Version 7 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-7",
   "flexibleVersions": "3+",
   "headerVersions": {
     "0-2": "1",
-    "3+": "2"
+    "3-6": "2",
+    "7+": "3"
   },
   "fields": [
     { "name": "Key", "type": "string", "versions": "0-3",

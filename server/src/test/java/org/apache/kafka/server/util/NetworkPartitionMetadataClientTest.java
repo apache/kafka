@@ -28,6 +28,7 @@ import org.apache.kafka.common.message.ListOffsetsRequestData.ListOffsetsTopic;
 import org.apache.kafka.common.message.ListOffsetsResponseData.ListOffsetsPartitionResponse;
 import org.apache.kafka.common.message.ListOffsetsResponseData.ListOffsetsTopicResponse;
 import org.apache.kafka.common.network.ListenerName;
+import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
 import org.apache.kafka.common.requests.ListOffsetsResponse;
@@ -35,6 +36,7 @@ import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.common.utils.internals.ExponentialBackoffManager;
 import org.apache.kafka.metadata.MetadataCache;
+import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.util.timer.MockTimer;
 import org.apache.kafka.server.util.timer.Timer;
 
@@ -43,6 +45,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -79,6 +82,9 @@ class NetworkPartitionMetadataClientTest {
     private static final long REQUEST_BACKOFF_MAX_MS = 30_000L;
     private static final int RETRY_BACKOFF_EXP_BASE = CommonClientConfigs.RETRY_BACKOFF_EXP_BASE;
     private static final double RETRY_BACKOFF_JITTER = CommonClientConfigs.RETRY_BACKOFF_JITTER;
+    private static final short OLDEST_REQUEST_HEADER_VERSION = MetadataVersion.MINIMUM_VERSION.listOffsetsRequestHeaderVersion();
+    private static final short LATEST_REQUEST_HEADER_VERSION =
+        ApiKeys.LIST_OFFSETS.requestHeaderVersion(ApiKeys.LIST_OFFSETS.latestVersion());
 
 
     private NetworkPartitionMetadataClient networkPartitionMetadataClient;
@@ -191,6 +197,98 @@ class NetworkPartitionMetadataClientTest {
     }
 
     @Test
+    public void testRequestVersionFollowsMetadataVersionChange() throws ExecutionException, InterruptedException {
+        TopicPartition tp = new TopicPartition(TOPIC, PARTITION);
+        MetadataCache metadataCache = mock(MetadataCache.class);
+        MockClient client = new MockClient(MOCK_TIME);
+
+        when(metadataCache.getPartitionLeaderEndpoint(TOPIC, PARTITION, LISTENER_NAME))
+            .thenReturn(Optional.of(LEADER_NODE));
+
+        List<Short> requestVersions = new ArrayList<>();
+        MockClient.RequestMatcher recordVersion = body -> {
+            if (body instanceof ListOffsetsRequest request) {
+                requestVersions.add(request.version());
+                return true;
+            }
+            return false;
+        };
+        client.prepareResponseFrom(recordVersion, latestOffsetResponse(), LEADER_NODE);
+        client.prepareResponseFrom(recordVersion, latestOffsetResponse(), LEADER_NODE);
+
+        networkPartitionMetadataClient = NetworkPartitionMetadataClientBuilder.builder()
+            .withMetadataCache(metadataCache)
+            .withKafkaClientSupplier(() -> client)
+            .build();
+
+        Set<TopicPartition> partitions = new HashSet<>();
+        partitions.add(tp);
+
+        when(metadataCache.maybeMetadataVersion()).thenReturn(Optional.of(MetadataVersion.IBP_4_4_IV2));
+        networkPartitionMetadataClient.listLatestOffsets(partitions).get(tp).get();
+        when(metadataCache.maybeMetadataVersion()).thenReturn(Optional.of(MetadataVersion.IBP_4_5_IV0));
+        networkPartitionMetadataClient.listLatestOffsets(partitions).get(tp).get();
+
+        assertEquals(2, requestVersions.size());
+        assertRequestVersion(requestVersions.get(0), OLDEST_REQUEST_HEADER_VERSION);
+        assertRequestVersion(requestVersions.get(1), LATEST_REQUEST_HEADER_VERSION);
+    }
+
+    @Test
+    public void testRequestVersionFallsBackToMinimumMetadataVersion() throws ExecutionException, InterruptedException {
+        TopicPartition tp = new TopicPartition(TOPIC, PARTITION);
+        MetadataCache metadataCache = mock(MetadataCache.class);
+        MockClient client = new MockClient(MOCK_TIME);
+
+        when(metadataCache.getPartitionLeaderEndpoint(TOPIC, PARTITION, LISTENER_NAME))
+            .thenReturn(Optional.of(LEADER_NODE));
+
+        List<Short> requestVersions = new ArrayList<>();
+        client.prepareResponseFrom(body -> {
+            if (body instanceof ListOffsetsRequest request) {
+                requestVersions.add(request.version());
+                return true;
+            }
+            return false;
+        }, latestOffsetResponse(), LEADER_NODE);
+
+        networkPartitionMetadataClient = NetworkPartitionMetadataClientBuilder.builder()
+            .withMetadataCache(metadataCache)
+            .withKafkaClientSupplier(() -> client)
+            .build();
+
+        Set<TopicPartition> partitions = new HashSet<>();
+        partitions.add(tp);
+
+        when(metadataCache.maybeMetadataVersion()).thenReturn(Optional.empty());
+        networkPartitionMetadataClient.listLatestOffsets(partitions).get(tp).get();
+
+        assertEquals(1, requestVersions.size());
+        assertRequestVersion(requestVersions.get(0), MetadataVersion.MINIMUM_VERSION.listOffsetsRequestHeaderVersion());
+    }
+
+    private static ListOffsetsResponse latestOffsetResponse() {
+        return new ListOffsetsResponse(
+            new org.apache.kafka.common.message.ListOffsetsResponseData()
+                .setTopics(List.of(
+                    new ListOffsetsTopicResponse()
+                        .setName(TOPIC)
+                        .setPartitions(List.of(
+                            new ListOffsetsPartitionResponse()
+                                .setPartitionIndex(PARTITION)
+                                .setErrorCode(Errors.NONE.code())
+                                .setOffset(100L)
+                        ))
+                ))
+        );
+    }
+
+    private static void assertRequestVersion(short requestVersion, short requestHeaderVersion) {
+        assertEquals(ApiKeys.LIST_OFFSETS.latestVersionForRequestHeader(requestHeaderVersion), requestVersion);
+        assertEquals(requestHeaderVersion, ApiKeys.LIST_OFFSETS.requestHeaderVersion(requestVersion));
+    }
+
+    @Test
     public void testListLatestOffsetsEmptyPartitionLeader() throws ExecutionException, InterruptedException {
         TopicPartition tp = new TopicPartition(TOPIC, PARTITION);
         MetadataCache metadataCache = mock(MetadataCache.class);
@@ -217,6 +315,7 @@ class NetworkPartitionMetadataClientTest {
         assertTrue(futures.get(tp).isDone() && !futures.get(tp).isCompletedExceptionally());
         assertNotNull(response);
         assertEquals(Errors.LEADER_NOT_AVAILABLE.code(), response.error().code());
+        verify(metadataCache, never()).maybeMetadataVersion();
     }
 
     @Test

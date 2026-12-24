@@ -23,6 +23,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.metrics.Sensor;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.utils.Time;
@@ -64,6 +65,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import static org.apache.kafka.streams.StreamsConfig.PROCESSING_EXCEPTION_HANDLER_CLASS_CONFIG;
@@ -120,6 +122,7 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
     private final Map<String, StateStoreMetadata> storeMetadata = new HashMap<>();
     private final boolean eosEnabled;
     private final UpgradeFromValues upgradeFrom;
+    private final BooleanSupplier shouldStopBootstrappingSupplier;
     private InternalProcessorContext<?, ?> globalProcessorContext;
     private DeserializationExceptionHandler deserializationExceptionHandler;
     private ProcessingExceptionHandler processingExceptionHandler;
@@ -131,7 +134,8 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
                                   final Consumer<byte[], byte[]> globalConsumer,
                                   final StateDirectory stateDirectory,
                                   final StateRestoreListener stateRestoreListener,
-                                  final StreamsConfig config) {
+                                  final StreamsConfig config,
+                                  final BooleanSupplier shouldStopBootstrappingSupplier) {
         this.time = time;
         this.topology = topology;
         this.stateDirectory = stateDirectory;
@@ -148,6 +152,7 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
         logPrefix = logContext.logPrefix();
         this.globalConsumer = globalConsumer;
         this.stateRestoreListener = stateRestoreListener;
+        this.shouldStopBootstrappingSupplier = shouldStopBootstrappingSupplier;
 
         final Map<String, Object> consumerProps = config.getGlobalConsumerConfigs("dummy");
         // need to add mandatory configs; otherwise `QuietConsumerConfig` throws
@@ -174,66 +179,78 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
     }
 
     @Override
-    public Set<String> initialize() {
+    public Optional<Set<String>> initialize() {
         droppedRecordsSensor = droppedRecordsSensor(
             Thread.currentThread().getName(),
             globalProcessorContext.taskId().toString(),
             globalProcessorContext.metrics()
         );
 
-        final Map<TopicPartition, StateStore> wrappedStores = new HashMap<>();
-        for (final StateStore stateStore : topology.globalStateStores()) {
-            final List<TopicPartition> storePartitions = topicPartitionsForStore(stateStore);
-            final StateStore maybeWrappedStore = LegacyCheckpointingStateStore.maybeWrapStore(
-                    stateStore, eosEnabled, new HashSet<>(storePartitions), stateDirectory, null, logPrefix);
-            try {
-                maybeWrappedStore.init(globalProcessorContext, maybeWrappedStore);
-            } catch (final ProcessorStateException e) {
-                if (eosEnabled) {
-                    log.warn("{}Detected unclean shutdown for global store {}. " +
-                            "Wiping global state directory.", logPrefix, stateStore.name(), e);
-                    try {
-                        Utils.delete(stateDirectory.globalStateDir().getAbsoluteFile());
-                    } catch (final IOException ioe) {
-                        e.addSuppressed(ioe);
+        try {
+            final Map<TopicPartition, StateStore> wrappedStores = new HashMap<>();
+            for (final StateStore stateStore : topology.globalStateStores()) {
+                final List<TopicPartition> storePartitions = topicPartitionsForStore(stateStore);
+                final StateStore maybeWrappedStore = LegacyCheckpointingStateStore.maybeWrapStore(
+                        stateStore, eosEnabled, new HashSet<>(storePartitions), stateDirectory, null, logPrefix);
+                try {
+                    maybeWrappedStore.init(globalProcessorContext, maybeWrappedStore);
+                } catch (final ProcessorStateException e) {
+                    if (eosEnabled) {
+                        log.warn("{}Detected unclean shutdown for global store {}. " +
+                                "Wiping global state directory.", logPrefix, stateStore.name(), e);
+                        try {
+                            Utils.delete(stateDirectory.globalStateDir().getAbsoluteFile());
+                        } catch (final IOException ioe) {
+                            e.addSuppressed(ioe);
+                        }
+                    }
+                    throw e;
+                }
+
+                for (final TopicPartition storePartition : storePartitions) {
+                    wrappedStores.put(storePartition, maybeWrappedStore);
+                }
+            }
+
+            // migrate offsets from legacy checkpoint file into the stores
+            LegacyCheckpointingStateStore.migrateLegacyOffsets(logPrefix, stateDirectory, null, wrappedStores);
+
+            for (final StateStoreMetadata metadata : storeMetadata.values()) {
+                if (shouldStopBootstrappingSupplier.getAsBoolean()) {
+                    log.info("Global store bootstrap interrupted by shutdown before starting {}", metadata.stateStore.name());
+                    return Optional.empty();
+                }
+                // load the committed offsets from the store
+                final StateStore store = metadata.stateStore;
+                if (store.persistent()) {
+                    for (final TopicPartition partition : metadata.changelogPartitions) {
+                        final Long offset = store.committedOffset(partition);
+                        if (offset != null && offset != OFFSET_UNKNOWN) {
+                            currentOffsets.put(partition, offset);
+                        }
                     }
                 }
+
+                // restore or reprocess each registered store using the now-populated currentOffsets
+                try {
+                    if (metadata.reprocessFactory.isPresent()) {
+                        reprocessState(metadata);
+                    } else {
+                        restoreState(metadata);
+                    }
+                } finally {
+                    globalConsumer.unsubscribe();
+                }
+            }
+
+            return Optional.of(Collections.unmodifiableSet(globalStoreNames));
+        } catch (final WakeupException e) {
+            if (!shouldStopBootstrappingSupplier.getAsBoolean()) {
                 throw e;
             }
-
-            for (final TopicPartition storePartition : storePartitions) {
-                wrappedStores.put(storePartition, maybeWrappedStore);
-            }
+            log.info("Global store bootstrap interrupted by shutdown");
+            return Optional.empty();
         }
-
-        // migrate offsets from legacy checkpoint file into the stores
-        LegacyCheckpointingStateStore.migrateLegacyOffsets(logPrefix, stateDirectory, null, wrappedStores);
-
-        for (final StateStoreMetadata metadata : storeMetadata.values()) {
-            // load the committed offsets from the store
-            final StateStore store = metadata.stateStore;
-            if (store.persistent()) {
-                for (final TopicPartition partition : metadata.changelogPartitions) {
-                    final Long offset = store.committedOffset(partition);
-                    if (offset != null && offset != OFFSET_UNKNOWN) {
-                        currentOffsets.put(partition, offset);
-                    }
-                }
-            }
-
-            // restore or reprocess each registered store using the now-populated currentOffsets
-            try {
-                if (metadata.reprocessFactory.isPresent()) {
-                    reprocessState(metadata);
-                } else {
-                    restoreState(metadata);
-                }
-            } finally {
-                globalConsumer.unsubscribe();
-            }
-        }
-
-        return Collections.unmodifiableSet(globalStoreNames);
     }
 
     public StateStore globalStore(final String name) {
@@ -357,6 +374,7 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
                 }
 
                 long batchRestoreCount = 0;
+                long lastBatchOffset = -1L;
                 for (final ConsumerRecord<byte[], byte[]> record : records.records(topicPartition)) {
                     final ProcessorRecordContext recordContext =
                         new ProcessorRecordContext(
@@ -397,6 +415,7 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
                             ((Processor) source).process(deserializedRecord);
                             restoreCount++;
                             batchRestoreCount++;
+                            lastBatchOffset = record.offset();
                         } catch (final Exception processingException) {
                             // while Java distinguishes checked vs unchecked exceptions, other languages
                             // like Scala or Kotlin do not, and thus we need to catch `Exception`
@@ -456,7 +475,9 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
 
                 offset = getGlobalConsumerOffset(topicPartition);
 
-                stateRestoreListener.onBatchRestored(topicPartition, storeMetadata.stateStore.name(), offset, batchRestoreCount);
+                if (batchRestoreCount > 0) {
+                    stateRestoreListener.onBatchRestored(topicPartition, storeMetadata.stateStore.name(), lastBatchOffset, batchRestoreCount);
+                }
             }
             stateRestoreListener.onRestoreEnd(topicPartition, storeMetadata.stateStore.name(), restoreCount);
             currentOffsets.put(topicPartition, offset);
@@ -511,7 +532,10 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
                 offset = getGlobalConsumerOffset(topicPartition);
 
                 stateRestoreAdapter.restoreBatch(restoreRecords);
-                stateRestoreListener.onBatchRestored(topicPartition, storeMetadata.stateStore.name(), offset, restoreRecords.size());
+                if (!restoreRecords.isEmpty()) {
+                    final long lastBatchOffset = restoreRecords.get(restoreRecords.size() - 1).offset();
+                    stateRestoreListener.onBatchRestored(topicPartition, storeMetadata.stateStore.name(), lastBatchOffset, restoreRecords.size());
+                }
                 restoreCount += restoreRecords.size();
             }
             stateRestoreListener.onRestoreEnd(topicPartition, storeMetadata.stateStore.name(), restoreCount);
@@ -602,7 +626,11 @@ public class GlobalStateManagerImpl implements GlobalStateManager {
                 try {
                     log.trace("Committing global store={}", store.name());
                     // construct per-store Map of offsets to commit
-                    final List<TopicPartition> storePartitions = storeMetadata.get(store.name()).changelogPartitions;
+                    final StateStoreMetadata metadata = storeMetadata.get(store.name());
+                    if (metadata == null) {
+                        continue;
+                    }
+                    final List<TopicPartition> storePartitions = metadata.changelogPartitions;
                     final Map<TopicPartition, Long> storeOffsets = new HashMap<>(storePartitions.size());
 
                     // only add offsets for persistent stores

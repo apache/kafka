@@ -242,8 +242,8 @@ public class DeleteRecordsCommandTest {
 
     @Test
     public void testParseInvalidJsonThrows() {
-        assertCommandThrows(AdminOperationException.class, "not-valid-json");
-        assertCommandThrows(AdminOperationException.class, "");
+        assertCommandThrows(JsonProcessingException.class, "not-valid-json");
+        assertCommandThrows(JsonProcessingException.class, "");
     }
 
     /**

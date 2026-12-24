@@ -288,7 +288,7 @@ public class RecordAccumulatorTest {
         assertEquals(1, batches.size());
         ProducerBatch batch = batches.get(0);
 
-        Iterator<Record> iter = batch.records().records().iterator();
+        Iterator<Record> iter = TestUtils.records(batch.records()).iterator();
         for (int i = 0; i < appends; i++) {
             Record record = iter.next();
             assertEquals(ByteBuffer.wrap(key), record.key(), "Keys should match");
@@ -297,9 +297,10 @@ public class RecordAccumulatorTest {
         assertFalse(iter.hasNext(), "No more records");
     }
 
-    @Test
-    public void testAppendLargeCompressed() throws Exception {
-        testAppendLarge(BUFFER_MEMORY_ALLOCATION_STRATEGY_FULL, Compression.gzip().build());
+    @ParameterizedTest
+    @MethodSource("allocationStrategies")
+    public void testAppendLargeCompressed(String allocationStrategy) throws Exception {
+        testAppendLarge(allocationStrategy, Compression.gzip().build());
     }
 
     @ParameterizedTest
@@ -323,7 +324,7 @@ public class RecordAccumulatorTest {
         assertEquals(1, recordBatches.size());
         MutableRecordBatch recordBatch = recordBatches.get(0);
         assertEquals(0L, recordBatch.baseOffset());
-        List<Record> records = TestUtils.toList(recordBatch);
+        List<Record> records = TestUtils.records(recordBatch);
         assertEquals(1, records.size());
         Record record = records.get(0);
         assertEquals(0L, record.offset());
@@ -332,9 +333,10 @@ public class RecordAccumulatorTest {
         assertEquals(0L, record.timestamp());
     }
 
-    @Test
-    public void testAppendLargeOldMessageFormatCompressed() throws Exception {
-        testAppendLargeOldMessageFormat(BUFFER_MEMORY_ALLOCATION_STRATEGY_FULL, Compression.gzip().build());
+    @ParameterizedTest
+    @MethodSource("allocationStrategies")
+    public void testAppendLargeOldMessageFormatCompressed(String allocationStrategy) throws Exception {
+        testAppendLargeOldMessageFormat(allocationStrategy, Compression.gzip().build());
     }
 
     @ParameterizedTest
@@ -362,7 +364,7 @@ public class RecordAccumulatorTest {
         assertEquals(1, recordBatches.size());
         MutableRecordBatch recordBatch = recordBatches.get(0);
         assertEquals(0L, recordBatch.baseOffset());
-        List<Record> records = TestUtils.toList(recordBatch);
+        List<Record> records = TestUtils.records(recordBatch);
         assertEquals(1, records.size());
         Record record = records.get(0);
         assertEquals(0L, record.offset());
@@ -385,7 +387,7 @@ public class RecordAccumulatorTest {
         assertEquals(1, batches.size());
         ProducerBatch batch = batches.get(0);
 
-        Iterator<Record> iter = batch.records().records().iterator();
+        Iterator<Record> iter = TestUtils.records(batch.records()).iterator();
         Record record = iter.next();
         assertEquals(ByteBuffer.wrap(key), record.key(), "Keys should match");
         assertEquals(ByteBuffer.wrap(value), record.value(), "Values should match");
@@ -439,7 +441,7 @@ public class RecordAccumulatorTest {
             List<ProducerBatch> batches = accum.drain(metadataCache, nodes, 5 * 1024, 0).get(node1.id());
             if (batches != null) {
                 for (ProducerBatch batch : batches) {
-                    for (@SuppressWarnings("UnusedLocalVariable") Record ignored : batch.records().records())
+                    for (@SuppressWarnings("UnusedLocalVariable") Record ignored : TestUtils.records(batch.records()))
                         read++;
                     accum.completeAndDeallocateBatch(batch);
                 }
@@ -1102,10 +1104,11 @@ public class RecordAccumulatorTest {
         assertFalse(accumulator.hasUndrained());
     }
 
-    @Test
-    public void testSplitAndReenqueue() throws ExecutionException, InterruptedException {
+    @ParameterizedTest
+    @MethodSource("allocationStrategies")
+    public void testSplitAndReenqueue(String allocationStrategy) throws ExecutionException, InterruptedException {
         long now = time.milliseconds();
-        RecordAccumulator accum = createTestRecordAccumulator(BUFFER_MEMORY_ALLOCATION_STRATEGY_FULL, 1024, 10 * 1024, Compression.gzip().build(), 10);
+        RecordAccumulator accum = createTestRecordAccumulator(allocationStrategy, 1024, 10 * 1024, Compression.gzip().build(), 10);
 
         // Create a big batch
         ByteBuffer buffer = ByteBuffer.allocate(4096);
@@ -1187,15 +1190,16 @@ public class RecordAccumulatorTest {
         assertFalse(hasRoomForSmall, "hasRoomFor() should return false for any record when buffer is full from oversized first record");
     }
 
-    @Test
-    public void testSplitBatchOffAccumulator() throws InterruptedException {
+    @ParameterizedTest
+    @MethodSource("allocationStrategies")
+    public void testSplitBatchOffAccumulator(String allocationStrategy) throws InterruptedException {
         long seed = System.currentTimeMillis();
         final int batchSize = 1024;
         final int bufferCapacity = 3 * 1024;
 
         // First set the compression ratio estimation to be good.
         CompressionRatioEstimator.setEstimation(tp1.topic(), CompressionType.GZIP, 0.1f);
-        RecordAccumulator accum = createTestRecordAccumulator(BUFFER_MEMORY_ALLOCATION_STRATEGY_FULL, batchSize, bufferCapacity, Compression.gzip().build(), 0);
+        RecordAccumulator accum = createTestRecordAccumulator(allocationStrategy, batchSize, bufferCapacity, Compression.gzip().build(), 0);
         int numSplitBatches = prepareSplitBatches(accum, seed, 100, 20);
         assertTrue(numSplitBatches > 0, "There should be some split batches");
         // Drain all the split batches.
@@ -1211,15 +1215,16 @@ public class RecordAccumulatorTest {
             "The split batches should be allocated off the accumulator");
     }
 
-    @Test
-    public void testSplitFrequency() throws InterruptedException {
+    @ParameterizedTest
+    @MethodSource("allocationStrategies")
+    public void testSplitFrequency(String allocationStrategy) throws InterruptedException {
         long seed = System.currentTimeMillis();
         Random random = new Random();
         random.setSeed(seed);
         final int batchSize = 1024;
         final int numMessages = 1000;
 
-        RecordAccumulator accum = createTestRecordAccumulator(BUFFER_MEMORY_ALLOCATION_STRATEGY_FULL, batchSize, 3 * 1024, Compression.gzip().build(), 10);
+        RecordAccumulator accum = createTestRecordAccumulator(allocationStrategy, batchSize, 3 * 1024, Compression.gzip().build(), 10);
         // Adjust the high and low compression ratio message percentage
         for (int goodCompRatioPercentage = 1; goodCompRatioPercentage < 100; goodCompRatioPercentage++) {
             int numSplit = 0;
@@ -1911,12 +1916,13 @@ public class RecordAccumulatorTest {
      * 3. No records are lost or duplicated during splitting
      * 4. The correct batch state is maintained throughout the process
      */
-    @Test
-    public void testSplitAndReenqueuePreventInfiniteRecursion() throws InterruptedException {
+    @ParameterizedTest
+    @MethodSource("allocationStrategies")
+    public void testSplitAndReenqueuePreventInfiniteRecursion(String allocationStrategy) throws InterruptedException {
         // Initialize test environment with a large batch size
         long now = time.milliseconds();
         int batchSize = 1024 * 1024; // 1MB batch size
-        RecordAccumulator accum = createTestRecordAccumulator(BUFFER_MEMORY_ALLOCATION_STRATEGY_FULL, batchSize,
+        RecordAccumulator accum = createTestRecordAccumulator(allocationStrategy, batchSize,
                 10 * batchSize, Compression.gzip().build(), 10);
 
         // Create a large producer batch manually (bypassing the accumulator's normal
@@ -2010,7 +2016,7 @@ public class RecordAccumulatorTest {
 
             // Extract the record and its key
             MemoryRecords batchRecords = batch.records();
-            Iterator<Record> recordIterator = batchRecords.records().iterator();
+            Iterator<Record> recordIterator = TestUtils.records(batchRecords).iterator();
             Record singleRecord = recordIterator.next();
 
             // Track keys to ensure no duplicates (putIfAbsent returns null if the key

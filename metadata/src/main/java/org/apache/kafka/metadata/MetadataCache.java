@@ -114,6 +114,8 @@ public interface MetadataCache extends ConfigRepository {
 
     MetadataVersion metadataVersion();
 
+    Optional<MetadataVersion> maybeMetadataVersion();
+
     Optional<Integer> getRandomAliveBrokerId();
 
     FinalizedFeatures features();
