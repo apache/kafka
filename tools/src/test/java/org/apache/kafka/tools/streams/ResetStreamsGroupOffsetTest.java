@@ -220,7 +220,7 @@ public class ResetStreamsGroupOffsetTest {
     }
 
     @Test
-    public void testResetOffsetsDryRunWithDeleteInternalTopicOption() {
+    public void testResetOffsetsWithDeleteInternalTopicRequiresExecute() {
         final String[] args = new String[]{"--bootstrap-server", "localhost:9092", "--reset-offsets", "--dry-run", "--all-groups", "--all-input-topics", "--to-offset", "5", "--delete-internal-topic", "foo"};
         AtomicBoolean exited = new AtomicBoolean(false);
         Exit.setExitProcedure(((statusCode, message) -> {
