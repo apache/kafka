@@ -93,32 +93,6 @@ Byte in (from the other brokers) rate across all topics.
 <tr>  
 <td>
 
-Controller Request rate from Broker
-</td>  
-<td>
-
-kafka.controller:type=ControllerChannelManager,name=RequestRateAndQueueTimeMs,brokerId=([0-9]+)
-</td>  
-<td>
-
-The rate (requests per second) at which the ControllerChannelManager takes requests from the queue of the given broker. And the time it takes for a request to stay in this queue before it is taken from the queue.
-</td> </tr>  
-<tr>  
-<td>
-
-Controller Event queue size
-</td>  
-<td>
-
-kafka.controller:type=ControllerEventManager,name=EventQueueSize
-</td>  
-<td>
-
-Size of the ControllerEventManager's queue.
-</td> </tr>  
-<tr>  
-<td>
-
 Controller Event queue time
 </td>  
 <td>
@@ -392,19 +366,6 @@ kafka.log:type=LogManager,name=OfflineLogDirectoryCount
 <tr>  
 <td>
 
-Leader election rate
-</td>  
-<td>
-
-kafka.controller:type=ControllerStats,name=LeaderElectionRateAndTimeMs
-</td>  
-<td>
-
-non-zero when there are broker failures
-</td> </tr>  
-<tr>  
-<td>
-
 Unclean leader election rate
 </td>  
 <td>
@@ -440,58 +401,6 @@ kafka.controller:type=KafkaController,name=ActiveControllerCount
 <td>
 
 only one broker in the cluster should have 1
-</td> </tr>  
-<tr>  
-<td>
-
-Pending topic deletes
-</td>  
-<td>
-
-kafka.controller:type=KafkaController,name=TopicsToDeleteCount
-</td>  
-<td>
-
-
-</td> </tr>  
-<tr>  
-<td>
-
-Pending replica deletes
-</td>  
-<td>
-
-kafka.controller:type=KafkaController,name=ReplicasToDeleteCount
-</td>  
-<td>
-
-
-</td> </tr>  
-<tr>  
-<td>
-
-Ineligible pending topic deletes
-</td>  
-<td>
-
-kafka.controller:type=KafkaController,name=TopicsIneligibleToDeleteCount
-</td>  
-<td>
-
-
-</td> </tr>  
-<tr>  
-<td>
-
-Ineligible pending replica deletes
-</td>  
-<td>
-
-kafka.controller:type=KafkaController,name=ReplicasIneligibleToDeleteCount
-</td>  
-<td>
-
-
 </td> </tr>  
 <tr>  
 <td>
@@ -3564,19 +3473,6 @@ kafka.producer:type=producer-metrics,client-id=([-.\w]+)
 <tr>  
 <td>
 
-bufferpool-wait-time
-</td>  
-<td>
-
-The fraction of time an appender waits for space allocation.
-</td>  
-<td>
-
-kafka.producer:type=producer-metrics,client-id=([-.\w]+)
-</td> </tr>  
-<tr>  
-<td>
-
 bufferpool-wait-ratio
 </td>  
 <td>
@@ -4346,7 +4242,7 @@ kafka.consumer:type=consumer-coordinator-metrics,client-id=([-.\w]+)
 <tr>  
 <td>
 
-partitions-revoked-latency-avg
+partition-revoked-latency-avg
 </td>  
 <td>
 
@@ -4359,7 +4255,7 @@ kafka.consumer:type=consumer-coordinator-metrics,client-id=([-.\w]+)
 <tr>  
 <td>
 
-partitions-revoked-latency-max
+partition-revoked-latency-max
 </td>  
 <td>
 
@@ -4372,7 +4268,7 @@ kafka.consumer:type=consumer-coordinator-metrics,client-id=([-.\w]+)
 <tr>  
 <td>
 
-partitions-assigned-latency-avg
+partition-assigned-latency-avg
 </td>  
 <td>
 
@@ -4385,7 +4281,7 @@ kafka.consumer:type=consumer-coordinator-metrics,client-id=([-.\w]+)
 <tr>  
 <td>
 
-partitions-assigned-latency-max
+partition-assigned-latency-max
 </td>  
 <td>
 
@@ -4398,7 +4294,7 @@ kafka.consumer:type=consumer-coordinator-metrics,client-id=([-.\w]+)
 <tr>  
 <td>
 
-partitions-lost-latency-avg
+partition-lost-latency-avg
 </td>  
 <td>
 
@@ -4411,7 +4307,7 @@ kafka.consumer:type=consumer-coordinator-metrics,client-id=([-.\w]+)
 <tr>  
 <td>
 
-partitions-lost-latency-max
+partition-lost-latency-max
 </td>  
 <td>
 
@@ -5491,7 +5387,7 @@ kafka.streams:type=stream-processor-node-metrics,thread-id=([-.\w]+),task-id=([-
 <tr>  
 <td>
 
-emit-final-latency-max
+window-aggregate-final-emit-latency-max
 </td>  
 <td>
 
@@ -5504,7 +5400,7 @@ kafka.streams:type=stream-processor-node-metrics,thread-id=([-.\w]+),task-id=([-
 <tr>  
 <td>
 
-emit-final-latency-avg
+window-aggregate-final-emit-latency-avg
 </td>  
 <td>
 
@@ -5517,7 +5413,7 @@ kafka.streams:type=stream-processor-node-metrics,thread-id=([-.\w]+),task-id=([-
 <tr>  
 <td>
 
-emit-final-records-rate
+window-aggregate-final-emit-rate
 </td>  
 <td>
 
@@ -5530,7 +5426,7 @@ kafka.streams:type=stream-processor-node-metrics,thread-id=([-.\w]+),task-id=([-
 <tr>  
 <td>
 
-emit-final-records-total
+window-aggregate-final-emit-total
 </td>  
 <td>
 
@@ -7283,19 +7179,6 @@ kafka.server:type=share-coordinator-metrics,name=partition-load-time-avg
 <td>
 
 The average time taken in milliseconds to load the share-group state from the share-group state partitions.
-</td> </tr>  
-<tr>  
-<td>
-
-thread-idle-ratio-min
-</td>  
-<td>
-
-kafka.server:type=share-coordinator-metrics,name=thread-idle-ratio-min
-</td>  
-<td>
-
-The minimum fraction of time the share coordinator thread is idle.
 </td> </tr>  
 <tr>  
 <td>
