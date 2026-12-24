@@ -1972,13 +1972,7 @@ public class WorkerSinkTaskTest {
     }
 
     private void expectConversionAndTransformation(final String topicPrefix, final Headers headers) {
-        when(keyConverter.toConnectData(TOPIC, headers, RAW_KEY)).thenReturn(new SchemaAndValue(KEY_SCHEMA, KEY));
-        when(valueConverter.toConnectData(TOPIC, headers, RAW_VALUE)).thenReturn(new SchemaAndValue(VALUE_SCHEMA, VALUE));
-
-        for (Header header : headers) {
-            when(headerConverter.toConnectHeader(TOPIC, header.key(), header.value())).thenReturn(new SchemaAndValue(VALUE_SCHEMA, new String(header.value())));
-        }
-
+        expectConversion(headers);
         expectTransformation(topicPrefix);
     }
 
