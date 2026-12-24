@@ -1346,6 +1346,20 @@ public class ConsumerGroup extends ModernGroup<ConsumerGroupMember> {
     }
 
     /**
+     * Checks whether all the members are reconciled with the target assignment except the given member.
+     *
+     * @param member The member to remove.
+     * @return A boolean indicating whether all the members are reconciled with the target assignment.
+     */
+    public boolean allMembersReconciledExcept(ConsumerGroupMember member) {
+        int numReconciledMembers = numStableMembersByEpoch.getOrDefault(assignmentEpoch(), 0);
+        if (member.isReconciledTo(assignmentEpoch())) {
+            numReconciledMembers--;
+        }
+        return numReconciledMembers == members().size() - 1;
+    }
+
+    /**
      * Checks whether the member has any unreleased partition.
      *
      * @param member The member to check.
