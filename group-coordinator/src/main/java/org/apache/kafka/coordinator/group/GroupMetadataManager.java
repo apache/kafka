@@ -2363,13 +2363,15 @@ public class GroupMetadataManager {
         }
 
         Map<String, TasksTuple> refinedGroupAssignment = null;
+        Map<String, TasksTuple> targetAssignment = null;
         if (assignmentUpdate == AssignmentUpdate.NONE && group.state() == StreamsGroup.StreamsGroupState.STABLE) {
             // We are not computing a new target assignment later, thus we try to refine the current target assignment
             // into an intermediate assignment (with warm-up tasks) the member should be reconciled towards.
             // No active task needs to stay with its holder: if the intermediate assignment differs from the assigned
             // tasks, it starts a new epoch that every member reconciles to, and otherwise it moves nothing.
-            refinedGroupAssignment = refineAssignment(group, group.members(), group.targetAssignment(), updatedConfiguredTopology, false);
-            if (differsFromAssignedTasks(refinedGroupAssignment, group)) {
+            targetAssignment = group.targetAssignment();
+            refinedGroupAssignment = refineAssignment(group, group.members(), targetAssignment, updatedConfiguredTopology, false);
+            if (differsFromAssignedTasks(refinedGroupAssignment, targetAssignment, group)) {
                 assignmentUpdate = AssignmentUpdate.REFINED;
             }
         }
@@ -2407,31 +2409,41 @@ public class GroupMetadataManager {
             }
         }
 
-        // Apply the unwritten membership change (e.g. a joining member, or the relabelling of a replacing static
-        // member) to the members and the target assignment, so both the assignor and the refiner see a consistent
-        // view. The records are only queued during this heartbeat and not yet replayed into the in-memory group.
-        UpdatedMembersAndTargetAssignmentView<StreamsGroupMember, TasksTuple> updatedMembersAndTargetAssignment =
-            new UpdatedMembersAndTargetAssignmentView<>(
-                group.members(),
-                group.staticMembers(),
-                group.targetAssignment(),
-                m -> m.instanceId().orElse(null)
-            );
-        updatedMembersAndTargetAssignment.addOrUpdateMember(updatedMember.memberId(), updatedMember);
-
         // 4. Update the target assignment if the group epoch is larger than the target assignment epoch or a static member
         // replaces an existing static member.
         // The delta between the existing and the new target assignment is persisted to the partition.
-        UpdateTargetAssignmentResult<Map<String, TasksTuple>> updateTargetAssignmentResult = maybeUpdateStreamsTargetAssignment(
-            group,
-            groupEpoch,
-            updatedMembersAndTargetAssignment,
-            updatedConfiguredTopology,
-            records,
-            Optional.of(returnedStatus),
-            currentAssignmentConfigs,
-            assignmentUpdate == AssignmentUpdate.REFINED
-        );
+        Map<String, StreamsGroupMember> updatedMembers;
+        UpdateTargetAssignmentResult<Map<String, TasksTuple>> updateTargetAssignmentResult;
+        if (group.assignmentEpoch() >= groupEpoch && replaceStaticOldMember == null) {
+            // The assignment is up to date, and the heartbeat changes neither the members as the refiner sees them
+            // (a joining member, or a changed process ID, bumps the group epoch) nor the target assignment (only a
+            // replacing static member relabels one), so the group's members and target assignment are current.
+            updatedMembers = group.members();
+            updateTargetAssignmentResult = new UpdateTargetAssignmentResult<>(group.assignmentEpoch(), group.targetAssignment());
+        } else {
+            // Apply the unwritten membership change (e.g. a joining member, or the relabelling of a replacing static
+            // member) to the members and the target assignment, so both the assignor and the refiner see a consistent
+            // view. The records are only queued during this heartbeat and not yet replayed into the in-memory group.
+            UpdatedMembersAndTargetAssignmentView<StreamsGroupMember, TasksTuple> updatedMembersAndTargetAssignment =
+                new UpdatedMembersAndTargetAssignmentView<>(
+                    group.members(),
+                    group.staticMembers(),
+                    group.targetAssignment(),
+                    m -> m.instanceId().orElse(null)
+                );
+            updatedMembersAndTargetAssignment.addOrUpdateMember(updatedMember.memberId(), updatedMember);
+            updatedMembers = updatedMembersAndTargetAssignment.members();
+            updateTargetAssignmentResult = maybeUpdateStreamsTargetAssignment(
+                group,
+                groupEpoch,
+                updatedMembersAndTargetAssignment,
+                updatedConfiguredTopology,
+                records,
+                Optional.of(returnedStatus),
+                currentAssignmentConfigs,
+                assignmentUpdate == AssignmentUpdate.REFINED
+            );
+        }
 
         // 4b. If we did not already refine above -- ie, we computed a new target assignment, or the group is not
         // yet reconciled (a rebalance is still in progress) -- refine the target assignment into an intermediate
@@ -2456,12 +2468,17 @@ public class GroupMetadataManager {
             refinedGroupAssignment = refinedAssignmentForEpoch(
                 group,
                 updateTargetAssignmentResult.targetAssignmentEpoch(),
-                updatedMembersAndTargetAssignment.members(),
+                updatedMembers,
                 updateTargetAssignmentResult.targetAssignment,
                 updatedConfiguredTopology
             );
         } else {
-            maybeCacheRefinedAssignment(group, updateTargetAssignmentResult.targetAssignmentEpoch(), refinedGroupAssignment);
+            maybeCacheRefinedAssignment(
+                group,
+                updateTargetAssignmentResult.targetAssignmentEpoch(),
+                refinedGroupAssignment,
+                targetAssignment
+            );
         }
         TasksTuple refinedAssignment = refinedGroupAssignment.getOrDefault(memberId, TasksTuple.EMPTY);
 
@@ -5279,14 +5296,16 @@ public class GroupMetadataManager {
             numWarmupReplicas,
             streamsGroupAcceptableRecoveryLag(group.groupId())
         );
-        if (!AssignmentRefiner.preservesActiveTaskCount(targetAssignment, refinedAssignment)) {
+        if (!AssignmentRefiner.preservesMembersAndActiveTasks(targetAssignment, refinedAssignment)) {
             // Reconciling towards an intermediate assignment that lost or duplicated an active task would leave input
-            // partitions unprocessed or processed twice, so fall back to the target assignment. That is the same
-            // assignment the group reconciles towards with warm-up tasks disabled, so no further handling is needed --
-            // beyond that tasks now move without warming up, which the operator should know about.
-            log.error("[GroupId {}] The refined assignment does not hand out as many active tasks as the target " +
-                    "assignment. Reconciling towards the target assignment instead, so tasks that have to move do so " +
-                    "without warming up first. Target assignment: {}, refined assignment: {}.",
+            // partitions unprocessed or processed twice, and a task placed on a member the target assignment does not
+            // have may not be processed at all. So fall back to the target assignment. That is the same assignment the
+            // group reconciles towards with warm-up tasks disabled, so no further handling is needed -- beyond that
+            // tasks now move without warming up, which the operator should know about.
+            log.error("[GroupId {}] The refined assignment does not hold the target assignment's members or does not " +
+                    "hand out the target assignment's active tasks. Reconciling towards the target assignment instead, " +
+                    "so tasks that have to move do so without warming up first. Target assignment: {}, refined " +
+                    "assignment: {}.",
                 group.groupId(), targetAssignment, refinedAssignment);
             return targetAssignment;
         }
@@ -5300,14 +5319,21 @@ public class GroupMetadataManager {
      * {@code -2}, which keeps the group out of {@code STABLE}.
      *
      * @param refinedAssignment The intermediate assignment keyed by member ID.
+     * @param targetAssignment  All members' target assignments, which the intermediate assignment was refined from.
      * @param group             The streams group.
      *
      * @return True if a member's intermediate assignment differs from its assigned tasks.
      */
     private static boolean differsFromAssignedTasks(
         final Map<String, TasksTuple> refinedAssignment,
+        final Map<String, TasksTuple> targetAssignment,
         final StreamsGroup group
     ) {
+        if (refinedAssignment == targetAssignment) {
+            // The refiner returned the target assignment unchanged. The group tracks which members' assigned tasks are
+            // their target assignment, so no member has to be compared.
+            return !group.allMembersOnTargetAssignment();
+        }
         for (final StreamsGroupMember member : group.members().values()) {
             if (!refinedAssignment.getOrDefault(member.memberId(), TasksTuple.EMPTY).sameTasks(member.assignedTasks())) {
                 return true;
@@ -5336,7 +5362,7 @@ public class GroupMetadataManager {
         final Map<String, TasksTuple> targetAssignment,
         final ConfiguredTopology configuredTopology
     ) {
-        final Map<String, TasksTuple> cached = group.refinedAssignment(assignmentEpoch);
+        final Map<String, TasksTuple> cached = group.refinedAssignment(assignmentEpoch, targetAssignment);
         if (cached != null) {
             return cached;
         }
@@ -5346,7 +5372,7 @@ public class GroupMetadataManager {
         // move to another member before then, so every active task stays with the member that holds it.
         final Map<String, TasksTuple> refinedAssignment = refineAssignment(
             group, members, targetAssignment, configuredTopology, group.isAssignmentEpochFromBeforeLoad(assignmentEpoch));
-        maybeCacheRefinedAssignment(group, assignmentEpoch, refinedAssignment);
+        maybeCacheRefinedAssignment(group, assignmentEpoch, refinedAssignment, targetAssignment);
         return refinedAssignment;
     }
 
@@ -5355,19 +5381,26 @@ public class GroupMetadataManager {
      * refinement step do not change while the members reconcile toward it.
      * <p>
      * Nothing is kept for a group that has warm-up tasks disabled: the intermediate assignment is then just the target
-     * assignment, which the caller has anyway, so there is nothing to freeze.
+     * assignment, which the caller has anyway, so there is nothing to freeze. An intermediate assignment that is the
+     * target assignment itself is kept without copying it.
      *
      * @param group              The streams group.
      * @param assignmentEpoch    The assignment epoch the intermediate assignment was derived for.
      * @param refinedAssignment  The intermediate assignment keyed by member ID.
+     * @param targetAssignment   All members' target assignments, which the intermediate assignment was refined from.
      */
     private void maybeCacheRefinedAssignment(
         final StreamsGroup group,
         final int assignmentEpoch,
-        final Map<String, TasksTuple> refinedAssignment
+        final Map<String, TasksTuple> refinedAssignment,
+        final Map<String, TasksTuple> targetAssignment
     ) {
         if (streamsGroupNumWarmupReplicas(group.groupId()) > 0) {
-            group.setRefinedAssignment(assignmentEpoch, refinedAssignment);
+            if (refinedAssignment == targetAssignment) {
+                group.setRefinedAssignmentToTargetAssignment(assignmentEpoch);
+            } else {
+                group.setRefinedAssignment(assignmentEpoch, refinedAssignment);
+            }
         }
     }
 

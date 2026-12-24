@@ -79,7 +79,7 @@ public abstract class Cast<R extends ConnectRecord<R>> implements Transformation
                         }
                         parseFieldTypes(value);
                     },
-                    () -> "list of colon-delimited pairs, e.g. <code>foo:bar,abc:xyz</code>"),
+                    () -> "list of colon-delimited field:type pairs, e.g. <code>foo:int32,bar:string</code>, or a single type, e.g. <code>int64</code>"),
             ConfigDef.Importance.HIGH,
             "List of fields and the type to cast them to of the form field1:type,field2:type to cast fields of "
                     + "Maps or Structs. A single type to cast the entire value. Valid types are int8, int16, int32, "

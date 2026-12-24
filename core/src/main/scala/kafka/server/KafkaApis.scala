@@ -720,7 +720,7 @@ class KafkaApis(val requestChannel: RequestChannel,
             requestHelper.throttle(quotas.request, request, requestThrottleTimeMs)
           }
           // If throttling is required, return an empty response.
-          fetchContext.getThrottledResponse(maxThrottleTimeMs, nodeEndpoints.values.toSeq.asJava)
+          fetchContext.getThrottledResponse(maxThrottleTimeMs, partitions, nodeEndpoints.values.toSeq.asJava)
         } else {
           // Get the actual response. This will update the fetch context.
           val fetchResponse = fetchContext.updateAndGenerateResponseData(partitions, nodeEndpoints.values.toSeq.asJava)
@@ -927,7 +927,8 @@ class KafkaApis(val requestChannel: RequestChannel,
     else if (useTopicId)
       knownTopicNames
     else
-      metadataRequest.topics.asScala.toSet
+      // The topics with neither a topic ID nor a name are ignored.
+      metadataRequest.topics.asScala.filter(_ != null).toSet
 
     val authorizedForDescribeTopics = authHelper.filterByAuthorized(request.context, DESCRIBE, TOPIC,
       topics.asJava, true, !metadataRequest.isAllTopics, (t: String) => t)

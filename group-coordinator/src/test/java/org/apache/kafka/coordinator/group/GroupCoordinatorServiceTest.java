@@ -6045,7 +6045,7 @@ public class GroupCoordinatorServiceTest {
         private final GroupConfigManager configManager = createConfigManager();
         private GroupCoordinatorConfig config;
         private CoordinatorRuntime<GroupCoordinatorShard, CoordinatorRecord> runtime;
-        private GroupCoordinatorMetrics metrics = new GroupCoordinatorMetrics();
+        private GroupCoordinatorMetrics metrics = mock(GroupCoordinatorMetrics.class);
         private Persister persister = new NoOpStatePersister();
         private MetadataImage metadataImage = null;
         private PartitionMetadataClient partitionMetadataClient = null;
