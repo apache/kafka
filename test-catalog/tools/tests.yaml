@@ -247,6 +247,7 @@ org.apache.kafka.tools.DeleteRecordsCommandTest:
 - testExecuteDuplicatePartitionsWithoutCluster
 - testExecutePartitionErrorWithMockAdmin
 - testExecuteSuccessOutputWithMockAdmin
+- testExitCode
 - testOffsetFileNotExists
 - testParse
 - testParseInvalidJsonThrows
