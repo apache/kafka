@@ -1192,6 +1192,172 @@ public class RecordAccumulatorTest {
 
     @ParameterizedTest
     @MethodSource("allocationStrategies")
+    public void testRetriedBatchBehindFirstInFlightSequenceDoesNotStarveOtherPartitions(String allocationStrategy) throws Exception {
+        int batchSize = 1025;
+        int deliveryTimeoutMs = 3200;
+        int lingerMs = 10;
+        long totalSize = 10 * batchSize;
+        long retryBackoffMs = 100L;
+
+        TransactionManager transactionManager = Mockito.mock(TransactionManager.class);
+        RecordAccumulator accumulator = createTestRecordAccumulator(allocationStrategy, transactionManager,
+            deliveryTimeoutMs, batchSize, totalSize, Compression.NONE, lingerMs);
+
+        ProducerIdAndEpoch producerIdAndEpoch = new ProducerIdAndEpoch(12345L, (short) 5);
+        Mockito.when(transactionManager.producerIdAndEpoch()).thenReturn(producerIdAndEpoch);
+        Mockito.when(transactionManager.isSendToPartitionAllowed(Mockito.any())).thenReturn(true);
+        Mockito.when(transactionManager.firstInFlightSequence(Mockito.any())).thenReturn(RecordBatch.NO_SEQUENCE);
+        Mockito.when(transactionManager.sequenceNumber(tp1)).thenReturn(1);
+
+        // tp1's first batch is a retry with sequence 1 while an earlier batch with sequence 0 is still in flight.
+        accumulator.append(topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null, maxBlockTimeMs,
+            time.milliseconds(), cluster);
+        time.sleep(lingerMs + 1);
+        Map<Integer, List<ProducerBatch>> drained = accumulator.drain(metadataCache, Set.of(node1),
+            Integer.MAX_VALUE, time.milliseconds());
+        ProducerBatch retry = drained.get(node1.id()).get(0);
+        Mockito.when(transactionManager.hasInflightBatches(tp1)).thenReturn(true);
+        Mockito.when(transactionManager.firstInFlightSequence(tp1)).thenReturn(0);
+        accumulator.reenqueue(retry, time.milliseconds());
+        time.sleep(2 * retryBackoffMs);
+
+        assertHeldBackPartitionDoesNotStarveOtherPartitions(accumulator, lingerMs);
+    }
+
+    @ParameterizedTest
+    @MethodSource("allocationStrategies")
+    public void testPartitionWithUnresolvedSequenceIsNotReady(String allocationStrategy) throws Exception {
+        TransactionManager transactionManager = mockTransactionManagerAllowingDrain();
+        Mockito.when(transactionManager.hasUnresolvedSequence(tp1)).thenReturn(true);
+        RecordAccumulator accumulator = createTestRecordAccumulator(allocationStrategy, transactionManager,
+            3200, 1025, 10 * 1025, Compression.NONE, 10);
+        assertHeldBackPartitionIsNotReady(accumulator, 10);
+
+        Mockito.when(transactionManager.hasUnresolvedSequence(tp1)).thenReturn(false);
+        assertReleasedPartitionIsDrained(accumulator);
+    }
+
+    @ParameterizedTest
+    @MethodSource("allocationStrategies")
+    public void testPartitionWithInFlightBatchesOfStaleProducerEpochIsNotReady(String allocationStrategy) throws Exception {
+        TransactionManager transactionManager = mockTransactionManagerAllowingDrain();
+        Mockito.when(transactionManager.hasInflightBatches(tp1)).thenReturn(true);
+        Mockito.when(transactionManager.hasStaleProducerIdAndEpoch(tp1)).thenReturn(true);
+        RecordAccumulator accumulator = createTestRecordAccumulator(allocationStrategy, transactionManager,
+            3200, 1025, 10 * 1025, Compression.NONE, 10);
+        assertHeldBackPartitionIsNotReady(accumulator, 10);
+
+        Mockito.when(transactionManager.hasInflightBatches(tp1)).thenReturn(false);
+        assertReleasedPartitionIsDrained(accumulator);
+    }
+
+    @ParameterizedTest
+    @MethodSource("allocationStrategies")
+    public void testPartitionNotAllowedToSendIsNotReady(String allocationStrategy) throws Exception {
+        TransactionManager transactionManager = mockTransactionManagerAllowingDrain();
+        Mockito.when(transactionManager.isSendToPartitionAllowed(tp1)).thenReturn(false);
+        RecordAccumulator accumulator = createTestRecordAccumulator(allocationStrategy, transactionManager,
+            3200, 1025, 10 * 1025, Compression.NONE, 10);
+        assertHeldBackPartitionIsNotReady(accumulator, 10);
+
+        Mockito.when(transactionManager.isSendToPartitionAllowed(tp1)).thenReturn(true);
+        assertReleasedPartitionIsDrained(accumulator);
+    }
+
+    @ParameterizedTest
+    @MethodSource("allocationStrategies")
+    public void testPartitionIsNotReadyWithoutValidProducerId(String allocationStrategy) throws Exception {
+        int batchSize = 1025;
+        int deliveryTimeoutMs = 3200;
+        int lingerMs = 10;
+        long totalSize = 10 * batchSize;
+        long retryBackoffMs = 100L;
+
+        TransactionManager transactionManager = Mockito.mock(TransactionManager.class);
+        RecordAccumulator accumulator = createTestRecordAccumulator(allocationStrategy, transactionManager,
+            deliveryTimeoutMs, batchSize, totalSize, Compression.NONE, lingerMs);
+
+        Mockito.when(transactionManager.producerIdAndEpoch()).thenReturn(ProducerIdAndEpoch.NONE);
+        Mockito.when(transactionManager.isSendToPartitionAllowed(Mockito.any())).thenReturn(true);
+        Mockito.when(transactionManager.firstInFlightSequence(Mockito.any())).thenReturn(RecordBatch.NO_SEQUENCE);
+
+        accumulator.append(topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null, maxBlockTimeMs,
+            time.milliseconds(), cluster);
+        time.sleep(lingerMs + 1);
+
+        // Nothing can be drained before the producer id is known, so no leader is reported as ready.
+        RecordAccumulator.ReadyCheckResult result = accumulator.ready(metadataCache, time.milliseconds());
+        assertEquals(Set.of(), result.readyNodes);
+        assertEquals(retryBackoffMs, result.nextReadyCheckDelayMs);
+
+        Mockito.when(transactionManager.producerIdAndEpoch()).thenReturn(new ProducerIdAndEpoch(12345L, (short) 5));
+        result = accumulator.ready(metadataCache, time.milliseconds());
+        assertEquals(Set.of(node1), result.readyNodes);
+    }
+
+    private TransactionManager mockTransactionManagerAllowingDrain() {
+        TransactionManager transactionManager = Mockito.mock(TransactionManager.class);
+        Mockito.when(transactionManager.producerIdAndEpoch()).thenReturn(new ProducerIdAndEpoch(12345L, (short) 5));
+        Mockito.when(transactionManager.isSendToPartitionAllowed(Mockito.any())).thenReturn(true);
+        Mockito.when(transactionManager.firstInFlightSequence(Mockito.any())).thenReturn(RecordBatch.NO_SEQUENCE);
+        return transactionManager;
+    }
+
+    /**
+     * Appends a batch for tp1, which drain() is expected to hold back, and verifies that tp1 does not make its
+     * leader ready and that tp2 (same leader) is still drained.
+     */
+    private void assertHeldBackPartitionIsNotReady(RecordAccumulator accumulator, int lingerMs) throws Exception {
+        long retryBackoffMs = 100L;
+        accumulator.append(topic, partition1, 0L, key, value, Record.EMPTY_HEADERS, null, maxBlockTimeMs,
+            time.milliseconds(), cluster);
+        time.sleep(lingerMs + 1);
+
+        // The batch has lingered long enough, but drain() would not take it. Its leader must not be reported as
+        // ready, otherwise the sender would loop without sending anything. The partition is checked again after
+        // a back-off instead.
+        RecordAccumulator.ReadyCheckResult result = accumulator.ready(metadataCache, time.milliseconds());
+        assertEquals(Set.of(), result.readyNodes);
+        assertEquals(retryBackoffMs, result.nextReadyCheckDelayMs);
+
+        assertHeldBackPartitionDoesNotStarveOtherPartitions(accumulator, lingerMs);
+    }
+
+    /**
+     * Expects tp1 to be the only partition with data and no longer held back.
+     */
+    private void assertReleasedPartitionIsDrained(RecordAccumulator accumulator) {
+        RecordAccumulator.ReadyCheckResult result = accumulator.ready(metadataCache, time.milliseconds());
+        assertEquals(Set.of(node1), result.readyNodes);
+        Map<Integer, List<ProducerBatch>> drained = accumulator.drain(metadataCache, result.readyNodes,
+            Integer.MAX_VALUE, time.milliseconds());
+        assertEquals(1, drained.get(node1.id()).size());
+        assertEquals(tp1, drained.get(node1.id()).get(0).topicPartition);
+        assertFalse(accumulator.hasUndrained());
+    }
+
+    /**
+     * Expects tp1 to be held back by drain(). tp2 has the same leader and must still be drained, however often
+     * drain() is called and wherever it starts.
+     */
+    private void assertHeldBackPartitionDoesNotStarveOtherPartitions(RecordAccumulator accumulator, int lingerMs) throws Exception {
+        for (int i = 0; i < 3; i++) {
+            accumulator.append(topic, partition2, 0L, key, value, Record.EMPTY_HEADERS, null, maxBlockTimeMs,
+                time.milliseconds(), cluster);
+            time.sleep(lingerMs + 1);
+
+            RecordAccumulator.ReadyCheckResult result = accumulator.ready(metadataCache, time.milliseconds());
+            assertEquals(Set.of(node1), result.readyNodes);
+            Map<Integer, List<ProducerBatch>> drained = accumulator.drain(metadataCache, result.readyNodes,
+                Integer.MAX_VALUE, time.milliseconds());
+            assertEquals(1, drained.get(node1.id()).size());
+            assertEquals(tp2, drained.get(node1.id()).get(0).topicPartition);
+        }
+        assertNotNull(accumulator.getDeque(tp1).peekFirst());
+    }
+
+    @ParameterizedTest
+    @MethodSource("allocationStrategies")
     public void testSplitAndReenqueue(String allocationStrategy) throws ExecutionException, InterruptedException {
         long now = time.milliseconds();
         RecordAccumulator accum = createTestRecordAccumulator(allocationStrategy, 1024, 10 * 1024, Compression.gzip().build(), 10);
