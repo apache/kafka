@@ -44,6 +44,7 @@ import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.server.common.OffsetAndEpoch;
 import org.apache.kafka.server.common.StopPartition;
 import org.apache.kafka.server.log.remote.TopicPartitionLog;
+import org.apache.kafka.server.log.remote.metadata.storage.ClassLoaderAwareRemoteLogMetadataManager;
 import org.apache.kafka.server.log.remote.quota.RLMQuotaManager;
 import org.apache.kafka.server.log.remote.quota.RLMQuotaManagerConfig;
 import org.apache.kafka.server.log.remote.storage.RemoteLogSegmentMetadata.CustomMetadata;
@@ -141,6 +142,7 @@ import static org.apache.kafka.server.log.remote.storage.RemoteStorageMetrics.RE
 import static org.apache.kafka.server.util.ServerTestUtils.clearYammerMetrics;
 import static org.apache.kafka.server.util.ServerTestUtils.yammerMetricValue;
 import static org.apache.kafka.test.TestUtils.tempFile;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -4524,6 +4526,45 @@ public class RemoteLogManagerTest {
 
             assertTrue(((MonitorableNoOpRemoteStorageManager) remoteLogManager.storageManager()).pluginMetrics);
             assertTrue(((MonitorableNoOpRemoteLogMetadataManager) remoteLogManager.remoteLogMetadataManager()).pluginMetrics);
+        }
+    }
+
+    @Test
+    public void testMonitorableRemoteLogStorageManagerWithClassPath() throws Exception {
+        // The directory is empty, so the plugin classes are still loaded through the parent class loader
+        String classPath = TestUtils.tempDirectory().getAbsolutePath();
+        Properties props = new Properties();
+        appendRLMConfig(props);
+        props.put(RemoteLogManagerConfig.REMOTE_STORAGE_MANAGER_CLASS_NAME_PROP, MonitorableNoOpRemoteStorageManager.class.getName());
+        props.put(RemoteLogManagerConfig.REMOTE_STORAGE_MANAGER_CLASS_PATH_PROP, classPath);
+        props.put(RemoteLogManagerConfig.REMOTE_LOG_METADATA_MANAGER_CLASS_NAME_PROP, MonitorableNoOpRemoteLogMetadataManager.class.getName());
+        props.put(RemoteLogManagerConfig.REMOTE_LOG_METADATA_MANAGER_CLASS_PATH_PROP, classPath);
+        config = configs(props);
+
+        try (RemoteLogManager remoteLogManager = new RemoteLogManager(
+                config,
+                brokerId,
+                logDir,
+                clusterId,
+                time,
+                tp -> Optional.of(mockLog),
+                (topicPartition, offset) -> {
+                },
+                brokerTopicStats,
+                metrics,
+                endPoint)) {
+            ClassLoaderAwareRemoteStorageManager rsmWrapper =
+                    assertInstanceOf(ClassLoaderAwareRemoteStorageManager.class, remoteLogManager.storageManager());
+            ClassLoaderAwareRemoteLogMetadataManager rlmmWrapper =
+                    assertInstanceOf(ClassLoaderAwareRemoteLogMetadataManager.class, remoteLogManager.remoteLogMetadataManager());
+            MonitorableNoOpRemoteStorageManager rsm =
+                    assertInstanceOf(MonitorableNoOpRemoteStorageManager.class, rsmWrapper.delegate());
+            MonitorableNoOpRemoteLogMetadataManager rlmm = assertInstanceOf(MonitorableNoOpRemoteLogMetadataManager.class,
+                    TestUtils.fieldValue(rlmmWrapper, ClassLoaderAwareRemoteLogMetadataManager.class, "delegate"));
+
+            assertAll(
+                    () -> assertTrue(rsm.pluginMetrics, "RemoteStorageManager did not receive PluginMetrics"),
+                    () -> assertTrue(rlmm.pluginMetrics, "RemoteLogMetadataManager did not receive PluginMetrics"));
         }
     }
 
