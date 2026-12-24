@@ -18,13 +18,13 @@
 package kafka.server.metadata
 
 import java.util.Properties
-import kafka.server.ConfigAdminManager.toLoggableProps
 import kafka.server.{ConfigHandler, KafkaConfig}
 import kafka.utils.Logging
 import org.apache.kafka.common.config.ConfigResource
 import org.apache.kafka.common.config.ConfigResource.Type.{BROKER, CLIENT_METRICS, GROUP, TOPIC}
 import org.apache.kafka.image.loader.LoaderManifest
 import org.apache.kafka.image.{MetadataDelta, MetadataImage}
+import org.apache.kafka.server.config.ConfigAdminManager.toLoggableProps
 import org.apache.kafka.server.fault.FaultHandler
 
 
@@ -62,11 +62,11 @@ class DynamicConfigPublisher(
                 try {
                   // Apply changes to a topic's dynamic configuration.
                   info(s"Updating topic ${resource.name()} with new configuration : " +
-                    toLoggableProps(resource, props).mkString(","))
+                    toLoggableProps(resource, props))
                   topicConfigHandler.processConfigChanges(resource.name(), props)
                 } catch {
                   case t: Throwable => faultHandler.handleFault("Error updating topic " +
-                    s"${resource.name()} with new configuration: ${toLoggableProps(resource, props).mkString(",")} " +
+                    s"${resource.name()} with new configuration: ${toLoggableProps(resource, props)} " +
                     s"in $deltaName", t)
                 }
               )
@@ -77,18 +77,18 @@ class DynamicConfigPublisher(
                     // Apply changes to "cluster configs" (also known as default BROKER configs).
                     // These are stored in KRaft with an empty name field.
                     info("Updating cluster configuration : " +
-                      toLoggableProps(resource, props).mkString(","))
+                      toLoggableProps(resource, props))
                     nodeConfigHandler.processConfigChanges(resource.name(), props)
                   } catch {
                     case t: Throwable => faultHandler.handleFault("Error updating " +
-                      s"cluster with new configuration: ${toLoggableProps(resource, props).mkString(",")} " +
+                      s"cluster with new configuration: ${toLoggableProps(resource, props)} " +
                       s"in $deltaName", t)
                   }
                 } else if (resource.name() == conf.nodeId.toString) {
                   try {
                     // Apply changes to this node's dynamic configuration.
                     info(s"Updating node ${conf.nodeId} with new configuration : " +
-                      toLoggableProps(resource, props).mkString(","))
+                      toLoggableProps(resource, props))
                     nodeConfigHandler.processConfigChanges(resource.name(), props)
                     // When applying a per node config (not a cluster config), we also
                     // reload any associated file. For example, if the ssl.keystore is still
@@ -97,7 +97,7 @@ class DynamicConfigPublisher(
                     reloadUpdatedFilesWithoutConfigChange(props)
                   } catch {
                     case t: Throwable => faultHandler.handleFault("Error updating " +
-                      s"node with new configuration: ${toLoggableProps(resource, props).mkString(",")} " +
+                      s"node with new configuration: ${toLoggableProps(resource, props)} " +
                       s"in $deltaName", t)
                   }
                 }
@@ -107,11 +107,11 @@ class DynamicConfigPublisher(
               dynamicConfigHandlers.get(CLIENT_METRICS).foreach(metricsConfigHandler =>
                 try {
                   info(s"Updating client metrics ${resource.name()} with new configuration : " +
-                    toLoggableProps(resource, props).mkString(","))
+                    toLoggableProps(resource, props))
                   metricsConfigHandler.processConfigChanges(resource.name(), props)
                 } catch {
                   case t: Throwable => faultHandler.handleFault("Error updating client metrics" +
-                    s"${resource.name()} with new configuration: ${toLoggableProps(resource, props).mkString(",")} " +
+                    s"${resource.name()} with new configuration: ${toLoggableProps(resource, props)} " +
                     s"in $deltaName", t)
                 })
             case GROUP =>
@@ -119,11 +119,11 @@ class DynamicConfigPublisher(
               dynamicConfigHandlers.get(GROUP).foreach(groupConfigHandler =>
                 try {
                   info(s"Updating group ${resource.name()} with new configuration : " +
-                    toLoggableProps(resource, props).mkString(","))
+                    toLoggableProps(resource, props))
                   groupConfigHandler.processConfigChanges(resource.name(), props)
                 } catch {
                   case t: Throwable => faultHandler.handleFault("Error updating group " +
-                    s"${resource.name()} with new configuration: ${toLoggableProps(resource, props).mkString(",")} " +
+                    s"${resource.name()} with new configuration: ${toLoggableProps(resource, props)} " +
                     s"in $deltaName", t)
                 })
             case _ => // nothing to do
