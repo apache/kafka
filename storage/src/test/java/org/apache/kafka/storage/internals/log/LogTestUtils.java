@@ -571,9 +571,9 @@ public class LogTestUtils {
             LogManager spyLogManager = Mockito.spy(logManager);
             Mockito.doAnswer(answer -> {
                 TopicPartition topicPartition = answer.getArgument(0, TopicPartition.class);
-                Optional<Uuid> topicId = answer.getArgument(3, Optional.class);
+                Optional<Uuid> topicId = answer.getArgument(3);
                 return logFn.get().apply(topicPartition, topicId);
-            }).when(spyLogManager).getOrCreateLog(any(TopicPartition.class), anyBoolean(), anyBoolean(), any(Optional.class), any(Optional.class));
+            }).when(spyLogManager).getOrCreateLog(any(TopicPartition.class), anyBoolean(), anyBoolean(), any(), any());
             return spyLogManager;
         } else {
             return logManager;
