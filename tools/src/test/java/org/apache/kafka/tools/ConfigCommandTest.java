@@ -1004,6 +1004,7 @@ public class ConfigCommandTest {
                 Collection<AlterConfigOp> config = entry.getValue();
                 assertEquals(ConfigResource.Type.BROKER, res.type());
                 assertEquals(resourceName, res.name());
+                config.forEach(e -> assertEquals(AlterConfigOp.OpType.SET, e.opType()));
                 config.forEach(e -> brokerConfigs.put(e.configEntry().name(), e.configEntry().value()));
                 return alterResult;
             }
@@ -1090,6 +1091,7 @@ public class ConfigCommandTest {
                 ConfigResource res = entry.getKey();
                 Collection<AlterConfigOp> alterConfigOps = entry.getValue();
                 assertEquals(ConfigResource.Type.BROKER_LOGGER, res.type());
+                assertEquals(resourceName, res.name());
                 assertEquals(3, alterConfigOps.size());
 
                 List<AlterConfigOp> expectedConfigOps = List.of(
@@ -1159,6 +1161,10 @@ public class ConfigCommandTest {
         MockAdminClient mockAdminClient = new MockAdminClient(List.of(node), node) {
             @Override
             public synchronized AlterConfigsResult incrementalAlterConfigs(Map<ConfigResource, Collection<AlterConfigOp>> configs, AlterConfigsOptions options) {
+                assertEquals(Map.of(new ConfigResource(ConfigResource.Type.TOPIC, resourceName), List.of(
+                    new AlterConfigOp(new ConfigEntry("missing_config1", ""), AlterConfigOp.OpType.DELETE),
+                    new AlterConfigOp(new ConfigEntry("missing_config2", ""), AlterConfigOp.OpType.DELETE)
+                )), configs);
                 return alterResult;
             }
         };
