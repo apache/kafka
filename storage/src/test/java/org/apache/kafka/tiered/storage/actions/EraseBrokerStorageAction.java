@@ -27,24 +27,20 @@ public final class EraseBrokerStorageAction implements TieredStorageTestAction {
 
     private final int brokerId;
     private final FilenameFilter filenameFilter;
-    private final boolean isStopped;
 
     public EraseBrokerStorageAction(int brokerId,
-                                    FilenameFilter filenameFilter,
-                                    boolean isStopped) {
+                                    FilenameFilter filenameFilter) {
         this.brokerId = brokerId;
         this.filenameFilter = filenameFilter;
-        this.isStopped = isStopped;
     }
 
     @Override
     public void doExecute(TieredStorageTestContext context) throws IOException {
-        context.eraseBrokerStorage(brokerId, filenameFilter, isStopped);
+        context.eraseBrokerStorage(brokerId, filenameFilter);
     }
 
     @Override
     public void describe(PrintStream output) {
-        output.println("erase-broker-storage: " + brokerId + ", isStopped: " + isStopped +
-                ", filenameFilter: " + filenameFilter);
+        output.println("erase-broker-storage: " + brokerId + ", filenameFilter: " + filenameFilter);
     }
 }
