@@ -342,6 +342,22 @@ public class DumpLogSegmentsTest {
     }
 
     @Test
+    public void testDumpTimeIndexReadsOnlyUpToMatchingBatch() throws Exception {
+        log = createTestLog();
+        addSimpleRecords(log, new ArrayList<>());
+        // Zeros are not a valid batch, so reading past the last indexed batch fails.
+        try (FileOutputStream out = new FileOutputStream(logFilePath, true)) {
+            out.write(new byte[1024]);
+        }
+
+        DumpLogSegments.TimeIndexDumpErrors errors = new DumpLogSegments.TimeIndexDumpErrors();
+        DumpLogSegments.dumpTimeIndex(new File(timeIndexFilePath), false, true, errors);
+        assertEquals(Map.of(), errors.misMatchesForTimeIndexFilesMap);
+        assertEquals(Map.of(), errors.outOfOrderTimestamp);
+        assertEquals(Map.of(), errors.shallowOffsetNotFound);
+    }
+
+    @Test
     public void testIndexSanityCheck() throws Exception {
         log = createTestLog();
         addSimpleRecords(log, new ArrayList<>());
