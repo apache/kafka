@@ -18,24 +18,19 @@ package org.apache.kafka.message;
 
 import java.io.BufferedWriter;
 import java.io.IOException;
-import java.util.Locale;
-import java.util.Map;
 import java.util.TreeMap;
 
 public final class GeneratedRequestConvertToJsonGenerator implements TypeClassGenerator {
     private final HeaderGenerator headerGenerator;
     private final CodeBuffer buffer;
-    private final TreeMap<Short, ApiData> apis;
-
-    private static final class ApiData {
-        MessageSpec requestSpec;
-        MessageSpec responseSpec;
-    }
+    private final TreeMap<Short, MessageSpec> requests;
+    private final TreeMap<Short, MessageSpec> responses;
 
     public GeneratedRequestConvertToJsonGenerator(String packageName) {
         this.headerGenerator = new HeaderGenerator(packageName);
-        this.apis = new TreeMap<>();
         this.buffer = new CodeBuffer();
+        this.requests = new TreeMap<>();
+        this.responses = new TreeMap<>();
     }
 
     @Override
@@ -46,132 +41,67 @@ public final class GeneratedRequestConvertToJsonGenerator implements TypeClassGe
     @Override
     public void registerMessageType(MessageSpec spec) {
         switch (spec.type()) {
-            case REQUEST: {
-                short apiKey = spec.apiKey().get();
-                ApiData data = apis.computeIfAbsent(apiKey, __ -> new ApiData());
-                if (data.requestSpec != null) {
-                    throw new RuntimeException(
-                            "Found more than one request with API key " + apiKey);
-                }
-                data.requestSpec = spec;
+            case REQUEST:
+                register(requests, spec);
                 break;
-
-            }
-            case RESPONSE: {
-                short apiKey = spec.apiKey().get();
-                ApiData data = apis.computeIfAbsent(apiKey, __ -> new ApiData());
-                if (data.responseSpec != null) {
-                    throw new RuntimeException(
-                            "Found more than one response with API key " + apiKey);
-                }
-                data.responseSpec = spec;
+            case RESPONSE:
+                register(responses, spec);
                 break;
-            }
             default:
                 break;
         }
     }
 
+    private static void register(TreeMap<Short, MessageSpec> specs, MessageSpec spec) {
+        short apiKey = spec.apiKey().get();
+        MessageSpec prevSpec = specs.put(apiKey, spec);
+        if (prevSpec != null) {
+            throw new RuntimeException("Found more than one message with API key " + apiKey +
+                ": " + prevSpec.name() + " and " + spec.name());
+        }
+    }
+
     @Override
     public void generateAndWrite(BufferedWriter writer) throws IOException {
-        generate();
-        write(writer);
-    }
-
-    private void generate() {
-        buffer.printf("public class GeneratedRequestConvertToJson {%n%n");
-        buffer.incrementIndent();
-
-        generateRequestNodeMethod();
-        buffer.printf("%n");
-        generateResponseNodeMethod();
-
-        buffer.decrementIndent();
-        buffer.printf("}%n");
-
-        addStandardImports();
-        headerGenerator.generate();
-    }
-
-    private void addStandardImports() {
         headerGenerator.addImport(MessageGenerator.JSON_NODE_CLASS);
-        headerGenerator.addImport("org.apache.kafka.common.requests.AbstractRequest");
-        headerGenerator.addImport("org.apache.kafka.common.requests.AbstractResponse");
-    }
+        headerGenerator.addImport(MessageGenerator.API_MESSAGE_CLASS);
 
-    private void generateRequestNodeMethod() {
-        buffer.printf("public static JsonNode request(AbstractRequest request) {%n");
+        buffer.printf("public class GeneratedRequestConvertToJson {%n");
         buffer.incrementIndent();
-        buffer.printf("return switch (request.apiKey()) {%n");
-        buffer.incrementIndent();
-        for (Map.Entry<Short, ApiData> entry : apis.entrySet()) {
-            ApiData data = entry.getValue();
-            MessageSpec spec = data.requestSpec;
-            if (spec == null || !spec.hasValidVersion()) {
-                continue;
-            }
-            String name = MessageGenerator.stripSuffix(spec.name(), MessageGenerator.REQUEST_SUFFIX);
-            String dataClass = spec.dataClassName();
-            String converterClass = dataClass + "JsonConverter";
-            String upperSnake = MessageGenerator.toSnakeCase(name).toUpperCase(Locale.ROOT);
-
-            headerGenerator.addImport(String.format("org.apache.kafka.common.message.%s", dataClass));
-            headerGenerator.addImport(String.format("org.apache.kafka.common.message.%s", converterClass));
-
-            buffer.printf("case %s ->%n", upperSnake);
-            buffer.incrementIndent();
-            buffer.printf("%s.write((%s) request.data(), request.version(), false);%n", converterClass, dataClass);
-            buffer.decrementIndent();
-        }
-        buffer.printf("default ->%n");
-        buffer.incrementIndent();
-        buffer.printf("throw new IllegalStateException(\"ApiKey \" + request.apiKey() + \" is not currently handled in `request`, the \" +%n");
-        buffer.printf("    \"code should be updated to do so.\");%n");
-        buffer.decrementIndent();
-        buffer.decrementIndent();
-        buffer.printf("};%n");
+        generateMethod("request", requests);
+        buffer.printf("%n");
+        generateMethod("response", responses);
         buffer.decrementIndent();
         buffer.printf("}%n");
-    }
+        headerGenerator.generate();
 
-    private void generateResponseNodeMethod() {
-        buffer.printf("public static JsonNode response(AbstractResponse response, short version) {%n");
-        buffer.incrementIndent();
-        buffer.printf("return switch (response.apiKey()) {%n");
-        buffer.incrementIndent();
-        for (Map.Entry<Short, ApiData> entry : apis.entrySet()) {
-            ApiData data = entry.getValue();
-            MessageSpec spec = data.responseSpec;
-            if (spec == null || !spec.hasValidVersion()) {
-                continue;
-            }
-
-            String name = MessageGenerator.stripSuffix(spec.name(), MessageGenerator.RESPONSE_SUFFIX);
-            String dataClass = spec.dataClassName();
-            String converterClass = dataClass + "JsonConverter";
-            String upperSnake = MessageGenerator.toSnakeCase(name).toUpperCase(Locale.ROOT);
-
-            headerGenerator.addImport(String.format("org.apache.kafka.common.message.%s", dataClass));
-            headerGenerator.addImport(String.format("org.apache.kafka.common.message.%s", converterClass));
-
-            buffer.printf("case %s ->%n", upperSnake);
-            buffer.incrementIndent();
-            buffer.printf("%s.write((%s) response.data(), version, false);%n", converterClass, dataClass);
-            buffer.decrementIndent();
-        }
-        buffer.printf("default ->%n");
-        buffer.incrementIndent();
-        buffer.printf("throw new IllegalStateException(\"ApiKey \" + response.apiKey() + \" is not currently handled in `response`, the \" +%n");
-        buffer.printf("    \"code should be updated to do so.\");%n");
-        buffer.decrementIndent();
-        buffer.decrementIndent();
-        buffer.printf("};%n");
-        buffer.decrementIndent();
-        buffer.printf("}%n");
-    }
-
-    private void write(BufferedWriter writer) throws IOException {
         headerGenerator.buffer().write(writer);
         buffer.write(writer);
+    }
+
+    private void generateMethod(String name, TreeMap<Short, MessageSpec> specs) {
+        buffer.printf("public static JsonNode %s(ApiMessage %s, short version) {%n", name, name);
+        buffer.incrementIndent();
+        buffer.printf("switch (%s.apiKey()) {%n", name);
+        buffer.incrementIndent();
+        for (var entry : specs.entrySet()) {
+            if (!entry.getValue().hasValidVersion()) {
+                continue;
+            }
+            String dataClass = entry.getValue().dataClassName();
+            buffer.printf("case %d:%n", entry.getKey());
+            buffer.incrementIndent();
+            buffer.printf("return %sJsonConverter.write((%s) %s, version, false);%n", dataClass, dataClass, name);
+            buffer.decrementIndent();
+        }
+        buffer.printf("default:%n");
+        buffer.incrementIndent();
+        buffer.printf("throw new IllegalStateException(\"ApiKey \" + %s.apiKey() + \" is not currently handled in `%s`, the \" +%n", name, name);
+        buffer.printf("    \"code should be updated to do so.\");%n");
+        buffer.decrementIndent();
+        buffer.decrementIndent();
+        buffer.printf("}%n");
+        buffer.decrementIndent();
+        buffer.printf("}%n");
     }
 }

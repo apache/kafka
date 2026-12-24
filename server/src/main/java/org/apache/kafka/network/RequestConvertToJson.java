@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.network;
 
+import org.apache.kafka.common.message.GeneratedRequestConvertToJson;
 import org.apache.kafka.common.message.RequestHeaderDataJsonConverter;
 import org.apache.kafka.common.network.ClientInformation;
 import org.apache.kafka.common.requests.AbstractRequest;
@@ -37,11 +38,11 @@ import java.util.Optional;
 public class RequestConvertToJson {
 
     public static JsonNode request(AbstractRequest request) {
-        return GeneratedRequestConvertToJson.request(request);
+        return GeneratedRequestConvertToJson.request(request.data(), request.version());
     }
 
     public static JsonNode response(AbstractResponse response, short version) {
-        return GeneratedRequestConvertToJson.response(response, version);
+        return GeneratedRequestConvertToJson.response(response.data(), version);
     }
 
     public static JsonNode requestHeaderNode(RequestHeader header) {
