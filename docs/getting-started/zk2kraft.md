@@ -181,7 +181,6 @@ Prior to version 4.3, dynamic configuration updates were not supported unless a 
     * `kafka.controller:type=ControllerChannelManager,name=QueueSize`
     * `kafka.controller:type=ControllerChannelManager,name=RequestRateAndQueueTimeMs`
     * `kafka.controller:type=ControllerEventManager,name=EventQueueSize`
-    * `kafka.controller:type=ControllerEventManager,name=EventQueueTimeMs`
     * `kafka.controller:type=ControllerStats,name=AutoLeaderBalanceRateAndTimeMs`
     * `kafka.controller:type=ControllerStats,name=ControlledShutdownRateAndTimeMs`
     * `kafka.controller:type=ControllerStats,name=ControllerChangeRateAndTimeMs`
@@ -200,17 +199,9 @@ Prior to version 4.3, dynamic configuration updates were not supported unless a 
     * `kafka.controller:type=KafkaController,name=TopicsIneligibleToDeleteCount`
     * `kafka.controller:type=ControllerStats,name=TopicUncleanLeaderElectionEnableRateAndTimeMs`
     * `kafka.controller:type=ControllerStats,name=UncleanLeaderElectionEnableRateAndTimeMs`
-    * `kafka.controller:type=ControllerStats,name=UncleanLeaderElectionsPerSec`
     * `kafka.controller:type=ControllerStats,name=UpdateFeaturesRateAndTimeMs`
     * `kafka.controller:type=ControllerStats,name=UpdateMetadataResponseReceivedRateAndTimeMs`
-    * `kafka.controller:type=KafkaController,name=ActiveBrokerCount`
-    * `kafka.controller:type=KafkaController,name=ActiveControllerCount`
     * `kafka.controller:type=KafkaController,name=ControllerState`
-    * `kafka.controller:type=KafkaController,name=FencedBrokerCount`
-    * `kafka.controller:type=KafkaController,name=GlobalPartitionCount`
-    * `kafka.controller:type=KafkaController,name=GlobalTopicCount`
-    * `kafka.controller:type=KafkaController,name=OfflinePartitionsCount`
-    * `kafka.controller:type=KafkaController,name=PreferredReplicaImbalanceCount`
     * `kafka.controller:type=KafkaController,name=ReplicasIneligibleToDeleteCount`
     * `kafka.controller:type=KafkaController,name=ReplicasToDeleteCount`
     * `kafka.controller:type=KafkaController,name=TopicsToDeleteCount`
