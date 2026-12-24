@@ -296,6 +296,7 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
@@ -405,6 +406,11 @@ public class KafkaAdminClient extends AdminClient {
      * and force the RPC thread to exit. If the admin client is not closing, this will be 0.
      */
     private final AtomicLong hardShutdownTimeMs = new AtomicLong(INVALID_SHUTDOWN_TIME);
+
+    /**
+     * Set by the first thread to close metrics, and with them the metrics reporters, so that they are closed once.
+     */
+    private final AtomicBoolean metricsClosed = new AtomicBoolean();
 
     /**
      * A factory which creates TimeoutProcessors for the RPC thread.
@@ -744,7 +750,6 @@ public class KafkaAdminClient extends AdminClient {
         long newHardShutdownTimeMs = now + waitTimeMs;
         long prev = INVALID_SHUTDOWN_TIME;
         clientTelemetryReporter.ifPresent(ClientTelemetryReporter::initiateClose);
-        metrics.close();
         while (true) {
             if (hardShutdownTimeMs.compareAndSet(prev, newHardShutdownTimeMs)) {
                 if (prev == INVALID_SHUTDOWN_TIME) {
@@ -768,15 +773,27 @@ public class KafkaAdminClient extends AdminClient {
         }
         try {
             // close() can be called by AdminClient thread when it invokes callback. That will
-            // cause deadlock, so check for that condition.
+            // cause deadlock, so check for that condition. The thread closes the metrics reporters when it exits.
             if (Thread.currentThread() != thread) {
-                // Wait for the thread to be joined.
+                // Wait for the thread to be joined. If it is still running, close the metrics reporters here.
                 thread.join(waitTimeMs);
+                closeMetricsOnce();
             }
             log.debug("Kafka admin client closed.");
         } catch (InterruptedException e) {
             log.debug("Interrupted while joining I/O thread", e);
+            // Close the metrics reporters before restoring the interrupt status, so that it cannot cut their close() short.
+            closeMetricsOnce();
             Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Close metrics, and with them the metrics reporters, unless another thread has already started to.
+     */
+    private void closeMetricsOnce() {
+        if (metricsClosed.compareAndSet(false, true)) {
+            closeQuietly(metrics, "Metrics");
         }
     }
 
@@ -1553,23 +1570,28 @@ public class KafkaAdminClient extends AdminClient {
             try {
                 processRequests();
             } finally {
-                closing = true;
-                AppInfoParser.unregisterAppInfo(JMX_PREFIX, clientId, metrics);
+                try {
+                    closing = true;
+                    AppInfoParser.unregisterAppInfo(JMX_PREFIX, clientId, metrics);
 
-                int numTimedOut = 0;
-                TimeoutProcessor timeoutProcessor = new TimeoutProcessor(Long.MAX_VALUE);
-                synchronized (this) {
-                    numTimedOut += timeoutProcessor.handleTimeouts(newCalls, "The AdminClient thread has exited.");
+                    int numTimedOut = 0;
+                    TimeoutProcessor timeoutProcessor = new TimeoutProcessor(Long.MAX_VALUE);
+                    synchronized (this) {
+                        numTimedOut += timeoutProcessor.handleTimeouts(newCalls, "The AdminClient thread has exited.");
+                    }
+                    numTimedOut += timeoutProcessor.handleTimeouts(pendingCalls, "The AdminClient thread has exited.");
+                    numTimedOut += timeoutCallsToSend(timeoutProcessor);
+                    numTimedOut += timeoutProcessor.handleTimeouts(correlationIdToCalls.values(),
+                        "The AdminClient thread has exited.");
+                    if (numTimedOut > 0) {
+                        log.info("Timed out {} remaining operation(s) during close.", numTimedOut);
+                    }
+                    closeQuietly(client, "KafkaClient");
+                } finally {
+                    // Close the metrics reporters even if the cleanup above throws: when close() runs in a
+                    // callback, only this thread closes them.
+                    closeMetricsOnce();
                 }
-                numTimedOut += timeoutProcessor.handleTimeouts(pendingCalls, "The AdminClient thread has exited.");
-                numTimedOut += timeoutCallsToSend(timeoutProcessor);
-                numTimedOut += timeoutProcessor.handleTimeouts(correlationIdToCalls.values(),
-                    "The AdminClient thread has exited.");
-                if (numTimedOut > 0) {
-                    log.info("Timed out {} remaining operation(s) during close.", numTimedOut);
-                }
-                closeQuietly(client, "KafkaClient");
-                closeQuietly(metrics, "Metrics");
                 log.debug("Exiting AdminClientRunnable thread.");
             }
         }
