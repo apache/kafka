@@ -498,8 +498,35 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
             // background thread and might emit metrics. So, removing the metrics after marking this node as follower.
             followerPartitions.forEach((tp, __) -> removeRemoteTopicPartitionMetrics(tp));
 
+            filterPartitions(partitionsBecomeLeader)
+                    .forEach(partition -> warnIfLeaderEpochCacheMissesRemoteRange(partition.unifiedLog().get()));
             leaderPartitions.forEach(this::doHandleLeaderPartition);
         }
+    }
+
+    private void warnIfLeaderEpochCacheMissesRemoteRange(UnifiedLog log) {
+        if (isLeaderEpochCacheMissingRemoteEntries(log)) {
+            LOGGER.warn("The leader epoch cache of {} does not cover the remote log range [{}, {}), its earliest entry is {}. " +
+                            "Remote log segments of the missing epochs cannot be read through this replica and may be " +
+                            "deleted as unreferenced.",
+                    log.topicPartition(), log.logStartOffset(), log.localLogStartOffset(),
+                    log.leaderEpochCache().earliestEntry().orElse(null));
+        }
+    }
+
+    /**
+     * Returns true if the log has a remote range [logStartOffset, localLogStartOffset) whose leader epochs are
+     * missing from the leader epoch cache, which happens when the remote log aux state was lost (KAFKA-17249).
+     */
+    // Visible for testing
+    static boolean isLeaderEpochCacheMissingRemoteEntries(UnifiedLog log) {
+        long logStartOffset = log.logStartOffset();
+        if (logStartOffset >= log.localLogStartOffset()) {
+            return false;
+        }
+        return log.leaderEpochCache().earliestEntry()
+                .map(entry -> entry.startOffset() > logStartOffset)
+                .orElse(true);
     }
 
     public void stopLeaderCopyRLMTasks(Set<TopicPartitionLog> partitions) {
@@ -1924,6 +1951,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
                 enrichedRecordBatch = findFirstBatch(remoteLogInputStream, offset);
                 if (enrichedRecordBatch.batch == null) {
                     Utils.closeQuietly(remoteSegInputStream, "RemoteLogSegmentInputStream");
+                    remoteSegInputStream = null;
                     rlsMetadataOptional = findNextSegmentMetadata(rlsMetadataOptional.get(), logOptional.get().leaderEpochCache());
                 }
             }
@@ -1967,9 +1995,9 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
 
             return fetchDataInfo;
         } finally {
-            if (enrichedRecordBatch.batch != null) {
-                Utils.closeQuietly(remoteSegInputStream, "RemoteLogSegmentInputStream");
-            }
+            // The stream is set to null after it is closed within the loop above, so this closes the
+            // currently-open segment stream exactly once, including when findFirstBatch throws.
+            Utils.closeQuietly(remoteSegInputStream, "RemoteLogSegmentInputStream");
         }
     }
     // for testing

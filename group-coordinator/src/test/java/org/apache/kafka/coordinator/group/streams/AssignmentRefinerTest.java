@@ -55,17 +55,17 @@ public class AssignmentRefinerTest {
     }
 
     @Test
-    public void shouldPreserveActiveTaskCountOfUnchangedAssignment() {
+    public void shouldPreserveMembersAndActiveTasksOfUnchangedAssignment() {
         final Map<String, TasksTuple> targetAssignment = Map.of(
             "memberA", active(Map.of("0", Set.of(0, 1))),
             "memberB", active(Map.of("0", Set.of(2)))
         );
 
-        assertTrue(AssignmentRefiner.preservesActiveTaskCount(targetAssignment, targetAssignment));
+        assertTrue(AssignmentRefiner.preservesMembersAndActiveTasks(targetAssignment, targetAssignment));
     }
 
     @Test
-    public void shouldPreserveActiveTaskCountWhenATaskIsHeldBackWithItsCurrentOwner() {
+    public void shouldPreserveMembersAndActiveTasksWhenATaskIsHeldBackWithItsCurrentOwner() {
         // What a refinement step does to stage a migration: the target assignment moves 0_2 to memberB, the refined
         // assignment leaves it with memberA while memberB warms it up. The active tasks themselves are unchanged.
         final Map<String, TasksTuple> targetAssignment = Map.of(
@@ -77,11 +77,25 @@ public class AssignmentRefinerTest {
             "memberB", new TasksTuple(Map.of(), Map.of(), Map.of("0", Set.of(2)))
         );
 
-        assertTrue(AssignmentRefiner.preservesActiveTaskCount(targetAssignment, refinedAssignment));
+        assertTrue(AssignmentRefiner.preservesMembersAndActiveTasks(targetAssignment, refinedAssignment));
     }
 
     @Test
-    public void shouldPreserveActiveTaskCountWhenStandbysAreDeferred() {
+    public void shouldPreserveMembersAndActiveTasksWhenTwoMembersSwapTasks() {
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", active(Map.of("0", Set.of(0), "1", Set.of(0))),
+            "memberB", active(Map.of("0", Set.of(1)))
+        );
+        final Map<String, TasksTuple> refinedAssignment = Map.of(
+            "memberA", active(Map.of("0", Set.of(1))),
+            "memberB", active(Map.of("0", Set.of(0), "1", Set.of(0)))
+        );
+
+        assertTrue(AssignmentRefiner.preservesMembersAndActiveTasks(targetAssignment, refinedAssignment));
+    }
+
+    @Test
+    public void shouldPreserveMembersAndActiveTasksWhenStandbysAreDeferred() {
         // A refinement step may defer a standby to a later step, which is not a defect this check is about.
         final Map<String, TasksTuple> targetAssignment = Map.of(
             "memberA", new TasksTuple(Map.of("0", Set.of(0)), Map.of("0", Set.of(1)), Map.of()),
@@ -92,11 +106,11 @@ public class AssignmentRefinerTest {
             "memberB", active(Map.of("0", Set.of(1)))
         );
 
-        assertTrue(AssignmentRefiner.preservesActiveTaskCount(targetAssignment, refinedAssignment));
+        assertTrue(AssignmentRefiner.preservesMembersAndActiveTasks(targetAssignment, refinedAssignment));
     }
 
     @Test
-    public void shouldNotPreserveActiveTaskCountWhenATaskWasDropped() {
+    public void shouldNotPreserveMembersAndActiveTasksWhenATaskWasDropped() {
         final Map<String, TasksTuple> targetAssignment = Map.of(
             "memberA", active(Map.of("0", Set.of(0, 1))),
             "memberB", active(Map.of("0", Set.of(2)))
@@ -106,11 +120,11 @@ public class AssignmentRefinerTest {
             "memberB", active(Map.of())
         );
 
-        assertFalse(AssignmentRefiner.preservesActiveTaskCount(targetAssignment, refinedAssignment));
+        assertFalse(AssignmentRefiner.preservesMembersAndActiveTasks(targetAssignment, refinedAssignment));
     }
 
     @Test
-    public void shouldNotPreserveActiveTaskCountWhenASubtopologyWasDroppedEntirely() {
+    public void shouldNotPreserveMembersAndActiveTasksWhenASubtopologyWasDroppedEntirely() {
         final Map<String, TasksTuple> targetAssignment = Map.of(
             "memberA", active(Map.of("0", Set.of(0), "1", Set.of(0)))
         );
@@ -118,11 +132,11 @@ public class AssignmentRefinerTest {
             "memberA", active(Map.of("0", Set.of(0)))
         );
 
-        assertFalse(AssignmentRefiner.preservesActiveTaskCount(targetAssignment, refinedAssignment));
+        assertFalse(AssignmentRefiner.preservesMembersAndActiveTasks(targetAssignment, refinedAssignment));
     }
 
     @Test
-    public void shouldNotPreserveActiveTaskCountWhenATaskWasHandedToTwoMembers() {
+    public void shouldNotPreserveMembersAndActiveTasksWhenATaskWasHandedToTwoMembers() {
         final Map<String, TasksTuple> targetAssignment = Map.of(
             "memberA", active(Map.of("0", Set.of(0))),
             "memberB", active(Map.of("0", Set.of(1)))
@@ -132,11 +146,11 @@ public class AssignmentRefinerTest {
             "memberB", active(Map.of("0", Set.of(1)))
         );
 
-        assertFalse(AssignmentRefiner.preservesActiveTaskCount(targetAssignment, refinedAssignment));
+        assertFalse(AssignmentRefiner.preservesMembersAndActiveTasks(targetAssignment, refinedAssignment));
     }
 
     @Test
-    public void shouldNotPreserveActiveTaskCountWhenATaskWasInvented() {
+    public void shouldNotPreserveMembersAndActiveTasksWhenATaskWasInvented() {
         final Map<String, TasksTuple> targetAssignment = Map.of(
             "memberA", active(Map.of("0", Set.of(0)))
         );
@@ -144,14 +158,12 @@ public class AssignmentRefinerTest {
             "memberA", active(Map.of("0", Set.of(0, 1)))
         );
 
-        assertFalse(AssignmentRefiner.preservesActiveTaskCount(targetAssignment, refinedAssignment));
+        assertFalse(AssignmentRefiner.preservesMembersAndActiveTasks(targetAssignment, refinedAssignment));
     }
 
     @Test
-    public void shouldNotDetectADropAndADuplicateCancellingEachOtherOut() {
-        // The accepted blind spot of counting: 0_0 was dropped and 0_1 handed to both members, so the count still
-        // matches. It takes two coordinated mistakes in one derivation, and the exhaustive invariant is covered by the
-        // refiner's own tests. If this check is ever strengthened, this test is what should fail.
+    public void shouldNotPreserveMembersAndActiveTasksWhenADropAndADuplicateCancelEachOtherOut() {
+        // 0_0 was dropped and 0_1 handed to both members, so the number of active tasks still matches.
         final Map<String, TasksTuple> targetAssignment = Map.of(
             "memberA", active(Map.of("0", Set.of(0))),
             "memberB", active(Map.of("0", Set.of(1)))
@@ -161,19 +173,69 @@ public class AssignmentRefinerTest {
             "memberB", active(Map.of("0", Set.of(1)))
         );
 
-        assertTrue(AssignmentRefiner.preservesActiveTaskCount(targetAssignment, refinedAssignment));
+        assertFalse(AssignmentRefiner.preservesMembersAndActiveTasks(targetAssignment, refinedAssignment));
     }
 
     @Test
-    public void shouldPreserveActiveTaskCountWhenTheTargetAssignmentItselfDuplicatesATask() {
+    public void shouldNotPreserveMembersAndActiveTasksWhenATaskMovesToAMemberTheTargetAssignmentDoesNotHave() {
+        // Every active task is handed out once, but 0_1 sits on a member that no client heartbeats for.
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", active(Map.of("0", Set.of(0, 1)))
+        );
+        final Map<String, TasksTuple> refinedAssignment = Map.of(
+            "memberA", active(Map.of("0", Set.of(0))),
+            "memberX", active(Map.of("0", Set.of(1)))
+        );
+
+        assertFalse(AssignmentRefiner.preservesMembersAndActiveTasks(targetAssignment, refinedAssignment));
+    }
+
+    @Test
+    public void shouldNotPreserveMembersAndActiveTasksWhenAMemberIsReplacedByOneTheTargetAssignmentDoesNotHave() {
+        // As many members as the target assignment, and every active task handed out once, but 0_1 sits on a member
+        // that no client heartbeats for, and memberB is missing.
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", active(Map.of("0", Set.of(0, 1))),
+            "memberB", new TasksTuple(Map.of(), Map.of("0", Set.of(0)), Map.of())
+        );
+        final Map<String, TasksTuple> refinedAssignment = Map.of(
+            "memberA", active(Map.of("0", Set.of(0))),
+            "memberX", active(Map.of("0", Set.of(1)))
+        );
+
+        assertFalse(AssignmentRefiner.preservesMembersAndActiveTasks(targetAssignment, refinedAssignment));
+    }
+
+    @Test
+    public void shouldNotPreserveMembersAndActiveTasksWhenAMemberWithoutActiveTasksWasDropped() {
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", active(Map.of("0", Set.of(0))),
+            "memberB", new TasksTuple(Map.of(), Map.of("0", Set.of(0)), Map.of())
+        );
+        final Map<String, TasksTuple> refinedAssignment = Map.of(
+            "memberA", targetAssignment.get("memberA")
+        );
+
+        assertFalse(AssignmentRefiner.preservesMembersAndActiveTasks(targetAssignment, refinedAssignment));
+    }
+
+    @Test
+    public void shouldPreserveMembersAndActiveTasksWhenTheTargetAssignmentItselfDuplicatesATask() {
         // A target assignment that places an active task twice is the assignor's defect, not the refinement's, so a
         // refinement that keeps it as-is is not blamed for it.
         final Map<String, TasksTuple> targetAssignment = Map.of(
             "memberA", active(Map.of("0", Set.of(0))),
-            "memberB", active(Map.of("0", Set.of(0)))
+            "memberB", active(Map.of("0", Set.of(0))),
+            "memberC", TasksTuple.EMPTY
+        );
+        final Map<String, TasksTuple> refinedAssignment = Map.of(
+            "memberA", active(Map.of("0", Set.of(0))),
+            "memberB", active(Map.of("0", Set.of(0))),
+            "memberC", new TasksTuple(Map.of(), Map.of(), Map.of("0", Set.of(0)))
         );
 
-        assertTrue(AssignmentRefiner.preservesActiveTaskCount(targetAssignment, targetAssignment));
+        assertTrue(AssignmentRefiner.preservesMembersAndActiveTasks(targetAssignment, targetAssignment));
+        assertTrue(AssignmentRefiner.preservesMembersAndActiveTasks(targetAssignment, refinedAssignment));
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -474,7 +536,7 @@ public class AssignmentRefinerTest {
 
         final AssignmentRefinerImpl.CurrentAssignmentIndex index = index(members, taskOffsets);
 
-        assertEquals(Map.of("processA", Set.of(new TaskId(STATEFUL, 1))), index.onDiskByProcess());
+        assertEquals(Map.of("processA", Set.of(new TaskId(STATEFUL, 1))), index.stateOnDisk().byProcess());
     }
 
     @Test
@@ -489,7 +551,50 @@ public class AssignmentRefinerTest {
         final AssignmentRefinerImpl.CurrentAssignmentIndex index =
             index(members, Map.of("memberA", offsets(1000L, 1050L)));
 
-        assertEquals(Map.of(), index.onDiskByProcess());
+        assertEquals(Map.of(), index.stateOnDisk().byProcess());
+    }
+
+    @Test
+    public void shouldIndexOnlyMisplacedTasks() {
+        // Only task 0 is misplaced. memberA is restoring task 1 and reports state on disk for task 3. memberB holds a
+        // warm-up task of task 2.
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0, 1))),
+            "memberB", member("memberB", "processB", new TasksTuple(
+                Map.of(), Map.of(STATEFUL, Set.of(0, 1)), Map.of(STATEFUL, Set.of(2))))
+        );
+        final Map<String, MemberTaskOffsets> taskOffsets = Map.of(
+            "memberA", offsets(Map.of(1, 500L, 3, 1000L), Map.of(1, 10_000L, 3, 1000L)),
+            "memberB", offsets(Map.of(0, 9_990L, 1, 9_000L), Map.of(0, 10_000L, 1, 10_000L))
+        );
+
+        final AssignmentRefinerImpl.CurrentAssignmentIndex index = AssignmentRefinerImpl.indexCurrentAssignment(
+            members,
+            taskOffsets,
+            AssignmentRefinerImpl.statefulSubtopologies(subtopologies()),
+            ACCEPTABLE_RECOVERY_LAG,
+            Set.of(STATEFUL_0)
+        );
+
+        assertEquals(
+            Map.of(STATEFUL_0, new AssignmentRefinerImpl.ActiveHolder("memberA", false, false)),
+            index.activeHolder()
+        );
+        assertEquals(
+            Map.of(STATEFUL_0, List.of(
+                new AssignmentRefinerImpl.TaskCopy("memberB", "processB", TaskRole.STANDBY, true, true))),
+            index.taskCopies()
+        );
+        assertEquals(Map.of(), index.stateOnDisk().byProcess());
+        // The process load and the members restoring an active task are computed from all stateful tasks.
+        assertEquals(
+            Map.of(
+                "processA", new AssignmentRefinerImpl.ProcessLoad(2, 1),
+                "processB", new AssignmentRefinerImpl.ProcessLoad(3, 1)
+            ),
+            index.processLoad()
+        );
+        assertEquals(Set.of("memberA"), index.membersRestoringAnActive());
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -2346,6 +2451,24 @@ public class AssignmentRefinerTest {
     }
 
     @Test
+    public void shouldLookUpStandbyHoldersOfMisplacedTasksOnly() {
+        // Only task 0 is misplaced, so task 1 has no entry although memberA is its target standby holder.
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0, 1)),
+            "memberB", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0))
+        );
+
+        final AssignmentRefinerImpl.TargetStandbyHolders holders = new AssignmentRefinerImpl.TargetStandbyHolders(
+            targetAssignment,
+            AssignmentRefinerImpl.statefulSubtopologies(subtopologies()),
+            Set.of(STATEFUL_0)
+        );
+
+        assertEquals(Set.of("memberA", "memberB"), holders.holdersOf(STATEFUL_0));
+        assertEquals(Set.of(), holders.holdersOf(STATEFUL_1));
+    }
+
+    @Test
     public void shouldNotWithholdStandbysOfStatelessTasks() {
         // A stateless task has no state to restore, so it is never staged and never collides with anything the
         // refiner decides. Its placements flow through from the target assignment untouched.
@@ -2531,9 +2654,47 @@ public class AssignmentRefinerTest {
     }
 
     @Test
-    public void shouldPreserveTheActiveTaskCountThroughEveryDerivation() {
-        // The wrapper ignores a refined assignment that drops or duplicates an active task, so a derivation that
-        // trips this check would ship a refiner the coordinator silently discards.
+    public void shouldPatchMembersWithoutChangingTheTargetAssignment() {
+        // Task 2 moves from memberB to memberA and task 1 moves from memberA to memberB. Both migrations are staged
+        // and get a warm-up task, so both members are patched.
+        final Map<String, StreamsGroupMember> members = Map.of(
+            "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0, 1))),
+            "memberB", member("memberB", "processB", new TasksTuple(
+                Map.of(STATEFUL, Set.of(2)), Map.of(STATEFUL, Set.of(0)), Map.of()))
+        );
+
+        // The partition sets are mutable, so that a patch which changed a shared set would change the target
+        // assignment instead of throwing.
+        final Map<String, TasksTuple> targetAssignment = Map.of(
+            "memberA", new TasksTuple(Map.of(STATEFUL, new HashSet<>(Set.of(0, 2))), Map.of(), Map.of()),
+            "memberB", new TasksTuple(
+                Map.of(STATEFUL, new HashSet<>(Set.of(1))), Map.of(STATEFUL, new HashSet<>(Set.of(0))), Map.of())
+        );
+
+        final Map<String, TasksTuple> refined = assemble(members, targetAssignment, Map.of(), 2);
+
+        assertEquals(
+            Map.of(
+                "memberA", new TasksTuple(Map.of(STATEFUL, Set.of(0, 1)), Map.of(), Map.of(STATEFUL, Set.of(2))),
+                "memberB", new TasksTuple(
+                    Map.of(STATEFUL, Set.of(2)), Map.of(STATEFUL, Set.of(0)), Map.of(STATEFUL, Set.of(1)))
+            ),
+            refined
+        );
+        // The target assignment is unchanged.
+        assertEquals(
+            Map.of(
+                "memberA", new TasksTuple(Map.of(STATEFUL, Set.of(0, 2)), Map.of(), Map.of()),
+                "memberB", new TasksTuple(Map.of(STATEFUL, Set.of(1)), Map.of(STATEFUL, Set.of(0)), Map.of())
+            ),
+            targetAssignment
+        );
+    }
+
+    @Test
+    public void shouldPreserveMembersAndActiveTasksThroughEveryDerivation() {
+        // The coordinator ignores a refined assignment that changes the members or drops or duplicates an active task,
+        // so a derivation that trips this check would ship a refiner the coordinator discards.
         final Map<String, StreamsGroupMember> members = Map.of(
             "memberA", member("memberA", "processA", mkTasksTuple(TaskRole.ACTIVE, mkTasks(STATEFUL, 0, 1))),
             "memberB1", member("memberB1", "processB", mkTasksTuple(TaskRole.STANDBY, mkTasks(STATEFUL, 0))),
@@ -2549,11 +2710,11 @@ public class AssignmentRefinerTest {
 
         for (int numWarmupReplicas = 0; numWarmupReplicas <= 3; numWarmupReplicas++) {
             assertTrue(
-                AssignmentRefiner.preservesActiveTaskCount(
+                AssignmentRefiner.preservesMembersAndActiveTasks(
                     targetAssignment,
                     assemble(members, targetAssignment, Map.of(), numWarmupReplicas)
                 ),
-                "active task count not preserved at numWarmupReplicas=" + numWarmupReplicas
+                "members or active tasks not preserved at numWarmupReplicas=" + numWarmupReplicas
             );
         }
     }
@@ -3273,8 +3434,47 @@ public class AssignmentRefinerTest {
             members,
             taskOffsets,
             AssignmentRefinerImpl.statefulSubtopologies(subtopologies()),
-            ACCEPTABLE_RECOVERY_LAG
+            ACCEPTABLE_RECOVERY_LAG,
+            allTasks(members, taskOffsets)
         );
+    }
+
+    private static AssignmentRefinerImpl.CurrentAssignmentIndex index(
+        final Map<String, StreamsGroupMember> members,
+        final Map<String, TasksTuple> targetAssignment,
+        final Map<String, MemberTaskOffsets> taskOffsets
+    ) {
+        final Set<String> statefulSubtopologies = AssignmentRefinerImpl.statefulSubtopologies(subtopologies());
+        return AssignmentRefinerImpl.indexCurrentAssignment(
+            members,
+            taskOffsets,
+            statefulSubtopologies,
+            ACCEPTABLE_RECOVERY_LAG,
+            AssignmentRefinerImpl.misplacedTasks(members, targetAssignment, statefulSubtopologies).keySet()
+        );
+    }
+
+    /**
+     * Every task that a member holds or reports an offset for.
+     */
+    private static Set<TaskId> allTasks(
+        final Map<String, StreamsGroupMember> members,
+        final Map<String, MemberTaskOffsets> taskOffsets
+    ) {
+        final Set<TaskId> tasks = new HashSet<>();
+        for (final StreamsGroupMember member : members.values()) {
+            member.assignedTasks().activeTasksWithEpochs().forEach((subtopologyId, partitions) ->
+                partitions.keySet().forEach(partition -> tasks.add(new TaskId(subtopologyId, partition))));
+            member.assignedTasks().standbyTasks().forEach((subtopologyId, partitions) ->
+                partitions.forEach(partition -> tasks.add(new TaskId(subtopologyId, partition))));
+            member.assignedTasks().warmupTasks().forEach((subtopologyId, partitions) ->
+                partitions.forEach(partition -> tasks.add(new TaskId(subtopologyId, partition))));
+        }
+        for (final MemberTaskOffsets offsets : taskOffsets.values()) {
+            offsets.taskOffsets().forEach((subtopologyId, partitions) ->
+                partitions.keySet().forEach(partition -> tasks.add(new TaskId(subtopologyId, partition))));
+        }
+        return tasks;
     }
 
     private static AssignmentRefinerImpl.TaskDecisions analyze(
@@ -3301,12 +3501,14 @@ public class AssignmentRefinerTest {
         final Map<String, Integer> heartbeatVersions,
         final boolean keepActiveTasks
     ) {
+        final Set<String> statefulSubtopologies = AssignmentRefinerImpl.statefulSubtopologies(subtopologies());
+        final Map<TaskId, String> targetOwnerByMisplacedTask =
+            AssignmentRefinerImpl.misplacedTasks(members, targetAssignment, statefulSubtopologies);
         return AssignmentRefinerImpl.analyzeTasks(
-            index(members, taskOffsets),
-            AssignmentRefinerImpl.misplacedTasks(
-                members, targetAssignment, AssignmentRefinerImpl.statefulSubtopologies(subtopologies())),
+            index(members, targetAssignment, taskOffsets),
+            targetOwnerByMisplacedTask,
             new AssignmentRefinerImpl.TargetStandbyHolders(
-                targetAssignment, AssignmentRefinerImpl.statefulSubtopologies(subtopologies())),
+                targetAssignment, statefulSubtopologies, targetOwnerByMisplacedTask.keySet()),
             members,
             heartbeatVersions,
             keepActiveTasks
@@ -3349,7 +3551,7 @@ public class AssignmentRefinerTest {
     ) {
         return AssignmentRefinerImpl.planWarmups(
             analyze(members, targetAssignment, taskOffsets, heartbeatVersions),
-            index(members, taskOffsets),
+            index(members, targetAssignment, taskOffsets),
             members,
             heartbeatVersions,
             heartbeatVersions.keySet().containsAll(members.keySet()),
@@ -3383,11 +3585,16 @@ public class AssignmentRefinerTest {
         final AssignmentRefinerImpl.TaskDecisions decisions,
         final int numWarmupReplicas
     ) {
-        final AssignmentRefinerImpl.CurrentAssignmentIndex currentAssignment = index(members, taskOffsets);
+        final Set<String> statefulSubtopologies = AssignmentRefinerImpl.statefulSubtopologies(subtopologies());
+        final AssignmentRefinerImpl.CurrentAssignmentIndex currentAssignment =
+            index(members, targetAssignment, taskOffsets);
         return AssignmentRefinerImpl.filterStandbys(
             targetAssignment,
             new AssignmentRefinerImpl.TargetStandbyHolders(
-                targetAssignment, AssignmentRefinerImpl.statefulSubtopologies(subtopologies())),
+                targetAssignment,
+                statefulSubtopologies,
+                AssignmentRefinerImpl.misplacedTasks(members, targetAssignment, statefulSubtopologies).keySet()
+            ),
             currentAssignment,
             decisions,
             AssignmentRefinerImpl.planWarmups(
@@ -3398,7 +3605,7 @@ public class AssignmentRefinerTest {
                 true,
                 numWarmupReplicas),
             members,
-            AssignmentRefinerImpl.statefulSubtopologies(subtopologies())
+            statefulSubtopologies
         );
     }
 

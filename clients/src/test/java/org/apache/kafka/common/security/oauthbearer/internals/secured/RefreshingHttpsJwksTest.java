@@ -19,6 +19,7 @@ package org.apache.kafka.common.security.oauthbearer.internals.secured;
 
 import org.apache.kafka.common.internals.KafkaFutureImpl;
 import org.apache.kafka.common.utils.MockTime;
+import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.test.TestUtils;
 
 import org.jose4j.http.SimpleResponse;
@@ -27,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.mockito.Mockito;
 
+import java.io.IOException;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -36,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -60,6 +63,26 @@ public class RefreshingHttpsJwksTest extends OAuthBearerTest {
     private static final int RETRY_BACKOFF_MS = 50;
 
     private static final int RETRY_BACKOFF_MAX_MS = 2000;
+
+    @Test
+    public void testRefreshThreadConfiguration() throws Exception {
+        HttpsJwks httpsJwks = Mockito.mock(HttpsJwks.class);
+        CompletableFuture<Thread> refreshThread = new CompletableFuture<>();
+        Mockito.when(httpsJwks.getJsonWebKeys()).thenReturn(List.of());
+        Mockito.doAnswer(invocation -> {
+            refreshThread.complete(Thread.currentThread());
+            return null;
+        }).when(httpsJwks).refresh();
+
+        try (RefreshingHttpsJwks refreshingHttpsJwks = new RefreshingHttpsJwks(
+                Time.SYSTEM, httpsJwks, REFRESH_MS, RETRY_BACKOFF_MS, RETRY_BACKOFF_MAX_MS)) {
+            refreshingHttpsJwks.init();
+            assertTrue(refreshingHttpsJwks.maybeExpediteRefresh("abc123"));
+            Thread thread = refreshThread.get(10, TimeUnit.SECONDS);
+            assertEquals("kafka-jwks-refresh-thread", thread.getName());
+            assertTrue(thread.isDaemon());
+        }
+    }
 
     /**
      * Test that a key not previously scheduled for refresh will be scheduled without a refresh.
@@ -177,6 +200,7 @@ public class RefreshingHttpsJwksTest extends OAuthBearerTest {
         };
 
         try (RefreshingHttpsJwks refreshingHttpsJwks = getRefreshingHttpsJwks(new MockTime(), spyHttpsJwks())) {
+            refreshingHttpsJwks.init();
             TestUtils.setFieldValue(refreshingHttpsJwks, "refreshLock", failingReadWriteLock);
 
             final List<Executable> operations = List.of(
@@ -186,6 +210,19 @@ public class RefreshingHttpsJwksTest extends OAuthBearerTest {
             );
             for (Executable operation : operations)
                 assertSame(lockFailure, assertThrows(RuntimeException.class, operation));
+        }
+    }
+
+    @Test
+    public void testGetJsonWebKeysAfterFailedInit() {
+        var httpsJwks = new HttpsJwks("https://www.example.com");
+        httpsJwks.setSimpleHttpGet(location -> {
+            throw new IOException("The JWKS endpoint is unreachable");
+        });
+
+        try (var refreshingHttpsJwks = getRefreshingHttpsJwks(new MockTime(), httpsJwks)) {
+            assertThrows(IOException.class, refreshingHttpsJwks::init);
+            assertThrows(IllegalStateException.class, refreshingHttpsJwks::getJsonWebKeys);
         }
     }
 

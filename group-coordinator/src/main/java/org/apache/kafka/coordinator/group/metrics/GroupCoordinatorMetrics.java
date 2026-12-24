@@ -30,7 +30,6 @@ import org.apache.kafka.coordinator.group.classic.ClassicGroupState;
 import org.apache.kafka.coordinator.group.modern.consumer.ConsumerGroup.ConsumerGroupState;
 import org.apache.kafka.coordinator.group.modern.share.ShareGroup;
 import org.apache.kafka.coordinator.group.streams.StreamsGroup.StreamsGroupState;
-import org.apache.kafka.server.metrics.KafkaYammerMetrics;
 import org.apache.kafka.timeline.SnapshotRegistry;
 
 import com.yammer.metrics.core.MetricsRegistry;
@@ -164,10 +163,6 @@ public class GroupCoordinatorMetrics extends CoordinatorMetrics implements AutoC
      * Global sensors. These are shared across all metrics shards.
      */
     public final Map<String, Sensor> globalSensors;
-
-    public GroupCoordinatorMetrics() {
-        this(KafkaYammerMetrics.defaultRegistry(), new Metrics());
-    }
 
     @SuppressWarnings("MethodLength")
     public GroupCoordinatorMetrics(MetricsRegistry registry, Metrics metrics) {

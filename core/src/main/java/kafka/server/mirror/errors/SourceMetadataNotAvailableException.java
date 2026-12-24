@@ -14,26 +14,18 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+package kafka.server.mirror.errors;
 
-package org.apache.kafka.streams.errors;
-
-import org.apache.kafka.common.annotation.InterfaceAudience;
+import org.apache.kafka.common.KafkaException;
 
 /**
- * Indicates that the named topology being
- * looked up does not exist in this application
+ * Source cluster metadata has not yet been retrieved during cluster mirroring.
+ * The caller should back off and retry when this exception is encountered.
  */
-@InterfaceAudience.Public
-public class UnknownTopologyException extends StreamsException {
+public class SourceMetadataNotAvailableException extends KafkaException {
     private static final long serialVersionUID = 1L;
 
-    public UnknownTopologyException(final String message, final String namedTopology) {
-        super(message + " due to being unable to locate a Topology named " + namedTopology);
+    public SourceMetadataNotAvailableException(String message) {
+        super(message);
     }
-
-    @SuppressWarnings("unused")
-    public UnknownTopologyException(final String message, final Throwable throwable, final String namedTopology) {
-        super(message + " due to being unable to locate a Topology named " + namedTopology, throwable);
-    }
-
 }

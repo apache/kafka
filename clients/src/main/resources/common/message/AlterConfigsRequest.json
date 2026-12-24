@@ -29,13 +29,13 @@
   "fields": [
     { "name": "Resources", "type": "[]AlterConfigsResource", "versions": "0+", 
       "about": "The updates for each resource.", "fields": [
-      { "name": "ResourceType", "type": "int8", "versions": "0+", "mapKey": true,
+      { "name": "ResourceType", "type": "int8", "versions": "0+",
         "about": "The resource type." },
-      { "name": "ResourceName", "type": "string", "versions": "0+", "mapKey": true,
+      { "name": "ResourceName", "type": "string", "versions": "0+",
         "about": "The resource name." },
       { "name": "Configs", "type": "[]AlterableConfig", "versions": "0+",
         "about": "The configurations.",  "fields": [
-        { "name": "Name", "type": "string", "versions": "0+", "mapKey": true,
+        { "name": "Name", "type": "string", "versions": "0+",
           "about": "The configuration key name." },
         { "name": "Value", "type": "string", "versions": "0+", "nullableVersions": "0+",
           "about": "The value to set for the configuration key."}
