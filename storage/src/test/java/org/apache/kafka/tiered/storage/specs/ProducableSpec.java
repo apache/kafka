@@ -24,7 +24,7 @@ import java.util.Objects;
 public final class ProducableSpec {
 
     private final List<ProducerRecord<String, String>> records;
-    private int batchSize;
+    private final int batchSize;
     private long earliestLocalLogOffset;
 
     public ProducableSpec(List<ProducerRecord<String, String>> records,
@@ -41,10 +41,6 @@ public final class ProducableSpec {
 
     public int getBatchSize() {
         return batchSize;
-    }
-
-    public void setBatchSize(int batchSize) {
-        this.batchSize = batchSize;
     }
 
     public long getEarliestLocalLogOffset() {

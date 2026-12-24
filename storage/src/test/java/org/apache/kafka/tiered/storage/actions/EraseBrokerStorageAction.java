@@ -29,10 +29,6 @@ public final class EraseBrokerStorageAction implements TieredStorageTestAction {
     private final FilenameFilter filenameFilter;
     private final boolean isStopped;
 
-    public EraseBrokerStorageAction(int brokerId) {
-        this(brokerId, (dir, name) -> true, false);
-    }
-
     public EraseBrokerStorageAction(int brokerId,
                                     FilenameFilter filenameFilter,
                                     boolean isStopped) {
