@@ -31,6 +31,7 @@ import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitio
 import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTransactionCollection;
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData;
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnResultCollection;
+import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.AbstractResponse;
 import org.apache.kafka.common.requests.AddPartitionsToTxnRequest;
@@ -40,6 +41,7 @@ import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.metadata.LeaderAndIsr;
 import org.apache.kafka.metadata.MetadataCache;
 import org.apache.kafka.raft.KRaftConfigs;
+import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.config.AbstractKafkaConfig;
 import org.apache.kafka.server.metrics.KafkaMetricsGroup;
 import org.apache.kafka.server.transaction.AddPartitionsToTxnManager.AppendCallback;
@@ -65,6 +67,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -78,6 +81,9 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 public class AddPartitionsToTxnManagerTest {
+    private static final short OLDEST_REQUEST_HEADER_VERSION = MetadataVersion.MINIMUM_VERSION.addPartitionsToTxnRequestHeaderVersion();
+    private static final short LATEST_REQUEST_HEADER_VERSION =
+            ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(ApiKeys.ADD_PARTITIONS_TO_TXN.latestVersion());
     private final NetworkClient networkClient = mock(NetworkClient.class);
     private final MetadataCache metadataCache = mock(MetadataCache.class);
     @SuppressWarnings("unchecked")
@@ -185,7 +191,7 @@ public class AddPartitionsToTxnManagerTest {
                         List.of(transactionData(transactionalId3, producerId3, (short) 0, !isAddPartition),
                                 transactionData(transactionalId1, producerId1, (short) 1, !isAddPartition)));
                 assertEquals(
-                        AddPartitionsToTxnRequest.Builder.forBroker(transactions).data,
+                        AddPartitionsToTxnRequest.Builder.forBroker(transactions, LATEST_REQUEST_HEADER_VERSION).data,
                         ((AddPartitionsToTxnRequest.Builder) requestAndHandler.request).data);
             } else {
                 verifyRequest(node1, transactionalId2, producerId2, !isAddPartition, requestAndHandler);
@@ -249,6 +255,59 @@ public class AddPartitionsToTxnManagerTest {
         assertEquals(1, requestsAndHandlers3.size());
         requestsAndHandlers3.forEach(requestAndHandler ->
             verifyRequest(node1, transactionalId2, producerId2, !isAddPartition, requestAndHandler));
+    }
+
+    @Test
+    public void testRequestVersionFollowsMetadataVersionChange() {
+        when(partitionFor.apply(transactionalId1)).thenReturn(0);
+        when(partitionFor.apply(transactionalId2)).thenReturn(1);
+        mockTransactionStateMetadata(0, 0, Optional.of(node0));
+        mockTransactionStateMetadata(1, 1, Optional.of(node1));
+
+        when(metadataCache.maybeMetadataVersion()).thenReturn(Optional.of(MetadataVersion.IBP_4_4_IV2));
+        addPartitionsToTxnManager.addOrVerifyTransaction(transactionalId1, producerId1, (short) 0,
+                topicPartitions, setErrors(new HashMap<>()), TransactionSupportedOperation.ADD_PARTITION);
+        assertRequestVersion(addPartitionsToTxnManager.generateRequests().iterator().next().request.latestAllowedVersion(),
+                OLDEST_REQUEST_HEADER_VERSION);
+
+        when(metadataCache.maybeMetadataVersion()).thenReturn(Optional.of(MetadataVersion.IBP_4_5_IV0));
+        addPartitionsToTxnManager.addOrVerifyTransaction(transactionalId2, producerId2, (short) 0,
+                topicPartitions, setErrors(new HashMap<>()), TransactionSupportedOperation.ADD_PARTITION);
+        assertRequestVersion(addPartitionsToTxnManager.generateRequests().iterator().next().request.latestAllowedVersion(),
+                LATEST_REQUEST_HEADER_VERSION);
+    }
+
+    @Test
+    public void testRequestVersionFallsBackToMinimumMetadataVersion() {
+        when(partitionFor.apply(transactionalId1)).thenReturn(0);
+        mockTransactionStateMetadata(0, 0, Optional.of(node0));
+
+        when(metadataCache.maybeMetadataVersion()).thenReturn(Optional.empty());
+        addPartitionsToTxnManager.addOrVerifyTransaction(transactionalId1, producerId1, (short) 0,
+                topicPartitions, setErrors(new HashMap<>()), TransactionSupportedOperation.ADD_PARTITION);
+        assertRequestVersion(addPartitionsToTxnManager.generateRequests().iterator().next().request.latestAllowedVersion(),
+                MetadataVersion.MINIMUM_VERSION.addPartitionsToTxnRequestHeaderVersion());
+    }
+
+    @Test
+    public void testGenerateRequestsWithOnlyInflightNodesDoesNotReadMetadataVersion() {
+        when(partitionFor.apply(transactionalId1)).thenReturn(0);
+        when(partitionFor.apply(transactionalId2)).thenReturn(0);
+        mockTransactionStateMetadata(0, 0, Optional.of(node0));
+
+        addPartitionsToTxnManager.addOrVerifyTransaction(transactionalId1, producerId1, (short) 0,
+                topicPartitions, setErrors(new HashMap<>()), TransactionSupportedOperation.ADD_PARTITION);
+        assertEquals(1, addPartitionsToTxnManager.generateRequests().size());
+
+        addPartitionsToTxnManager.addOrVerifyTransaction(transactionalId2, producerId2, (short) 0,
+                topicPartitions, setErrors(new HashMap<>()), TransactionSupportedOperation.ADD_PARTITION);
+        assertTrue(addPartitionsToTxnManager.generateRequests().isEmpty());
+        verify(metadataCache, times(1)).maybeMetadataVersion();
+    }
+
+    private static void assertRequestVersion(short requestVersion, short requestHeaderVersion) {
+        assertEquals(ApiKeys.ADD_PARTITIONS_TO_TXN.latestVersionForRequestHeader(requestHeaderVersion), requestVersion);
+        assertEquals(requestHeaderVersion, ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(requestVersion));
     }
 
     @Test
@@ -533,7 +592,8 @@ public class AddPartitionsToTxnManagerTest {
         assertEquals(
                 AddPartitionsToTxnRequest.Builder.forBroker(
                         new AddPartitionsToTxnTransactionCollection(
-                                List.of(transactionData(transactionalId, producerId, (short) 0, verifyOnly)))
+                                List.of(transactionData(transactionalId, producerId, (short) 0, verifyOnly))),
+                        LATEST_REQUEST_HEADER_VERSION
                 ).data,
                 ((AddPartitionsToTxnRequest.Builder) requestAndHandler.request).data);
     }

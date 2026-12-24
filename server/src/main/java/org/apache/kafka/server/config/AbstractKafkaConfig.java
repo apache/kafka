@@ -898,9 +898,7 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
     }
 
     public OptionalLong metadataMaxIdleIntervalNs() {
-        long value = TimeUnit.NANOSECONDS.convert(
-                getInt(MetadataLogConfig.METADATA_MAX_IDLE_INTERVAL_MS_CONFIG).longValue(),
-                TimeUnit.MILLISECONDS);
+        long value = TimeUnit.MILLISECONDS.toNanos(getInt(MetadataLogConfig.METADATA_MAX_IDLE_INTERVAL_MS_CONFIG));
         return value > 0 ? OptionalLong.of(value) : OptionalLong.empty();
     }
 
@@ -1089,6 +1087,10 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
 
     public int maxIncrementalFetchSessionCacheSlots() {
         return getInt(ServerConfigs.MAX_INCREMENTAL_FETCH_SESSION_CACHE_SLOTS_CONFIG);
+    }
+
+    public int maxPartitionsPerFetchSession() {
+        return getInt(ServerConfigs.MAX_PARTITIONS_PER_FETCH_SESSION_CONFIG);
     }
 
     public int messageMaxArrayLength() {

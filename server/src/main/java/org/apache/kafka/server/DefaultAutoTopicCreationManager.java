@@ -62,6 +62,7 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
 
     private final AbstractKafkaConfig config;
     private final TopicCreator topicCreator;
+    private final Supplier<Short> createTopicsRequestHeaderVersionSupplier;
     private final Supplier<Map<String, String>> groupCoordinatorConfigsSupplier;
     private final Supplier<Map<String, String>> shareCoordinatorConfigsSupplier;
     private final Supplier<Map<String, String>> transactionTopicConfigsSupplier;
@@ -75,6 +76,7 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
             Supplier<Map<String, String>> transactionTopicConfigsSupplier,
             Supplier<Map<String, String>> shareCoordinatorConfigsSupplier,
             TopicCreator topicCreator,
+            Supplier<Short> createTopicsRequestHeaderVersionSupplier,
             Time time
     ) {
         this(
@@ -83,6 +85,7 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
             transactionTopicConfigsSupplier,
             shareCoordinatorConfigsSupplier,
             topicCreator,
+            createTopicsRequestHeaderVersionSupplier,
             time,
             // Hardcoded default capacity; can be overridden in tests via constructor param
             DEFAULT_TOPIC_ERROR_CACHE_CAPACITY
@@ -96,6 +99,7 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
             Supplier<Map<String, String>> transactionTopicConfigsSupplier,
             Supplier<Map<String, String>> shareCoordinatorConfigsSupplier,
             TopicCreator topicCreator,
+            Supplier<Short> createTopicsRequestHeaderVersionSupplier,
             Time time,
             int topicErrorCacheCapacity
     ) {
@@ -105,6 +109,7 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
         this.transactionTopicConfigsSupplier = transactionTopicConfigsSupplier;
         this.time = time;
         this.topicCreator = topicCreator;
+        this.createTopicsRequestHeaderVersionSupplier = createTopicsRequestHeaderVersionSupplier;
         this.topicCreationErrorCache = new ExpiringErrorCache(topicErrorCacheCapacity, time);
     }
 
@@ -219,7 +224,8 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
         return new CreateTopicsRequest.Builder(
                 new CreateTopicsRequestData()
                         .setTimeoutMs(config.requestTimeoutMs())
-                        .setTopics(topicsToCreate)
+                        .setTopics(topicsToCreate),
+                createTopicsRequestHeaderVersionSupplier.get()
         );
     }
 

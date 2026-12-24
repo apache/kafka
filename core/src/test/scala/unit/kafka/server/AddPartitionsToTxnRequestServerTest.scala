@@ -90,7 +90,7 @@ class AddPartitionsToTxnRequestServerTest extends BaseRequestTest {
           .setProducerEpoch(producerEpoch)
           .setVerifyOnly(false)
           .setTopics(topics))
-        AddPartitionsToTxnRequest.Builder.forBroker(transactions).build(version)
+        AddPartitionsToTxnRequest.Builder.forBroker(transactions, ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(version)).build(version)
       }
 
     val leaderId = brokers.head.config.brokerId
@@ -135,7 +135,7 @@ class AddPartitionsToTxnRequestServerTest extends BaseRequestTest {
       .setVerifyOnly(false)
       .setTopics(txn2Topics))
 
-    val request = AddPartitionsToTxnRequest.Builder.forBroker(transactions).build()
+    val request = AddPartitionsToTxnRequest.Builder.forBroker(transactions, ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(ApiKeys.ADD_PARTITIONS_TO_TXN.latestVersion)).build()
 
     val response = connectAndReceive[AddPartitionsToTxnResponse](request, brokerSocketServer(coordinatorId))
 
@@ -159,7 +159,7 @@ class AddPartitionsToTxnRequestServerTest extends BaseRequestTest {
     val transactions = new AddPartitionsToTxnTransactionCollection()
     transactions.add(txn)
     
-    val verifyRequest = AddPartitionsToTxnRequest.Builder.forBroker(transactions).build()
+    val verifyRequest = AddPartitionsToTxnRequest.Builder.forBroker(transactions, ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(ApiKeys.ADD_PARTITIONS_TO_TXN.latestVersion)).build()
 
     val verifyResponse = connectAndReceive[AddPartitionsToTxnResponse](verifyRequest, brokerSocketServer(coordinatorId))
 

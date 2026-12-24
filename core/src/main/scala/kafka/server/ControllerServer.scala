@@ -18,7 +18,6 @@
 package kafka.server
 
 import kafka.network.SocketServer
-import kafka.raft.KafkaRaftManager
 import org.apache.kafka.server.quota.QuotaFactory
 import org.apache.kafka.server.quota.QuotaFactory.QuotaManagers
 import kafka.server.metadata.DynamicConfigPublisher
@@ -43,7 +42,7 @@ import org.apache.kafka.metadata.authorizer.ClusterMetadataAuthorizer
 import org.apache.kafka.metadata.bootstrap.BootstrapMetadata
 import org.apache.kafka.metadata.publisher.{AclPublisher, DelegationTokenPublisher, DynamicClientQuotaPublisher, DynamicTopicClusterQuotaPublisher, FeaturesPublisher, ScramPublisher}
 import org.apache.kafka.security.{CredentialProvider, DelegationTokenManager}
-import org.apache.kafka.server.{ProcessRole, SimpleApiVersionManager}
+import org.apache.kafka.server.{KafkaRaftManager, NodeToControllerChannelManagerImpl, ProcessRole, SimpleApiVersionManager}
 import org.apache.kafka.server.authorizer.Authorizer
 import org.apache.kafka.server.config.ServerLogConfigs.{ALTER_CONFIG_POLICY_CLASS_NAME_CONFIG, CREATE_TOPIC_POLICY_CLASS_NAME_CONFIG}
 import org.apache.kafka.server.common.{ApiMessageAndVersion, KRaftVersion}
@@ -53,7 +52,6 @@ import org.apache.kafka.server.metrics.{KafkaMetricsGroup, KafkaYammerMetrics, L
 import org.apache.kafka.server.network.{EndpointReadyFutures, KafkaAuthorizerServerInfo}
 import org.apache.kafka.server.policy.{AlterConfigPolicy, CreateTopicPolicy}
 import org.apache.kafka.server.util.{Deadline, FutureUtils}
-import org.apache.kafka.server.NodeToControllerChannelManagerImpl
 
 import java.util
 import java.util.{Optional, OptionalLong}
@@ -228,7 +226,7 @@ class ControllerServer(
 
       val controllerBuilder = {
         val leaderImbalanceCheckIntervalNs = if (config.autoLeaderRebalanceEnable) {
-          OptionalLong.of(TimeUnit.NANOSECONDS.convert(config.leaderImbalanceCheckIntervalSeconds, TimeUnit.SECONDS))
+          OptionalLong.of(TimeUnit.SECONDS.toNanos(config.leaderImbalanceCheckIntervalSeconds))
         } else {
           OptionalLong.empty()
         }
@@ -243,14 +241,16 @@ class ControllerServer(
           setQuorumFeatures(quorumFeatures).
           setDefaultReplicationFactor(config.defaultReplicationFactor.toShort).
           setDefaultNumPartitions(config.numPartitions.intValue()).
-          setSessionTimeoutNs(TimeUnit.NANOSECONDS.convert(config.brokerSessionTimeoutMs.longValue(),
-            TimeUnit.MILLISECONDS)).
+          setSessionTimeoutNs(TimeUnit.MILLISECONDS.toNanos(config.brokerSessionTimeoutMs.longValue())).
           setLeaderImbalanceCheckIntervalNs(leaderImbalanceCheckIntervalNs).
           setMaxIdleIntervalNs(config.metadataMaxIdleIntervalNs).
           setMetrics(quorumControllerMetrics).
           setCreateTopicPolicy(createTopicPolicy.toJava).
           setAlterConfigPolicy(alterConfigPolicy.toJava).
-          setConfigurationValidator(new ControllerConfigurationValidator(sharedServer.brokerConfig)).
+          // The share group config comes from the controller's config, which the dynamic broker configs are applied
+          // to, so that group configs are validated against the current group.share.max.release.backoff.ms. On a
+          // dedicated controller, nothing applies them to sharedServer.brokerConfig.
+          setConfigurationValidator(new ControllerConfigurationValidator(sharedServer.brokerConfig, config.shareGroupConfig)).
           setSupportedConfigChecker(sharedServer.supportedConfigChecker).
           setStaticConfig(config.originals).
           setBootstrapMetadata(bootstrapMetadata).

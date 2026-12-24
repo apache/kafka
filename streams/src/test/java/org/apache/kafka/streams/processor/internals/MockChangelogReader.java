@@ -47,7 +47,7 @@ public class MockChangelogReader implements ChangelogReader {
     }
 
     @Override
-    public long restore(final Map<TaskId, Task> tasks) {
+    public long restore(final Map<TaskId, Task> tasks, final long now) {
         // do nothing
         return 0L;
     }

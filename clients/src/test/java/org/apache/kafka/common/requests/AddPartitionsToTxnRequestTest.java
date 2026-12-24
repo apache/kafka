@@ -68,7 +68,7 @@ public class AddPartitionsToTxnRequestTest {
         } else {
             AddPartitionsToTxnTransactionCollection transactions = createTwoTransactionCollection();
 
-            AddPartitionsToTxnRequest.Builder builder = AddPartitionsToTxnRequest.Builder.forBroker(transactions);
+            AddPartitionsToTxnRequest.Builder builder = AddPartitionsToTxnRequest.Builder.forBroker(transactions, ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(version));
             request = builder.build(version);
             
             AddPartitionsToTxnTransaction reqTxn1 = request.data().transactions().find(transactionalId1);
@@ -94,8 +94,8 @@ public class AddPartitionsToTxnRequestTest {
     public void testBatchedRequests() {
         AddPartitionsToTxnTransactionCollection transactions = createTwoTransactionCollection();
 
-        AddPartitionsToTxnRequest.Builder builder = AddPartitionsToTxnRequest.Builder.forBroker(transactions);
-        AddPartitionsToTxnRequest request = builder.build(ApiKeys.ADD_PARTITIONS_TO_TXN.latestVersion());
+        AddPartitionsToTxnRequest.Builder builder = AddPartitionsToTxnRequest.Builder.forBroker(transactions, ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(ApiKeys.ADD_PARTITIONS_TO_TXN.latestVersion()));
+        AddPartitionsToTxnRequest request = builder.build();
         
         Map<String, List<TopicPartition>> expectedMap = new HashMap<>();
         expectedMap.put(transactionalId1, Collections.singletonList(TP_0));

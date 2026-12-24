@@ -1341,7 +1341,6 @@ public class KRaftClusterTest {
                 .setNumControllerNodes(1)
                 .setBaseDirectory(baseDirectory)
                 .build())
-            .setDeleteOnClose(false)
             .build()) {
             cluster.format();
             cluster.startup();

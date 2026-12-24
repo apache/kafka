@@ -16,6 +16,7 @@
 from collections import Counter
 
 from ducktape.mark import matrix
+from ducktape.mark._mark import Mark
 from ducktape.mark.resource import cluster
 from ducktape.utils.util import wait_until
 
@@ -23,6 +24,26 @@ from kafkatest.services.kafka import KafkaService, quorum
 from kafkatest.services.verifiable_consumer import VerifiableConsumer
 from kafkatest.services.verifiable_producer import VerifiableProducer
 from kafkatest.tests.verifiable_share_consumer_test import VerifiableShareConsumerTest
+
+
+class _IgnoreInNativeMode(Mark):
+    """Ignore the test in native mode. The native broker can't load LocalTieredStorage from an
+    external classpath at runtime."""
+
+    @property
+    def name(self):
+        return "IGNORE_IN_NATIVE_MODE"
+
+    def apply(self, seed_context, context_list):
+        assert context_list, "@ignore_in_native_mode must be placed above @matrix"
+        if seed_context.globals.get("kafka_mode", "") == "native":
+            for ctx in context_list:
+                ctx.ignore = True
+        return context_list
+
+def ignore_in_native_mode(f):
+    Mark.mark(f, _IgnoreInNativeMode())
+    return f
 
 
 class ShareConsumerDLQTieredStorageTest(VerifiableShareConsumerTest):
@@ -154,6 +175,7 @@ class ShareConsumerDLQTieredStorageTest(VerifiableShareConsumerTest):
         wait_until(lambda: consumer.total_rejected() >= count, timeout_sec=self.default_timeout_sec,
                    err_msg="Timed out waiting for all records to be rejected")
 
+    @ignore_in_native_mode
     @cluster(num_nodes=5)
     @matrix(metadata_quorum=[quorum.isolated_kraft])
     @cluster(num_nodes=4)
@@ -190,6 +212,7 @@ class ShareConsumerDLQTieredStorageTest(VerifiableShareConsumerTest):
         assert actual_values == expected_values, \
             "DLQ record values did not match the original produced values read back from remote storage"
 
+    @ignore_in_native_mode
     @cluster(num_nodes=6)
     @matrix(metadata_quorum=[quorum.isolated_kraft])
     @cluster(num_nodes=5)

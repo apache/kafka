@@ -65,6 +65,7 @@ import org.apache.kafka.clients.consumer.internals.events.PartitionsAssignedEven
 import org.apache.kafka.clients.consumer.internals.events.PartitionsRemovedEvent;
 import org.apache.kafka.clients.consumer.internals.events.PausePartitionsEvent;
 import org.apache.kafka.clients.consumer.internals.events.ResetOffsetEvent;
+import org.apache.kafka.clients.consumer.internals.events.ResetPollTimerEvent;
 import org.apache.kafka.clients.consumer.internals.events.ResumePartitionsEvent;
 import org.apache.kafka.clients.consumer.internals.events.SeekUnvalidatedEvent;
 import org.apache.kafka.clients.consumer.internals.events.StopFindCoordinatorOnCloseEvent;
@@ -178,6 +179,12 @@ import static org.apache.kafka.common.utils.Utils.swallow;
 public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
 
     private static final long NO_CURRENT_THREAD = -1L;
+
+    /**
+     * The shortest time the application thread waits for fetched data while its poll timer has time left.
+     * It keeps {@link #poll(Duration)} from spinning when {@code retry.backoff.ms} is 0.
+     */
+    private static final long MIN_POLL_WAIT_MS = 1L;
 
     /**
      * An {@link org.apache.kafka.clients.consumer.internals.events.EventProcessor} that is created and executes in the
@@ -422,6 +429,15 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
     private final AtomicInteger refCount = new AtomicInteger(0);
 
     private volatile boolean hasPendingReconciliation = false;
+
+    /**
+     * Latest member epoch notified by the membership manager, {@link JoinGroupRequest#UNKNOWN_GENERATION_ID} when the
+     * member is not part of the group (not joined yet, left, fenced or failed). Used on close to decide whether the
+     * partitions are revoked or lost. It is kept apart from the {@link #groupMetadata}, which keeps the last known
+     * generation when the member leaves (as the classic consumer does), so that a member that is not part of the group
+     * anymore is still fenced if it commits offsets to a transaction with it.
+     */
+    private volatile int memberEpoch = JoinGroupRequest.UNKNOWN_GENERATION_ID;
 
     private final MemberStateListener memberStateListener = new MemberStateListener() {
         @Override
@@ -866,11 +882,17 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
 
     @SuppressWarnings("removal")
     private void updateGroupMetadata(final Optional<Integer> memberEpoch, final String memberId) {
+        // An empty epoch means the member is not part of the group (e.g. fenced, left on poll timeout or failed
+        // with a fatal error). close() must then treat its partitions as lost, not revoked.
+        this.memberEpoch = memberEpoch.orElse(JoinGroupRequest.UNKNOWN_GENERATION_ID);
+        // The group metadata keeps the last known generation instead, as the classic consumer does. It is what
+        // applications pass to Producer#sendOffsetsToTransaction, and the stale generation is what gets a member
+        // that left the group fenced. With UNKNOWN_GENERATION_ID the commit would succeed if the group is empty.
         memberEpoch.ifPresent(epoch -> groupMetadata.updateAndGet(
                 oldGroupMetadataOptional -> oldGroupMetadataOptional.map(
                     oldGroupMetadata -> new ConsumerGroupMetadata(
                         oldGroupMetadata.groupId(),
-                        memberEpoch.orElse(oldGroupMetadata.generationId()),
+                        epoch,
                         memberId,
                         oldGroupMetadata.groupInstanceId()
                     )
@@ -974,7 +996,6 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
 
                     return interceptors.onConsume(new ConsumerRecords<>(fetch.records(), fetch.nextOffsets()));
                 }
-                // We will wait for retryBackoffMs
             } while (timer.notExpired());
 
             return ConsumerRecords.empty();
@@ -991,7 +1012,8 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
      * stays in flight. If the completed event left records buffered no new
      * event is submitted here (it would gate those records behind a fresh validate-positions stage).
      * Instead the buffered records are returned and the next fetch is pipelined by {@link #poll(Duration)} via
-     * {@link #sendPrefetches(Timer)}.
+     * {@link #sendPrefetches(Timer)}. Because no new poll event tells the background thread about this iteration,
+     * a {@link ResetPollTimerEvent} is submitted to reset the poll timer and run the auto-commit check.
      */
     private void checkInflightPoll(Timer timer, boolean firstPass) {
         // Clear the current inflight poll if we can, so a new one (and a new fetch) is submitted below.
@@ -1058,6 +1080,13 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
                     // no blocking, and effectively a 0 wait, the data in the fetch buffer is continuously ignored
                     // leading to no data ever being returned from poll().
                     log.trace("Previous inflight event {} completed and filled the buffer, not clearing", inflightPoll);
+
+                    // This iteration keeps a completed event instead of submitting a new AsyncPollEvent. Notify the
+                    // background thread separately so that retaining buffered records does not skip the poll timer
+                    // reset and the auto-commit check. An event that is still in flight is not covered here.
+                    if (groupMetadata.get().isPresent()) {
+                        applicationEventHandler.add(new ResetPollTimerEvent(time.milliseconds()));
+                    }
                 }
             }
         } else if (inflightPoll.isExpired(time) && inflightPoll.isValidatePositionsComplete()) {
@@ -1712,7 +1741,7 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
         if (groupMetadata.get().isEmpty())
             return;
 
-        int memberEpoch = groupMetadata.get().get().generationId();
+        final int memberEpoch = this.memberEpoch;
 
         Exception error = null;
 
@@ -1964,6 +1993,7 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
     }
 
     private void resetGroupMetadata() {
+        memberEpoch = JoinGroupRequest.UNKNOWN_GENERATION_ID;
         groupMetadata.updateAndGet(
             oldGroupMetadataOptional -> oldGroupMetadataOptional
                 .map(oldGroupMetadata -> initializeConsumerGroupMetadata(
@@ -1986,29 +2016,34 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
             return fetch;
         }
 
-        long pollTimeout = Math.min(applicationEventHandler.maximumTimeToWait(), timer.remainingMs());
+        // The request managers may report a wait of 0, for example when retry.backoff.ms is 0, and the application
+        // thread would then poll continuously. Keep a positive minimum for that wait and for the backoff used below.
+        // timer.remainingMs() is not floored, so poll() still returns once its own timeout is exhausted.
+        long maximumTimeToWaitMs = Math.max(MIN_POLL_WAIT_MS, applicationEventHandler.maximumTimeToWait());
+        long pollBackoffMs = Math.max(MIN_POLL_WAIT_MS, retryBackoffMs);
+        long pollTimeout = Math.min(maximumTimeToWaitMs, timer.remainingMs());
 
         // Bound the wait when background progress may make fetching possible soon.
         // Use the current application-thread state to avoid relying on stale state from the network thread.
-        if (pollTimeout > retryBackoffMs) {
+        if (pollTimeout > pollBackoffMs) {
             if (subscriptions.numAssignedPartitions() == 0) {
                 // If there are no assigned partitions, reduce the fetch buffer wait time. This may happen when
                 // group membership has not been established yet, assignments have been revoked but not reassigned,
                 // bootstrap DNS resolution is still in progress, or manual assignment has not happened yet.
-                pollTimeout = retryBackoffMs;
+                pollTimeout = pollBackoffMs;
             } else if (!subscriptions.hasAllFetchPositions()) {
                 // If some partitions do not have valid positions, the background thread may still be resolving them,
                 // for example by fetching committed offsets, looking up offsets by timestamp, or backing off after a
                 // failure. Reduce the wait time so the application thread can consume data promptly once positions are
                 // resolved.
-                pollTimeout = retryBackoffMs;
+                pollTimeout = pollBackoffMs;
             } else {
                 Set<TopicPartition> buffered = fetchBuffer.bufferedPartitions();
                 if (subscriptions.hasFetchablePartitions(tp -> !buffered.contains(tp))) {
                     // If any fetchable partition has no buffered data, it may have been skipped due to reconnect
                     // backoff, an in-flight request, or a missing leader. Bound the wait so the application thread
                     // can retry once the condition clears.
-                    pollTimeout = retryBackoffMs;
+                    pollTimeout = pollBackoffMs;
                 }
             }
         }
@@ -2258,8 +2293,7 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
             if (pattern == null || pattern.toString().isEmpty())
                 throw new IllegalArgumentException("Topic pattern to subscribe to cannot be " + (pattern == null ?
                     "null" : "empty"));
-            if (listener != null)
-                subscriptions.setRebalanceListener(listener, this);
+            subscriptions.setRebalanceListenerFromSubscribe(listener, this);
             log.info("Subscribed to pattern: '{}'", pattern);
             applicationEventHandler.addAndGet(new TopicPatternSubscriptionChangeEvent(
                 pattern,
@@ -2280,8 +2314,7 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
         try {
             throwIfGroupIdNotDefined();
             throwIfSubscriptionPatternIsInvalid(pattern);
-            if (listener != null)
-                subscriptions.setRebalanceListener(listener, this);
+            subscriptions.setRebalanceListenerFromSubscribe(listener, this);
             log.info("Subscribing to regular expression {}", pattern);
             applicationEventHandler.addAndGet(new TopicRe2JPatternSubscriptionChangeEvent(
                 pattern,
@@ -2318,8 +2351,7 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
                 // Clear the buffered data which are not a part of newly assigned topics
                 final Set<TopicPartition> currentTopicPartitions = new HashSet<>();
 
-                if (listener != null)
-                    subscriptions.setRebalanceListener(listener, this);
+                subscriptions.setRebalanceListenerFromSubscribe(listener, this);
 
                 for (TopicPartition tp : subscriptions.assignedPartitions()) {
                     if (topics.contains(tp.topic()))

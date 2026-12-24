@@ -45,7 +45,10 @@ import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.ConsumerGroupHeartbeatRequest;
 import org.apache.kafka.common.requests.ConsumerGroupHeartbeatRequest.Builder;
 import org.apache.kafka.common.requests.ConsumerGroupHeartbeatResponse;
+import org.apache.kafka.common.requests.FindCoordinatorRequest;
+import org.apache.kafka.common.requests.FindCoordinatorResponse;
 import org.apache.kafka.common.requests.RequestHeader;
+import org.apache.kafka.common.requests.RequestTestUtils;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.annotation.ApiKeyVersionsSource;
@@ -60,6 +63,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.net.InetSocketAddress;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -345,6 +349,78 @@ public class ConsumerHeartbeatRequestManagerTest
                 }
             }
             assertTrue(sawBootstrapException, "Expected a real BootstrapResolutionException within " + (bootstrapResolveTimeoutMs + 3000) + "ms");
+        }
+    }
+
+    @Test
+    public void testRebootstrapClosesCoordinatorConnectionAndTriggersRediscovery() throws Exception {
+        long rebootstrapTriggerMs = 100;
+        BootstrapConfiguration bootstrapConfiguration = BootstrapConfiguration.enabled(
+            List.of("localhost:9999"),
+            ClientDnsLookup.USE_ALL_DNS_IPS,
+            10 * 1000,
+            DEFAULT_RETRY_BACKOFF_MS
+        );
+        ConsumerConfig config = config();
+        ConsumerMetadata consumerMetadata = new ConsumerMetadata(config, subscriptions, logContext, new ClusterResourceListeners());
+        consumerMetadata.bootstrap(List.of(new InetSocketAddress("localhost", 9999)));
+        consumerMetadata.updateWithCurrentRequestVersion(
+            RequestTestUtils.metadataUpdateWith(2, Collections.emptyMap()), false, time.milliseconds());
+        Node broker = consumerMetadata.fetch().nodes().get(0);
+
+        MockSelector selector = new MockSelector(time);
+        NetworkClient networkClient = new NetworkClient(selector, consumerMetadata, "test-client",
+            Integer.MAX_VALUE, 50, 1000, 64 * 1024, 64 * 1024, 30000, 5000, 30000,
+            time, false, new ApiVersions(), logContext,
+            rebootstrapTriggerMs, MetadataRecoveryStrategy.REBOOTSTRAP, bootstrapConfiguration, true);
+        consumerMetadata.fetch().nodes().forEach(node -> {
+            while (!networkClient.ready(node, time.milliseconds())) {
+                networkClient.poll(0, time.milliseconds());
+            }
+        });
+
+        // Discover the coordinator through the real CoordinatorRequestManager.
+        CoordinatorRequestManager coordinatorRequestManager = new CoordinatorRequestManager(
+            logContext, DEFAULT_RETRY_BACKOFF_MS, DEFAULT_RETRY_BACKOFF_MAX_MS, DEFAULT_GROUP_ID);
+        NetworkClientDelegate.UnsentRequest findCoordinator = coordinatorRequestManager.poll(time.milliseconds()).unsentRequests.get(0);
+        findCoordinator.handler().onComplete(new ClientResponse(
+            new RequestHeader(ApiKeys.FIND_COORDINATOR, ApiKeys.FIND_COORDINATOR.latestVersion(), "test-client", 0),
+            null, broker.idString(), time.milliseconds(), time.milliseconds(), false, null, null,
+            FindCoordinatorResponse.prepareResponse(Errors.NONE, DEFAULT_GROUP_ID, broker)));
+        Node coordinator = coordinatorRequestManager.coordinator().orElseThrow();
+        // The coordinator connection is keyed by a different id than the broker connection with the same node id.
+        assertEquals("+" + broker.id(), coordinator.idString());
+
+        createHeartbeatStateAndRequestManager();
+        mockJoiningMemberData(null);
+        when(membershipManager.shouldHeartbeatNow()).thenReturn(true);
+        ConsumerHeartbeatRequestManager heartbeatManager = createHeartbeatRequestManager(
+            coordinatorRequestManager, membershipManager, heartbeatState, heartbeatRequestState, backgroundEventHandler);
+
+        try (NetworkClientDelegate delegate = new NetworkClientDelegate(time, config, logContext, networkClient,
+                consumerMetadata, mock(BackgroundEventHandler.class), false, mock(AsyncConsumerMetrics.class))
+        ) {
+            // Send a heartbeat over the coordinator connection and keep it in flight.
+            delegate.addAll(heartbeatManager.poll(time.milliseconds()));
+            while (delegate.inflightRequestCount() == 0) {
+                delegate.poll(0, time.milliseconds());
+            }
+            assertTrue(networkClient.isReady(coordinator, time.milliseconds()));
+
+            // Make the client rebootstrap, as it does when the server requests it.
+            consumerMetadata.requestUpdate(true);
+            // The refresh backoff is re-sampled with jitter on every call, so wait for the maximum to be sure the update is due.
+            time.sleep(DEFAULT_RETRY_BACKOFF_MAX_MS);
+            delegate.poll(0, time.milliseconds());
+            time.sleep(rebootstrapTriggerMs + 1);
+            delegate.poll(0, time.milliseconds());
+
+            // The coordinator connection must be closed and the member must look for the coordinator again.
+            assertTrue(networkClient.connectionFailed(coordinator));
+            assertTrue(coordinatorRequestManager.coordinator().isEmpty());
+            List<NetworkClientDelegate.UnsentRequest> requests = coordinatorRequestManager.poll(time.milliseconds()).unsentRequests;
+            assertEquals(1, requests.size());
+            assertInstanceOf(FindCoordinatorRequest.Builder.class, requests.get(0).requestBuilder());
         }
     }
 

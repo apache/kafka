@@ -128,8 +128,8 @@ public class FetchRequest extends AbstractRequest {
     public static class SimpleBuilder extends AbstractRequest.Builder<FetchRequest> {
         private final FetchRequestData fetchRequestData;
 
-        public SimpleBuilder(FetchRequestData fetchRequestData) {
-            super(ApiKeys.FETCH);
+        public SimpleBuilder(FetchRequestData fetchRequestData, boolean enableUnstableLastVersion) {
+            super(ApiKeys.FETCH, enableUnstableLastVersion);
             this.fetchRequestData = fetchRequestData;
         }
 

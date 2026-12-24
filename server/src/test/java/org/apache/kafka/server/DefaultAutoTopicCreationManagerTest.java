@@ -41,6 +41,7 @@ import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
 import org.apache.kafka.coordinator.share.ShareCoordinatorConfig;
 import org.apache.kafka.coordinator.transaction.TransactionLogConfig;
 import org.apache.kafka.raft.KRaftConfigs;
+import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.config.AbstractKafkaConfig;
 import org.apache.kafka.server.config.ReplicationConfigs;
 import org.apache.kafka.server.config.ServerConfigs;
@@ -60,6 +61,7 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import static org.apache.kafka.common.internals.Topic.GROUP_METADATA_TOPIC_NAME;
@@ -70,6 +72,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class DefaultAutoTopicCreationManagerTest {
+
+    private static final short OLDEST_REQUEST_HEADER_VERSION = MetadataVersion.MINIMUM_VERSION.createTopicsRequestHeaderVersion();
+    private static final short LATEST_REQUEST_HEADER_VERSION =
+            ApiKeys.CREATE_TOPICS.requestHeaderVersion(ApiKeys.CREATE_TOPICS.latestVersion());
 
     private final int requestTimeout = 100;
     private final int testCacheCapacity = 3;
@@ -136,6 +142,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -176,6 +183,37 @@ public class DefaultAutoTopicCreationManagerTest {
     }
 
     @Test
+    public void testRequestVersionFollowsRequestHeaderVersionChange() {
+        AtomicInteger requestHeaderVersion = new AtomicInteger(OLDEST_REQUEST_HEADER_VERSION);
+        autoTopicCreationManager = new DefaultAutoTopicCreationManager(
+                config,
+                Map::of,
+                Map::of,
+                Map::of,
+                topicCreator,
+                () -> (short) requestHeaderVersion.get(),
+                mockTime,
+                testCacheCapacity);
+        var createTopicsResponseData = new CreateTopicsResponseData();
+        createTopicsResponseData.topics().add(new CreatableTopicResult()
+                .setName("topic")
+                .setErrorCode(Errors.NONE.code()));
+        topicCreator.setResponseForWithoutPrincipal(new CreateTopicsResponse(createTopicsResponseData));
+
+        autoTopicCreationManager.createTopics(Set.of("topic"));
+        assertRequestVersion(topicCreator.getWithoutPrincipalCalls().get(0).latestAllowedVersion(), OLDEST_REQUEST_HEADER_VERSION);
+
+        requestHeaderVersion.set(LATEST_REQUEST_HEADER_VERSION);
+        autoTopicCreationManager.createTopics(Set.of("topic"));
+        assertRequestVersion(topicCreator.getWithoutPrincipalCalls().get(1).latestAllowedVersion(), LATEST_REQUEST_HEADER_VERSION);
+    }
+
+    private static void assertRequestVersion(short requestVersion, short requestHeaderVersion) {
+        assertEquals(ApiKeys.CREATE_TOPICS.latestVersionForRequestHeader(requestHeaderVersion), requestVersion);
+        assertEquals(requestHeaderVersion, ApiKeys.CREATE_TOPICS.requestHeaderVersion(requestVersion));
+    }
+
+    @Test
     public void testTopicCreationWithMetadataContext() throws UnknownHostException {
         autoTopicCreationManager = new DefaultAutoTopicCreationManager(
                 config,
@@ -183,6 +221,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -243,6 +282,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -284,6 +324,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -310,6 +351,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -337,6 +379,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -371,6 +414,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -411,6 +455,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -450,6 +495,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -493,6 +539,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 3);
 
@@ -542,6 +589,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -582,6 +630,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -629,6 +678,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -655,6 +705,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -679,6 +730,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 
@@ -713,6 +765,7 @@ public class DefaultAutoTopicCreationManagerTest {
                 Map::of,
                 Map::of,
                 topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
                 mockTime,
                 testCacheCapacity);
 

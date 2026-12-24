@@ -316,6 +316,17 @@ final class ClusterConnectionStates {
     }
 
     /**
+     * Return the ids of all connections that are being established or have been established, including
+     * connections that are not part of the cluster metadata such as the group coordinator.
+     */
+    public List<String> connectingOrConnectedIds() {
+        return nodeState.entrySet().stream()
+            .filter(entry -> entry.getValue().state == ConnectionState.CONNECTING || entry.getValue().state.isConnected())
+            .map(Map.Entry::getKey)
+            .collect(Collectors.toList());
+    }
+
+    /**
      * Return true if the connection has been disconnected
      * @param id The id of the node to check
      */

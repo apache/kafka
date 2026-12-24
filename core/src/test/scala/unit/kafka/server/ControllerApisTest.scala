@@ -26,7 +26,7 @@ import org.apache.kafka.common.config.{ConfigResource, TopicConfig}
 import org.apache.kafka.common.errors._
 import org.apache.kafka.common.internals.{Plugin, Topic}
 import org.apache.kafka.common.memory.MemoryPool
-import org.apache.kafka.common.message.AlterConfigsRequestData.{AlterConfigsResource => OldAlterConfigsResource, AlterableConfig => OldAlterableConfig}
+import org.apache.kafka.common.message.AlterConfigsRequestData.{AlterConfigsResource => OldAlterConfigsResource, AlterConfigsResourceCollection => OldAlterConfigsResourceCollection, AlterableConfig => OldAlterableConfig, AlterableConfigCollection => OldAlterableConfigCollection}
 import org.apache.kafka.common.message.AlterConfigsResponseData.{AlterConfigsResourceResponse => OldAlterConfigsResourceResponse}
 import org.apache.kafka.common.message.ApiMessageType.ListenerType
 import org.apache.kafka.common.message.CreatePartitionsRequestData.CreatePartitionsTopic
@@ -279,9 +279,8 @@ class ControllerApisTest {
       ArgumentMatchers.eq(initialTimeMs)
     )
 
-    assertEquals(localTimeDurationMs, TimeUnit.MILLISECONDS.convert(
-      request.apiLocalCompleteTimeNanos - initialTimeNanos,
-      TimeUnit.NANOSECONDS
+    assertEquals(localTimeDurationMs, TimeUnit.NANOSECONDS.toMillis(
+      request.apiLocalCompleteTimeNanos - initialTimeNanos
     ))
   }
 
@@ -321,45 +320,45 @@ class ControllerApisTest {
   def testUnauthorizedVote(): Unit = {
     assertThrows(classOf[ClusterAuthorizationException], () => {
       controllerApis = createControllerApis(Some(createDenyAllAuthorizer()), new MockController.Builder().build())
-      controllerApis.handleVote(buildRequest(new VoteRequest.Builder(new VoteRequestData()).build(0)))
+      controllerApis.handleVote(buildRequest(new VoteRequest.Builder(new VoteRequestData(), true).build(0)))
     })
   }
 
   @Test
   def testHandleLegacyAlterConfigsErrors(): Unit = {
     val requestData = new AlterConfigsRequestData().setResources(
-      util.Arrays.asList(
+      new OldAlterConfigsResourceCollection(util.Arrays.asList(
         new OldAlterConfigsResource().
           setResourceName("1").
           setResourceType(ConfigResource.Type.BROKER.id()).
-          setConfigs(util.Arrays.asList(new OldAlterableConfig().
+          setConfigs(new OldAlterableConfigCollection(util.Arrays.asList(new OldAlterableConfig().
             setName(CleanerConfig.LOG_CLEANER_BACKOFF_MS_PROP).
-            setValue("100000"))),
+            setValue("100000")))),
         new OldAlterConfigsResource().
           setResourceName("2").
           setResourceType(ConfigResource.Type.BROKER.id()).
-          setConfigs(util.Arrays.asList(new OldAlterableConfig().
+          setConfigs(new OldAlterableConfigCollection(util.Arrays.asList(new OldAlterableConfig().
             setName(CleanerConfig.LOG_CLEANER_BACKOFF_MS_PROP).
-            setValue("100000"))),
+            setValue("100000")))),
         new OldAlterConfigsResource().
           setResourceName("2").
           setResourceType(ConfigResource.Type.BROKER.id()).
-          setConfigs(util.Arrays.asList(new OldAlterableConfig().
+          setConfigs(new OldAlterableConfigCollection(util.Arrays.asList(new OldAlterableConfig().
             setName(CleanerConfig.LOG_CLEANER_BACKOFF_MS_PROP).
-            setValue("100000"))),
+            setValue("100000")))),
         new OldAlterConfigsResource().
           setResourceName("baz").
           setResourceType(123.toByte).
-          setConfigs(util.Arrays.asList(new OldAlterableConfig().
+          setConfigs(new OldAlterableConfigCollection(util.Arrays.asList(new OldAlterableConfig().
             setName("foo").
-            setValue("bar"))),
+            setValue("bar")))),
         new OldAlterConfigsResource().
           setResourceName("mirror").
           setResourceType(ConfigResource.Type.CLUSTER_MIRROR.id()).
-          setConfigs(util.Arrays.asList(new OldAlterableConfig().
+          setConfigs(new OldAlterableConfigCollection(util.Arrays.asList(new OldAlterableConfig().
             setName("foo").
-            setValue("bar"))),
-        ))
+            setValue("bar")))),
+        )))
     val request = buildRequest(new AlterConfigsRequest(requestData, 0))
     controllerApis = createControllerApis(Some(createDenyAllAuthorizer()), new MockController.Builder().build())
     controllerApis.handleLegacyAlterConfigs(request)
@@ -399,7 +398,7 @@ class ControllerApisTest {
     assertThrows(classOf[ClusterAuthorizationException], () => {
       controllerApis = createControllerApis(Some(createDenyAllAuthorizer()), new MockController.Builder().build())
       controllerApis.handleBeginQuorumEpoch(buildRequest(new BeginQuorumEpochRequest.Builder(
-        new BeginQuorumEpochRequestData()).build(0)))
+        new BeginQuorumEpochRequestData(), true).build(0)))
     })
   }
 
@@ -408,7 +407,7 @@ class ControllerApisTest {
     assertThrows(classOf[ClusterAuthorizationException], () => {
       controllerApis = createControllerApis(Some(createDenyAllAuthorizer()), new MockController.Builder().build())
       controllerApis.handleEndQuorumEpoch(buildRequest(new EndQuorumEpochRequest.Builder(
-        new EndQuorumEpochRequestData()).build(0)))
+        new EndQuorumEpochRequestData(), true).build(0)))
     })
   }
 
@@ -435,7 +434,7 @@ class ControllerApisTest {
     assertThrows(classOf[ClusterAuthorizationException], () => {
       controllerApis = createControllerApis(Some(createDenyAllAuthorizer()), new MockController.Builder().build())
       controllerApis.handleBrokerHeartBeatRequest(buildRequest(new BrokerHeartbeatRequest.Builder(
-        new BrokerHeartbeatRequestData()).build(0)))
+        new BrokerHeartbeatRequestData(), true).build(0)))
     })
   }
 
@@ -469,7 +468,8 @@ class ControllerApisTest {
     val brokerRegistrationRequest = new BrokerRegistrationRequest.Builder(
       new BrokerRegistrationRequestData()
         .setBrokerId(nodeId)
-        .setRack(brokerRack)
+        .setRack(brokerRack),
+      true
     ).build()
 
     val request = buildRequest(brokerRegistrationRequest)

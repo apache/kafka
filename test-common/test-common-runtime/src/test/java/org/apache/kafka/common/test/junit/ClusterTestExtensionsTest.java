@@ -103,7 +103,7 @@ public class ClusterTestExtensionsTest {
 
     private final ClusterInstance clusterInstance;
 
-    ClusterTestExtensionsTest(ClusterInstance clusterInstance) {     // Constructor injections
+    ClusterTestExtensionsTest(ClusterInstance clusterInstance) {
         this.clusterInstance = clusterInstance;
     }
 

@@ -72,7 +72,8 @@ class AlterUserScramCredentialsRequestTest extends BaseRequestTest {
     controllerConfigs
   }
 
-  private val saltedPasswordBytes = "saltedPassword".getBytes(StandardCharsets.UTF_8)
+  private val saltedPasswordBytes = Array.fill[Byte](32)(1)
+  private val saltedPassword512Bytes = Array.fill[Byte](64)(1)
   private val saltBytes = "salt".getBytes(StandardCharsets.UTF_8)
   private val user1 = "user1"
   private val user2 = "user2"
@@ -219,6 +220,47 @@ class AlterUserScramCredentialsRequestTest extends BaseRequestTest {
   }
 
   @Test
+  def testAlterSaltTooLong(): Unit = {
+    val upsertionTooLong = new AlterUserScramCredentialsRequestData.ScramCredentialUpsertion().setName(user1)
+      .setMechanism(ScramMechanism.SCRAM_SHA_256.`type`).setIterations(4096)
+      .setSalt(new Array[Byte](1025)).setSaltedPassword(saltedPasswordBytes)
+    val upsertionMaxLength = new AlterUserScramCredentialsRequestData.ScramCredentialUpsertion().setName(user2)
+      .setMechanism(ScramMechanism.SCRAM_SHA_256.`type`).setIterations(4096)
+      .setSalt(new Array[Byte](1024)).setSaltedPassword(saltedPasswordBytes)
+    val request = new AlterUserScramCredentialsRequest.Builder(
+      new AlterUserScramCredentialsRequestData()
+        .setDeletions(util.Collections.emptyList())
+        .setUpsertions(util.Arrays.asList(upsertionTooLong, upsertionMaxLength))).build()
+    val results = sendAlterUserScramCredentialsRequest(request).data.results.asScala.map(r => r.user -> r).toMap
+    assertEquals(2, results.size)
+    assertEquals(Errors.UNACCEPTABLE_CREDENTIAL.code, results(user1).errorCode)
+    assertEquals("Salt is too long", results(user1).errorMessage)
+    assertEquals(Errors.NONE.code, results(user2).errorCode)
+  }
+
+  @Test
+  def testAlterInvalidSaltedPasswordLength(): Unit = {
+    val upsertions = util.Arrays.asList(
+      new AlterUserScramCredentialsRequestData.ScramCredentialUpsertion().setName(user1)
+        .setMechanism(ScramMechanism.SCRAM_SHA_512.`type`).setIterations(4096)
+        .setSalt(saltBytes).setSaltedPassword(saltedPasswordBytes),
+      new AlterUserScramCredentialsRequestData.ScramCredentialUpsertion().setName(user2)
+        .setMechanism(ScramMechanism.SCRAM_SHA_256.`type`).setIterations(4096)
+        .setSalt(saltBytes).setSaltedPassword(saltedPassword512Bytes),
+      new AlterUserScramCredentialsRequestData.ScramCredentialUpsertion().setName(user3)
+        .setMechanism(ScramMechanism.SCRAM_SHA_256.`type`).setIterations(4096)
+        .setSalt(saltBytes).setSaltedPassword(new Array[Byte](0)))
+    val request = new AlterUserScramCredentialsRequest.Builder(
+      new AlterUserScramCredentialsRequestData()
+        .setDeletions(util.Collections.emptyList())
+        .setUpsertions(upsertions)).build()
+    val results = sendAlterUserScramCredentialsRequest(request).data.results
+    assertEquals(3, results.size)
+    checkAllErrorsAlteringCredentials(results, Errors.UNACCEPTABLE_CREDENTIAL, "when altering the credentials with an invalid salted password length")
+    results.asScala.foreach(result => assertEquals("Invalid salted password length", result.errorMessage))
+  }
+
+  @Test
   def testDeleteSomethingThatDoesNotExist(): Unit = {
     val request = new AlterUserScramCredentialsRequest.Builder(
       new AlterUserScramCredentialsRequestData()
@@ -264,20 +306,20 @@ class AlterUserScramCredentialsRequestTest extends BaseRequestTest {
             .setName(user1).setMechanism(ScramMechanism.SCRAM_SHA_512.`type`)
             .setIterations(8192)
             .setSalt(saltBytes)
-            .setSaltedPassword(saltedPasswordBytes),
+            .setSaltedPassword(saltedPassword512Bytes),
           new AlterUserScramCredentialsRequestData.ScramCredentialUpsertion()
             .setName(user2).setMechanism(ScramMechanism.SCRAM_SHA_512.`type`)
             .setIterations(8192)
             .setSalt(saltBytes)
-            .setSaltedPassword(saltedPasswordBytes),
+            .setSaltedPassword(saltedPassword512Bytes),
           new AlterUserScramCredentialsRequestData.ScramCredentialUpsertion()
             .setName(user3).setMechanism(ScramMechanism.SCRAM_SHA_512.`type`)
             .setIterations(8192)
             .setSalt(saltBytes)
-            .setSaltedPassword(saltedPasswordBytes),
+            .setSaltedPassword(saltedPassword512Bytes),
         ))).build()
-    assertFalse(request1_1.toString.contains(saltBytes))
-    assertFalse(request1_1.toString.contains(saltedPasswordBytes))
+    assertFalse(request1_1.toString.contains(util.Arrays.toString(saltBytes)))
+    assertFalse(request1_1.toString.contains(util.Arrays.toString(saltedPassword512Bytes)))
     val results1_1 = sendAlterUserScramCredentialsRequest(request1_1).data.results
     assertEquals(3, results1_1.size)
     checkNoErrorsAlteringCredentials(results1_1)

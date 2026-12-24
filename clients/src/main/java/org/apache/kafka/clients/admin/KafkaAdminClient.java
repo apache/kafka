@@ -797,7 +797,8 @@ public class KafkaAdminClient extends AdminClient {
             if (metadataRecoveryStrategy == MetadataRecoveryStrategy.REBOOTSTRAP
                 && metadataManager.isBootstrapped()
                 && !leastLoadedNode.hasNodeAvailableOrConnectionReady()) {
-                metadataManager.rebootstrap(now);
+                // NetworkClient rebootstraps on its next poll, closing all connections
+                metadataManager.initiateRebootstrap();
             }
 
             return leastLoadedNode.node();
@@ -1798,10 +1799,14 @@ public class KafkaAdminClient extends AdminClient {
                     MetadataResponse response = (MetadataResponse) abstractResponse;
                     long now = time.milliseconds();
 
-                    if (response.topLevelError() == Errors.REBOOTSTRAP_REQUIRED)
-                        metadataManager.initiateRebootstrap();
-                    else
+                    if (response.topLevelError() == Errors.REBOOTSTRAP_REQUIRED) {
+                        if (metadataRecoveryStrategy == MetadataRecoveryStrategy.REBOOTSTRAP)
+                            metadataManager.initiateRebootstrap();
+                        else
+                            metadataManager.updateFailed(Errors.REBOOTSTRAP_REQUIRED.exception());
+                    } else {
                         metadataManager.update(response.buildCluster(), now);
+                    }
 
                     // Unassign all unsent requests after a metadata refresh to allow for a new
                     // destination to be selected from the new metadata

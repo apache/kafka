@@ -31,8 +31,8 @@ public class VoteRequest extends AbstractRequest {
     public static class Builder extends AbstractRequest.Builder<VoteRequest> {
         private final VoteRequestData data;
 
-        public Builder(VoteRequestData data) {
-            super(ApiKeys.VOTE);
+        public Builder(VoteRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.VOTE, enableUnstableLastVersion);
             this.data = data;
         }
 

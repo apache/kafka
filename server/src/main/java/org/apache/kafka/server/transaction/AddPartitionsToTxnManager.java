@@ -35,6 +35,7 @@ import org.apache.kafka.common.requests.AddPartitionsToTxnResponse;
 import org.apache.kafka.common.requests.MetadataResponse;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.metadata.MetadataCache;
+import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.config.AbstractKafkaConfig;
 import org.apache.kafka.server.metrics.KafkaMetricsGroup;
 import org.apache.kafka.server.util.InterBrokerSendThread;
@@ -328,25 +329,37 @@ public class AddPartitionsToTxnManager extends InterBrokerSendThread {
     @Override
     public Collection<RequestAndCompletionHandler> generateRequests() {
         // build and add requests to the queue
-        List<RequestAndCompletionHandler> list = new ArrayList<>();
+        List<Map.Entry<Node, TransactionDataAndCallbacks>> toSend = new ArrayList<>();
         var currentTimeMs = time.milliseconds();
         synchronized (nodesToTransactions) {
             var iter = nodesToTransactions.entrySet().iterator();
             while (iter.hasNext()) {
                 var entry = iter.next();
                 var node = entry.getKey();
-                var transactionDataAndCallbacks = entry.getValue();
                 if (!inflightNodes.contains(node)) {
-                    list.add(new RequestAndCompletionHandler(
-                            currentTimeMs,
-                            node,
-                            AddPartitionsToTxnRequest.Builder.forBroker(transactionDataAndCallbacks.transactionData()),
-                            new AddPartitionsToTxnHandler(node, transactionDataAndCallbacks)
-                    ));
+                    toSend.add(Map.entry(node, entry.getValue()));
                     inflightNodes.add(node);
                     iter.remove();
                 }
             }
+        }
+        if (toSend.isEmpty()) {
+            return List.of();
+        }
+        // The metadata version is unknown until the first metadata image is loaded.
+        var requestHeaderVersion = metadataCache.maybeMetadataVersion()
+                .orElse(MetadataVersion.MINIMUM_VERSION)
+                .addPartitionsToTxnRequestHeaderVersion();
+        List<RequestAndCompletionHandler> list = new ArrayList<>();
+        for (var entry : toSend) {
+            var node = entry.getKey();
+            var transactionDataAndCallbacks = entry.getValue();
+            list.add(new RequestAndCompletionHandler(
+                    currentTimeMs,
+                    node,
+                    AddPartitionsToTxnRequest.Builder.forBroker(transactionDataAndCallbacks.transactionData(), requestHeaderVersion),
+                    new AddPartitionsToTxnHandler(node, transactionDataAndCallbacks)
+            ));
         }
         return list;
     }
