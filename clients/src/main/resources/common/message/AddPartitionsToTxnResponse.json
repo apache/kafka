@@ -41,7 +41,7 @@
       "about": "The response top level error code." },
     { "name": "ResultsByTransaction", "type": "[]AddPartitionsToTxnResult", "versions": "4+",
       "about": "Results categorized by transactional ID.", "fields": [
-      { "name": "TransactionalId", "type": "string", "versions": "4+", "mapKey": true, "entityType": "transactionalId",
+      { "name": "TransactionalId", "type": "string", "versions": "4+", "entityType": "transactionalId",
         "about": "The transactional id corresponding to the transaction." },
       { "name": "TopicResults", "type": "[]AddPartitionsToTxnTopicResult", "versions": "4+",
         "about": "The results for each topic." }
@@ -51,13 +51,13 @@
   ],
   "commonStructs": [
     { "name": "AddPartitionsToTxnTopicResult", "versions": "0+", "fields": [
-      { "name": "Name", "type": "string", "versions": "0+", "mapKey": true, "entityType": "topicName",
+      { "name": "Name", "type": "string", "versions": "0+", "entityType": "topicName",
         "about": "The topic name." },
       { "name": "ResultsByPartition", "type": "[]AddPartitionsToTxnPartitionResult", "versions": "0+",
         "about": "The results for each partition." }
     ]},
     { "name": "AddPartitionsToTxnPartitionResult", "versions": "0+", "fields": [
-      { "name": "PartitionIndex", "type": "int32", "versions": "0+", "mapKey": true,
+      { "name": "PartitionIndex", "type": "int32", "versions": "0+",
         "about": "The partition indexes." },
       { "name": "PartitionErrorCode", "type": "int16", "versions": "0+",
         "about": "The response error code." }

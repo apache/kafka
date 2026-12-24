@@ -37,7 +37,7 @@ import org.apache.kafka.common.errors.{ClusterAuthorizationException, Unsupporte
 import org.apache.kafka.common.internals.{Plugin, Topic}
 import org.apache.kafka.common.internals.Topic.SHARE_GROUP_STATE_TOPIC_NAME
 import org.apache.kafka.common.memory.MemoryPool
-import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.{AddPartitionsToTxnTopic, AddPartitionsToTxnTopicCollection, AddPartitionsToTxnTransaction, AddPartitionsToTxnTransactionCollection}
+import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.{AddPartitionsToTxnTopic, AddPartitionsToTxnTransaction}
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnResult
 import org.apache.kafka.common.message.AlterConfigsRequestData.{AlterConfigsResource => LAlterConfigsResource, AlterConfigsResourceCollection => LAlterConfigsResourceCollection, AlterableConfig => LAlterableConfig, AlterableConfigCollection => LAlterableConfigCollection}
 import org.apache.kafka.common.message.AlterConfigsResponseData.{AlterConfigsResourceResponse => LAlterConfigsResourceResponse}
@@ -112,6 +112,7 @@ import org.apache.kafka.storage.internals.log.{AppendOrigin, LogConfig, RecordVa
 import org.apache.kafka.storage.log.metrics.BrokerTopicStats
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.{AfterEach, Test}
+import org.junit.jupiter.api.function.Executable
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.{CsvSource, EnumSource, ValueSource}
 import org.mockito.ArgumentMatchers._
@@ -122,6 +123,7 @@ import java.lang.{Byte => JByte}
 import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import java.time.Duration
 import java.util
 import java.util.concurrent.{CompletableFuture, TimeUnit}
 import java.util.function.Consumer
@@ -2221,29 +2223,23 @@ class KafkaApisTest extends Logging {
     val tp1 = new TopicPartition(topic, 1)
 
     val addPartitionsToTxnRequest = AddPartitionsToTxnRequest.Builder.forBroker(
-      new AddPartitionsToTxnTransactionCollection(
-        util.List.of(new AddPartitionsToTxnTransaction()
-          .setTransactionalId(transactionalId1)
-          .setProducerId(producerId)
-          .setProducerEpoch(epoch)
-          .setVerifyOnly(false)
-          .setTopics(new AddPartitionsToTxnTopicCollection(
-            util.List.of(new AddPartitionsToTxnTopic()
-              .setName(tp0.topic)
-              .setPartitions(util.List.of(tp0.partition))
-            ))
-          ), new AddPartitionsToTxnTransaction()
-          .setTransactionalId(transactionalId2)
-          .setProducerId(producerId)
-          .setProducerEpoch(epoch)
-          .setVerifyOnly(true)
-          .setTopics(new AddPartitionsToTxnTopicCollection(
-            util.List.of(new AddPartitionsToTxnTopic()
-              .setName(tp1.topic)
-              .setPartitions(util.List.of(tp1.partition))
-            ))
-          )
-        )
+      util.List.of(new AddPartitionsToTxnTransaction()
+        .setTransactionalId(transactionalId1)
+        .setProducerId(producerId)
+        .setProducerEpoch(epoch)
+        .setVerifyOnly(false)
+        .setTopics(util.List.of(new AddPartitionsToTxnTopic()
+          .setName(tp0.topic)
+          .setPartitions(util.List.of(tp0.partition))
+        )), new AddPartitionsToTxnTransaction()
+        .setTransactionalId(transactionalId2)
+        .setProducerId(producerId)
+        .setProducerEpoch(epoch)
+        .setVerifyOnly(true)
+        .setTopics(util.List.of(new AddPartitionsToTxnTopic()
+          .setName(tp1.topic)
+          .setPartitions(util.List.of(tp1.partition))
+        ))
       ),
       ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(4.toShort)
     ).build(4.toShort)
@@ -2302,18 +2298,16 @@ class KafkaApisTest extends Logging {
             util.List.of(tp)).build(version)
         else
           AddPartitionsToTxnRequest.Builder.forBroker(
-            new AddPartitionsToTxnTransactionCollection(
-              util.List.of(new AddPartitionsToTxnTransaction()
-                .setTransactionalId(transactionalId)
-                .setProducerId(producerId)
-                .setProducerEpoch(epoch)
-                .setVerifyOnly(true)
-                .setTopics(new AddPartitionsToTxnTopicCollection(
-                  util.List.of(new AddPartitionsToTxnTopic()
-                    .setName(tp.topic)
-                    .setPartitions(util.List.of(tp.partition))
-                  )))
-              )), ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(version)).build(version)
+            util.List.of(new AddPartitionsToTxnTransaction()
+              .setTransactionalId(transactionalId)
+              .setProducerId(producerId)
+              .setProducerEpoch(epoch)
+              .setVerifyOnly(true)
+              .setTopics(util.List.of(new AddPartitionsToTxnTopic()
+                .setName(tp.topic)
+                .setPartitions(util.List.of(tp.partition))
+              ))
+            ), ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(version)).build(version)
 
       val requestChannelRequest = buildRequest(addPartitionsToTxnRequest, requestMetrics = requestMetrics)
 
@@ -2373,18 +2367,16 @@ class KafkaApisTest extends Logging {
         util.List.of(tp0, tp1)).build(version)
     else
       AddPartitionsToTxnRequest.Builder.forBroker(
-        new AddPartitionsToTxnTransactionCollection(
-          util.List.of(new AddPartitionsToTxnTransaction()
-            .setTransactionalId(transactionalId)
-            .setProducerId(producerId)
-            .setProducerEpoch(epoch)
-            .setVerifyOnly(true)
-            .setTopics(new AddPartitionsToTxnTopicCollection(
-              util.List.of(new AddPartitionsToTxnTopic()
-                .setName(tp0.topic)
-                .setPartitions(util.List.of[Integer](tp0.partition, tp1.partition()))
-              )))
-          )), ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(version)).build(version)
+        util.List.of(new AddPartitionsToTxnTransaction()
+          .setTransactionalId(transactionalId)
+          .setProducerId(producerId)
+          .setProducerEpoch(epoch)
+          .setVerifyOnly(true)
+          .setTopics(util.List.of(new AddPartitionsToTxnTopic()
+            .setName(tp0.topic)
+            .setPartitions(util.List.of[Integer](tp0.partition, tp1.partition()))
+          ))
+        ), ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(version)).build(version)
 
     val requestChannelRequest = buildRequest(addPartitionsToTxnRequest)
     kafkaApis = createKafkaApis()
@@ -4545,6 +4537,120 @@ class KafkaApisTest extends Logging {
   @Test
   def testListOffsetNegativeTimestampWithOneOrAboveVersion(): Unit = {
     testConsumerListOffsetWithUnsupportedVersion(-6, 1)
+  }
+
+  private def topicNamesWithSameHashCode(count: Int): Seq[String] = {
+    var names = Seq("")
+    while (names.size < count) names = names.flatMap(n => Seq(n + "Aa", n + "BB"))
+    names
+  }
+
+  private def handleWithinTimeout(request: Request, topicAuthorization: AuthorizationResult): Unit = {
+    val authorizer: Authorizer = mock(classOf[Authorizer])
+    when(authorizer.authorize(any[RequestContext], any[util.List[Action]])).thenAnswer { invocation =>
+      invocation.getArgument[util.List[Action]](1).asScala.map { action =>
+        if (action.resourcePattern.resourceType == ResourceType.TOPIC) topicAuthorization else AuthorizationResult.ALLOWED
+      }.asJava
+    }
+    kafkaApis = createKafkaApis(authorizer = Some(authorizer))
+    val handle: Executable = () => kafkaApis.handle(request, RequestLocal.noCaching)
+    assertTimeoutPreemptively(Duration.ofSeconds(5), handle)
+  }
+
+  @ParameterizedTest
+  @CsvSource(Array("ALLOWED,UNKNOWN_TOPIC_OR_PARTITION", "DENIED,TOPIC_AUTHORIZATION_FAILED"))
+  def testAddPartitionsToTxnWithTopicNamesWithSameHashCode(topicAuthorization: AuthorizationResult, expectedError: Errors): Unit = {
+    val partitions = topicNamesWithSameHashCode(65536).map(new TopicPartition(_, 0))
+    val request = buildRequest(AddPartitionsToTxnRequest.Builder.forClient("txnId", 15L, 0.toShort, partitions.asJava).build(3.toShort))
+
+    handleWithinTimeout(request, topicAuthorization)
+
+    val response = verifyNoThrottling[AddPartitionsToTxnResponse](request)
+    assertEquals(util.Map.of(expectedError, partitions.size), response.errorCounts)
+  }
+
+  @Test
+  def testProduceWithCollidingTopicIdsClosesConnectionWhenCompletedLater(): Unit = {
+    val topicId = Uuid.randomUuid()
+    addTopicToMetadataCache("foo", numPartitions = 1, topicId = topicId)
+    val topicData = new ProduceRequestData.TopicProduceData()
+      .setTopicId(topicId)
+      .setPartitionData(util.List.of(new ProduceRequestData.PartitionProduceData()
+        .setIndex(0)
+        .setRecords(MemoryRecords.withRecords(Compression.NONE, new SimpleRecord("test".getBytes)))))
+    val request = buildRequest(ProduceRequest.builder(new ProduceRequestData()
+      .setTopicData(new ProduceRequestData.TopicProduceDataCollection(util.List.of(topicData).iterator))
+      .setAcks(1.toShort)
+      .setTimeoutMs(5000)).build())
+    kafkaApis = createKafkaApis()
+
+    kafkaApis.handle(request, RequestLocal.noCaching)
+
+    val callback: ArgumentCaptor[Map[TopicIdPartition, PartitionResponse] => Unit] =
+      ArgumentCaptor.forClass(classOf[Map[TopicIdPartition, PartitionResponse] => Unit])
+    verify(replicaManager).handleProduceAppend(anyLong(), anyShort(), anyBoolean(), any(), any(), callback.capture(),
+      any(), any(), any())
+    callback.getValue.apply((1 to 1024).map(i =>
+      new TopicIdPartition(new Uuid(i.toLong, i.toLong ^ 0x123456789abcdef0L), 0, "foo") ->
+        new PartitionResponse(Errors.NONE)).toMap)
+
+    verify(requestChannel, never()).sendResponse(any(), any())
+    verify(requestChannel).closeConnection(request, util.Map.of(Errors.INVALID_REQUEST, 1))
+  }
+
+  @Test
+  def testDeleteRecordsWithCollidingTopicNamesClosesConnectionWhenCompletedLater(): Unit = {
+    val topic = "foo"
+    addTopicToMetadataCache(topic, numPartitions = 1)
+    var names = Seq("")
+    while (names.size < 1024) names = names.flatMap(n => Seq(n + "Aa", n + "BB"))
+    val topics = new util.ArrayList[DeleteRecordsRequestData.DeleteRecordsTopic]()
+    (topic +: names).foreach(name => topics.add(new DeleteRecordsRequestData.DeleteRecordsTopic()
+      .setName(name)
+      .setPartitions(util.List.of(new DeleteRecordsRequestData.DeleteRecordsPartition().setPartitionIndex(0).setOffset(1L)))))
+    val request = buildRequest(new DeleteRecordsRequest.Builder(
+      new DeleteRecordsRequestData().setTopics(topics).setTimeoutMs(5000)).build())
+    kafkaApis = createKafkaApis()
+
+    kafkaApis.handle(request, RequestLocal.noCaching)
+
+    val callback: ArgumentCaptor[Map[TopicPartition, DeleteRecordsResponseData.DeleteRecordsPartitionResult] => Unit] =
+      ArgumentCaptor.forClass(classOf[Map[TopicPartition, DeleteRecordsResponseData.DeleteRecordsPartitionResult] => Unit])
+    verify(replicaManager).deleteRecords(anyLong(), any(), callback.capture(), anyBoolean())
+    callback.getValue.apply(Map(new TopicPartition(topic, 0) -> new DeleteRecordsResponseData.DeleteRecordsPartitionResult()
+      .setPartitionIndex(0).setLowWatermark(1L).setErrorCode(Errors.NONE.code)))
+
+    verify(requestChannel, never()).sendResponse(any(), any())
+    verify(requestChannel).closeConnection(ArgumentMatchers.eq(request), any())
+  }
+
+  @Test
+  def testMetadataWithManyUnknownTopicIds(): Unit = {
+    when(clientRequestQuotaManager.maybeRecordAndGetThrottleTimeMs(any[Request](), any[Long])).thenReturn(0)
+    val topics = new util.ArrayList[MetadataRequestData.MetadataRequestTopic]()
+    (0 until 1001).foreach(_ => topics.add(new MetadataRequestData.MetadataRequestTopic().setTopicId(Uuid.randomUuid())))
+    val request = buildRequest(new MetadataRequest(new MetadataRequestData().setTopics(topics), 12.toShort))
+    kafkaApis = createKafkaApis()
+
+    kafkaApis.handle(request, RequestLocal.noCaching)
+
+    val response = verifyNoThrottling[MetadataResponse](request)
+    assertEquals(1001, response.data.topics.size)
+    assertEquals(1001, response.errorCounts.get(Errors.UNKNOWN_TOPIC_ID))
+  }
+
+  @Test
+  def testMetadataWithCollidingTopicIdsClosesConnection(): Unit = {
+    val topics = new util.ArrayList[MetadataRequestData.MetadataRequestTopic]()
+    (1 to 1024).foreach(i => topics.add(new MetadataRequestData.MetadataRequestTopic()
+      .setTopicId(new Uuid(i.toLong, i.toLong ^ 0x123456789abcdef0L))))
+    val request = buildRequest(new MetadataRequest(new MetadataRequestData().setTopics(topics), 12.toShort))
+    kafkaApis = createKafkaApis()
+
+    kafkaApis.handle(request, RequestLocal.noCaching)
+
+    verify(requestChannel, never()).sendResponse(any(), any())
+    verify(requestChannel).closeConnection(ArgumentMatchers.eq(request), any())
   }
 
   /**

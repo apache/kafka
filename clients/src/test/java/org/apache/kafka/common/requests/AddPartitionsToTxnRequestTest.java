@@ -18,10 +18,9 @@ package org.apache.kafka.common.requests;
 
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTopic;
-import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTopicCollection;
 import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTransaction;
-import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTransactionCollection;
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData;
+import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnResult;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.utils.annotation.ApiKeyVersionsSource;
@@ -66,16 +65,12 @@ public class AddPartitionsToTxnRequestTest {
             assertEquals(PRODUCER_EPOCH, request.data().v3AndBelowProducerEpoch());
             assertEquals(partitions, AddPartitionsToTxnRequest.getPartitions(request.data().v3AndBelowTopics()));
         } else {
-            AddPartitionsToTxnTransactionCollection transactions = createTwoTransactionCollection();
+            List<AddPartitionsToTxnTransaction> transactions = createTwoTransactions();
 
             AddPartitionsToTxnRequest.Builder builder = AddPartitionsToTxnRequest.Builder.forBroker(transactions, ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(version));
             request = builder.build(version);
-            
-            AddPartitionsToTxnTransaction reqTxn1 = request.data().transactions().find(transactionalId1);
-            AddPartitionsToTxnTransaction reqTxn2 = request.data().transactions().find(transactionalId2);
 
-            assertEquals(transactions.find(transactionalId1), reqTxn1);
-            assertEquals(transactions.find(transactionalId2), reqTxn2);
+            assertEquals(transactions, request.data().transactions());
         }
         AddPartitionsToTxnResponse response = request.getErrorResponse(THROTTLE_TIME_MS, Errors.UNKNOWN_TOPIC_OR_PARTITION.exception());
 
@@ -92,7 +87,7 @@ public class AddPartitionsToTxnRequestTest {
     
     @Test
     public void testBatchedRequests() {
-        AddPartitionsToTxnTransactionCollection transactions = createTwoTransactionCollection();
+        List<AddPartitionsToTxnTransaction> transactions = createTwoTransactions();
 
         AddPartitionsToTxnRequest.Builder builder = AddPartitionsToTxnRequest.Builder.forBroker(transactions, ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(ApiKeys.ADD_PARTITIONS_TO_TXN.latestVersion()));
         AddPartitionsToTxnRequest request = builder.build();
@@ -103,10 +98,10 @@ public class AddPartitionsToTxnRequestTest {
         
         assertEquals(expectedMap, request.partitionsByTransaction());
 
-        AddPartitionsToTxnResponseData.AddPartitionsToTxnResultCollection results = new AddPartitionsToTxnResponseData.AddPartitionsToTxnResultCollection();
+        List<AddPartitionsToTxnResponseData.AddPartitionsToTxnResult> results = new ArrayList<>();
         
-        results.add(request.errorResponseForTransaction(transactionalId1, Errors.UNKNOWN_TOPIC_OR_PARTITION));
-        results.add(request.errorResponseForTransaction(transactionalId2, Errors.TRANSACTIONAL_ID_AUTHORIZATION_FAILED));
+        results.add(request.errorResponseForTransaction(transactions.get(0), Errors.UNKNOWN_TOPIC_OR_PARTITION));
+        results.add(request.errorResponseForTransaction(transactions.get(1), Errors.TRANSACTIONAL_ID_AUTHORIZATION_FAILED));
         
         AddPartitionsToTxnResponse response = new AddPartitionsToTxnResponse(new AddPartitionsToTxnResponseData()
                 .setResultsByTransaction(results)
@@ -128,22 +123,42 @@ public class AddPartitionsToTxnRequestTest {
         AddPartitionsToTxnRequest singleton = request.normalizeRequest();
         assertEquals(partitions, singleton.partitionsByTransaction().get(transactionalId1));
         
-        AddPartitionsToTxnTransaction transaction = singleton.data().transactions().find(transactionalId1);
+        AddPartitionsToTxnTransaction transaction = singleton.data().transactions().get(0);
         assertEquals(PRODUCER_ID, transaction.producerId());
         assertEquals(PRODUCER_EPOCH, transaction.producerEpoch());
     }
     
-    private AddPartitionsToTxnTransactionCollection createTwoTransactionCollection() {
-        AddPartitionsToTxnTopicCollection topics0 = new AddPartitionsToTxnTopicCollection();
-        topics0.add(new AddPartitionsToTxnTopic()
+    @ParameterizedTest
+    @ApiKeyVersionsSource(apiKey = ApiKeys.ADD_PARTITIONS_TO_TXN)
+    public void testErrorResponseWithRepeatedPartition(short version) {
+        AddPartitionsToTxnRequest request = AddPartitionsToTxnRequest.Builder
+            .forClient(transactionalId1, PRODUCER_ID, PRODUCER_EPOCH, Collections.nCopies(1001, TP_0))
+            .build((short) 3)
+            .normalizeRequest();
+        AddPartitionsToTxnResult result = request.errorResponseForTransaction(
+            request.data().transactions().get(0), Errors.NOT_COORDINATOR);
+        AddPartitionsToTxnResponseData data = new AddPartitionsToTxnResponseData();
+        if (version < 4) {
+            data.setResultsByTopicV3AndBelow(result.topicResults());
+        } else {
+            data.setResultsByTransaction(Collections.singletonList(result));
+        }
+
+        AddPartitionsToTxnResponse response = AddPartitionsToTxnResponse.parse(
+            new AddPartitionsToTxnResponse(data).serialize(version), version);
+
+        assertEquals(data, response.data());
+    }
+
+    private List<AddPartitionsToTxnTransaction> createTwoTransactions() {
+        List<AddPartitionsToTxnTopic> topics0 = Collections.singletonList(new AddPartitionsToTxnTopic()
                 .setName(TP_0.topic())
                 .setPartitions(Collections.singletonList(TP_0.partition())));
-        AddPartitionsToTxnTopicCollection topics1 = new AddPartitionsToTxnTopicCollection();
-        topics1.add(new AddPartitionsToTxnTopic()
+        List<AddPartitionsToTxnTopic> topics1 = Collections.singletonList(new AddPartitionsToTxnTopic()
                 .setName(TP_1.topic())
                 .setPartitions(Collections.singletonList(TP_1.partition())));
 
-        AddPartitionsToTxnTransactionCollection transactions = new AddPartitionsToTxnTransactionCollection();
+        List<AddPartitionsToTxnTransaction> transactions = new ArrayList<>();
         transactions.add(new AddPartitionsToTxnTransaction()
                 .setTransactionalId(transactionalId1)
                 .setProducerId(PRODUCER_ID)

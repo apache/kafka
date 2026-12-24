@@ -41,7 +41,7 @@
   "fields": [
     { "name": "Transactions", "type": "[]AddPartitionsToTxnTransaction", "versions":  "4+",
       "about": "List of transactions to add partitions to.", "fields": [
-      { "name": "TransactionalId", "type": "string", "versions": "4+", "mapKey": true, "entityType": "transactionalId",
+      { "name": "TransactionalId", "type": "string", "versions": "4+", "entityType": "transactionalId",
         "about": "The transactional id corresponding to the transaction." },
       { "name": "ProducerId", "type": "int64", "versions": "4+", "entityType": "producerId",
         "about": "Current producer id in use by the transactional id." },
@@ -63,7 +63,7 @@
   ],
   "commonStructs": [
     { "name": "AddPartitionsToTxnTopic", "versions": "0+", "fields": [
-      { "name": "Name", "type": "string", "versions": "0+", "mapKey": true, "entityType": "topicName",
+      { "name": "Name", "type": "string", "versions": "0+", "entityType": "topicName",
         "about": "The name of the topic." },
       { "name": "Partitions", "type": "[]int32", "versions": "0+",
         "about": "The partition indexes to add to the transaction." }

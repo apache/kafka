@@ -43,9 +43,10 @@ import org.apache.kafka.common.protocol.Errors._
 import org.apache.kafka.common.protocol.{ApiKeys, ApiMessage, Errors, MessageUtil}
 import org.apache.kafka.common.requests._
 import org.apache.kafka.common.resource.{PatternType, Resource, ResourcePattern, ResourceType}
-import org.apache.kafka.common.security.auth.{KafkaPrincipal, SecurityProtocol}
+import org.apache.kafka.common.security.auth.{KafkaPrincipal, KafkaPrincipalSerde, SecurityProtocol}
 import org.apache.kafka.common.test.MockController
-import org.apache.kafka.common.utils.MockTime
+import org.apache.kafka.common.utils.{MockTime, Utils}
+import org.apache.kafka.common.utils.internals.SecurityUtils
 import org.apache.kafka.common.{ElectionType, Uuid}
 import org.apache.kafka.common.requests.RequestHeader
 import org.apache.kafka.controller.ControllerRequestContextUtil.ANONYMOUS_CONTEXT
@@ -79,6 +80,7 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.{Collections, Optional, Properties}
 import scala.jdk.CollectionConverters._
 import scala.reflect.ClassTag
+import scala.util.hashing.MurmurHash3
 
 class ControllerApisTest {
   val logger = LoggerFactory.getLogger(classOf[ControllerApisTest])
@@ -844,6 +846,25 @@ class ControllerApisTest {
       forwarded = false).get().topics().asScala.toSet)
   }
 
+  @Test
+  def testCreateTopicsWithCollidingTopicNamesFailsBeforeCallingController(): Unit = {
+    val controller = mock(classOf[Controller])
+    controllerApis = createControllerApis(None, controller)
+    val topics = new CreatableTopicCollection(1001)
+    Iterator.from(0).map(i => s"topic$i")
+      .filter(name => (MurmurHash3.finalizeHash(name.hashCode, 0) & Int.MaxValue) % 3071 == 0)
+      .take(1001)
+      .foreach(name => topics.mustAdd(new CreatableTopic().setName(name).setNumPartitions(1).setReplicationFactor(1)))
+
+    TestUtils.assertFutureThrows(classOf[InvalidRequestException], controllerApis.createTopics(ANONYMOUS_CONTEXT,
+      new CreateTopicsRequestData().setTopics(topics),
+      hasClusterAuth = true,
+      _ => util.Set.of(),
+      _ => util.Set.of(),
+      forwarded = false))
+    verify(controller, never()).createTopics(any(), any(), any(), anyBoolean())
+  }
+
   @ParameterizedTest(name = "testCreateTopicsMutationQuota with throttle: {0}")
   @ValueSource(booleans = Array(true, false))
   def testCreateTopicsMutationQuota(throttle: Boolean): Unit = {
@@ -1039,6 +1060,83 @@ class ControllerApisTest {
         hasClusterAuth = false,
         _ => util.Set.of("foo", "bar"),
         _ => util.Set.of("foo", "bar")).get()).getCause.getClass)
+  }
+
+  private def deleteTopicsByUnknownIds(count: Int): DeleteTopicsRequest = {
+    val requestData = new DeleteTopicsRequestData()
+    (0 until count).foreach(_ => requestData.topics.add(new DeleteTopicState().setTopicId(Uuid.randomUuid())))
+    new DeleteTopicsRequest.Builder(requestData).build(6.toShort)
+  }
+
+  private def deleteTopicsByCollidingNames(count: Int): DeleteTopicsRequest = {
+    var names = Seq("")
+    while (names.size < count) names = names.flatMap(n => Seq(n + "Aa", n + "BB"))
+    val requestData = new DeleteTopicsRequestData()
+    names.foreach(name => requestData.topics.add(new DeleteTopicState().setName(name)))
+    new DeleteTopicsRequest.Builder(requestData).build(6.toShort)
+  }
+
+  private def buildEnvelopeRequest(request: AbstractRequest): Request = {
+    val principalSerde = new KafkaPrincipalSerde {
+      override def serialize(principal: KafkaPrincipal): Array[Byte] = Utils.utf8(principal.toString)
+      override def deserialize(bytes: Array[Byte]): KafkaPrincipal = SecurityUtils.parseKafkaPrincipal(Utils.utf8(bytes))
+    }
+    val listenerName = ListenerName.forSecurityProtocol(SecurityProtocol.PLAINTEXT)
+    val requestBuffer = request.serializeWithHeader(new RequestHeader(request.apiKey, request.version, clientID, 0))
+    val envelopeHeader = new RequestHeader(ApiKeys.ENVELOPE, ApiKeys.ENVELOPE.latestVersion(), clientID, 0)
+    val envelopeBuffer = new EnvelopeRequest.Builder(
+      requestBuffer,
+      principalSerde.serialize(KafkaPrincipal.ANONYMOUS),
+      InetAddress.getLocalHost.getAddress,
+      ApiKeys.ENVELOPE.requestHeaderVersion(ApiKeys.ENVELOPE.latestVersion())
+    ).build().serializeWithHeader(envelopeHeader)
+    RequestHeader.parse(envelopeBuffer)
+    val envelopeContext = new RequestContext(envelopeHeader, "1", InetAddress.getLocalHost, Optional.empty(),
+      KafkaPrincipal.ANONYMOUS, listenerName, SecurityProtocol.PLAINTEXT, ClientInformation.EMPTY,
+      true, Optional.of(principalSerde))
+    new Request(1, envelopeContext, time.nanoseconds(), MemoryPool.NONE, envelopeBuffer, requestChannelMetrics)
+  }
+
+  @Test
+  def testDeleteTopicsWithManyUnknownTopicIds(): Unit = {
+    controllerApis = createControllerApis(None, new MockController.Builder().build())
+    val response = handleRequest[DeleteTopicsResponse](deleteTopicsByUnknownIds(1001), controllerApis)
+    assertEquals(1001, response.data.responses.size)
+    assertEquals(1001, response.errorCounts.get(Errors.UNKNOWN_TOPIC_ID))
+  }
+
+  @Test
+  def testDeleteTopicsWithCollidingTopicNamesClosesConnection(): Unit = {
+    controllerApis = createControllerApis(None, new MockController.Builder().build())
+    val req = buildRequest(deleteTopicsByCollidingNames(1024))
+    controllerApis.handle(req, RequestLocal.noCaching)
+    verify(requestChannel, never()).sendResponse(any(), any())
+    verify(requestChannel).closeConnection(ArgumentMatchers.eq(req), any())
+  }
+
+  @Test
+  def testDeleteTopicsWithCollidingTopicIdsClosesConnection(): Unit = {
+    controllerApis = createControllerApis(None, new MockController.Builder().build())
+    val requestData = new DeleteTopicsRequestData()
+    (1 to 1024).foreach(i => requestData.topics.add(new DeleteTopicState()
+      .setTopicId(new Uuid(i.toLong, i.toLong ^ 0x123456789abcdef0L))))
+    val req = buildRequest(new DeleteTopicsRequest.Builder(requestData).build(6.toShort))
+    controllerApis.handle(req, RequestLocal.noCaching)
+    verify(requestChannel, never()).sendResponse(any(), any())
+    verify(requestChannel).closeConnection(ArgumentMatchers.eq(req), any())
+  }
+
+  @Test
+  def testForwardedDeleteTopicsWithCollidingTopicNamesReturnsEnvelopeError(): Unit = {
+    controllerApis = createControllerApis(None, new MockController.Builder().build())
+    val envelope = buildEnvelopeRequest(deleteTopicsByCollidingNames(1024))
+    controllerApis.handle(envelope, RequestLocal.noCaching)
+    val capturedRequest: ArgumentCaptor[Request] = ArgumentCaptor.forClass(classOf[Request])
+    val capturedResponse: ArgumentCaptor[AbstractResponse] = ArgumentCaptor.forClass(classOf[AbstractResponse])
+    verify(requestChannel).sendResponse(capturedRequest.capture(), capturedResponse.capture())
+    assertFalse(capturedRequest.getValue.isForwarded)
+    assertTrue(capturedResponse.getValue.isInstanceOf[EnvelopeResponse])
+    assertEquals(Errors.UNKNOWN_SERVER_ERROR, capturedResponse.getValue.asInstanceOf[EnvelopeResponse].error)
   }
 
   @Test

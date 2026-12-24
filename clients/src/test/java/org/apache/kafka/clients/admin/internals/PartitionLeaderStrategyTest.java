@@ -18,6 +18,7 @@ package org.apache.kafka.clients.admin.internals;
 
 import org.apache.kafka.clients.admin.internals.AdminApiLookupStrategy.LookupResult;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.InvalidTopicException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
 import org.apache.kafka.common.errors.UnknownServerException;
@@ -287,7 +288,7 @@ public class PartitionLeaderStrategyTest {
         MetadataResponseData responseData = new MetadataResponseData();
         for (Map.Entry<TopicPartition, MetadataResponsePartition> entry : responsePartitions.entrySet()) {
             TopicPartition topicPartition = entry.getKey();
-            MetadataResponseTopic responseTopic = responseData.topics().find(topicPartition.topic());
+            MetadataResponseTopic responseTopic = responseData.topics().find(topicPartition.topic(), Uuid.ZERO_UUID);
             if (responseTopic == null) {
                 responseTopic = new MetadataResponseTopic()
                     .setName(topicPartition.topic())
