@@ -1135,6 +1135,19 @@ public class NetworkClientTest {
     }
 
     @Test
+    public void testIdleDisconnectRequestsMetadataUpdate() {
+        Metadata metadata = new Metadata(50, 50, 5000, new LogContext(), new ClusterResourceListeners());
+        NetworkClient client = createNetworkClientWithReadyNodes(metadata, 2);
+        Node node = metadata.fetch().nodes().get(0);
+        assertFalse(metadata.updateRequested());
+
+        selector.closeIdleConnection(node.idString());
+        client.poll(0, time.milliseconds());
+
+        assertTrue(metadata.updateRequested());
+    }
+
+    @Test
     public void testServerDisconnectDelaysMetadataUpdate() {
         long refreshBackoffMs = 50;
         Metadata metadata = new Metadata(refreshBackoffMs, refreshBackoffMs, 5000, new LogContext(), new ClusterResourceListeners());
