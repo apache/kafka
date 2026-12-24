@@ -12,6 +12,7 @@ org.apache.kafka.network.RequestConvertToJsonTest:
 - testAllRequestTypesHandled
 - testAllResponseTypesHandled
 - testClientInfoNode
+- testRecordsAreConvertedToSizeInBytes
 - testRequestDesc
 - testRequestDescMetrics
 - testRequestDescMetricsOmitsNonPositiveMetrics

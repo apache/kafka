@@ -634,6 +634,7 @@ org.apache.kafka.clients.producer.ProducerIdExpirationTest:
 - testProducerIdExpirationWithNoTransactions
 - testTransactionAfterTransactionIdExpiresButProducerIdRemains
 org.apache.kafka.clients.producer.ProducerIntegrationTest:
+- testCloseWithEmptyTransaction
 - testTransactionWithAndWithoutSend
 - testTransactionWithInvalidSendAndEndTxnRequestSent
 - testTransactionWithSendOffset
