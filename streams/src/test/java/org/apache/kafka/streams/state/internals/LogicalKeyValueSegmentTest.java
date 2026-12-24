@@ -35,12 +35,18 @@ import org.apache.kafka.test.TestUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -488,6 +494,46 @@ public class LogicalKeyValueSegmentTest {
         assertThrows(InvalidStateStoreException.class, allNegative::hasNext);
         assertTrue(range0.hasNext());
         assertTrue(range1.hasNext());
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0L, 1L, 255L, 256L, 65_535L, 65_536L, Long.MAX_VALUE})
+    public void shouldExtractSegmentIdFromKeyWrittenBySegment(final long segmentId) {
+        final LogicalKeyValueSegment segment = new LogicalKeyValueSegment(segmentId, "segment-", physicalStore);
+        segment.put(new Bytes(serializeBytes("test-key")), serializeBytes("test-value"));
+
+        final List<byte[]> keys = physicalKeys();
+        assertEquals(1, keys.size());
+        assertEquals(segmentId, LogicalKeyValueSegment.extractSegmentId(keys.get(0)));
+    }
+
+    @Test
+    public void shouldExtractSegmentIdFromKeyWrittenBySegmentWithNegativeId() {
+        negativeIdSegment.put(new Bytes(serializeBytes("test-key")), serializeBytes("test-value"));
+        final List<byte[]> keys = physicalKeys();
+
+        assertEquals(1, keys.size());
+        assertEquals(-1L, LogicalKeyValueSegment.extractSegmentId(keys.get(0)));
+    }
+
+    @Test
+    public void shouldReturnSegmentPrefixThatKeysWrittenBySegmentStartWith() {
+        segment1.put(new Bytes(serializeBytes("test-key")), serializeBytes("test-value"));
+        final List<byte[]> keys = physicalKeys();
+        assertEquals(1, keys.size());
+
+        final byte[] prefix = LogicalKeyValueSegment.segmentPrefix(1).get();
+        assertArrayEquals(prefix, Arrays.copyOf(keys.get(0), prefix.length));
+    }
+
+    private List<byte[]> physicalKeys() {
+        final List<byte[]> keys = new ArrayList<>();
+        final Set<KeyValueIterator<Bytes, byte[]>> openIterators = new HashSet<>();
+
+        try (final KeyValueIterator<Bytes, byte[]> iterator = physicalStore.range(null, null, openIterators)) {
+            iterator.forEachRemaining(kv -> keys.add(kv.key.get()));
+        }
+        return keys;
     }
 
     private static byte[] serializeBytes(final String s) {
