@@ -55,6 +55,8 @@ LABEL org.label-schema.name="kafka" \
       maintainer="Apache Kafka"
 
 RUN apk update ; \
+    # Fix CVE-2026-124747. Remove this if alpine:latest is updated to a version that has this CVE fixed.
+    apk upgrade --no-cache busybox busybox-binsh ssl_client; \
     apk add --no-cache gcompat ; \
     apk add --no-cache bash ; \
     mkdir -p /etc/kafka/docker /mnt/shared/config /opt/kafka/config /etc/kafka/secrets ; \
