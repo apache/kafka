@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.platform.engine.discovery.DiscoverySelectors.selectClass;
 import static org.junit.platform.launcher.core.LauncherDiscoveryRequestBuilder.request;
 
@@ -65,8 +66,13 @@ public class ClusterTestLifecycleHooksTest {
 
         var summary = listener.getSummary();
         assertEquals(List.of(), summary.getFailures().stream().map(failure -> failure.getException().toString()).toList());
-        assertEquals(1, summary.getTestsSucceededCount());
-        assertEquals(List.of("beforeClusterStart", "beforeEach", "test", "afterEach", "afterClusterStop"), EVENTS);
+        assertTrue(summary.getTestsSucceededCount() > 0, "The test should run");
+        // Each invocation of the test, which may be repeated, records the whole sequence once.
+        var sequence = List.of("beforeClusterStart", "beforeEach", "test", "afterEach", "afterClusterStop");
+        assertEquals(summary.getTestsSucceededCount() * sequence.size(), EVENTS.size(), EVENTS.toString());
+        for (int i = 0; i < EVENTS.size(); i += sequence.size()) {
+            assertEquals(sequence, EVENTS.subList(i, i + sequence.size()));
+        }
     }
 
     @Disabled
