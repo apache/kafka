@@ -337,7 +337,7 @@ import static org.apache.kafka.common.utils.Utils.propsToMap;
  * Note that it isn't possible to mix manual partition assignment (i.e. using {@link #assign(Collection) assign})
  * with dynamic partition assignment through topic subscription (i.e. using {@link #subscribe(Collection) subscribe}).
  *
- * <h4><a name="rebalancecallback">Storing Offsets Outside Kafka</h4>
+ * <h4><a name="rebalancecallback">Storing Offsets Outside Kafka</a></h4>
  *
  * The consumer application need not use Kafka's built-in offset storage, it can store offsets in a store of its own
  * choosing. The primary use case for this is allowing the application to store both the offset and the results of the

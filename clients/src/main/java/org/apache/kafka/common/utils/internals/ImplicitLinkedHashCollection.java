@@ -640,7 +640,7 @@ public class ImplicitLinkedHashCollection<E extends ImplicitLinkedHashCollection
      * Returns the hash code value for this collection. Because
      * {@code ImplicitLinkedHashCollection.equals} compares the {@code valuesList}
      * of two {@code ImplicitLinkedHashCollection} objects to determine equality,
-     * this method uses the @{code valuesList} to compute the has code value as well.
+     * this method uses the {@code valuesList} to compute the hash code value as well.
      *
      * @return the hash code value for this collection
      */
