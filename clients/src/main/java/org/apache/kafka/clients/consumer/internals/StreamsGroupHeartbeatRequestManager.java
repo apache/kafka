@@ -885,22 +885,12 @@ public class StreamsGroupHeartbeatRequestManager implements RequestManager {
                 break;
 
             case FENCED_MEMBER_EPOCH:
-                logInfo(
-                    String.format("StreamsGroupHeartbeatRequest failed for member %s because epoch %s is fenced.",
-                        membershipManager.memberId(), membershipManager.memberEpoch()),
-                    response,
-                    currentTimeMs
-                );
-                membershipManager.onFenced();
-                // Skip backoff so that a next HB to rejoin is sent as soon as the fenced member releases its assignment
-                heartbeatRequestState.reset();
-                streamsRebalanceData.setTopologyPushRequired(false);
-                break;
-
             case UNKNOWN_MEMBER_ID:
+            // The group was deleted or converted after the member was removed from it.
+            case GROUP_ID_NOT_FOUND:
                 logInfo(
-                    String.format("StreamsGroupHeartbeatRequest failed because member %s is unknown.",
-                        membershipManager.memberId()),
+                    String.format("StreamsGroupHeartbeatRequest failed for member %s with epoch %s of group %s due to %s.",
+                        membershipManager.memberId(), membershipManager.memberEpoch(), membershipManager.groupId(), error),
                     response,
                     currentTimeMs
                 );
