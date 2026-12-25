@@ -476,60 +476,56 @@ class TransactionStateManager(brokerId: Int,
         // loop breaks if no records have been read, since the end of the log has been reached
         var readAtLeastOneRecord = true
 
-        try {
-          while (currOffset < logEndOffset && readAtLeastOneRecord && !shuttingDown.get() && inReadLock(stateLock, () => {
-            loadingPartitions.exists { idAndEpoch: TransactionPartitionAndLeaderEpoch =>
-              idAndEpoch.txnPartitionId == topicPartition.partition && idAndEpoch.coordinatorEpoch == coordinatorEpoch}})) {
-            val fetchDataInfo = log.read(currOffset, config.transactionLogLoadBufferSize, FetchIsolation.LOG_END, true)
+        while (currOffset < logEndOffset && readAtLeastOneRecord && !shuttingDown.get() && inReadLock(stateLock, () => {
+          loadingPartitions.exists { idAndEpoch: TransactionPartitionAndLeaderEpoch =>
+            idAndEpoch.txnPartitionId == topicPartition.partition && idAndEpoch.coordinatorEpoch == coordinatorEpoch}})) {
+          val fetchDataInfo = log.read(currOffset, config.transactionLogLoadBufferSize, FetchIsolation.LOG_END, true)
 
-            readAtLeastOneRecord = fetchDataInfo.records.sizeInBytes > 0
+          readAtLeastOneRecord = fetchDataInfo.records.sizeInBytes > 0
 
-            val memRecords = (fetchDataInfo.records: @unchecked) match {
-              case records: MemoryRecords => records
-              case fileRecords: FileRecords =>
-                val sizeInBytes = fileRecords.sizeInBytes
-                val bytesNeeded = Math.max(config.transactionLogLoadBufferSize, sizeInBytes)
+          val memRecords = (fetchDataInfo.records: @unchecked) match {
+            case records: MemoryRecords => records
+            case fileRecords: FileRecords =>
+              val sizeInBytes = fileRecords.sizeInBytes
+              val bytesNeeded = Math.max(config.transactionLogLoadBufferSize, sizeInBytes)
 
-                // minOneMessage = true in the above log.read means that the buffer may need to be grown to ensure progress can be made
-                if (buffer.capacity < bytesNeeded) {
-                  if (config.transactionLogLoadBufferSize < bytesNeeded)
-                    warn(s"Loaded transaction metadata from $topicPartition with buffer larger ($bytesNeeded bytes) than " +
-                      s"configured transaction.state.log.load.buffer.size (${config.transactionLogLoadBufferSize} bytes)")
+              // minOneMessage = true in the above log.read means that the buffer may need to be grown to ensure progress can be made
+              if (buffer.capacity < bytesNeeded) {
+                if (config.transactionLogLoadBufferSize < bytesNeeded)
+                  warn(s"Loaded transaction metadata from $topicPartition with buffer larger ($bytesNeeded bytes) than " +
+                    s"configured transaction.state.log.load.buffer.size (${config.transactionLogLoadBufferSize} bytes)")
 
-                  buffer = ByteBuffer.allocate(bytesNeeded)
-                } else {
-                  buffer.clear()
-                }
+                buffer = ByteBuffer.allocate(bytesNeeded)
+              } else {
                 buffer.clear()
-                fileRecords.readInto(buffer, 0)
-                MemoryRecords.readableRecords(buffer)
-            }
+              }
+              buffer.clear()
+              fileRecords.readInto(buffer, 0)
+              MemoryRecords.readableRecords(buffer)
+          }
 
-            def unknownVersionWarning(versionType: String, version: Short): String =
-              s"Unknown message $versionType with version $version" +
-                s" while loading transaction state from $topicPartition. Ignoring it. " +
-                s"It could be a left over from an aborted upgrade."
-            memRecords.batches.forEach { batch =>
-              Using.resource(batch.streamingIterator(BufferSupplier.NO_CACHING)) { records =>
-                for (record <- records.asScala) {
-                  require(record.hasKey, "Transaction state log's key should not be null")
-                  TransactionLog.read(record.key(), record.value()) match {
-                    case v: TransactionLog.UnknownKeyVersion =>
-                      warn(unknownVersionWarning("key", v.version()))
-                    case v: TransactionLog.UnknownValueVersion =>
-                      warn(unknownVersionWarning("value", v.version()))
-                    case r: TransactionLog.TxnTombstone =>
-                      loadedTransactions.remove(r.transactionId())
-                    case r: TransactionLog.TxnRecord =>
-                      loadedTransactions.put(r.transactionId(), r.metadata())
-                  }
+          def unknownVersionWarning(versionType: String, version: Short): String =
+            s"Unknown message $versionType with version $version" +
+              s" while loading transaction state from $topicPartition. Ignoring it. " +
+              s"It could be a left over from an aborted upgrade."
+          memRecords.batches.forEach { batch =>
+            Using.resource(batch.streamingIterator(BufferSupplier.NO_CACHING)) { records =>
+              for (record <- records.asScala) {
+                require(record.hasKey, "Transaction state log's key should not be null")
+                TransactionLog.read(record.key(), record.value()) match {
+                  case v: TransactionLog.UnknownKeyVersion =>
+                    warn(unknownVersionWarning("key", v.version()))
+                  case v: TransactionLog.UnknownValueVersion =>
+                    warn(unknownVersionWarning("value", v.version()))
+                  case r: TransactionLog.TxnTombstone =>
+                    loadedTransactions.remove(r.transactionId())
+                  case r: TransactionLog.TxnRecord =>
+                    loadedTransactions.put(r.transactionId(), r.metadata())
                 }
               }
-              currOffset = batch.nextOffset
             }
+            currOffset = batch.nextOffset
           }
-        } catch {
-          case t: Throwable => error(s"Error loading transactions from transaction log $topicPartition", t)
         }
     }
 
@@ -569,7 +565,18 @@ class TransactionStateManager(brokerId: Int,
       info(s"Loading transaction metadata from $topicPartition at epoch $coordinatorEpoch")
       validateTransactionTopicPartitionCountIsStable()
 
-      val loadedTransactions = loadTransactionMetadata(topicPartition, coordinatorEpoch)
+      val loadedTransactions = try {
+        loadTransactionMetadata(topicPartition, coordinatorEpoch)
+      } catch {
+        case t: Throwable =>
+          // The transactions read so far may be older than what the log holds, so they must not be added to the
+          // cache. Without a cache entry, requests for this partition get NOT_COORDINATOR until it is loaded again.
+          error(s"Failed to load transaction metadata from $topicPartition at epoch $coordinatorEpoch", t)
+          inWriteLock[Exception](stateLock, () => {
+            loadingPartitions.remove(partitionAndLeaderEpoch)
+          })
+          return
+      }
       val endTimeMs = time.milliseconds()
       val totalLoadingTimeMs = endTimeMs - startTimeMs
       partitionLoadSensor.record(totalLoadingTimeMs.toDouble, endTimeMs, false)

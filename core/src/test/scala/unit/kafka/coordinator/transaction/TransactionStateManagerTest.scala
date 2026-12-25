@@ -16,6 +16,7 @@
  */
 package kafka.coordinator.transaction
 
+import java.io.IOException
 import java.lang.management.ManagementFactory
 import java.nio.ByteBuffer
 import java.util.concurrent.{ConcurrentHashMap, CountDownLatch}
@@ -1329,6 +1330,52 @@ class TransactionStateManagerTest {
     assertEquals(2, txnMetadataPool.size)
     assertTrue(txnMetadataPool.containsKey(transactionalId1))
     assertTrue(txnMetadataPool.containsKey(transactionalId2))
+  }
+
+  @Test
+  def testLoadTransactionMetadataFailingOnSecondSegment(): Unit = {
+    // Simulate a case where a log contains two segments and reading the second segment fails.
+    txnMetadata1.state(TransactionState.PREPARE_COMMIT)
+    txnMetadata1.addPartitions(util.Set.of(new TopicPartition("topic1", 0)))
+
+    // Create the first segment which contains one batch
+    val txnRecords1 = new SimpleRecord(txnMessageKeyBytes1, TransactionLog.valueToBytes(txnMetadata1.prepareNoTransit(), TV_2))
+    val firstSegmentRecords = MemoryRecords.withRecords(RecordBatch.MAGIC_VALUE_V2, 0L, Compression.NONE, TimestampType.CREATE_TIME, txnRecords1)
+
+    // Prepare a txn log
+    reset(replicaManager)
+
+    val logMock = mock(classOf[UnifiedLog])
+    when(replicaManager.getLog(topicPartition)).thenReturn(Some(logMock))
+    when(replicaManager.getLogEndOffset(topicPartition)).thenReturn(Some(2L))
+
+    when(logMock.logStartOffset).thenReturn(0L)
+    when(logMock.read(ArgumentMatchers.eq(0L),
+      anyInt(),
+      ArgumentMatchers.eq(FetchIsolation.LOG_END),
+      ArgumentMatchers.eq(true)))
+      .thenReturn(new FetchDataInfo(new LogOffsetMetadata(0L), firstSegmentRecords))
+    when(logMock.read(ArgumentMatchers.eq(1L),
+      anyInt(),
+      ArgumentMatchers.eq(FetchIsolation.LOG_END),
+      ArgumentMatchers.eq(true)))
+      .thenThrow(new IOException("Failed to read the second segment"))
+
+    var txnId: String = null
+    def rememberTxnMarkers(coordinatorEpoch: Int,
+                           command: TransactionResult,
+                           metadata: TransactionMetadata,
+                           newMetadata: TxnTransitMetadata): Unit = {
+      txnId = metadata.transactionalId
+    }
+
+    transactionManager.loadTransactionsForTxnTopicPartition(partitionId, coordinatorEpoch = 1, rememberTxnMarkers)
+
+    // The transaction loaded from the first segment should not be served nor completed.
+    assertEquals(0, transactionManager.loadingPartitions.size)
+    assertFalse(transactionManager.transactionMetadataCache.contains(partitionId))
+    assertEquals(Left(Errors.NOT_COORDINATOR), transactionManager.getTransactionState(transactionalId1))
+    assertNull(txnId)
   }
 
   private def verifyMetadataDoesExistAndIsUsable(transactionalId: String): Unit = {
