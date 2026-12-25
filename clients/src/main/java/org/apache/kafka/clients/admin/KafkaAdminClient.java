@@ -899,11 +899,13 @@ public class KafkaAdminClient extends AdminClient {
      * bootstrap.controllers.
      */
     private class LeastLoadedBrokerOrActiveKController implements NodeProvider {
+        private final NodeProvider delegate = metadataManager.usingBootstrapControllers()
+                ? new ControllerNodeProvider()
+                : new LeastLoadedNodeProvider();
+
         @Override
         public Node provide() {
-            return metadataManager.usingBootstrapControllers()
-                ? new ControllerNodeProvider().provide()
-                : new LeastLoadedNodeProvider().provide();
+            return delegate.provide();
         }
 
         @Override
