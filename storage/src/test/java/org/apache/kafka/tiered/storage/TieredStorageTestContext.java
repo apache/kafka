@@ -92,8 +92,7 @@ public final class TieredStorageTestContext implements AutoCloseable {
     }
 
     private void initClients() {
-        // Set a producer linger of 60 seconds, in order to optimistically generate batches of
-        // records with a pre-determined size.
+        // Use a long linger so that explicit flushes control batch boundaries.
         Map<String, Object> producerProps = new HashMap<>();
         producerProps.put(LINGER_MS_CONFIG, String.valueOf(TimeUnit.SECONDS.toMillis(60)));
         producerProps.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
@@ -175,21 +174,6 @@ public final class TieredStorageTestContext implements AutoCloseable {
                                   List<String> configsToBeDeleted)
             throws ExecutionException, InterruptedException, TimeoutException {
         ConfigResource configResource = new ConfigResource(ConfigResource.Type.TOPIC, topic);
-        updateResource(configResource, configsToBeAdded, configsToBeDeleted);
-    }
-
-    public void updateBrokerConfig(Integer brokerId,
-                                   Map<String, String> configsToBeAdded,
-                                   List<String> configsToBeDeleted)
-            throws ExecutionException, InterruptedException, TimeoutException {
-        ConfigResource configResource = new ConfigResource(ConfigResource.Type.BROKER, brokerId.toString());
-        updateResource(configResource, configsToBeAdded, configsToBeDeleted);
-    }
-
-    private void updateResource(ConfigResource configResource,
-                                Map<String, String> configsToBeAdded,
-                                List<String> configsToBeDeleted)
-            throws ExecutionException, InterruptedException, TimeoutException {
         List<AlterConfigOp> alterEntries = new ArrayList<>();
         configsToBeDeleted.forEach(k ->
                 alterEntries.add(new AlterConfigOp(new ConfigEntry(k, ""), AlterConfigOp.OpType.DELETE)));
@@ -206,19 +190,13 @@ public final class TieredStorageTestContext implements AutoCloseable {
     }
 
     /**
-     * Send the given records trying to honor the batch size. This is attempted
-     * with a large producer linger and the use of an explicit flush every time
-     * the number of a "group" of records reaches the batch size.
+     * Send the given records, flushing the producer after each of them.
      * @param recordsToProduce the records to produce
-     * @param batchSize the batch size
      */
-    public void produce(List<ProducerRecord<String, String>> recordsToProduce, Integer batchSize) {
-        int counter = 1;
+    public void produce(List<ProducerRecord<String, String>> recordsToProduce) {
         for (ProducerRecord<String, String> record : recordsToProduce) {
             producer.send(record);
-            if (counter++ % batchSize == 0) {
-                producer.flush();
-            }
+            producer.flush();
         }
         producer.flush();
     }
@@ -285,18 +263,12 @@ public final class TieredStorageTestContext implements AutoCloseable {
     }
 
     public void eraseBrokerStorage(int brokerId,
-                                   FilenameFilter filter,
-                                   boolean isStopped) throws IOException {
-        BrokerLocalStorage brokerLocalStorage;
-        if (isStopped) {
-            brokerLocalStorage = localStorages(cluster.brokers().values())
-                    .stream()
-                    .filter(bls -> bls.getBrokerId() == brokerId)
-                    .findFirst()
-                    .orElseThrow(() -> new IllegalArgumentException("No local storage found for broker " + brokerId));
-        } else {
-            brokerLocalStorage = localStorages.get(brokerId);
-        }
+                                   FilenameFilter filter) throws IOException {
+        BrokerLocalStorage brokerLocalStorage = localStorages(cluster.brokers().values())
+                .stream()
+                .filter(bls -> bls.getBrokerId() == brokerId)
+                .findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("No local storage found for broker " + brokerId));
         brokerLocalStorage.eraseStorage(filter);
     }
 
