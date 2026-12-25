@@ -1346,18 +1346,23 @@ kafka.server.ControllerApisTest:
 - testCreatePartitionsRequest
 - testCreateTopics
 - testCreateTopicsMutationQuota
+- testCreateTopicsWithCollidingTopicNamesFailsBeforeCallingController
 - testDeleteAclsReturnsUnsupportedVersionForClusterMirrorBelowV4
 - testDeleteTopicsById
 - testDeleteTopicsByName
 - testDeleteTopicsDisabled
 - testDeleteTopicsMutationQuota
 - testDeleteTopicsReturnsNotController
+- testDeleteTopicsWithCollidingTopicIdsClosesConnection
+- testDeleteTopicsWithCollidingTopicNamesClosesConnection
+- testDeleteTopicsWithManyUnknownTopicIds
 - testDescribeAclsReturnsUnsupportedVersionForClusterMirrorBelowV4
 - testElectLeadersAuthorization
 - testElectLeadersHandledByController
 - testFetchLocalTimeComputedCorrectly
 - testFetchSentToKRaft
 - testFetchSnapshotSentToKRaft
+- testForwardedDeleteTopicsWithCollidingTopicNamesReturnsEnvelopeError
 - testHandleLegacyAlterConfigsErrors
 - testInvalidDeleteTopicsRequest
 - testInvalidIncrementalAlterConfigsOperation
@@ -1609,6 +1614,7 @@ kafka.server.KafkaApisTest:
 - shouldRespondWithUnknownTopicWhenPartitionIsNotHosted
 - testAddPartitionsToTxnOperationNotAttempted
 - testAddPartitionsToTxnWithInvalidPartition
+- testAddPartitionsToTxnWithTopicNamesWithSameHashCode
 - testAlterConfigsClientMetrics
 - testAlterReplicaLogDirs
 - testAlterShareGroupOffsetsAuthorizationFailed
@@ -1626,6 +1632,7 @@ kafka.server.KafkaApisTest:
 - testConsumerGroupHeartbeatRequestGroupAuthorizationFailed
 - testConsumerGroupHeartbeatRequestTopicAuthorizationFailed
 - testConsumerGroupHeartbeatReturnsUnsupportedVersion
+- testDeleteRecordsWithCollidingTopicNamesClosesConnectionWhenCompletedLater
 - testDeleteShareGroupOffsetsRequestEmptyTopicsSuccess
 - testDeleteShareGroupOffsetsRequestGroupCoordinatorErrorResponse
 - testDeleteShareGroupOffsetsRequestGroupCoordinatorThrowsError
@@ -1812,6 +1819,8 @@ kafka.server.KafkaApisTest:
 - testMetadataRequestIgnoresTopicWithNullNameAndZeroTopicId
 - testMetadataRequestOnDistinctListenerWithInconsistentListenersAcrossBrokers
 - testMetadataRequestOnSharedListenerWithInconsistentListenersAcrossBrokers
+- testMetadataWithCollidingTopicIdsClosesConnection
+- testMetadataWithManyUnknownTopicIds
 - testOffsetDelete
 - testOffsetDeleteTopicsAndPartitionsValidation
 - testOffsetDeleteWithInvalidGroup
@@ -1825,6 +1834,7 @@ kafka.server.KafkaApisTest:
 - testProduceResponseContainsNewLeaderOnNotLeaderOrFollower
 - testProduceResponseMetadataLookupErrorOnNotLeaderOrFollower
 - testProduceResponseReplicaManagerLookupErrorOnNotLeaderOrFollower
+- testProduceWithCollidingTopicIdsClosesConnectionWhenCompletedLater
 - testPushTelemetry
 - testPushTelemetryWithException
 - testPushTelemetryWithoutExporter

@@ -5022,9 +5022,11 @@ org.apache.kafka.common.replica.ReplicaSelectorTest:
 org.apache.kafka.common.requests.AddPartitionsToTxnRequestTest:
 - testBatchedRequests
 - testConstructor
+- testErrorResponseWithRepeatedPartition
 - testNormalizeRequest
 org.apache.kafka.common.requests.AddPartitionsToTxnResponseTest:
 - testBatchedErrors
+- testErrorCountsWithTopicNamesWithSameHashCode
 - testParse
 org.apache.kafka.common.requests.AlterPartitionRequestTest:
 - testBuildAlterPartitionRequest
@@ -5161,6 +5163,7 @@ org.apache.kafka.common.requests.MetadataRequestTest:
 - testTopicIdWithZeroUuid
 org.apache.kafka.common.requests.MetadataResponseTest:
 - buildClusterTest
+- testTopicAuthorizedOperations
 org.apache.kafka.common.requests.OffsetCommitRequestTest:
 - testConstructor
 - testGetErrorResponse
@@ -6416,11 +6419,16 @@ org.apache.kafka.common.utils.internals.ImplicitLinkedHashCollectionTest:
 - testSort
 - testTraversal
 org.apache.kafka.common.utils.internals.ImplicitLinkedHashMultiCollectionTest:
+- testAddsManyKeysWithSimilarHashCodes
+- testAllowsDuplicateKeysBelowProbeLimit
 - testEnlargement
 - testFindFindAllContainsRemoveOnEmptyCollection
 - testInsertDelete
+- testLookupsStopAtProbeLimit
 - testManyInsertsAndDeletes
 - testNullForbidden
+- testResistsIdenticalKeyFlood
+- testResizeStopsAtProbeLimit
 - testTraversal
 org.apache.kafka.common.utils.internals.JavaTest:
 - testIsIBMJdk

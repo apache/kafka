@@ -261,12 +261,15 @@ org.apache.kafka.server.DefaultAutoTopicCreationManagerTest:
 - testErrorCacheTTL
 - testGetTopicCreationErrorsWithMultipleTopics
 - testInflightTopicsAreNotRetriedConcurrently
+- testOnlySentRequestsAreLoggedAsSent
 - testRequestVersionFollowsRequestHeaderVersionChange
+- testStreamsInternalTopicsAreNotInflightAfterRequestCannotBeBuilt
 - testTopicCreationErrorCaching
 - testTopicCreationErrorCachingOnNullResponse
 - testTopicCreationErrorCachingOnRequestFailure
 - testTopicCreationErrorCachingUsesDefaultErrorMessageWhenMissing
 - testTopicCreationWithMetadataContext
+- testTopicsAreNotInflightAfterRequestCannotBeBuilt
 - testTopicsInBackoffAreNotRetried
 - testTopicsOutOfBackoffCanBeRetried
 org.apache.kafka.server.DeleteGroupsRequestTest:
@@ -345,10 +348,13 @@ org.apache.kafka.server.FetchSessionTest:
 - testZeroSizeFetchSession
 org.apache.kafka.server.ForwardingManagerTest:
 - testFailedAuthentication
+- testFailedResponseCallbackDoesNotThrow
 - testForwardingManagerMetricsOnComplete
 - testForwardingManagerMetricsOnTimeout
 - testForwardingTimeoutAfterRetry
 - testForwardingTimeoutWaitingForControllerDiscovery
+- testForwardingTimeoutWhenErrorResponseCannotBeBuilt
+- testForwardingTimeoutWithManyUnknownTopicIds
 - testRequestVersionFollowsRequestHeaderVersionChange
 - testResponseCorrelationIdMismatch
 - testUnsupportedVersionFromNetworkClient
@@ -881,6 +887,7 @@ org.apache.kafka.server.transaction.AddPartitionsToTxnManagerTest:
 - testAddTxnData
 - testGenerateRequests
 - testGenerateRequestsWithOnlyInflightNodesDoesNotReadMetadataVersion
+- testNamesWithSameHashCode
 - testRequestVersionFallsBackToMinimumMetadataVersion
 - testRequestVersionFollowsMetadataVersionChange
 - testTransactionCoordinatorResolution
