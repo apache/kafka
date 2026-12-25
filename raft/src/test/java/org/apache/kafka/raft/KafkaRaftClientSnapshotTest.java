@@ -2066,8 +2066,7 @@ public final class KafkaRaftClientSnapshotTest {
 
             String senderId = Integer.toString(otherNode.id());
             assertEquals(List.of(
-                clusterIdWarning(ApiKeys.FETCH_SNAPSHOT, senderId, "", context.clusterId),
-                clusterIdWarning(ApiKeys.FETCH_SNAPSHOT, senderId, "invalid-uuid", context.clusterId)
+                clusterIdWarning(ApiKeys.FETCH_SNAPSHOT, senderId, "", context.clusterId)
             ), clusterIdWarnings(appender));
         }
     }

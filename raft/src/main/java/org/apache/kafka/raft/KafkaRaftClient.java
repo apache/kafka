@@ -173,6 +173,8 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
     private static final int UNKNOWN_SENDER_ID = -1;
     // visible for testing
     public static final int MAX_BATCH_SIZE_BYTES = 8 * 1024 * 1024;
+    // visible for testing
+    static final int CLUSTER_ID_WARNING_INTERVAL_MS = 60_000;
 
     private final OptionalInt nodeId;
     private final Uuid nodeDirectoryId;
@@ -183,6 +185,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
     private final int fetchMaxWaitMs;
     private final boolean canBecomeVoter;
     private final String clusterId;
+    private final Timer clusterIdWarningTimer;
     private final Endpoints localListeners;
     private final SupportedVersionRange localSupportedKRaftVersion;
     private final NetworkChannel channel;
@@ -306,6 +309,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         this.appendPurgatory = new ThresholdPurgatory<>(expirationService);
         this.time = time;
         this.clusterId = clusterId;
+        this.clusterIdWarningTimer = time.timer(0);
         this.localListeners = localListeners;
         this.localSupportedKRaftVersion = localSupportedKRaftVersion;
         this.fetchMaxWaitMs = fetchMaxWaitMs;
@@ -1470,12 +1474,16 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
         if (clusterId.equals(requestClusterId)) {
             return true;
         }
-        ApiKeys apiKey = ApiKeys.forId(requestMetadata.data().apiKey());
-        logger.warn(
-            "Rejected {} request from node {} ({}) with {}: request cluster ID \"{}\" does not match local cluster ID \"{}\"",
-            apiKey, senderId < 0 ? "unknown" : senderId, requestMetadata.clientAddress().getHostAddress(),
-            Errors.INCONSISTENT_CLUSTER_ID, requestClusterId, clusterId
-        );
+        clusterIdWarningTimer.update();
+        if (clusterIdWarningTimer.isExpired()) {
+            ApiKeys apiKey = ApiKeys.forId(requestMetadata.data().apiKey());
+            logger.warn(
+                "Rejected {} request from node {} ({}) with {}: request cluster ID \"{}\" does not match local cluster ID \"{}\"",
+                apiKey, senderId < 0 ? "unknown" : senderId, requestMetadata.clientAddress().getHostAddress(),
+                Errors.INCONSISTENT_CLUSTER_ID, requestClusterId, clusterId
+            );
+            clusterIdWarningTimer.reset(CLUSTER_ID_WARNING_INTERVAL_MS);
+        }
         return false;
     }
 

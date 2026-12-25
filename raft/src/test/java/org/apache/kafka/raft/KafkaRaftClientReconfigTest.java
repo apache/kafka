@@ -535,8 +535,7 @@ public class KafkaRaftClientReconfigTest {
             context.assertSentAddVoterResponse(Errors.INCONSISTENT_CLUSTER_ID);
 
             assertEquals(List.of(
-                clusterIdWarning(ApiKeys.ADD_RAFT_VOTER, "unknown", "", context.clusterId),
-                clusterIdWarning(ApiKeys.ADD_RAFT_VOTER, "unknown", "invalid-uuid", context.clusterId)
+                clusterIdWarning(ApiKeys.ADD_RAFT_VOTER, "unknown", "", context.clusterId)
             ), clusterIdWarnings(appender));
         }
 
@@ -1282,8 +1281,7 @@ public class KafkaRaftClientReconfigTest {
             context.assertSentRemoveVoterResponse(Errors.INCONSISTENT_CLUSTER_ID);
 
             assertEquals(List.of(
-                clusterIdWarning(ApiKeys.REMOVE_RAFT_VOTER, "unknown", "", context.clusterId),
-                clusterIdWarning(ApiKeys.REMOVE_RAFT_VOTER, "unknown", "invalid-uuid", context.clusterId)
+                clusterIdWarning(ApiKeys.REMOVE_RAFT_VOTER, "unknown", "", context.clusterId)
             ), clusterIdWarnings(appender));
         }
 
@@ -2066,8 +2064,7 @@ public class KafkaRaftClientReconfigTest {
 
             String senderId = Integer.toString(follower.id());
             assertEquals(List.of(
-                clusterIdWarning(ApiKeys.UPDATE_RAFT_VOTER, senderId, "", context.clusterId),
-                clusterIdWarning(ApiKeys.UPDATE_RAFT_VOTER, senderId, "invalid-uuid", context.clusterId)
+                clusterIdWarning(ApiKeys.UPDATE_RAFT_VOTER, senderId, "", context.clusterId)
             ), clusterIdWarnings(appender));
         }
     }

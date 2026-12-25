@@ -465,8 +465,7 @@ public class KafkaRaftClientPreVoteTest {
 
             String senderId = Integer.toString(otherNodeKey.id());
             assertEquals(List.of(
-                clusterIdWarning(ApiKeys.VOTE, senderId, "", context.clusterId),
-                clusterIdWarning(ApiKeys.VOTE, senderId, "invalid-uuid", context.clusterId)
+                clusterIdWarning(ApiKeys.VOTE, senderId, "", context.clusterId)
             ), clusterIdWarnings(appender));
         }
     }

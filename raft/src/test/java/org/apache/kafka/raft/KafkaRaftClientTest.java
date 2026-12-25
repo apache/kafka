@@ -67,6 +67,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
 
+import static org.apache.kafka.raft.KafkaRaftClient.CLUSTER_ID_WARNING_INTERVAL_MS;
 import static org.apache.kafka.raft.RaftClientTestContext.Builder.DEFAULT_ELECTION_TIMEOUT_MS;
 import static org.apache.kafka.raft.RaftClientTestContext.RaftProtocol.KIP_1186_PROTOCOL;
 import static org.apache.kafka.raft.RaftClientTestContext.RaftProtocol.KIP_853_PROTOCOL;
@@ -2552,8 +2553,7 @@ class KafkaRaftClientTest {
 
             String senderId = Integer.toString(otherNodeKey.id());
             assertEquals(List.of(
-                clusterIdWarning(ApiKeys.FETCH, senderId, "", context.clusterId),
-                clusterIdWarning(ApiKeys.FETCH, senderId, "invalid-uuid", context.clusterId)
+                clusterIdWarning(ApiKeys.FETCH, senderId, "", context.clusterId)
             ), clusterIdWarnings(appender));
         }
     }
@@ -2595,17 +2595,43 @@ class KafkaRaftClientTest {
             context.pollUntilResponse();
             context.assertSentVoteResponse(Errors.INCONSISTENT_CLUSTER_ID);
 
-            VoteRequestData negativeSenderId = context.voteRequest("negative-sender", epoch, otherNodeKey, 0, 0, false);
-            negativeSenderId.topics().get(0).partitions().get(0).setReplicaId(-1);
-            context.deliverRequest(negativeSenderId);
-            context.pollUntilResponse();
-            context.assertSentVoteResponse(Errors.INCONSISTENT_CLUSTER_ID);
-
             String senderId = Integer.toString(otherNodeKey.id());
             assertEquals(List.of(
-                clusterIdWarning(ApiKeys.VOTE, senderId, "", context.clusterId),
-                clusterIdWarning(ApiKeys.VOTE, senderId, "invalid-uuid", context.clusterId),
-                clusterIdWarning(ApiKeys.VOTE, "unknown", "negative-sender", context.clusterId)
+                clusterIdWarning(ApiKeys.VOTE, senderId, "", context.clusterId)
+            ), clusterIdWarnings(appender));
+        }
+    }
+
+    @Test
+    public void testInconsistentClusterIdWarningIsThrottled() throws Exception {
+        int localId = randomReplicaId();
+        ReplicaKey candidateKey = replicaKey(localId + 1, false);
+        ReplicaKey fetcherKey = replicaKey(localId + 2, false);
+        RaftClientTestContext context = new RaftClientTestContext.Builder(localId, Set.of(localId)).build();
+        int epoch = context.currentEpoch();
+
+        try (LogCaptureAppender appender = captureClusterIdWarnings()) {
+            context.deliverRequest(context.voteRequest("first-cluster", epoch, candidateKey, 0, 0, false));
+            context.pollUntilResponse();
+            context.assertSentVoteResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            String firstWarning = clusterIdWarning(
+                ApiKeys.VOTE, Integer.toString(candidateKey.id()), "first-cluster", context.clusterId
+            );
+            assertEquals(List.of(firstWarning), clusterIdWarnings(appender));
+
+            context.time.sleep(CLUSTER_ID_WARNING_INTERVAL_MS - 1);
+            context.deliverRequest(context.fetchRequest(epoch, fetcherKey, 0, 0, 0).setClusterId("second-cluster"));
+            context.pollUntilResponse();
+            context.assertSentFetchPartitionResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            assertEquals(List.of(firstWarning), clusterIdWarnings(appender));
+
+            context.time.sleep(1);
+            context.deliverRequest(context.fetchRequest(epoch, fetcherKey, 0, 0, 0).setClusterId("third-cluster"));
+            context.pollUntilResponse();
+            context.assertSentFetchPartitionResponse(Errors.INCONSISTENT_CLUSTER_ID);
+            assertEquals(List.of(
+                firstWarning,
+                clusterIdWarning(ApiKeys.FETCH, Integer.toString(fetcherKey.id()), "third-cluster", context.clusterId)
             ), clusterIdWarnings(appender));
         }
     }
@@ -2747,8 +2773,7 @@ class KafkaRaftClientTest {
 
             String senderId = Integer.toString(localId);
             assertEquals(List.of(
-                clusterIdWarning(ApiKeys.BEGIN_QUORUM_EPOCH, senderId, "", context.clusterId),
-                clusterIdWarning(ApiKeys.BEGIN_QUORUM_EPOCH, senderId, "invalid-uuid", context.clusterId)
+                clusterIdWarning(ApiKeys.BEGIN_QUORUM_EPOCH, senderId, "", context.clusterId)
             ), clusterIdWarnings(appender));
         }
     }
@@ -2793,8 +2818,7 @@ class KafkaRaftClientTest {
 
             String senderId = Integer.toString(localId);
             assertEquals(List.of(
-                clusterIdWarning(ApiKeys.END_QUORUM_EPOCH, senderId, "", context.clusterId),
-                clusterIdWarning(ApiKeys.END_QUORUM_EPOCH, senderId, "invalid-uuid", context.clusterId)
+                clusterIdWarning(ApiKeys.END_QUORUM_EPOCH, senderId, "", context.clusterId)
             ), clusterIdWarnings(appender));
         }
     }
