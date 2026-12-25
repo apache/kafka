@@ -204,7 +204,7 @@ class BrokerServer(
 
       info("Starting broker")
 
-      val clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin()
+      val clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin(time)
 
       config.dynamicConfig.initialize(Some(clientTelemetryExporterPlugin))
       QuotaConfig.BROKER_QUOTA_CONFIGS.asScala.foreach { configName =>
@@ -434,6 +434,7 @@ class BrokerServer(
         () => shareCoordinator.shareGroupStateTopicConfigs,
         new KRaftTopicCreator(clientToControllerChannelManager,
           () => requestHeaderVersion(_.envelopeRequestHeaderVersion)),
+        () => requestHeaderVersion(_.createTopicsRequestHeaderVersion),
         time,
       )
 
@@ -475,7 +476,8 @@ class BrokerServer(
           shardNum
         ))
       }
-      val fetchManager = new FetchManager(Time.SYSTEM, new FetchSessionCache(fetchSessionCacheShards))
+      val fetchManager = new FetchManager(Time.SYSTEM, new FetchSessionCache(fetchSessionCacheShards),
+        config.maxPartitionsPerFetchSession)
 
       sharePartitionManager = new SharePartitionManager(
         replicaManager,

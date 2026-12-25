@@ -106,6 +106,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -285,7 +286,17 @@ public class AsyncKafkaConsumerTest {
         ConsumerSubscriptionState subscriptions,
         String groupId,
         boolean autoCommitEnabled) {
-        long retryBackoffMs = 100L;
+        return newConsumer(fetchBuffer, interceptors, rebalanceListenerInvoker, subscriptions, groupId, autoCommitEnabled, 100L);
+    }
+
+    private AsyncKafkaConsumer<String, String> newConsumer(
+        FetchBuffer fetchBuffer,
+        ConsumerInterceptors<String, String> interceptors,
+        ConsumerRebalanceListenerInvoker rebalanceListenerInvoker,
+        ConsumerSubscriptionState subscriptions,
+        String groupId,
+        boolean autoCommitEnabled,
+        long retryBackoffMs) {
         int requestTimeoutMs = 30000;
         int defaultApiTimeoutMs = 1000;
         return new AsyncKafkaConsumer<>(
@@ -1301,6 +1312,52 @@ public class AsyncKafkaConsumerTest {
     }
 
     @Test
+    public void testCloseInvokesOnPartitionsLostAfterMemberLeftGroup() {
+        final String topicName = "topic";
+        final Set<TopicPartition> partitions = singleton(new TopicPartition(topicName, 0));
+        final AtomicReference<Set<TopicPartition>> lostPartitions = new AtomicReference<>();
+
+        final RebalanceListener listener = new RebalanceListener() {
+            @Override
+            public void onPartitionsRevoked(final Collection<TopicPartition> partitions, final RebalanceConsumer rebalanceConsumer) {
+                fail("Expected assigned partitions to be lost on close, the member is not in the group");
+            }
+
+            @Override
+            public void onPartitionsAssigned(final Collection<TopicPartition> partitions, final RebalanceConsumer rebalanceConsumer) {
+                // no-op
+            }
+
+            @Override
+            public void onPartitionsLost(final Collection<TopicPartition> partitions, final RebalanceConsumer rebalanceConsumer) {
+                lostPartitions.set(Set.copyOf(partitions));
+            }
+        };
+
+        try (final MockedStatic<RequestManagers> requestManagers = mockStatic(RequestManagers.class)) {
+            consumer = newConsumer(requiredConsumerConfigAndGroupId("consumerGroup"));
+            completeTopicSubscriptionChangeEventSuccessfully();
+            consumer.setRebalanceListener(listener);
+            consumer.subscribe(singletonList(topicName));
+            consumer.subscriptions().assignFromSubscribed(partitions);
+            consumer.setGroupAssignmentSnapshot(partitions);
+
+            final MemberStateListener groupMetadataUpdateListener = captureGroupMetadataUpdateListener(requestManagers);
+            groupMetadataUpdateListener.onMemberEpochUpdated(Optional.of(5), "memberId");
+            // The membership manager notifies an empty epoch when the member leaves the group without
+            // revoking its partitions (fenced, poll timer expired or fatal error)
+            groupMetadataUpdateListener.onMemberEpochUpdated(Optional.empty(), "memberId");
+            // The group metadata keeps the last generation, the close decision does not rely on it
+            assertEquals(5, consumer.groupMetadata().generationId());
+
+            consumer.close(CloseOptions.timeout(Duration.ZERO));
+        }
+
+        assertEquals(partitions, lostPartitions.get());
+        verify(applicationEventHandler).addAndGet(ArgumentMatchers.isA(LeaveGroupOnCloseEvent.class));
+    }
+
+    @Test
     public void testCloseLeavesGroupDespiteOnPartitionsLostError() {
         // If rebalance listener failed to execute during close, we still send the leave group,
         // and proceed with closing the consumer.
@@ -2044,6 +2101,28 @@ public class AsyncKafkaConsumerTest {
         }
     }
 
+    @Test
+    public void testGroupMetadataKeepsLastGenerationWhenMemberEpochIsEmpty() {
+        final String groupId = "consumerGroupA";
+        try (final MockedStatic<RequestManagers> requestManagers = mockStatic(RequestManagers.class)) {
+            consumer = newConsumer(requiredConsumerConfigAndGroupId(groupId));
+            final MemberStateListener groupMetadataUpdateListener = captureGroupMetadataUpdateListener(requestManagers);
+            final String memberId = "memberId";
+            groupMetadataUpdateListener.onMemberEpochUpdated(Optional.of(42), memberId);
+            assertEquals(42, consumer.groupMetadata().generationId());
+
+            // The member left the group (fenced, poll timer expired or fatal error). The group metadata keeps
+            // the last generation, as the classic consumer does, so that a transactional offset commit with it
+            // is fenced by the broker. With UNKNOWN_GENERATION_ID it would be accepted if the group is empty.
+            groupMetadataUpdateListener.onMemberEpochUpdated(Optional.empty(), memberId);
+
+            final ConsumerGroupMetadata groupMetadata = consumer.groupMetadata();
+            assertEquals(42, groupMetadata.generationId());
+            assertEquals(memberId, groupMetadata.memberId());
+            assertEquals(groupId, groupMetadata.groupId());
+        }
+    }
+
     @SuppressWarnings("removal")
     @Test
     public void testGroupMetadataIsResetAfterUnsubscribe() {
@@ -2486,6 +2565,113 @@ public class AsyncKafkaConsumerTest {
     }
 
     /**
+     * The states in which {@code pollForFetches()} bounds the fetch buffer wait by the retry backoff.
+     */
+    private enum BoundedWaitState { NO_ASSIGNMENT, MISSING_POSITION, NOTHING_BUFFERED }
+
+    @ParameterizedTest
+    @EnumSource(BoundedWaitState.class)
+    public void testPollDoesNotBusyLoopWhenRetryBackoffIsZero(BoundedWaitState state) {
+        FetchBuffer fetchBuffer = mock(FetchBuffer.class);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        consumer = newConsumer(fetchBuffer, mock(ConsumerInterceptors.class),
+                mock(ConsumerRebalanceListenerInvoker.class), subscriptions, "group-id", false, 0L);
+
+        TopicPartition tp = new TopicPartition("topic1", 0);
+        switch (state) {
+            case NO_ASSIGNMENT:
+                // Subscribed, but no partition has been assigned yet.
+                subscriptions.subscribe(singleton(tp.topic()));
+                break;
+            case MISSING_POSITION:
+                // Assigned, but the partition has no position yet.
+                subscriptions.assignFromUser(singleton(tp));
+                break;
+            case NOTHING_BUFFERED:
+                // Assigned with a valid position, so the partition is fetchable, but nothing is buffered for it.
+                subscriptions.assignFromUser(singleton(tp));
+                subscriptions.seek(tp, 0);
+                doReturn(LeaderAndEpoch.noLeaderOrEpoch()).when(metadata).currentLeader(any());
+                break;
+        }
+        doReturn(Long.MAX_VALUE).when(applicationEventHandler).maximumTimeToWait();
+        doReturn(Fetch.empty()).when(fetchCollector).collectFetch(any(FetchBuffer.class));
+
+        final long pollTimeoutMs = 500;
+        AtomicReference<Long> awaitTimerInitialMs = new AtomicReference<>();
+        doAnswer(invocation -> {
+            Timer pollTimer = invocation.getArgument(0, Timer.class);
+            awaitTimerInitialMs.compareAndSet(null, pollTimer.remainingMs());
+            time.sleep(pollTimeoutMs);
+            pollTimer.update();
+            return null;
+        }).when(fetchBuffer).awaitWakeup(any(Timer.class));
+
+        consumer.poll(Duration.ofMillis(pollTimeoutMs));
+
+        assertEquals(1L, awaitTimerInitialMs.get(),
+                "Expected a positive minimum wait when retry.backoff.ms is 0, state=" + state);
+        verify(fetchBuffer, times(1)).awaitWakeup(any(Timer.class));
+    }
+
+    @Test
+    public void testPollDoesNotBusyLoopWhenMaximumTimeToWaitIsZero() {
+        FetchBuffer fetchBuffer = mock(FetchBuffer.class);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        consumer = newConsumer(fetchBuffer, mock(ConsumerInterceptors.class),
+                mock(ConsumerRebalanceListenerInvoker.class), subscriptions, "group-id", false, 0L);
+
+        TopicPartition tp = new TopicPartition("topic1", 0);
+        subscriptions.assignFromUser(singleton(tp));
+        // With retry.backoff.ms set to 0, the request managers that wait a retry backoff report 0, for example
+        // HeartbeatRequestState#timeToNextHeartbeatMs() while a heartbeat is in flight and its timer has expired.
+        doReturn(0L).when(applicationEventHandler).maximumTimeToWait();
+        doReturn(Fetch.empty()).when(fetchCollector).collectFetch(any(FetchBuffer.class));
+
+        AtomicReference<Long> awaitTimerInitialMs = new AtomicReference<>();
+        doAnswer(invocation -> {
+            Timer pollTimer = invocation.getArgument(0, Timer.class);
+            awaitTimerInitialMs.compareAndSet(null, pollTimer.remainingMs());
+            time.sleep(500);
+            pollTimer.update();
+            return null;
+        }).when(fetchBuffer).awaitWakeup(any(Timer.class));
+
+        consumer.poll(Duration.ofMillis(500));
+
+        assertEquals(1L, awaitTimerInitialMs.get(),
+                "Expected a positive minimum wait when maximumTimeToWait() is 0");
+        verify(fetchBuffer, times(1)).awaitWakeup(any(Timer.class));
+    }
+
+    @Test
+    public void testPollWithZeroTimeoutDoesNotWaitWhenRetryBackoffIsZero() {
+        FetchBuffer fetchBuffer = mock(FetchBuffer.class);
+        ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        consumer = newConsumer(fetchBuffer, mock(ConsumerInterceptors.class),
+                mock(ConsumerRebalanceListenerInvoker.class), subscriptions, "group-id", false, 0L);
+
+        TopicPartition tp = new TopicPartition("topic1", 0);
+        subscriptions.assignFromUser(singleton(tp));
+        doReturn(0L).when(applicationEventHandler).maximumTimeToWait();
+        doReturn(Fetch.empty()).when(fetchCollector).collectFetch(any(FetchBuffer.class));
+
+        AtomicReference<Long> awaitTimerInitialMs = new AtomicReference<>();
+        doAnswer(invocation -> {
+            Timer pollTimer = invocation.getArgument(0, Timer.class);
+            awaitTimerInitialMs.compareAndSet(null, pollTimer.remainingMs());
+            return null;
+        }).when(fetchBuffer).awaitWakeup(any(Timer.class));
+
+        consumer.poll(Duration.ZERO);
+
+        // The minimum wait must not extend a poll whose own timeout is already exhausted.
+        assertEquals(0L, awaitTimerInitialMs.get(),
+                "Expected poll(Duration.ZERO) to return without waiting");
+        verify(fetchBuffer, times(1)).awaitWakeup(any(Timer.class));
+    }
+
+    /**
      * Tests {@link AsyncKafkaConsumer#processBackgroundEvents(Future, Timer, Predicate, boolean) processBackgroundEvents}
      * handles the case where the {@link Future} takes a bit of time to complete, but does within the timeout.
      */
@@ -2768,6 +2954,19 @@ public class AsyncKafkaConsumerTest {
         clearInvocations(applicationEventHandler);
         consumer.subscribe(new SubscriptionPattern("t*"), mock(ConsumerRebalanceListener.class));
         verify(applicationEventHandler).addAndGet(ArgumentMatchers.isA(TopicRe2JPatternSubscriptionChangeEvent.class));
+    }
+
+    @Test
+    public void testSubscribeToRe2JPatternWithoutListenerKeepsListenerFromSetter() {
+        consumer = newConsumer();
+        completeTopicRe2JPatternSubscriptionChangeEventSuccessfully();
+
+        var listener = mock(RebalanceListener.class);
+        consumer.setRebalanceListener(listener);
+        consumer.subscribe(new SubscriptionPattern("t*"));
+
+        consumer.subscriptions().onPartitionsAssigned(Set.of(new TopicPartition("t", 0)));
+        verify(listener).onPartitionsAssigned(any(), any());
     }
 
     // SubscriptionPattern is supported as of ConsumerGroupHeartbeatRequest v1. Clients using subscribe
@@ -3094,6 +3293,29 @@ public class AsyncKafkaConsumerTest {
         }
     }
     
+    @Test
+    public void testCloseInvokesStreamsRebalanceListenerOnAllTasksLostAfterMemberLeftGroup() {
+        final String groupId = "streamsGroup";
+        final StreamsRebalanceData streamsRebalanceData = new StreamsRebalanceData(UUID.randomUUID(), Optional.empty(), Optional.empty(), Map.of(), Map.of(), () -> StreamsRebalanceData.TaskOffsetSums.EMPTY);
+
+        try (final MockedStatic<RequestManagers> requestManagers = mockStatic(RequestManagers.class)) {
+            consumer = newConsumerWithStreamRebalanceData(requiredConsumerConfigAndGroupId(groupId), streamsRebalanceData);
+            StreamsRebalanceListener mockStreamsListener = mock(StreamsRebalanceListener.class);
+            consumer.subscribe(singletonList("topic"), mockStreamsListener);
+            final MemberStateListener groupMetadataUpdateListener = captureGroupMetadataUpdateListener(requestManagers);
+            final String memberId = "memberId";
+            groupMetadataUpdateListener.onMemberEpochUpdated(Optional.of(42), memberId);
+            // The membership manager notifies an empty epoch when the member leaves the group without
+            // revoking its tasks (fenced, poll timer expired or fatal error)
+            groupMetadataUpdateListener.onMemberEpochUpdated(Optional.empty(), memberId);
+
+            consumer.close(CloseOptions.timeout(Duration.ZERO));
+
+            verify(mockStreamsListener).onAllTasksLost();
+            verify(mockStreamsListener, never()).onTasksRevoked(any());
+        }
+    }
+
     @Test
     public void testCloseWrapsStreamsRebalanceListenerException() {
         final String groupId = "streamsGroup";

@@ -97,7 +97,7 @@ class VerifiableProducer(KafkaPathResolverMixin, VerifiableClientMixin, Backgrou
         self.not_acked_values = []
         self.produced_count = {}
         self.clean_shutdown_nodes = set()
-        self._started_nodes_set = set()
+        self._startup_complete_nodes_set = set()
         self.acks = acks
         self.stop_timeout_sec = stop_timeout_sec
         self.request_timeout_sec = request_timeout_sec
@@ -117,7 +117,7 @@ class VerifiableProducer(KafkaPathResolverMixin, VerifiableClientMixin, Backgrou
         super(VerifiableProducer, self).start(**kwargs)
         timeout_sec = kwargs.get("timeout_sec", 120)
         wait_until(
-            lambda: len(self.started_nodes()) == len(self.nodes) or self._propagate_exceptions(),
+            lambda: len(self.startup_complete_nodes()) == len(self.nodes) or self._propagate_exceptions(),
             timeout_sec=timeout_sec,
             err_msg="Verifiable producer didn't finish startup in %d seconds" % timeout_sec
         )
@@ -125,13 +125,13 @@ class VerifiableProducer(KafkaPathResolverMixin, VerifiableClientMixin, Backgrou
     def _handle_startup_complete(self, node):
         """Called when a producer node emits the startup_complete event."""
         with self.lock:
-            self._started_nodes_set.add(node)
+            self._startup_complete_nodes_set.add(node)
             self.logger.debug("Producer on %s sent startup_complete" % node.account.hostname)
 
-    def started_nodes(self):
+    def startup_complete_nodes(self):
         """Returns the set of nodes that have sent the startup_complete event."""
         with self.lock:
-            return set(self._started_nodes_set)
+            return set(self._startup_complete_nodes_set)
 
     def prop_file(self, node):
         idx = self.idx(node)

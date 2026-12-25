@@ -2463,6 +2463,76 @@ public class TaskManagerTest {
     }
 
     @Test
+    public void shouldDropTheOffsetSumOfATaskFromTheStreamThreadSnapshotWhenAddingTheTaskToTheStateUpdater() {
+        final StreamTask pendingActiveTask = statefulTask(taskId01, taskId01ChangelogPartitions)
+            .withInputPartitions(taskId01Partitions)
+            .inState(State.RESTORING).build();
+
+        final TasksRegistry tasks = mock(TasksRegistry.class);
+        final TaskManager taskManager = setUpTaskManager(ProcessingMode.AT_LEAST_ONCE, tasks, false, true);
+        final Set<Task> stateUpdaterTasks = new HashSet<>();
+        when(stateUpdater.tasks()).thenAnswer(invocation -> Set.copyOf(stateUpdaterTasks));
+        doAnswer(invocation -> stateUpdaterTasks.add(invocation.getArgument(0))).when(stateUpdater).add(any());
+        when(stateUpdater.taskOffsetSumsSnapshot()).thenReturn(StreamsRebalanceData.TaskOffsetSums.EMPTY);
+        when(tasks.allInitializedTasksPerId()).thenReturn(Collections.emptyMap());
+        when(stateDirectory.taskOffsetSums()).thenReturn(mkMap(mkEntry(taskId01, 20L)));
+        taskManager.maybeUpdateTaskOffsetSumSnapshot();
+        assertEquals(Map.of(new StreamsRebalanceData.TaskId("0", 1), 20L), taskManager.taskOffsetSumsSnapshot().taskOffsetSum());
+
+        when(tasks.drainPendingTasksToInit()).thenReturn(Set.of(pendingActiveTask));
+        taskManager.checkStateUpdater(time.milliseconds(), noOpResetter);
+
+        // The state updater restores the task and publishes a snapshot without it before the stream thread's next
+        // iteration, so the stream thread's snapshot is all the heartbeat reads for the task.
+        assertEquals(Map.of(), taskManager.taskOffsetSumsSnapshot().taskOffsetSum(),
+            "a task added to the state updater must not keep its offset sum from the state directory");
+    }
+
+    @Test
+    public void shouldDropTheOffsetSumOfATaskAddedToTheStateUpdaterWhenInitializingAnotherTaskFails() {
+        final StreamTask corruptedTask = statefulTask(taskId00, taskId00ChangelogPartitions)
+            .withInputPartitions(taskId00Partitions)
+            .inState(State.RESTORING).build();
+        final StreamTask pendingActiveTask = statefulTask(taskId01, taskId01ChangelogPartitions)
+            .withInputPartitions(taskId01Partitions)
+            .inState(State.RESTORING).build();
+        doThrow(new TaskCorruptedException(Set.of(taskId00))).when(corruptedTask).initializeIfNeeded();
+
+        final TasksRegistry tasks = mock(TasksRegistry.class);
+        final TaskManager taskManager = setUpTaskManager(ProcessingMode.AT_LEAST_ONCE, tasks, false, true);
+        final Set<Task> stateUpdaterTasks = new HashSet<>();
+        when(stateUpdater.tasks()).thenAnswer(invocation -> Set.copyOf(stateUpdaterTasks));
+        doAnswer(invocation -> stateUpdaterTasks.add(invocation.getArgument(0))).when(stateUpdater).add(any());
+        when(stateUpdater.taskOffsetSumsSnapshot()).thenReturn(StreamsRebalanceData.TaskOffsetSums.EMPTY);
+        when(tasks.allInitializedTasksPerId()).thenReturn(Collections.emptyMap());
+        when(stateDirectory.taskOffsetSums()).thenReturn(mkMap(mkEntry(taskId00, 10L), mkEntry(taskId01, 20L)));
+        taskManager.maybeUpdateTaskOffsetSumSnapshot();
+
+        when(tasks.drainPendingTasksToInit()).thenReturn(Set.of(corruptedTask, pendingActiveTask));
+        assertThrows(TaskCorruptedException.class, () -> taskManager.checkStateUpdater(time.milliseconds(), noOpResetter));
+
+        assertEquals(Map.of(new StreamsRebalanceData.TaskId("0", 0), 10L), taskManager.taskOffsetSumsSnapshot().taskOffsetSum(),
+            "a task added to the state updater must not keep its offset sum from the state directory");
+    }
+
+    @Test
+    public void shouldNotRefreshTaskOffsetSumSnapshotWhenNoTaskIsAddedToTheStateUpdater() {
+        final StreamTask lockedTask = statefulTask(taskId01, taskId01ChangelogPartitions)
+            .withInputPartitions(taskId01Partitions)
+            .inState(State.RESTORING).build();
+        doThrow(new LockException("still locked")).when(lockedTask).initializeIfNeeded();
+
+        final TasksRegistry tasks = mock(TasksRegistry.class);
+        final TaskManager taskManager = setUpTaskManager(ProcessingMode.AT_LEAST_ONCE, tasks, false, true);
+        when(tasks.drainPendingTasksToInit()).thenReturn(Set.of(lockedTask));
+
+        taskManager.checkStateUpdater(time.milliseconds(), noOpResetter);
+
+        verify(tasks).addPendingTasksToInit(Set.of(lockedTask));
+        verify(stateDirectory, never()).taskOffsetSums();
+    }
+
+    @Test
     public void shouldPublishLiveOffsetsForOwnTasksInTaskOffsetSumSnapshot() {
         final StreamTask ownSuspendedTask = statefulTask(taskId02, taskId02ChangelogPartitions).inState(State.SUSPENDED).build();
         when(ownSuspendedTask.changelogOffsets()).thenReturn(mkMap(mkEntry(t1p2changelog, 90L)));

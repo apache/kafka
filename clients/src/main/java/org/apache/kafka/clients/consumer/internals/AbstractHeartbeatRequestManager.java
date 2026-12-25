@@ -258,17 +258,20 @@ public abstract class AbstractHeartbeatRequestManager<R extends AbstractResponse
      * <p>Similarly, we may have to unblock the application thread to send a {@link AsyncPollEvent} to make sure
      * our poll timer will not expire while we are polling.
      *
-     * <p>When the member is {@link MemberState#UNSUBSCRIBED} or in the terminal {@link MemberState#FATAL} state,
-     * this returns {@code Long.MAX_VALUE} to indicate there is no next heartbeat to wait for, allowing the application
-     * thread to block for the full user-specified poll timeout rather than spinning in a busy loop.
+     * <p>When the member is {@link MemberState#UNSUBSCRIBED} or {@link MemberState#FATAL}, no heartbeat will be
+     * sent, so this returns {@code Long.MAX_VALUE} and does not bound the application thread's wait. Otherwise, if
+     * the poll timer has expired this returns 0. If the coordinator is unknown or heartbeats are skipped (e.g.
+     * {@link MemberState#FENCED} or {@link MemberState#STALE}), this returns the retry backoff so the application
+     * thread stays responsive without busy-spinning.
      */
     @Override
     public long maximumTimeToWait(long currentTimeMs) {
         pollTimer.update(currentTimeMs);
         MemberState state = membershipManager().state();
         // No heartbeat can be sent in these states: UNSUBSCRIBED has nothing to heartbeat for,
-        // and FATAL is terminal. The fatal error has already been propagated to the
-        // application thread, so there is no need to wake it before its poll timeout expires.
+        // and FATAL is terminal. handleFatalFailure() enqueues the fatal error but does not wake the
+        // application thread, so if the error is enqueued after the application thread has drained
+        // the background events, it is surfaced on the next poll.
         if (state == MemberState.UNSUBSCRIBED || state == MemberState.FATAL) {
             return Long.MAX_VALUE;
         }

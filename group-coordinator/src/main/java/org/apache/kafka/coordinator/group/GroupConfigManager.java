@@ -114,4 +114,14 @@ public class GroupConfigManager {
     public boolean isDlqAutoTopicCreateEnabled() {
         return groupCoordinatorConfig.errorsDLQAutoCreateTopicsEnable();
     }
+
+    /**
+     * The broker-level upper bound of the release backoff configs of share groups. It is a dynamic broker
+     * config, hence the current value is returned.
+     *
+     * @return The maximum release backoff in milliseconds.
+     */
+    public int shareGroupMaxReleaseBackoffMs() {
+        return shareGroupConfig.shareGroupMaxReleaseBackoffMs();
+    }
 }

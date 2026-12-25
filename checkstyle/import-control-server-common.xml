@@ -97,6 +97,7 @@
         <subpackage name="mirror">
             <allow pkg="com.google.re2j" />
             <allow pkg="org.apache.kafka.common.mirror" />
+            <allow pkg="org.apache.kafka.server.mirror" />
         </subpackage>
 
         <subpackage name="network">
