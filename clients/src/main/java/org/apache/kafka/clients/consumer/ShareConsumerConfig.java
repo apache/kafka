@@ -45,14 +45,20 @@ class ShareConsumerConfig extends ConsumerConfig {
             ConsumerConfig.GROUP_REMOTE_ASSIGNOR_CONFIG
     );
 
+    // Share group config names from GroupConfig, which the clients module cannot depend on.
+    private static final String SHARE_AUTO_OFFSET_RESET_CONFIG = "share.auto.offset.reset";
+    private static final String SHARE_ISOLATION_LEVEL_CONFIG = "share.isolation.level";
+    private static final String SHARE_SESSION_TIMEOUT_MS_CONFIG = "share.session.timeout.ms";
+    private static final String SHARE_HEARTBEAT_INTERVAL_MS_CONFIG = "share.heartbeat.interval.ms";
+
     /**
      * Share group configs that are set on the group instead of the matching unsupported consumer configs.
      */
     private static final Map<String, String> SHARE_GROUP_CONFIG_REPLACEMENTS = Map.of(
-            ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "share.auto.offset.reset",
-            ConsumerConfig.ISOLATION_LEVEL_CONFIG, "share.isolation.level",
-            ConsumerConfig.SESSION_TIMEOUT_MS_CONFIG, "share.session.timeout.ms",
-            ConsumerConfig.HEARTBEAT_INTERVAL_MS_CONFIG, "share.heartbeat.interval.ms"
+            ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, SHARE_AUTO_OFFSET_RESET_CONFIG,
+            ConsumerConfig.ISOLATION_LEVEL_CONFIG, SHARE_ISOLATION_LEVEL_CONFIG,
+            ConsumerConfig.SESSION_TIMEOUT_MS_CONFIG, SHARE_SESSION_TIMEOUT_MS_CONFIG,
+            ConsumerConfig.HEARTBEAT_INTERVAL_MS_CONFIG, SHARE_HEARTBEAT_INTERVAL_MS_CONFIG
     );
 
     ShareConsumerConfig(Properties props) {
