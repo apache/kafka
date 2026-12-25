@@ -21,6 +21,7 @@ import org.apache.kafka.common.serialization.Serdes;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.streams.KeyValue;
 import org.apache.kafka.streams.StreamsBuilder;
 import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.TestInputTopic;
@@ -168,6 +169,63 @@ public class TimeWindowedCogroupedKStreamImplTest {
                 "    Processor: foo-cogroup-merge (stores: [])\n" +
                 "      --> none\n" +
                 "      <-- foo-cogroup-agg-0\n\n",
+                builder.build().describe().toString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void shouldInsertRepartitionsTopicForEachUpstreamKeyModification(final boolean withHeaders) {
+        setup(withHeaders);
+        final StreamsBuilder builder = new StreamsBuilder();
+        final KStream<String, String> stream = builder.stream(TOPIC, Consumed
+                .with(Serdes.String(), Serdes.String()));
+        final KStream<String, String> stream2 = builder.stream(TOPIC2, Consumed
+                .with(Serdes.String(), Serdes.String()));
+        final KGroupedStream<String, String> groupedOne = stream.map((k, v) -> new KeyValue<>(v, k)).groupByKey(Grouped.with(Serdes.String(), Serdes.String()));
+        final KGroupedStream<String, String> groupedTwo = stream2.map((k, v) -> new KeyValue<>(v, k)).groupByKey(Grouped.with(Serdes.String(), Serdes.String()));
+        groupedOne.cogroup(MockAggregator.TOSTRING_ADDER)
+                .cogroup(groupedTwo, MockAggregator.TOSTRING_REMOVER)
+                .windowedBy(TimeWindows.ofSizeWithNoGrace(ofMillis(WINDOW_SIZE)))
+                .aggregate(MockInitializer.STRING_INIT);
+
+        assertEquals(
+                "Topologies:\n" +
+                "   Sub-topology: 0\n" +
+                "    Source: KSTREAM-SOURCE-0000000000 (topics: [topic])\n" +
+                "      --> KSTREAM-MAP-0000000002\n" +
+                "    Processor: KSTREAM-MAP-0000000002 (stores: [])\n" +
+                "      --> COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004-repartition-filter\n" +
+                "      <-- KSTREAM-SOURCE-0000000000\n" +
+                "    Processor: COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004-repartition-filter (stores: [])\n" +
+                "      --> COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004-repartition-sink\n" +
+                "      <-- KSTREAM-MAP-0000000002\n" +
+                "    Sink: COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004-repartition-sink (topic: COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004-repartition)\n" +
+                "      <-- COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004-repartition-filter\n\n" +
+                "  Sub-topology: 1\n" +
+                "    Source: KSTREAM-SOURCE-0000000001 (topics: [topic2])\n" +
+                "      --> KSTREAM-MAP-0000000003\n" +
+                "    Processor: KSTREAM-MAP-0000000003 (stores: [])\n" +
+                "      --> COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004-1-repartition-filter\n" +
+                "      <-- KSTREAM-SOURCE-0000000001\n" +
+                "    Processor: COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004-1-repartition-filter (stores: [])\n" +
+                "      --> COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004-1-repartition-sink\n" +
+                "      <-- KSTREAM-MAP-0000000003\n" +
+                "    Sink: COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004-1-repartition-sink (topic: COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004-1-repartition)\n" +
+                "      <-- COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004-1-repartition-filter\n\n" +
+                "  Sub-topology: 2\n" +
+                "    Source: COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004-1-repartition-source (topics: [COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004-1-repartition])\n" +
+                "      --> COGROUPKSTREAM-AGGREGATE-0000000012\n" +
+                "    Source: COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004-repartition-source (topics: [COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004-repartition])\n" +
+                "      --> COGROUPKSTREAM-AGGREGATE-0000000011\n" +
+                "    Processor: COGROUPKSTREAM-AGGREGATE-0000000011 (stores: [COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004])\n" +
+                "      --> COGROUPKSTREAM-MERGE-0000000013\n" +
+                "      <-- COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004-repartition-source\n" +
+                "    Processor: COGROUPKSTREAM-AGGREGATE-0000000012 (stores: [COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004])\n" +
+                "      --> COGROUPKSTREAM-MERGE-0000000013\n" +
+                "      <-- COGROUPKSTREAM-AGGREGATE-STATE-STORE-0000000004-1-repartition-source\n" +
+                "    Processor: COGROUPKSTREAM-MERGE-0000000013 (stores: [])\n" +
+                "      --> none\n" +
+                "      <-- COGROUPKSTREAM-AGGREGATE-0000000011, COGROUPKSTREAM-AGGREGATE-0000000012\n\n",
                 builder.build().describe().toString());
     }
 

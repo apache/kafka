@@ -2888,6 +2888,29 @@ public class StreamsBuilderTest {
     }
 
     @Test
+    void shouldNotThrowWhenCoGroupWithTwoRepartitionsAndMaterializedName() {
+        final Map<Object, Object> props = dummyStreamsConfigMap();
+        props.put(ENSURE_EXPLICIT_INTERNAL_RESOURCE_NAMING_CONFIG, true);
+        final StreamsBuilder builder = new StreamsBuilder(new TopologyConfig(new StreamsConfig(props)));
+
+        final KStream<String, String> streamOne = builder.stream(STREAM_TOPIC);
+        final KStream<String, String> streamTwo = builder.stream(STREAM_TOPIC_TWO);
+
+        final KGroupedStream<String, String> groupedOne = streamOne.groupBy((k, v) -> v, Grouped.with(Serdes.String(), Serdes.String()));
+        final KGroupedStream<String, String> groupedTwo = streamTwo.groupBy((k, v) -> v, Grouped.with(Serdes.String(), Serdes.String()));
+
+        final Aggregator<String, String, String> agg = (key, value, aggregate) -> aggregate + value;
+
+        groupedOne
+            .cogroup(agg)
+            .cogroup(groupedTwo, agg)
+            .aggregate(() -> "", Materialized.<String, String, KeyValueStore<Bytes, byte[]>>as("materialized-name")
+                .withKeySerde(Serdes.String()).withValueSerde(Serdes.String()));
+
+        assertBuildDoesNotThrow(builder);
+    }
+
+    @Test
     void shouldNotThrowWhenCoGroupWithRepartitionNameAndMaterializedName() {
         final StreamsBuilder builder = buildCoGroupTopology(
             Grouped.with("repartition-name", Serdes.String(), Serdes.String()),
