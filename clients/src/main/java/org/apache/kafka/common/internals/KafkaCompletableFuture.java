@@ -89,6 +89,16 @@ public class KafkaCompletableFuture<T> extends CompletableFuture<T> {
         throw erroneousCompletionException();
     }
 
+    @Override
+    public CompletableFuture<T> orTimeout(long timeout, TimeUnit unit) {
+        // The JDK timer calls completeExceptionally(), which always throws for this class.
+        // So set the timer on another future.
+        CompletableFuture<Boolean> timer = new CompletableFuture<Boolean>().orTimeout(timeout, unit);
+        timer.exceptionally(this::kafkaCompleteExceptionally);
+        whenComplete((result, error) -> timer.complete(true));
+        return this;
+    }
+
     private UnsupportedOperationException erroneousCompletionException() {
         return new UnsupportedOperationException("User code should not complete futures returned from Kafka clients");
     }
