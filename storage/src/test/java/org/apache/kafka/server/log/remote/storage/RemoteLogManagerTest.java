@@ -1424,7 +1424,8 @@ public class RemoteLogManagerTest {
 
     @Test
     void testGetClassLoaderAwareRemoteStorageManager() throws Exception {
-        ClassLoaderAwareRemoteStorageManager rsmManager = mock(ClassLoaderAwareRemoteStorageManager.class);
+        ClassLoaderAwareRemoteStorageManager rsmManager =
+                new ClassLoaderAwareRemoteStorageManager(mock(RemoteStorageManager.class), getClass().getClassLoader());
         try (RemoteLogManager remoteLogManager =
             new RemoteLogManager(config, brokerId, logDir, clusterId, time,
                     t -> Optional.empty(),
@@ -3694,7 +3695,7 @@ public class RemoteLogManagerTest {
     @Test
     public void testReadForMissingFirstBatchInRemote() throws RemoteStorageException, IOException {
         FileInputStream fileInputStream = mock(FileInputStream.class);
-        ClassLoaderAwareRemoteStorageManager rsmManager = mock(ClassLoaderAwareRemoteStorageManager.class);
+        RemoteStorageManager rsmManager = mock(RemoteStorageManager.class);
         RemoteLogSegmentMetadata segmentMetadata = mock(RemoteLogSegmentMetadata.class);
         LeaderEpochFileCache cache = mock(LeaderEpochFileCache.class);
         when(cache.epochForOffset(anyLong())).thenReturn(OptionalInt.of(1));
@@ -3771,7 +3772,7 @@ public class RemoteLogManagerTest {
     @ValueSource(booleans = {true, false})
     public void testReadForFirstBatchMoreThanMaxFetchBytes(boolean minOneMessage) throws RemoteStorageException, IOException {
         FileInputStream fileInputStream = mock(FileInputStream.class);
-        ClassLoaderAwareRemoteStorageManager rsmManager = mock(ClassLoaderAwareRemoteStorageManager.class);
+        RemoteStorageManager rsmManager = mock(RemoteStorageManager.class);
         RemoteLogSegmentMetadata segmentMetadata = mock(RemoteLogSegmentMetadata.class);
         LeaderEpochFileCache cache = mock(LeaderEpochFileCache.class);
         when(cache.epochForOffset(anyLong())).thenReturn(OptionalInt.of(1));
@@ -3851,7 +3852,7 @@ public class RemoteLogManagerTest {
     public void testReadForFirstBatchInLogCompaction() throws RemoteStorageException, IOException {
         FileInputStream fileInputStream = mock(FileInputStream.class);
         RemoteLogInputStream remoteLogInputStream = mock(RemoteLogInputStream.class);
-        ClassLoaderAwareRemoteStorageManager rsmManager = mock(ClassLoaderAwareRemoteStorageManager.class);
+        RemoteStorageManager rsmManager = mock(RemoteStorageManager.class);
         RemoteLogSegmentMetadata segmentMetadata = mock(RemoteLogSegmentMetadata.class);
         LeaderEpochFileCache cache = mock(LeaderEpochFileCache.class);
         when(cache.epochForOffset(anyLong())).thenReturn(OptionalInt.of(1));
@@ -3930,7 +3931,7 @@ public class RemoteLogManagerTest {
     public void testReadClosesRemoteSegmentInputStreamWhenReadingBatchFails() throws RemoteStorageException, IOException {
         FileInputStream fileInputStream = mock(FileInputStream.class);
         RemoteLogInputStream remoteLogInputStream = mock(RemoteLogInputStream.class);
-        ClassLoaderAwareRemoteStorageManager rsmManager = mock(ClassLoaderAwareRemoteStorageManager.class);
+        RemoteStorageManager rsmManager = mock(RemoteStorageManager.class);
         RemoteLogSegmentMetadata segmentMetadata = mock(RemoteLogSegmentMetadata.class);
         LeaderEpochFileCache cache = mock(LeaderEpochFileCache.class);
         when(cache.epochForOffset(anyLong())).thenReturn(OptionalInt.of(1));
