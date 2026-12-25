@@ -314,7 +314,7 @@ public abstract class TopicCommand {
 
         // Effective min ISR, capped at the replica count like Partition#effectiveMinIsr on the broker.
         int minIsrCount() {
-            int configuredMinIsr = Integer.parseInt(config.get(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG).value());
+            int configuredMinIsr = Integer.parseInt(config.get(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG).value().trim());
             return MinInSyncReplicas.effectiveMinIsr(configuredMinIsr, info.replicas().size());
         }
 
