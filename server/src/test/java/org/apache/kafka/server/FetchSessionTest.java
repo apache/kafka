@@ -35,7 +35,10 @@ import org.apache.kafka.server.FetchContext.SessionErrorContext;
 import org.apache.kafka.server.FetchContext.SessionlessFetchContext;
 import org.apache.kafka.server.FetchSession.CachedPartition;
 import org.apache.kafka.server.FetchSession.FetchSessionCache;
+import org.apache.kafka.server.metrics.KafkaYammerMetrics;
 import org.apache.kafka.server.util.MockTime;
+
+import com.yammer.metrics.core.Meter;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -1874,6 +1877,55 @@ public class FetchSessionTest {
 
         assertInstanceOf(IncrementalFetchContext.class, context);
         assertEquals(1, cacheShard.get(sessionId).orElseThrow().size());
+    }
+
+    @Test
+    public void testPartitionBothFetchedAndForgottenIsNotServedWhenSessionIsFull() {
+        FetchSessionCacheShard cacheShard = new FetchSessionCacheShard(10, 1000, Integer.MAX_VALUE, 0);
+        FetchManager fetchManager = new FetchManager(new MockTime(), cacheShard, 2);
+        Uuid fooId = Uuid.randomUuid();
+        Map<Uuid, String> topicNames = Map.of(fooId, "foo");
+        List<TopicIdPartition> foo = partitions(fooId, "foo", 0, 4);
+        int sessionId = createSession(fetchManager, foo.subList(0, 2), topicNames);
+
+        FetchContext context = newContext(fetchManager,
+            createRequest(new FetchMetadata(sessionId, 1), fetchData(foo.subList(2, 4)), foo.subList(3, 4), false,
+                FETCH.latestVersion()),
+            topicNames);
+
+        assertInstanceOf(SessionlessFetchContext.class, context);
+        FetchResponse response = context.updateAndGenerateResponseData(successResponses(context), List.of());
+        assertEquals(foo.subList(0, 3).stream().map(TopicIdPartition::topicPartition).collect(Collectors.toSet()),
+            response.responseData(topicNames, FETCH.latestVersion()).keySet());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testPartitionBothFetchedAndForgottenDoesNotCountTowardsLimit(boolean fetchedAndForgottenFirst) {
+        FetchSessionCacheShard cacheShard = new FetchSessionCacheShard(10, 1000, Integer.MAX_VALUE, 0);
+        FetchManager fetchManager = new FetchManager(new MockTime(), cacheShard, 2);
+        Uuid fooId = Uuid.randomUuid();
+        Map<Uuid, String> topicNames = Map.of(fooId, "foo");
+        List<TopicIdPartition> foo = partitions(fooId, "foo", 0, 3);
+        int sessionId = createSession(fetchManager, foo.subList(0, 1), topicNames);
+        List<TopicIdPartition> fetched = fetchedAndForgottenFirst ? List.of(foo.get(2), foo.get(0), foo.get(1)) : foo;
+        long limitExceeded = partitionLimitExceededCount();
+
+        FetchContext context = newContext(fetchManager,
+            createRequest(new FetchMetadata(sessionId, 1), fetchData(fetched), foo.subList(2, 3), false,
+                FETCH.latestVersion()),
+            topicNames);
+
+        assertInstanceOf(IncrementalFetchContext.class, context);
+        assertEquals(2, cacheShard.get(sessionId).orElseThrow().size());
+        assertEquals(limitExceeded, partitionLimitExceededCount());
+    }
+
+    private static long partitionLimitExceededCount() {
+        return KafkaYammerMetrics.defaultRegistry().allMetrics().entrySet().stream()
+            .filter(entry -> entry.getKey().getName().equals(FetchSession.FETCH_SESSION_PARTITION_LIMIT_EXCEEDED_PER_SEC))
+            .mapToLong(entry -> ((Meter) entry.getValue()).count())
+            .sum();
     }
 
     private int createSession(FetchManager fetchManager,

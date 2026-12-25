@@ -93,7 +93,7 @@ public final class FetchFromLeaderWithCorruptedCheckpointTest {
                 .stop(broker1)
                 .stop(broker0)
                 // delete the checkpoint files
-                .eraseBrokerStorage(broker0, (dir, name) -> checkpointFiles.contains(name), true)
+                .eraseBrokerStorage(broker0, (dir, name) -> checkpointFiles.contains(name))
                 // start the broker first whose checkpoint files were deleted.
                 .start(broker0)
                 .start(broker1)

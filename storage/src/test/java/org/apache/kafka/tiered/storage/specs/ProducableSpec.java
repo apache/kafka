@@ -24,27 +24,16 @@ import java.util.Objects;
 public final class ProducableSpec {
 
     private final List<ProducerRecord<String, String>> records;
-    private int batchSize;
     private long earliestLocalLogOffset;
 
     public ProducableSpec(List<ProducerRecord<String, String>> records,
-                          int batchSize,
                           long earliestLocalLogOffset) {
         this.records = records;
-        this.batchSize = batchSize;
         this.earliestLocalLogOffset = earliestLocalLogOffset;
     }
 
     public List<ProducerRecord<String, String>> getRecords() {
         return records;
-    }
-
-    public int getBatchSize() {
-        return batchSize;
-    }
-
-    public void setBatchSize(int batchSize) {
-        this.batchSize = batchSize;
     }
 
     public long getEarliestLocalLogOffset() {
@@ -59,7 +48,6 @@ public final class ProducableSpec {
     public String toString() {
         return "ProducableSpec{" +
                 "records=" + records +
-                ", batchSize=" + batchSize +
                 ", earliestLocalLogOffset=" + earliestLocalLogOffset +
                 '}';
     }
@@ -70,12 +58,11 @@ public final class ProducableSpec {
         if (o == null || getClass() != o.getClass()) return false;
         ProducableSpec that = (ProducableSpec) o;
         return Objects.equals(records, that.records)
-                && Objects.equals(batchSize, that.batchSize)
                 && Objects.equals(earliestLocalLogOffset, that.earliestLocalLogOffset);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(records, batchSize, earliestLocalLogOffset);
+        return Objects.hash(records, earliestLocalLogOffset);
     }
 }

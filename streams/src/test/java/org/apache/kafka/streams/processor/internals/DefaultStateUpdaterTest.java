@@ -649,8 +649,8 @@ class DefaultStateUpdaterTest {
     }
 
     @Test
-    public void shouldPublishEmptyTaskEndOffsetSumSnapshotBeforeStart() {
-        assertTrue(stateUpdater.taskOffsetSumsSnapshot().taskEndOffsetSum().isEmpty());
+    public void shouldPublishEmptyTaskOffsetSumsSnapshotBeforeStart() {
+        assertEquals(StreamsRebalanceData.TaskOffsetSums.EMPTY, stateUpdater.taskOffsetSumsSnapshot());
     }
 
     @Test

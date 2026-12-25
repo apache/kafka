@@ -740,9 +740,9 @@ class AuthorizerIntegrationTest extends AbstractAuthorizerIntegrationTest {
       .setGroupId(shareGroup)
       .setMemberId(Uuid.randomUuid().toString)
       .setShareSessionEpoch(1)
-      .setTopics(util.List.of(new ShareAcknowledgeRequestData.AcknowledgeTopic()
+      .setTopics(new ShareAcknowledgeRequestData.AcknowledgeTopicCollection(util.List.of(new ShareAcknowledgeRequestData.AcknowledgeTopic()
         .setTopicId(getTopicIds().getOrElse(tp.topic, Uuid.ZERO_UUID))
-        .setPartitions(util.List.of(
+        .setPartitions(new ShareAcknowledgeRequestData.AcknowledgePartitionCollection(util.List.of(
           new ShareAcknowledgeRequestData.AcknowledgePartition()
             .setPartitionIndex(part)
             .setAcknowledgementBatches(List(
@@ -751,8 +751,8 @@ class AuthorizerIntegrationTest extends AbstractAuthorizerIntegrationTest {
                 .setLastOffset(1)
                 .setAcknowledgeTypes(util.List.of(1.toByte))
             ).asJava)
-        ))
-      ))
+        ).iterator))
+      ).iterator))
 
     new ShareAcknowledgeRequest.Builder(shareAcknowledgeRequestData).build(ApiKeys.SHARE_ACKNOWLEDGE.latestVersion)
   }

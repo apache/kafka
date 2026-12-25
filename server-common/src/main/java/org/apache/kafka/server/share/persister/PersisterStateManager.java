@@ -373,7 +373,9 @@ public class PersisterStateManager {
         protected AbstractRequest.Builder<FindCoordinatorRequest> findShareCoordinatorBuilder() {
             return new FindCoordinatorRequest.Builder(new FindCoordinatorRequestData()
                 .setKeyType(FindCoordinatorRequest.CoordinatorType.SHARE.id())
-                .setKey(partitionKey().asCoordinatorKey()));
+                .setKey(partitionKey().asCoordinatorKey()),
+                cacheHelper.findCoordinatorRequestHeaderVersion()
+            );
         }
 
         public void addRequestToNodeMap(Node node, PersisterStateManagerHandler handler) {

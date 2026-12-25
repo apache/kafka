@@ -20,7 +20,6 @@ import org.apache.kafka.clients.GroupRebalanceConfig;
 import org.apache.kafka.clients.Metadata;
 import org.apache.kafka.clients.MockClient;
 import org.apache.kafka.clients.consumer.internals.ConsumerNetworkClient;
-import org.apache.kafka.common.Node;
 import org.apache.kafka.common.internals.ClusterResourceListeners;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.requests.RequestTestUtils;
@@ -84,7 +83,6 @@ public class WorkerCoordinatorIncrementalTest {
     private final int requestTimeoutMs = 1000;
     private MockTime time;
     private MockClient client;
-    private Node node;
     private Metadata metadata;
     private Metrics metrics;
     private ConsumerNetworkClient consumerClient;
@@ -99,8 +97,6 @@ public class WorkerCoordinatorIncrementalTest {
     private String memberId;
     private String anotherMemberId;
     private String leaderUrl;
-    private String memberUrl;
-    private String anotherMemberUrl;
     private int generationId;
     private long offset;
 
@@ -125,7 +121,6 @@ public class WorkerCoordinatorIncrementalTest {
         this.metadata = new Metadata(0, 0, Long.MAX_VALUE, loggerFactory, new ClusterResourceListeners());
         this.client = new MockClient(time, metadata);
         this.client.updateMetadata(RequestTestUtils.metadataUpdateWith(1, Map.of("topic", 1)));
-        this.node = metadata.fetch().nodes().get(0);
         this.consumerClient = new ConsumerNetworkClient(loggerFactory, client, metadata, time,
             retryBackoffMs, requestTimeoutMs, heartbeatIntervalMs);
         this.metrics = Metrics.Internal.of(time);
@@ -135,8 +130,6 @@ public class WorkerCoordinatorIncrementalTest {
         this.memberId = "worker2";
         this.anotherMemberId = "worker3";
         this.leaderUrl = expectedUrl(leaderId);
-        this.memberUrl = expectedUrl(memberId);
-        this.anotherMemberUrl = expectedUrl(anotherMemberId);
         this.generationId = 3;
         this.offset = 10L;
 

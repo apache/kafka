@@ -67,7 +67,7 @@ public class ListOffsetsRequest extends AbstractRequest {
                                           boolean requireEarliestLocalTimestamp,
                                           boolean requireTieredStorageTimestamp,
                                           boolean requireEarliestPendingUploadTimestamp) {
-            short minVersion = ApiKeys.LIST_OFFSETS.oldestVersion();
+            short minVersion = minVersionFor(isolationLevel);
             if (requireEarliestPendingUploadTimestamp)
                 minVersion = 11;
             else if (requireTieredStorageTimestamp)
@@ -76,9 +76,22 @@ public class ListOffsetsRequest extends AbstractRequest {
                 minVersion = 8;
             else if (requireMaxTimestamp)
                 minVersion = 7;
-            else if (isolationLevel == IsolationLevel.READ_COMMITTED)
-                minVersion = 2;
             return new Builder(minVersion, ApiKeys.LIST_OFFSETS.latestVersion(), CONSUMER_REPLICA_ID, isolationLevel);
+        }
+
+        /**
+         * @param isolationLevel       the isolation level
+         * @param requestHeaderVersion the latest request header version which may be used
+         */
+        public static Builder forConsumer(IsolationLevel isolationLevel, short requestHeaderVersion) {
+            return new Builder(minVersionFor(isolationLevel),
+                ApiKeys.LIST_OFFSETS.latestVersionForRequestHeader(requestHeaderVersion),
+                CONSUMER_REPLICA_ID,
+                isolationLevel);
+        }
+
+        private static short minVersionFor(IsolationLevel isolationLevel) {
+            return isolationLevel == IsolationLevel.READ_COMMITTED ? 2 : ApiKeys.LIST_OFFSETS.oldestVersion();
         }
 
         public static Builder forReplica(short allowedVersion, int replicaId) {
