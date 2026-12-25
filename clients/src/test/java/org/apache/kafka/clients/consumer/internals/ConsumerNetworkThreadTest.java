@@ -262,7 +262,7 @@ public class ConsumerNetworkThreadTest {
              )) {
             consumerNetworkThread.initializeResources();
 
-            AsyncPollEvent event = new AsyncPollEvent(10, 0);
+            AsyncPollEvent event = new AsyncPollEvent(10);
             event.setEnqueuedMs(time.milliseconds());
             applicationEventQueue.add(event);
             asyncConsumerMetrics.recordApplicationEventQueueSize(1);
