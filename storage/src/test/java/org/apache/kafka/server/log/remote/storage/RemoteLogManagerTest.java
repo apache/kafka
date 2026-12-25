@@ -4560,8 +4560,8 @@ public class RemoteLogManagerTest {
                     assertInstanceOf(ClassLoaderAwareRemoteLogMetadataManager.class, remoteLogManager.remoteLogMetadataManager());
             MonitorableNoOpRemoteStorageManager rsm =
                     assertInstanceOf(MonitorableNoOpRemoteStorageManager.class, rsmWrapper.delegate());
-            MonitorableNoOpRemoteLogMetadataManager rlmm = assertInstanceOf(MonitorableNoOpRemoteLogMetadataManager.class,
-                    TestUtils.fieldValue(rlmmWrapper, ClassLoaderAwareRemoteLogMetadataManager.class, "delegate"));
+            MonitorableNoOpRemoteLogMetadataManager rlmm =
+                    assertInstanceOf(MonitorableNoOpRemoteLogMetadataManager.class, rlmmWrapper.delegate());
 
             assertAll(
                     () -> assertTrue(rsm.pluginMetrics, "RemoteStorageManager did not receive PluginMetrics"),
