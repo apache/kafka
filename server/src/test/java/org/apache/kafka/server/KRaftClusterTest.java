@@ -1064,14 +1064,13 @@ public class KRaftClusterTest {
             .build()) {
             cluster.format();
             cluster.startup();
-            TestUtils.retryOnExceptionWithTimeout(60000, () -> {
-                var controller = cluster.controllers().values().iterator().next();
-                var registeredControllers = controller.registrationsPublisher().controllers();
-                assertEquals(3, registeredControllers.size(), "Expected 3 controller registrations");
-                registeredControllers.values().forEach(registration -> {
-                    assertNotNull(registration.listeners().get("CONTROLLER"));
-                    assertNotEquals(0, registration.listeners().get("CONTROLLER").port());
-                });
+            // startup() now waits for all controllers to be registered, so no retry is needed here.
+            var controller = cluster.controllers().values().iterator().next();
+            var registeredControllers = controller.registrationsPublisher().controllers();
+            assertEquals(3, registeredControllers.size(), "Expected 3 controller registrations");
+            registeredControllers.values().forEach(registration -> {
+                assertNotNull(registration.listeners().get("CONTROLLER"));
+                assertNotEquals(0, registration.listeners().get("CONTROLLER").port());
             });
         }
     }

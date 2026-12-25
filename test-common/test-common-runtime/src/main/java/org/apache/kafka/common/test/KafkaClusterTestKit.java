@@ -604,6 +604,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
             throw e;
         }
         waitForReadyBrokers();
+        waitForRegisteredControllers();
     }
 
     /**
@@ -742,6 +743,39 @@ public class KafkaClusterTestKit implements AutoCloseable {
                 liveBrokers.stream().map(BrokerServer::metadataCache)
                     .allMatch(cache -> liveBrokers.stream().map(b -> b.config().brokerId()).allMatch(cache::hasAliveBroker)),
             "Failed to wait for publisher to publish the metadata update to each broker.");
+    }
+
+    /**
+     * Wait until every controller has observed a current registration for all controllers in the
+     * quorum. Controllers register themselves asynchronously after startup, so without this wait
+     * {@link #startup()} could return before those registrations are committed.
+     */
+    private void waitForRegisteredControllers() throws InterruptedException {
+        TestUtils.waitForCondition(
+            () -> controllers.values().stream().allMatch(this::seesAllControllerRegistrations),
+            60_000,
+            "Failed to wait for all controllers to be registered.");
+    }
+
+    private boolean seesAllControllerRegistrations(ControllerServer observer) {
+        // Use the finalized metadata.version rather than the bootstrap one, since the latter is
+        // ignored when the cluster starts from already formatted directories.
+        Optional<MetadataVersion> metadataVersion =
+            observer.metadataCache().currentImage().features().metadataVersion();
+        if (metadataVersion.isEmpty()) {
+            return false;
+        }
+        if (!metadataVersion.get().isControllerRegistrationSupported()) {
+            // Controllers never register themselves with this metadata.version.
+            return true;
+        }
+        var registrations = observer.registrationsPublisher().controllers();
+        return controllers.entrySet().stream().allMatch(entry -> {
+            // Compare the incarnation id to ignore registrations left by previous incarnations.
+            var registration = registrations.get(entry.getKey());
+            return registration != null &&
+                registration.incarnationId().equals(entry.getValue().incarnationId());
+        });
     }
 
     public Admin admin() {
