@@ -38,7 +38,7 @@ import org.apache.kafka.storage.internals.log.{LogManager, UnifiedLog}
 import org.apache.kafka.storage.log.metrics.BrokerTopicStats
 import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.Test
-import org.mockito.ArgumentMatchers.{any, anyBoolean}
+import org.mockito.ArgumentMatchers.{any, anyBoolean, anyLong}
 import org.mockito.Mockito.{doNothing, mock, never, times, verify, verifyNoInteractions, verifyNoMoreInteractions, when}
 import org.mockito.{ArgumentCaptor, ArgumentMatchers, Mockito}
 
@@ -86,6 +86,49 @@ class ReplicaAlterLogDirsThreadTest {
     assertEquals(Set.empty, addedPartitions)
     assertEquals(0, thread.partitionCount)
     assertEquals(None, thread.fetchState(t1p0))
+  }
+
+  @Test
+  def shouldRefetchUnverifiedRecoveryTailBelowLogEndOffsetWithoutAdvancingHighWatermarkIntoIt(): Unit = {
+    val config = KafkaConfig.fromProps(TestUtils.createBrokerConfig(1))
+    val partition = Mockito.mock(classOf[Partition])
+    val replicaManager = Mockito.mock(classOf[ReplicaManager])
+    val quotaManager = Mockito.mock(classOf[ReplicationQuotaManager])
+    val futureLog = Mockito.mock(classOf[UnifiedLog])
+
+    // The future log was recovered with an unverified tail starting at 62 and a log end offset of 64, so the
+    // thread fetches from 62 (see ReplicaManager#initialFetchOffset) while the local tail is still on disk.
+    when(replicaManager.getPartitionOrException(t1p0)).thenReturn(partition)
+    when(partition.futureLocalLogOrException).thenReturn(futureLog)
+    when(partition.maybeReplaceCurrentWithFutureReplica()).thenReturn(false)
+    when(futureLog.logEndOffset).thenReturn(64L)
+    when(futureLog.unverifiedRecoveryStartOffset).thenReturn(OptionalLong.of(62L))
+
+    val endPoint = new BrokerEndPoint(0, "localhost", 1000)
+    val leader = new LocalLeaderEndPoint(endPoint, config, replicaManager, quotaManager)
+    val thread = new ReplicaAlterLogDirsThread(
+      "alter-log-dirs-thread",
+      leader,
+      failedPartitions,
+      replicaManager,
+      quotaManager,
+      new BrokerTopicStats,
+      config.replicaFetchBackoffMs)
+
+    def emptyResponse = new FetchResponseData.PartitionData()
+      .setPartitionIndex(t1p0.partition)
+      .setRecords(MemoryRecords.EMPTY)
+      .setHighWatermark(70L)
+      .setLogStartOffset(0L)
+
+    thread.processPartitionData(t1p0, 62L, 5, emptyResponse)
+
+    // The high watermark goes through the capped update, which keeps it out of the unverified tail.
+    verify(futureLog).maybeUpdateHighWatermark(70L, 0L)
+    verify(futureLog, never()).updateHighWatermark(anyLong())
+
+    // A fetch offset below the unverified tail is still an offset mismatch.
+    assertThrows(classOf[IllegalStateException], () => thread.processPartitionData(t1p0, 61L, 5, emptyResponse))
   }
 
   @Test
