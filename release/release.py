@@ -494,11 +494,7 @@ cmd("Zipping artifacts", f"tar -czf {artifact_name}.tar.gz {artifact_name}", cwd
 confirm_or_fail(f"Going to check in artifacts to svn under {SVN_DEV_URL}/{rc_tag}. OK?")
 svn.commit_artifacts(rc_tag, artifacts_dir, work_dir)
 
-confirm_or_fail(
-    "Going to build and upload mvn artifacts based on these settings:\n"
-    + textfiles.read(global_gradle_props, encoding=None)
-    + "\nOK?"
-)
+confirm_or_fail("Going to build and upload mvn artifacts based on these settings:\n" + textfiles.read(global_gradle_props) + '\nOK?')
 cmd("Building and uploading archives", "./gradlew publish -PscalaVersion=2.13 --no-parallel", cwd=kafka_dir, env=jdk25_env, shell=True)
 # Publishes the KIP-1265 plugin artifacts to the same Nexus staging repo. The api-checker
 # tree is a separate Gradle build (composite/included) so the root :publish task does not
