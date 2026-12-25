@@ -33,6 +33,7 @@ public class FetchParams {
     public final FetchIsolation isolation;
     public final Optional<ClientMetadata> clientMetadata;
     public final boolean shareFetchRequest;
+    public final Optional<RemoteFetchRequester> requester;
 
     public FetchParams(int replicaId,
                        long replicaEpoch,
@@ -52,8 +53,25 @@ public class FetchParams {
                        FetchIsolation isolation,
                        Optional<ClientMetadata> clientMetadata,
                        boolean shareFetchRequest) {
+        this(replicaId, replicaEpoch, maxWaitMs, minBytes, maxBytes, isolation, clientMetadata, shareFetchRequest, Optional.empty());
+    }
+
+    /**
+     * @param requester who issued the fetch, used to attribute remote storage reads. Unlike {@code clientMetadata}, it is
+     *                  set for consumer fetches of every request version, and does not affect {@link #fetchOnlyLeader()}.
+     */
+    public FetchParams(int replicaId,
+                       long replicaEpoch,
+                       long maxWaitMs,
+                       int minBytes,
+                       int maxBytes,
+                       FetchIsolation isolation,
+                       Optional<ClientMetadata> clientMetadata,
+                       boolean shareFetchRequest,
+                       Optional<RemoteFetchRequester> requester) {
         Objects.requireNonNull(isolation);
         Objects.requireNonNull(clientMetadata);
+        Objects.requireNonNull(requester);
         this.replicaId = replicaId;
         this.replicaEpoch = replicaEpoch;
         this.maxWaitMs = maxWaitMs;
@@ -62,6 +80,7 @@ public class FetchParams {
         this.isolation = isolation;
         this.clientMetadata = clientMetadata;
         this.shareFetchRequest = shareFetchRequest;
+        this.requester = requester;
     }
 
     public boolean isFromFollower() {
@@ -92,7 +111,8 @@ public class FetchParams {
                 && maxBytes == that.maxBytes
                 && isolation.equals(that.isolation)
                 && clientMetadata.equals(that.clientMetadata)
-                && shareFetchRequest == that.shareFetchRequest;
+                && shareFetchRequest == that.shareFetchRequest
+                && requester.equals(that.requester);
     }
 
     @Override
@@ -105,6 +125,7 @@ public class FetchParams {
         result = 31 * result + isolation.hashCode();
         result = 31 * result + clientMetadata.hashCode();
         result = 31 * result + Boolean.hashCode(shareFetchRequest);
+        result = 31 * result + requester.hashCode();
         return result;
     }
 
@@ -119,6 +140,7 @@ public class FetchParams {
                 ", isolation=" + isolation +
                 ", clientMetadata=" + clientMetadata +
                 ", shareFetchRequest=" + shareFetchRequest +
+                ", requester=" + requester +
                 ')';
     }
 }
