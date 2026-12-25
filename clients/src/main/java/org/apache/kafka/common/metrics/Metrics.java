@@ -94,7 +94,7 @@ public final class Metrics implements Closeable {
      * Expiration of Sensors is disabled.
      * @deprecated Since 4.5. Use {@link #Metrics()} instead, which uses the system clock.
      */
-    @Deprecated(since = "4.5")
+    @Deprecated(since = "4.5", forRemoval = true)
     @SuppressKafkaInternalApiUsage("KIP-1265: ctor leaks internal Time for test injection — pending KIP review to promote Time or refactor")
     public Metrics(Time time) {
         this(new MetricConfig(), new ArrayList<>(0), time);
@@ -105,7 +105,7 @@ public final class Metrics implements Closeable {
      * Expiration of Sensors is disabled.
      * @deprecated Since 4.5. Use {@link #Metrics(MetricConfig)} instead, which uses the system clock.
      */
-    @Deprecated(since = "4.5")
+    @Deprecated(since = "4.5", forRemoval = true)
     @SuppressKafkaInternalApiUsage("KIP-1265: ctor leaks internal Time for test injection — pending KIP review to promote Time or refactor")
     public Metrics(MetricConfig defaultConfig, Time time) {
         this(defaultConfig, new ArrayList<>(0), time);
@@ -144,7 +144,7 @@ public final class Metrics implements Closeable {
      *             which uses the system clock. Pass {@code false} and {@code new KafkaMetricsContext("")}
      *             to keep the same behavior.
      */
-    @Deprecated(since = "4.5")
+    @Deprecated(since = "4.5", forRemoval = true)
     @SuppressKafkaInternalApiUsage("KIP-1265: ctor leaks internal Time for test injection — pending KIP review to promote Time or refactor")
     public Metrics(MetricConfig defaultConfig, List<MetricsReporter> reporters, Time time) {
         this(defaultConfig, reporters, time, false);
@@ -161,7 +161,7 @@ public final class Metrics implements Closeable {
      *             which uses the system clock. Pass {@code false} to keep expiration
      *             of Sensors disabled.
      */
-    @Deprecated(since = "4.5")
+    @Deprecated(since = "4.5", forRemoval = true)
     @SuppressKafkaInternalApiUsage("KIP-1265: ctor leaks internal Time for test injection — pending KIP review to promote Time or refactor")
     public Metrics(MetricConfig defaultConfig, List<MetricsReporter> reporters, Time time, MetricsContext metricsContext) {
         this(defaultConfig, reporters, time, false, metricsContext);
@@ -177,7 +177,7 @@ public final class Metrics implements Closeable {
      *             which uses the system clock. Pass {@code new KafkaMetricsContext("")}
      *             to keep the same behavior.
      */
-    @Deprecated(since = "4.5")
+    @Deprecated(since = "4.5", forRemoval = true)
     @SuppressKafkaInternalApiUsage("KIP-1265: ctor leaks internal Time for test injection — pending KIP review to promote Time or refactor")
     public Metrics(MetricConfig defaultConfig, List<MetricsReporter> reporters, Time time, boolean enableExpiration) {
         this(defaultConfig, reporters, time, enableExpiration, new KafkaMetricsContext(""));
@@ -194,7 +194,7 @@ public final class Metrics implements Closeable {
      * @deprecated Since 4.5. Use {@link #Metrics(MetricConfig, List, boolean, MetricsContext)} instead,
      *             which uses the system clock.
      */
-    @Deprecated(since = "4.5")
+    @Deprecated(since = "4.5", forRemoval = true)
     @SuppressKafkaInternalApiUsage("KIP-1265: ctor leaks internal Time for test injection — pending KIP review to promote Time or refactor")
     public Metrics(MetricConfig defaultConfig, List<MetricsReporter> reporters, Time time, boolean enableExpiration,
                    MetricsContext metricsContext) {
