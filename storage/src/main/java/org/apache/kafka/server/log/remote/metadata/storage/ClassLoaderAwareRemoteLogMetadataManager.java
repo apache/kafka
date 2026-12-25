@@ -47,6 +47,10 @@ public class ClassLoaderAwareRemoteLogMetadataManager implements RemoteLogMetada
         this.loader = loader;
     }
 
+    public RemoteLogMetadataManager delegate() {
+        return delegate;
+    }
+
     @Override
     public CompletableFuture<Void> addRemoteLogSegmentMetadata(RemoteLogSegmentMetadata remoteLogSegmentMetadata) throws RemoteStorageException {
         return withClassLoader(() -> delegate.addRemoteLogSegmentMetadata(remoteLogSegmentMetadata));
