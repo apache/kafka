@@ -2595,13 +2595,9 @@ public class TransactionManagerTest {
         runUntil(responseFuture::isDone);
         assertTrue(transactionManager.hasError());
 
-        try {
-            // make sure the produce was expired.
-            responseFuture.get();
-            fail("Expected to get a ExecutionException from the response");
-        } catch (ExecutionException e) {
-            assertInstanceOf(ProducerFencedException.class, e.getCause());
-        }
+        // make sure the produce was expired.
+        ExecutionException e = assertThrows(ExecutionException.class, responseFuture::get, "Expected to get a ExecutionException from the response");
+        assertInstanceOf(ProducerFencedException.class, e.getCause());
 
         // make sure the exception was thrown directly from the follow-up calls.
         assertThrows(ProducerFencedException.class, () -> transactionManager.beginTransaction());
@@ -5165,13 +5161,8 @@ public class TransactionManagerTest {
     }
 
     private void assertAbortableError(Class<? extends RuntimeException> cause) {
-        try {
-            transactionManager.beginCommit();
-            fail("Should have raised " + cause.getSimpleName());
-        } catch (KafkaException e) {
-            assertTrue(cause.isAssignableFrom(e.getCause().getClass()));
-            assertTrue(transactionManager.hasError());
-        }
+        KafkaException e = assertThrows(KafkaException.class, () -> transactionManager.beginCommit(), "Should have raised " + cause.getSimpleName());
+        assertTrue(cause.isAssignableFrom(e.getCause().getClass()));
 
         assertTrue(transactionManager.hasError());
         transactionManager.beginAbort();
@@ -5181,22 +5172,14 @@ public class TransactionManagerTest {
     private void assertFatalError(Class<? extends RuntimeException> cause) {
         assertTrue(transactionManager.hasError());
 
-        try {
-            transactionManager.beginAbort();
-            fail("Should have raised " + cause.getSimpleName());
-        } catch (KafkaException e) {
-            assertTrue(cause.isAssignableFrom(e.getCause().getClass()));
-            assertTrue(transactionManager.hasError());
-        }
+        KafkaException e = assertThrows(KafkaException.class, () -> transactionManager.beginAbort(), "Should have raised " + cause.getSimpleName());
+        assertTrue(cause.isAssignableFrom(e.getCause().getClass()));
+        assertTrue(transactionManager.hasError());
 
         // Transaction abort cannot clear fatal error state
-        try {
-            transactionManager.beginAbort();
-            fail("Should have raised " + cause.getSimpleName());
-        } catch (KafkaException e) {
-            assertTrue(cause.isAssignableFrom(e.getCause().getClass()));
-            assertTrue(transactionManager.hasError());
-        }
+        e = assertThrows(KafkaException.class, () -> transactionManager.beginAbort(), "Should have raised " + cause.getSimpleName());
+        assertTrue(cause.isAssignableFrom(e.getCause().getClass()));
+        assertTrue(transactionManager.hasError());
     }
 
     private void assertProduceFutureFailed(Future<RecordMetadata> future) throws InterruptedException {
