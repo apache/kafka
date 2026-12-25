@@ -95,7 +95,10 @@ public class BootstrapControllersAdminFailoverTest {
                 admins.add(cluster.admin(Map.of(
                     AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, 3000,
                     AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, 5000,
-                    // retry quickly so that the metadata refreshes are more likely to land during the election
+                    // A failed reconnect to the old leader triggers the next metadata refresh, so reconnect and
+                    // retry quickly to make the refreshes more likely to land during the election
+                    AdminClientConfig.RECONNECT_BACKOFF_MS_CONFIG, 10,
+                    AdminClientConfig.RECONNECT_BACKOFF_MAX_MS_CONFIG, 50,
                     AdminClientConfig.RETRY_BACKOFF_MS_CONFIG, 10,
                     AdminClientConfig.RETRY_BACKOFF_MAX_MS_CONFIG, 50), true));
             }
