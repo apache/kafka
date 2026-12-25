@@ -102,6 +102,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -4565,6 +4566,13 @@ public class RemoteLogManagerTest {
             assertAll(
                     () -> assertTrue(rsm.pluginMetrics, "RemoteStorageManager did not receive PluginMetrics"),
                     () -> assertTrue(rlmm.pluginMetrics, "RemoteLogMetadataManager did not receive PluginMetrics"));
+
+            assertEquals(Map.of(
+                    "config", RemoteLogManagerConfig.REMOTE_STORAGE_MANAGER_CLASS_NAME_PROP,
+                    "class", MonitorableNoOpRemoteStorageManager.class.getSimpleName()), rsm.tags);
+            assertEquals(Map.of(
+                    "config", RemoteLogManagerConfig.REMOTE_LOG_METADATA_MANAGER_CLASS_NAME_PROP,
+                    "class", MonitorableNoOpRemoteLogMetadataManager.class.getSimpleName()), rlmm.tags);
         }
     }
 
@@ -4675,19 +4683,23 @@ public class RemoteLogManagerTest {
 
     public static class MonitorableNoOpRemoteStorageManager extends NoOpRemoteStorageManager implements Monitorable {
         public boolean pluginMetrics = false;
+        public Map<String, String> tags = Map.of();
 
         @Override
         public void withPluginMetrics(PluginMetrics metrics) {
             pluginMetrics = true;
+            tags = metrics.metricName("test-metric", "", new LinkedHashMap<>()).tags();
         }
     }
 
     public static class MonitorableNoOpRemoteLogMetadataManager extends NoOpRemoteLogMetadataManager implements Monitorable {
         public boolean pluginMetrics = false;
+        public Map<String, String> tags = Map.of();
 
         @Override
         public void withPluginMetrics(PluginMetrics metrics) {
             pluginMetrics = true;
+            tags = metrics.metricName("test-metric", "", new LinkedHashMap<>()).tags();
         }
     }
 
