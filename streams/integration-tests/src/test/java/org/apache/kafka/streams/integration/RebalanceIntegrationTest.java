@@ -40,8 +40,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -60,7 +58,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @Tag("integration")
 @Timeout(600)
 public class RebalanceIntegrationTest {
-    private static final Logger LOG = LoggerFactory.getLogger(RebalanceIntegrationTest.class);
     private static final int NUM_BROKERS = 3;
     private static final int MAX_POLL_INTERVAL_MS = 30_000;
 

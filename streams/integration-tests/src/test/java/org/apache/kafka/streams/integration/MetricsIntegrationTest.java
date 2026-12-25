@@ -159,10 +159,6 @@ public class MetricsIntegrationTest {
     private static final String PROCESS_LATENCY_MAX = "process-latency-max";
     private static final String PUNCTUATE_LATENCY_AVG = "punctuate-latency-avg";
     private static final String PUNCTUATE_LATENCY_MAX = "punctuate-latency-max";
-    private static final String CREATE_LATENCY_AVG = "create-latency-avg";
-    private static final String CREATE_LATENCY_MAX = "create-latency-max";
-    private static final String DESTROY_LATENCY_AVG = "destroy-latency-avg";
-    private static final String DESTROY_LATENCY_MAX = "destroy-latency-max";
     private static final String PROCESS_RATE = "process-rate";
     private static final String PROCESS_TOTAL = "process-total";
     private static final String PROCESS_RATIO = "process-ratio";
@@ -173,12 +169,6 @@ public class MetricsIntegrationTest {
     private static final String PUNCTUATE_RATIO = "punctuate-ratio";
     private static final String THREAD_STATE = "thread-state";
     private static final String THREAD_STATE_JMX = "state";
-    private static final String CREATE_RATE = "create-rate";
-    private static final String CREATE_TOTAL = "create-total";
-    private static final String DESTROY_RATE = "destroy-rate";
-    private static final String DESTROY_TOTAL = "destroy-total";
-    private static final String FORWARD_TOTAL = "forward-total";
-    private static final String FORWARD_RATE = "forward-rate";
     private static final String STREAM_STRING = "stream";
     private static final String COMMIT_LATENCY_AVG = "commit-latency-avg";
     private static final String COMMIT_LATENCY_MAX = "commit-latency-max";
@@ -204,8 +194,6 @@ public class MetricsIntegrationTest {
     private static final String ACTIVE_BUFFER_COUNT = "active-buffer-count";
     private static final String INPUT_BUFFER_BYTES_TOTAL = "input-buffer-bytes-total";
 
-    private static final String SKIPPED_RECORDS_RATE = "skipped-records-rate";
-    private static final String SKIPPED_RECORDS_TOTAL = "skipped-records-total";
     private static final String RECORD_LATENESS_AVG = "record-lateness-avg";
     private static final String RECORD_LATENESS_MAX = "record-lateness-max";
     private static final String HIT_RATIO_AVG = "hit-ratio-avg";
@@ -217,8 +205,6 @@ public class MetricsIntegrationTest {
     private static final String SUPPRESSION_BUFFER_COUNT_CURRENT = "suppression-buffer-count-current";
     private static final String SUPPRESSION_BUFFER_COUNT_AVG = "suppression-buffer-count-avg";
     private static final String SUPPRESSION_BUFFER_COUNT_MAX = "suppression-buffer-count-max";
-    private static final String EXPIRED_WINDOW_RECORD_DROP_RATE = "expired-window-record-drop-rate";
-    private static final String EXPIRED_WINDOW_RECORD_DROP_TOTAL = "expired-window-record-drop-total";
     private static final String RECORD_E2E_LATENCY_AVG = "record-e2e-latency-avg";
     private static final String RECORD_E2E_LATENCY_MIN = "record-e2e-latency-min";
     private static final String RECORD_E2E_LATENCY_MAX = "record-e2e-latency-max";
