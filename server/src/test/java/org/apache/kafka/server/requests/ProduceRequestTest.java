@@ -23,12 +23,17 @@ import org.apache.kafka.clients.admin.AdminClientTestUtils;
 import org.apache.kafka.clients.admin.AlterConfigOp;
 import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.clients.admin.TopicDescription;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.TopicPartitionInfo;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.config.TopicConfig;
+import org.apache.kafka.common.errors.UnsupportedCompressionTypeException;
 import org.apache.kafka.common.message.ProduceRequestData;
 import org.apache.kafka.common.message.ProduceResponseData;
 import org.apache.kafka.common.protocol.ApiKeys;
@@ -45,6 +50,7 @@ import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.ClusterTestDefaults;
 import org.apache.kafka.server.IntegrationTestUtils;
+import org.apache.kafka.server.config.ServerConfigs;
 import org.apache.kafka.server.metrics.KafkaYammerMetrics;
 import org.apache.kafka.test.TestUtils;
 
@@ -53,12 +59,17 @@ import com.yammer.metrics.core.Meter;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -386,6 +397,121 @@ public class ProduceRequestTest {
             15000L,
             "the lowered cluster-wide broker-default " + TopicConfig.MAX_DECOMPRESSED_MESSAGE_BYTES_CONFIG
                 + " was not applied to the produce path");
+    }
+
+    @ClusterTest
+    public void testDisabledCompressionTypesIsDynamicallyReconfigurable() throws Exception {
+        cluster.createTopic(TOPIC, 1, (short) 1);
+        int leaderId = getLeaderId();
+        Uuid topicId = getTopicId();
+
+        var before = onlyPartitionResponse(sendProduceRequest(leaderId,
+            produceRequest(topicId, singleRecord(Compression.gzip().build(), UNDERSIZED_VALUE_BYTES))));
+        assertEquals(Errors.NONE.code(), before.errorCode());
+
+        setGzipDisabled(leaderId, topicId, true);
+        var rejected = onlyPartitionResponse(sendProduceRequest(leaderId,
+            produceRequest(topicId, singleRecord(Compression.gzip().build(), UNDERSIZED_VALUE_BYTES))));
+        assertEquals(Errors.UNSUPPORTED_COMPRESSION_TYPE.code(), rejected.errorCode());
+        assertTrue(rejected.errorMessage().contains("gzip used by the producer"));
+        assertTrue(rejected.errorMessage().contains(TOPIC + "-0"));
+        setGzipDisabled(leaderId, topicId, false);
+    }
+
+    private void setGzipDisabled(int leaderId, Uuid topicId, boolean disabled) throws Exception {
+        try (Admin admin = cluster.admin()) {
+            ConfigResource resource = new ConfigResource(ConfigResource.Type.BROKER, "");
+            admin.incrementalAlterConfigs(Map.of(resource, List.of(new AlterConfigOp(
+                new ConfigEntry(ServerConfigs.COMPRESSION_DISABLED_TYPES_CONFIG, disabled ? "gzip" : null),
+                disabled ? AlterConfigOp.OpType.SET : AlterConfigOp.OpType.DELETE)))).all().get();
+        }
+
+        TestUtils.waitForCondition(
+            () -> onlyPartitionResponse(sendProduceRequest(leaderId,
+                produceRequest(topicId, singleRecord(Compression.gzip().build(), UNDERSIZED_VALUE_BYTES))))
+                .errorCode() == (disabled ? Errors.UNSUPPORTED_COMPRESSION_TYPE : Errors.NONE).code(),
+            15000L,
+            ServerConfigs.COMPRESSION_DISABLED_TYPES_CONFIG + " was not applied to the produce path");
+    }
+
+    @ClusterTest(serverProperties = {
+        @ClusterConfigProperty(key = ServerConfigs.COMPRESSION_DISABLED_TYPES_CONFIG, value = "gzip,lz4")
+    })
+    public void testCompressionRejectionsCountedOnceByCodec() throws Exception {
+        cluster.createTopic(TOPIC, 1, (short) 1, Map.of(TopicConfig.COMPRESSION_TYPE_CONFIG, "gzip"));
+        int leaderId = getLeaderId();
+        Uuid topicId = getTopicId();
+        var target = onlyPartitionResponse(sendProduceRequest(leaderId,
+            produceRequest(topicId, singleRecord(Compression.NONE, UNDERSIZED_VALUE_BYTES))));
+        assertEquals(Errors.UNSUPPORTED_COMPRESSION_TYPE.code(), target.errorCode());
+        assertTrue(target.errorMessage().contains("gzip used by the broker"));
+        var source = onlyPartitionResponse(sendProduceRequest(leaderId,
+            produceRequest(topicId, singleRecord(Compression.lz4().build(), UNDERSIZED_VALUE_BYTES))));
+        assertEquals(Errors.UNSUPPORTED_COMPRESSION_TYPE.code(), source.errorCode());
+        assertTrue(source.errorMessage().contains("lz4 used by the producer"));
+        for (String codec : List.of("gzip", "lz4")) {
+            long count = KafkaYammerMetrics.defaultRegistry().allMetrics().entrySet().stream()
+                .filter(e -> e.getKey().getName().equals("CompressionRejectedProduceRequestsPerSec"))
+                .filter(e -> e.getKey().getMBeanName().contains("compressionType=" + codec))
+                .mapToLong(e -> ((Meter) e.getValue()).count())
+                .sum();
+            assertEquals(1L, count, codec);
+        }
+    }
+
+    @ClusterTest
+    public void testIdempotentProducerRecoversAfterCompressionRejection() throws Exception {
+        verifyCompressionRecovery(false);
+    }
+
+    @ClusterTest
+    public void testTransactionalProducerRecoversAfterCompressionRejection() throws Exception {
+        verifyCompressionRecovery(true);
+    }
+
+    private void verifyCompressionRecovery(boolean transactional) throws Exception {
+        cluster.createTopic(TOPIC, 1, (short) 1);
+        int leaderId = getLeaderId();
+        Uuid topicId = getTopicId();
+        Map<String, Object> configs = new HashMap<>();
+        configs.put(ProducerConfig.COMPRESSION_TYPE_CONFIG, "gzip");
+        configs.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
+        if (transactional)
+            configs.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, "compression-test");
+        try (var producer = cluster.<byte[], byte[]>producer(configs)) {
+            var record = new ProducerRecord<byte[], byte[]>(TOPIC, new byte[32]);
+            if (transactional) {
+                producer.initTransactions();
+                producer.beginTransaction();
+            }
+            long firstOffset = producer.send(record).get().offset();
+            setGzipDisabled(leaderId, topicId, true);
+            var failure = assertThrows(ExecutionException.class, () -> producer.send(record).get());
+            assertInstanceOf(UnsupportedCompressionTypeException.class, failure.getCause());
+            assertTrue(failure.getCause().getMessage().contains("gzip used by the producer"));
+            if (transactional) {
+                assertThrows(KafkaException.class, producer::commitTransaction);
+                producer.abortTransaction();
+            }
+            setGzipDisabled(leaderId, topicId, false);
+            if (transactional)
+                producer.beginTransaction();
+            long recoveredOffset = producer.send(record).get().offset();
+            if (transactional) {
+                producer.commitTransaction();
+                try (var consumer = cluster.<byte[], byte[]>consumer(Map.of(ConsumerConfig.ISOLATION_LEVEL_CONFIG, "read_committed"))) {
+                    TopicPartition partition = new TopicPartition(TOPIC, 0);
+                    consumer.assign(List.of(partition));
+                    consumer.seek(partition, firstOffset);
+                    List<Long> offsets = new ArrayList<>();
+                    TestUtils.waitForCondition(() -> {
+                        consumer.poll(Duration.ofMillis(100)).forEach(r -> offsets.add(r.offset()));
+                        return offsets.contains(recoveredOffset);
+                    }, 15000L, "The committed write was not visible after recovery");
+                    assertFalse(offsets.contains(firstOffset));
+                }
+            }
+        }
     }
 
     private ProduceRequest produceRequest(Uuid topicId, MemoryRecords records) {

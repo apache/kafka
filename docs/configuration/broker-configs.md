@@ -144,6 +144,18 @@ Default topic configuration options used by brokers may be updated without broke
 
 
 
+### Updating Disabled Compression Types
+
+The `compression.disabled.types` broker configuration may be updated dynamically at cluster-default level. It prevents new client writes that use a listed compression type, including records the broker would recompress with that type. Existing records using a disabled type can still be read and replicated. This is a broker-only restriction and cannot be overridden by a topic configuration.
+
+For example, use `--add-config 'compression.disabled.types=[snappy,lz4]'` with `kafka-configs.sh` to disable two codecs. Updates reach partition leaders asynchronously. A batch that passed validation before the update can still be written.
+
+For acknowledged writes, the affected partition returns `UNSUPPORTED_COMPRESSION_TYPE`. The error message identifies the codec and whether the producer or broker selected it. If the producer selected it, configure a permitted codec and recreate the producer. If the broker selected it, change the effective `compression.type` or the disabled list. With `acks=0`, the broker closes the connection without a partition response.
+
+The Java producer does not retry this error automatically. Check the results of other outstanding sends separately. For a transactional producer, abort the failed transaction before starting another one. Monitor `CompressionRejectedProduceRequestsPerSec` by codec and use the rate-limited broker warnings to identify affected clients.
+
+
+
 ### Updating Log Cleaner Configs
 
 Log cleaner configs may be updated dynamically at cluster-default level used by all brokers. The changes take effect on the next iteration of log cleaning. One or more of these configs may be updated: 
