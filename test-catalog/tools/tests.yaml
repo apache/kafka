@@ -1119,6 +1119,7 @@ org.apache.kafka.tools.streams.ResetStreamsGroupOffsetTest:
 - testResetInputTopicWithNewPartition
 - testResetOffset
 - testResetOffsetsWithDeleteAllInternalTopics
+- testResetOffsetsWithDeleteInternalTopicRequiresExecute
 - testResetOffsetsWithDeleteInternalTopicsOption
 - testResetOffsetsWithDeleteSpecifiedInternalTopics
 - testResetOffsetsWithoutDryRunOrExecuteOption
