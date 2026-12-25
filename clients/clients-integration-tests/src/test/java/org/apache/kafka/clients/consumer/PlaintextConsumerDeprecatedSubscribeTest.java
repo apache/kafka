@@ -17,12 +17,14 @@
 package org.apache.kafka.clients.consumer;
 
 import org.apache.kafka.clients.ClientsTestUtils;
+import org.apache.kafka.clients.admin.DescribeConsumerGroupsOptions;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.ClusterTestDefaults;
 import org.apache.kafka.common.test.api.Type;
+import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.BeforeEach;
 
@@ -32,7 +34,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
@@ -197,8 +198,7 @@ public class PlaintextConsumerDeprecatedSubscribeTest {
                 "Timed out before onPartitionsAssigned was invoked"
             );
 
-            // Exceed max.poll.interval.ms so the consumer leaves the group and its partitions are lost
-            TimeUnit.MILLISECONDS.sleep(1000);
+            waitForConsumerToLeaveGroup(consumer);
             ClientsTestUtils.pollUntilTrue(
                 consumer,
                 () -> lostPartitions.get() != null,
@@ -322,14 +322,25 @@ public class PlaintextConsumerDeprecatedSubscribeTest {
                 "Timed out before onPartitionsAssigned was invoked"
             );
 
-            // Exceed max.poll.interval.ms so the consumer leaves the group and its partitions are lost
-            TimeUnit.MILLISECONDS.sleep(1000);
+            waitForConsumerToLeaveGroup(consumer);
             ClientsTestUtils.pollUntilTrue(
                 consumer,
                 partitionsLost::get,
                 "Timed out before onPartitionsLost was invoked"
             );
             assertFalse(oneArgCallbackInvoked.get());
+        }
+    }
+
+    private void waitForConsumerToLeaveGroup(Consumer<byte[], byte[]> consumer) throws InterruptedException {
+        String groupId = consumer.groupMetadata().groupId();
+        var options = new DescribeConsumerGroupsOptions().timeoutMs(5_000);
+        try (var admin = cluster.admin()) {
+            TestUtils.waitForCondition(
+                () -> admin.describeConsumerGroups(List.of(groupId), options)
+                    .describedGroups().get(groupId).get().members().isEmpty(),
+                "Timed out waiting for consumer to leave group " + groupId
+            );
         }
     }
 
