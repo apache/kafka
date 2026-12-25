@@ -394,6 +394,17 @@ public class UtilsTest {
     }
 
     @Test
+    public void testReadBytesPreservesPositionAndMark() {
+        ByteBuffer buffer = ByteBuffer.wrap(new byte[] {1, 2, 3, 4}).asReadOnlyBuffer();
+        buffer.position(1).mark().position(3);
+
+        assertArrayEquals(new byte[] {1, 2}, Utils.readBytes(buffer, 0, 2));
+        assertEquals(3, buffer.position());
+        buffer.reset();
+        assertEquals(1, buffer.position());
+    }
+
+    @Test
     public void testReadBytes() {
         byte[] myvar = "Any String you want".getBytes();
         ByteBuffer buffer = ByteBuffer.allocate(myvar.length);

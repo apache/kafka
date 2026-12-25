@@ -680,10 +680,7 @@ public final class Utils {
         if (buffer.hasArray()) {
             System.arraycopy(buffer.array(), buffer.arrayOffset() + offset, dest, 0, length);
         } else {
-            buffer.mark();
-            buffer.position(offset);
-            buffer.get(dest);
-            buffer.reset();
+            buffer.duplicate().position(offset).get(dest);
         }
         return dest;
     }
