@@ -1879,7 +1879,11 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
             }
             timer.update();
         }
-        offsetCommitCallbackInvoker.executeCallbacks();
+        if (enableWakeup) {
+            offsetCommitCallbackInvoker.executeCallbacks();
+        } else {
+            offsetCommitCallbackInvoker.executeCallbacksOnClose();
+        }
     }
 
     @Override

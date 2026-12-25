@@ -29,9 +29,15 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -74,6 +80,51 @@ public class OffsetCommitCallbackInvokerTest {
 
         offsetCommitCallbackInvoker.executeCallbacks();
         inOrder.verifyNoMoreInteractions();
+    }
+
+    @Test
+    public void testCloseDrainsCallbacksDespiteFailures() {
+        List<Integer> invocations = new ArrayList<>();
+        RuntimeException first = new IllegalStateException("first");
+        RuntimeException second = new IllegalArgumentException("second");
+        offsetCommitCallbackInvoker.enqueueUserCallbackInvocation((offsets, exception) -> {
+            invocations.add(1);
+            throw first;
+        }, Collections.emptyMap(), null);
+        offsetCommitCallbackInvoker.enqueueUserCallbackInvocation((offsets, exception) -> {
+            invocations.add(2);
+            throw second;
+        }, Collections.emptyMap(), null);
+        offsetCommitCallbackInvoker.enqueueUserCallbackInvocation((offsets, exception) -> {
+            invocations.add(3);
+            throw first;
+        }, Collections.emptyMap(), null);
+        offsetCommitCallbackInvoker.enqueueUserCallbackInvocation((offsets, exception) ->
+            invocations.add(4), Collections.emptyMap(), null);
+
+        RuntimeException thrown = assertThrows(RuntimeException.class, offsetCommitCallbackInvoker::executeCallbacksOnClose);
+        assertSame(first, thrown);
+        assertArrayEquals(new Throwable[] {second}, thrown.getSuppressed());
+        assertEquals(List.of(1, 2, 3, 4), invocations);
+
+        offsetCommitCallbackInvoker.executeCallbacksOnClose();
+        assertEquals(List.of(1, 2, 3, 4), invocations);
+    }
+
+    @Test
+    public void testNormalExecutionStillFailsFast() {
+        RuntimeException failure = new IllegalStateException("callback failed");
+        OffsetCommitCallback callback = mock(OffsetCommitCallback.class);
+        offsetCommitCallbackInvoker.enqueueUserCallbackInvocation((offsets, exception) -> {
+            throw failure;
+        }, Collections.emptyMap(), null);
+        offsetCommitCallbackInvoker.enqueueUserCallbackInvocation(callback, Collections.emptyMap(), null);
+
+        assertSame(failure, assertThrows(RuntimeException.class, offsetCommitCallbackInvoker::executeCallbacks));
+        verify(callback, never()).onComplete(any(), any());
+
+        offsetCommitCallbackInvoker.executeCallbacks();
+        verify(callback).onComplete(Collections.emptyMap(), null);
     }
 
     @Test
