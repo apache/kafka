@@ -664,6 +664,9 @@ public final class MessageTest {
         for (short version = SimpleExampleMessageData.LOWEST_SUPPORTED_VERSION; version <= SimpleExampleMessageData.HIGHEST_SUPPORTED_VERSION; ++version) {
             MessageUtil.toByteBufferAccessor(new SimpleExampleMessageData(), version).buffer();
         }
+        for (short version = AllTypeMessageData.LOWEST_SUPPORTED_VERSION; version <= AllTypeMessageData.HIGHEST_SUPPORTED_VERSION; ++version) {
+            MessageUtil.toByteBufferAccessor(new AllTypeMessageData(), version).buffer();
+        }
     }
 
     @Test

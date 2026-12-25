@@ -448,7 +448,11 @@ public final class FieldSpec {
                 return "Bytes.EMPTY";
             }
         } else if (type.isRecords()) {
-            return "null";
+            if (nullableVersions().contains(versions)) {
+                return "null";
+            }
+            headerGenerator.addImport(MessageGenerator.MEMORY_RECORDS_CLASS);
+            return "MemoryRecords.EMPTY";
         } else if (type.isStruct()) {
             if (fieldDefault.equals("null")) {
                 validateNullDefault();
@@ -616,7 +620,7 @@ public final class FieldSpec {
                         fieldPrefix, camelCaseName(), fieldPrefix, camelCaseName());
                 }
             }
-        } else if (type().isString() || type().isStruct() || type() instanceof FieldType.UUIDFieldType) {
+        } else if (type().isString() || type().isRecords() || type().isStruct() || type() instanceof FieldType.UUIDFieldType) {
             if (fieldDefault.equals("null")) {
                 buffer.printf("if (%s%s != null) {%n", fieldPrefix, camelCaseName());
             } else if (nullableVersions.empty()) {

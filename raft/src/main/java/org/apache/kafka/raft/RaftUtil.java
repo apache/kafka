@@ -42,7 +42,6 @@ import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.ApiMessage;
 import org.apache.kafka.common.protocol.Errors;
-import org.apache.kafka.common.record.internal.UnalignedMemoryRecords;
 import org.apache.kafka.server.common.OffsetAndEpoch;
 
 import java.net.InetSocketAddress;
@@ -256,7 +255,7 @@ public class RaftUtil {
     /**
      * Creates a FetchSnapshotResponseData with a single PartitionSnapshot for the topic partition.
      *
-     * The partition index and empty unaligned records will already be populated when calling operator.
+     * The partition index will already be populated when calling operator.
      *
      * @param listenerName the listener used to accept the request
      * @param apiVersion the api version of the request
@@ -275,9 +274,7 @@ public class RaftUtil {
         UnaryOperator<FetchSnapshotResponseData.PartitionSnapshot> operator
     ) {
         FetchSnapshotResponseData.PartitionSnapshot partitionSnapshot = operator.apply(
-            new FetchSnapshotResponseData.PartitionSnapshot()
-                .setIndex(topicPartition.partition())
-                .setUnalignedRecords(UnalignedMemoryRecords.empty())
+            new FetchSnapshotResponseData.PartitionSnapshot().setIndex(topicPartition.partition())
         );
 
         FetchSnapshotResponseData response = new FetchSnapshotResponseData()
