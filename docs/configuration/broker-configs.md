@@ -89,6 +89,8 @@ All configs that are configurable at cluster level may also be configured at per
   * Static broker config from `server.properties`
   * Kafka default, see broker configs
 
+Static broker configs are read from `server.properties` only when the broker starts. Changing or removing a config in `server.properties` takes effect only after the broker is restarted. Deleting a dynamic config, for example with `kafka-configs.sh --delete-config`, removes only the dynamic override at that level: the broker then falls back to the next level in the order above, which may be the static value the broker was started with. If a config was never set dynamically, deleting it dynamically succeeds but has no effect.
+
 
 
 ### Updating SSL Keystore of an Existing Listener
