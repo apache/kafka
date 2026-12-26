@@ -172,8 +172,6 @@ public final class TopologyConfig extends AbstractConfig {
     }
     private static final Logger log = LoggerFactory.getLogger(TopologyConfig.class);
 
-    private final StreamsConfig globalAppConfigs;
-
     public final boolean eosEnabled;
 
     public final StreamsConfig applicationConfigs;
@@ -194,7 +192,6 @@ public final class TopologyConfig extends AbstractConfig {
     public TopologyConfig(final StreamsConfig globalAppConfigs) {
         super(CONFIG, globalAppConfigs.originals(), false);
 
-        this.globalAppConfigs = globalAppConfigs;
         this.eosEnabled = StreamsConfigUtils.eosEnabled(globalAppConfigs);
 
         this.applicationConfigs = globalAppConfigs;
@@ -230,54 +227,12 @@ public final class TopologyConfig extends AbstractConfig {
      *         {@link StreamsConfig#DEFAULT_DSL_STORE} or {@link StreamsConfig#DSL_STORE_SUPPLIERS_CLASS_CONFIG})
      */
     public Optional<DslStoreSuppliers> resolveDslStoreSuppliers() {
-        if (globalAppConfigs.originals().containsKey(DSL_STORE_SUPPLIERS_CLASS_CONFIG)) {
+        if (applicationConfigs.originals().containsKey(DSL_STORE_SUPPLIERS_CLASS_CONFIG)) {
             return Optional.of(Utils.newInstance(dslStoreSuppliers, DslStoreSuppliers.class));
-        } else if (globalAppConfigs.originals().containsKey(DEFAULT_DSL_STORE_CONFIG)) {
+        } else if (applicationConfigs.originals().containsKey(DEFAULT_DSL_STORE_CONFIG)) {
             return Optional.of(MaterializedInternal.parse(storeType));
         } else {
             return Optional.empty();
-        }
-    }
-
-    public TaskConfig getTaskConfig() {
-        return new TaskConfig(
-            maxTaskIdleMs,
-            taskTimeoutMs,
-            maxBufferedSize,
-            timestampExtractorSupplier.get(),
-            deserializationExceptionHandlerSupplier.get(),
-            processingExceptionHandlerSupplier.get(),
-            eosEnabled,
-            transactionalStateStoresEnabled
-        );
-    }
-
-    public static class TaskConfig {
-        public final long maxTaskIdleMs;
-        public final long taskTimeoutMs;
-        public final int maxBufferedSize;
-        public final TimestampExtractor timestampExtractor;
-        public final DeserializationExceptionHandler deserializationExceptionHandler;
-        public final ProcessingExceptionHandler processingExceptionHandler;
-        public final boolean eosEnabled;
-        public final boolean transactionalStateStoresEnabled;
-
-        private TaskConfig(final long maxTaskIdleMs,
-                           final long taskTimeoutMs,
-                           final int maxBufferedSize,
-                           final TimestampExtractor timestampExtractor,
-                           final DeserializationExceptionHandler deserializationExceptionHandler,
-                           final ProcessingExceptionHandler processingExceptionHandler,
-                           final boolean eosEnabled,
-                           final boolean transactionalStateStoresEnabled) {
-            this.maxTaskIdleMs = maxTaskIdleMs;
-            this.taskTimeoutMs = taskTimeoutMs;
-            this.maxBufferedSize = maxBufferedSize;
-            this.timestampExtractor = timestampExtractor;
-            this.deserializationExceptionHandler = deserializationExceptionHandler;
-            this.processingExceptionHandler = processingExceptionHandler;
-            this.eosEnabled = eosEnabled;
-            this.transactionalStateStoresEnabled = transactionalStateStoresEnabled;
         }
     }
 }

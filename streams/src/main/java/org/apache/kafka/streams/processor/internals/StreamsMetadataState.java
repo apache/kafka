@@ -258,11 +258,6 @@ public class StreamsMetadataState {
             return;
         }
 
-        allMetadata = rebuildMetadataForSingleTopology(activePartitionHostMap, standbyPartitionHostMap);
-    }
-
-    private List<StreamsMetadata> rebuildMetadataForSingleTopology(final Map<HostInfo, Set<TopicPartition>> activePartitionHostMap,
-                                                                   final Map<HostInfo, Set<TopicPartition>> standbyPartitionHostMap) {
         final List<StreamsMetadata> rebuiltMetadata = new ArrayList<>();
         final Map<String, List<String>> storeToSourceTopics = topologyMetadata.stateStoreNameToSourceTopics();
         Stream.concat(activePartitionHostMap.keySet().stream(), standbyPartitionHostMap.keySet().stream())
@@ -297,7 +292,7 @@ public class StreamsMetadataState {
                     localMetadata.set(metadata);
                 }
             });
-        return rebuiltMetadata;
+        allMetadata = rebuiltMetadata;
     }
 
     private final Function<Optional<Set<Integer>>, Integer> getPartition = maybeMulticastPartitions -> {

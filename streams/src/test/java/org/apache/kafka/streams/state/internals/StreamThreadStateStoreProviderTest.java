@@ -664,7 +664,7 @@ public class StreamThreadStateStoreProviderTest {
             partitions,
             topology,
             consumer,
-            new TopologyConfig(streamsConfig).getTaskConfig(),
+            new TopologyConfig(streamsConfig),
             streamsMetrics,
             stateDirectory,
             mock(ThreadCache.class),

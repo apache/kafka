@@ -41,7 +41,6 @@ import org.apache.kafka.streams.processor.api.Record;
 import org.apache.kafka.streams.processor.api.WrappedFixedKeyProcessorSupplier;
 import org.apache.kafka.streams.processor.api.WrappedProcessorSupplier;
 import org.apache.kafka.streams.processor.internals.InternalTopologyBuilder.SubtopologyDescription;
-import org.apache.kafka.streams.processor.internals.TopologyMetadata.Subtopology;
 import org.apache.kafka.streams.state.KeyValueStore;
 import org.apache.kafka.streams.state.StoreBuilder;
 import org.apache.kafka.streams.state.Stores;
@@ -311,6 +310,18 @@ public class InternalTopologyBuilderTest {
 
         assertFalse(builder.usesPatternSubscription());
         assertEquals(Arrays.asList("X-topic-3", "topic-1", "topic-2"), builder.fullSourceTopicNames());
+    }
+
+    @Test
+    public void shouldNotBuildPatternStringWithoutPatternSources() {
+        builder.setApplicationId("X");
+        builder.addSource(null, "source-1", null, null, null, "topic-1");
+        builder.initializeSubscription();
+
+        assertFalse(builder.usesPatternSubscription());
+        assertNull(builder.sourceTopicPatternString());
+        assertTrue(builder.containsTopic("topic-1"));
+        assertFalse(builder.containsTopic("topic-2"));
     }
 
     @Test
@@ -606,9 +617,9 @@ public class InternalTopologyBuilderTest {
 
         builder.addProcessor("processor-3", new MockApiProcessorSupplier<>(), "source-3", "source-4");
 
-        final Map<Subtopology, InternalTopologyBuilder.TopicsInfo> topicGroups = builder.subtopologyToTopicsInfo();
+        final Map<Integer, InternalTopologyBuilder.TopicsInfo> topicGroups = builder.subtopologyToTopicsInfo();
 
-        final Map<Subtopology, InternalTopologyBuilder.TopicsInfo> expectedTopicGroups = new HashMap<>();
+        final Map<Integer, InternalTopologyBuilder.TopicsInfo> expectedTopicGroups = new HashMap<>();
         expectedTopicGroups.put(SUBTOPOLOGY_0, new InternalTopologyBuilder.TopicsInfo(Collections.emptySet(), Set.of("topic-1", "X-topic-1x", "topic-2"), Collections.emptyMap(), Collections.emptyMap()));
         expectedTopicGroups.put(SUBTOPOLOGY_1, new InternalTopologyBuilder.TopicsInfo(Collections.emptySet(), Set.of("topic-3", "topic-4"), Collections.emptyMap(), Collections.emptyMap()));
         expectedTopicGroups.put(SUBTOPOLOGY_2, new InternalTopologyBuilder.TopicsInfo(Collections.emptySet(), Set.of("topic-5"), Collections.emptyMap(), Collections.emptyMap()));
@@ -643,9 +654,9 @@ public class InternalTopologyBuilderTest {
         builder.connectProcessorAndStateStores("processor-5", "store-3");
         builder.buildTopology();
 
-        final Map<Subtopology, InternalTopologyBuilder.TopicsInfo> topicGroups = builder.subtopologyToTopicsInfo();
+        final Map<Integer, InternalTopologyBuilder.TopicsInfo> topicGroups = builder.subtopologyToTopicsInfo();
 
-        final Map<Subtopology, InternalTopologyBuilder.TopicsInfo> expectedTopicGroups = new HashMap<>();
+        final Map<Integer, InternalTopologyBuilder.TopicsInfo> expectedTopicGroups = new HashMap<>();
         final String store1 = ProcessorStateManager.storeChangelogTopic("X", "store-1");
         final String store2 = ProcessorStateManager.storeChangelogTopic("X", "store-2");
         final String store3 = ProcessorStateManager.storeChangelogTopic("X", "store-3");
@@ -914,7 +925,7 @@ public class InternalTopologyBuilderTest {
                 "processor"
         );
         builder.buildTopology();
-        final Map<Subtopology, InternalTopologyBuilder.TopicsInfo> topicGroups = builder.subtopologyToTopicsInfo();
+        final Map<Integer, InternalTopologyBuilder.TopicsInfo> topicGroups = builder.subtopologyToTopicsInfo();
         final InternalTopologyBuilder.TopicsInfo topicsInfo = topicGroups.values().iterator().next();
         final InternalTopicConfig topicConfig1 = topicsInfo.stateChangelogTopics.get("appId-store1-changelog");
         final Map<String, String> properties1 = topicConfig1.properties(Collections.emptyMap(), 10000);
@@ -946,7 +957,7 @@ public class InternalTopologyBuilderTest {
             "processor"
         );
         builder.buildTopology();
-        final Map<Subtopology, InternalTopologyBuilder.TopicsInfo> topicGroups = builder.subtopologyToTopicsInfo();
+        final Map<Integer, InternalTopologyBuilder.TopicsInfo> topicGroups = builder.subtopologyToTopicsInfo();
         final InternalTopologyBuilder.TopicsInfo topicsInfo = topicGroups.values().iterator().next();
         final InternalTopicConfig topicConfig = topicsInfo.stateChangelogTopics.get("appId-vstore-changelog");
         final Map<String, String> properties = topicConfig.properties(Collections.emptyMap(), 10000);
@@ -964,7 +975,7 @@ public class InternalTopologyBuilderTest {
         builder.addProcessor("processor", new MockApiProcessorSupplier<>(), "source");
         builder.addStateStore(storeFactory, "processor");
         builder.buildTopology();
-        final Map<Subtopology, InternalTopologyBuilder.TopicsInfo> topicGroups = builder.subtopologyToTopicsInfo();
+        final Map<Integer, InternalTopologyBuilder.TopicsInfo> topicGroups = builder.subtopologyToTopicsInfo();
         final InternalTopologyBuilder.TopicsInfo topicsInfo = topicGroups.values().iterator().next();
         final InternalTopicConfig topicConfig = topicsInfo.stateChangelogTopics.get("appId-testStore-changelog");
         final Map<String, String> properties = topicConfig.properties(Collections.emptyMap(), 10000);
@@ -1005,7 +1016,7 @@ public class InternalTopologyBuilderTest {
         builder.addSubscribedTopicsFromMetadata(updatedTopics, null);
         builder.setApplicationId("test-id");
 
-        final Map<Subtopology, InternalTopologyBuilder.TopicsInfo> topicGroups = builder.subtopologyToTopicsInfo();
+        final Map<Integer, InternalTopologyBuilder.TopicsInfo> topicGroups = builder.subtopologyToTopicsInfo();
         assertTrue(topicGroups.get(SUBTOPOLOGY_0).sourceTopics.contains("topic-foo"));
         assertTrue(topicGroups.get(SUBTOPOLOGY_1).sourceTopics.contains("topic-A"));
         assertTrue(topicGroups.get(SUBTOPOLOGY_1).sourceTopics.contains("topic-B"));
@@ -1019,7 +1030,7 @@ public class InternalTopologyBuilderTest {
         final StreamsConfig globalStreamsConfig = new StreamsConfig(globalProps);
         final InternalTopologyBuilder topologyBuilder = builder.rewriteTopology(globalStreamsConfig);
         assertEquals(new TopologyConfig(globalStreamsConfig), topologyBuilder.topologyConfigs());
-        assertEquals(100L, topologyBuilder.topologyConfigs().getTaskConfig().maxTaskIdleMs);
+        assertEquals(100L, topologyBuilder.topologyConfigs().maxTaskIdleMs);
     }
 
     @Test
@@ -1044,12 +1055,12 @@ public class InternalTopologyBuilderTest {
         final StreamsConfig config = new StreamsConfig(streamsProps);
         final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(new TopologyConfig(config));
 
-        assertEquals(LogAndContinueExceptionHandler.class, topologyBuilder.topologyConfigs().getTaskConfig().deserializationExceptionHandler.getClass());
+        assertEquals(LogAndContinueExceptionHandler.class, topologyBuilder.topologyConfigs().deserializationExceptionHandlerSupplier.get().getClass());
     }
 
     @SuppressWarnings("deprecation")
     @Test
-    public void shouldNotOverrideGlobalStreamsConfigWhenGivenUnnamedTopologyProps() {
+    public void shouldNotOverrideGlobalStreamsConfigWhenGivenTopologyProps() {
         final Properties streamsProps = StreamsTestUtils.getStreamsConfig();
         streamsProps.put(StreamsConfig.STATESTORE_CACHE_MAX_BYTES_CONFIG, 12345L);
         streamsProps.put(StreamsConfig.MAX_TASK_IDLE_MS_CONFIG, 500L);
@@ -1061,11 +1072,11 @@ public class InternalTopologyBuilderTest {
         final StreamsConfig config = new StreamsConfig(streamsProps);
         final InternalTopologyBuilder topologyBuilder = new InternalTopologyBuilder(new TopologyConfig(config));
         assertEquals(12345L, topologyBuilder.topologyConfigs().cacheSize);
-        assertEquals(500L, topologyBuilder.topologyConfigs().getTaskConfig().maxTaskIdleMs);
-        assertEquals(1000L, topologyBuilder.topologyConfigs().getTaskConfig().taskTimeoutMs);
-        assertEquals(15, topologyBuilder.topologyConfigs().getTaskConfig().maxBufferedSize);
-        assertEquals(MockTimestampExtractor.class, topologyBuilder.topologyConfigs().getTaskConfig().timestampExtractor.getClass());
-        assertEquals(LogAndContinueExceptionHandler.class, topologyBuilder.topologyConfigs().getTaskConfig().deserializationExceptionHandler.getClass());
+        assertEquals(500L, topologyBuilder.topologyConfigs().maxTaskIdleMs);
+        assertEquals(1000L, topologyBuilder.topologyConfigs().taskTimeoutMs);
+        assertEquals(15, topologyBuilder.topologyConfigs().maxBufferedSize);
+        assertEquals(MockTimestampExtractor.class, topologyBuilder.topologyConfigs().timestampExtractorSupplier.get().getClass());
+        assertEquals(LogAndContinueExceptionHandler.class, topologyBuilder.topologyConfigs().deserializationExceptionHandlerSupplier.get().getClass());
     }
 
     @Test
@@ -1254,7 +1265,7 @@ public class InternalTopologyBuilderTest {
         builder.addInternalTopic("topic-1z", new InternalTopicProperties(numberOfPartitions));
         builder.addSource(null, "source-1", null, null, null, "topic-1z");
 
-        final Map<Subtopology, InternalTopologyBuilder.TopicsInfo> topicGroups = builder.subtopologyToTopicsInfo();
+        final Map<Integer, InternalTopologyBuilder.TopicsInfo> topicGroups = builder.subtopologyToTopicsInfo();
 
         final Map<String, InternalTopicConfig> repartitionSourceTopics = topicGroups.get(SUBTOPOLOGY_0).repartitionSourceTopics;
 
@@ -1275,7 +1286,7 @@ public class InternalTopologyBuilderTest {
         builder.addInternalTopic("topic-1t", InternalTopicProperties.empty());
         builder.addSource(null, "source-1", null, null, null, "topic-1t");
 
-        final Map<Subtopology, InternalTopologyBuilder.TopicsInfo> topicGroups = builder.subtopologyToTopicsInfo();
+        final Map<Integer, InternalTopologyBuilder.TopicsInfo> topicGroups = builder.subtopologyToTopicsInfo();
 
         final Map<String, InternalTopicConfig> repartitionSourceTopics = topicGroups.get(SUBTOPOLOGY_0).repartitionSourceTopics;
 
@@ -1294,7 +1305,7 @@ public class InternalTopologyBuilderTest {
         builder.addInternalTopic("topic-1y", InternalTopicProperties.empty());
         builder.addSource(null, "source-1", null, null, null, "topic-1y");
 
-        final Map<Subtopology, InternalTopologyBuilder.TopicsInfo> topicGroups = builder.subtopologyToTopicsInfo();
+        final Map<Integer, InternalTopologyBuilder.TopicsInfo> topicGroups = builder.subtopologyToTopicsInfo();
 
         final Map<String, InternalTopicConfig> repartitionSourceTopics = topicGroups.get(SUBTOPOLOGY_0).repartitionSourceTopics;
 

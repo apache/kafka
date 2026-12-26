@@ -21,7 +21,6 @@ import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.streams.errors.StreamsException;
 import org.apache.kafka.streams.processor.TaskId;
-import org.apache.kafka.streams.processor.internals.TopologyMetadata.Subtopology;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -51,7 +50,7 @@ public class PartitionGrouper {
      * @param metadata      metadata of the consuming cluster
      * @return The map from generated task ids to the assigned partitions
      */
-    public Map<TaskId, Set<TopicPartition>> partitionGroups(final Map<Subtopology, Set<String>> topicGroups, final Cluster metadata) {
+    public Map<TaskId, Set<TopicPartition>> partitionGroups(final Map<Integer, Set<String>> topicGroups, final Cluster metadata) {
         return partitionGroups(topicGroups, new HashMap<>(), new HashMap<>(), metadata);
     }
 
@@ -65,14 +64,14 @@ public class PartitionGrouper {
      * @param metadata                 metadata of the consuming cluster
      * @return The map from generated task ids to the assigned partitions
      */
-    public Map<TaskId, Set<TopicPartition>> partitionGroups(final Map<Subtopology, Set<String>> sourceTopicGroups,
-                                                            final Map<Subtopology, Set<String>> changelogTopicGroups,
+    public Map<TaskId, Set<TopicPartition>> partitionGroups(final Map<Integer, Set<String>> sourceTopicGroups,
+                                                            final Map<Integer, Set<String>> changelogTopicGroups,
                                                             final Map<TaskId, Set<TopicPartition>> changelogPartitionGroups,
                                                             final Cluster metadata) {
         final Map<TaskId, Set<TopicPartition>> sourcePartitionGroups = new HashMap<>();
 
-        for (final Map.Entry<Subtopology, Set<String>> entry : sourceTopicGroups.entrySet()) {
-            final Subtopology subtopology = entry.getKey();
+        for (final Map.Entry<Integer, Set<String>> entry : sourceTopicGroups.entrySet()) {
+            final int subtopology = entry.getKey();
             final Set<String> sourceTopicGroup = entry.getValue();
             final Set<String> changelogTopicGroup = changelogTopicGroups.getOrDefault(subtopology, new HashSet<>());
 
@@ -93,7 +92,7 @@ public class PartitionGrouper {
                     changelogPartitionGroup.add(new TopicPartition(topic, partitionId));
                 }
 
-                final TaskId taskId = new TaskId(subtopology.nodeGroupId, partitionId);
+                final TaskId taskId = new TaskId(subtopology, partitionId);
                 sourcePartitionGroups.put(taskId, Collections.unmodifiableSet(sourcePartitionGroup));
                 changelogPartitionGroups.put(taskId, Collections.unmodifiableSet(changelogPartitionGroup));
             }

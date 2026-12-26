@@ -36,7 +36,6 @@ import org.apache.kafka.streams.processor.api.ProcessorSupplier;
 import org.apache.kafka.streams.processor.api.ProcessorWrapper;
 import org.apache.kafka.streams.processor.api.WrappedFixedKeyProcessorSupplier;
 import org.apache.kafka.streams.processor.api.WrappedProcessorSupplier;
-import org.apache.kafka.streams.processor.internals.TopologyMetadata.Subtopology;
 import org.apache.kafka.streams.state.StoreBuilder;
 
 import org.slf4j.Logger;
@@ -107,10 +106,10 @@ public class InternalTopologyBuilder {
     // built global state stores
     private final Map<String, StateStore> globalStateStores = new LinkedHashMap<>();
 
-    // Raw names of all source topics, without the application id/named topology prefix for repartition sources
+    // Raw names of all source topics, without the application id prefix for repartition sources
     private final Set<String> rawSourceTopicNames = new HashSet<>();
 
-    // Full names of all source topics, including the application id/named topology prefix for repartition sources
+    // Full names of all source topics, including the application id prefix for repartition sources
     private List<String> fullSourceTopicNames = null;
 
     // String representing pattern that matches all subscribed topics, including patterns and full source topic names
@@ -131,7 +130,7 @@ public class InternalTopologyBuilder {
     // map from sink processor names to sink topic (without application-id prefix for internal topics)
     private final Map<String, String> nodeToSinkTopic = new HashMap<>();
 
-    // map from state store names to raw name (without application id/topology name prefix) of all topics subscribed
+    // map from state store names to raw name (without application id prefix) of all topics subscribed
     // from source processors that are connected to these state stores
     private final Map<String, Set<String>> stateStoreNameToRawSourceTopicNames = new HashMap<>();
 
@@ -1166,8 +1165,8 @@ public class InternalTopologyBuilder {
      *
      * @return groups of topic names
      */
-    public synchronized Map<Subtopology, TopicsInfo> subtopologyToTopicsInfo() {
-        final Map<Subtopology, TopicsInfo> topicGroups = new LinkedHashMap<>();
+    public synchronized Map<Integer, TopicsInfo> subtopologyToTopicsInfo() {
+        final Map<Integer, TopicsInfo> topicGroups = new LinkedHashMap<>();
 
         if (nodeGroups == null) {
             nodeGroups = makeNodeGroups();
@@ -1230,7 +1229,7 @@ public class InternalTopologyBuilder {
                 }
             }
             if (!sourceTopics.isEmpty()) {
-                topicGroups.put(new Subtopology(entry.getKey()), new TopicsInfo(
+                topicGroups.put(entry.getKey(), new TopicsInfo(
                         Collections.unmodifiableSet(sinkTopics),
                         Collections.unmodifiableSet(sourceTopics),
                         Collections.unmodifiableMap(repartitionTopics),
@@ -1350,7 +1349,7 @@ public class InternalTopologyBuilder {
     }
 
     /**
-     * @return  map from state store name to full names (including application id/topology name prefix)
+     * @return  map from state store name to full names (including application id prefix)
      *          of all source topics whose processors are connected to it
      */
     public Map<String, List<String>> stateStoreNameToFullSourceTopicNames() {
@@ -1362,7 +1361,7 @@ public class InternalTopologyBuilder {
     }
 
     /**
-     * @return  the full names (including application id/topology name prefix) of all source topics whose
+     * @return  the full names (including application id prefix) of all source topics whose
      *          processors are connected to the given state store
      */
     public Collection<String> sourceTopicsForStore(final String storeName) {
@@ -1488,7 +1487,7 @@ public class InternalTopologyBuilder {
     }
 
     /**
-     * @return names of all source topics, including the application id/named topology prefix for repartition sources
+     * @return names of all source topics, including the application id prefix for repartition sources
      */
     public synchronized List<String> fullSourceTopicNames() {
         if (fullSourceTopicNames == null) {
@@ -1499,11 +1498,6 @@ public class InternalTopologyBuilder {
     }
 
     synchronized String sourceTopicPatternString() {
-        // With a NamedTopology, it may be that this topology does not use pattern subscription but another one does
-        // in which case we would need to initialize the pattern string where we would otherwise have not
-        if (sourceTopicPatternString == null) {
-            sourceTopicPatternString = buildSourceTopicsPatternString();
-        }
         return sourceTopicPatternString;
     }
 
