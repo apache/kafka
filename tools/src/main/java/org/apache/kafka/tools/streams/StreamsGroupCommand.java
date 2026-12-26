@@ -85,7 +85,6 @@ import java.util.stream.Stream;
 
 import joptsimple.OptionException;
 
-
 public class StreamsGroupCommand {
 
     static final String MISSING_COLUMN_VALUE = "-";
@@ -333,12 +332,13 @@ public class StreamsGroupCommand {
             Collection<StreamsGroupMemberDescription> members = description.members();
             maybePrintEmptyGroupState(description.groupId(), description.groupState());
             if (isGroupStateValid(description.groupState(), description.members().size())) {
+                maybePrintRebalancingWarning(description.groupId(), description.groupState());
+                maybePrintNotReadyWarning(description.groupId(), description.groupState());
                 for (StreamsGroupMemberDescription member : members) {
                     maxMemberIdLen = Math.max(maxMemberIdLen, member.memberId().length());
                     maxHostLen = Math.max(maxHostLen, member.processId().length());
                     maxClientIdLen = Math.max(maxClientIdLen, member.clientId().length());
                 }
-
                 if (!verbose) {
                     String fmt = "%" + -groupLen + "s %" + -maxMemberIdLen + "s %" + -maxHostLen + "s %" + -maxClientIdLen + "s %s\n";
                     System.out.printf(fmt, "GROUP", "MEMBER", "PROCESS", "CLIENT-ID", "ASSIGNMENTS");
@@ -411,7 +411,8 @@ public class StreamsGroupCommand {
 
         private void printStates(StreamsGroupDescription description, boolean verbose) {
             maybePrintEmptyGroupState(description.groupId(), description.groupState());
-
+            maybePrintRebalancingWarning(description.groupId(), description.groupState());
+            maybePrintNotReadyWarning(description.groupId(), description.groupState());
             final int groupLen = Math.max(15, description.groupId().length());
             String coordinator = description.coordinator().host() + ":" + description.coordinator().port() + " (" + description.coordinator().idString() + ")";
 
@@ -433,8 +434,12 @@ public class StreamsGroupCommand {
 
         private void printOffsets(StreamsGroupDescription description, boolean verbose) throws ExecutionException, InterruptedException {
             Map<TopicPartition, OffsetsInfo> offsets = getOffsets(description);
+            List<Map.Entry<TopicPartition, OffsetsInfo>> sortedOffsets = new ArrayList<>(offsets.entrySet());
+            sortedOffsets.sort(Comparator.comparing((Map.Entry<TopicPartition, OffsetsInfo> entry) -> entry.getKey().topic()).thenComparing(entry -> entry.getKey().partition()));
             maybePrintEmptyGroupState(description.groupId(), description.groupState());
             if (isGroupStateValid(description.groupState(), offsets.size())) {
+                maybePrintRebalancingWarning(description.groupId(), description.groupState());
+                maybePrintNotReadyWarning(description.groupId(), description.groupState());
                 final int groupLen = Math.max(15, description.groupId().length());
                 int maxTopicLen = 15;
                 for (TopicPartition topicPartition : offsets.keySet()) {
@@ -442,18 +447,21 @@ public class StreamsGroupCommand {
                 }
                 final int maxPartitionLen = 10;
                 if (!verbose) {
-                    String fmt = "%" + -groupLen + "s %" + -maxTopicLen + "s %" + -maxPartitionLen + "s %s\n";
-                    System.out.printf(fmt, "GROUP", "TOPIC", "PARTITION", "OFFSET-LAG");
-                    for (Map.Entry<TopicPartition, OffsetsInfo> offset : offsets.entrySet()) {
-                        System.out.printf(fmt, description.groupId(), offset.getKey().topic(), offset.getKey().partition(), offset.getValue().lag);
+                    String fmt = "%" + -groupLen + "s %" + -maxTopicLen + "s %" + -maxPartitionLen +  "s %-15s %-15s %-15s %-15s %-15s %-15s\n";
+                    System.out.printf(fmt, "GROUP", "TOPIC", "PARTITION", "CURRENT-OFFSET", "LOG-END-OFFSET", "OFFSET-LAG", "MEMBER", "PROCESS", "CLIENT-ID");
+                    for (Map.Entry<TopicPartition, OffsetsInfo> offset : sortedOffsets) {
+                        System.out.printf(fmt, description.groupId(), offset.getKey().topic(), offset.getKey().partition(), offset.getValue().currentOffset.map(Object::toString).orElse("-"),
+                            offset.getValue().logEndOffset, offset.getValue().lag.map(Object::toString).orElse("-"), offset.getValue().memberId.orElse("-"),
+                            offset.getValue().processId.orElse("-"), offset.getValue().clientId.orElse("-"));
                     }
                 } else {
-                    String fmt = "%" + (-groupLen) + "s %" + (-maxTopicLen) + "s %-10s %-15s %-15s %-15s %-15s%n";
-                    System.out.printf(fmt, "GROUP", "TOPIC", "PARTITION", "CURRENT-OFFSET", "LEADER-EPOCH", "LOG-END-OFFSET", "OFFSET-LAG");
-                    for (Map.Entry<TopicPartition, OffsetsInfo> offset : offsets.entrySet()) {
+                    String fmt = "%" + (-groupLen) + "s %" + (-maxTopicLen) + "s %-10s %-15s %-15s %-15s %-15s %-15s %-15s %-15s%n";
+                    System.out.printf(fmt, "GROUP", "TOPIC", "PARTITION", "CURRENT-OFFSET", "LEADER-EPOCH", "LOG-END-OFFSET", "OFFSET-LAG",   "MEMBER", "PROCESS", "CLIENT-ID");
+                    for (Map.Entry<TopicPartition, OffsetsInfo> offset : sortedOffsets) {
                         System.out.printf(fmt, description.groupId(), offset.getKey().topic(), offset.getKey().partition(),
                             offset.getValue().currentOffset.map(Object::toString).orElse("-"), offset.getValue().leaderEpoch.map(Object::toString).orElse("-"),
-                            offset.getValue().logEndOffset, offset.getValue().lag);
+                            offset.getValue().logEndOffset, offset.getValue().lag.map(Object::toString).orElse("-"), offset.getValue().memberId.orElse("-"),
+                            offset.getValue().processId.orElse("-"), offset.getValue().clientId.orElse("-"));
                     }
                 }
             }
@@ -462,12 +470,19 @@ public class StreamsGroupCommand {
         Map<TopicPartition, OffsetsInfo> getOffsets(StreamsGroupDescription description) throws ExecutionException, InterruptedException {
             final Collection<StreamsGroupMemberDescription> members = description.members();
             Set<TopicPartition> allTp = new HashSet<>();
+            Map<TopicPartition, Optional<OffsetsInfo>> owners = new HashMap<>();
+            Map<TopicPartition, OffsetAndMetadata> committedOffsets = getCommittedOffsets(description);
             for (StreamsGroupMemberDescription memberDescription : members) {
-                allTp.addAll(getTopicPartitions(memberDescription.assignment().activeTasks(), description));
+                OffsetsInfo memberInfo = new OffsetsInfo(Optional.empty(), Optional.empty(), 0L, Optional.empty(), Optional.of(memberDescription.memberId()), Optional.of(memberDescription.processId()), Optional.of(memberDescription.clientId()));
+                Set<TopicPartition> memberTps = getTopicPartitions(memberDescription.assignment().activeTasks(), description);
+                allTp.addAll(memberTps);
+                for (TopicPartition tp : memberTps) {
+                    owners.put(tp, Optional.of(memberInfo));
+                }
             }
+
             // Also include partitions that have committed offsets but are not assigned to any member,
             // e.g., when the group is empty, so that their committed offsets are still shown.
-            Map<TopicPartition, OffsetAndMetadata> committedOffsets = getCommittedOffsets(description);
             committedOffsets.forEach((tp, offsetAndMetadata) -> {
                 if (offsetAndMetadata != null) {
                     allTp.add(tp);
@@ -492,20 +507,26 @@ public class StreamsGroupCommand {
 
             Map<TopicPartition, OffsetsInfo> output = new HashMap<>();
             for (Map.Entry<TopicPartition, ListOffsetsResult.ListOffsetsResultInfo> tp : earliestResult.entrySet()) {
+                Optional<OffsetsInfo> ownerInfo = Optional.ofNullable(owners.get(tp.getKey())).orElse(Optional.empty());
                 final Optional<OffsetAndMetadata> committed = Optional.ofNullable(committedOffsets.get(tp.getKey()));
                 final Optional<Long> currentOffset = committed.map(OffsetAndMetadata::offset);
                 final Optional<Integer> leaderEpoch = committed.flatMap(OffsetAndMetadata::leaderEpoch);
-                final long lag = currentOffset.map(current -> latestResult.get(tp.getKey()).offset() - current).orElseGet(() -> latestResult.get(tp.getKey()).offset() - earliestResult.get(tp.getKey()).offset());
+                final Optional<Long> lag = currentOffset.map(current -> latestResult.get(tp.getKey()).offset() - current);
+                final Optional<String> memberId = ownerInfo.flatMap(OffsetsInfo::memberId);
+                final Optional<String> processId = ownerInfo.flatMap(OffsetsInfo::processId);
+                final Optional<String> clientId = ownerInfo.flatMap(OffsetsInfo::clientId);
                 output.put(tp.getKey(),
                     new OffsetsInfo(
                         currentOffset,
                         leaderEpoch,
                         latestResult.get(tp.getKey()).offset(),
-                        lag));
+                        lag,
+                        memberId,
+                        processId,
+                        clientId));
             }
             return output;
         }
-
         /**
          * Returns the group's committed offsets for the source and repartition source topics of its topology.
          */
@@ -1208,6 +1229,21 @@ public class StreamsGroupCommand {
             return !state.equals(GroupState.DEAD) && numRows > 0;
         }
 
+        private static void maybePrintRebalancingWarning(String group, GroupState state) {
+            if (state == GroupState.ASSIGNING || state == GroupState.RECONCILING) {
+                System.err.println("\nWarning: Streams group '" + group + "' is rebalancing.");
+            }
+        }
+
+        private static void maybePrintNotReadyWarning(String group, GroupState state) {
+            if (state == GroupState.NOT_READY) {
+                System.err.println("\nWarning: Streams group '" + group
+                    + "' is not ready: its source or internal topics are missing "
+                    + "or incorrectly partitioned. Check the application logs for details.");
+            }
+
+        }
+
         private static Set<TopicPartition> getTopicPartitions(List<StreamsGroupMemberAssignment.TaskIds> taskIds, StreamsGroupDescription description) {
             Map<String, List<String>> allSourceTopics = new HashMap<>();
             for (StreamsGroupSubtopologyDescription subtopologyDescription : description.subtopologies()) {
@@ -1243,6 +1279,6 @@ public class StreamsGroupCommand {
         }
     }
 
-    public record OffsetsInfo(Optional<Long> currentOffset, Optional<Integer> leaderEpoch, Long logEndOffset, Long lag) {
+    public record OffsetsInfo(Optional<Long> currentOffset, Optional<Integer> leaderEpoch, Long logEndOffset, Optional<Long> lag, Optional<String> memberId, Optional<String> processId, Optional<String> clientId) {
     }
 }
