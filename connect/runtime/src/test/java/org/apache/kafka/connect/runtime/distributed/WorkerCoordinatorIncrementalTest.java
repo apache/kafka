@@ -123,7 +123,7 @@ public class WorkerCoordinatorIncrementalTest {
         this.client.updateMetadata(RequestTestUtils.metadataUpdateWith(1, Map.of("topic", 1)));
         this.consumerClient = new ConsumerNetworkClient(loggerFactory, client, metadata, time,
             retryBackoffMs, requestTimeoutMs, heartbeatIntervalMs);
-        this.metrics = new Metrics(time);
+        this.metrics = Metrics.Internal.of(time);
         this.rebalanceListener = new MockRebalanceListener();
 
         this.leaderId = "worker1";
