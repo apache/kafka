@@ -25,7 +25,7 @@
   "latestVersionUnstable": true,
   "flexibleVersions": "0+",
   "headerVersions": {
-    "0+": "2"
+    "0+": "3"
   },
   "fields": [
     { "name": "MirrorName", "type": "string", "versions": "0+", "entityType": "mirrorName",

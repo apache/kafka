@@ -48,11 +48,11 @@ import org.apache.kafka.network.Request
 import org.apache.kafka.raft.RaftManager
 import org.apache.kafka.security.DelegationTokenManager
 import org.apache.kafka.server.authorizer.Authorizer
-import org.apache.kafka.server.common.{ApiMessageAndVersion, MirrorVersion, RequestLocal}
+import org.apache.kafka.server.common.{ApiMessageAndVersion, RequestLocal}
 import org.apache.kafka.server.logger.RuntimeLoggerManager
 import org.apache.kafka.server.quota.ControllerMutationQuota
 import org.apache.kafka.server.quota.QuotaFactory.QuotaManagers
-import org.apache.kafka.server.{ApiVersionManager, AuthHelper, EnvelopeUtils, ProcessRole}
+import org.apache.kafka.server.{ApiVersionManager, AuthHelper, EnvelopeUtils, MirrorApis, ProcessRole}
 
 import java.nio.ByteBuffer
 import java.util.Map.Entry
@@ -85,6 +85,7 @@ class ControllerApis(
   val requestHelper = new RequestHandlerHelper(requestChannel, quotas, time)
   val runtimeLoggerManager = new RuntimeLoggerManager(config.nodeId, logger.underlying)
   private val aclApis = new AclApis(authHelper, authorizerPlugin, requestHelper, ProcessRole.ControllerRole, config)
+  private val mirrorApis = new MirrorApis(authHelper, () => apiVersionManager.features, ProcessRole.ControllerRole, config.nodeId)
 
   def isClosed: Boolean = aclApis.isClosed
 
@@ -1101,21 +1102,13 @@ class ControllerApis(
 
   def handleStartMirrorTopics(request: Request): CompletableFuture[Unit] = {
     val data = request.body(classOf[StartMirrorTopicsRequest]).data
-    if (!authHelper.authorize(request.context, ALTER, CLUSTER_MIRROR, data.mirrorName)) {
-      throw new ClusterMirrorAuthorizationException(s"Request $request needs ALTER permission on ClusterMirror:${data.mirrorName}.")
-    }
-    if (!MirrorVersion.isEnabled(apiVersionManager.features.finalizedFeatures)) {
-      throw new UnsupportedVersionException("Cluster Mirroring requires mirror.version >= 1.")
-    }
-    if (!request.isForwarded) {
-      throw new InvalidRequestException("This request must be sent to a broker, not directly to the controller.")
-    }
+    mirrorApis.authorizeRequest(request, ALTER, data.mirrorName)
 
     val notImplemented = new ApiError(UNSUPPORTED_VERSION, "StartMirrorTopics is not implemented yet.")
     val responseData = new StartMirrorTopicsResponseData()
     Option(data.topics).foreach { topics =>
-      val authorizedTopics = authHelper.filterByAuthorized(
-        request.context, ALTER_CONFIGS, TOPIC, topics, (t: StartMirrorTopicsRequestData.TopicMetadata) => t.topicName)
+      val authorizedTopics = mirrorApis.authorizedTopics(request, ALTER_CONFIGS, topics,
+        (topic: StartMirrorTopicsRequestData.TopicMetadata) => topic.topicName)
       topics.forEach { topic =>
         val error = if (authorizedTopics.contains(topic.topicName)) {
           notImplemented

@@ -66,9 +66,9 @@ import org.apache.kafka.coordinator.transaction.InitProducerIdResult
 import org.apache.kafka.metadata.{ConfigRepository, MetadataCache}
 import org.apache.kafka.network.Request
 import org.apache.kafka.security.DelegationTokenManager
-import org.apache.kafka.server.{ApiVersionManager, AuthHelper, AutoTopicCreationManager, ClientMetricsManager, FetchManager, ForwardingManager, ProcessRole}
+import org.apache.kafka.server.{ApiVersionManager, AuthHelper, AutoTopicCreationManager, ClientMetricsManager, FetchManager, ForwardingManager, MirrorApis, ProcessRole}
 import org.apache.kafka.server.authorizer._
-import org.apache.kafka.server.common.{GroupVersion, MirrorVersion, RequestLocal, ShareVersion, StreamsVersion, TransactionVersion}
+import org.apache.kafka.server.common.{GroupVersion, RequestLocal, ShareVersion, StreamsVersion, TransactionVersion}
 import org.apache.kafka.server.quota.{ReplicaQuota, ReplicationQuotaManager}
 import org.apache.kafka.server.share.context.ShareFetchContext
 import org.apache.kafka.server.share.{ErroneousAndValidPartitionData, SharePartitionKey}
@@ -124,6 +124,7 @@ class KafkaApis(val requestChannel: RequestChannel,
   val authHelper = new AuthHelper(OptionConverters.toJava(authorizerPlugin))
   val requestHelper = new RequestHandlerHelper(requestChannel, quotas, time)
   val aclApis = new AclApis(authHelper, authorizerPlugin, requestHelper, ProcessRole.BrokerRole, config)
+  val mirrorApis = new MirrorApis(authHelper, () => metadataCache.features, ProcessRole.BrokerRole, config.nodeId)
   val configManager = new ConfigAdminManager(brokerId, config, configRepository)
   val describeTopicPartitionsRequestHandler = new DescribeTopicPartitionsRequestHandler(
     metadataCache, authHelper, config)
@@ -2634,15 +2635,15 @@ class KafkaApis(val requestChannel: RequestChannel,
   }
 
   def handleStartMirrorTopics(request: Request): Unit = {
-    if (!MirrorVersion.isEnabled(metadataCache.features.finalizedFeatures)) {
-      warn("Cluster Mirroring is disabled (mirror.version=0), ignoring start mirror topics request")
+    val disabled = mirrorApis.disabledError(request)
+    if (disabled.isPresent) {
       requestHelper.sendMaybeThrottle(request, new StartMirrorTopicsResponse(
         new StartMirrorTopicsResponseData()
-          .setErrorCode(Errors.UNSUPPORTED_VERSION.code)
-          .setErrorMessage("Cluster Mirroring requires mirror.version >= 1.")))
-      return
+          .setErrorCode(disabled.get.error.code)
+          .setErrorMessage(disabled.get.message)))
+    } else {
+      forwardToController(request)
     }
-    forwardToController(request)
   }
 
   def handleDescribeTransactionsRequest(request: Request): Unit = {
