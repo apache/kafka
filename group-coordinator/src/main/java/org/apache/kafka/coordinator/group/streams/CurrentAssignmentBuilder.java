@@ -181,7 +181,7 @@ public class CurrentAssignmentBuilder {
                 // owns any of the revoked tasks. If it did not provide its
                 // owned tasks, or we still own some of the revoked tasks, we
                 // cannot progress.
-                if (hasNotReleased(member.tasksPendingRevocation())) {
+                if (hasNotReleased(member.tasksPendingRevocation(), member.assignedTasks())) {
                     return member;
                 }
 
@@ -664,7 +664,10 @@ public class CurrentAssignmentBuilder {
             newWarmupTasksPendingRevocation
         );
         boolean hasTasksToBeRevoked = !newTasksPendingRevocation.isEmpty()
-            && hasNotReleased(newTasksPendingRevocation);
+            && hasNotReleased(
+                newTasksPendingRevocation,
+                new TasksTupleWithEpochs(Map.of(), newStandbyAssignedTasks, newWarmupAssignedTasks)
+            );
 
         // keep the standby or warm-up task and don't revoke it if we are not ready for the promotion to active
         //  - this member still needs to complete its own revocation of other tasks
@@ -761,13 +764,46 @@ public class CurrentAssignmentBuilder {
      * heartbeat and none of the given tasks appear among them.
      *
      * @param tasksPendingRevocation The tasks whose revocation we are waiting for.
+     * @param assignedTasks          The tasks that stay assigned to the member during the revocation.
      * @return true if the release of any of those tasks is not yet confirmed.
      */
-    private boolean hasNotReleased(TasksTupleWithEpochs tasksPendingRevocation) {
+    private boolean hasNotReleased(TasksTupleWithEpochs tasksPendingRevocation,
+                                   TasksTupleWithEpochs assignedTasks) {
         // Note that {@code ownedTasks} being empty means the member did not report its owned tasks in this
         // heartbeat -- it is an {@link Optional}, not an empty task set. Without such a report we cannot prove
         // the tasks were released, so we conservatively treat them as still held.
-        return ownedTasks.isEmpty() || ownedTasks.get().containsAny(tasksPendingRevocation);
+        return ownedTasks.isEmpty()
+            || ownedTasks.get().containsAny(tasksPendingRevocation)
+            || reportsInPreviousRole(ownedTasks.get().standbyTasks(), tasksPendingRevocation, assignedTasks)
+            || reportsInPreviousRole(ownedTasks.get().warmupTasks(), tasksPendingRevocation, assignedTasks);
+    }
+
+    /**
+     * Checks whether the member still reports a task pending revocation in the standby or warm-up role it had before
+     * an in-place role change. The client reports the last assignment it finished reconciling, so it may not have
+     * applied the role change yet. If the member keeps the task as a standby or warm-up task (e.g. a demoted active
+     * task), the report is expected and does not hold back the release.
+     */
+    private static boolean reportsInPreviousRole(Map<String, Set<Integer>> ownedStandbyOrWarmupTasks,
+                                                 TasksTupleWithEpochs tasksPendingRevocation,
+                                                 TasksTupleWithEpochs assignedTasks) {
+        for (Map.Entry<String, Set<Integer>> ownedTasks : ownedStandbyOrWarmupTasks.entrySet()) {
+            String subtopologyId = ownedTasks.getKey();
+            for (Integer partitionId : ownedTasks.getValue()) {
+                boolean isPendingRevocation =
+                    tasksPendingRevocation.activeTasksWithEpochs().getOrDefault(subtopologyId, Map.of()).containsKey(partitionId)
+                        || containsStandbyOrWarmup(tasksPendingRevocation, subtopologyId, partitionId);
+                if (isPendingRevocation && !containsStandbyOrWarmup(assignedTasks, subtopologyId, partitionId)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsStandbyOrWarmup(TasksTupleWithEpochs tasks, String subtopologyId, Integer partitionId) {
+        return tasks.standbyTasks().getOrDefault(subtopologyId, Set.of()).contains(partitionId)
+            || tasks.warmupTasks().getOrDefault(subtopologyId, Set.of()).contains(partitionId);
     }
 
     private StreamsGroupMember buildNewMember(final int memberEpoch,
@@ -778,7 +814,7 @@ public class CurrentAssignmentBuilder {
 
         final boolean hasTasksToBeRevoked =
             !newTasksPendingRevocation.isEmpty()
-                && hasNotReleased(newTasksPendingRevocation);
+                && hasNotReleased(newTasksPendingRevocation, newAssignedTasks);
 
         if (hasTasksToBeRevoked) {
             // If there are tasks to be revoked, the member remains in its current

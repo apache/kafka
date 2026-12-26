@@ -21,6 +21,7 @@ import org.apache.kafka.common.errors.FencedMemberEpochException;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.Map;
@@ -1523,5 +1524,74 @@ public class CurrentAssignmentBuilderTest {
                 .build(),
             updatedMember
         );
+    }
+
+    @ParameterizedTest
+    @CsvSource({"STANDBY, ACTIVE", "WARMUP, ACTIVE", "STANDBY, WARMUP", "WARMUP, STANDBY"})
+    public void testRevocationNotConfirmedWhenTaskIsReportedInPreviousRole(TaskRole previousRole, TaskRole currentRole) {
+        final int memberEpoch = 10;
+
+        // The role of the task was changed in place, but the client has not finished reconciling that change, so it
+        // still reports the task in its previous role.
+        StreamsGroupMember member = new StreamsGroupMember.Builder(MEMBER_NAME)
+            .setState(MemberState.STABLE)
+            .setProcessId(PROCESS_ID)
+            .setMemberEpoch(memberEpoch)
+            .setPreviousMemberEpoch(memberEpoch)
+            .setAssignedTasks(mkTasksTupleWithCommonEpoch(currentRole, memberEpoch,
+                mkTasks(SUBTOPOLOGY_ID1, 0, 1)))
+            .setTasksPendingRevocation(TasksTupleWithEpochs.EMPTY)
+            .build();
+        StreamsGroupMember expectedMember = new StreamsGroupMember.Builder(MEMBER_NAME)
+            .setState(MemberState.UNREVOKED_TASKS)
+            .setProcessId(PROCESS_ID)
+            .setMemberEpoch(memberEpoch)
+            .setPreviousMemberEpoch(memberEpoch)
+            .setAssignedTasks(mkTasksTupleWithCommonEpoch(currentRole, memberEpoch,
+                mkTasks(SUBTOPOLOGY_ID1, 1)))
+            .setTasksPendingRevocation(mkTasksTupleWithCommonEpoch(currentRole, memberEpoch,
+                mkTasks(SUBTOPOLOGY_ID1, 0)))
+            .build();
+
+        // The new target removes task 0. The first heartbeat starts the revocation, the second one repeats the report.
+        for (int i = 0; i < 2; i++) {
+            member = reconcileTowardsSingleTask(member, memberEpoch + 1, currentRole, mkTasksTuple(previousRole,
+                mkTasks(SUBTOPOLOGY_ID1, 0, 1)));
+            assertEquals(expectedMember, member);
+        }
+
+        // The release is confirmed once the client does not report the task in any role.
+        member = reconcileTowardsSingleTask(member, memberEpoch + 1, currentRole, mkTasksTuple(currentRole,
+            mkTasks(SUBTOPOLOGY_ID1, 1)));
+        assertEquals(
+            new StreamsGroupMember.Builder(MEMBER_NAME)
+                .setState(MemberState.STABLE)
+                .setProcessId(PROCESS_ID)
+                .setMemberEpoch(memberEpoch + 1)
+                .setPreviousMemberEpoch(memberEpoch)
+                .setAssignedTasks(mkTasksTupleWithCommonEpoch(currentRole, memberEpoch,
+                    mkTasks(SUBTOPOLOGY_ID1, 1)))
+                .setTasksPendingRevocation(TasksTupleWithEpochs.EMPTY)
+                .build(),
+            member
+        );
+    }
+
+    private static StreamsGroupMember reconcileTowardsSingleTask(
+        StreamsGroupMember member,
+        int targetAssignmentEpoch,
+        TaskRole targetRole,
+        TasksTuple ownedTasks
+    ) {
+        return new CurrentAssignmentBuilder(member)
+            .withTargetAssignment(targetAssignmentEpoch, mkTasksTuple(targetRole, mkTasks(SUBTOPOLOGY_ID1, 1)))
+            .withCurrentActiveTaskProcessId((subtopologyId, partitionId) ->
+                targetRole == TaskRole.ACTIVE ? PROCESS_ID : null)
+            .withCurrentStandbyTaskProcessIds((subtopologyId, partitionId) ->
+                targetRole == TaskRole.STANDBY ? Set.of(PROCESS_ID) : Set.of())
+            .withCurrentWarmupTaskProcessIds((subtopologyId, partitionId) ->
+                targetRole == TaskRole.WARMUP ? Set.of(PROCESS_ID) : Set.of())
+            .withOwnedAssignment(ownedTasks)
+            .build();
     }
 }
