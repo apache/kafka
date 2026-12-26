@@ -18,21 +18,22 @@ package org.apache.kafka.clients.consumer;
 
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.common.config.SaslConfigs;
-import org.apache.kafka.common.security.JaasUtils;
+import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.security.authenticator.LoginManager;
 import org.apache.kafka.common.test.ClusterInstance;
+import org.apache.kafka.common.test.api.AfterClusterStop;
+import org.apache.kafka.common.test.api.BeforeClusterStart;
 import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.ClusterTestDefaults;
+import org.apache.kafka.common.test.api.TestKitDefaults;
 import org.apache.kafka.common.test.api.Type;
 import org.apache.kafka.metadata.authorizer.StandardAuthorizer;
 import org.apache.kafka.security.JaasTestUtils;
 import org.apache.kafka.security.minikdc.MiniKdc;
 import org.apache.kafka.test.TestUtils;
 
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Timeout;
 
@@ -42,9 +43,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Properties;
-
-import javax.security.auth.login.Configuration;
 
 import static org.apache.kafka.clients.ClientsTestUtils.BaseConsumerTestcase.BROKER_COUNT;
 import static org.apache.kafka.clients.ClientsTestUtils.BaseConsumerTestcase.TOPIC;
@@ -71,6 +69,7 @@ import static org.apache.kafka.security.JaasTestUtils.KAFKA_SERVER_PRINCIPAL_UNQ
         @ClusterConfigProperty(key = GROUP_MIN_SESSION_TIMEOUT_MS_CONFIG, value = "100"),
         @ClusterConfigProperty(key = SASL_ENABLED_MECHANISMS_CONFIG, value = MECHANISMS),
         @ClusterConfigProperty(key = SASL_MECHANISM_INTER_BROKER_PROTOCOL_CONFIG, value = "PLAIN"),
+        @ClusterConfigProperty(key = SaslConfigs.SASL_KERBEROS_SERVICE_NAME, value = JaasTestUtils.SERVICE_NAME),
         @ClusterConfigProperty(key = StandardAuthorizer.ALLOW_EVERYONE_IF_NO_ACL_IS_FOUND_CONFIG, value = "true"),
     }
 )
@@ -78,33 +77,21 @@ public class SaslMultiMechanismConsumerTest {
 
     private final ClusterInstance cluster;
     public static final String MECHANISMS = "GSSAPI,PLAIN";
-    private static Properties kdcConf = MiniKdc.createConfig();
-    private static MiniKdc kdc;
-    private static Optional<File> clientKeytabFile;
+    private MiniKdc kdc;
+    private Optional<File> clientKeytabFile;
 
     public SaslMultiMechanismConsumerTest(ClusterInstance cluster) {
         this.cluster = cluster;
     }
 
-    @BeforeAll
-    public static void setup() throws Exception {
+    @BeforeClusterStart
+    Map<String, String> startKdc() throws Exception {
         // Important if tests leak consumers, producers or brokers
         LoginManager.closeAll();
-        File workingDir = TestUtils.tempDirectory();
         Optional<File> serverKeytabFile = Optional.of(TestUtils.tempFile());
         clientKeytabFile = Optional.of(TestUtils.tempFile());
-        List<JaasTestUtils.JaasSection> jaasSections = List.of(
-            JaasTestUtils.kafkaServerSection(
-                JaasTestUtils.KAFKA_SERVER_CONTEXT_NAME,
-                List.of("GSSAPI", "PLAIN"),
-                serverKeytabFile
-            ), JaasTestUtils.kafkaClientSection(
-                Optional.of("GSSAPI"),
-                clientKeytabFile
-            )
-        );
         // init MiniKdc
-        kdc = new MiniKdc(kdcConf, workingDir);
+        kdc = new MiniKdc(MiniKdc.createConfig(), TestUtils.tempDirectory());
         kdc.start();
         kdc.createPrincipal(
             serverKeytabFile.get(),
@@ -114,11 +101,17 @@ public class SaslMultiMechanismConsumerTest {
             clientKeytabFile.get(),
             List.of(KAFKA_CLIENT_PRINCIPAL_UNQUALIFIED_NAME, KAFKA_CLIENT_PRINCIPAL_UNQUALIFIED_NAME_2)
         );
-        // writeJaasConfigurationToFile
-        File file = JaasTestUtils.writeJaasContextsToFile(jaasSections);
-        System.setProperty(JaasUtils.JAVA_LOGIN_CONFIG_PARAM, file.getAbsolutePath());
-        // This will cause a reload of the Configuration singleton when `getConfiguration` is called
-        Configuration.setConfiguration(null);
+        // The cluster writes the JAAS file for PLAIN, so the GSSAPI login module, which needs the keytab
+        // created above, is passed to the brokers as a server property
+        String prefix = ListenerName.normalised(TestKitDefaults.DEFAULT_BROKER_LISTENER_NAME).saslMechanismConfigPrefix("GSSAPI");
+        return Map.of(
+            prefix + SaslConfigs.SASL_JAAS_CONFIG,
+            JaasTestUtils.kafkaServerSection(
+                JaasTestUtils.KAFKA_SERVER_CONTEXT_NAME,
+                List.of("GSSAPI"),
+                serverKeytabFile
+            ).getModules().get(0).toString()
+        );
     }
 
     @BeforeEach
@@ -126,19 +119,16 @@ public class SaslMultiMechanismConsumerTest {
         cluster.createTopic(TOPIC, 2, (short) BROKER_COUNT);
     }
 
-    @AfterAll
-    public static void teardown() {
+    @AfterClusterStop
+    void stopKdc() {
         if (kdc != null)
             kdc.stop();
         // Important if tests leak consumers, producers or brokers
         LoginManager.closeAll();
-        System.clearProperty(JaasUtils.JAVA_LOGIN_CONFIG_PARAM);
-        Configuration.setConfiguration(null);
     }
 
     @ClusterTest(
-        brokerSecurityProtocol = SecurityProtocol.SASL_SSL,
-        skipJaasFileSetup = true
+        brokerSecurityProtocol = SecurityProtocol.SASL_SSL
     )
     public void testClassicConsumerMultipleBrokerMechanisms() throws InterruptedException {
         testMultipleBrokerMechanisms(Map.of(
@@ -147,8 +137,7 @@ public class SaslMultiMechanismConsumerTest {
     }
 
     @ClusterTest(
-        brokerSecurityProtocol = SecurityProtocol.SASL_SSL,
-        skipJaasFileSetup = true
+        brokerSecurityProtocol = SecurityProtocol.SASL_SSL
     )
     public void testAsyncConsumerMultipleBrokerMechanisms() throws InterruptedException {
         testMultipleBrokerMechanisms(Map.of(
