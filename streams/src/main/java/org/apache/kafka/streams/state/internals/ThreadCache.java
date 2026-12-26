@@ -108,8 +108,7 @@ public class ThreadCache {
             while (sizeInBytes.get() > maxCacheSizeBytes) {
                 final NamedCache cache = circularIterator.next();
                 synchronized (cache) {
-                    cache.evict();
-                    updateSizeInBytes(cache);
+                    evictAndAccount(cache);
                 }
                 numEvicts++;
             }
@@ -162,8 +161,11 @@ public class ThreadCache {
         }
 
         synchronized (cache) {
-            cache.flush();
-            updateSizeInBytes(cache);
+            try {
+                cache.flush();
+            } finally {
+                updateSizeInBytes(cache);
+            }
         }
 
         if (log.isTraceEnabled()) {
@@ -290,10 +292,10 @@ public class ThreadCache {
     synchronized void close(final String namespace) {
         final NamedCache removed = caches.remove(namespace);
         if (removed != null) {
-            // catch up first, so the size taken out of the totals is exactly what was put into them
-            updateSizeInBytes(removed);
-            applySizeDelta(removed, -removed.sizeInBytes());
+            // Closing empties the cache. Account for that final change before removing the task
+            // totals, so a re-entrant flush that resumes after close has no remaining delta.
             removed.close();
+            updateSizeInBytes(removed);
             removeFromTaskCacheSize(removed);
         }
     }
@@ -348,6 +350,15 @@ public class ThreadCache {
         }
     }
 
+    private void evictAndAccount(final NamedCache cache) {
+        try {
+            cache.evict();
+        } finally {
+            // Eviction removes the entry before invoking the flush listener, which may throw.
+            updateSizeInBytes(cache);
+        }
+    }
+
     private void maybeEvict(final String namespace, final NamedCache cache) {
         int numEvicted = 0;
         while (sizeInBytes.get() > maxCacheSizeBytes) {
@@ -358,8 +369,7 @@ public class ThreadCache {
             if (cache.isEmpty()) {
                 return;
             }
-            cache.evict();
-            updateSizeInBytes(cache);
+            evictAndAccount(cache);
             numEvicts++;
             numEvicted++;
         }

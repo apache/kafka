@@ -56,6 +56,19 @@ public class ThreadCacheTest {
     private final byte[] rawValue = new byte[]{0};
 
     @Test
+    public void entryEqualityIgnoresRetainedRawRecordCharge() {
+        final LRUCacheEntry retained = new LRUCacheEntry(bytes[0], new RecordHeaders(), true, 1L, 1L, 1, "", rawKey, rawValue);
+        final LRUCacheEntry released = new LRUCacheEntry(bytes[0], new RecordHeaders(), true, 1L, 1L, 1, "", rawKey, rawValue);
+
+        // The downstream sink cleared the context, but the cache has not yet released its retained charge.
+        retained.context().freeRawRecord();
+        released.freeRawRecord();
+
+        assertEquals(rawKey.length + rawValue.length, retained.size() - released.size());
+        assertEquals(retained, released);
+    }
+
+    @Test
     public void basicPutGet() {
         final List<KeyValue<String, String>> toInsert = Arrays.asList(
             new KeyValue<>("K1", "V1"),
@@ -65,7 +78,7 @@ public class ThreadCacheTest {
             new KeyValue<>("K5", "V5"));
         final KeyValue<String, String> kv = toInsert.get(0);
         final ThreadCache cache = new ThreadCache(logContext,
-            toInsert.size() * memoryCacheEntrySize(kv.key.getBytes(), kv.value.getBytes(), ""),
+            toInsert.size() * memoryCacheEntrySize(kv.key.getBytes(), kv.value.getBytes(), "", rawKey.length, rawValue.length),
             new MockStreamsMetrics(new Metrics()));
 
         for (final KeyValue<String, String> kvToInsert : toInsert) {
@@ -92,7 +105,7 @@ public class ThreadCacheTest {
                                 final int keySizeBytes,
                                 final int valueSizeBytes) {
         final Runtime runtime = Runtime.getRuntime();
-        final long numElements = desiredCacheSize / memoryCacheEntrySize(new byte[keySizeBytes], new byte[valueSizeBytes], "");
+        final long numElements = desiredCacheSize / memoryCacheEntrySize(new byte[keySizeBytes], new byte[valueSizeBytes], "", rawKey.length, rawValue.length);
 
         System.gc();
         final long prevRuntimeMemory = runtime.totalMemory() - runtime.freeMemory();
@@ -142,8 +155,12 @@ public class ThreadCacheTest {
     }
 
 
-    static long memoryCacheEntrySize(final byte[] key, final byte[] value, final String topic) {
-        return key.length +
+    static long memoryCacheEntrySize(final byte[] key,
+                                     final byte[] value,
+                                     final String topic,
+                                     final int rawKeySize,
+                                     final int rawValueSize) {
+        return (long) rawKeySize + rawValueSize +
             value.length +
             1 + // isDirty
             8 + // timestamp
@@ -171,7 +188,7 @@ public class ThreadCacheTest {
             new KeyValue<>("K5", "V5"));
         final KeyValue<String, String> kv = toInsert.get(0);
         final ThreadCache cache = new ThreadCache(logContext,
-            memoryCacheEntrySize(kv.key.getBytes(), kv.value.getBytes(), ""),
+            memoryCacheEntrySize(kv.key.getBytes(), kv.value.getBytes(), "", rawKey.length, rawValue.length),
             new MockStreamsMetrics(new Metrics()));
         cache.addDirtyEntryFlushListener(namespace, dirty -> {
             for (final ThreadCache.DirtyEntry dirtyEntry : dirty) {
@@ -375,7 +392,7 @@ public class ThreadCacheTest {
 
     @Test
     public void shouldSkipEntriesWhereValueHasBeenEvictedFromCache() {
-        final long entrySize = memoryCacheEntrySize(new byte[1], new byte[1], "");
+        final long entrySize = memoryCacheEntrySize(new byte[1], new byte[1], "", rawKey.length, rawValue.length);
         final ThreadCache cache = setupThreadCache(0, 5, entrySize * 5L, false);
         assertEquals(5, cache.size());
         // should evict byte[] {0}
@@ -386,7 +403,7 @@ public class ThreadCacheTest {
 
     @Test
     public void shouldSkipEntriesWhereValueHasBeenEvictedFromCacheReverseRange() {
-        final long entrySize = memoryCacheEntrySize(new byte[1], new byte[1], "");
+        final long entrySize = memoryCacheEntrySize(new byte[1], new byte[1], "", rawKey.length, rawValue.length);
         final ThreadCache cache = setupThreadCache(4, 0, entrySize * 5L, true);
         assertEquals(5, cache.size());
         // should evict byte[] {4}
@@ -427,7 +444,7 @@ public class ThreadCacheTest {
 
     @Test
     public void shouldReturnAllUnevictedValuesFromCache() {
-        final long entrySize = memoryCacheEntrySize(new byte[1], new byte[1], "");
+        final long entrySize = memoryCacheEntrySize(new byte[1], new byte[1], "", rawKey.length, rawValue.length);
         final ThreadCache cache = setupThreadCache(0, 5, entrySize * 5L, false);
         assertEquals(5, cache.size());
         // should evict byte[] {0}
@@ -438,7 +455,7 @@ public class ThreadCacheTest {
 
     @Test
     public void shouldReturnAllUnevictedValuesFromCacheInReverseOrder() {
-        final long entrySize = memoryCacheEntrySize(new byte[1], new byte[1], "");
+        final long entrySize = memoryCacheEntrySize(new byte[1], new byte[1], "", rawKey.length, rawValue.length);
         final ThreadCache cache = setupThreadCache(4, 0, entrySize * 5L, true);
         assertEquals(5, cache.size());
         // should evict byte[] {4}
@@ -610,7 +627,7 @@ public class ThreadCacheTest {
         final ThreadCache cache = new ThreadCache(logContext, 100000, new MockStreamsMetrics(new Metrics()));
         final NamedCache.LRUNode node = new NamedCache.LRUNode(Bytes.wrap(new byte[]{1}), dirtyEntry(new byte[]{0}));
         cache.put(namespace1, Bytes.wrap(new byte[]{1}), cleanEntry(new byte[]{0}));
-        assertEquals(cache.sizeBytes(), node.size());
+        assertEquals(cache.sizeBytes() + rawKey.length + rawValue.length, node.size());
     }
 
     @Test
@@ -643,6 +660,48 @@ public class ThreadCacheTest {
 
         assertEquals(4 * entrySize, taskCacheSizeBytes(metrics, "0_0"));
         assertEquals(entrySize, taskCacheSizeBytes(metrics, "0_1"));
+    }
+
+    @Test
+    public void shouldRefundFlushedRawBytesFromOnlyTheOwningTaskTotal() {
+        try (final Metrics metrics = debugMetrics()) {
+            final ThreadCache cache = new ThreadCache(logContext, 100000, new MockStreamsMetrics(metrics));
+            final String storeA = ThreadCache.nameSpaceFromTaskIdAndStore("0_0", "storeA");
+            final String storeB = ThreadCache.nameSpaceFromTaskIdAndStore("0_0", "storeB");
+            final String other = ThreadCache.nameSpaceFromTaskIdAndStore("0_1", "storeA");
+            final Bytes key = Bytes.wrap(new byte[]{1});
+            cache.addDirtyEntryFlushListener(storeA, dirty -> { });
+            cache.put(storeA, key, dirtyEntry(new byte[]{0}));
+            final long entrySize = cache.sizeBytes();
+            cache.put(storeB, key, dirtyEntry(new byte[]{0}));
+            cache.put(other, key, dirtyEntry(new byte[]{0}));
+
+            cache.flush(storeA);
+
+            final long refund = rawKey.length + rawValue.length;
+            assertEquals(2 * entrySize - refund, taskCacheSizeBytes(metrics, "0_0"));
+            assertEquals(entrySize, taskCacheSizeBytes(metrics, "0_1"));
+            assertEquals(3 * entrySize - refund, cache.sizeBytes());
+            cache.close(storeA);
+            assertEquals(entrySize, taskCacheSizeBytes(metrics, "0_0"));
+        }
+    }
+
+    @Test
+    public void shouldAccountForEvictionEvenWhenFlushListenerThrows() {
+        try (final Metrics metrics = debugMetrics()) {
+            final ThreadCache cache = new ThreadCache(logContext, 1L, new MockStreamsMetrics(metrics));
+            final String store = ThreadCache.nameSpaceFromTaskIdAndStore("0_0", "storeA");
+            final Bytes key = Bytes.wrap(new byte[]{1});
+            cache.addDirtyEntryFlushListener(store, dirty -> {
+                throw new IllegalStateException("flush failed");
+            });
+
+            assertThrows(IllegalStateException.class, () -> cache.put(store, key, dirtyEntry(new byte[]{0})));
+            assertNull(cache.get(store, key));
+            assertEquals(0L, cache.sizeBytes());
+            assertEquals(0L, taskCacheSizeBytes(metrics, "0_0"));
+        }
     }
 
     @Test
@@ -736,8 +795,8 @@ public class ThreadCacheTest {
 
         assertTrue(listenerPut.get());
         assertEquals(2, cache.size());
-        assertEquals(2 * entrySize, cache.sizeBytes());
-        assertEquals(2 * entrySize, taskCacheSizeBytes(metrics, "0_0"));
+        assertEquals(2 * entrySize - rawKey.length - rawValue.length, cache.sizeBytes());
+        assertEquals(2 * entrySize - rawKey.length - rawValue.length, taskCacheSizeBytes(metrics, "0_0"));
     }
 
     @Test
@@ -761,8 +820,8 @@ public class ThreadCacheTest {
 
         assertTrue(listenerPut.get());
         assertEquals(2, cache.size());
-        assertEquals(2 * entrySize, cache.sizeBytes());
-        assertEquals(2 * entrySize, taskCacheSizeBytes(metrics, "0_0"));
+        assertEquals(2 * entrySize - rawKey.length - rawValue.length, cache.sizeBytes());
+        assertEquals(2 * entrySize - rawKey.length - rawValue.length, taskCacheSizeBytes(metrics, "0_0"));
     }
 
     /**

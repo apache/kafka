@@ -135,7 +135,6 @@ class NamedCache {
         }
 
         final List<ThreadCache.DirtyEntry> entries = new ArrayList<>();
-        final List<Bytes> deleted = new ArrayList<>();
 
         // evicted already been removed from the cache so add it to the list of
         // flushed entries and remove from dirtyKeys.
@@ -151,15 +150,24 @@ class NamedCache {
             }
             entries.add(new ThreadCache.DirtyEntry(key, node.entry.value(), node.entry));
             node.entry.markClean();
-            if (node.entry.value() == null) {
-                deleted.add(node.key);
-            }
         }
         // clear dirtyKeys before the listener is applied as it may be re-entrant.
         resetDirtyKeys();
         listener.apply(entries);
-        for (final Bytes key : deleted) {
-            delete(key);
+        for (final ThreadCache.DirtyEntry flushed : entries) {
+            final LRUNode node = cache.get(flushed.key());
+            // A re-entrant listener may have replaced or removed the flushed entry. Evicted entries
+            // have already been charged out, and must not be subtracted again.
+            if (node != null && node.entry == flushed.entry() && !node.entry.isDirty()) {
+                if (node.entry.value() == null) {
+                    delete(node.key);
+                } else {
+                    node.entry.freeRawRecord();
+                    final long previousSize = node.size();
+                    node.update(node.entry);
+                    currentSizeBytes += node.size() - previousSize;
+                }
+            }
         }
     }
 
@@ -396,12 +404,15 @@ class NamedCache {
     static class LRUNode {
         private final Bytes key;
         private LRUCacheEntry entry;
+        // Each node owns its charge, even if callers reuse an entry instance for different keys.
+        private long entrySize;
         private LRUNode previous;
         private LRUNode next;
 
         LRUNode(final Bytes key, final LRUCacheEntry entry) {
             this.key = key;
             this.entry = entry;
+            entrySize = entry.size();
         }
 
         LRUCacheEntry entry() {
@@ -417,7 +428,7 @@ class NamedCache {
                 8 + // entry
                 8 + // previous
                 8 + // next
-                entry.size();
+                entrySize;
         }
 
         LRUNode next() {
@@ -430,6 +441,7 @@ class NamedCache {
 
         private void update(final LRUCacheEntry entry) {
             this.entry = entry;
+            entrySize = entry.size();
         }
     }
 
