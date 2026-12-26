@@ -19,6 +19,7 @@ package org.apache.kafka.server;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AlterConfigOp;
 import org.apache.kafka.clients.admin.ConfigEntry;
+import org.apache.kafka.clients.admin.DescribeConfigsOptions;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.common.ElectionType;
 import org.apache.kafka.common.Node;
@@ -227,12 +228,17 @@ public class InternalTopicUncleanElectionIntegrationTest {
             .all().get();
         TestUtils.waitForCondition(() -> uncleanConfig(admin, topic).source() == ConfigEntry.ConfigSource.DEFAULT_CONFIG,
             60000, "the topic config was not removed");
-        assertEquals("false", uncleanConfig(admin, topic).value());
+        ConfigEntry deleted = uncleanConfig(admin, topic);
+        assertEquals("false", deleted.value());
+        // Only the default is reported as a synonym, not the static or cluster-level config
+        assertEquals(List.of(ConfigEntry.ConfigSource.DEFAULT_CONFIG + "=false"), deleted.synonyms().stream()
+            .map(synonym -> synonym.source() + "=" + synonym.value()).toList());
     }
 
     private static ConfigEntry uncleanConfig(Admin admin, String topic) throws Exception {
         ConfigResource topicResource = new ConfigResource(ConfigResource.Type.TOPIC, topic);
-        return admin.describeConfigs(List.of(topicResource)).all().get().get(topicResource)
+        return admin.describeConfigs(List.of(topicResource), new DescribeConfigsOptions().includeSynonyms(true))
+            .all().get().get(topicResource)
             .get(TopicConfig.UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG);
     }
 
@@ -250,6 +256,7 @@ public class InternalTopicUncleanElectionIntegrationTest {
             FindCoordinatorResponse response = IntegrationTestUtils.connectAndReceive(request, port);
             return response.data().coordinators().get(0).errorCode() == 0;
         }, 60000, topic + " was not created");
+        cluster.waitTopicCreation(topic, 1);
 
         ConfigEntry created = uncleanConfig(admin, topic);
         assertEquals("false", created.value());

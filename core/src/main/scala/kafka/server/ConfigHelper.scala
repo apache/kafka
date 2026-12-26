@@ -235,9 +235,10 @@ class ConfigHelper(metadataCache: MetadataCache, config: KafkaConfig, configRepo
     }
     val allSynonyms = {
       val list = Option(ServerTopicConfigSynonyms.TOPIC_CONFIG_SYNONYMS.get(name))
-        .filter(_ => !(Topic.isInternal(topic) && name == TopicConfig.UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG))
         .map(s => configSynonyms(s, brokerSynonyms(s), isSensitive))
         .getOrElse(List.empty)
+        .filter(s => s.source == ConfigSource.DEFAULT_CONFIG.id ||
+          !(Topic.isInternal(topic) && name == TopicConfig.UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG))
       if (!topicProps.containsKey(name))
         list
       else
