@@ -44,6 +44,9 @@ type: docs
   * Streams groups have a second built-in task assignor, `spread`, which spreads the tasks of each subtopology across processes, so that losing one process stops only part of each subtopology. The default of `group.streams.assignors` is now `sticky,spread`, so a broker that does not set `group.streams.assignors` registers it, and a group selects it with the group configuration `streams.assignor.name=spread`. A broker that sets `group.streams.assignors` must list `spread` to offer it. Groups that do not set `streams.assignor.name` keep using the first entry of `group.streams.assignors`, which by default is still `sticky`. For further details, please refer to [KAFKA-21194](https://issues.apache.org/jira/browse/KAFKA-21194).
   * Brokers now limit the number of partitions that a fetch session can cache. The new broker config `max.partitions.per.fetch.session` (default 10000) sets the limit. A fetch that would exceed it is served without a fetch session, so the consumer or follower keeps fetching but sends full fetch requests. If a consumer fetches more than 10,000 partitions from one broker, or a replica fetcher thread fetches more than 10,000 partitions from one leader, raise the limit. For followers, increasing `num.replica.fetchers` also helps, because it spreads each leader's partitions across more fetch sessions. The new `kafka.server:type=FetchSessionCache,name=FetchSessionPartitionLimitExceededPerSec` metric counts the fetches that are served without a fetch session because of the limit.
   * ACL hosts that are IP addresses are now matched against the client address by address rather than by their exact text. For example, an ACL with host `2001:db8::1` now matches a client connecting from `2001:db8::1`, an ACL with the IPv4-mapped host `::ffff:192.168.1.1` matches a client connecting from `192.168.1.1`, and an ACL with host `010.0.0.1` matches a client connecting from `10.0.0.1`. Previously, such ACL hosts only matched when they were written exactly as the client address, such as `2001:db8:0:0:0:0:0:1` for an IPv6 address. The zone of an IPv6 address is ignored, so an ACL with host `fe80::1` or `fe80::1%eth0` matches a client connecting from `fe80::1` on any interface. `ALLOW` and `DENY` ACLs with such hosts take effect after the upgrade, so review them before upgrading. The default implementation of `Authorizer#authorizeByResourceType` matches hosts in the same way, so custom authorizers that use it are affected too. Filters used to describe or delete ACLs still compare the host text exactly. For example, a filter with host `2001:db8:0:0:0:0:0:1` does not match an ACL with host `2001:db8::1`.
+  * Altering SCRAM credentials now fails with `UNACCEPTABLE_CREDENTIAL` when the salt is longer than 1024 bytes, or when the salted password is not the digest length of the mechanism (32 bytes for `SCRAM-SHA-256` and 64 bytes for `SCRAM-SHA-512`). Credentials set from a password, for example with `kafka-configs.sh` or `Admin#alterUserScramCredentials`, are not affected, because the client generates the salt and the salted password.
+  * The `Authorizer#aclCount` method is deprecated and will be removed in Kafka 5.0. Custom authorizers should implement `Monitorable` to register their own metrics instead. `StandardAuthorizer` no longer overrides this method, so `StandardAuthorizer#aclCount` now returns `-1`. For further details, please refer to [KIP-1342](https://cwiki.apache.org/confluence/x/i5QmGQ).
+  * `kafka-delete-records.sh` now exits with status 1 if it fails to delete records for any partition ([KAFKA-21816](https://issues.apache.org/jira/browse/KAFKA-21816)). Previously, it printed the error but exited with status 0.
 
 ## Upgrading to 4.4.0
 
@@ -421,6 +424,37 @@ Note: Apache Kafka 4.0 only supports KRaft mode - ZooKeeper mode has been remove
     * The filename for rotated `state-change.log` files incorrectly rotates to `stage-change.log.[date]` (changing state to stage). This issue is corrected in 4.0.1. See [KAFKA-19576](https://issues.apache.org/jira/browse/KAFKA-19576) for details. 
 
 
+
+## Upgrading to 3.9.3
+
+For the upgrade steps, see the [3.9 documentation](/39/getting-started/upgrade/).
+
+### Notable changes in 3.9.3
+
+  * Includes fixes for ZooKeeper to KRaft migration bugs that could cause data loss ([KAFKA-21062](https://issues.apache.org/jira/browse/KAFKA-21062)), outdated metadata in ZooKeeper ([KAFKA-21142](https://issues.apache.org/jira/browse/KAFKA-21142), [KAFKA-21693](https://issues.apache.org/jira/browse/KAFKA-21693)), or offline partitions after a revert to ZooKeeper mode ([KAFKA-20488](https://issues.apache.org/jira/browse/KAFKA-20488)).
+  * The KRaft controller no longer finalizes a ZooKeeper to KRaft migration while brokers are still registered in ZooKeeper mode ([KAFKA-20960](https://issues.apache.org/jira/browse/KAFKA-20960)). If finalization is blocked, set `zookeeper.metadata.migration.enable=true` on the controllers again until these brokers run in KRaft mode or are unregistered.
+  * Includes fixes for ten [CVEs](/community/cve-list/) ([KAFKA-21381](https://issues.apache.org/jira/browse/KAFKA-21381)).
+  * The new dynamic broker and topic config `max.decompressed.message.bytes` limits the size of a record after decompression ([KAFKA-21417](https://issues.apache.org/jira/browse/KAFKA-21417)). The default is about 2 GiB, so set a lower limit to protect brokers from [CVE-2026-114349](/community/cve-list/#CVE-2026-114349).
+  * `telemetry.max.bytes` now also limits the decompressed size of a client's telemetry payload. A Java client whose decompressed payload exceeds the limit stops pushing metrics until you restart the client.
+  * The `org.apache.kafka.automatic.config.providers` allowlist is now applied when dynamic broker configurations are validated and applied.
+  * Protocol message readers now limit array and collection allocations when decoding messages. Arrays and collections with more than 1,000,000 elements and flexible-version tagged-field sections with more than 10,000 fields are rejected before allocation. Arrays and collections are initially allocated with a capacity no greater than 1,000 and grow as needed during decoding.
+  * Brokers now limit the memory that TLSv1.3 KeyUpdates and other post-handshake messages can use on a connection. The new dynamic broker config `ssl.max.net.write.buffer.bytes` (default 128 KiB) caps a connection's TLS write buffer. If a peer fills it by not reading, the broker closes the connection.
+  * Brokers now limit the number of partitions that a fetch session can cache. The new broker config `max.partitions.per.fetch.session` (default 10000) sets the limit. A fetch that would exceed it is served without a fetch session, so the consumer or follower keeps fetching but sends full fetch requests. If a consumer fetches more than 10,000 partitions from one broker, or a replica fetcher thread fetches more than 10,000 partitions from one leader, raise the limit. For followers, increasing `num.replica.fetchers` also helps, because it spreads each leader's partitions across more fetch sessions. The new `kafka.server:type=FetchSessionCache,name=FetchSessionPartitionLimitExceededPerSec` metric counts the fetches that are served without a fetch session because of the limit.
+  * ACL hosts that are IP addresses are now [matched by address](/39/security/authorization-and-acls/#matching-hosts) rather than by their exact text. ACLs that did not match before can take effect after the upgrade, so review them before upgrading.
+  * Upgraded ZooKeeper to 3.8.8 ([KAFKA-21511](https://issues.apache.org/jira/browse/KAFKA-21511)) and Jetty to 9.4.58 ([KAFKA-20168](https://issues.apache.org/jira/browse/KAFKA-20168)) to address reported CVEs. TLS connections to ZooKeeper can now fail if `zookeeper.connect` contains an IP address that is not in the ZooKeeper certificate. Use host names instead.
+
+## Upgrading to 3.9.2
+
+### Notable changes in 3.9.2
+
+  * There is a new server configuration, `alter.config.policy.kraft.compatibility.enable`, which ensures that an AlterConfigPolicy is invoked consistently between KRaft and ZooKeeper modes. To enable this behavior, set the property to `true` in `server.properties`. For backward compatibility, the default value is `false`. See [KIP-1252](https://cwiki.apache.org/confluence/pages/viewpage.action?pageId=399279475) for more details.
+
+## Upgrading to 3.9.1
+
+### Notable changes in 3.9.1
+
+  * We have added a system property ("org.apache.kafka.sasl.oauthbearer.allowed.urls") to set the allowed URLs as SASL OAUTHBEARER token or jwks endpoints. By default all URLs are allowed. Users should explicitly set the desired allowed list if necessary.
+  * Request logging for deprecated protocol api versions was changed from `DEBUG` to `INFO` level. This makes it possible to enable request logging for deprecated requests without enabling it for regular requests (which are still logged at `DEBUG` level). The relevant logger is `log4j.logger.kafka.request.logger` and it can be adjusted statically via the `log4j.properties` file or dynamically via `kafka-configs.sh`.
 
 ## Upgrading to 3.9.0 and older versions
 

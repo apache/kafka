@@ -131,7 +131,6 @@ public class KafkaClusterTestKit implements AutoCloseable {
         private final String controllerSecurityProtocol;
         private boolean standalone;
         private Optional<Map<Integer, Uuid>> initialVoterSet = Optional.empty();
-        private boolean deleteOnClose;
 
         public Builder(TestKitNodes nodes) {
             this.nodes = nodes;
@@ -139,7 +138,6 @@ public class KafkaClusterTestKit implements AutoCloseable {
             this.controllerListenerName = nodes.controllerListenerName().value();
             this.brokerSecurityProtocol = nodes.brokerListenerProtocol().name;
             this.controllerSecurityProtocol = nodes.controllerListenerProtocol().name;
-            this.deleteOnClose = true;
         }
 
         public Builder setConfigProp(String key, Object value) {
@@ -304,21 +302,22 @@ public class KafkaClusterTestKit implements AutoCloseable {
             return Optional.empty();
         }
 
-        public Builder setDeleteOnClose(boolean deleteOnClose) {
-            this.deleteOnClose = deleteOnClose;
-            return this;
-        }
-
         public KafkaClusterTestKit build() throws Exception {
             Map<Integer, ControllerServer> controllers = new HashMap<>();
             Map<Integer, BrokerServer> brokers = new HashMap<>();
             Map<Integer, SharedServer> jointServers = new HashMap<>();
-            File baseDirectory = null;
             Optional<File> jaasFile = maybeSetupJaasFile();
             SslManager sslManager = new SslManager();
             Map<String, Object> sslConfig = sslManager.createSslConfig();
+            AutoCloseable cleanup = () -> {
+                if (jaasFile.isPresent()) {
+                    Utils.delete(jaasFile.get());
+                }
+                sslManager.close();
+                nodes.deleteTemporaryBaseDirectory();
+            };
             try {
-                baseDirectory = new File(nodes.baseDirectory());
+                var baseDirectory = new File(nodes.baseDirectory());
                 for (TestKitNode node : nodes.controllerNodes().values()) {
                     socketFactoryManager.getOrCreatePortForListener(node.id(), controllerListenerName);
                 }
@@ -385,9 +384,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
                 for (ControllerServer controller : controllers.values()) {
                     controller.shutdown();
                 }
-                if (baseDirectory != null) {
-                    Utils.delete(baseDirectory);
-                }
+                cleanup.close();
                 socketFactoryManager.close();
                 throw e;
             }
@@ -395,14 +392,12 @@ public class KafkaClusterTestKit implements AutoCloseable {
                     nodes,
                     controllers,
                     brokers,
-                    baseDirectory,
                     faultHandlerFactory,
                     socketFactoryManager,
-                    jaasFile,
                     sslManager,
+                    cleanup,
                     standalone,
-                    initialVoterSet,
-                    deleteOnClose);
+                    initialVoterSet);
         }
 
         private String listeners(int node) {
@@ -442,28 +437,24 @@ public class KafkaClusterTestKit implements AutoCloseable {
     private final TestKitNodes nodes;
     private final Map<Integer, ControllerServer> controllers;
     private final Map<Integer, BrokerServer> brokers;
-    private final File baseDirectory;
     private final SimpleFaultHandlerFactory faultHandlerFactory;
     private final PreboundSocketFactoryManager socketFactoryManager;
     private final String controllerListenerName;
-    private final Optional<File> jaasFile;
     private final SslManager sslManager;
+    private final AutoCloseable cleanup;
     private final boolean standalone;
     private final Optional<Map<Integer, Uuid>> initialVoterSet;
-    private final boolean deleteOnClose;
 
     private KafkaClusterTestKit(
         TestKitNodes nodes,
         Map<Integer, ControllerServer> controllers,
         Map<Integer, BrokerServer> brokers,
-        File baseDirectory,
         SimpleFaultHandlerFactory faultHandlerFactory,
         PreboundSocketFactoryManager socketFactoryManager,
-        Optional<File> jaasFile,
         SslManager sslManager,
+        AutoCloseable cleanup,
         boolean standalone,
-        Optional<Map<Integer, Uuid>> initialVoterSet,
-        boolean deleteOnClose
+        Optional<Map<Integer, Uuid>> initialVoterSet
     ) {
         /*
           Number of threads = Total number of brokers + Total number of controllers + Total number of Raft Managers
@@ -475,15 +466,13 @@ public class KafkaClusterTestKit implements AutoCloseable {
         this.nodes = nodes;
         this.controllers = controllers;
         this.brokers = new ConcurrentHashMap<>(brokers);
-        this.baseDirectory = baseDirectory;
         this.faultHandlerFactory = faultHandlerFactory;
         this.socketFactoryManager = socketFactoryManager;
         this.controllerListenerName = nodes.controllerListenerName().value();
-        this.jaasFile = jaasFile;
         this.sslManager = sslManager;
+        this.cleanup = cleanup;
         this.standalone = standalone;
         this.initialVoterSet = initialVoterSet;
-        this.deleteOnClose = deleteOnClose;
     }
 
     public void format() throws Exception {
@@ -615,6 +604,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
             throw e;
         }
         waitForReadyBrokers();
+        waitForRegisteredControllers();
     }
 
     /**
@@ -753,6 +743,39 @@ public class KafkaClusterTestKit implements AutoCloseable {
                 liveBrokers.stream().map(BrokerServer::metadataCache)
                     .allMatch(cache -> liveBrokers.stream().map(b -> b.config().brokerId()).allMatch(cache::hasAliveBroker)),
             "Failed to wait for publisher to publish the metadata update to each broker.");
+    }
+
+    /**
+     * Wait until every controller has observed a current registration for all controllers in the
+     * quorum. Controllers register themselves asynchronously after startup, so without this wait
+     * {@link #startup()} could return before those registrations are committed.
+     */
+    private void waitForRegisteredControllers() throws InterruptedException {
+        TestUtils.waitForCondition(
+            () -> controllers.values().stream().allMatch(this::seesAllControllerRegistrations),
+            60_000,
+            "Failed to wait for all controllers to be registered.");
+    }
+
+    private boolean seesAllControllerRegistrations(ControllerServer observer) {
+        // Use the finalized metadata.version rather than the bootstrap one, since the latter is
+        // ignored when the cluster starts from already formatted directories.
+        Optional<MetadataVersion> metadataVersion =
+            observer.metadataCache().currentImage().features().metadataVersion();
+        if (metadataVersion.isEmpty()) {
+            return false;
+        }
+        if (!metadataVersion.get().isControllerRegistrationSupported()) {
+            // Controllers never register themselves with this metadata.version.
+            return true;
+        }
+        var registrations = observer.registrationsPublisher().controllers();
+        return controllers.entrySet().stream().allMatch(entry -> {
+            // Compare the incarnation id to ignore registrations left by previous incarnations.
+            var registration = registrations.get(entry.getKey());
+            return registration != null &&
+                registration.incarnationId().equals(entry.getValue().incarnationId());
+        });
     }
 
     public Admin admin() {
@@ -915,13 +938,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
             }
             waitForAllFutures(futureEntries);
             futureEntries.clear();
-            if (deleteOnClose) {
-                Utils.delete(baseDirectory);
-                if (jaasFile.isPresent()) {
-                    Utils.delete(jaasFile.get());
-                }
-                sslManager.close();
-            }
+            cleanup.close();
         } catch (Exception e) {
             for (Entry<String, Future<?>> entry : futureEntries) {
                 entry.getValue().cancel(true);

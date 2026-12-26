@@ -29,10 +29,12 @@ import org.apache.kafka.server.metrics.KafkaMetricsGroup;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -182,13 +184,18 @@ public class FetchSession {
         List<TopicIdPartition> updated = new ArrayList<>();
         List<TopicIdPartition> removed = new ArrayList<>();
         List<TopicIdPartition> notAdded = new ArrayList<>();
+        Set<TopicIdPartition> fetchedAndForgotten = new HashSet<>();
 
         toForget.forEach(p -> {
-            if (!fetchData.containsKey(p) && partitionMap.remove(new CachedPartition(p)))
+            if (partitionMap.remove(new CachedPartition(p)))
                 removed.add(p);
+            if (fetchData.containsKey(p))
+                fetchedAndForgotten.add(p);
         });
 
         fetchData.forEach((topicPart, reqData) -> {
+            if (fetchedAndForgotten.contains(topicPart))
+                return;
             CachedPartition cachedPartitionKey = new CachedPartition(topicPart, reqData);
             CachedPartition cachedPart = partitionMap.find(cachedPartitionKey);
             if (cachedPart != null) {
@@ -200,11 +207,6 @@ public class FetchSession {
             } else {
                 notAdded.add(topicPart);
             }
-        });
-
-        toForget.forEach(p -> {
-            if (fetchData.containsKey(p) && partitionMap.remove(new CachedPartition(p)))
-                removed.add(p);
         });
 
         return List.of(added, updated, removed, notAdded);

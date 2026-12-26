@@ -28,17 +28,20 @@
   //
   // Version 5 adds support for new error code TRANSACTION_ABORTABLE (KIP-890).
   // Versions 3 and below will be exclusively used by clients and versions 4 and above will be used by brokers.
-  "latestVersionUnstable": false,
-  "validVersions": "0-5",
+  //
+  // Version 6 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-6",
   "flexibleVersions": "3+",
   "headerVersions": {
     "0-2": "1",
-    "3+": "2"
+    "3-5": "2",
+    "6+": "3"
   },
   "fields": [
     { "name": "Transactions", "type": "[]AddPartitionsToTxnTransaction", "versions":  "4+",
       "about": "List of transactions to add partitions to.", "fields": [
-      { "name": "TransactionalId", "type": "string", "versions": "4+", "mapKey": true, "entityType": "transactionalId",
+      { "name": "TransactionalId", "type": "string", "versions": "4+", "entityType": "transactionalId",
         "about": "The transactional id corresponding to the transaction." },
       { "name": "ProducerId", "type": "int64", "versions": "4+", "entityType": "producerId",
         "about": "Current producer id in use by the transactional id." },
@@ -60,7 +63,7 @@
   ],
   "commonStructs": [
     { "name": "AddPartitionsToTxnTopic", "versions": "0+", "fields": [
-      { "name": "Name", "type": "string", "versions": "0+", "mapKey": true, "entityType": "topicName",
+      { "name": "Name", "type": "string", "versions": "0+", "entityType": "topicName",
         "about": "The name of the topic." },
       { "name": "Partitions", "type": "[]int32", "versions": "0+",
         "about": "The partition indexes to add to the transaction." }
