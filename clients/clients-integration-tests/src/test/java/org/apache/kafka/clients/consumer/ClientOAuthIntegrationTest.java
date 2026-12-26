@@ -33,6 +33,8 @@ import org.apache.kafka.common.security.oauthbearer.OAuthBearerLoginCallbackHand
 import org.apache.kafka.common.security.oauthbearer.OAuthBearerLoginModule;
 import org.apache.kafka.common.security.oauthbearer.OAuthBearerValidatorCallbackHandler;
 import org.apache.kafka.common.test.ClusterInstance;
+import org.apache.kafka.common.test.api.AfterClusterStop;
+import org.apache.kafka.common.test.api.BeforeClusterStart;
 import org.apache.kafka.common.test.api.ClusterConfig;
 import org.apache.kafka.common.test.api.ClusterTemplate;
 import org.apache.kafka.common.test.api.ClusterTestDefaults;
@@ -42,10 +44,6 @@ import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
 import org.apache.kafka.test.TestUtils;
 
 import com.nimbusds.jose.jwk.RSAKey;
-
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeAll;
 
 import java.io.File;
 import java.nio.ByteBuffer;
@@ -81,14 +79,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 public class ClientOAuthIntegrationTest {
 
     private static final String ISSUER_ID = "default";
+    private static final String LISTENER_PREFIX = "listener.name.external.oauthbearer.";
 
-    private static MockOAuth2Server mockOAuthServer;
-    private static PrivateKey privateKey;
-    private static String tokenEndpointUrl;
-    private static String jwksUrl;
+    private MockOAuth2Server mockOAuthServer;
+    private PrivateKey privateKey;
+    private String tokenEndpointUrl;
 
-    @BeforeAll
-    public static void startOAuthServer() throws Exception {
+    @BeforeClusterStart
+    Map<String, String> startOAuthServer() throws Exception {
         // Step 1: Generate the key pair dynamically.
         var keyGen = KeyPairGenerator.getInstance("RSA");
         keyGen.initialize(2048);
@@ -110,23 +108,35 @@ public class ClientOAuthIntegrationTest {
         mockOAuthServer.start();
 
         tokenEndpointUrl = mockOAuthServer.tokenEndpointUrl(ISSUER_ID).url().toString();
-        jwksUrl = mockOAuthServer.jwksUrl(ISSUER_ID).url().toString();
+        var jwksUrl = mockOAuthServer.jwksUrl(ISSUER_ID).url().toString();
 
         System.setProperty(BrokerSecurityConfigs.ALLOWED_SASL_OAUTHBEARER_URLS_CONFIG, tokenEndpointUrl + "," + jwksUrl);
+
+        return Map.of(
+            LISTENER_PREFIX + SaslConfigs.SASL_OAUTHBEARER_EXPECTED_ISSUER, mockOAuthServer.issuerUrl(ISSUER_ID).toString(),
+            LISTENER_PREFIX + SaslConfigs.SASL_OAUTHBEARER_JWKS_ENDPOINT_URL, jwksUrl
+        );
     }
 
-    @AfterAll
-    public static void stopOAuthServer() {
+    @AfterClusterStop
+    void stopOAuthServer() throws InterruptedException {
         if (mockOAuthServer != null) {
             mockOAuthServer.shutdown();
         }
         System.clearProperty(BrokerSecurityConfigs.ALLOWED_SASL_OAUTHBEARER_FILES_CONFIG);
         System.clearProperty(BrokerSecurityConfigs.ALLOWED_SASL_OAUTHBEARER_URLS_CONFIG);
+        // The cluster test fails if a thread started by the test is still alive, so wait for the threads of the mock
+        // server and for the keep-alive thread of the JDK HTTP client which the OAuth callback handlers use.
+        // TODO: remove this wait once KAFKA-21902 adds a grace period to the thread leak detection
+        TestUtils.waitForCondition(() -> oauthThreads().isEmpty(),
+            () -> "The threads of the OAuth server and its HTTP connections should end, but these are alive: " + oauthThreads());
     }
 
-    @AfterEach
-    public void clearFileProperty() {
-        System.clearProperty(BrokerSecurityConfigs.ALLOWED_SASL_OAUTHBEARER_FILES_CONFIG);
+    private static List<String> oauthThreads() {
+        return Thread.getAllStackTraces().keySet().stream()
+            .map(Thread::getName)
+            .filter(name -> name.startsWith("MockWebServer") || name.equals("Keep-Alive-Timer"))
+            .toList();
     }
 
     private static List<ClusterConfig> clusterConfigs() {
@@ -152,14 +162,11 @@ public class ClientOAuthIntegrationTest {
             "User:plain-admin;User:test-client;User:jdoe;User:kafka-client-test-sub;User:kafka-e2e-test;User:kafka-admin-test"
         );
 
-        var listenerPrefix = "listener.name.external.oauthbearer.";
-        serverProperties.put(listenerPrefix + SaslConfigs.SASL_JAAS_CONFIG,
+        serverProperties.put(LISTENER_PREFIX + SaslConfigs.SASL_JAAS_CONFIG,
             OAuthBearerLoginModule.class.getName() + " required " + brokerJaasOptions + ";");
-        serverProperties.put(listenerPrefix + SaslConfigs.SASL_OAUTHBEARER_EXPECTED_AUDIENCE, ISSUER_ID);
-        serverProperties.put(listenerPrefix + SaslConfigs.SASL_OAUTHBEARER_EXPECTED_ISSUER, mockOAuthServer.issuerUrl(ISSUER_ID).toString());
-        serverProperties.put(listenerPrefix + SaslConfigs.SASL_OAUTHBEARER_JWKS_ENDPOINT_URL, jwksUrl);
+        serverProperties.put(LISTENER_PREFIX + SaslConfigs.SASL_OAUTHBEARER_EXPECTED_AUDIENCE, ISSUER_ID);
         serverProperties.put(
-            listenerPrefix + BrokerSecurityConfigs.SASL_SERVER_CALLBACK_HANDLER_CLASS_CONFIG,
+            LISTENER_PREFIX + BrokerSecurityConfigs.SASL_SERVER_CALLBACK_HANDLER_CLASS_CONFIG,
             OAuthBearerValidatorCallbackHandler.class.getName()
         );
 
