@@ -103,7 +103,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
@@ -412,7 +411,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         RemoteStorageManager plugin = rsm instanceof ClassLoaderAwareRemoteStorageManager rsmWrapper ?
                 rsmWrapper.delegate() : rsm;
 
-        return Plugin.wrapInstance(rsm, metrics, () -> pluginTags(RemoteLogManagerConfig.REMOTE_STORAGE_MANAGER_CLASS_NAME_PROP, plugin));
+        return Plugin.wrapInstance(rsm, metrics, RemoteLogManagerConfig.REMOTE_STORAGE_MANAGER_CLASS_NAME_PROP, plugin.getClass());
     }
 
     RemoteLogMetadataManager createRemoteLogMetadataManager() {
@@ -447,14 +446,7 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         RemoteLogMetadataManager plugin = rlmm instanceof ClassLoaderAwareRemoteLogMetadataManager rlmmWrapper ?
                 rlmmWrapper.delegate() : rlmm;
 
-        return Plugin.wrapInstance(rlmm, metrics, () -> pluginTags(RemoteLogManagerConfig.REMOTE_LOG_METADATA_MANAGER_CLASS_NAME_PROP, plugin));
-    }
-
-    private static Map<String, String> pluginTags(String configName, Object plugin) {
-        Map<String, String> tags = new LinkedHashMap<>();
-        tags.put("config", configName);
-        tags.put("class", plugin.getClass().getSimpleName());
-        return tags;
+        return Plugin.wrapInstance(rlmm, metrics, RemoteLogManagerConfig.REMOTE_LOG_METADATA_MANAGER_CLASS_NAME_PROP, plugin.getClass());
     }
 
     public RemoteLogMetadataManager remoteLogMetadataManager() {
