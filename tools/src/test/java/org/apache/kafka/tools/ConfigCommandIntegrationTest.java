@@ -678,6 +678,17 @@ public class ConfigCommandIntegrationTest {
         }
     }
 
+    @ClusterTest(types = {Type.KRAFT}, controllers = 3)
+    public void testDescribeControllerConfigs() {
+        String output = captureStandardOut(run(Stream.of(
+            "--bootstrap-controller", cluster.bootstrapControllers(),
+            "--entity-type", "brokers", "--describe", "--all")));
+        for (int id : cluster.controllerIds()) {
+            assertTrue(output.contains("All configs for controller " + id + " are:"));
+            assertTrue(output.contains("node.id=" + id + " "));
+        }
+    }
+
     @ClusterTest
     public void testDeleteNonExistentConfigIsIdempotentWithBootstrapController() throws Exception {
         String topicName = "test-delete-nonexistent-topic";
