@@ -26,7 +26,9 @@ import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Metric;
 import org.apache.kafka.common.MetricName;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.StaleMemberEpochException;
 import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.errors.UnknownMemberIdException;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.metrics.JmxReporter;
 import org.apache.kafka.common.metrics.KafkaMetric;
@@ -2683,6 +2685,38 @@ public class StreamTaskTest {
         task.transitionTo(RESTORING);
 
         assertThrows(StreamsException.class, () -> task.completeRestoration(noOpResetter -> { }));
+    }
+
+    @Test
+    public void shouldThrowTaskMigratedExceptionWhenFetchCommittedFailsWithUnknownMemberId() {
+        shouldThrowTaskMigratedExceptionWhenFetchCommittedFailsWith(new UnknownMemberIdException("fenced"));
+    }
+
+    @Test
+    public void shouldThrowTaskMigratedExceptionWhenFetchCommittedFailsWithStaleMemberEpoch() {
+        shouldThrowTaskMigratedExceptionWhenFetchCommittedFailsWith(new StaleMemberEpochException("stale epoch"));
+    }
+
+    private void shouldThrowTaskMigratedExceptionWhenFetchCommittedFailsWith(final KafkaException error) {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        final Consumer<byte[], byte[]> consumer = new MockConsumer<>(AutoOffsetResetStrategy.EARLIEST.name()) {
+            @Override
+            public Map<TopicPartition, OffsetAndMetadata> committed(final Set<TopicPartition> partitions) {
+                throw error;
+            }
+        };
+
+        task = createOptimizedStatefulTask(createConfig("100"), consumer);
+
+        task.transitionTo(RESTORING);
+
+        // the member left the group or was fenced, so the thread should give up its tasks and rejoin
+        final TaskMigratedException thrown = assertThrows(
+            TaskMigratedException.class,
+            () -> task.completeRestoration(noOpResetter -> { })
+        );
+        assertEquals(error, thrown.getCause());
     }
 
     @Test

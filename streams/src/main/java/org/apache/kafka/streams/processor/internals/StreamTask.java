@@ -22,7 +22,9 @@ import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.StaleMemberEpochException;
 import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.errors.UnknownMemberIdException;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.metrics.Sensor;
 import org.apache.kafka.common.utils.Time;
@@ -299,6 +301,7 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
 
     /**
      * @throws TimeoutException if fetching committed offsets timed out
+     * @throws TaskMigratedException if fetching committed offsets failed because the member was removed or fenced
      */
     @Override
     public void completeRestoration(final java.util.function.Consumer<Set<TopicPartition>> offsetResetter) {
@@ -1123,6 +1126,13 @@ public class StreamTask extends AbstractTask implements ProcessorNodePunctuator,
 
             // re-throw to trigger `task.timeout.ms`
             throw timeoutException;
+        } catch (final UnknownMemberIdException | StaleMemberEpochException e) {
+            // With the streams protocol the offset fetch carries the member id and epoch. If the member was
+            // removed or fenced in the meantime, the thread should give up its tasks and rejoin, not die.
+            throw new TaskMigratedException(
+                String.format("task [%s] Failed to initialize offsets for %s because the member is no longer in the group", id, inputPartitions()),
+                e
+            );
         } catch (final KafkaException e) {
             throw new StreamsException(String.format("task [%s] Failed to initialize offsets for %s", id, inputPartitions()), e);
         }
