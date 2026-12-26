@@ -300,7 +300,8 @@ public class RetryWithToleranceOperator<T> implements AutoCloseable {
         int numRetry = attempt - 1;
         long delay = RETRIES_DELAY_MIN_MS << numRetry;
         if (delay > errorMaxDelayInMillis) {
-            delay = ThreadLocalRandom.current().nextLong(errorMaxDelayInMillis);
+            // nextLong needs a positive bound; a max delay of 0 or less means no delay
+            delay = errorMaxDelayInMillis > 0 ? ThreadLocalRandom.current().nextLong(errorMaxDelayInMillis) : 0;
         }
         long currentTime = time.milliseconds();
         if (delay + currentTime > deadline) {
