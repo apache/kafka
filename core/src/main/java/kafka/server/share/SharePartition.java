@@ -3530,6 +3530,66 @@ public class SharePartition implements AutoCloseable {
     }
 
     /**
+     * Load seen by this leader, used by the adaptive share assignor.
+     *
+     * @param available        AVAILABLE records in the in-flight window.
+     * @param acquired         ACQUIRED records in the in-flight window.
+     * @param holders          Distinct members holding acquired records.
+     * @param inFlight         The in-flight window span.
+     * @param maxInFlight      The in-flight window limit.
+     * @param nextUnreadOffset The first offset that was never acquired.
+     */
+    public record LoadSnapshot(long available, long acquired, int holders, int inFlight, int maxInFlight, long nextUnreadOffset) {
+    }
+
+    /**
+     * @return the current load, or null when the share partition is not active.
+     */
+    public LoadSnapshot loadSnapshot() {
+        if (stateNotActive()) {
+            return null;
+        }
+        int maxInFlight = maxInFlightRecords();
+        lock.readLock().lock();
+        try {
+            if (cachedState.isEmpty() || startOffset > cachedState.lastEntry().getValue().lastOffset()) {
+                return new LoadSnapshot(0, 0, 0, 0, maxInFlight, endOffset);
+            }
+            long available = 0;
+            long acquired = 0;
+            Set<String> holders = new HashSet<>();
+            for (InFlightBatch batch : cachedState.values()) {
+                if (batch.lastOffset() < startOffset) {
+                    continue;
+                }
+                NavigableMap<Long, InFlightState> offsetState = batch.offsetState();
+                if (offsetState == null) {
+                    RecordState state = batch.batchState();
+                    long records = batch.lastOffset() - Math.max(batch.firstOffset(), startOffset) + 1;
+                    if (state == RecordState.AVAILABLE && !batch.batchHasOngoingStateTransition()) {
+                        available += records;
+                    } else if (state == RecordState.ACQUIRED) {
+                        acquired += records;
+                        holders.add(batch.batchMemberId());
+                    }
+                } else {
+                    for (InFlightState inFlightState : offsetState.tailMap(startOffset, true).values()) {
+                        if (inFlightState.state() == RecordState.AVAILABLE && !inFlightState.hasOngoingStateTransition()) {
+                            available++;
+                        } else if (inFlightState.state() == RecordState.ACQUIRED) {
+                            acquired++;
+                            holders.add(inFlightState.memberId());
+                        }
+                    }
+                }
+            }
+            return new LoadSnapshot(available, acquired, holders.size(), (int) (endOffset - startOffset + 1), maxInFlight, endOffset + 1);
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /**
      * The GapWindow class is used to record the gap start and end offset of the probable gaps
      * of available records which are neither known to Persister nor to SharePartition. Share Partition
      * will use this information to determine the next fetch offset and should try to fetch the records
