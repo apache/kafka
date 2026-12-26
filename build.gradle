@@ -2197,7 +2197,7 @@ project(':clients') {
     args = [ "-p", "org.apache.kafka.common.message",
              "-o", "${projectDir}/build/generated/main/java/org/apache/kafka/common/message",
              "-i", "src/main/resources/common/message",
-             "-t", "ApiMessageTypeGenerator",
+             "-t", "ApiMessageTypeGenerator", "GeneratedRequestConvertToJsonGenerator",
              "-m", "MessageDataGenerator", "JsonConverterGenerator"
            ]
     inputs.dir("src/main/resources/common/message")

@@ -78,11 +78,11 @@ public class ForwardingManagerImpl implements ForwardingManager {
                 if (clientResponse.versionMismatch() != null) {
                     LOG.debug("Returning `UNKNOWN_SERVER_ERROR` in response to {} due to unexpected version error",
                             originalRequest, clientResponse.versionMismatch());
-                    responseCallback.accept(Optional.of(requestBody.getErrorResponse(Errors.UNKNOWN_SERVER_ERROR.exception())));
+                    complete(responseCallback, originalRequest, errorResponse(requestBody, Errors.UNKNOWN_SERVER_ERROR.exception()));
                 } else if (clientResponse.authenticationException() != null) {
                     LOG.debug("Returning `UNKNOWN_SERVER_ERROR` in response to {} due to authentication error",
                             originalRequest, clientResponse.authenticationException());
-                    responseCallback.accept(Optional.of(requestBody.getErrorResponse(Errors.UNKNOWN_SERVER_ERROR.exception())));
+                    complete(responseCallback, originalRequest, errorResponse(requestBody, Errors.UNKNOWN_SERVER_ERROR.exception()));
                 } else {
                     EnvelopeResponse envelopeResponse = (EnvelopeResponse) clientResponse.responseBody();
                     Errors envelopeError = envelopeResponse.error();
@@ -92,22 +92,22 @@ public class ForwardingManagerImpl implements ForwardingManager {
                     // should close the connection with the client and let it reinitialize the connection and refresh
                     // the controller API versions.
                     if (envelopeError == Errors.UNSUPPORTED_VERSION) {
-                        responseCallback.accept(Optional.empty());
+                        complete(responseCallback, originalRequest, Optional.empty());
                     } else {
-                        AbstractResponse response;
+                        Optional<AbstractResponse> response;
                         if (envelopeError != Errors.NONE) {
                             // A general envelope error indicates broker misconfiguration (e.g. the principal serde
-                            // might not be defined on the receiving broker). In this case, we do not return
-                            // the error directly to the client since it would not be expected. Instead, we
-                            // return `UNKNOWN_SERVER_ERROR` so that the user knows that there is a problem
-                            // on the broker.
+                            // might not be defined on the receiving broker), or that the controller could not
+                            // build the response. In this case, we do not return the error directly to the client
+                            // since it would not be expected. Instead, we return `UNKNOWN_SERVER_ERROR` so that the
+                            // user knows that there is a problem on the broker.
                             LOG.debug("Forwarded request {} failed with an error in the envelope response {}",
                                     originalRequest, envelopeError);
-                            response = requestBody.getErrorResponse(Errors.UNKNOWN_SERVER_ERROR.exception());
+                            response = errorResponse(requestBody, Errors.UNKNOWN_SERVER_ERROR.exception());
                         } else {
                             response = parseResponse(envelopeResponse.responseData(), requestBody, originalRequest.context().header);
                         }
-                        responseCallback.accept(Optional.of(response));
+                        complete(responseCallback, originalRequest, response);
                     }
                 }
             }
@@ -117,8 +117,7 @@ public class ForwardingManagerImpl implements ForwardingManager {
                 LOG.debug("Forwarding of the request {} failed due to timeout exception", originalRequest);
                 forwardingManagerMetrics.decrementQueueLength();
                 forwardingManagerMetrics.queueTimeMsHist().record(channelManager.getTimeoutMs());
-                AbstractResponse response = requestBody.getErrorResponse(new TimeoutException());
-                responseCallback.accept(Optional.of(response));
+                complete(responseCallback, originalRequest, errorResponse(requestBody, new TimeoutException()));
             }
         }
 
@@ -136,12 +135,30 @@ public class ForwardingManagerImpl implements ForwardingManager {
         return channelManager.controllerApiVersions();
     }
 
-    private static AbstractResponse parseResponse(ByteBuffer buffer, AbstractRequest request, RequestHeader header) {
+    private static Optional<AbstractResponse> parseResponse(ByteBuffer buffer, AbstractRequest request, RequestHeader header) {
         try {
-            return AbstractResponse.parseResponse(buffer, header);
+            return Optional.of(AbstractResponse.parseResponse(buffer, header));
         } catch (Exception e) {
             LOG.error("Failed to parse response from envelope for request with header {}", header, e);
-            return request.getErrorResponse(Errors.UNKNOWN_SERVER_ERROR.exception());
+            return errorResponse(request, Errors.UNKNOWN_SERVER_ERROR.exception());
+        }
+    }
+
+    private static void complete(Consumer<Optional<AbstractResponse>> responseCallback, Request originalRequest,
+                                 Optional<AbstractResponse> response) {
+        try {
+            responseCallback.accept(response);
+        } catch (Exception e) {
+            LOG.error("Failed to complete the forwarded request with header {}", originalRequest.context().header, e);
+        }
+    }
+
+    private static Optional<AbstractResponse> errorResponse(AbstractRequest request, Throwable error) {
+        try {
+            return Optional.of(request.getErrorResponse(error));
+        } catch (Exception e) {
+            LOG.warn("Failed to build the error response for {}", request.apiKey(), e);
+            return Optional.empty();
         }
     }
 }

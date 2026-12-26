@@ -35,6 +35,7 @@ import org.apache.kafka.common.requests.RequestHeader;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.common.security.auth.KafkaPrincipalSerde;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
+import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.SecurityUtils;
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
@@ -48,6 +49,7 @@ import org.apache.kafka.server.config.ServerConfigs;
 import org.apache.kafka.server.config.ServerLogConfigs;
 import org.apache.kafka.server.util.MockTime;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -62,7 +64,9 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.apache.kafka.common.internals.Topic.GROUP_METADATA_TOPIC_NAME;
 import static org.apache.kafka.common.internals.Topic.SHARE_GROUP_STATE_TOPIC_NAME;
@@ -755,6 +759,88 @@ public class DefaultAutoTopicCreationManagerTest {
         // Verify still only one request was sent (concurrent request blocked)
         assertEquals(1, topicCreator.withPrincipalCallCount(),
                 "Should have called createTopicWithPrincipal once");
+    }
+
+    @Test
+    public void testTopicsAreNotInflightAfterRequestCannotBeBuilt() {
+        autoTopicCreationManager = new DefaultAutoTopicCreationManager(
+                config,
+                Map::of,
+                Map::of,
+                Map::of,
+                topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
+                mockTime,
+                testCacheCapacity);
+
+        var topicNames = topicNamesWithSameHashCode();
+        topicNames.add("topic");
+        autoTopicCreationManager.createTopics(topicNames, null);
+        assertEquals(0, topicCreator.withoutPrincipalCallCount());
+
+        autoTopicCreationManager.createTopics(Set.of("topic"), null);
+        assertEquals(1, topicCreator.withoutPrincipalCallCount());
+    }
+
+    @Test
+    public void testOnlySentRequestsAreLoggedAsSent() {
+        autoTopicCreationManager = new DefaultAutoTopicCreationManager(
+                config,
+                Map::of,
+                Map::of,
+                Map::of,
+                topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
+                mockTime,
+                testCacheCapacity);
+
+        try (var appender = LogCaptureAppender.createAndRegister(DefaultAutoTopicCreationManager.class)) {
+            appender.setClassLogger(DefaultAutoTopicCreationManager.class, Level.INFO);
+
+            autoTopicCreationManager.createTopics(topicNamesWithSameHashCode(), null);
+            assertEquals(List.of(), appender.getMessages(Level.INFO));
+            assertEquals(List.of("Auto topic creation failed for 1024 topics with invalid request exception: " +
+                    "Unable to add a new element: the probe sequence exceeded 1000 slots."), appender.getMessages(Level.WARN));
+
+            autoTopicCreationManager.createTopics(Set.of("topic"), null);
+            assertEquals(List.of("Sent auto-creation request for [topic] to the active controller."), appender.getMessages(Level.INFO));
+        }
+    }
+
+    @Test
+    public void testStreamsInternalTopicsAreNotInflightAfterRequestCannotBeBuilt() throws UnknownHostException {
+        var topicNames = topicNamesWithSameHashCode();
+        topicNames.add("stream-topic");
+        autoTopicCreationManager = new DefaultAutoTopicCreationManager(
+                config,
+                Map::of,
+                Map::of,
+                Map::of,
+                topicCreator,
+                () -> LATEST_REQUEST_HEADER_VERSION,
+                mockTime,
+                topicNames.size());
+        var requestContext = initializeRequestContextWithUserPrincipal();
+        long timeoutMs = 5000L;
+
+        var topics = topicNames.stream().collect(Collectors.toMap(name -> name, name -> new CreatableTopic().setName(name)));
+        autoTopicCreationManager.createStreamsInternalTopics(topics, requestContext, timeoutMs);
+        assertEquals(0, topicCreator.withPrincipalCallCount());
+        assertEquals(topicNames,
+                autoTopicCreationManager.getStreamsInternalTopicCreationErrors(topicNames, mockTime.milliseconds()).keySet());
+
+        mockTime.sleep(timeoutMs + 1);
+        autoTopicCreationManager.createStreamsInternalTopics(
+                Map.of("stream-topic", new CreatableTopic().setName("stream-topic")), requestContext, timeoutMs);
+        assertEquals(1, topicCreator.withPrincipalCallCount());
+    }
+
+    private static Set<String> topicNamesWithSameHashCode() {
+        List<String> names = List.of("");
+        while (names.size() < 1024) {
+            names = names.stream().flatMap(name -> Stream.of(name + "Aa", name + "BB")).toList();
+        }
+        return new HashSet<>(names);
     }
 
     @Test
