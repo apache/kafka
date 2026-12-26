@@ -143,7 +143,6 @@ import static org.apache.kafka.server.log.remote.storage.RemoteStorageMetrics.RE
 import static org.apache.kafka.server.util.ServerTestUtils.clearYammerMetrics;
 import static org.apache.kafka.server.util.ServerTestUtils.yammerMetricValue;
 import static org.apache.kafka.test.TestUtils.tempFile;
-import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -4523,11 +4522,20 @@ public class RemoteLogManagerTest {
                 brokerTopicStats,
                 metrics,
                 endPoint)) {
-            assertInstanceOf(MonitorableNoOpRemoteStorageManager.class, remoteLogManager.storageManager());
-            assertInstanceOf(MonitorableNoOpRemoteLogMetadataManager.class, remoteLogManager.remoteLogMetadataManager());
+            MonitorableNoOpRemoteStorageManager rsm =
+                    assertInstanceOf(MonitorableNoOpRemoteStorageManager.class, remoteLogManager.storageManager());
+            MonitorableNoOpRemoteLogMetadataManager rlmm =
+                    assertInstanceOf(MonitorableNoOpRemoteLogMetadataManager.class, remoteLogManager.remoteLogMetadataManager());
 
-            assertTrue(((MonitorableNoOpRemoteStorageManager) remoteLogManager.storageManager()).pluginMetrics);
-            assertTrue(((MonitorableNoOpRemoteLogMetadataManager) remoteLogManager.remoteLogMetadataManager()).pluginMetrics);
+            assertTrue(rsm.pluginMetrics);
+            assertTrue(rlmm.pluginMetrics);
+
+            assertEquals(Map.of(
+                    "config", RemoteLogManagerConfig.REMOTE_STORAGE_MANAGER_CLASS_NAME_PROP,
+                    "class", MonitorableNoOpRemoteStorageManager.class.getSimpleName()), rsm.tags);
+            assertEquals(Map.of(
+                    "config", RemoteLogManagerConfig.REMOTE_LOG_METADATA_MANAGER_CLASS_NAME_PROP,
+                    "class", MonitorableNoOpRemoteLogMetadataManager.class.getSimpleName()), rlmm.tags);
         }
     }
 
@@ -4564,9 +4572,8 @@ public class RemoteLogManagerTest {
             MonitorableNoOpRemoteLogMetadataManager rlmm =
                     assertInstanceOf(MonitorableNoOpRemoteLogMetadataManager.class, rlmmWrapper.delegate());
 
-            assertAll(
-                    () -> assertTrue(rsm.pluginMetrics, "RemoteStorageManager did not receive PluginMetrics"),
-                    () -> assertTrue(rlmm.pluginMetrics, "RemoteLogMetadataManager did not receive PluginMetrics"));
+            assertTrue(rsm.pluginMetrics, "RemoteStorageManager did not receive PluginMetrics");
+            assertTrue(rlmm.pluginMetrics, "RemoteLogMetadataManager did not receive PluginMetrics");
 
             assertEquals(Map.of(
                     "config", RemoteLogManagerConfig.REMOTE_STORAGE_MANAGER_CLASS_NAME_PROP,
