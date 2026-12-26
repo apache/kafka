@@ -121,8 +121,10 @@ class DefaultMessageFormatter implements MessageFormatter {
     }
 
     private byte[] deserialize(ConsumerRecord<byte[], byte[]> consumerRecord, Optional<Deserializer<?>> deserializer, byte[] sourceBytes, String topic) {
-        byte[] nonNullBytes = sourceBytes != null ? sourceBytes : nullLiteral;
-        return deserializer.map(value -> utfBytes(value.deserialize(topic, consumerRecord.headers(), nonNullBytes).toString())).orElse(nonNullBytes);
+        if (sourceBytes == null) {
+            return nullLiteral;
+        }
+        return deserializer.map(value -> utfBytes(value.deserialize(topic, consumerRecord.headers(), sourceBytes).toString())).orElse(sourceBytes);
     }
 
     @Override
