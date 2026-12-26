@@ -45,44 +45,49 @@ class TransactionMarkerRequestCompletionHandler(brokerId: Int,
         val transactionalId = pendingCompleteTxn.transactionalId
         val txnMarker = pendingCompleteTxnAndMarker.txnMarkerEntry
 
-        txnStateManager.getTransactionState(transactionalId) match {
+        try {
+          txnStateManager.getTransactionState(transactionalId) match {
 
-          case Left(Errors.NOT_COORDINATOR) =>
-            info(s"I am no longer the coordinator for $transactionalId; cancel sending transaction markers $txnMarker to the brokers")
-
-            txnMarkerChannelManager.removeMarkersForTxn(pendingCompleteTxn)
-
-          case Left(Errors.COORDINATOR_LOAD_IN_PROGRESS) =>
-            info(s"I am loading the transaction partition that contains $transactionalId which means the current markers have to be obsoleted; " +
-              s"cancel sending transaction markers $txnMarker to the brokers")
-
-            txnMarkerChannelManager.removeMarkersForTxn(pendingCompleteTxn)
-
-          case Left(unexpectedError) =>
-            throw new IllegalStateException(s"Unhandled error $unexpectedError when fetching current transaction state")
-
-          case Right(None) =>
-            throw new IllegalStateException(s"The coordinator still owns the transaction partition for $transactionalId, but there is " +
-              s"no metadata in the cache; this is not expected")
-
-          case Right(Some(epochAndMetadata)) =>
-            if (epochAndMetadata.coordinatorEpoch != txnMarker.coordinatorEpoch) {
-              // coordinator epoch has changed, just cancel it from the purgatory
-              info(s"Transaction coordinator epoch for $transactionalId has changed from ${txnMarker.coordinatorEpoch} to " +
-                s"${epochAndMetadata.coordinatorEpoch}; cancel sending transaction markers $txnMarker to the brokers")
+            case Left(Errors.NOT_COORDINATOR) =>
+              info(s"I am no longer the coordinator for $transactionalId; cancel sending transaction markers $txnMarker to the brokers")
 
               txnMarkerChannelManager.removeMarkersForTxn(pendingCompleteTxn)
-            } else {
-              // re-enqueue the markers with possibly new destination brokers
-              trace(s"Re-enqueuing ${txnMarker.transactionResult} transaction markers for transactional id $transactionalId " +
-                s"under coordinator epoch ${txnMarker.coordinatorEpoch}")
 
-              txnMarkerChannelManager.addTxnMarkersToBrokerQueue(txnMarker.producerId,
-                txnMarker.producerEpoch,
-                txnMarker.transactionResult,
-                pendingCompleteTxn,
-                txnMarker.partitions.asScala.toSet)
-            }
+            case Left(Errors.COORDINATOR_LOAD_IN_PROGRESS) =>
+              info(s"I am loading the transaction partition that contains $transactionalId which means the current markers have to be obsoleted; " +
+                s"cancel sending transaction markers $txnMarker to the brokers")
+
+              txnMarkerChannelManager.removeMarkersForTxn(pendingCompleteTxn)
+
+            case Left(unexpectedError) =>
+              throw new IllegalStateException(s"Unhandled error $unexpectedError when fetching current transaction state")
+
+            case Right(None) =>
+              info(s"No metadata in the cache for $transactionalId; cancel sending transaction markers $txnMarker")
+              txnMarkerChannelManager.removeMarkersForTxn(pendingCompleteTxn)
+
+            case Right(Some(epochAndMetadata)) =>
+              if (epochAndMetadata.coordinatorEpoch != txnMarker.coordinatorEpoch) {
+                // coordinator epoch has changed, just cancel it from the purgatory
+                info(s"Transaction coordinator epoch for $transactionalId has changed from ${txnMarker.coordinatorEpoch} to " +
+                  s"${epochAndMetadata.coordinatorEpoch}; cancel sending transaction markers $txnMarker to the brokers")
+
+                txnMarkerChannelManager.removeMarkersForTxn(pendingCompleteTxn)
+              } else {
+                // re-enqueue the markers with possibly new destination brokers
+                trace(s"Re-enqueuing ${txnMarker.transactionResult} transaction markers for transactional id $transactionalId " +
+                  s"under coordinator epoch ${txnMarker.coordinatorEpoch}")
+
+                txnMarkerChannelManager.addTxnMarkersToBrokerQueue(txnMarker.producerId,
+                  txnMarker.producerEpoch,
+                  txnMarker.transactionResult,
+                  pendingCompleteTxn,
+                  txnMarker.partitions.asScala.toSet)
+              }
+          }
+        } catch {
+          case e: Exception =>
+            error(s"Failed to handle disconnect for transactional id $transactionalId and marker $txnMarker", e)
         }
       }
     } else {
