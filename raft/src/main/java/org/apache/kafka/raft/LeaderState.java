@@ -82,6 +82,7 @@ public final class LeaderState<T> implements EpochState {
     private final BatchAccumulator<T> accumulator;
     // The set includes all the followers voters that FETCH or FETCH_SNAPSHOT during the current checkQuorumTimer interval.
     private final Set<Integer> fetchedVoters = new HashSet<>();
+    private final int fetchTimeoutMs;
     private final Timer checkQuorumTimer;
     private final int checkQuorumTimeoutMs;
     private final Timer beginQuorumEpochTimer;
@@ -149,6 +150,7 @@ public final class LeaderState<T> implements EpochState {
         this.grantingVoters = Set.copyOf(grantingVoters);
         this.log = logContext.logger(LeaderState.class);
         this.accumulator = Objects.requireNonNull(accumulator, "accumulator must be non-null");
+        this.fetchTimeoutMs = fetchTimeoutMs;
         // use the 1.5x of fetch timeout to tolerate some network transition time or other IO time.
         this.checkQuorumTimeoutMs = (int) (fetchTimeoutMs * CHECK_QUORUM_TIMEOUT_FACTOR);
         this.checkQuorumTimer = time.timer(checkQuorumTimeoutMs);
@@ -640,6 +642,24 @@ public final class LeaderState<T> implements EpochState {
     Map<ReplicaKey, ReplicaState> observerStates(final long currentTimeMs) {
         clearInactiveObservers(currentTimeMs);
         return observerStates;
+    }
+
+    /**
+     * Returns the observers with the given node id that fetched within the fetch timeout, each
+     * mapped to the time in milliseconds since its last fetch.
+     *
+     * @param nodeId the node id of the observers
+     * @param currentTimeMs the current time in milliseconds
+     */
+    public Map<ReplicaKey, Long> recentlyFetchedObservers(int nodeId, long currentTimeMs) {
+        return observerStates(currentTimeMs).entrySet()
+            .stream()
+            .filter(entry -> entry.getKey().id() == nodeId)
+            .filter(entry -> currentTimeMs - entry.getValue().lastFetchTimestamp() < fetchTimeoutMs)
+            .collect(Collectors.toMap(
+                Map.Entry::getKey,
+                entry -> currentTimeMs - entry.getValue().lastFetchTimestamp()
+            ));
     }
 
     public Set<Integer> grantingVoters() {

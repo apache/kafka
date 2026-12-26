@@ -29,6 +29,7 @@ import org.apache.kafka.network.SocketServerConfigs;
 import org.apache.kafka.raft.Endpoints;
 import org.apache.kafka.raft.KRaftConfigs;
 import org.apache.kafka.raft.MetadataLogConfig;
+import org.apache.kafka.raft.NodeEndpointProvider;
 import org.apache.kafka.raft.QuorumConfig;
 import org.apache.kafka.raft.internals.StringSerde;
 import org.apache.kafka.server.config.AbstractKafkaConfig;
@@ -148,6 +149,7 @@ class KafkaRaftManagerTest {
             CompletableFuture.completedFuture(QuorumConfig.parseVoterConnections(quorumConfig.voters())),
             QuorumConfig.parseBootstrapServers(quorumConfig.bootstrapServers()),
             endpoints,
+            NodeEndpointProvider.NOOP,
             mock(FaultHandler.class)
         );
     }

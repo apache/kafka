@@ -46,6 +46,7 @@ import org.apache.kafka.raft.KafkaNetworkChannel;
 import org.apache.kafka.raft.KafkaRaftClient;
 import org.apache.kafka.raft.KafkaRaftClientDriver;
 import org.apache.kafka.raft.MetadataLogConfig;
+import org.apache.kafka.raft.NodeEndpointProvider;
 import org.apache.kafka.raft.QuorumConfig;
 import org.apache.kafka.raft.RaftLog;
 import org.apache.kafka.raft.RaftManager;
@@ -112,6 +113,7 @@ public class KafkaRaftManager<T> implements RaftManager<T> {
         CompletableFuture<Map<Integer, InetSocketAddress>> controllerQuorumVotersFuture,
         Collection<InetSocketAddress> bootstrapServers,
         Endpoints localListeners,
+        NodeEndpointProvider nodeEndpointProvider,
         FaultHandler fatalFaultHandler
     ) throws IOException {
         this.serde = serde;
@@ -151,6 +153,7 @@ public class KafkaRaftManager<T> implements RaftManager<T> {
                 clusterId,
                 bootstrapServers,
                 localListeners,
+                nodeEndpointProvider,
                 Feature.KRAFT_VERSION.supportedVersionRange(config.unstableFeatureVersionsEnabled()),
                 raftConfig
             );
