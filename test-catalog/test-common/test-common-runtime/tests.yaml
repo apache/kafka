@@ -22,6 +22,19 @@ org.apache.kafka.common.test.TestKitNodeTest:
 - testListenerName
 - testMixedSslSecurityProtocolIsNotSupported
 - testSecurityProtocol
+org.apache.kafka.common.test.junit.ClusterLifecycleHooksTest:
+- testAfterClusterStopRethrowsThrowable
+- testAfterClusterStopRunsAllMethodsWhenOneFails
+- testBeforeClusterStartMergesConfigs
+- testBeforeClusterStartRunsSuperclassFirst
+- testRejectArguments
+- testRejectInvalidAfterClusterStopBeforeAnyMethodRuns
+- testRejectNonStringMapReturnType
+- testRejectNonVoidAfterClusterStop
+- testRejectNullConfigs
+- testRejectSameConfigInSameClass
+- testRejectStaticMethod
+- testRejectWrongReturnType
 org.apache.kafka.common.test.junit.ClusterTestAfterEachTest:
 - testDefault
 org.apache.kafka.common.test.junit.ClusterTestBeforeEachTest:
@@ -49,5 +62,9 @@ org.apache.kafka.common.test.junit.ClusterTestExtensionsTest:
 - testSupportedNewGroupProtocols
 org.apache.kafka.common.test.junit.ClusterTestExtensionsUnitTest:
 - testProcessClusterTemplate
+org.apache.kafka.common.test.junit.ClusterTestLifecycleHooksTest:
+- testLifecycleHooksOrder
 org.apache.kafka.common.test.junit.ClusterTestStartFailureTest:
 - testClusterIsClosedWhenStartFails
+org.apache.kafka.common.test.junit.RaftClusterInvocationContextTest:
+- testAfterClusterStopRunsWhenBeforeClusterStartFails
