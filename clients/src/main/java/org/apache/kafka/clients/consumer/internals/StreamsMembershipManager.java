@@ -1048,6 +1048,22 @@ public class StreamsMembershipManager implements RequestManager {
         return unknownSubtopologies;
     }
 
+    private void failOnInconsistentTopicPartitionState(final SortedSet<TopicPartition> ownedActivePartitions,
+                                                       final SortedSet<TopicPartition> ownedPartitionsFromSubscriptionState) {
+        final String errorMessage = String.format(
+            "Member %s of Streams group %s has inconsistent partition ownership. "
+                + "Owned partitions from subscription state: %s. Owned partitions from assigned active tasks: %s. "
+                + "The onTasksAssigned callback may have failed after the assignment was applied to the subscription state.",
+            memberId,
+            groupId,
+            ownedPartitionsFromSubscriptionState,
+            ownedActivePartitions
+        );
+        log.error(errorMessage);
+        backgroundEventHandler.add(new ErrorEvent(new KafkaException(errorMessage)));
+        transitionToFatal();
+    }
+
     private void failOnUnknownSubtopologies(final Set<String> unknownSubtopologies) {
         final String errorMessage = String.format(
             "Member %s of Streams group %s was assigned tasks of subtopologies %s, which are not part of the topology "
@@ -1301,10 +1317,12 @@ public class StreamsMembershipManager implements RequestManager {
         ownedTopicPartitionsFromSubscriptionState.addAll(subscriptionState.assignedPartitions());
 
         if (!previouslyAssignedAssignment.assignedActivePartitions.equals(ownedTopicPartitionsFromSubscriptionState)) {
-            throw new IllegalStateException("Owned partitions from subscription state and owned partitions from " +
-                "assigned active tasks are not equal. " +
-                "Owned partitions from subscription state: " + ownedTopicPartitionsFromSubscriptionState + ", " +
-                "Owned partitions from assigned active tasks: " + previouslyAssignedAssignment.assignedActivePartitions);
+            markReconciliationCompleted();
+            failOnInconsistentTopicPartitionState(
+                previouslyAssignedAssignment.assignedActivePartitions,
+                ownedTopicPartitionsFromSubscriptionState
+            );
+            return;
         }
 
         final CompletableFuture<Void> tasksRevoked = revokeActiveTasks(activeTasksToRevoke);
