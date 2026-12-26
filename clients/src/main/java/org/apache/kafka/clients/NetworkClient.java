@@ -1074,7 +1074,10 @@ public class NetworkClient implements KafkaClient {
         }
 
         cancelInFlightRequests(nodeId, now, responses, timedOut);
-        metadataUpdater.handleServerDisconnect(now, nodeId, Optional.ofNullable(disconnectState.exception()));
+        if (disconnectState.state() == ChannelState.State.EXPIRED)
+            metadataUpdater.handleIdleDisconnect(now, nodeId);
+        else
+            metadataUpdater.handleServerDisconnect(now, nodeId, Optional.ofNullable(disconnectState.exception()));
     }
 
     /**
@@ -1596,6 +1599,13 @@ public class NetworkClient implements KafkaClient {
             maybeFatalException.ifPresent(metadata::fatalError);
 
             // The disconnect may be the result of stale metadata, so request an update
+            metadata.requestUpdate(false);
+        }
+
+        @Override
+        public void handleIdleDisconnect(long now, String nodeId) {
+            // Unlike a server disconnect, this says nothing about the node, so don't count it as a failed update.
+            // Otherwise, closing idle connections one by one could keep delaying an update that is due.
             metadata.requestUpdate(false);
         }
 

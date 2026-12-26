@@ -1147,6 +1147,62 @@ public class NetworkClientTest {
     }
 
     @Test
+    public void testIdleDisconnectDoesNotDelayMetadataUpdate() {
+        long refreshBackoffMs = 50;
+        Metadata metadata = new Metadata(refreshBackoffMs, refreshBackoffMs, 5000, new LogContext(), new ClusterResourceListeners());
+        NetworkClient client = createNetworkClientWithReadyNodes(metadata, 2);
+        Node node = metadata.fetch().nodes().get(0);
+
+        // The idle connection is closed at the end of the poll that waits for the backoff
+        metadata.requestUpdate(true);
+        selector.closeIdleConnection(node.idString());
+        client.poll(refreshBackoffMs, time.milliseconds());
+        selector.clear();
+
+        // The update is still due, so the next poll sends it
+        assertEquals(0, metadata.timeToNextUpdate(time.milliseconds()));
+        client.poll(0, time.milliseconds());
+        assertEquals(ApiKeys.METADATA, parseHeader(selector.completedSendBuffers().get(0).buffer()).apiKey());
+    }
+
+    @Test
+    public void testIdleDisconnectRequestsMetadataUpdate() {
+        Metadata metadata = new Metadata(50, 50, 5000, new LogContext(), new ClusterResourceListeners());
+        NetworkClient client = createNetworkClientWithReadyNodes(metadata, 2);
+        Node node = metadata.fetch().nodes().get(0);
+        assertFalse(metadata.updateRequested());
+
+        selector.closeIdleConnection(node.idString());
+        client.poll(0, time.milliseconds());
+
+        assertTrue(metadata.updateRequested());
+    }
+
+    @Test
+    public void testServerDisconnectDelaysMetadataUpdate() {
+        long refreshBackoffMs = 50;
+        Metadata metadata = new Metadata(refreshBackoffMs, refreshBackoffMs, 5000, new LogContext(), new ClusterResourceListeners());
+        NetworkClient client = createNetworkClientWithReadyNodes(metadata, 2);
+        Node node = metadata.fetch().nodes().get(0);
+
+        // The server disconnects at the end of the poll that waits for the backoff
+        metadata.requestUpdate(true);
+        selector.serverDisconnect(node.idString());
+        client.poll(refreshBackoffMs, time.milliseconds());
+
+        // The disconnect counts as a failed update, so the update backs off again
+        assertEquals(refreshBackoffMs, metadata.timeToNextUpdate(time.milliseconds()));
+    }
+
+    private NetworkClient createNetworkClientWithReadyNodes(Metadata metadata, int numNodes) {
+        MetadataResponse metadataResponse = RequestTestUtils.metadataUpdateWith(numNodes, Collections.emptyMap());
+        metadata.updateWithCurrentRequestVersion(metadataResponse, false, time.milliseconds());
+        NetworkClient client = createNetworkClientWithNoVersionDiscovery(metadata, true);
+        metadata.fetch().nodes().forEach(node -> awaitReady(client, node));
+        return client;
+    }
+
+    @Test
     public void testLeastLoadedNodeConsidersThrottledConnections() {
         client.ready(node, time.milliseconds());
         awaitReady(client, node);
