@@ -29,6 +29,8 @@ import java.util.Optional;
 /**
  * A wrapper class of {@link RemoteStorageManager} that sets the context class loader when calling the respective
  * methods.
+ * <p>
+ * {@link #withPluginMetrics(PluginMetrics)} is a no-op if the wrapped instance does not implement {@link Monitorable}.
  */
 public class ClassLoaderAwareRemoteStorageManager implements RemoteStorageManager, Monitorable {
 

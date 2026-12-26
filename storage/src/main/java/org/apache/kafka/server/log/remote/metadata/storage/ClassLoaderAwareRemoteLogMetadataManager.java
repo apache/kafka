@@ -36,6 +36,8 @@ import java.util.concurrent.CompletableFuture;
 /**
  * A wrapper class of {@link RemoteLogMetadataManager} that sets the context class loader when calling the respective
  * methods.
+ * <p>
+ * {@link #withPluginMetrics(PluginMetrics)} is a no-op if the wrapped instance does not implement {@link Monitorable}.
  */
 public class ClassLoaderAwareRemoteLogMetadataManager implements RemoteLogMetadataManager, Monitorable {
     private final RemoteLogMetadataManager delegate;
