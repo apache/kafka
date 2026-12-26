@@ -24,11 +24,15 @@
   //
   // Version 3 is identical to version 2 but may return a THROTTLING_QUOTA_EXCEEDED error
   // in the response if the partitions creation is throttled (KIP-599).
-  "validVersions": "0-3",
+  //
+  // Version 4 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-4",
   "flexibleVersions": "2+",
   "headerVersions": {
     "0-1": "1",
-    "2+": "2"
+    "2-3": "2",
+    "4+": "3"
   },
   "fields": [
     { "name": "Topics", "type": "[]CreatePartitionsTopic", "versions": "0+",

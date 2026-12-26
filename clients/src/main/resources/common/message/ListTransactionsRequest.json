@@ -21,10 +21,13 @@
   // Version 1: adds DurationFilter to list transactions older than specified duration
 
   // Version 2: adds TransactionalIdPattern to list transactions with the same pattern(KIP-1152)
-  "validVersions": "0-2",
+  // Version 3 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-3",
   "flexibleVersions": "0+",
   "headerVersions": {
-    "0+": "2"
+    "0-2": "2",
+    "3+": "3"
   },
   "fields": [
     { "name": "StateFilters", "type": "[]string", "versions": "0+",

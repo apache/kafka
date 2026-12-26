@@ -42,7 +42,8 @@
   // by the DescribeCluster API (KIP-700).
   // Version 12 supports topicId.
   // Version 13 supports top-level error code in the response.
-  "validVersions": "0-13",
+  // Version 14 is the same as version 13 (KIP-1313).
+  "validVersions": "0-14",
   "flexibleVersions": "9+",
   "headerVersions": {
     "0-8": "0",

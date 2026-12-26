@@ -23,7 +23,9 @@
   //
   // Version 3 is identical to version 2 but may return a THROTTLING_QUOTA_EXCEEDED error
   // in the response if the partitions creation is throttled (KIP-599).
-  "validVersions": "0-3",
+  //
+  // Version 4 is the same as version 3 (KIP-1313).
+  "validVersions": "0-4",
   "flexibleVersions": "2+",
   "headerVersions": {
     "0-1": "0",

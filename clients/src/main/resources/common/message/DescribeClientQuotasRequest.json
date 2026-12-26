@@ -19,11 +19,14 @@
   "listeners": ["broker"],
   "name": "DescribeClientQuotasRequest",
   // Version 1 enables flexible versions.
-  "validVersions": "0-1",
+  // Version 2 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-2",
   "flexibleVersions": "1+",
   "headerVersions": {
     "0": "1",
-    "1+": "2"
+    "1": "2",
+    "2+": "3"
   },
   "fields": [
     { "name": "Components", "type": "[]ComponentData", "versions": "0+",

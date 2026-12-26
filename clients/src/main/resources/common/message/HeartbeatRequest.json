@@ -23,11 +23,15 @@
   // Starting from version 3, we add a new field called groupInstanceId to indicate member identity across restarts.
   //
   // Version 4 is the first flexible version.
-  "validVersions": "0-4",
+  //
+  // Version 5 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-5",
   "flexibleVersions": "4+",
   "headerVersions": {
     "0-3": "1",
-    "4+": "2"
+    "4": "2",
+    "5+": "3"
   },
   "fields": [
     { "name": "GroupId", "type": "string", "versions": "0+", "entityType": "groupId",

@@ -35,7 +35,9 @@
   // Version 8 is the same as version 7.
   //
   // Version 9 adds the SkipAssignment field.
-  "validVersions": "0-9",
+  //
+  // Version 10 is the same as version 9 (KIP-1313).
+  "validVersions": "0-10",
   "flexibleVersions": "6+",
   "headerVersions": {
     "0-5": "0",

@@ -21,11 +21,14 @@
   //
   // Version 1 adds EndpointType for KIP-919 support.
   // Version 2 adds IncludeFencedBrokers for KIP-1073 support.
+  // Version 3 uses the v3 request header (KIP-1313).
   //
-  "validVersions": "0-2",
+  "latestVersionUnstable": true,
+  "validVersions": "0-3",
   "flexibleVersions": "0+",
   "headerVersions": {
-    "0+": "2"
+    "0-2": "2",
+    "3+": "3"
   },
   "fields": [
     { "name": "IncludeClusterAuthorizedOperations", "type": "bool", "versions": "0+",

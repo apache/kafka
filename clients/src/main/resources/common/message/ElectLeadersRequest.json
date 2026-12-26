@@ -21,11 +21,15 @@
   // Version 1 implements multiple leader election types, as described by KIP-460.
   //
   // Version 2 is the first flexible version.
-  "validVersions": "0-2",
+  //
+  // Version 3 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "0-3",
   "flexibleVersions": "2+",
   "headerVersions": {
     "0-1": "1",
-    "2+": "2"
+    "2": "2",
+    "3+": "3"
   },
   "fields": [
     { "name": "ElectionType", "type": "int8", "versions": "1+",

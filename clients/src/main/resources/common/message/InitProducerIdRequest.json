@@ -28,13 +28,14 @@
   //
   // Version 5 adds support for new error code TRANSACTION_ABORTABLE (KIP-890).
   //
-  // Version 6 adds support for 2PC (KIP-939).
+  // Version 6 adds support for 2PC (KIP-939) and uses the v3 request header (KIP-1313).
   "latestVersionUnstable": true,
   "validVersions": "0-6",
   "flexibleVersions": "2+",
   "headerVersions": {
     "0-1": "1",
-    "2+": "2"
+    "2-5": "2",
+    "6+": "3"
   },
   "fields": [
     { "name": "TransactionalId", "type": "string", "versions": "0+", "nullableVersions": "0+", "entityType": "transactionalId",

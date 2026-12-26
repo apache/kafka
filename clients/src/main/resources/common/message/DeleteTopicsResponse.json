@@ -33,7 +33,9 @@
   // Version 6 adds topic ID to responses. An UNSUPPORTED_VERSION error code will be returned when attempting to
   // delete using topic IDs when IBP < 2.8. UNKNOWN_TOPIC_ID error code will be returned when IBP is at least 2.8, but
   // the topic ID was not found.
-  "validVersions": "1-6",
+  //
+  // Version 7 is the same as version 6 (KIP-1313).
+  "validVersions": "1-7",
   "flexibleVersions": "4+",
   "headerVersions": {
     "0-3": "0",

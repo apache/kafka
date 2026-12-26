@@ -18,11 +18,13 @@
   "type": "request",
   "listeners": ["broker"],
   "name": "MetadataRequest",
-  "validVersions": "0-13",
+  "latestVersionUnstable": true,
+  "validVersions": "0-14",
   "flexibleVersions": "9+",
   "headerVersions": {
     "0-8": "1",
-    "9+": "2"
+    "9-13": "2",
+    "14+": "3"
   },
   "fields": [
     // In version 0, an empty array indicates "request metadata for all topics."  In version 1 and
@@ -44,6 +46,7 @@
     // by the DescribeCluster API (KIP-700).
     // Version 12 supports topic Id.
     // Version 13 supports top-level error code in the response.
+    // Version 14 uses the v3 request header (KIP-1313).
     { "name": "Topics", "type": "[]MetadataRequestTopic", "versions": "0+", "nullableVersions": "1+",
       "about": "The topics to fetch metadata for.", "fields": [
       { "name": "TopicId", "type": "uuid", "versions": "10+", "ignorable": true, "about": "The topic id." },
