@@ -18,6 +18,7 @@
 package org.apache.kafka.common.network;
 
 import java.util.Objects;
+import java.util.Optional;
 
 public class ClientInformation {
     public static final String UNKNOWN_NAME_OR_VERSION = "unknown";
@@ -25,10 +26,21 @@ public class ClientInformation {
 
     private final String softwareName;
     private final String softwareVersion;
+    private final Optional<String> frameworkName;
+    private final Optional<String> frameworkVersion;
+    private final Optional<String> frameworkId;
 
     public ClientInformation(String softwareName, String softwareVersion) {
+        this(softwareName, softwareVersion, Optional.empty(), Optional.empty(), Optional.empty());
+    }
+
+    public ClientInformation(String softwareName, String softwareVersion, Optional<String> frameworkName,
+                             Optional<String> frameworkVersion, Optional<String> frameworkId) {
         this.softwareName = softwareName.isEmpty() ? UNKNOWN_NAME_OR_VERSION : softwareName;
         this.softwareVersion = softwareVersion.isEmpty() ? UNKNOWN_NAME_OR_VERSION : softwareVersion;
+        this.frameworkName = frameworkName;
+        this.frameworkVersion = frameworkVersion;
+        this.frameworkId = frameworkId;
     }
 
     public String softwareName() {
@@ -39,15 +51,42 @@ public class ClientInformation {
         return this.softwareVersion;
     }
 
+    public Optional<String> frameworkName() {
+        return this.frameworkName;
+    }
+
+    public Optional<String> frameworkVersion() {
+        return this.frameworkVersion;
+    }
+
+    public Optional<String> frameworkId() {
+        return this.frameworkId;
+    }
+
+    /**
+     * Returns the client information with the framework information removed, leaving just the software
+     * name and version. This is the identity used as a metric key, because the metrics are tagged only
+     * by the software name and version. (KIP-1368)
+     */
+    public ClientInformation withoutFrameworkInformation() {
+        if (frameworkName.isEmpty() && frameworkVersion.isEmpty() && frameworkId.isEmpty()) {
+            return this;
+        }
+        return new ClientInformation(softwareName, softwareVersion);
+    }
+
     @Override
     public String toString() {
         return "ClientInformation(softwareName=" + softwareName +
-            ", softwareVersion=" + softwareVersion + ")";
+            ", softwareVersion=" + softwareVersion +
+            ", frameworkName=" + frameworkName +
+            ", frameworkVersion=" + frameworkVersion +
+            ", frameworkId=" + frameworkId + ")";
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(softwareName, softwareVersion);
+        return Objects.hash(softwareName, softwareVersion, frameworkName, frameworkVersion, frameworkId);
     }
 
     @Override
@@ -59,7 +98,10 @@ public class ClientInformation {
             return false;
         }
         ClientInformation other = (ClientInformation) o;
-        return other.softwareName.equals(softwareName) &&
-            other.softwareVersion.equals(softwareVersion);
+        return Objects.equals(other.softwareName, this.softwareName) &&
+            Objects.equals(other.softwareVersion, this.softwareVersion) &&
+            Objects.equals(other.frameworkName, this.frameworkName) &&
+            Objects.equals(other.frameworkVersion, this.frameworkVersion) &&
+            Objects.equals(other.frameworkId, this.frameworkId);
     }
 }

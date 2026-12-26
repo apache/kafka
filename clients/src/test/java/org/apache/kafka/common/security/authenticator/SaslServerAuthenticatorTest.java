@@ -21,6 +21,7 @@ import org.apache.kafka.common.errors.IllegalSaslStateException;
 import org.apache.kafka.common.errors.InvalidRequestException;
 import org.apache.kafka.common.errors.SaslAuthenticationException;
 import org.apache.kafka.common.message.ApiMessageType;
+import org.apache.kafka.common.message.ApiVersionsRequestData;
 import org.apache.kafka.common.message.RequestHeaderData;
 import org.apache.kafka.common.message.SaslAuthenticateRequestData;
 import org.apache.kafka.common.message.SaslHandshakeRequestData;
@@ -72,6 +73,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 import javax.security.auth.Subject;
@@ -202,6 +204,33 @@ public class SaslServerAuthenticatorTest {
     public void testLatestApiVersionsRequest() throws IOException {
         testApiVersionsRequest(ApiKeys.API_VERSIONS.latestVersion(),
                 "apache-kafka-java", AppInfoParser.getVersion());
+    }
+
+    @Test
+    public void testApiVersionsRequestWithClientFrameworkInformation() throws IOException {
+        TransportLayer transportLayer = mockTransportLayer();
+        Map<String, ?> configs = Collections.singletonMap(BrokerSecurityConfigs.SASL_ENABLED_MECHANISMS_CONFIG,
+                Collections.singletonList(SCRAM_SHA_256.mechanismName()));
+        ChannelMetadataRegistry metadataRegistry = new DefaultChannelMetadataRegistry();
+        SaslServerAuthenticator authenticator = setupAuthenticator(configs, transportLayer, SCRAM_SHA_256.mechanismName(), metadataRegistry);
+
+        short version = ApiKeys.API_VERSIONS.latestVersion();
+        RequestHeader header = new RequestHeader(ApiKeys.API_VERSIONS, version, clientId, 0);
+        ApiVersionsRequestData data = new ApiVersionsRequestData()
+            .setClientSoftwareName("apache-kafka-java")
+            .setClientSoftwareVersion("1.0")
+            .setClientFrameworkName("framework")
+            .setClientFrameworkVersion("2.0");
+        ApiVersionsRequest request = new ApiVersionsRequest.Builder(data, version, version).build(version);
+        mockRequest(header, request, transportLayer);
+
+        authenticator.authenticate();
+
+        // The framework ID was not specified, so it is not known
+        assertEquals(new ClientInformation("apache-kafka-java", "1.0",
+            Optional.of("framework"), Optional.of("2.0"), Optional.empty()), metadataRegistry.clientInformation());
+
+        verify(transportLayer, times(2)).read(any(ByteBuffer.class));
     }
 
     @Test
