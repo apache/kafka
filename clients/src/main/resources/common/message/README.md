@@ -209,7 +209,8 @@ been set:
 
 * Uuid fields default to zero uuid.
 
-* Records fields default to null.
+* Records fields default to null if all versions of the field are nullable.
+  Otherwise, they default to empty records.
 
 * Array fields default to empty.
 
