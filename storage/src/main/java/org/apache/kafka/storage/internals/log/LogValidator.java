@@ -213,7 +213,8 @@ public class LogValidator {
                     Optional<ApiRecordError> recordError = validateRecord(batch, topicPartition,
                         record, recordIndex, now, timestampType, timestampBeforeMaxMs, timestampAfterMaxMs, compactedTopic,
                         metricsRecorder);
-                    recordError.ifPresent(recordErrors::add);
+                    if (recordError.isPresent())
+                        recordErrors.add(recordError.get());
                     if (recordErrors.size() >= MAX_RECORD_ERRORS_PER_BATCH)
                         break;
                     // we fail the batch if any record fails, so we stop appending if any record fails
@@ -262,7 +263,8 @@ public class LogValidator {
                     Record record = iterator.next();
                     Optional<ApiRecordError> recordError = validateRecord(batch, topicPartition, record,
                         recordIndex, now, timestampType, timestampBeforeMaxMs, timestampAfterMaxMs, compactedTopic, metricsRecorder);
-                    recordError.ifPresent(recordErrors::add);
+                    if (recordError.isPresent())
+                        recordErrors.add(recordError.get());
                     if (recordErrors.size() >= MAX_RECORD_ERRORS_PER_BATCH)
                         break;
 
