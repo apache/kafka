@@ -120,6 +120,17 @@ class PartitionGroup extends AbstractPartitionGroup {
             return new ReadyToProcessResult(true, Optional.empty());
         }
 
+        // A single input has no other partition to synchronize with, so its lag cannot change the answer.
+        if (partitionQueues.size() == 1) {
+            final Map.Entry<TopicPartition, RecordQueue> input = partitionQueues.entrySet().iterator().next();
+            if (!input.getValue().isEmpty()) {
+                return new ReadyToProcessResult(true, Optional.empty());
+            }
+            final TopicPartition partition = input.getKey();
+            return new ReadyToProcessResult(false, Optional.of(() ->
+                "Partition " + partition + " is the only input partition and has no data buffered locally."), true);
+        }
+
         final Set<TopicPartition> queued = new HashSet<>();
         Map<TopicPartition, Long> enforced = null;
 
@@ -438,7 +449,8 @@ class PartitionGroup extends AbstractPartitionGroup {
 
     @Override
     void updateLags() {
-        if (maxTaskIdleMs != StreamsConfig.MAX_TASK_IDLE_MS_DISABLED) {
+        // readyToProcess() does not read the lag of a single input partition
+        if (maxTaskIdleMs != StreamsConfig.MAX_TASK_IDLE_MS_DISABLED && partitionQueues.size() > 1) {
             for (final TopicPartition tp : partitionQueues.keySet()) {
                 final OptionalLong l = lagProvider.apply(tp);
                 if (l.isPresent()) {
