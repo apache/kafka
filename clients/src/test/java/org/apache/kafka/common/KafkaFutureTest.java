@@ -39,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -624,6 +625,48 @@ public class KafkaFutureTest {
 
         assertFalse(kfut.isDone());
         assertFalse(comfut.isDone());
+    }
+
+    @Test
+    public void testOrTimeoutOnCompletableFuture() {
+        KafkaFutureImpl<String> kafkaFuture = new KafkaFutureImpl<>();
+        CompletableFuture<String> completableFuture = kafkaFuture.toCompletionStage().toCompletableFuture();
+
+        assertSame(completableFuture, completableFuture.orTimeout(1, TimeUnit.MILLISECONDS));
+        awaitAndAssertTimedOut(completableFuture);
+        assertIsFailed(kafkaFuture);
+        // Kafka may still complete the future after the timeout
+        assertFalse(kafkaFuture.complete("late"));
+        awaitAndAssertTimedOut(completableFuture);
+    }
+
+    @Test
+    public void testOrTimeoutOnDependentStage() {
+        KafkaFutureImpl<String> kafkaFuture = new KafkaFutureImpl<>();
+        CompletableFuture<Integer> dependent = kafkaFuture.toCompletionStage().toCompletableFuture().thenApply(String::length);
+
+        awaitAndAssertTimedOut(dependent.orTimeout(1, TimeUnit.MILLISECONDS));
+        // The timeout of a dependent stage does not complete the original future
+        assertFalse(kafkaFuture.isDone());
+    }
+
+    @Test
+    public void testOrTimeoutWhenFutureCompletesFirst() throws Exception {
+        KafkaFutureImpl<String> succeeded = new KafkaFutureImpl<>();
+        CompletableFuture<String> succeededFuture = succeeded.toCompletionStage().toCompletableFuture().orTimeout(1, TimeUnit.HOURS);
+        assertTrue(succeeded.complete("value"));
+        assertEquals("value", succeededFuture.get());
+        assertIsSuccessful(succeeded);
+
+        KafkaFutureImpl<String> failed = new KafkaFutureImpl<>();
+        failed.toCompletionStage().toCompletableFuture().orTimeout(1, TimeUnit.HOURS);
+        assertTrue(failed.completeExceptionally(new RuntimeException("We require more vespene gas")));
+        awaitAndAssertFailure(failed, RuntimeException.class, "We require more vespene gas");
+    }
+
+    private static void awaitAndAssertTimedOut(CompletableFuture<?> future) {
+        ExecutionException exception = assertThrows(ExecutionException.class, () -> future.get(30, TimeUnit.SECONDS));
+        assertInstanceOf(TimeoutException.class, exception.getCause());
     }
 
 }
