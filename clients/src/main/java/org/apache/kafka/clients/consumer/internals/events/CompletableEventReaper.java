@@ -122,6 +122,32 @@ public class CompletableEventReaper {
     }
 
     /**
+     * Returns the amount of time, in milliseconds, until the earliest {@link CompletableEvent#deadlineMs() deadline}
+     * of the incomplete events being tracked. The owner of the reaper uses this to ensure that it invokes
+     * {@link #reap(long)} in time to honor the timeouts of the API calls that created those events.
+     *
+     * @param currentTimeMs <em>Current</em> time with which to compare against the
+     *                      <em>{@link CompletableEvent#deadlineMs() expiration time}</em>
+     * @return Time until the next expiration, {@code 0} if an event is already past due, or
+     *         {@link Long#MAX_VALUE} if there are no incomplete events to expire
+     */
+    public long timeUntilNextExpirationMs(long currentTimeMs) {
+        long earliestDeadlineMs = Long.MAX_VALUE;
+
+        // The following code does not use the Java Collections Streams API to reduce overhead in the critical
+        // path of the ConsumerNetworkThread loop.
+        for (CompletableEvent<?> event : tracked) {
+            if (!event.future().isDone())
+                earliestDeadlineMs = Math.min(earliestDeadlineMs, event.deadlineMs());
+        }
+
+        if (earliestDeadlineMs == Long.MAX_VALUE)
+            return Long.MAX_VALUE;
+
+        return Math.max(0, earliestDeadlineMs - currentTimeMs);
+    }
+
+    /**
      * It is possible for the {@link AsyncKafkaConsumer#close() consumer to close} before completing the processing of
      * all the events in the queue. In this case, we need to
      * {@link CompletableFuture#completeExceptionally(Throwable) expire} any remaining events.
