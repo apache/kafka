@@ -324,6 +324,8 @@ class DynamicBrokerConfig(private val kafkaConfig: KafkaConfig) extends Logging 
       "Security configs can be dynamically updated only using listener prefix, base configs will be ignored")
     if (!perBrokerConfig)
       removeInvalidProps(JDynamicBrokerConfig.perBrokerConfigs(props), "Per-broker configs defined at default cluster level will be ignored")
+    else
+      removeInvalidProps(JDynamicBrokerConfig.clusterWideOnlyConfigs(props), "Cluster-wide-only configs defined for a single broker will be ignored")
 
     props
   }

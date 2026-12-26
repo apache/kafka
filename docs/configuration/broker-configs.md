@@ -45,6 +45,7 @@ From Kafka version 1.1 onwards, some of the broker configs can be updated withou
   * `read-only`: Requires a broker restart for update
   * `per-broker`: May be updated dynamically for each broker
   * `cluster-wide`: May be updated dynamically as a cluster-wide default. May also be updated as a per-broker value for testing.
+  * `cluster-wide-only`: May be updated dynamically only as a cluster-wide default, not as a per-broker value.
 
 To alter the current broker configs for broker id 0 (for example, the number of log cleaner threads): 
 
@@ -82,7 +83,7 @@ To describe the currently configured dynamic cluster-wide default configs:
 $ bin/kafka-configs.sh --bootstrap-server localhost:9092 --entity-type brokers --entity-default --describe
 ```
 
-All configs that are configurable at cluster level may also be configured at per-broker level (e.g. for testing). If a config value is defined at different levels, the following order of precedence is used: 
+All configs that are configurable at cluster level may also be configured at per-broker level (e.g. for testing), except the `cluster-wide-only` configs. If a config value is defined at different levels, the following order of precedence is used: 
 
   * Dynamic per-broker config stored in the metadata log
   * Dynamic cluster-wide default config stored in the metadata log
