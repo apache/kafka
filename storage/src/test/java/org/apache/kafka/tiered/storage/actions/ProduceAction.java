@@ -53,19 +53,16 @@ public final class ProduceAction implements TieredStorageTestAction {
     private final TopicPartition topicPartition;
     private final List<OffloadedSegmentSpec> offloadedSegmentSpecs;
     private final List<ProducerRecord<String, String>> recordsToProduce;
-    private final Integer batchSize;
     private final Long expectedEarliestLocalOffset;
     private final Serde<String> serde = Serdes.String();
 
     public ProduceAction(TopicPartition topicPartition,
                          List<OffloadedSegmentSpec> offloadedSegmentSpecs,
                          List<ProducerRecord<String, String>> recordsToProduce,
-                         Integer batchSize,
                          Long expectedEarliestLocalOffset) {
         this.topicPartition = topicPartition;
         this.offloadedSegmentSpecs = offloadedSegmentSpecs;
         this.recordsToProduce = recordsToProduce;
-        this.batchSize = batchSize;
         this.expectedEarliestLocalOffset = expectedEarliestLocalOffset;
     }
 
@@ -91,7 +88,7 @@ public final class ProduceAction implements TieredStorageTestAction {
         long beginOffset = context.beginOffset(topicPartition);
 
         // Records are produced here.
-        context.produce(recordsToProduce, batchSize);
+        context.produce(recordsToProduce);
 
         if (!tieredStorageConditions.isEmpty()) {
             tieredStorageConditions.stream()

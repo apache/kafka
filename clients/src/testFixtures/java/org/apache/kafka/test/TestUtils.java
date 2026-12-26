@@ -440,12 +440,13 @@ public class TestUtils {
         final long pollIntervalMs,
         Supplier<String> conditionDetailsSupplier
     ) throws InterruptedException {
-        retryOnExceptionWithTimeout(maxWaitMs, pollIntervalMs, () -> {
-            String conditionDetailsSupplied = conditionDetailsSupplier != null ? conditionDetailsSupplier.get() : null;
-            String conditionDetails = conditionDetailsSupplied != null ? conditionDetailsSupplied : "";
-            assertTrue(testCondition.conditionMet(),
-                "Condition not met within timeout " + maxWaitMs + ". " + conditionDetails);
-        });
+        retryOnExceptionWithTimeout(maxWaitMs, pollIntervalMs, () ->
+            // The details are built only after the condition has failed, so that they describe that attempt.
+            assertTrue(testCondition.conditionMet(), () -> {
+                String conditionDetailsSupplied = conditionDetailsSupplier != null ? conditionDetailsSupplier.get() : null;
+                String conditionDetails = conditionDetailsSupplied != null ? conditionDetailsSupplied : "";
+                return "Condition not met within timeout " + maxWaitMs + ". " + conditionDetails;
+            }));
     }
 
     /**

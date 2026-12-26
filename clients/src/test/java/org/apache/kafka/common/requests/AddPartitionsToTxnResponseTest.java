@@ -20,9 +20,7 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData;
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnPartitionResult;
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnResult;
-import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnResultCollection;
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnTopicResult;
-import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnTopicResultCollection;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.utils.annotation.ApiKeyVersionsSource;
@@ -31,13 +29,19 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.apache.kafka.common.requests.AddPartitionsToTxnResponse.errorsForTransaction;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class AddPartitionsToTxnResponseTest {
@@ -70,7 +74,7 @@ public class AddPartitionsToTxnResponseTest {
     @ParameterizedTest
     @ApiKeyVersionsSource(apiKey = ApiKeys.ADD_PARTITIONS_TO_TXN)
     public void testParse(short version) {
-        AddPartitionsToTxnTopicResultCollection topicCollection = new AddPartitionsToTxnTopicResultCollection();
+        List<AddPartitionsToTxnTopicResult> topicCollection = new ArrayList<>();
 
         AddPartitionsToTxnTopicResult topicResult = new AddPartitionsToTxnTopicResult();
         topicResult.setName(topicOne);
@@ -96,7 +100,7 @@ public class AddPartitionsToTxnResponseTest {
             assertEquals(throttleTimeMs, parsedResponse.throttleTimeMs());
             assertEquals(version >= 1, parsedResponse.shouldClientThrottle(version));
         } else {
-            AddPartitionsToTxnResultCollection results = new AddPartitionsToTxnResultCollection();
+            List<AddPartitionsToTxnResult> results = new ArrayList<>();
             results.add(new AddPartitionsToTxnResult().setTransactionalId("txn1").setTopicResults(topicCollection));
             
             // Create another transaction with new name and errorOne for a single partition.
@@ -122,6 +126,23 @@ public class AddPartitionsToTxnResponseTest {
     }
     
     @Test
+    public void testErrorCountsWithTopicNamesWithSameHashCode() {
+        List<String> names = List.of("");
+        while (names.size() < 65536) {
+            names = names.stream().flatMap(name -> Stream.of(name + "Aa", name + "BB")).collect(Collectors.toList());
+        }
+        AddPartitionsToTxnResponse response = new AddPartitionsToTxnResponse(new AddPartitionsToTxnResponseData()
+            .setResultsByTopicV3AndBelow(names.stream().map(name -> new AddPartitionsToTxnTopicResult()
+                .setName(name)
+                .setResultsByPartition(List.of(new AddPartitionsToTxnPartitionResult()
+                    .setPartitionIndex(partitionOne)
+                    .setPartitionErrorCode(errorOne.code()))))
+                .collect(Collectors.toList())));
+
+        assertEquals(Map.of(errorOne, names.size()), assertTimeoutPreemptively(Duration.ofSeconds(5), () -> response.errorCounts()));
+    }
+
+    @Test
     public void testBatchedErrors() {
         Map<TopicPartition, Errors> txn1Errors = Collections.singletonMap(tp1, errorOne);
         Map<TopicPartition, Errors> txn2Errors = Collections.singletonMap(tp1, errorOne);
@@ -129,7 +150,7 @@ public class AddPartitionsToTxnResponseTest {
         AddPartitionsToTxnResult transaction1 = AddPartitionsToTxnResponse.resultForTransaction("txn1", txn1Errors);
         AddPartitionsToTxnResult transaction2 = AddPartitionsToTxnResponse.resultForTransaction("txn2", txn2Errors);
         
-        AddPartitionsToTxnResultCollection results = new AddPartitionsToTxnResultCollection();
+        List<AddPartitionsToTxnResult> results = new ArrayList<>();
         results.add(transaction1);
         results.add(transaction2);
         

@@ -736,18 +736,6 @@ public class GroupCoordinatorService implements GroupCoordinator {
     }
 
     /**
-     * See {@link StreamsGroupTopologyDescriptionManager#runCleanupCycle}. Kept as a thin,
-     * same-named delegate instead of having callers invoke
-     * {@link #streamsGroupTopologyDescriptionManager} directly, so existing tests that invoke
-     * this method, or pass it as the cycle-body reference to
-     * {@link StreamsGroupTopologyDescriptionManager#startCleanupCycle}, keep working unchanged.
-     */
-    // Visible for testing.
-    CompletableFuture<?> runOneStreamsTopologyCleanupCycle() {
-        return streamsGroupTopologyDescriptionManager.runCleanupCycle();
-    }
-
-    /**
      * Validates the ShareGroupHeartbeat request.
      *
      * @param request The request to validate.
@@ -2666,12 +2654,11 @@ public class GroupCoordinatorService implements GroupCoordinator {
         numPartitions = groupMetadataTopicPartitionCount.getAsInt();
         // Arm the periodic topology-description cleanup cycle on the manager; no-op when no
         // plugin is configured. The manager owns the timer + single-flight harness and the
-        // cycle body itself; runOneStreamsTopologyCleanupCycle is a thin delegate to it kept
-        // for existing callers/tests.
+        // cycle body itself.
         streamsGroupTopologyDescriptionManager.startCleanupCycle(
             timer,
             config.offsetsRetentionCheckIntervalMs(),
-            this::runOneStreamsTopologyCleanupCycle);
+            streamsGroupTopologyDescriptionManager::runCleanupCycle);
         log.info("Startup complete.");
     }
 

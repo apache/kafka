@@ -306,7 +306,14 @@ public class ImplicitLinkedHashCollection<E extends ImplicitLinkedHashCollection
     }
 
     final int slot(Element[] curElements, Object e) {
-        return (e.hashCode() & 0x7fffffff) % curElements.length;
+        // Mix the hash code bits (Murmur3 fmix32) so that similar hash codes do not end up in adjacent slots.
+        int hash = e.hashCode();
+        hash ^= hash >>> 16;
+        hash *= 0x85ebca6b;
+        hash ^= hash >>> 13;
+        hash *= 0xc2b2ae35;
+        hash ^= hash >>> 16;
+        return (hash & 0x7fffffff) % curElements.length;
     }
 
     /**
@@ -325,7 +332,8 @@ public class ImplicitLinkedHashCollection<E extends ImplicitLinkedHashCollection
             return INVALID_INDEX;
         }
         int slot = slot(elements, key);
-        for (int seen = 0; seen < elements.length; seen++) {
+        int maxProbes = Math.min(elements.length, maxProbeLength());
+        for (int seen = 0; seen < maxProbes; seen++) {
             Element element = elements[slot];
             if (element == null) {
                 return INVALID_INDEX;
@@ -416,6 +424,13 @@ public class ImplicitLinkedHashCollection<E extends ImplicitLinkedHashCollection
     }
 
     /**
+     * Returns the maximum number of slots probed when placing or looking up an element.
+     */
+    int maxProbeLength() {
+        return Integer.MAX_VALUE;
+    }
+
+    /**
      * Adds a new element to the appropriate place in the elements array.
      *
      * @param newElement    The new element to add.
@@ -441,16 +456,16 @@ public class ImplicitLinkedHashCollection<E extends ImplicitLinkedHashCollection
 
     private void changeCapacity(int newCapacity) {
         Element[] newElements = new Element[newCapacity];
-        HeadElement newHead = new HeadElement();
+        int[] newSlots = new int[size];
         // Copy the elements into the new array in insertion order. The old array
         // is dropped afterwards, so the elements are not removed from it: each
         // removal would reseat the rest of its probe run.
-        int index = head.next();
-        while (index != HEAD_INDEX) {
-            Element element = elements[index];
-            // Read the next index before addToListTail overwrites it.
-            index = element.next();
-            int newSlot = addInternal(element, newElements);
+        int count = 0;
+        for (int index = head.next(); index != HEAD_INDEX; index = elements[index].next()) {
+            newSlots[count++] = addInternal(elements[index], newElements);
+        }
+        HeadElement newHead = new HeadElement();
+        for (int newSlot : newSlots) {
             addToListTail(newHead, newElements, newSlot);
         }
         this.elements = newElements;

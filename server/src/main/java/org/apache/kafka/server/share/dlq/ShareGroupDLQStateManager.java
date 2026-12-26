@@ -385,7 +385,9 @@ public class ShareGroupDLQStateManager {
                 .setConfigs(topicConfigs));
 
             return new CreateTopicsRequest.Builder(new CreateTopicsRequestData()
-                .setTopics(topicCollection));
+                .setTopics(topicCollection),
+                cacheHelper.createTopicsRequestHeaderVersion()
+            );
         }
 
         public void populateDLQTopicData() throws ConfigException {

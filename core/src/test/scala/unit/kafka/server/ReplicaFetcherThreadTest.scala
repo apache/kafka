@@ -120,7 +120,11 @@ class ReplicaFetcherThreadTest {
     )
     assertEquals(
       ApiKeys.LIST_OFFSETS.latestVersion(true),
-      testingVersion.listOffsetRequestVersion
+      testingVersion.listOffsetRequestVersion(true)
+    )
+    assertEquals(
+      ApiKeys.OFFSET_FOR_LEADER_EPOCH.latestVersion(true),
+      testingVersion.offsetForLeaderEpochRequestVersion(true)
     )
   }
 
