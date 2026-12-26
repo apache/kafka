@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.platform.engine.discovery.DiscoverySelectors.selectClass;
 import static org.junit.platform.launcher.core.LauncherDiscoveryRequestBuilder.request;
@@ -87,6 +88,8 @@ public class ClusterTestLifecycleHooksTest {
         @BeforeClusterStart
         Map<String, String> beforeClusterStart() {
             EVENTS.add("beforeClusterStart");
+            // The config does not include the configs returned here until the cluster starts
+            assertThrows(IllegalStateException.class, cluster::config);
             return Map.of(CONFIG, VALUE);
         }
 
