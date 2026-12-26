@@ -26,6 +26,8 @@ import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.config.TopicConfig;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
 import org.apache.kafka.common.config.types.Password;
+import org.apache.kafka.common.internals.Plugin;
+import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
@@ -43,7 +45,9 @@ import org.apache.kafka.network.SocketServerConfigs;
 import org.apache.kafka.raft.KRaftConfigs;
 import org.apache.kafka.raft.MetadataLogConfig;
 import org.apache.kafka.raft.QuorumConfig;
+import org.apache.kafka.security.authorizer.AuthorizerUtils;
 import org.apache.kafka.server.ProcessRole;
+import org.apache.kafka.server.authorizer.Authorizer;
 import org.apache.kafka.server.log.remote.storage.RemoteLogManagerConfig;
 import org.apache.kafka.server.metrics.MetricConfigs;
 import org.apache.kafka.server.util.Csv;
@@ -214,6 +218,15 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
 
     public List<String> controllerListenerNames() {
         return getList(KRaftConfigs.CONTROLLER_LISTENER_NAMES_CONFIG);
+    }
+
+    /************* Authorizer Configuration ***********/
+    public Optional<Plugin<Authorizer>> createNewAuthorizer(Metrics metrics, String role) throws ClassNotFoundException {
+        String className = getString(ServerConfigs.AUTHORIZER_CLASS_NAME_CONFIG);
+        if (className == null || className.isEmpty())
+            return Optional.empty();
+        else
+            return Optional.of(AuthorizerUtils.createAuthorizer(className, originals(), metrics, ServerConfigs.AUTHORIZER_CLASS_NAME_CONFIG, role));
     }
 
     public List<Endpoint> listeners() {
