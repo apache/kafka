@@ -73,9 +73,7 @@ import java.util.Collection;
 import java.util.Map;
 import java.util.OptionalInt;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ExecutionException;
 
 /**
  * Manages the lifecycle of a Raft client, its network channel, and the
@@ -86,7 +84,7 @@ public class KafkaRaftManager<T> implements RaftManager<T> {
     private final RecordSerde<T> serde;
     private final Metrics metrics;
     private final ExternalKRaftMetrics externalKRaftMetrics;
-    private final CompletableFuture<Map<Integer, InetSocketAddress>> controllerQuorumVotersFuture;
+    private final Map<Integer, InetSocketAddress> controllerQuorumVoters;
     private final Logger log;
     private final KafkaScheduler scheduler;
     private final File dataDir;
@@ -109,7 +107,7 @@ public class KafkaRaftManager<T> implements RaftManager<T> {
         Metrics metrics,
         ExternalKRaftMetrics externalKRaftMetrics,
         String threadNamePrefix,
-        CompletableFuture<Map<Integer, InetSocketAddress>> controllerQuorumVotersFuture,
+        Map<Integer, InetSocketAddress> controllerQuorumVoters,
         Collection<InetSocketAddress> bootstrapServers,
         Endpoints localListeners,
         FaultHandler fatalFaultHandler
@@ -117,7 +115,7 @@ public class KafkaRaftManager<T> implements RaftManager<T> {
         this.serde = serde;
         this.metrics = metrics;
         this.externalKRaftMetrics = externalKRaftMetrics;
-        this.controllerQuorumVotersFuture = controllerQuorumVotersFuture;
+        this.controllerQuorumVoters = controllerQuorumVoters;
 
         QuorumConfig raftConfig = new QuorumConfig(config);
         LogContext logContext = new LogContext("[RaftManager id=" + config.nodeId() + "] ");
@@ -182,9 +180,9 @@ public class KafkaRaftManager<T> implements RaftManager<T> {
         return serde;
     }
 
-    public void startup() throws ExecutionException, InterruptedException {
+    public void startup() {
         client.initialize(
-            controllerQuorumVotersFuture.get(),
+            controllerQuorumVoters,
             new FileQuorumStateStore(new File(dataDir, FileQuorumStateStore.DEFAULT_FILE_NAME)),
             metrics,
             externalKRaftMetrics
