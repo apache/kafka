@@ -542,6 +542,18 @@ public class OffsetsApiIntegrationTest {
             assertEquals(400, response.getStatus());
             assertTrue(response.getEntity().toString().contains("Offset values for sink connectors need to be integers"));
         }
+
+        content = "{\"offsets\": [{\"partition\": {\"kafka_topic\": \"test\", \"kafka_partition\": -1}, \"offset\": {\"kafka_offset\": 5}}]}";
+        try (Response response = connect.requestPatch(url, content)) {
+            assertEquals(400, response.getStatus());
+            assertTrue(response.getEntity().toString().contains("Partition values for sink connectors cannot be negative"));
+        }
+
+        content = "{\"offsets\": [{\"partition\": {\"kafka_topic\": \"test\", \"kafka_partition\": 1}, \"offset\": {\"kafka_offset\": -5}}]}";
+        try (Response response = connect.requestPatch(url, content)) {
+            assertEquals(400, response.getStatus());
+            assertTrue(response.getEntity().toString().contains("Offset values for sink connectors cannot be negative"));
+        }
     }
 
     @Test

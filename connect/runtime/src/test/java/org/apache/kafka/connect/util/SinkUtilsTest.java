@@ -20,6 +20,7 @@ import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.connect.errors.ConnectException;
 import org.apache.kafka.connect.runtime.rest.entities.ConnectorOffsets;
+import org.apache.kafka.connect.runtime.rest.errors.BadRequestException;
 
 import org.junit.jupiter.api.Test;
 
@@ -100,6 +101,27 @@ public class SinkUtilsTest {
         offset.put(SinkUtils.KAFKA_OFFSET_KEY, "not a number");
         e = assertThrows(ConnectException.class, () -> SinkUtils.parseSinkConnectorOffsets(partitionOffsets));
         assertTrue(e.getMessage().contains("Failed to parse the following Kafka offset value in the provided offsets: 'not a number'"));
+    }
+
+    @Test
+    public void testValidateAndParseNegativePartition() {
+        Map<Map<String, ?>, Map<String, ?>> partitionOffsets = createPartitionOffsetMap("topic", -1, 100);
+        BadRequestException e = assertThrows(BadRequestException.class, () -> SinkUtils.parseSinkConnectorOffsets(partitionOffsets));
+        assertTrue(e.getMessage().contains("Partition values for sink connectors cannot be negative"));
+    }
+
+    @Test
+    public void testValidateAndParseNegativeOffset() {
+        Map<Map<String, ?>, Map<String, ?>> partitionOffsets = createPartitionOffsetMap("topic", 10, "-5");
+        BadRequestException e = assertThrows(BadRequestException.class, () -> SinkUtils.parseSinkConnectorOffsets(partitionOffsets));
+        assertTrue(e.getMessage().contains("Offset values for sink connectors cannot be negative"));
+    }
+
+    @Test
+    public void testValidateAndParseZeroPartitionAndOffset() {
+        Map<Map<String, ?>, Map<String, ?>> partitionOffsets = createPartitionOffsetMap("topic", 0, 0);
+        Map<TopicPartition, Long> parsedOffsets = SinkUtils.parseSinkConnectorOffsets(partitionOffsets);
+        assertEquals(Map.of(new TopicPartition("topic", 0), 0L), parsedOffsets);
     }
 
     @Test
