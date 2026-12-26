@@ -890,23 +890,28 @@ public class StreamsMembershipManager implements RequestManager {
 
     /**
      * Notify the member that a retriable error heartbeat response was received.
+     *
+     * @param isLeaveRequest Whether the failed request was the heartbeat to leave the group.
      */
-    public void onRetriableHeartbeatFailure() {
-        onHeartbeatFailure();
+    public void onRetriableHeartbeatFailure(final boolean isLeaveRequest) {
+        onHeartbeatFailure(isLeaveRequest);
     }
 
     /**
      * Notify the member that a fatal error heartbeat response was received.
+     *
+     * @param isLeaveRequest Whether the failed request was the heartbeat to leave the group.
      */
-    public void onFatalHeartbeatFailure() {
+    public void onFatalHeartbeatFailure(final boolean isLeaveRequest) {
         metricsManager.maybeRecordRebalanceFailed();
-        onHeartbeatFailure();
+        onHeartbeatFailure(isLeaveRequest);
     }
 
-    private void onHeartbeatFailure() {
+    private void onHeartbeatFailure(final boolean isLeaveRequest) {
         // The leave group request is sent out once (not retried), so we should complete the leave
-        // operation once the request completes, regardless of the response.
-        if (state == MemberState.UNSUBSCRIBED && maybeCompleteLeaveInProgress()) {
+        // operation once the request completes, regardless of the response. A heartbeat sent before
+        // the leave may fail while the leave is still in flight, so it must not complete the leave.
+        if (isLeaveRequest && state == MemberState.UNSUBSCRIBED && maybeCompleteLeaveInProgress()) {
             log.warn("Member {} with epoch {} received a failed response to the heartbeat to " +
                 "leave the group and completed the leave operation. ", memberId, memberEpoch);
         }
