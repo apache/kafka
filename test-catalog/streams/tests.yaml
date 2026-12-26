@@ -6018,7 +6018,6 @@ org.apache.kafka.streams.state.internals.NamedCacheTest:
 - shouldPutIfAbsent
 - shouldRemoveDeletedValuesOnFlush
 - shouldReplaceDirtyKeysBelowQuarterOfPeakAndKeepFlushOrder
-- shouldReplaceDirtyKeysOnClearAfterPeak
 - shouldReplaceDirtyKeysOnIdleFlushAfterPeak
 - shouldRetainDirtyKeysAtQuarterOfPeak
 - shouldReturnNullIfKeyIsNull
@@ -7715,6 +7714,8 @@ org.apache.kafka.streams.state.internals.ThreadCacheTest:
 - shouldNotBlowUpOnNonExistentKeyWhenDeleting
 - shouldNotBlowUpOnNonExistentNamespaceWhenDeleting
 - shouldNotClashWithOverlappingNames
+- shouldNotDoubleCountSizeWhenEvictionListenerPutsIntoSameCache
+- shouldNotDoubleCountSizeWhenFlushListenerPutsIntoSameCache
 - shouldNotFlushAfterDelete
 - shouldNotFlushCleanEntriesForNamespace
 - shouldNotForwardCleanEntryOnEviction
@@ -7725,6 +7726,8 @@ org.apache.kafka.streams.state.internals.ThreadCacheTest:
 - shouldPeekNextKeyReverseRange
 - shouldPutAll
 - shouldPutIfAbsent
+- shouldReRegisterTaskCacheSizeMetricAfterTaskRecycle
+- shouldReportTaskTotalCacheSizeAcrossAllStoresOfTask
 - shouldResizeAndShrink
 - shouldReturnAllUnevictedValuesFromCache
 - shouldReturnAllUnevictedValuesFromCacheInReverseOrder
@@ -7736,6 +7739,8 @@ org.apache.kafka.streams.state.internals.ThreadCacheTest:
 - shouldSkipToEntryWhenToInclusiveIsFalseInRange
 - shouldThrowIfNoPeekNextKeyRange
 - shouldThrowIfNoPeekNextKeyReverseRange
+- shouldUpdateTaskCacheSizeOnDeleteAndClose
+- shouldUpdateTaskCacheSizeWhenCacheIsCleared
 org.apache.kafka.streams.state.internals.TimeOrderedCachingPersistentWindowStoreTest:
 - shouldBackwardFetchAndIterateOverExactKeys
 - shouldClearNamespaceCacheOnClose
