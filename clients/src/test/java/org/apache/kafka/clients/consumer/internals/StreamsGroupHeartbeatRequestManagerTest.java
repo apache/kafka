@@ -3002,9 +3002,9 @@ class StreamsGroupHeartbeatRequestManagerTest {
     @ParameterizedTest
     @EnumSource(
         value = Errors.class,
-        names = {"FENCED_MEMBER_EPOCH", "UNKNOWN_MEMBER_ID"}
+        names = {"FENCED_MEMBER_EPOCH", "UNKNOWN_MEMBER_ID", "GROUP_ID_NOT_FOUND"}
     )
-    public void testFencedMemberOrUnknownMemberIdErrorResponse(final Errors error) {
+    public void testErrorResponseThatFencesMember(final Errors error) {
         try (
             final MockedConstruction<HeartbeatRequestState> heartbeatRequestStateMockedConstruction = mockConstruction(
                 HeartbeatRequestState.class,
@@ -3028,6 +3028,8 @@ class StreamsGroupHeartbeatRequestManagerTest {
             verify(heartbeatRequestState).reset();
             verify(membershipManager).onFenced();
             verify(membershipManager).onFatalHeartbeatFailure();
+            verify(membershipManager, never()).transitionToFatal();
+            verify(backgroundEventHandler, never()).add(any());
         }
     }
 
@@ -3078,6 +3080,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             Errors.FENCED_MEMBER_EPOCH,
             Errors.FENCED_INSTANCE_ID,
             Errors.UNKNOWN_MEMBER_ID,
+            Errors.GROUP_ID_NOT_FOUND,
             Errors.UNRELEASED_INSTANCE_ID,
             Errors.UNSUPPORTED_VERSION,
             Errors.STREAMS_INVALID_TOPOLOGY,
