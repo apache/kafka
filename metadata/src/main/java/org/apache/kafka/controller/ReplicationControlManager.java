@@ -2046,7 +2046,8 @@ public class ReplicationControlManager {
             }
         } else {
             partitionAssignments = clusterControl.replicaPlacer().place(
-                new PlacementSpec(startPartitionId, additional, replicationFactor),
+                new PlacementSpec(startPartitionId, additional, replicationFactor,
+                    OptionalInt.of(partitionInfo.replicas[0])),
                 clusterDescriber
             ).assignments();
             isrs = partitionAssignments.stream().map(PartitionAssignment::replicas).toList();

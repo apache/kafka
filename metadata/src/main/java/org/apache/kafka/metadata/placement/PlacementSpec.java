@@ -19,9 +19,21 @@ package org.apache.kafka.metadata.placement;
 
 import org.apache.kafka.common.annotation.InterfaceStability;
 
+import java.util.OptionalInt;
+
 /**
  * Specifies a replica placement that we want to make.
+ *
+ * @param startPartition        The ID of the first partition to place.
+ * @param numPartitions         The number of partitions to place.
+ * @param numReplicas           The number of replicas of each partition.
+ * @param partitionZeroLeader   The preferred leader of partition 0 if the topic already
+ *                              exists, so that the new partitions can continue the leader
+ *                              rotation of the existing ones. Empty for a new topic.
  */
 @InterfaceStability.Unstable
-public record PlacementSpec(int startPartition, int numPartitions, short numReplicas) {
+public record PlacementSpec(int startPartition, int numPartitions, short numReplicas, OptionalInt partitionZeroLeader) {
+    public PlacementSpec(int startPartition, int numPartitions, short numReplicas) {
+        this(startPartition, numPartitions, numReplicas, OptionalInt.empty());
+    }
 }
