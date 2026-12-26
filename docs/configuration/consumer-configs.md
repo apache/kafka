@@ -26,4 +26,11 @@ type: docs
 -->
 
 
+A share consumer fails with a `ConfigException` if any of these consumer configs is set: `auto.offset.reset`, `enable.auto.commit`, `group.instance.id`, `isolation.level`, `partition.assignment.strategy`, `interceptor.classes`, `session.timeout.ms`, `heartbeat.interval.ms`, `group.protocol` and `group.remote.assignor`. Some of them have share group configs instead. Share group configs apply to the whole group and are set on the group, for example with `bin/kafka-configs.sh --alter --entity-type groups`. They are ignored when set on the share consumer.
+
+* [`share.auto.offset.reset`](/{version}/configuration/group-configs#groupconfigs_share.auto.offset.reset) instead of `auto.offset.reset`
+* [`share.isolation.level`](/{version}/configuration/group-configs#groupconfigs_share.isolation.level) instead of `isolation.level`
+* [`share.session.timeout.ms`](/{version}/configuration/group-configs#groupconfigs_share.session.timeout.ms) instead of `session.timeout.ms`
+* [`share.heartbeat.interval.ms`](/{version}/configuration/group-configs#groupconfigs_share.heartbeat.interval.ms) instead of `heartbeat.interval.ms`
+
 Below is the consumer and share consumer configuration: {{< include-html file="/static/{version}/generated/consumer_config.html" >}} 
