@@ -274,22 +274,22 @@ public class DefaultRecordBatch extends AbstractRecordBatch implements MutableRe
         return Compression.of(compressionType()).build().wrapForInput(buffer, magic(), bufferSupplier);
     }
 
-    private CloseableIterator<Record> compressedIterator(BufferSupplier bufferSupplier, boolean skipKeyValue, int maxRecordBodySize) {
-        if (skipKeyValue) {
-            return new StreamRecordIterator(bufferSupplier) {
-                @Override
-                protected Record doReadRecord(long baseOffset, long baseTimestamp, int baseSequence, Long logAppendTime) throws IOException {
-                    return DefaultRecord.readPartiallyFrom(inputStream(), baseOffset, baseTimestamp, baseSequence, logAppendTime, maxRecordBodySize);
-                }
-            };
-        } else {
-            return new StreamRecordIterator(bufferSupplier) {
-                @Override
-                protected Record doReadRecord(long baseOffset, long baseTimestamp, int baseSequence, Long logAppendTime) throws IOException {
-                    return DefaultRecord.readFrom(inputStream(), baseOffset, baseTimestamp, baseSequence, logAppendTime, maxRecordBodySize);
-                }
-            };
-        }
+    private CloseableIterator<Record> compressedIterator(BufferSupplier bufferSupplier, int maxRecordBodySize) {
+        return new StreamRecordIterator(bufferSupplier) {
+            @Override
+            protected Record doReadRecord(long baseOffset, long baseTimestamp, int baseSequence, Long logAppendTime) throws IOException {
+                return DefaultRecord.readFrom(inputStream(), baseOffset, baseTimestamp, baseSequence, logAppendTime, maxRecordBodySize);
+            }
+        };
+    }
+
+    private CloseableIterator<Record> compressedSkipKeyValueIterator(BufferSupplier bufferSupplier) {
+        return new StreamRecordIterator(bufferSupplier) {
+            @Override
+            protected Record doReadRecord(long baseOffset, long baseTimestamp, int baseSequence, Long logAppendTime) throws IOException {
+                return DefaultRecord.readPartiallyFrom(inputStream(), baseOffset, baseTimestamp, baseSequence, logAppendTime);
+            }
+        };
     }
 
     private CloseableIterator<Record> uncompressedIterator() {
@@ -315,11 +315,6 @@ public class DefaultRecordBatch extends AbstractRecordBatch implements MutableRe
 
     @Override
     public CloseableIterator<Record> skipKeyValueIterator(BufferSupplier bufferSupplier) {
-        return skipKeyValueIterator(bufferSupplier, Records.SOFT_MAX_ARRAY_LENGTH);
-    }
-
-    @Override
-    public CloseableIterator<Record> skipKeyValueIterator(BufferSupplier bufferSupplier, int maxRecordBodySize) {
         if (count() == 0) {
             return CloseableIterator.wrap(Collections.emptyIterator());
         }
@@ -334,7 +329,7 @@ public class DefaultRecordBatch extends AbstractRecordBatch implements MutableRe
 
         // we define this to be a closable iterator so that caller (i.e. the log validator) needs to close it
         // while we can save memory footprint of not decompressing the full record set ahead of time
-        return compressedIterator(bufferSupplier, true, maxRecordBodySize);
+        return compressedSkipKeyValueIterator(bufferSupplier);
     }
 
     @Override
@@ -348,7 +343,7 @@ public class DefaultRecordBatch extends AbstractRecordBatch implements MutableRe
             return CloseableIterator.wrap(Collections.emptyIterator());
 
         if (isCompressed())
-            return compressedIterator(bufferSupplier, false, maxRecordBodySize);
+            return compressedIterator(bufferSupplier, maxRecordBodySize);
         else
             return uncompressedIterator();
     }
