@@ -143,4 +143,22 @@ public class BaseHashTableTest {
         assertEquals(BaseHashTable.MAX_CAPACITY, BaseHashTable.expectedSizeToCapacity(Integer.MAX_VALUE - 1));
         assertEquals(BaseHashTable.MAX_CAPACITY, BaseHashTable.expectedSizeToCapacity(Integer.MAX_VALUE));
     }
+
+    @Test
+    public void testExpansionWithHashCollisions() {
+        BaseHashTable<Foo> table = new BaseHashTable<>(0);
+        Foo[] foos = new Foo[64];
+        for (int i = 0; i < foos.length; i++) {
+            foos[i] = new Foo();
+            assertNull(table.baseAddOrReplace(foos[i]));
+        }
+        assertEquals(foos.length, table.baseSize());
+        for (Foo foo : foos) {
+            assertEquals(foo, table.baseGet(foo));
+        }
+        for (Foo foo : foos) {
+            assertEquals(foo, table.baseRemove(foo));
+        }
+        assertEquals(0, table.baseSize());
+    }
 }
