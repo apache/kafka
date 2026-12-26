@@ -107,6 +107,41 @@ public class StreamsCoordinatorRecordHelpers {
         int storedDescriptionTopologyEpoch,
         int failedDescriptionTopologyEpoch
     ) {
+        return newStreamsGroupMetadataRecord(
+            groupId,
+            newGroupEpoch,
+            metadataHash,
+            validatedTopologyEpoch,
+            assignmentConfigs,
+            storedDescriptionTopologyEpoch,
+            failedDescriptionTopologyEpoch,
+            -1L
+        );
+    }
+
+    /**
+     * Creates a StreamsGroupMetadata record.
+     *
+     * @param groupId                        The streams group id.
+     * @param newGroupEpoch                  The streams group epoch.
+     * @param metadataHash                   The streams group metadata hash.
+     * @param validatedTopologyEpoch         The validated topology epoch.
+     * @param assignmentConfigs              The last used assignment configs.
+     * @param storedDescriptionTopologyEpoch The stored topology description epoch.
+     * @param failedDescriptionTopologyEpoch The failed topology description epoch.
+     * @param emptyStateTimestamp            The time at which the group became empty, or -1 if it is not empty or unknown.
+     * @return The record.
+     */
+    public static CoordinatorRecord newStreamsGroupMetadataRecord(
+        String groupId,
+        int newGroupEpoch,
+        long metadataHash,
+        int validatedTopologyEpoch,
+        AssignmentConfigs assignmentConfigs,
+        int storedDescriptionTopologyEpoch,
+        int failedDescriptionTopologyEpoch,
+        long emptyStateTimestamp
+    ) {
         Objects.requireNonNull(groupId, "groupId should not be null here");
         Objects.requireNonNull(assignmentConfigs, "assignmentConfigs should not be null here");
 
@@ -127,7 +162,8 @@ public class StreamsCoordinatorRecordHelpers {
                     .setValidatedTopologyEpoch(validatedTopologyEpoch)
                     .setLastAssignmentConfigs(assignmentConfigList)
                     .setStoredDescriptionTopologyEpoch(storedDescriptionTopologyEpoch)
-                    .setFailedDescriptionTopologyEpoch(failedDescriptionTopologyEpoch),
+                    .setFailedDescriptionTopologyEpoch(failedDescriptionTopologyEpoch)
+                    .setEmptyStateTimestamp(emptyStateTimestamp),
                 (short) 0
             )
         );
