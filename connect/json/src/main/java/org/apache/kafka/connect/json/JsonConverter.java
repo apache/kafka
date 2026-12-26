@@ -72,8 +72,10 @@ public class JsonConverter implements Converter, HeaderConverter {
         TO_CONNECT_CONVERTERS.put(Schema.Type.INT16, (schema, value, config) -> (short) value.intValue());
         TO_CONNECT_CONVERTERS.put(Schema.Type.INT32, (schema, value, config) -> value.intValue());
         TO_CONNECT_CONVERTERS.put(Schema.Type.INT64, (schema, value, config) -> value.longValue());
-        TO_CONNECT_CONVERTERS.put(Schema.Type.FLOAT32, (schema, value, config) -> value.floatValue());
-        TO_CONNECT_CONVERTERS.put(Schema.Type.FLOAT64, (schema, value, config) -> value.doubleValue());
+        TO_CONNECT_CONVERTERS.put(Schema.Type.FLOAT32, (schema, value, config) ->
+            value.isTextual() ? (float) nonFiniteToConnect(value) : value.floatValue());
+        TO_CONNECT_CONVERTERS.put(Schema.Type.FLOAT64, (schema, value, config) ->
+            value.isTextual() ? nonFiniteToConnect(value) : value.doubleValue());
         TO_CONNECT_CONVERTERS.put(Schema.Type.BYTES, (schema, value, config) -> {
             try {
                 return value.binaryValue();
@@ -753,6 +755,19 @@ public class JsonConverter implements Converter, HeaderConverter {
         }
 
         return typeConverter.convert(schema, jsonValue, config);
+    }
+
+    /**
+     * JSON numbers can't hold NaN or the infinities, so Jackson writes them as the strings "NaN", "Infinity"
+     * and "-Infinity". Read those strings back as the values they stand for.
+     */
+    private static double nonFiniteToConnect(JsonNode value) {
+        return switch (value.textValue()) {
+            case "NaN" -> Double.NaN;
+            case "Infinity" -> Double.POSITIVE_INFINITY;
+            case "-Infinity" -> Double.NEGATIVE_INFINITY;
+            default -> value.doubleValue();
+        };
     }
 
     private interface JsonToConnectTypeConverter {
