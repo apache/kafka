@@ -224,7 +224,8 @@ class DelayedFetchTest {
   @ParameterizedTest(name = "testAccumulatedBytesAboveIntMaxValue minBytes={0}")
   @ValueSource(ints = Array(1, Int.MaxValue))
   def testAccumulatedBytesAboveIntMaxValue(minBytes: Int): Unit = {
-    // 2 x 1.5 GiB on the active segment: the sum does not fit in an int.
+    // 2 x 1.5 GiB on the active segment overflows an int to a negative value, so without a long
+    // accumulator the minBytes check would fail even when minBytes is tiny (e.g. 1).
     assertTryCompleteWithBytesAvailable(bytesPerPartition = 3 << 29, minBytes, expectComplete = true)
   }
 
@@ -273,7 +274,6 @@ class DelayedFetchTest {
       assertEquals(None, fetchResultOpt)
     }
   }
-
 
   private def buildDelayedFetch(
     fetchParams: FetchParams,
