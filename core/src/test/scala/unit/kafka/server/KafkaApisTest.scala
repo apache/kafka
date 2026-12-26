@@ -12929,7 +12929,6 @@ class KafkaApisTest extends Logging {
     val request = buildRequest(new GetTelemetrySubscriptionsRequest.Builder(
       new GetTelemetrySubscriptionsRequestData(), true).build())
 
-    when(clientMetricsManager.isTelemetryExporterConfigured).thenReturn(true)
     when(clientMetricsManager.processGetTelemetrySubscriptionRequest(any[GetTelemetrySubscriptionsRequest](),
       any[RequestContext]())).thenReturn(new GetTelemetrySubscriptionsResponse(
       new GetTelemetrySubscriptionsResponseData()))
@@ -12949,7 +12948,6 @@ class KafkaApisTest extends Logging {
     val request = buildRequest(new GetTelemetrySubscriptionsRequest.Builder(
       new GetTelemetrySubscriptionsRequestData(), true).build())
 
-    when(clientMetricsManager.isTelemetryExporterConfigured).thenReturn(true)
     when(clientMetricsManager.processGetTelemetrySubscriptionRequest(any[GetTelemetrySubscriptionsRequest](),
       any[RequestContext]())).thenThrow(new RuntimeException("test"))
 
@@ -12967,7 +12965,6 @@ class KafkaApisTest extends Logging {
   def testPushTelemetry(): Unit = {
     val request = buildRequest(new PushTelemetryRequest.Builder(new PushTelemetryRequestData(), true).build())
 
-    when(clientMetricsManager.isTelemetryExporterConfigured).thenReturn(true)
     when(clientMetricsManager.processPushTelemetryRequest(any[PushTelemetryRequest](), any[RequestContext]()))
       .thenReturn(new PushTelemetryResponse(new PushTelemetryResponseData()))
 
@@ -12984,7 +12981,6 @@ class KafkaApisTest extends Logging {
   def testPushTelemetryWithException(): Unit = {
     val request = buildRequest(new PushTelemetryRequest.Builder(new PushTelemetryRequestData(), true).build())
 
-    when(clientMetricsManager.isTelemetryExporterConfigured).thenReturn(true)
     when(clientMetricsManager.processPushTelemetryRequest(any[PushTelemetryRequest](), any[RequestContext]()))
       .thenThrow(new RuntimeException("test"))
 
@@ -12995,39 +12991,6 @@ class KafkaApisTest extends Logging {
 
     val expectedResponse = new PushTelemetryResponseData().setErrorCode(Errors.INVALID_REQUEST.code)
     assertEquals(expectedResponse, response.data)
-  }
-
-  @Test
-  def testGetTelemetrySubscriptionsWithoutExporter(): Unit = {
-    val request = buildRequest(new GetTelemetrySubscriptionsRequest.Builder(
-      new GetTelemetrySubscriptionsRequestData(), true).build())
-
-    when(clientMetricsManager.isTelemetryExporterConfigured).thenReturn(false)
-
-    metadataCache = new KRaftMetadataCache(brokerId, () => KRaftVersion.KRAFT_VERSION_0)
-    kafkaApis = createKafkaApis()
-    kafkaApis.handle(request, RequestLocal.noCaching)
-
-    val response = verifyNoThrottling[GetTelemetrySubscriptionsResponse](request)
-
-    assertEquals(Errors.UNSUPPORTED_VERSION.code, response.data.errorCode)
-    verify(clientMetricsManager, never).processGetTelemetrySubscriptionRequest(any[GetTelemetrySubscriptionsRequest](),
-      any[RequestContext]())
-  }
-
-  @Test
-  def testPushTelemetryWithoutExporter(): Unit = {
-    val request = buildRequest(new PushTelemetryRequest.Builder(new PushTelemetryRequestData(), true).build())
-
-    when(clientMetricsManager.isTelemetryExporterConfigured).thenReturn(false)
-
-    metadataCache = new KRaftMetadataCache(brokerId, () => KRaftVersion.KRAFT_VERSION_0)
-    kafkaApis = createKafkaApis()
-    kafkaApis.handle(request, RequestLocal.noCaching)
-    val response = verifyNoThrottling[PushTelemetryResponse](request)
-
-    assertEquals(Errors.UNSUPPORTED_VERSION.code, response.data.errorCode)
-    verify(clientMetricsManager, never).processPushTelemetryRequest(any[PushTelemetryRequest](), any[RequestContext]())
   }
 
   @Test

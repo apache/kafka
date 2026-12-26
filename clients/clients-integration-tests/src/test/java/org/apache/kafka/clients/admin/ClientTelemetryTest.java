@@ -67,6 +67,7 @@ import java.util.stream.Collectors;
 
 import static org.apache.kafka.clients.admin.AdminClientConfig.METRIC_REPORTER_CLASSES_CONFIG;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -146,20 +147,22 @@ public class ClientTelemetryTest {
     }
 
     @ClusterTest(types = Type.KRAFT, brokers = 1)
-    public void testTelemetryApisAreInaccessibleWithoutExporter(ClusterInstance clusterInstance) throws IOException {
+    public void testTelemetryApisWithoutExporter(ClusterInstance clusterInstance) throws IOException {
         int port = clusterInstance.brokerBoundPorts().get(0);
 
         GetTelemetrySubscriptionsResponse subscriptionResponse = IntegrationTestUtils.connectAndReceive(
             new GetTelemetrySubscriptionsRequest.Builder(new GetTelemetrySubscriptionsRequestData()).build((short) 0), port);
-        assertEquals(Errors.UNSUPPORTED_VERSION.code(), subscriptionResponse.data().errorCode());
+        assertEquals(Errors.NONE.code(), subscriptionResponse.data().errorCode());
+        assertTrue(subscriptionResponse.data().requestedMetrics().isEmpty());
+        assertEquals(ClientMetricsConfigs.INTERVAL_MS_DEFAULT, subscriptionResponse.data().pushIntervalMs());
+        assertNotEquals(Uuid.ZERO_UUID, subscriptionResponse.data().clientInstanceId());
 
         PushTelemetryResponse pushResponse = IntegrationTestUtils.connectAndReceive(
             new PushTelemetryRequest.Builder(new PushTelemetryRequestData()
                 .setClientInstanceId(Uuid.randomUuid())
                 .setMetrics(ByteBuffer.allocate(0))).build((short) 0), port);
-        assertEquals(Errors.UNSUPPORTED_VERSION.code(), pushResponse.data().errorCode());
+        assertEquals(Errors.UNKNOWN_SUBSCRIPTION_ID.code(), pushResponse.data().errorCode());
 
-        // A rejected request must not leave a client instance (and its sensors) behind on the broker.
         KafkaBroker broker = clusterInstance.brokers().values().iterator().next();
         assertTrue(broker.metrics().metrics().keySet().stream()
             .noneMatch(name -> name.tags().containsKey(ClientMetricsConfigs.CLIENT_INSTANCE_ID)));
