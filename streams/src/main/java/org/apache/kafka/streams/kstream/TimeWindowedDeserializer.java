@@ -17,6 +17,7 @@
 package org.apache.kafka.streams.kstream;
 
 import org.apache.kafka.common.annotation.InterfaceAudience;
+import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.header.Headers;
 import org.apache.kafka.common.header.internals.RecordHeaders;
@@ -114,7 +115,7 @@ public class TimeWindowedDeserializer<T> implements Deserializer<Windowed<T>> {
         //check to see if the window size config is set and the window size is already set from the constructor
         final Long configWindowSize;
         if (configs.get(WINDOW_SIZE_MS_CONFIG) instanceof String) {
-            configWindowSize = Long.parseLong((String) configs.get(WINDOW_SIZE_MS_CONFIG));
+            configWindowSize = (Long) ConfigDef.parseType(WINDOW_SIZE_MS_CONFIG, configs.get(WINDOW_SIZE_MS_CONFIG), ConfigDef.Type.LONG);
         } else {
             configWindowSize = (Long) configs.get(WINDOW_SIZE_MS_CONFIG);
         }

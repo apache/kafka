@@ -20,6 +20,7 @@ package org.apache.kafka.metadata;
 import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.clients.admin.ConfigEntry.ConfigSource;
 import org.apache.kafka.common.config.ConfigDef;
+import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.config.types.Password;
 import org.apache.kafka.common.metadata.ConfigRecord;
@@ -167,22 +168,6 @@ public class KafkaConfigSchema {
     }
 
     public ConfigEntry resolveEffectiveTopicConfig(
-        String keyName,
-        Map<String, ?> staticNodeConfig,
-        Map<String, ?> dynamicClusterConfigs,
-        Map<String, ?> dynamicNodeConfigs,
-        Map<String, ?> dynamicTopicConfigs
-    ) {
-        ConfigDef configDef = configDefs.getOrDefault(ConfigResource.Type.TOPIC, EMPTY_CONFIG_DEF);
-        ConfigDef.ConfigKey configKey = configDef.configKeys().get(keyName);
-        return resolveEffectiveTopicConfig(configKey,
-            staticNodeConfig,
-            dynamicClusterConfigs,
-            dynamicNodeConfigs,
-            dynamicTopicConfigs);
-    }
-
-    public ConfigEntry resolveEffectiveTopicConfig(
         ConfigDef.ConfigKey configKey,
         Map<String, ?> staticNodeConfig,
         Map<String, ?> dynamicClusterConfigs,
@@ -215,6 +200,32 @@ public class KafkaConfigSchema {
         }
         return toConfigEntry(configKey, configKey.hasDefault() ? configKey.defaultValue : null,
             ConfigSource.DEFAULT_CONFIG, Function.identity());
+    }
+
+    /**
+     * Resolve the effective value of a topic config and parse it according to its ConfigDef type.
+     *
+     * Stored config values are raw strings which were validated with {@link ConfigDef#parseType},
+     * so they must be read with it too. In particular, they may have surrounding whitespace.
+     *
+     * @return The parsed value, or null if the effective value is null.
+     * @throws ConfigException if the effective value cannot be parsed.
+     */
+    public Object resolveEffectiveTopicConfigValue(
+        String keyName,
+        Map<String, ?> staticNodeConfig,
+        Map<String, ?> dynamicClusterConfigs,
+        Map<String, ?> dynamicNodeConfigs,
+        Map<String, ?> dynamicTopicConfigs
+    ) {
+        ConfigDef configDef = configDefs.getOrDefault(ConfigResource.Type.TOPIC, EMPTY_CONFIG_DEF);
+        ConfigDef.ConfigKey configKey = configDef.configKeys().get(keyName);
+        ConfigEntry entry = resolveEffectiveTopicConfig(configKey,
+            staticNodeConfig,
+            dynamicClusterConfigs,
+            dynamicNodeConfigs,
+            dynamicTopicConfigs);
+        return ConfigDef.parseType(keyName, entry.value(), configKey.type);
     }
 
     public String getStaticOrDefaultConfig(

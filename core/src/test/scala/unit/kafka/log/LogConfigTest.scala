@@ -416,6 +416,18 @@ class LogConfigTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = Array("true", " true", "true ", "\tTRUE"))
+  def testDisableRemoteLogStorageWithWhitespace(existingValue: String): Unit = {
+    val kafkaProps = TestUtils.createDummyBrokerConfig()
+    kafkaProps.put(RemoteLogManagerConfig.REMOTE_LOG_STORAGE_SYSTEM_ENABLE_PROP, "true")
+    val kafkaConfig = KafkaConfig.fromProps(kafkaProps)
+    assertThrows(classOf[InvalidConfigurationException],
+      () => LogConfig.validate(util.Map.of(TopicConfig.REMOTE_LOG_STORAGE_ENABLE_CONFIG, existingValue),
+        util.Map.of(TopicConfig.REMOTE_LOG_STORAGE_ENABLE_CONFIG, "false"), kafkaConfig.extractLogConfigMap,
+        kafkaConfig.remoteLogManagerConfig.isRemoteStorageSystemEnabled))
+  }
+
   @ParameterizedTest(name = "testDisableRemoteLogStorage with wasRemoteStorageEnabled: {0}")
   @ValueSource(booleans = Array(true, false))
   def testDisableRemoteLogStorage(wasRemoteStorageEnabled: Boolean): Unit = {

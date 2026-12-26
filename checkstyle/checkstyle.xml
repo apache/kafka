@@ -113,6 +113,17 @@
       <property name="message" value="'System.exit': Should not directly call System.exit, but Exit.exit instead."/>
     </module>
 
+    <!-- Config values are validated with ConfigDef.parseType, which trims surrounding whitespace, but stored
+         unparsed. Parsing a stored value again with Integer.parseInt and similar does not trim, so read it with
+         ConfigDef.parseType or an AbstractConfig getter instead. See KAFKA-21421. -->
+    <module name="Regexp">
+      <property name="id" value="dontParseRawConfigValues"/>
+      <property name="format" value="\b(Integer\.(parseInt|valueOf)|Long\.(parseLong|valueOf)|Boolean\.(parseBoolean|valueOf)|Short\.(parseShort|valueOf)|Double\.(parseDouble|valueOf))\([^;]{0,200}?(\.value\(\)|\boriginals(Strings)?\(\)|\b\w*([Pp]rops|[Cc]onfigs?|Overrides?)\.(get|getOrDefault)\(|\braw\w*\b)"/>
+      <property name="illegalPattern" value="true"/>
+      <property name="ignoreComments" value="true"/>
+      <property name="message" value="Raw config value parsed without trimming: use ConfigDef.parseType or an AbstractConfig getter, which parse the value the way it was validated."/>
+    </module>
+
     <!-- code quality -->
     <module name="MethodLength">
       <property name="max" value="170" />

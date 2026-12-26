@@ -258,6 +258,22 @@ public class ConnectorConfigTest<R extends ConnectRecord<R>> {
     }
 
     @Test
+    public void predicateNegationIgnoresWhitespace() {
+        Map<String, String> props = new HashMap<>();
+        props.put("name", "test");
+        props.put("connector.class", TestConnector.class.getName());
+        props.put("transforms", "a");
+        props.put("transforms.a.type", SimpleTransformation.class.getName());
+        props.put("transforms.a.magic.number", "42");
+        props.put("transforms.a.predicate", "my-pred");
+        props.put("transforms.a.negate", " true ");
+        props.put("predicates", "my-pred");
+        props.put("predicates.my-pred.type", TestPredicate.class.getName());
+        props.put("predicates.my-pred.int", "84");
+        assertTransformationStageWithPredicate(props, true);
+    }
+
+    @Test
     public void predicateNegationDefaultsToFalse() {
         Map<String, String> props = new HashMap<>();
         props.put("name", "test");

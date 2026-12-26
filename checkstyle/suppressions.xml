@@ -35,6 +35,14 @@
     <suppress id="dontUseSystemExit"
               files="MessageGenerator.java"/>
 
+    <!-- dontParseRawConfigValues applies to main code only. The remaining matches do not parse a stored
+         config value: the value was written by Kafka (AssignmentConfigsImpl), is already trimmed
+         (StandardAuthorizer) or is record data (LogCompactionTester). TopicCommand is KAFKA-20532. -->
+    <suppress id="dontParseRawConfigValues"
+              files="[/\\](src[/\\](test|testFixtures)|test-plugins|jmh-benchmarks)[/\\]"/>
+    <suppress id="dontParseRawConfigValues"
+              files="(AssignmentConfigsImpl|StandardAuthorizer|LogCompactionTester|TopicCommand).java"/>
+
     <!-- core -->
     <suppress checks="NPathComplexity" files="(ClusterTestExtensions|KafkaApisBuilder|SharePartition|SharePartitionManager).java"/>
     <suppress checks="NPathComplexity" files="TestKitNodes.java"/>

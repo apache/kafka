@@ -29,6 +29,7 @@ import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.TopicPartitionInfo;
+import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.config.ConfigResource.Type;
 import org.apache.kafka.common.config.TopicConfig;
@@ -333,10 +334,10 @@ public class InternalTopicManager {
         final String cleanupPolicy = getBrokerSideConfigValue(brokerSideTopicConfig, TopicConfig.CLEANUP_POLICY_CONFIG, topicName);
         if (cleanupPolicy.contains(TopicConfig.CLEANUP_POLICY_DELETE)) {
             final long brokerSideRetentionMs =
-                Long.parseLong(getBrokerSideConfigValue(brokerSideTopicConfig, TopicConfig.RETENTION_MS_CONFIG, topicName));
+                parseLong(TopicConfig.RETENTION_MS_CONFIG, getBrokerSideConfigValue(brokerSideTopicConfig, TopicConfig.RETENTION_MS_CONFIG, topicName));
             final Map<String, String> streamsSideConfig =
                 topicConfig.properties(defaultTopicConfigs, windowChangeLogAdditionalRetention);
-            final long streamsSideRetentionMs = Long.parseLong(streamsSideConfig.get(TopicConfig.RETENTION_MS_CONFIG));
+            final long streamsSideRetentionMs = parseLong(TopicConfig.RETENTION_MS_CONFIG, streamsSideConfig.get(TopicConfig.RETENTION_MS_CONFIG));
             if (brokerSideRetentionMs < streamsSideRetentionMs) {
                 validationResult.addMisconfiguration(
                     topicName,
@@ -372,10 +373,10 @@ public class InternalTopicManager {
         }
 
         final long brokerSideCompactionLagMs =
-            Long.parseLong(getBrokerSideConfigValue(brokerSideTopicConfig, TopicConfig.MIN_COMPACTION_LAG_MS_CONFIG, topicName));
+            parseLong(TopicConfig.MIN_COMPACTION_LAG_MS_CONFIG, getBrokerSideConfigValue(brokerSideTopicConfig, TopicConfig.MIN_COMPACTION_LAG_MS_CONFIG, topicName));
         final Map<String, String> streamsSideConfig =
             topicConfig.properties(defaultTopicConfigs, windowChangeLogAdditionalRetention);
-        final long streamsSideCompactionLagMs = Long.parseLong(streamsSideConfig.get(TopicConfig.MIN_COMPACTION_LAG_MS_CONFIG));
+        final long streamsSideCompactionLagMs = parseLong(TopicConfig.MIN_COMPACTION_LAG_MS_CONFIG, streamsSideConfig.get(TopicConfig.MIN_COMPACTION_LAG_MS_CONFIG));
         if (brokerSideCompactionLagMs < streamsSideCompactionLagMs) {
             validationResult.addMisconfiguration(
                 topicName,
@@ -398,7 +399,7 @@ public class InternalTopicManager {
             );
         } else if (cleanupPolicy.contains(TopicConfig.CLEANUP_POLICY_DELETE)) {
             final long brokerSideRetentionMs =
-                Long.parseLong(getBrokerSideConfigValue(brokerSideTopicConfig, TopicConfig.RETENTION_MS_CONFIG, topicName));
+                parseLong(TopicConfig.RETENTION_MS_CONFIG, getBrokerSideConfigValue(brokerSideTopicConfig, TopicConfig.RETENTION_MS_CONFIG, topicName));
             if (brokerSideRetentionMs != -1) {
                 validationResult.addMisconfiguration(
                     topicName,
@@ -416,6 +417,10 @@ public class InternalTopicManager {
                 );
             }
         }
+    }
+
+    private static long parseLong(final String configName, final String value) {
+        return (long) ConfigDef.parseType(configName, value, ConfigDef.Type.LONG);
     }
 
     private String getBrokerSideConfigValue(final Config brokerSideTopicConfig,

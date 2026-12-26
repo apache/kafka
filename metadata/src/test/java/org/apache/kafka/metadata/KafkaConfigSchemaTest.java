@@ -19,6 +19,7 @@ package org.apache.kafka.metadata;
 
 import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.common.config.ConfigDef;
+import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.requests.DescribeConfigsResponse;
 import org.apache.kafka.server.config.ConfigSynonym;
@@ -38,6 +39,7 @@ import static org.apache.kafka.server.config.ConfigSynonym.HOURS_TO_MILLISECONDS
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 
@@ -121,6 +123,24 @@ public class KafkaConfigSchemaTest {
     private static void testTranslateConfigSource(ConfigEntry.ConfigSource a,
                                                   DescribeConfigsResponse.ConfigSource b) {
         assertEquals(b, KafkaConfigSchema.translateConfigSource(a));
+    }
+
+    @Test
+    public void testResolveEffectiveTopicConfigValue() {
+        // Topic config, with whitespace.
+        assertEquals(10L, SCHEMA.resolveEffectiveTopicConfigValue("def", Map.of(), Map.of(), Map.of(), Map.of("def", " 10 ")));
+        assertEquals(List.of("a", "b"), SCHEMA.resolveEffectiveTopicConfigValue("abc",
+            Map.of(), Map.of(), Map.of(), Map.of("abc", " a , b ")));
+        // Synonyms, including one with a unit conversion.
+        assertEquals(false, SCHEMA.resolveEffectiveTopicConfigValue("ghi", Map.of(), Map.of("ghi", " false"), Map.of(), Map.of()));
+        assertEquals(7200000L, SCHEMA.resolveEffectiveTopicConfigValue("def", Map.of(), Map.of(), Map.of("quux", " 2"), Map.of()));
+        assertEquals(false, SCHEMA.resolveEffectiveTopicConfigValue("ghi", Map.of("ghi", "false "), Map.of(), Map.of(), Map.of()));
+        // Default, and no value.
+        assertEquals(true, SCHEMA.resolveEffectiveTopicConfigValue("ghi", Map.of(), Map.of(), Map.of(), Map.of()));
+        assertNull(SCHEMA.resolveEffectiveTopicConfigValue("def", Map.of(), Map.of(), Map.of(), Map.of()));
+        // Unparseable.
+        assertThrows(ConfigException.class, () ->
+            SCHEMA.resolveEffectiveTopicConfigValue("def", Map.of(), Map.of(), Map.of(), Map.of("def", "x")));
     }
 
     @Test

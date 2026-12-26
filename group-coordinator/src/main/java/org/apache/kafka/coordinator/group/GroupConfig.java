@@ -1063,6 +1063,13 @@ public final class GroupConfig extends AbstractConfig {
     }
 
     /**
+     * Parse an unparsed group config override the same way as it was validated.
+     */
+    private static int parseInt(String key, Object rawValue) {
+        return (int) ConfigDef.parseType(key, rawValue.toString(), INT);
+    }
+
+    /**
      * Log a WARN if the session timeout is not greater than the heartbeat interval after
      * evaluation. When a key is absent from newGroupConfig, the broker-level default is used.
      *
@@ -1085,8 +1092,8 @@ public final class GroupConfig extends AbstractConfig {
         Object rawHeartbeat = newGroupConfig.get(heartbeatKey);
         if (rawSession == null && rawHeartbeat == null) return;
 
-        int session = rawSession != null ? Integer.parseInt(rawSession.toString()) : defaultSession;
-        int heartbeat = rawHeartbeat != null ? Integer.parseInt(rawHeartbeat.toString()) : defaultHeartbeat;
+        int session = rawSession != null ? parseInt(sessionKey, rawSession) : defaultSession;
+        int heartbeat = rawHeartbeat != null ? parseInt(heartbeatKey, rawHeartbeat) : defaultHeartbeat;
         if (session <= heartbeat) {
             LOG.warn("The effective {} ({}) for group '{}' is not greater than {} ({}). "
                     + "Check that the broker-level min/max bounds for session timeout "
@@ -1115,7 +1122,7 @@ public final class GroupConfig extends AbstractConfig {
         Object rawValue = evaluatedGroupConfig.get(key);
         if (rawValue == null) return;
 
-        int value = Integer.parseInt(rawValue.toString());
+        int value = parseInt(key, rawValue);
         if (value < min) {
             LOG.warn("The group config '{}' for group '{}' has value {} which is below the broker's " +
                     "allowed minimum {}. The effective value will be capped to {}.",
@@ -1147,7 +1154,7 @@ public final class GroupConfig extends AbstractConfig {
         Object rawValue = evaluatedGroupConfig.get(key);
         if (rawValue == null) return;
 
-        int value = Integer.parseInt(rawValue.toString());
+        int value = parseInt(key, rawValue);
         if (value > max) {
             LOG.warn("The group config '{}' for group '{}' has value {} which exceeds the broker's " +
                     "allowed maximum {}. The effective value will be capped to {}.",
@@ -1174,7 +1181,7 @@ public final class GroupConfig extends AbstractConfig {
         Object rawValue = evaluatedGroupConfig.get(key);
         if (rawValue == null) return;
 
-        int value = Integer.parseInt(rawValue.toString());
+        int value = parseInt(key, rawValue);
         if (value < min) {
             LOG.warn("The group config '{}' for group '{}' has value {} which is below the broker's " +
                     "allowed minimum {}. The effective value will be capped to {}.",
