@@ -159,7 +159,7 @@ public class KafkaOffsetBackingStore extends KafkaTopicBasedBackingStore impleme
     private Converter keyConverter;
     private final Supplier<TopicAdmin> topicAdminSupplier;
     private final Supplier<String> clientIdBase;
-    protected boolean exactlyOnce;
+    protected volatile boolean exactlyOnce;
 
     /**
      * Create an {@link OffsetBackingStore} backed by a Kafka topic. This constructor will use the given
@@ -310,7 +310,10 @@ public class KafkaOffsetBackingStore extends KafkaTopicBasedBackingStore impleme
 
     @Override
     public Set<Map<String, Object>> connectorPartitions(String connectorName) {
-        return connectorPartitions.getOrDefault(connectorName, Set.of());
+        synchronized (connectorPartitions) {
+            Set<Map<String, Object>> partitions = connectorPartitions.get(connectorName);
+            return partitions == null ? Set.of() : Set.copyOf(partitions);
+        }
     }
 
     protected final Callback<ConsumerRecord<byte[], byte[]>> consumedCallback = (error, record) -> {
@@ -319,7 +322,9 @@ public class KafkaOffsetBackingStore extends KafkaTopicBasedBackingStore impleme
             return;
         }
 
-        OffsetUtils.processPartitionKey(record.key(), record.value(), keyConverter, connectorPartitions);
+        synchronized (connectorPartitions) {
+            OffsetUtils.processPartitionKey(record.key(), record.value(), keyConverter, connectorPartitions);
+        }
 
         ByteBuffer key = record.key() != null ? ByteBuffer.wrap(record.key()) : null;
 
