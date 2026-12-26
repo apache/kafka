@@ -19,7 +19,6 @@ package org.apache.kafka.common.telemetry.internals;
 import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.Uuid;
-import org.apache.kafka.common.errors.InterruptException;
 import org.apache.kafka.common.errors.RetriableException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.apache.kafka.common.message.GetTelemetrySubscriptionsRequestData;
@@ -44,7 +43,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.ByteBuffer;
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -53,7 +51,6 @@ import java.util.Set;
 import java.util.StringJoiner;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -234,6 +231,10 @@ public class ClientTelemetryReporter implements MetricsReporter {
 
     public ClientTelemetrySender telemetrySender() {
         return clientTelemetrySender;
+    }
+
+    public Uuid clientInstanceId() {
+        return clientInstanceId;
     }
 
     private void initCollectors() {
@@ -537,38 +538,6 @@ public class ClientTelemetryReporter implements MetricsReporter {
         public void handleFailedPushTelemetryRequest(KafkaException maybeFatalException) {
             log.debug("The broker generated an error for the push telemetry network API request", maybeFatalException);
             handleFailedRequest(maybeFatalException);
-        }
-
-        @Override
-        public Optional<Uuid> clientInstanceId(Duration timeout) {
-            final long timeoutMs = timeout.toMillis();
-            if (timeoutMs < 0) {
-                throw new IllegalArgumentException("The timeout cannot be negative for fetching client instance id.");
-            }
-
-            lock.writeLock().lock();
-            try {
-                if (subscription == null) {
-                    // If we have a non-negative timeout and no-subscription, let's wait for one to be retrieved.
-                    log.debug("Waiting for telemetry subscription containing the client instance ID with timeoutMillis = {} ms.", timeoutMs);
-                    try {
-                        if (!subscriptionLoaded.await(timeoutMs, TimeUnit.MILLISECONDS)) {
-                            log.debug("Wait for telemetry subscription elapsed; may not have actually loaded it");
-                        }
-                    } catch (InterruptedException e) {
-                        throw new InterruptException(e);
-                    }
-                }
-
-                if (subscription == null) {
-                    log.debug("Client instance ID could not be retrieved with timeout {}", timeout);
-                    return Optional.empty();
-                }
-
-                return Optional.of(clientInstanceId);
-            } finally {
-                lock.writeLock().unlock();
-            }
         }
 
         @Override

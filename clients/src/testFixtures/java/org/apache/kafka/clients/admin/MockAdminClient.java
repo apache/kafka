@@ -1598,7 +1598,31 @@ public class MockAdminClient extends AdminClient {
     }
 
     @Override
+    @SuppressWarnings("removal")
     public Uuid clientInstanceId(Duration timeout) {
+        if (telemetryDisabled) {
+            throw new IllegalStateException();
+        }
+        if (clientInstanceId == null) {
+            throw new UnsupportedOperationException("clientInstanceId not set");
+        }
+        if (injectTimeoutExceptionCounter != 0) {
+            // -1 is used as "infinite"
+            if (injectTimeoutExceptionCounter > 0) {
+                --injectTimeoutExceptionCounter;
+            }
+            throw new TimeoutException();
+        }
+
+        if (mockTime != null) {
+            mockTime.sleep(blockingTimeMs);
+        }
+
+        return clientInstanceId;
+    }
+
+    @Override
+    public Uuid clientInstanceId() {
         if (telemetryDisabled) {
             throw new IllegalStateException();
         }

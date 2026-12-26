@@ -134,7 +134,17 @@ public class MockShareConsumer<K, V> implements ShareConsumer<K, V> {
     }
 
     @Override
+    @SuppressWarnings("removal")
     public synchronized Uuid clientInstanceId(Duration timeout) {
+        if (clientInstanceId == null) {
+            throw new UnsupportedOperationException("clientInstanceId not set");
+        }
+
+        return clientInstanceId;
+    }
+
+    @Override
+    public synchronized Uuid clientInstanceId() {
         if (clientInstanceId == null) {
             throw new UnsupportedOperationException("clientInstanceId not set");
         }

@@ -722,10 +722,30 @@ public class KafkaShareConsumer<K, V> implements ShareConsumer<K, V> {
      * @throws KafkaException if an unexpected error occurs while trying to determine the client
      *                        instance ID, though this error does not necessarily imply the
      *                        consumer client is otherwise unusable
+     * @deprecated Since 4.5, to be removed in Kafka 5.0. Use {@link #clientInstanceId()}.
      */
+    @Deprecated(since = "4.5", forRemoval = true)
     @Override
+    @SuppressWarnings("removal")
     public Uuid clientInstanceId(Duration timeout) {
         return delegate.clientInstanceId(timeout);
+    }
+
+    /**
+     * Determines the client's unique client instance ID used for telemetry. This ID is unique to
+     * this specific client instance and will not change after it is initially generated.
+     * The ID is useful for correlating client operations with telemetry sent to the broker and
+     * to its eventual monitoring destinations.
+     *
+     * @return The client's instance id used for metrics collection.
+     *
+     * @throws KafkaException if an unexpected error occurs while trying to determine the client
+     *                        instance ID, though this error does not necessarily imply the
+     *                        consumer client is otherwise unusable
+     */
+    @Override
+    public Uuid clientInstanceId() {
+        return delegate.clientInstanceId();
     }
 
     /**

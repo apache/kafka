@@ -62,6 +62,7 @@ public class DelegatingRebalanceConsumerTest {
     }
 
     @Test
+    @SuppressWarnings("removal")
     public void testPermittedOperationsDelegateToUnderlyingConsumer() {
         Map<TopicPartition, OffsetAndMetadata> offsets = Map.of(TP0, new OffsetAndMetadata(10));
         OffsetCommitCallback commitCallback = mock(OffsetCommitCallback.class);
@@ -74,6 +75,7 @@ public class DelegatingRebalanceConsumerTest {
         when(delegate.assignment()).thenReturn(Set.of(TP0, TP1));
         when(delegate.paused()).thenReturn(Set.of(TP0));
         when(delegate.clientInstanceId(TIMEOUT)).thenReturn(Uuid.randomUuid());
+        when(delegate.clientInstanceId()).thenReturn(Uuid.randomUuid());
         when(delegate.beginningOffsets(List.of(TP0))).thenReturn(Map.of(TP0, 0L));
         when(delegate.beginningOffsets(List.of(TP0), TIMEOUT)).thenReturn(Map.of(TP0, 0L));
         when(delegate.endOffsets(List.of(TP0))).thenReturn(Map.of(TP0, 100L));
@@ -114,6 +116,7 @@ public class DelegatingRebalanceConsumerTest {
 
         // Read-only queries
         rebalanceConsumer.clientInstanceId(TIMEOUT);
+        rebalanceConsumer.clientInstanceId();
         rebalanceConsumer.beginningOffsets(List.of(TP0));
         rebalanceConsumer.beginningOffsets(List.of(TP0), TIMEOUT);
         rebalanceConsumer.endOffsets(List.of(TP0));
@@ -148,6 +151,7 @@ public class DelegatingRebalanceConsumerTest {
         verify(delegate).resume(List.of(TP0));
         verify(delegate).paused();
         verify(delegate).clientInstanceId(TIMEOUT);
+        verify(delegate).clientInstanceId();
         verify(delegate).beginningOffsets(List.of(TP0));
         verify(delegate).beginningOffsets(List.of(TP0), TIMEOUT);
         verify(delegate).endOffsets(List.of(TP0));
@@ -215,6 +219,7 @@ public class DelegatingRebalanceConsumerTest {
         assertThrows(IllegalStateException.class, () -> rebalanceConsumer.resume(List.of(TP0)));
         assertThrows(IllegalStateException.class, () -> rebalanceConsumer.paused());
         assertThrows(IllegalStateException.class, () -> rebalanceConsumer.clientInstanceId(TIMEOUT));
+        assertThrows(IllegalStateException.class, () -> rebalanceConsumer.clientInstanceId());
         assertThrows(IllegalStateException.class, () -> rebalanceConsumer.beginningOffsets(List.of(TP0)));
         assertThrows(IllegalStateException.class, () -> rebalanceConsumer.beginningOffsets(List.of(TP0), TIMEOUT));
         assertThrows(IllegalStateException.class, () -> rebalanceConsumer.endOffsets(List.of(TP0)));

@@ -294,6 +294,7 @@ public class GlobalStreamThread extends Thread {
     }
 
     @Override
+    @SuppressWarnings("removal")
     public void run() {
         final StateConsumer stateConsumer = initialize();
 

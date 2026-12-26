@@ -97,8 +97,16 @@ public interface ShareConsumer<K, V> extends Closeable {
 
     /**
      * @see KafkaShareConsumer#clientInstanceId(Duration)
+     * @deprecated Since 4.5, to be removed in Kafka 5.0. Use {@link #clientInstanceId()} instead.
      */
+    @Deprecated(since = "4.5", forRemoval = true)
+    @SuppressWarnings("removal")
     Uuid clientInstanceId(Duration timeout);
+
+    /**
+     * @see KafkaShareConsumer#clientInstanceId()
+     */
+    Uuid clientInstanceId();
 
     /**
      * @see KafkaShareConsumer#acquisitionLockTimeoutMs()

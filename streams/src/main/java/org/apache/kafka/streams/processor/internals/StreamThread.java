@@ -1066,6 +1066,7 @@ public class StreamThread extends Thread implements ProcessingThread {
     }
 
     // VisibleForTesting
+    @SuppressWarnings("removal")
     void maybeGetClientInstanceIds() {
         // we pass in a timeout of zero into each `clientInstanceId()` call
         // to just trigger the "get instance id" background RPC;

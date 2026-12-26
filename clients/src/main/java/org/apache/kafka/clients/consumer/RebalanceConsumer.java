@@ -135,8 +135,13 @@ public interface RebalanceConsumer {
 
     // --- Read-only queries ---
 
-    /** @see KafkaConsumer#clientInstanceId(Duration) */
+    /** @see KafkaConsumer#clientInstanceId(Duration)
+     *  @deprecated Since 4.5, to be removed in Kafka 5.0. Use {@link #clientInstanceId()} instead. */
+    @Deprecated(since = "4.5", forRemoval = true)
+    @SuppressWarnings("removal")
     Uuid clientInstanceId(Duration timeout);
+    /** @see KafkaConsumer#clientInstanceId() */
+    Uuid clientInstanceId();
     /** @see KafkaConsumer#beginningOffsets(Collection) */
     Map<TopicPartition, Long> beginningOffsets(Collection<TopicPartition> partitions);
     /** @see KafkaConsumer#beginningOffsets(Collection, Duration) */

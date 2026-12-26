@@ -161,9 +161,16 @@ class DelegatingRebalanceConsumer implements RebalanceConsumer, AutoCloseable {
     }
 
     @Override
+    @SuppressWarnings("removal")
     public Uuid clientInstanceId(Duration timeout) {
         ensureOpen();
         return delegate.clientInstanceId(timeout);
+    }
+
+    @Override
+    public Uuid clientInstanceId() {
+        ensureOpen();
+        return delegate.clientInstanceId();
     }
 
     @Override
