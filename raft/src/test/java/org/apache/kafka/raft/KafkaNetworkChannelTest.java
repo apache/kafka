@@ -349,12 +349,12 @@ public class KafkaNetworkChannelTest {
         int leaderEpoch = 5;
         int leaderId = 1;
         String clusterId = "clusterId";
-        switch (key) {
-            case BEGIN_QUORUM_EPOCH:
-                return BeginQuorumEpochRequest.singletonRequest(topicPartition, clusterId, leaderEpoch, leaderId);
+        return switch (key) {
+            case BEGIN_QUORUM_EPOCH ->
+                BeginQuorumEpochRequest.singletonRequest(topicPartition, clusterId, leaderEpoch, leaderId);
 
-            case END_QUORUM_EPOCH:
-                return EndQuorumEpochRequest.singletonRequest(
+            case END_QUORUM_EPOCH ->
+                EndQuorumEpochRequest.singletonRequest(
                     topicPartition,
                     clusterId,
                     leaderId,
@@ -362,11 +362,12 @@ public class KafkaNetworkChannelTest {
                     List.of(2)
                 );
 
-            case VOTE:
+            case VOTE -> {
                 int lastEpoch = 4;
-                return VoteRequest.singletonRequest(topicPartition, clusterId, leaderEpoch, leaderId, lastEpoch, 329, true);
+                yield VoteRequest.singletonRequest(topicPartition, clusterId, leaderEpoch, leaderId, lastEpoch, 329, true);
+            }
 
-            case FETCH:
+            case FETCH -> {
                 FetchRequestData request = RaftUtil.singletonFetchRequest(topicPartition, topicId, fetchPartition ->
                     fetchPartition
                         .setCurrentLeaderEpoch(5)
@@ -374,10 +375,11 @@ public class KafkaNetworkChannelTest {
                         .setLastFetchedEpoch(5)
                 );
                 request.setReplicaState(new FetchRequestData.ReplicaState().setReplicaId(1));
-                return request;
+                yield request;
+            }
 
-            case FETCH_SNAPSHOT:
-                return RaftUtil.singletonFetchSnapshotRequest(
+            case FETCH_SNAPSHOT ->
+                RaftUtil.singletonFetchSnapshotRequest(
                     clusterId,
                     ReplicaKey.of(1, ReplicaKey.NO_DIRECTORY_ID),
                     topicPartition,
@@ -387,8 +389,8 @@ public class KafkaNetworkChannelTest {
                     10
                 );
 
-            case UPDATE_RAFT_VOTER:
-                return RaftUtil.updateVoterRequest(
+            case UPDATE_RAFT_VOTER ->
+                RaftUtil.updateVoterRequest(
                     clusterId,
                     ReplicaKey.of(1, ReplicaKey.NO_DIRECTORY_ID),
                     5,
@@ -396,8 +398,8 @@ public class KafkaNetworkChannelTest {
                     Endpoints.empty()
                 );
 
-            case ADD_RAFT_VOTER:
-                return RaftUtil.addVoterRequest(
+            case ADD_RAFT_VOTER ->
+                RaftUtil.addVoterRequest(
                     clusterId,
                     requestTimeoutMs,
                     ReplicaKey.of(1, ReplicaKey.NO_DIRECTORY_ID),
@@ -405,18 +407,18 @@ public class KafkaNetworkChannelTest {
                     true
                 );
 
-            case REMOVE_RAFT_VOTER:
-                return RaftUtil.removeVoterRequest(
+            case REMOVE_RAFT_VOTER ->
+                RaftUtil.removeVoterRequest(
                     clusterId,
                     ReplicaKey.of(1, ReplicaKey.NO_DIRECTORY_ID)
                 );
 
-            case API_VERSIONS:
-                return new ApiVersionsRequest.Builder().build().data();
+            case API_VERSIONS ->
+                new ApiVersionsRequest.Builder().build().data();
 
-            default:
+            default ->
                 throw new AssertionError("Unexpected api " + key);
-        }
+        };
     }
 
     private ApiMessage buildTestErrorResponse(ApiKeys key, Errors error) {
@@ -452,22 +454,22 @@ public class KafkaNetworkChannelTest {
 
     private Errors extractError(ApiMessage response) {
         short code;
-        if (response instanceof BeginQuorumEpochResponseData) {
-            code = ((BeginQuorumEpochResponseData) response).errorCode();
-        } else if (response instanceof EndQuorumEpochResponseData) {
-            code = ((EndQuorumEpochResponseData) response).errorCode();
-        } else if (response instanceof FetchResponseData) {
-            code = ((FetchResponseData) response).errorCode();
-        } else if (response instanceof VoteResponseData) {
-            code = ((VoteResponseData) response).errorCode();
-        } else if (response instanceof FetchSnapshotResponseData) {
-            code = ((FetchSnapshotResponseData) response).errorCode();
-        } else if (response instanceof UpdateRaftVoterResponseData) {
-            code = ((UpdateRaftVoterResponseData) response).errorCode();
-        } else if (response instanceof AddRaftVoterResponseData) {
-            code = ((AddRaftVoterResponseData) response).errorCode();
-        } else if (response instanceof RemoveRaftVoterResponseData) {
-            code = ((RemoveRaftVoterResponseData) response).errorCode();
+        if (response instanceof BeginQuorumEpochResponseData data) {
+            code = data.errorCode();
+        } else if (response instanceof EndQuorumEpochResponseData data) {
+            code = data.errorCode();
+        } else if (response instanceof FetchResponseData data) {
+            code = data.errorCode();
+        } else if (response instanceof VoteResponseData data) {
+            code = data.errorCode();
+        } else if (response instanceof FetchSnapshotResponseData data) {
+            code = data.errorCode();
+        } else if (response instanceof UpdateRaftVoterResponseData data) {
+            code = data.errorCode();
+        } else if (response instanceof AddRaftVoterResponseData data) {
+            code = data.errorCode();
+        } else if (response instanceof RemoveRaftVoterResponseData data) {
+            code = data.errorCode();
         } else {
             throw new IllegalArgumentException("Unexpected type for responseData: " + response);
         }
@@ -476,24 +478,24 @@ public class KafkaNetworkChannelTest {
     }
 
     private AbstractResponse buildResponse(ApiMessage responseData) {
-        if (responseData instanceof VoteResponseData) {
-            return new VoteResponse((VoteResponseData) responseData);
-        } else if (responseData instanceof BeginQuorumEpochResponseData) {
-            return new BeginQuorumEpochResponse((BeginQuorumEpochResponseData) responseData);
-        } else if (responseData instanceof EndQuorumEpochResponseData) {
-            return new EndQuorumEpochResponse((EndQuorumEpochResponseData) responseData);
-        } else if (responseData instanceof FetchResponseData) {
-            return FetchResponse.of((FetchResponseData) responseData);
-        } else if (responseData instanceof FetchSnapshotResponseData) {
-            return new FetchSnapshotResponse((FetchSnapshotResponseData) responseData);
-        } else if (responseData instanceof UpdateRaftVoterResponseData) {
-            return new UpdateRaftVoterResponse((UpdateRaftVoterResponseData) responseData);
-        } else if (responseData instanceof AddRaftVoterResponseData) {
-            return new AddRaftVoterResponse((AddRaftVoterResponseData) responseData);
-        } else if (responseData instanceof RemoveRaftVoterResponseData) {
-            return new RemoveRaftVoterResponse((RemoveRaftVoterResponseData) responseData);
-        } else if (responseData instanceof ApiVersionsResponseData) {
-            return new ApiVersionsResponse((ApiVersionsResponseData) responseData);
+        if (responseData instanceof VoteResponseData data) {
+            return new VoteResponse(data);
+        } else if (responseData instanceof BeginQuorumEpochResponseData data) {
+            return new BeginQuorumEpochResponse(data);
+        } else if (responseData instanceof EndQuorumEpochResponseData data) {
+            return new EndQuorumEpochResponse(data);
+        } else if (responseData instanceof FetchResponseData data) {
+            return FetchResponse.of(data);
+        } else if (responseData instanceof FetchSnapshotResponseData data) {
+            return new FetchSnapshotResponse(data);
+        } else if (responseData instanceof UpdateRaftVoterResponseData data) {
+            return new UpdateRaftVoterResponse(data);
+        } else if (responseData instanceof AddRaftVoterResponseData data) {
+            return new AddRaftVoterResponse(data);
+        } else if (responseData instanceof RemoveRaftVoterResponseData data) {
+            return new RemoveRaftVoterResponse(data);
+        } else if (responseData instanceof ApiVersionsResponseData data) {
+            return new ApiVersionsResponse(data);
         } else {
             throw new IllegalArgumentException("Unexpected type for responseData: " + responseData);
         }
