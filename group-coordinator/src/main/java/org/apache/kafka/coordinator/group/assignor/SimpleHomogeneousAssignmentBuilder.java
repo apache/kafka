@@ -46,7 +46,8 @@ import java.util.Set;
  *                         as much of the existing assignment as possible.</li>
  * </ol>
  * <p>
- * Balance is prioritized above stickiness.
+ * Balance is prioritized above stickiness. When per-partition quotas are given, balance means
+ * each partition gets its quota of members instead of an equal share.
  */
 public class SimpleHomogeneousAssignmentBuilder {
 
@@ -83,6 +84,11 @@ public class SimpleHomogeneousAssignmentBuilder {
      * That can be expressed as:  Math.ceil(numGroupMembers / (double) numTargetPartitions)
      */
     private final int desiredSharing;
+
+    /**
+     * Members wanted for each target partition, or null for an equal share. Other partitions get none.
+     */
+    private final Map<TopicIdPartition, Integer> partitionQuotas;
 
     /**
      * The desired number of assignments for each share group member.
@@ -135,6 +141,15 @@ public class SimpleHomogeneousAssignmentBuilder {
     private final Set<Integer> overfilledMembers;
 
     public SimpleHomogeneousAssignmentBuilder(GroupSpec groupSpec, SubscribedTopicDescriber subscribedTopicDescriber) {
+        this(groupSpec, subscribedTopicDescriber, null);
+    }
+
+    public SimpleHomogeneousAssignmentBuilder(
+        GroupSpec groupSpec,
+        SubscribedTopicDescriber subscribedTopicDescriber,
+        Map<TopicIdPartition, Integer> partitionQuotas
+    ) {
+        this.partitionQuotas = partitionQuotas;
         this.subscribedTopicIds = groupSpec.memberSubscription(groupSpec.memberIds().iterator().next()).subscribedTopicIds();
 
         // Number the members 0 to M - 1.
@@ -171,7 +186,14 @@ public class SimpleHomogeneousAssignmentBuilder {
         // The precise desired assignment count per target partition. This can be a fractional number.
         // We would expect (numGroupMembers / numTargetPartitions) assignments per partition, rounded upwards.
         // Using integer arithmetic:  (numGroupMembers + numTargetPartitions - 1) / numTargetPartitions
-        double preciseDesiredAssignmentCount = desiredSharing * numTargetPartitions / (double) numGroupMembers;
+        int totalAssignments = desiredSharing * numTargetPartitions;
+        if (partitionQuotas != null) {
+            totalAssignments = 0;
+            for (TopicIdPartition topicPartition : targetPartitions) {
+                totalAssignments += desiredSharing(topicPartition);
+            }
+        }
+        double preciseDesiredAssignmentCount = totalAssignments / (double) numGroupMembers;
         for (int memberIndex = 0; memberIndex < numGroupMembers; memberIndex++) {
             desiredAssignmentCount[memberIndex] =
                 (int) Math.ceil(preciseDesiredAssignmentCount * (double) (memberIndex + 1)) -
@@ -304,7 +326,8 @@ public class SimpleHomogeneousAssignmentBuilder {
     private void revokeOversharedPartitions() {
         finalAssignmentByPartition.forEach((topicPartition, assignedMembers) -> {
             int assignedMemberCount = assignedMembers.size();
-            if (assignedMemberCount > desiredSharing) {
+            int sharing = desiredSharing(topicPartition);
+            if (assignedMemberCount > sharing) {
                 Iterator<Integer> assignedMemberIterator = assignedMembers.iterator();
                 while (assignedMemberIterator.hasNext()) {
                     Integer memberIndex = assignedMemberIterator.next();
@@ -322,7 +345,7 @@ public class SimpleHomogeneousAssignmentBuilder {
                             unfilledMembers.add(memberIndex);
                         }
                     }
-                    if (assignedMemberCount <= desiredSharing) {
+                    if (assignedMemberCount <= sharing) {
                         break;
                     }
                 }
@@ -353,8 +376,9 @@ public class SimpleHomogeneousAssignmentBuilder {
             TopicIdPartition topicPartition = partitionAssignment.getKey();
             Set<Integer> membersAssigned = partitionAssignment.getValue();
 
-            if (membersAssigned.size() < desiredSharing) {
-                int assignmentsToMake = desiredSharing - membersAssigned.size();
+            int sharing = desiredSharing(topicPartition);
+            if (membersAssigned.size() < sharing) {
+                int assignmentsToMake = sharing - membersAssigned.size();
                 while (assignmentsToMake > 0) {
                     if (!memberIterator.hasNext()) {
                         if (!partitionAssignedForThisIterator) {
@@ -387,6 +411,10 @@ public class SimpleHomogeneousAssignmentBuilder {
         }
     }
 
+    private int desiredSharing(TopicIdPartition topicPartition) {
+        return partitionQuotas == null ? desiredSharing : partitionQuotas.getOrDefault(topicPartition, 0);
+    }
+
     /**
      * Computes the list of target partitions which can be assigned to members. This list includes all partitions
      * for the subscribed topic IDs, with the additional check that they must be assignable.
@@ -395,7 +423,7 @@ public class SimpleHomogeneousAssignmentBuilder {
      * @param subscribedTopicDescriber  The topic and partition metadata describer.
      * @return The list of target partitions.
      */
-    private static List<TopicIdPartition> computeTargetPartitions(
+    static List<TopicIdPartition> computeTargetPartitions(
         GroupSpec groupSpec,
         Set<Uuid> subscribedTopicIds,
         SubscribedTopicDescriber subscribedTopicDescriber
