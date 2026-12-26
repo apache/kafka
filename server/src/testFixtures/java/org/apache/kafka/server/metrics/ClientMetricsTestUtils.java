@@ -162,6 +162,57 @@ public class ClientMetricsTestUtils {
     }
 
     /**
+     * Receiver which consumes the metrics buffer, and optionally fails afterwards.
+     */
+    @SuppressWarnings("removal")
+    public static class ConsumingClientMetricsReceiver implements ClientTelemetryReceiver {
+        public List<ByteBuffer> metricsData = new ArrayList<>();
+        private final boolean failAfterConsuming;
+
+        public ConsumingClientMetricsReceiver(boolean failAfterConsuming) {
+            this.failAfterConsuming = failAfterConsuming;
+        }
+
+        @Override
+        public void exportMetrics(AuthorizableRequestContext context, ClientTelemetryPayload payload) {
+            metricsData.add(consume(payload.data()));
+            if (failAfterConsuming) {
+                throw new RuntimeException("test receiver failure");
+            }
+        }
+    }
+
+    /**
+     * Exporter which consumes the metrics buffer, and optionally fails afterwards.
+     */
+    public static class ConsumingClientTelemetryExporter implements ClientTelemetryExporter {
+        public List<ByteBuffer> metricsData = new ArrayList<>();
+        private final boolean failAfterConsuming;
+
+        public ConsumingClientTelemetryExporter(boolean failAfterConsuming) {
+            this.failAfterConsuming = failAfterConsuming;
+        }
+
+        @Override
+        public void exportMetrics(ClientTelemetryContext context, ClientTelemetryPayload payload) {
+            metricsData.add(consume(payload.data()));
+            if (failAfterConsuming) {
+                throw new RuntimeException("test exporter failure");
+            }
+        }
+    }
+
+    /**
+     * Reads the remaining bytes with a relative get, as deserializing the metrics does, which moves the
+     * position of the buffer to its limit.
+     */
+    private static ByteBuffer consume(ByteBuffer buffer) {
+        byte[] bytes = new byte[buffer.remaining()];
+        buffer.get(bytes);
+        return ByteBuffer.wrap(bytes);
+    }
+
+    /**
      * Test implementation that supports both deprecated and new interfaces.
      * When both are implemented, only the new interface should be used.
      */

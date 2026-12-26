@@ -92,7 +92,7 @@ public class ClientTelemetryExporterPlugin {
         // Export to deprecated receivers
         for (Map.Entry<String, ClientTelemetryReceiver> receiver : receivers.entrySet()) {
             try {
-                receiver.getValue().exportMetrics(context, payload);
+                receiver.getValue().exportMetrics(context, payload.duplicate());
             } catch (Throwable exception) {
                 failures++;
                 logExportError("receiver", receiver.getKey(), clientInstanceId, exception);
@@ -104,7 +104,7 @@ public class ClientTelemetryExporterPlugin {
             DefaultClientTelemetryContext telemetryContext = new DefaultClientTelemetryContext(pushIntervalMs, context);
             for (Map.Entry<String, ClientTelemetryExporter> exporter : exporters.entrySet()) {
                 try {
-                    exporter.getValue().exportMetrics(telemetryContext, payload);
+                    exporter.getValue().exportMetrics(telemetryContext, payload.duplicate());
                 } catch (Throwable exception) {
                     failures++;
                     logExportError("exporter", exporter.getKey(), clientInstanceId, exception);
