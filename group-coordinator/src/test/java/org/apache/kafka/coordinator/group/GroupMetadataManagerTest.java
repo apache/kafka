@@ -175,6 +175,8 @@ import org.apache.kafka.coordinator.group.streams.TasksTuple;
 import org.apache.kafka.coordinator.group.streams.TasksTupleWithEpochs;
 import org.apache.kafka.coordinator.group.streams.assignor.AssignmentConfigsImpl;
 import org.apache.kafka.coordinator.group.streams.assignor.StickyTaskAssignor;
+import org.apache.kafka.coordinator.group.streams.topics.ConfiguredTopology;
+import org.apache.kafka.coordinator.group.streams.topics.InternalTopicManager;
 import org.apache.kafka.image.MetadataDelta;
 import org.apache.kafka.image.MetadataImage;
 import org.apache.kafka.image.MetadataProvenance;
@@ -23337,7 +23339,8 @@ public class GroupMetadataManagerTest {
                 .setWarmupTasks(List.of())));
         assertEquals("Subtopology subtopologyMissing does not exist in the topology.", e1.getMessage());
 
-        InvalidRequestException e2 = assertThrows(InvalidRequestException.class, () -> context.streamsGroupHeartbeat(
+        // Partition 3 is out of range (only 0, 1, 2 exist), but only the subtopologies of owned tasks are validated.
+        CoordinatorResult<StreamsGroupHeartbeatResult, CoordinatorRecord> result = context.streamsGroupHeartbeat(
             new StreamsGroupHeartbeatRequestData()
                 .setGroupId(groupId)
                 .setMemberId(memberId)
@@ -23348,8 +23351,200 @@ public class GroupMetadataManagerTest {
                         .setPartitions(List.of(3))
                 ))
                 .setStandbyTasks(List.of())
-                .setWarmupTasks(List.of())));
-        assertEquals("Task 3 for subtopology subtopology1 is invalid. Number of tasks for this subtopology: 3", e2.getMessage());
+                .setWarmupTasks(List.of()));
+        assertEquals(
+            List.of(new StreamsGroupHeartbeatResponseData.TaskIds().setSubtopologyId(subtopology1).setPartitions(List.of(0, 1, 2))),
+            result.response().data().activeTasks());
+    }
+
+    /**
+     * Creates a context with one streams group member that was assigned the given tasks while the source topic
+     * "foo" had four partitions. The metadata image already holds the topic with two partitions, as if it was
+     * recreated before the member's next heartbeat.
+     */
+    private GroupMetadataManagerTestContext streamsContextWithSourceTopicRecreatedWithFewerPartitions(
+        String groupId,
+        String memberId,
+        String subtopologyId,
+        TasksTupleWithEpochs assignedTasks,
+        MockTaskAssignor assignor
+    ) {
+        String fooTopicName = "foo";
+        Uuid fooTopicId = Uuid.randomUuid();
+        Topology topology = new Topology().setSubtopologies(List.of(
+            new Subtopology().setSubtopologyId(subtopologyId).setSourceTopics(List.of(fooTopicName))
+        ));
+        CoordinatorMetadataImage oldMetadataImage = new MetadataImageBuilder()
+            .addTopic(fooTopicId, fooTopicName, 4)
+            .buildCoordinatorMetadataImage();
+        CoordinatorMetadataImage newMetadataImage = new MetadataImageBuilder()
+            .addTopic(fooTopicId, fooTopicName, 2)
+            .buildCoordinatorMetadataImage();
+        long oldGroupMetadataHash = computeGroupHash(Map.of(
+            fooTopicName, computeTopicHash(fooTopicName, oldMetadataImage)
+        ));
+        TasksTuple target = new TasksTuple(
+            assignedTasks.activeTasks(),
+            assignedTasks.standbyTasks(),
+            assignedTasks.warmupTasks()
+        );
+        GroupMetadataManagerTestContext context = new GroupMetadataManagerTestContext.Builder()
+            .withConfig(GroupCoordinatorConfig.STREAMS_GROUP_ASSIGNOR_OFFLOAD_ENABLE_CONFIG, false)
+            .withStreamsGroupTaskAssignors(List.of(assignor))
+            .withMetadataImage(newMetadataImage)
+            .withStreamsGroup(new StreamsGroupBuilder(groupId, 10)
+                .withMember(streamsGroupMemberBuilderWithDefaults(memberId)
+                    .setState(org.apache.kafka.coordinator.group.streams.MemberState.STABLE)
+                    .setMemberEpoch(10)
+                    .setPreviousMemberEpoch(9)
+                    .setAssignedTasks(assignedTasks)
+                    .build())
+                .withTargetAssignment(memberId, target)
+                .withTargetAssignmentEpoch(10)
+                .withTopology(StreamsTopology.fromHeartbeatRequest(topology))
+                .withMetadataHash(oldGroupMetadataHash)
+            )
+            .build();
+
+        // The test context configures the topology with the new metadata, but the group still has the topology it
+        // configured for the old partition count.
+        StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
+        group.setConfiguredTopology(InternalTopicManager.configureTopics(
+            new LogContext().logger(InternalTopicManager.class),
+            groupId,
+            "",
+            oldGroupMetadataHash,
+            group.topology().get(),
+            oldMetadataImage,
+            new MockTime()));
+        context.commit();
+        return context;
+    }
+
+    private static StreamsGroupHeartbeatRequestData streamsHeartbeatWithOwnedTasks(
+        String groupId,
+        String memberId,
+        int memberEpoch,
+        List<StreamsGroupHeartbeatRequestData.TaskIds> active,
+        List<StreamsGroupHeartbeatRequestData.TaskIds> standby,
+        List<StreamsGroupHeartbeatRequestData.TaskIds> warmup
+    ) {
+        return new StreamsGroupHeartbeatRequestData()
+            .setGroupId(groupId)
+            .setMemberId(memberId)
+            .setMemberEpoch(memberEpoch)
+            .setActiveTasks(active)
+            .setStandbyTasks(standby)
+            .setWarmupTasks(warmup);
+    }
+
+    private static List<StreamsGroupHeartbeatRequestData.TaskIds> ownedTasks(String subtopologyId, Integer... partitions) {
+        return List.of(new StreamsGroupHeartbeatRequestData.TaskIds()
+            .setSubtopologyId(subtopologyId)
+            .setPartitions(List.of(partitions)));
+    }
+
+    @Test
+    public void testStreamsGroupHeartbeatRevokesOwnedActiveTasksOfRemovedPartitions() {
+        String groupId = "fooup";
+        String memberId = Uuid.randomUuid().toString();
+        String subtopology1 = "subtopology1";
+
+        MockTaskAssignor assignor = new MockTaskAssignor("sticky");
+        GroupMetadataManagerTestContext context = streamsContextWithSourceTopicRecreatedWithFewerPartitions(
+            groupId, memberId, subtopology1,
+            mkTasksTupleWithCommonEpoch(TaskRole.ACTIVE, 10, TaskAssignmentTestUtil.mkTasks(subtopology1, 0, 1, 2, 3)),
+            assignor);
+        assignor.prepareGroupAssignment(
+            Map.of(memberId, TaskAssignmentTestUtil.mkTasksTuple(TaskRole.ACTIVE,
+                TaskAssignmentTestUtil.mkTasks(subtopology1, 0, 1))));
+
+        // The member still reports the tasks it got for the old partition count. It is asked to revoke the
+        // tasks of the removed partitions instead of failing.
+        CoordinatorResult<StreamsGroupHeartbeatResult, CoordinatorRecord> result = context.streamsGroupHeartbeat(
+            streamsHeartbeatWithOwnedTasks(groupId, memberId, 10,
+                ownedTasks(subtopology1, 0, 1, 2, 3), List.of(), List.of()));
+
+        assertEquals(10, result.response().data().memberEpoch());
+        assertEquals(
+            List.of(new StreamsGroupHeartbeatResponseData.TaskIds().setSubtopologyId(subtopology1).setPartitions(List.of(0, 1))),
+            result.response().data().activeTasks());
+
+        StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
+        assertEquals(11, group.groupEpoch());
+        StreamsGroupMember member = group.getMemberOrThrow(memberId);
+        assertEquals(org.apache.kafka.coordinator.group.streams.MemberState.UNREVOKED_TASKS, member.state());
+        assertEquals(TaskAssignmentTestUtil.mkTasks(subtopology1, 2, 3).getValue(),
+            member.tasksPendingRevocation().activeTasks().get(subtopology1));
+
+        // While the member still owns the revoked tasks, it can report them and the revocation stays pending.
+        result = context.streamsGroupHeartbeat(
+            streamsHeartbeatWithOwnedTasks(groupId, memberId, 10,
+                ownedTasks(subtopology1, 0, 1, 2, 3), List.of(), List.of()));
+        assertEquals(10, result.response().data().memberEpoch());
+        assertEquals(org.apache.kafka.coordinator.group.streams.MemberState.UNREVOKED_TASKS,
+            group.getMemberOrThrow(memberId).state());
+
+        // Once the member has released the tasks, it moves on to the new assignment. Task 7 was never assigned to the
+        // member, so reporting it has no effect.
+        result = context.streamsGroupHeartbeat(
+            streamsHeartbeatWithOwnedTasks(groupId, memberId, 10,
+                ownedTasks(subtopology1, 0, 1, 7), List.of(), List.of()));
+        assertEquals(11, result.response().data().memberEpoch());
+        assertEquals(
+            List.of(new StreamsGroupHeartbeatResponseData.TaskIds().setSubtopologyId(subtopology1).setPartitions(List.of(0, 1))),
+            result.response().data().activeTasks());
+        assertEquals(org.apache.kafka.coordinator.group.streams.MemberState.STABLE,
+            group.getMemberOrThrow(memberId).state());
+    }
+
+    @Test
+    public void testStreamsGroupHeartbeatAcceptsOwnedStandbyAndWarmupTasksOfRemovedPartitions() {
+        String groupId = "fooup";
+        String memberId = Uuid.randomUuid().toString();
+        String subtopology1 = "subtopology1";
+
+        MockTaskAssignor assignor = new MockTaskAssignor("sticky");
+        TasksTupleWithEpochs assignedTasks = new TasksTupleWithEpochs(
+            Map.of(subtopology1, Map.of(0, 10, 1, 10)),
+            Map.of(subtopology1, Set.of(2)),
+            Map.of(subtopology1, Set.of(3)));
+        GroupMetadataManagerTestContext context = streamsContextWithSourceTopicRecreatedWithFewerPartitions(
+            groupId, memberId, subtopology1, assignedTasks, assignor);
+        assignor.prepareGroupAssignment(
+            Map.of(memberId, TaskAssignmentTestUtil.mkTasksTuple(TaskRole.ACTIVE,
+                TaskAssignmentTestUtil.mkTasks(subtopology1, 0, 1))));
+
+        CoordinatorResult<StreamsGroupHeartbeatResult, CoordinatorRecord> result = context.streamsGroupHeartbeat(
+            streamsHeartbeatWithOwnedTasks(groupId, memberId, 10,
+                ownedTasks(subtopology1, 0, 1), ownedTasks(subtopology1, 2), ownedTasks(subtopology1, 3)));
+
+        assertEquals(10, result.response().data().memberEpoch());
+        StreamsGroupMember member = context.groupMetadataManager.streamsGroup(groupId).getMemberOrThrow(memberId);
+        assertEquals(org.apache.kafka.coordinator.group.streams.MemberState.UNREVOKED_TASKS, member.state());
+        assertEquals(Map.of(subtopology1, Set.of(2)), member.tasksPendingRevocation().standbyTasks());
+        assertEquals(Map.of(subtopology1, Set.of(3)), member.tasksPendingRevocation().warmupTasks());
+    }
+
+    @Test
+    public void testStreamsGroupHeartbeatDoesNotUpdateConfiguredTopologyWhenOwnedTasksAreInvalid() {
+        String groupId = "fooup";
+        String memberId = Uuid.randomUuid().toString();
+        String subtopology1 = "subtopology1";
+
+        GroupMetadataManagerTestContext context = streamsContextWithSourceTopicRecreatedWithFewerPartitions(
+            groupId, memberId, subtopology1,
+            mkTasksTupleWithCommonEpoch(TaskRole.ACTIVE, 10, TaskAssignmentTestUtil.mkTasks(subtopology1, 0, 1, 2, 3)),
+            new MockTaskAssignor("sticky"));
+        StreamsGroup group = context.groupMetadataManager.streamsGroup(groupId);
+        Optional<ConfiguredTopology> configuredTopology = group.configuredTopology();
+        assertEquals(4, configuredTopology.get().subtopologies().get().get(subtopology1).numberOfTasks());
+
+        // The metadata changed, so an accepted heartbeat would configure the topology with two tasks.
+        assertThrows(InvalidRequestException.class, () -> context.streamsGroupHeartbeat(
+            streamsHeartbeatWithOwnedTasks(groupId, memberId, 10,
+                ownedTasks("subtopologyMissing", 0), List.of(), List.of())));
+        assertEquals(configuredTopology, group.configuredTopology());
     }
 
     @Test
@@ -23392,8 +23587,8 @@ public class GroupMetadataManagerTest {
                 .setMemberId(memberId)
                 .setMemberEpoch(10)
                 .setActiveTasks(List.of(new StreamsGroupHeartbeatRequestData.TaskIds()
-                    .setSubtopologyId(subtopology1)
-                    .setPartitions(List.of(3)))) // partition 3 is out of range (only 0, 1, 2 exist)
+                    .setSubtopologyId("subtopologyMissing")
+                    .setPartitions(List.of(0))))
                 .setStandbyTasks(List.of())
                 .setWarmupTasks(List.of())
                 .setTaskOffsets(List.of(new StreamsGroupHeartbeatRequestData.TaskOffset()
