@@ -31,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 import java.util.stream.Collectors;
 
 /**
@@ -153,8 +154,7 @@ public class SinkConnectorConfig extends ConnectorConfig {
                 }
             }
             if (hasTopicsRegexConfig) {
-                Pattern pattern = Pattern.compile(topicsRegex);
-                if (pattern.matcher(dlqTopic).matches()) {
+                if (regexMatches(topicsRegex, dlqTopic)) {
                     String errorMessage = String.format(
                             "The DLQ topic '%s' may not be matched by the regex for the topics ('%s=%s') consumed by the connector",
                             dlqTopic, TOPICS_REGEX_CONFIG, topicsRegex
@@ -162,6 +162,15 @@ public class SinkConnectorConfig extends ConnectorConfig {
                     addErrorMessage(validatedConfig, TOPICS_REGEX_CONFIG, topicsRegex, errorMessage);
                 }
             }
+        }
+    }
+
+    private static boolean regexMatches(String regex, String input) {
+        try {
+            return Pattern.compile(regex).matcher(input).matches();
+        } catch (PatternSyntaxException e) {
+            // An invalid topics.regex is already reported by its RegexValidator
+            return false;
         }
     }
 
