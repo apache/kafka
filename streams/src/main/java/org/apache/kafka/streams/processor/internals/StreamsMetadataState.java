@@ -326,17 +326,13 @@ public class StreamsMetadataState {
         final Set<HostInfo> standbyHosts = new HashSet<>();
         for (final StreamsMetadata streamsMetadata : allMetadata) {
             final Set<String> activeStateStoreNames = streamsMetadata.stateStoreNames();
-            final Set<TopicPartition> topicPartitions = new HashSet<>(streamsMetadata.topicPartitions());
             final Set<String> standbyStateStoreNames = streamsMetadata.standbyStateStoreNames();
-            final Set<TopicPartition> standbyTopicPartitions = new HashSet<>(streamsMetadata.standbyTopicPartitions());
 
-            topicPartitions.retainAll(matchingPartitions);
-            if (activeStateStoreNames.contains(storeName) && !topicPartitions.isEmpty()) {
+            if (activeStateStoreNames.contains(storeName) && !Collections.disjoint(streamsMetadata.topicPartitions(), matchingPartitions)) {
                 activeHost = streamsMetadata.hostInfo();
             }
 
-            standbyTopicPartitions.retainAll(matchingPartitions);
-            if (standbyStateStoreNames.contains(storeName) && !standbyTopicPartitions.isEmpty()) {
+            if (standbyStateStoreNames.contains(storeName) && !Collections.disjoint(streamsMetadata.standbyTopicPartitions(), matchingPartitions)) {
                 standbyHosts.add(streamsMetadata.hostInfo());
             }
         }
