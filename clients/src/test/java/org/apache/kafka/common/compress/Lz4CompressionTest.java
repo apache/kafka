@@ -396,6 +396,25 @@ public class Lz4CompressionTest {
         assertEquals(Math.min(n, remaining), skipped);
     }
 
+    @Test
+    public void testNonPositiveSkipDoesNotRewind() throws IOException {
+        Args args = new Args(false, false, LZ4.defaultLevel(), false, true, new Payload("two bytes", new byte[]{1, 2}));
+        try (Lz4BlockInputStream in = makeInputStream(ByteBuffer.wrap(compressedBytes(args)), false)) {
+            assertEquals(1, in.read());
+            assertEquals(0, in.skip(-1));
+            assertEquals(2, in.read());
+        }
+    }
+
+    @Test
+    public void testZeroLengthReadAtEndOfStream() throws IOException {
+        Args args = new Args(false, false, LZ4.defaultLevel(), false, true, new Payload("empty", new byte[0]));
+        try (Lz4BlockInputStream in = makeInputStream(ByteBuffer.wrap(compressedBytes(args)), false)) {
+            assertEquals(-1, in.read());
+            assertEquals(0, in.read(new byte[0], 0, 0));
+        }
+    }
+
     private void testDecompression(ByteBuffer buffer, Args args) throws IOException {
         IOException error = null;
         try {

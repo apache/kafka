@@ -225,6 +225,9 @@ public final class Lz4BlockInputStream extends InputStream {
     @Override
     public int read(byte[] b, int off, int len) throws IOException {
         net.jpountz.util.SafeUtils.checkRange(b, off, len);
+        if (len == 0) {
+            return 0;
+        }
         if (finished) {
             return -1;
         }
@@ -242,7 +245,7 @@ public final class Lz4BlockInputStream extends InputStream {
 
     @Override
     public long skip(long n) throws IOException {
-        if (finished) {
+        if (n <= 0 || finished) {
             return 0;
         }
         if (available() == 0) {
