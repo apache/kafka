@@ -2016,37 +2016,35 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
             return fetch;
         }
 
-        // The request managers may report a wait of 0, for example when retry.backoff.ms is 0, and the application
-        // thread would then poll continuously. Keep a positive minimum for that wait and for the backoff used below.
-        // timer.remainingMs() is not floored, so poll() still returns once its own timeout is exhausted.
-        long maximumTimeToWaitMs = Math.max(MIN_POLL_WAIT_MS, applicationEventHandler.maximumTimeToWait());
-        long pollBackoffMs = Math.max(MIN_POLL_WAIT_MS, retryBackoffMs);
-        long pollTimeout = Math.min(maximumTimeToWaitMs, timer.remainingMs());
+        long pollTimeout = Math.min(applicationEventHandler.maximumTimeToWait(), timer.remainingMs());
 
         // Bound the wait when background progress may make fetching possible soon.
         // Use the current application-thread state to avoid relying on stale state from the network thread.
-        if (pollTimeout > pollBackoffMs) {
+        if (pollTimeout > retryBackoffMs) {
             if (subscriptions.numAssignedPartitions() == 0) {
                 // If there are no assigned partitions, reduce the fetch buffer wait time. This may happen when
                 // group membership has not been established yet, assignments have been revoked but not reassigned,
                 // bootstrap DNS resolution is still in progress, or manual assignment has not happened yet.
-                pollTimeout = pollBackoffMs;
+                pollTimeout = retryBackoffMs;
             } else if (!subscriptions.hasAllFetchPositions()) {
                 // If some partitions do not have valid positions, the background thread may still be resolving them,
                 // for example by fetching committed offsets, looking up offsets by timestamp, or backing off after a
                 // failure. Reduce the wait time so the application thread can consume data promptly once positions are
                 // resolved.
-                pollTimeout = pollBackoffMs;
+                pollTimeout = retryBackoffMs;
             } else {
                 Set<TopicPartition> buffered = fetchBuffer.bufferedPartitions();
                 if (subscriptions.hasFetchablePartitions(tp -> !buffered.contains(tp))) {
                     // If any fetchable partition has no buffered data, it may have been skipped due to reconnect
                     // backoff, an in-flight request, or a missing leader. Bound the wait so the application thread
                     // can retry once the condition clears.
-                    pollTimeout = pollBackoffMs;
+                    pollTimeout = retryBackoffMs;
                 }
             }
         }
+
+        // Wait at least 1 ms to avoid spinning, but never longer than the remaining poll timeout.
+        pollTimeout = Math.min(Math.max(MIN_POLL_WAIT_MS, pollTimeout), timer.remainingMs());
 
         log.trace("Polling for fetches with timeout {}", pollTimeout);
 
