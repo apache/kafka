@@ -173,7 +173,8 @@ public final class ListOffsetsHandler extends Batched<TopicPartition, ListOffset
         List<TopicPartition> unmapped,
         Set<TopicPartition> retriable
     ) {
-        if (error == Errors.NOT_LEADER_OR_FOLLOWER || error == Errors.LEADER_NOT_AVAILABLE) {
+        if (error == Errors.NOT_LEADER_OR_FOLLOWER || error == Errors.LEADER_NOT_AVAILABLE ||
+                error == Errors.UNKNOWN_TOPIC_OR_PARTITION) {
             log.debug(
                 "ListOffsets lookup request for topic partition {} will be retried due to invalid leader metadata {}",
                 topicPartition,
