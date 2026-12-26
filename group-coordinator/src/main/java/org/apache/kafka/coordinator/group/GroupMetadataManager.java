@@ -5346,6 +5346,12 @@ public class GroupMetadataManager {
      * Returns the intermediate assignment of the given assignment epoch, deriving it once and caching it for the
      * lifetime of the epoch. Every refinement step is an epoch of its own, so the decisions of a step are taken when
      * its epoch is minted and do not change while the members reconcile toward it.
+     * <p>
+     * A member that is already stable at the assignment epoch is not reconciled again within it. If the intermediate
+     * assignment is derived while such a member exists, for example because the cache was lost when the coordinator
+     * loaded the group, an active task that no member holds can be placed on that member, e.g. by promoting its standby
+     * task. No member runs that task until the next epoch, which the first refinement after the group is stable
+     * mints and which places the task again.
      *
      * @param group              The streams group.
      * @param assignmentEpoch    The assignment epoch the members are being reconciled to.
