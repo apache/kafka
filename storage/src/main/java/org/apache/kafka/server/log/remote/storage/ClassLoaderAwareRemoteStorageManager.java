@@ -16,6 +16,8 @@
  */
 package org.apache.kafka.server.log.remote.storage;
 
+import org.apache.kafka.common.metrics.Monitorable;
+import org.apache.kafka.common.metrics.PluginMetrics;
 import org.apache.kafka.server.log.remote.storage.RemoteLogSegmentMetadata.CustomMetadata;
 import org.apache.kafka.storage.internals.log.StorageAction;
 
@@ -27,8 +29,10 @@ import java.util.Optional;
 /**
  * A wrapper class of {@link RemoteStorageManager} that sets the context class loader when calling the respective
  * methods.
+ * <p>
+ * {@link #withPluginMetrics(PluginMetrics)} is a no-op if the wrapped instance does not implement {@link Monitorable}.
  */
-public class ClassLoaderAwareRemoteStorageManager implements RemoteStorageManager {
+public class ClassLoaderAwareRemoteStorageManager implements RemoteStorageManager, Monitorable {
 
     private final RemoteStorageManager delegate;
     private final ClassLoader rsmClassLoader;
@@ -48,6 +52,16 @@ public class ClassLoaderAwareRemoteStorageManager implements RemoteStorageManage
             delegate.configure(configs);
             return null;
         });
+    }
+
+    @Override
+    public void withPluginMetrics(PluginMetrics metrics) {
+        if (delegate instanceof Monitorable monitorable) {
+            withClassLoader(() -> {
+                monitorable.withPluginMetrics(metrics);
+                return null;
+            });
+        }
     }
 
     @Override

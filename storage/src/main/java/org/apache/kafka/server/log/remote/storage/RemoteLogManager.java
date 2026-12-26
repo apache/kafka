@@ -407,7 +407,11 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         rsmProps.put(BROKER_ID, brokerId);
         rsmProps.put(NODE_ID, brokerId);
         rsm.configure(rsmProps);
-        return Plugin.wrapInstance(rsm, metrics, RemoteLogManagerConfig.REMOTE_STORAGE_MANAGER_CLASS_NAME_PROP);
+
+        RemoteStorageManager plugin = rsm instanceof ClassLoaderAwareRemoteStorageManager rsmWrapper ?
+                rsmWrapper.delegate() : rsm;
+
+        return Plugin.wrapInstance(rsm, metrics, RemoteLogManagerConfig.REMOTE_STORAGE_MANAGER_CLASS_NAME_PROP, plugin.getClass());
     }
 
     RemoteLogMetadataManager createRemoteLogMetadataManager() {
@@ -438,7 +442,11 @@ public class RemoteLogManager implements Closeable, AsyncOffsetReader {
         rlmmProps.put("cluster.id", clusterId);
 
         rlmm.configure(rlmmProps);
-        return Plugin.wrapInstance(rlmm, metrics, RemoteLogManagerConfig.REMOTE_LOG_METADATA_MANAGER_CLASS_NAME_PROP);
+
+        RemoteLogMetadataManager plugin = rlmm instanceof ClassLoaderAwareRemoteLogMetadataManager rlmmWrapper ?
+                rlmmWrapper.delegate() : rlmm;
+
+        return Plugin.wrapInstance(rlmm, metrics, RemoteLogManagerConfig.REMOTE_LOG_METADATA_MANAGER_CLASS_NAME_PROP, plugin.getClass());
     }
 
     public RemoteLogMetadataManager remoteLogMetadataManager() {
