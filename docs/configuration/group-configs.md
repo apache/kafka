@@ -25,7 +25,7 @@ type: docs
  limitations under the License.
 -->
 
-Configure the same ranges for group settings on all brokers and controllers, including dedicated controllers.
+Configure the same ranges and defaults for group settings on all brokers and controllers, including dedicated controllers.
 The active controller validates group overrides against its own limits. The broker acting as the group coordinator applies its local limits.
 
 For example, the controller may accept a `consumer.session.timeout.ms` override of 45000 even if the coordinator's
