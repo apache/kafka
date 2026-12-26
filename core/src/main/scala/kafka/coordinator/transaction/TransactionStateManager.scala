@@ -820,9 +820,22 @@ class TransactionStateManager(brokerId: Int,
                   s"to the transaction log (txn topic partition ${partitionFor(transactionalId)}) while it was $coordinatorEpoch before appending; " +
                   s"aborting transition to the new metadata and returning ${Errors.NOT_COORDINATOR} in the callback")
                 responseError = Errors.NOT_COORDINATOR
+              } else if (metadata.pendingState != Optional.of(newMetadata.txnState)) {
+                // the pending state may have been cleared or replaced while the append was waiting in purgatory
+                info(s"The pending state of $transactionalId is ${metadata.pendingState} instead of ${newMetadata.txnState} after appended its new metadata $newMetadata " +
+                  s"to the transaction log; aborting transition to the new metadata and returning ${Errors.NOT_COORDINATOR} in the callback")
+                responseError = Errors.NOT_COORDINATOR
               } else {
-                metadata.completeTransitionTo(newMetadata)
-                debug(s"Updating $transactionalId's transaction state to $newMetadata with coordinator epoch $coordinatorEpoch for $transactionalId succeeded")
+                try {
+                  metadata.completeTransitionTo(newMetadata)
+                  debug(s"Updating $transactionalId's transaction state to $newMetadata with coordinator epoch $coordinatorEpoch for $transactionalId succeeded")
+                } catch {
+                  case e: IllegalStateException =>
+                    // do not let the exception escape to the purgatory, which would skip the response callback
+                    info(s"Failed to complete the transition of $transactionalId to $newMetadata after appended it to the transaction log; " +
+                      s"returning ${Errors.NOT_COORDINATOR} in the callback", e)
+                    responseError = Errors.NOT_COORDINATOR
+                }
               }
             })
 
@@ -848,7 +861,9 @@ class TransactionStateManager(brokerId: Int,
                   info(s"TransactionalId ${metadata.transactionalId} append transaction log for $newMetadata transition failed due to $responseError, " +
                     s"resetting pending state from ${metadata.pendingState}, aborting state transition and returning $responseError in the callback")
 
-                  metadata.pendingState(Optional.empty())
+                  // only reset if the pending state still belongs to this transition, a newer one may be in flight
+                  if (metadata.pendingState == Optional.of(newMetadata.txnState))
+                    metadata.pendingState(Optional.empty())
                 }
               } else {
                 info(s"TransactionalId ${metadata.transactionalId} append transaction log for $newMetadata transition failed due to $responseError, " +
