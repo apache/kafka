@@ -17,22 +17,28 @@
 package org.apache.kafka.common.record.internal;
 
 import org.apache.kafka.common.compress.Compression;
+import org.apache.kafka.common.errors.CorruptRecordException;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.test.TestUtils;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtensionContext;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.ArgumentsProvider;
 import org.junit.jupiter.params.provider.ArgumentsSource;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static java.util.Arrays.asList;
@@ -46,7 +52,9 @@ import static org.apache.kafka.test.TestUtils.tempFile;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class RemoteLogInputStreamTest {
@@ -290,5 +298,33 @@ public class RemoteLogInputStreamTest {
             else
                 assertEquals(records[i].timestamp(), batchRecords.get(i).timestamp());
         }
+    }
+
+    @Test
+    public void testDeclaredSizeDoesNotDriveAllocation() throws IOException {
+        MemoryRecords records = MemoryRecords.withRecords(Compression.NONE, new SimpleRecord(new byte[3 * 1024 * 1024]));
+        byte[] batch = new byte[records.sizeInBytes()];
+        records.buffer().duplicate().get(batch);
+
+        RecordBatch readBatch = new RemoteLogInputStream(new ByteArrayInputStream(batch)).nextBatch();
+        assertNotNull(readBatch);
+        assertEquals(batch.length, readBatch.sizeInBytes());
+        readBatch.ensureValid();
+        assertNull(new RemoteLogInputStream(new ByteArrayInputStream(batch, 0, batch.length - 1)).nextBatch());
+
+        AtomicInteger largestRead = new AtomicInteger();
+        ByteBuffer.wrap(batch).putInt(Records.SIZE_OFFSET, 1 << 30);
+        InputStream headerOnly = new ByteArrayInputStream(batch, 0, Records.HEADER_SIZE_UP_TO_MAGIC) {
+            @Override
+            public synchronized int read(byte[] b, int off, int len) {
+                largestRead.accumulateAndGet(len, Math::max);
+                return super.read(b, off, len);
+            }
+        };
+        assertNull(new RemoteLogInputStream(headerOnly).nextBatch());
+        assertTrue(largestRead.get() <= 1024 * 1024);
+
+        ByteBuffer.wrap(batch).putInt(Records.SIZE_OFFSET, Integer.MAX_VALUE);
+        assertThrows(CorruptRecordException.class, () -> new RemoteLogInputStream(new ByteArrayInputStream(batch)).nextBatch());
     }
 }
