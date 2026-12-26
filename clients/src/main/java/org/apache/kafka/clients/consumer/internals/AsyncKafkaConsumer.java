@@ -247,7 +247,8 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
             applyNewAssignment(event);
 
             if (!subscriptions.hasRebalanceListener()) {
-                event.future().complete(null);
+                // Complete the event in the background thread (not here), where the reconciliation continues
+                applicationEventHandler.add(new ConsumerRebalanceListenerCallbackCompletedEvent(ON_PARTITIONS_ASSIGNED, event.future(), Optional.empty()));
             } else {
                 invokeRebalanceCallbackAndNotifyBackgroundThread(ON_PARTITIONS_ASSIGNED, event.addedPartitions(), event.future());
             }
@@ -2417,11 +2418,16 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
 
                     // Skip assignment events if requested (e.g., during unsubscribe).
                     // These events should only be processed from poll().
-                    // Complete them exceptionally to unblock the reconciliation in the background.
+                    // Complete them exceptionally to unblock the reconciliation, in the background thread
+                    // (not here), where the reconciliation continues.
                     if (skipAssignmentEvents && isAssignmentEvent(event)) {
-                        if (event instanceof CompletableEvent) {
-                            ((CompletableEvent<?>) event).future().completeExceptionally(
-                                new KafkaException("Assignment event skipped because consumer is unsubscribing"));
+                        KafkaException skipped = new KafkaException("Assignment event skipped because consumer is unsubscribing");
+                        if (event instanceof PartitionsAssignedEvent) {
+                            applicationEventHandler.add(new ConsumerRebalanceListenerCallbackCompletedEvent(
+                                ON_PARTITIONS_ASSIGNED, ((PartitionsAssignedEvent) event).future(), Optional.of(skipped)));
+                        } else if (event instanceof StreamsTasksAssignedEvent) {
+                            applicationEventHandler.add(new StreamsOnTasksAssignedCallbackCompletedEvent(
+                                ((StreamsTasksAssignedEvent) event).future(), Optional.of(skipped)));
                         }
                         log.debug("Skipped processing {} during unsubscribe", event.type());
                         continue;
