@@ -159,7 +159,7 @@ public abstract class TopicCommand {
     private static Map<String, String> parseTopicConfigsToBeAdded(TopicCommandOptions opts) {
         List<List<String>> configsToBeAdded = opts.topicConfig().orElse(List.of())
             .stream()
-            .map(s -> List.of(s.split("\\s*=\\s*")))
+            .map(s -> List.of(s.split("\\s*=\\s*", 2)))
             .toList();
 
         if (!configsToBeAdded.stream().allMatch(config -> config.size() == 2)) {
