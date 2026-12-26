@@ -51,10 +51,13 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 import static org.apache.kafka.common.utils.Utils.mkEntry;
 import static org.apache.kafka.common.utils.Utils.mkMap;
 import static org.apache.kafka.streams.processor.internals.ClientUtils.consumerRecordSizeInBytes;
+import static org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl.TOPIC_LEVEL_GROUP;
+import static org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl.TOPIC_NAME_TAG;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -558,6 +561,51 @@ public class PartitionGroupTest {
         assertThrows(IllegalStateException.class, () -> group.partitionTimestamp(partition1));
         assertNotNull(group.nextRecord(new RecordInfo(), time.milliseconds()));  // can access buffered records
         assertEquals(2L, group.partitionTimestamp(partition2));
+    }
+
+    @Test
+    public void shouldRemoveConsumedMetricsOfRemovedPartition() {
+        final var context = new InternalMockProcessorContext<>();
+        final var removedPartition = new TopicPartition("removed-topic", 0);
+        final var keptPartition = new TopicPartition("kept-topic", 0);
+        final var group = new PartitionGroup(
+            logContext,
+            mkMap(
+                mkEntry(removedPartition, createQueue(removedPartition, context)),
+                mkEntry(keptPartition, createQueue(keptPartition, context))
+            ),
+            tp -> OptionalLong.of(0L),
+            getValueSensor(metrics, lastLatenessValue),
+            enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
+            maxTaskIdleMs
+        );
+        assertEquals(Set.of("removed-topic", "kept-topic"), topicsWithMetrics(context));
+
+        group.updatePartitions(Set.of(keptPartition), p -> {
+            fail("should not create any queues");
+            return null;
+        });
+
+        assertEquals(Set.of("kept-topic"), topicsWithMetrics(context));
+    }
+
+    private RecordQueue createQueue(final TopicPartition partition, final InternalMockProcessorContext<?, ?> context) {
+        return new RecordQueue(
+            partition,
+            new MockSourceNode<>(intDeserializer, intDeserializer),
+            timestampExtractor,
+            new LogAndContinueExceptionHandler(),
+            context,
+            logContext
+        );
+    }
+
+    private static Set<String> topicsWithMetrics(final InternalMockProcessorContext<?, ?> context) {
+        return context.metrics().metrics().keySet().stream()
+            .filter(name -> name.group().equals(TOPIC_LEVEL_GROUP))
+            .map(name -> name.tags().get(TOPIC_NAME_TAG))
+            .collect(Collectors.toSet());
     }
 
     @Test
