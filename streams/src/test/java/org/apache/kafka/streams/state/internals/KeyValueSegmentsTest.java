@@ -17,6 +17,8 @@
 package org.apache.kafka.streams.state.internals;
 
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.streams.errors.ProcessorStateException;
+import org.apache.kafka.streams.processor.StateStoreContext;
 
 import org.junit.jupiter.api.Test;
 
@@ -25,12 +27,19 @@ import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.SimpleTimeZone;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 public class KeyValueSegmentsTest extends AbstractSegmentsTest<KeyValueSegments> {
 
@@ -325,6 +334,44 @@ public class KeyValueSegmentsTest extends AbstractSegmentsTest<KeyValueSegments>
         segments.getOrCreateSegmentIfLive(0, context, -1L);
         segments.close();
         assertNull(segments.segmentForTimestamp(0));
+    }
+
+    @Test
+    public void shouldCloseAllOpenedSegmentsAndRethrowOpenExceptionIfLaterSegmentFailsToOpen() {
+        final File storeDir = new File(context.stateDir(), "failing");
+        for (long segmentId = 0; segmentId < 3; segmentId++) {
+            assertTrue(new File(storeDir, "failing." + segmentId * SEGMENT_INTERVAL).mkdirs());
+        }
+        final Map<Long, KeyValueSegment> segmentsById = Map.of(
+            0L, mock(KeyValueSegment.class),
+            1L, mock(KeyValueSegment.class),
+            2L, mock(KeyValueSegment.class));
+        final RuntimeException openException = new ProcessorStateException("open failed");
+        final RuntimeException closeException = new ProcessorStateException("close failed");
+        doThrow(closeException).when(segmentsById.get(0L)).close();
+
+        final AbstractSegments<KeyValueSegment> failingSegments =
+            new AbstractSegments<>("failing", RETENTION_PERIOD, SEGMENT_INTERVAL) {
+                @Override
+                protected KeyValueSegment createSegment(final long segmentId, final String segmentName) {
+                    return segmentsById.get(segmentId);
+                }
+
+                @Override
+                protected void openSegmentDB(final KeyValueSegment segment, final StateStoreContext context) {
+                    if (segment == segmentsById.get(2L)) {
+                        throw openException;
+                    }
+                }
+            };
+
+        final RuntimeException thrown = assertThrows(RuntimeException.class, () -> failingSegments.openExisting(context, 0L));
+
+        assertSame(openException, thrown);
+        assertArrayEquals(new Throwable[] {closeException}, thrown.getSuppressed());
+        verify(segmentsById.get(0L)).close();
+        verify(segmentsById.get(1L)).close();
+        assertTrue(failingSegments.segments.isEmpty());
     }
 
     private void verifyCorrectSegments(final long first, final int numSegments) {

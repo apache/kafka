@@ -54,6 +54,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.apache.kafka.common.utils.Utils.mkEntry;
 import static org.apache.kafka.common.utils.Utils.mkMap;
+import static org.apache.kafka.streams.processor.internals.ClientUtils.consumerRecordSizeInBytes;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -89,12 +90,27 @@ public class PartitionGroupTest {
     private final Metrics metrics = new Metrics();
     private final Sensor enforcedProcessingSensor = metrics.sensor(UUID.randomUUID().toString());
     private final MetricName lastLatenessValue = new MetricName("record-lateness-last-value", "", "", mkMap());
+    private final MetricName totalBytesValue = new MetricName("input-buffer-bytes-total", "", "", mkMap());
 
 
     private static Sensor getValueSensor(final Metrics metrics, final MetricName metricName) {
         final Sensor lastRecordedValue = metrics.sensor(metricName.name());
         lastRecordedValue.add(metricName, new Value());
         return lastRecordedValue;
+    }
+
+    /**
+     * Checks the byte counter and the {@code input-buffer-bytes-total} metric together. The metric only changes when
+     * its sensor is recorded, so asserting on {@link PartitionGroup#totalBytesBuffered()} alone would not notice a
+     * sensor that is never recorded, or recorded with a stale value (KAFKA-14040).
+     */
+    private void assertTotalBytesBuffered(final long expected, final PartitionGroup group) {
+        assertEquals(expected, group.totalBytesBuffered());
+        assertEquals((double) expected, metrics.metric(totalBytesValue).metricValue());
+    }
+
+    private static long sizeInBytes(final List<ConsumerRecord<byte[], byte[]>> records) {
+        return records.stream().mapToLong(ClientUtils::consumerRecordSizeInBytes).sum();
     }
 
     @Test
@@ -485,6 +501,7 @@ public class PartitionGroupTest {
                 tp -> OptionalLong.of(0L),
                 getValueSensor(metrics, lastLatenessValue),
                 enforcedProcessingSensor,
+                getValueSensor(metrics, totalBytesValue),
                 10
             );
 
@@ -496,11 +513,12 @@ public class PartitionGroupTest {
         group.nextRecord(new RecordInfo(), time.milliseconds());
         group.nextRecord(new RecordInfo(), time.milliseconds());
         group.updateLags();
-
+        assertTotalBytesBuffered(consumerRecordSizeInBytes(list.get(2)), group);
 
         group.clear();
 
         assertEquals(0, group.numBuffered());
+        assertTotalBytesBuffered(0L, group);
         assertEquals(RecordQueue.UNKNOWN, group.streamTime());
         assertNull(group.nextRecord(new RecordInfo(), time.milliseconds()));
         assertEquals(RecordQueue.UNKNOWN, group.partitionTimestamp(partition1));
@@ -525,6 +543,7 @@ public class PartitionGroupTest {
         assertEquals(list1.size() + list2.size(), group.numBuffered());
         assertTrue(group.allPartitionsBufferedLocally());
         group.nextRecord(new RecordInfo(), time.milliseconds());
+        assertTotalBytesBuffered(consumerRecordSizeInBytes(list1.get(1)) + sizeInBytes(list2), group);
 
         // shrink list of queues
         group.updatePartitions(Set.of(createPartition2()), p -> {
@@ -534,6 +553,7 @@ public class PartitionGroupTest {
 
         assertTrue(group.allPartitionsBufferedLocally());  // because didn't add any new partitions
         assertEquals(list2.size(), group.numBuffered());
+        assertTotalBytesBuffered(sizeInBytes(list2), group);
         assertEquals(1, group.streamTime());
         assertThrows(IllegalStateException.class, () -> group.partitionTimestamp(partition1));
         assertNotNull(group.nextRecord(new RecordInfo(), time.milliseconds()));  // can access buffered records
@@ -548,6 +568,7 @@ public class PartitionGroupTest {
             tp -> OptionalLong.of(0L),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             maxTaskIdleMs
         );
         final List<ConsumerRecord<byte[], byte[]>> list1 = Arrays.asList(
@@ -581,6 +602,7 @@ public class PartitionGroupTest {
             tp -> OptionalLong.of(0L),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             maxTaskIdleMs
         );
         final List<ConsumerRecord<byte[], byte[]>> list1 = Arrays.asList(
@@ -590,6 +612,7 @@ public class PartitionGroupTest {
         assertEquals(list1.size(), group.numBuffered());
         assertTrue(group.allPartitionsBufferedLocally());
         group.nextRecord(new RecordInfo(), time.milliseconds());
+        assertTotalBytesBuffered(consumerRecordSizeInBytes(list1.get(1)), group);
 
         // expand and shrink list of queues
         group.updatePartitions(Set.of(createPartition2()), p -> {
@@ -599,6 +622,7 @@ public class PartitionGroupTest {
 
         assertFalse(group.allPartitionsBufferedLocally());  // because added new partition
         assertEquals(0, group.numBuffered());
+        assertTotalBytesBuffered(0L, group);
         assertEquals(1, group.streamTime());
         assertThrows(IllegalStateException.class, () -> group.partitionTimestamp(partition1));
         assertEquals(RecordQueue.UNKNOWN, group.partitionTimestamp(partition2));
@@ -613,6 +637,7 @@ public class PartitionGroupTest {
             tp -> OptionalLong.of(0L),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             maxTaskIdleMs
         );
         final List<ConsumerRecord<byte[], byte[]>> list1 = Arrays.asList(
@@ -675,16 +700,20 @@ public class PartitionGroupTest {
 
         group.addRawRecords(partition1, list1);
         assertEquals(7, group.numBuffered());
+        assertTotalBytesBuffered(sizeInBytes(list1), group);
 
         group.nextRecord(new RecordInfo(), time.milliseconds());
         assertEquals(6, group.numBuffered());
+        assertTotalBytesBuffered(sizeInBytes(list1.subList(1, 7)), group);
 
-        // drain corrupted records
+        // drain corrupted records: their bytes are released together with the record that is polled before them
         group.nextRecord(new RecordInfo(), time.milliseconds());
         assertEquals(1, group.numBuffered());
+        assertTotalBytesBuffered(consumerRecordSizeInBytes(list1.get(6)), group);
 
         group.nextRecord(new RecordInfo(), time.milliseconds());
         assertEquals(0, group.numBuffered());
+        assertTotalBytesBuffered(0L, group);
     }
 
     @Test
@@ -698,6 +727,7 @@ public class PartitionGroupTest {
             tp -> OptionalLong.of(0L),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             StreamsConfig.MAX_TASK_IDLE_MS_DISABLED
         );
 
@@ -731,6 +761,7 @@ public class PartitionGroupTest {
             tp -> OptionalLong.of(0L),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             0L
         );
 
@@ -768,6 +799,7 @@ public class PartitionGroupTest {
             tp -> lags.getOrDefault(tp, OptionalLong.empty()),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             0L
         );
 
@@ -798,6 +830,7 @@ public class PartitionGroupTest {
             tp -> lags.getOrDefault(tp, OptionalLong.empty()),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             0L
         );
 
@@ -818,6 +851,98 @@ public class PartitionGroupTest {
     }
 
     @Test
+    public void shouldReportEmptyPartitionsWhileOtherPartitionsHoldRecords() {
+        final HashMap<TopicPartition, OptionalLong> lags = new HashMap<>();
+        final PartitionGroup group = new PartitionGroup(
+            logContext,
+            mkMap(
+                mkEntry(partition1, queue1),
+                mkEntry(partition2, queue2)
+            ),
+            tp -> lags.getOrDefault(tp, OptionalLong.empty()),
+            getValueSensor(metrics, lastLatenessValue),
+            enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
+            0L
+        );
+
+        // nothing buffered: the task holds no bytes, so no partition is reported even with lag
+        lags.put(partition1, OptionalLong.of(3L));
+        lags.put(partition2, OptionalLong.of(3L));
+        group.updateLags();
+        assertEquals(Set.of(), group.emptyPartitionsBlockingProcessing());
+
+        group.addRawRecords(partition1, List.of(new ConsumerRecord<>("topic", 1, 1L, recordKey, recordValue)));
+        assertEquals(Set.of(partition2), group.emptyPartitionsBlockingProcessing());
+
+        // a paused partition is not fetched, so a zero lag may be stale: it is reported as well
+        lags.put(partition2, OptionalLong.of(0L));
+        group.updateLags();
+        assertEquals(Set.of(partition2), group.emptyPartitionsBlockingProcessing());
+
+        lags.put(partition2, OptionalLong.empty());
+        group.updateLags();
+        assertEquals(Set.of(partition2), group.emptyPartitionsBlockingProcessing());
+
+        // once every partition holds records, nothing is reported
+        group.addRawRecords(partition2, List.of(new ConsumerRecord<>("topic", 2, 1L, recordKey, recordValue)));
+        assertEquals(Set.of(), group.emptyPartitionsBlockingProcessing());
+    }
+
+    @Test
+    public void shouldNotReportBlockingPartitionsWhenTaskIdlingIsDisabled() {
+        final PartitionGroup group = new PartitionGroup(
+            logContext,
+            mkMap(
+                mkEntry(partition1, queue1),
+                mkEntry(partition2, queue2)
+            ),
+            tp -> OptionalLong.of(3L),
+            getValueSensor(metrics, lastLatenessValue),
+            enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
+            StreamsConfig.MAX_TASK_IDLE_MS_DISABLED
+        );
+        group.updateLags();
+        group.addRawRecords(partition1, List.of(new ConsumerRecord<>("topic", 1, 1L, recordKey, recordValue)));
+        assertEquals(Set.of(), group.emptyPartitionsBlockingProcessing());
+    }
+
+    @Test
+    public void shouldReportEveryEmptyPartitionBlockingProcessing() {
+        final TopicPartition partition3 = new TopicPartition(topics[0], 3);
+        final RecordQueue queue3 = new RecordQueue(
+            partition3,
+            new MockSourceNode<>(intDeserializer, intDeserializer),
+            timestampExtractor,
+            new LogAndContinueExceptionHandler(),
+            new InternalMockProcessorContext(),
+            logContext
+        );
+        final HashMap<TopicPartition, OptionalLong> lags = new HashMap<>();
+        final PartitionGroup group = new PartitionGroup(
+            logContext,
+            mkMap(
+                mkEntry(partition1, queue1),
+                mkEntry(partition2, queue2),
+                mkEntry(partition3, queue3)
+            ),
+            tp -> lags.getOrDefault(tp, OptionalLong.empty()),
+            getValueSensor(metrics, lastLatenessValue),
+            enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
+            0L
+        );
+
+        lags.put(partition1, OptionalLong.of(3L));
+        lags.put(partition2, OptionalLong.of(0L));
+        group.updateLags();
+        group.addRawRecords(partition3, List.of(new ConsumerRecord<>("topic", 3, 1L, recordKey, recordValue)));
+        // readyToProcess() stops at the first blocking partition; both must be reported
+        assertEquals(Set.of(partition1, partition2), group.emptyPartitionsBlockingProcessing());
+    }
+
+    @Test
     public void shouldIdleAsSpecifiedWhenLagIsZero() {
         final PartitionGroup group = new PartitionGroup(
             logContext,
@@ -828,6 +953,7 @@ public class PartitionGroupTest {
             tp -> OptionalLong.of(0L),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             1L
         );
         group.updateLags();
@@ -892,6 +1018,7 @@ public class PartitionGroupTest {
             tp -> OptionalLong.of(0L),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             1L
         );
         group.updateLags();
@@ -917,6 +1044,7 @@ public class PartitionGroupTest {
             tp -> OptionalLong.of(0L),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             maxTaskIdleMs
         );
         group.addRawRecords(partition1, List.of(
@@ -965,6 +1093,7 @@ public class PartitionGroupTest {
             tp -> lags.getOrDefault(tp, OptionalLong.empty()),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             10L
         );
 
@@ -992,6 +1121,44 @@ public class PartitionGroupTest {
         hasNoFetchedLag(group, partition1);
     }
 
+    @Test
+    public void shouldUpdateTotalBytesBufferedOnRecordsAdditionAndConsumption() {
+        final PartitionGroup group = getBasicGroup();
+        final ConsumerRecord<byte[], byte[]> r1 = new ConsumerRecord<>("topic", 1, 1, 1L, TimestampType.CREATE_TIME, 0, 0, recordKey, recordValue, new RecordHeaders(), Optional.empty());
+        final ConsumerRecord<byte[], byte[]> r2 = new ConsumerRecord<>("topic", 2, 1, 2L, TimestampType.CREATE_TIME, 0, 0, recordKey, recordValue, new RecordHeaders(), Optional.empty());
+
+        assertTotalBytesBuffered(0L, group);
+
+        group.addRawRecords(partition1, List.of(r1));
+        assertTotalBytesBuffered(consumerRecordSizeInBytes(r1), group);
+        group.addRawRecords(partition2, List.of(r2));
+        assertTotalBytesBuffered(consumerRecordSizeInBytes(r1) + consumerRecordSizeInBytes(r2), group);
+
+        final RecordInfo info = new RecordInfo();
+        group.nextRecord(info, 0L);
+        // one record drained — total should drop by that record's size
+        assertTotalBytesBuffered(consumerRecordSizeInBytes(r2), group);
+
+        group.nextRecord(info, 0L);
+        assertTotalBytesBuffered(0L, group);
+    }
+
+    @Test
+    public void shouldReportNonEmptyTopicPartitions() {
+        final PartitionGroup group = getBasicGroup();
+        assertEquals(0, group.getNonEmptyTopicPartitions().size());
+
+        final ConsumerRecord<byte[], byte[]> r1 = new ConsumerRecord<>("topic", 1, 1, 1L, TimestampType.CREATE_TIME, 0, 0, recordKey, recordValue, new RecordHeaders(), Optional.empty());
+        group.addRawRecords(partition1, List.of(r1));
+
+        assertEquals(1, group.getNonEmptyTopicPartitions().size());
+        assertTrue(group.getNonEmptyTopicPartitions().contains(partition1));
+
+        final ConsumerRecord<byte[], byte[]> r2 = new ConsumerRecord<>("topic", 2, 1, 2L, TimestampType.CREATE_TIME, 0, 0, recordKey, recordValue, new RecordHeaders(), Optional.empty());
+        group.addRawRecords(partition2, List.of(r2));
+        assertEquals(2, group.getNonEmptyTopicPartitions().size());
+    }
+
     private PartitionGroup getBasicGroup() {
         return new PartitionGroup(
             logContext,
@@ -1002,6 +1169,7 @@ public class PartitionGroupTest {
             tp -> OptionalLong.of(0L),
             getValueSensor(metrics, lastLatenessValue),
             enforcedProcessingSensor,
+            getValueSensor(metrics, totalBytesValue),
             maxTaskIdleMs
         );
     }

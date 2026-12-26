@@ -30,8 +30,8 @@ public class BeginQuorumEpochRequest extends AbstractRequest {
     public static class Builder extends AbstractRequest.Builder<BeginQuorumEpochRequest> {
         private final BeginQuorumEpochRequestData data;
 
-        public Builder(BeginQuorumEpochRequestData data) {
-            super(ApiKeys.BEGIN_QUORUM_EPOCH);
+        public Builder(BeginQuorumEpochRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.BEGIN_QUORUM_EPOCH, enableUnstableLastVersion);
             this.data = data;
         }
 

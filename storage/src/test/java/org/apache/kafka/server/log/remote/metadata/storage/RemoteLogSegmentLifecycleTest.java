@@ -62,7 +62,7 @@ public class RemoteLogSegmentLifecycleTest {
     private final RemotePartitionMetadataStore spyRemotePartitionMetadataStore = spy(new RemotePartitionMetadataStore());
     private final ClusterInstance clusterInstance;
 
-    RemoteLogSegmentLifecycleTest(ClusterInstance clusterInstance) {     // Constructor injections
+    RemoteLogSegmentLifecycleTest(ClusterInstance clusterInstance) {
         this.clusterInstance = clusterInstance;
     }
 

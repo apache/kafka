@@ -22,7 +22,12 @@ import org.apache.kafka.clients.consumer.MockConsumer;
 import org.apache.kafka.clients.consumer.internals.AutoOffsetResetStrategy;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.SerializationException;
 import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.errors.WakeupException;
+import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.apache.kafka.common.record.TimestampType;
+import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.Deserializer;
 import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.common.utils.MockTime;
@@ -63,6 +68,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static java.util.Arrays.asList;
@@ -91,6 +97,7 @@ public class GlobalStateManagerImplTest {
     private final String storeName3 = "t3-store";
     private final String storeName4 = "t4-store";
     private final String storeName5 = "t5-store";
+    private static final byte[] KEY = "key".getBytes();
     private final TopicPartition t1 = new TopicPartition("t1", 1);
     private final TopicPartition t2 = new TopicPartition("t2", 1);
     private final TopicPartition t3 = new TopicPartition("t3", 1);
@@ -154,7 +161,7 @@ public class GlobalStateManagerImplTest {
                 put(StreamsConfig.STATE_DIR_CONFIG, TestUtils.tempDirectory().getPath());
             }
         });
-        stateDirectory = new StateDirectory(streamsConfig, time, true, false);
+        stateDirectory = new StateDirectory(streamsConfig, time, true);
         consumer = new MockConsumer<>(AutoOffsetResetStrategy.NONE.name());
         stateManager = new GlobalStateManagerImpl(
             new LogContext("test"),
@@ -163,7 +170,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext = new InternalMockProcessorContext(stateDirectory.globalStateDir(), streamsConfig);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -232,8 +240,8 @@ public class GlobalStateManagerImplTest {
     @Test
     public void shouldReturnInitializedStoreNames() {
         initializeConsumer(0, 0, t1, t2, t3, t4, t5);
-        final Set<String> storeNames = stateManager.initialize();
-        assertEquals(Set.of(storeName1, storeName2, storeName3, storeName4, storeName5), storeNames);
+        final Optional<Set<String>> storeNames = stateManager.initialize();
+        assertEquals(Optional.of(Set.of(storeName1, storeName2, storeName3, storeName4, storeName5)), storeNames);
     }
 
     @Test
@@ -328,23 +336,6 @@ public class GlobalStateManagerImplTest {
     }
 
     @Test
-    public void shouldListenForRestoreEventsWhenReprocessing() {
-        setUpReprocessing();
-
-        initializeConsumer(0, 0, t2, t3, t4, t5);
-        initializeConsumer(6, 1, t1);
-        processorContext.setStateManger(stateManager);
-        consumer.setMaxPollRecords(2L);
-
-        stateManager.initialize();
-
-        assertEquals(2L, stateRestoreListener.numBatchRestored);
-        assertEquals(1L, stateRestoreListener.restoreStartOffset);
-        assertEquals(7L, stateRestoreListener.restoreEndOffset);
-        assertEquals(6L, stateRestoreListener.totalNumRestored);
-    }
-
-    @Test
     public void shouldListenForRestoreEvents() {
         initializeConsumer(0, 0, t2, t3, t4, t5);
         initializeConsumer(6, 1, t1);
@@ -354,6 +345,7 @@ public class GlobalStateManagerImplTest {
         stateManager.initialize();
 
         assertEquals(2L, stateRestoreListener.numBatchRestored);
+        assertEquals(List.of(2L, 4L, 6L), stateRestoreListener.lastBatchOffsets);
         assertEquals(1L, stateRestoreListener.restoreStartOffset);
         assertEquals(7L, stateRestoreListener.restoreEndOffset);
         assertEquals(6L, stateRestoreListener.totalNumRestored);
@@ -362,6 +354,132 @@ public class GlobalStateManagerImplTest {
         assertEquals(store1.name(), stateRestoreListener.storeNameCalledStates.get(RESTORE_START));
         assertEquals(store1.name(), stateRestoreListener.storeNameCalledStates.get(RESTORE_BATCH));
         assertEquals(store1.name(), stateRestoreListener.storeNameCalledStates.get(RESTORE_END));
+    }
+
+    @Test
+    public void shouldPassLastRestoredRecordOffsetAsLastBatchOffset() {
+        initializeConsumer(0, 0, t2, t3, t4, t5);
+        // offset 3 is missing (e.g. a transaction marker) and offset 5 has a null key, so it is polled
+        // but not restored: after the second batch the consumer position (6) is two past the last
+        // restored record (4)
+        initializeConsumerWithRecords(t1, 1L, 6L,
+            record(t1, 1L, KEY),
+            record(t1, 2L, KEY),
+            record(t1, 4L, KEY),
+            record(t1, 5L, null));
+        processorContext.setStateManger(stateManager);
+        consumer.setMaxPollRecords(2L);
+
+        stateManager.initialize();
+
+        assertEquals(List.of(2L, 4L), stateRestoreListener.lastBatchOffsets);
+        assertEquals(3L, stateRestoreListener.totalNumRestored);
+    }
+
+    @Test
+    public void shouldNotCallOnBatchRestoredForEmptyPoll() {
+        initializeConsumer(0, 0, t2, t3, t4, t5);
+        initializeConsumerWithRecords(t1, 1L, 3L);
+        // the first poll returns nothing; the records only become available for the second poll
+        consumer.scheduleNopPollTask();
+        consumer.schedulePollTask(() -> {
+            consumer.addRecord(record(t1, 1L, KEY));
+            consumer.addRecord(record(t1, 2L, KEY));
+        });
+        processorContext.setStateManger(stateManager);
+
+        stateManager.initialize();
+
+        assertEquals(List.of(2L), stateRestoreListener.lastBatchOffsets);
+        assertEquals(2L, stateRestoreListener.numBatchRestored);
+        assertEquals(2L, stateRestoreListener.totalNumRestored);
+    }
+
+    @Test
+    public void shouldListenForRestoreEventsWhenReprocessing() {
+        setUpReprocessing(new ByteArrayDeserializer(), new ByteArrayDeserializer());
+        initializeConsumer(0, 0, t1, t2, t3, t4);
+        initializeConsumerWithRecords(t5, 1L, 7L,
+            record(t5, 1L, KEY),
+            record(t5, 2L, KEY),
+            record(t5, 3L, KEY),
+            record(t5, 4L, KEY),
+            record(t5, 5L, KEY),
+            record(t5, 6L, KEY));
+        processorContext.setStateManger(stateManager);
+        consumer.setMaxPollRecords(2L);
+
+        stateManager.initialize();
+
+        assertEquals(List.of(2L, 4L, 6L), stateRestoreListener.lastBatchOffsets);
+        assertEquals(2L, stateRestoreListener.numBatchRestored);
+        assertEquals(store5.name(), stateRestoreListener.storeNameCalledStates.get(RESTORE_BATCH));
+    }
+
+    @Test
+    public void shouldPassLastRestoredRecordOffsetAsLastBatchOffsetWhenReprocessing() {
+        setUpReprocessing(new ByteArrayDeserializer(), new ByteArrayDeserializer());
+        initializeConsumer(0, 0, t1, t2, t3, t4);
+        // offset 3 is missing (e.g. a transaction marker) and offset 5 has a null key, so it is polled
+        // but not reprocessed: after the second batch the consumer position (6) is two past the last
+        // reprocessed record (4)
+        initializeConsumerWithRecords(t5, 1L, 6L,
+            record(t5, 1L, KEY),
+            record(t5, 2L, KEY),
+            record(t5, 4L, KEY),
+            record(t5, 5L, null));
+        processorContext.setStateManger(stateManager);
+        consumer.setMaxPollRecords(2L);
+
+        stateManager.initialize();
+
+        assertEquals(List.of(2L, 4L), stateRestoreListener.lastBatchOffsets);
+        assertEquals(1L, stateRestoreListener.numBatchRestored);
+        assertEquals(store5.name(), stateRestoreListener.storeNameCalledStates.get(RESTORE_BATCH));
+    }
+
+    @Test
+    public void shouldPassLastRestoredRecordOffsetAsLastBatchOffsetWhenLastRecordFailsDeserializationWhenReprocessing() {
+        stateManager.setDeserializationExceptionHandler(new LogAndContinueExceptionHandler());
+        final byte[] badKey = "bad-key".getBytes();
+        final Deserializer<byte[]> keyDeserializer = (topic, data) -> {
+            if (Arrays.equals(data, badKey)) {
+                throw new SerializationException("cannot deserialize key");
+            }
+            return data;
+        };
+        setUpReprocessing(keyDeserializer, new ByteArrayDeserializer());
+        initializeConsumer(0, 0, t1, t2, t3, t4);
+        initializeConsumerWithRecords(t5, 1L, 3L,
+            record(t5, 1L, KEY),
+            record(t5, 2L, badKey));
+        processorContext.setStateManger(stateManager);
+
+        stateManager.initialize();
+
+        assertEquals(List.of(1L), stateRestoreListener.lastBatchOffsets);
+        assertEquals(1L, stateRestoreListener.numBatchRestored);
+        assertEquals(store5.name(), stateRestoreListener.storeNameCalledStates.get(RESTORE_BATCH));
+    }
+
+    @Test
+    public void shouldNotCallOnBatchRestoredForEmptyPollWhenReprocessing() {
+        setUpReprocessing(new ByteArrayDeserializer(), new ByteArrayDeserializer());
+        initializeConsumer(0, 0, t1, t2, t3, t4);
+        initializeConsumerWithRecords(t5, 1L, 3L);
+        // the first poll returns nothing; the records only become available for the second poll
+        consumer.scheduleNopPollTask();
+        consumer.schedulePollTask(() -> {
+            consumer.addRecord(record(t5, 1L, KEY));
+            consumer.addRecord(record(t5, 2L, KEY));
+        });
+        processorContext.setStateManger(stateManager);
+
+        stateManager.initialize();
+
+        assertEquals(List.of(2L), stateRestoreListener.lastBatchOffsets);
+        assertEquals(2L, stateRestoreListener.numBatchRestored);
+        assertEquals(store5.name(), stateRestoreListener.storeNameCalledStates.get(RESTORE_BATCH));
     }
 
     @Test
@@ -401,7 +519,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         stateManager.setGlobalProcessorContext(processorContext);
         processorContext.setStateManger(stateManager);
@@ -717,7 +836,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -760,7 +880,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -801,7 +922,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -849,7 +971,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -883,7 +1006,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -926,7 +1050,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -967,7 +1092,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -1015,7 +1141,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -1049,7 +1176,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -1092,7 +1220,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -1133,7 +1262,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -1176,7 +1306,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -1217,7 +1348,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             stateDirectory,
             stateRestoreListener,
-            streamsConfig
+            streamsConfig,
+            () -> false
         );
         processorContext.setStateManger(stateManager);
         stateManager.setGlobalProcessorContext(processorContext);
@@ -1234,19 +1366,24 @@ public class GlobalStateManagerImplTest {
 
     @SuppressWarnings("unchecked")
     private void setUpReprocessing() {
+        final Deserializer deserializer = mock(Deserializer.class);
+        when(deserializer.deserialize(any(), any())).thenThrow(new StreamsException("fail"));
+        setUpReprocessing(deserializer, deserializer);
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private void setUpReprocessing(final Deserializer<?> keyDeserializer, final Deserializer<?> valueDeserializer) {
         final InternalTopologyBuilder.ReprocessFactory reprocessFactory = mock(InternalTopologyBuilder.ReprocessFactory.class);
         final ProcessorSupplier processorSupplier = mock(ProcessorSupplier.class);
         final Processor processor = mock(Processor.class);
-        final Deserializer deserializer = mock(Deserializer.class);
 
         when(optionalMockReprocessFactory.isPresent()).thenReturn(true);
         when(optionalMockReprocessFactory.get()).thenReturn(reprocessFactory);
         when(reprocessFactory.processorSupplier()).thenReturn(processorSupplier);
         when(processorSupplier.get()).thenReturn(processor);
-        when(reprocessFactory.keyDeserializer()).thenReturn(deserializer);
-        when(reprocessFactory.valueDeserializer()).thenReturn(deserializer);
+        when(reprocessFactory.keyDeserializer()).thenReturn(keyDeserializer);
+        when(reprocessFactory.valueDeserializer()).thenReturn(valueDeserializer);
         when(reprocessFactory.processorName()).thenReturn("test-processor");
-        when(deserializer.deserialize(any(), any())).thenThrow(new StreamsException("fail"));
     }
 
     @Test
@@ -1281,7 +1418,7 @@ public class GlobalStateManagerImplTest {
         props.put(StreamsConfig.STATE_DIR_CONFIG, TestUtils.tempDirectory().getPath());
         props.put(StreamsConfig.UPGRADE_FROM_CONFIG, UpgradeFromValues.UPGRADE_FROM_42.toString());
         final StreamsConfig downgradeConfig = new StreamsConfig(props);
-        final StateDirectory downgradeStateDir = new StateDirectory(downgradeConfig, time, true, false);
+        final StateDirectory downgradeStateDir = new StateDirectory(downgradeConfig, time, true);
         final GlobalStateManagerImpl downgradeManager = new GlobalStateManagerImpl(
             new LogContext("test"),
             time,
@@ -1289,7 +1426,8 @@ public class GlobalStateManagerImplTest {
             consumer,
             downgradeStateDir,
             stateRestoreListener,
-            downgradeConfig
+            downgradeConfig,
+            () -> false
         );
 
         final InternalMockProcessorContext downgradeContext =
@@ -1327,6 +1465,162 @@ public class GlobalStateManagerImplTest {
         assertFalse(legacyGlobalFile.exists());
     }
 
+    @Test
+    public void shouldAbortRestoreWhenSupplierFlipsToShutdown() {
+        final AtomicBoolean inErrorState = new AtomicBoolean(false);
+        stateManager = new GlobalStateManagerImpl(
+            new LogContext("test"),
+            time,
+            topology,
+            consumer,
+            stateDirectory,
+            stateRestoreListener,
+            streamsConfig,
+            inErrorState::get
+        );
+        processorContext.setStateManger(stateManager);
+        stateManager.setGlobalProcessorContext(processorContext);
+
+        initializeConsumer(6, 1, t1);
+        initializeConsumer(0, 0, t2, t3, t4, t5);
+
+        inErrorState.set(true);
+
+        stateManager.initialize();
+
+        // Nothing should have been restored
+        assertEquals(0L, stateRestoreListener.totalNumRestored);
+    }
+
+    @Test
+    public void shouldExitCleanlyOnWakeupDuringBootstrapWhenShuttingDown() {
+        final AtomicBoolean inErrorState = new AtomicBoolean(false);
+        final AtomicInteger pollCount = new AtomicInteger(0);
+        consumer = new MockConsumer<>(AutoOffsetResetStrategy.NONE.name()) {
+            @Override
+            public ConsumerRecords<byte[], byte[]> poll(final Duration timeout) {
+                pollCount.incrementAndGet();
+                inErrorState.set(true);
+                throw new WakeupException();
+            }
+        };
+        initializeConsumer(6, 1, t1);
+        initializeConsumer(0, 0, t2, t3, t4, t5);
+
+        stateManager = new GlobalStateManagerImpl(
+            new LogContext("test"),
+            time,
+            topology,
+            consumer,
+            stateDirectory,
+            stateRestoreListener,
+            streamsConfig,
+            inErrorState::get
+        );
+        processorContext.setStateManger(stateManager);
+        stateManager.setGlobalProcessorContext(processorContext);
+
+        assertEquals(Optional.empty(), stateManager.initialize());
+
+        assertEquals(1, pollCount.get());
+        assertTrue(inErrorState.get());
+    }
+
+    @Test
+    public void shouldPropagateWakeupDuringBootstrapWhenNotShuttingDown() {
+        final AtomicBoolean inErrorState = new AtomicBoolean(false);
+        consumer = new MockConsumer<>(AutoOffsetResetStrategy.NONE.name()) {
+            @Override
+            public ConsumerRecords<byte[], byte[]> poll(final Duration timeout) {
+                throw new WakeupException();
+            }
+        };
+        initializeConsumer(6, 1, t1);
+        initializeConsumer(0, 0, t2, t3, t4, t5);
+
+        stateManager = new GlobalStateManagerImpl(
+            new LogContext("test"),
+            time,
+            topology,
+            consumer,
+            stateDirectory,
+            stateRestoreListener,
+            streamsConfig,
+            inErrorState::get
+        );
+        processorContext.setStateManger(stateManager);
+        stateManager.setGlobalProcessorContext(processorContext);
+
+        assertThrows(WakeupException.class, () -> stateManager.initialize());
+    }
+
+    @Test
+    public void shouldExitCleanlyOnWakeupDuringReprocessingWhenShuttingDown() {
+        setUpReprocessing();
+
+        final AtomicBoolean inErrorState = new AtomicBoolean(false);
+        final AtomicInteger pollCount = new AtomicInteger(0);
+        consumer = new MockConsumer<>(AutoOffsetResetStrategy.NONE.name()) {
+            @Override
+            public ConsumerRecords<byte[], byte[]> poll(final Duration timeout) {
+                pollCount.incrementAndGet();
+                inErrorState.set(true);
+                throw new WakeupException();
+            }
+        };
+        initializeConsumer(0, 0, t1, t2, t3, t4);
+        initializeConsumer(6, 1, t5);
+
+        stateManager = new GlobalStateManagerImpl(
+            new LogContext("test"),
+            time,
+            topology,
+            consumer,
+            stateDirectory,
+            stateRestoreListener,
+            streamsConfig,
+            inErrorState::get
+        );
+        processorContext.setStateManger(stateManager);
+        stateManager.setGlobalProcessorContext(processorContext);
+
+        assertEquals(Optional.empty(), stateManager.initialize());
+
+        assertEquals(1, pollCount.get());
+        assertTrue(inErrorState.get());
+    }
+
+    @Test
+    public void shouldSkipCommitForRegisteredStoreWithoutMetadataAfterWakeupDuringRegistration() {
+        consumer = new MockConsumer<>(AutoOffsetResetStrategy.NONE.name()) {
+            @Override
+            public synchronized Map<TopicPartition, Long> endOffsets(final Collection<TopicPartition> partitions) {
+                throw new WakeupException();
+            }
+        };
+        initializeConsumer(0, 0, t1, t2, t3, t4, t5);
+
+        stateManager = new GlobalStateManagerImpl(
+            new LogContext("test"),
+            time,
+            topology,
+            consumer,
+            stateDirectory,
+            stateRestoreListener,
+            streamsConfig,
+            () -> false
+        );
+        processorContext.setStateManger(stateManager);
+        stateManager.setGlobalProcessorContext(processorContext);
+
+        // store1 is added to globalStores before endOffsets() throws, so it never gets an entry in storeMetadata
+        assertThrows(WakeupException.class, () -> stateManager.initialize());
+
+        // commit() must skip a registered store without metadata instead of throwing a NullPointerException
+        stateManager.commit();
+        assertFalse(store1.committed);
+    }
+
     private void writeCorruptCheckpoint() throws IOException {
         final File checkpointFile = new File(stateManager.baseDir(), StateManagerUtil.CHECKPOINT_FILE_NAME);
         try (final OutputStream stream = Files.newOutputStream(checkpointFile.toPath())) {
@@ -1349,6 +1643,39 @@ public class GlobalStateManagerImplTest {
         }
         consumer.updateEndOffsets(endOffsets);
         consumer.updateBeginningOffsets(startOffsets);
+    }
+
+    @SafeVarargs
+    private void initializeConsumerWithRecords(
+        final TopicPartition topicPartition,
+        final long startOffset,
+        final long endOffset,
+        final ConsumerRecord<byte[], byte[]>... records
+    ) {
+        consumer.assign(Collections.singletonList(topicPartition));
+        consumer.updatePartitions(topicPartition.topic(), Collections.singletonList(new PartitionInfo(topicPartition.topic(), topicPartition.partition(), null, null, null)));
+        for (final ConsumerRecord<byte[], byte[]> record : records) {
+            consumer.addRecord(record);
+        }
+        consumer.updateEndOffsets(Collections.singletonMap(topicPartition, endOffset));
+        consumer.updateBeginningOffsets(Collections.singletonMap(topicPartition, startOffset));
+    }
+
+    // reprocessing requires a valid (non-negative) record timestamp
+    private static ConsumerRecord<byte[], byte[]> record(final TopicPartition topicPartition, final long offset, final byte[] key) {
+        return new ConsumerRecord<>(
+            topicPartition.topic(),
+            topicPartition.partition(),
+            offset,
+            0L,
+            TimestampType.CREATE_TIME,
+            -1,
+            -1,
+            key,
+            "value".getBytes(),
+            new RecordHeaders(),
+            Optional.empty()
+        );
     }
 
     private Map<TopicPartition, Long> writeCheckpoint() throws IOException {

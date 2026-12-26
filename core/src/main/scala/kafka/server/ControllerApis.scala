@@ -204,7 +204,7 @@ class ControllerApis(
       controllerMutationQuotaRecorderFor(controllerMutationQuota))
     val future = deleteTopics(context,
       deleteTopicsRequest.data,
-      request.context.apiVersion,
+      deleteTopicsRequest.version,
       authHelper.authorize(request.context, DELETE, CLUSTER, CLUSTER_NAME, true, false, 1),
       names => authHelper.filterByAuthorized(request.context, DESCRIBE, TOPIC, names, (n: String) => n),
       names => authHelper.filterByAuthorized(request.context, DELETE, TOPIC, names, (n: String) => n))
@@ -416,14 +416,17 @@ class ControllerApis(
       getCreatableTopics.apply(allowedTopicNames)
     }
     val describableTopicNames = getDescribableTopics.apply(allowedTopicNames)
-    val effectiveRequest = request.duplicate()
-    val iterator = effectiveRequest.topics().iterator()
-    while (iterator.hasNext) {
-      val creatableTopic = iterator.next()
-      if (duplicateTopicNames.contains(creatableTopic.name()) ||
-          !authorizedTopicNames.contains(creatableTopic.name())) {
-        iterator.remove()
+    val effectiveRequest = new CreateTopicsRequestData().
+      setTimeoutMs(request.timeoutMs()).
+      setValidateOnly(request.validateOnly())
+    try {
+      request.topics().forEach { topic =>
+        if (!duplicateTopicNames.contains(topic.name()) && authorizedTopicNames.contains(topic.name())) {
+          effectiveRequest.topics().add(topic.duplicate())
+        }
       }
+    } catch {
+      case e: InvalidRequestException => return CompletableFuture.failedFuture(e)
     }
     controller.createTopics(context, effectiveRequest, describableTopicNames, forwarded).thenApply { response =>
       duplicateTopicNames.forEach { name =>
@@ -465,7 +468,7 @@ class ControllerApis(
         requestThrottleMs => apiVersionRequest.getErrorResponse(requestThrottleMs, INVALID_REQUEST.exception))
     } else {
       requestHelper.sendResponseMaybeThrottle(request,
-        requestThrottleMs => apiVersionManager.apiVersionResponse(requestThrottleMs, request.header.apiVersion() < 4))
+        requestThrottleMs => apiVersionManager.apiVersionResponse(requestThrottleMs, apiVersionRequest.version < 4))
     }
     CompletableFuture.completedFuture[Unit](())
   }
@@ -968,14 +971,14 @@ class ControllerApis(
 
     if (!allowTokenRequests(request)) {
       requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
-        CreateDelegationTokenResponse.prepareResponse(request.context.requestVersion, requestThrottleMs,
+        CreateDelegationTokenResponse.prepareResponse(createTokenRequest.version, requestThrottleMs,
           Errors.DELEGATION_TOKEN_REQUEST_NOT_ALLOWED, owner, requester))
       CompletableFuture.completedFuture[Unit](())
     } else if (!owner.equals(requester) &&
       !authHelper.authorize(request.context, CREATE_TOKENS, USER, owner.toString)) {
       // Requester is always allowed to create token for self
       requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
-        CreateDelegationTokenResponse.prepareResponse(request.context.requestVersion, requestThrottleMs,
+        CreateDelegationTokenResponse.prepareResponse(createTokenRequest.version, requestThrottleMs,
           Errors.DELEGATION_TOKEN_AUTHORIZATION_FAILED, owner, requester))
         CompletableFuture.completedFuture[Unit](())
     } else {
@@ -988,7 +991,7 @@ class ControllerApis(
         .thenApply[Unit] { response =>
            requestHelper.sendResponseMaybeThrottle(request, requestThrottleMs =>
              CreateDelegationTokenResponse.prepareResponse(
-               request.context.requestVersion,
+               createTokenRequest.version,
                requestThrottleMs,
                Errors.forCode(response.errorCode()),
                new KafkaPrincipal(response.principalType(), response.principalName()),

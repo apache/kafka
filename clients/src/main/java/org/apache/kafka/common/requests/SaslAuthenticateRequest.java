@@ -79,7 +79,7 @@ public class SaslAuthenticateRequest extends AbstractRequest {
 
     // Do not print authBytes, overwrite a temp copy of the data with empty bytes
     @Override
-    public String toString() {
+    public String toString(boolean verbose) {
         SaslAuthenticateRequestData tempData = data.duplicate();
         tempData.setAuthBytes(new byte[0]);
         return tempData.toString();

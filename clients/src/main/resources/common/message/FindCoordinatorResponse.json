@@ -28,7 +28,9 @@
   // Version 5 adds support for new error code TRANSACTION_ABORTABLE (KIP-890).
   //
   // Version 6 adds support for share groups (KIP-932).
-  "validVersions": "0-6",
+  //
+  // Version 7 is the same as version 6 (KIP-1313).
+  "validVersions": "0-7",
   "flexibleVersions": "3+",
   "headerVersions": {
     "0-2": "0",

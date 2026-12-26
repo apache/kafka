@@ -21,6 +21,7 @@ import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.test.api.TestKitDefaults;
+import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.metadata.bootstrap.BootstrapMetadata;
 import org.apache.kafka.metadata.properties.MetaProperties;
 import org.apache.kafka.metadata.properties.MetaPropertiesEnsemble;
@@ -29,6 +30,7 @@ import org.apache.kafka.server.common.Feature;
 import org.apache.kafka.server.common.MetadataVersion;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Collections;
@@ -165,9 +167,8 @@ public class TestKitNodes {
             if ((brokerSecurityProtocol == SecurityProtocol.SSL) != (controllerSecurityProtocol == SecurityProtocol.SSL)) {
                 throw new IllegalArgumentException("Mixed broker and controller SSL security protocol configurations are not yet supported");
             }
-            if (baseDirectory == null) {
-                this.baseDirectory = TestUtils.tempDirectory().toPath();
-            }
+            var temporaryBaseDirectory = baseDirectory == null;
+            var baseDirectoryPath = (temporaryBaseDirectory ? TestUtils.tempDirectory() : baseDirectory.toFile()).getAbsolutePath();
             if (clusterId == null) {
                 clusterId = Uuid.randomUuid().toString();
             }
@@ -198,7 +199,7 @@ public class TestKitNodes {
             for (int id : controllerNodeIds) {
                 TestKitNode controllerNode = TestKitNodes.buildControllerNode(
                     id,
-                    baseDirectory.toFile().getAbsolutePath(),
+                    baseDirectoryPath,
                     clusterId,
                     brokerNodeIds.contains(id),
                     perServerProperties.getOrDefault(id, Map.of()),
@@ -211,7 +212,7 @@ public class TestKitNodes {
             for (int id : brokerNodeIds) {
                 TestKitNode brokerNode = TestKitNodes.buildBrokerNode(
                     id,
-                    baseDirectory.toFile().getAbsolutePath(),
+                    baseDirectoryPath,
                     clusterId,
                     controllerNodeIds.contains(id),
                     perServerProperties.getOrDefault(id, Map.of()),
@@ -220,12 +221,13 @@ public class TestKitNodes {
                 brokerNodes.put(id, brokerNode);
             }
 
-            return new TestKitNodes(baseDirectory.toFile().getAbsolutePath(), clusterId, bootstrapMetadata, disabledFeatures, controllerNodes,
+            return new TestKitNodes(baseDirectoryPath, temporaryBaseDirectory, clusterId, bootstrapMetadata, disabledFeatures, controllerNodes,
                 brokerNodes, brokerListenerName, brokerSecurityProtocol, controllerListenerName, controllerSecurityProtocol);
         }
     }
 
     private final String baseDirectory;
+    private final boolean temporaryBaseDirectory;
     private final String clusterId;
     private final BootstrapMetadata bootstrapMetadata;
     private final Set<String> disabledFeatures;
@@ -238,6 +240,7 @@ public class TestKitNodes {
 
     private TestKitNodes(
         String baseDirectory,
+        boolean temporaryBaseDirectory,
         String clusterId,
         BootstrapMetadata bootstrapMetadata,
         Set<String> disabledFeatures,
@@ -249,6 +252,7 @@ public class TestKitNodes {
         SecurityProtocol controllerSecurityProtocol
     ) {
         this.baseDirectory = Objects.requireNonNull(baseDirectory);
+        this.temporaryBaseDirectory = temporaryBaseDirectory;
         this.clusterId = Objects.requireNonNull(clusterId);
         this.bootstrapMetadata = Objects.requireNonNull(bootstrapMetadata);
         this.disabledFeatures = Objects.requireNonNull(disabledFeatures);
@@ -266,6 +270,12 @@ public class TestKitNodes {
 
     public String baseDirectory() {
         return baseDirectory;
+    }
+
+    void deleteTemporaryBaseDirectory() throws IOException {
+        if (temporaryBaseDirectory) {
+            Utils.delete(new File(baseDirectory));
+        }
     }
 
     public String clusterId() {

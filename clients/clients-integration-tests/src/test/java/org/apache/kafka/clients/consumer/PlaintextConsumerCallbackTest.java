@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
+import java.util.regex.Pattern;
 
 import static org.apache.kafka.clients.ClientsTestUtils.consumeAndVerifyRecords;
 import static org.apache.kafka.clients.ClientsTestUtils.sendRecords;
@@ -50,6 +51,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
     brokers = 3
 )
 public class PlaintextConsumerCallbackTest {
+
+    private static final String SUBSCRIBE_WITHOUT_LISTENER_TOPIC = "subscribe-without-listener";
 
     private final ClusterInstance cluster;
     private final String topic = "topic";
@@ -537,6 +540,136 @@ public class PlaintextConsumerCallbackTest {
         assertEquals(2, revokedCount.get(), "close() should invoke onPartitionsRevoked");
     }
 
+    @ClusterTest
+    public void testClassicConsumerRebalanceListenerOnlyInvokedWithGroupManagement() throws InterruptedException {
+        testRebalanceListenerOnlyInvokedWithGroupManagement(CLASSIC);
+    }
+
+    @ClusterTest
+    public void testAsyncConsumerRebalanceListenerOnlyInvokedWithGroupManagement() throws InterruptedException {
+        testRebalanceListenerOnlyInvokedWithGroupManagement(CONSUMER);
+    }
+
+    private void testRebalanceListenerOnlyInvokedWithGroupManagement(GroupProtocol groupProtocol) throws InterruptedException {
+        var assignedCount = new AtomicInteger(0);
+        var revokedCount = new AtomicInteger(0);
+        var totalRecords = 10;
+        var startingTimestamp = 0L;
+        sendRecords(cluster, tp, totalRecords, startingTimestamp);
+
+        try (var consumer = createConsumer(groupProtocol)) {
+            consumer.setRebalanceListener(new RebalanceListener() {
+                @Override
+                public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                    if (partitions.contains(tp)) {
+                        assignedCount.incrementAndGet();
+                    }
+                }
+
+                @Override
+                public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                    if (partitions.contains(tp)) {
+                        revokedCount.incrementAndGet();
+                    }
+                }
+            });
+
+            // Manual assignment does not use group management
+            consumer.assign(List.of(tp));
+            consumer.seekToBeginning(List.of(tp));
+            consumeAndVerifyRecords(consumer, tp, totalRecords, 0, 0, startingTimestamp);
+            assertEquals(0, assignedCount.get(), "manual assignment should not invoke onPartitionsAssigned");
+
+            consumer.unsubscribe();
+            assertEquals(0, revokedCount.get(), "unsubscribe() should not invoke onPartitionsRevoked for manual assignment");
+
+            // The same listener is invoked once the consumer switches to group management through subscribe().
+            consumer.subscribe(List.of(topic));
+            ClientsTestUtils.pollUntilTrue(
+                    consumer,
+                    () -> assignedCount.get() == 1,
+                    "Timed out waiting for the rebalance listener to be invoked after subscribing"
+            );
+        }
+        // close() invokes onPartitionsRevoked
+        assertEquals(1, revokedCount.get(), "close() should invoke onPartitionsRevoked");
+    }
+
+    @ClusterTest
+    public void testClassicConsumerRebalanceListenerRemovedByNull() throws InterruptedException {
+        testRebalanceListenerRemovedByNull(CLASSIC);
+    }
+
+    @ClusterTest
+    public void testAsyncConsumerRebalanceListenerRemovedByNull() throws InterruptedException {
+        testRebalanceListenerRemovedByNull(CONSUMER);
+    }
+
+    private void testRebalanceListenerRemovedByNull(GroupProtocol groupProtocol) throws InterruptedException {
+        var assignedCount = new AtomicInteger(0);
+        var revokedCount = new AtomicInteger(0);
+        var totalRecords = 10;
+        var consumer = createConsumer(groupProtocol);
+        try (consumer) {
+            consumer.setRebalanceListener(new RebalanceListener() {
+                @Override
+                public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                    if (partitions.contains(tp)) {
+                        assignedCount.incrementAndGet();
+                    }
+                }
+
+                @Override
+                public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                    if (partitions.contains(tp)) {
+                        revokedCount.incrementAndGet();
+                    }
+                }
+            });
+            consumer.subscribe(List.of(topic));
+            ClientsTestUtils.pollUntilTrue(
+                    consumer,
+                    () -> assignedCount.get() == 1,
+                    "Timed out before expected rebalance completed"
+            );
+
+            // positive control: while the listener is set, unsubscribe() invokes onPartitionsRevoked
+            // without a poll, so the silence asserted further down is a real change of behaviour
+            consumer.unsubscribe();
+            assertEquals(1, revokedCount.get(), "unsubscribe() should invoke the listener while it is set");
+
+            consumer.subscribe(List.of(topic));
+            ClientsTestUtils.pollUntilTrue(
+                    consumer,
+                    () -> assignedCount.get() == 2,
+                    "Timed out before the listener was invoked again"
+            );
+
+            consumer.setRebalanceListener(null);
+
+            // the very same call that invoked onPartitionsRevoked above is now silent
+            consumer.unsubscribe();
+            assertEquals(1, revokedCount.get(), "unsubscribe() should not invoke the removed listener");
+
+            // consuming every record proves the new assignment is fully usable without the callback,
+            // not merely present in assignment()
+            consumer.subscribe(List.of(topic));
+            ClientsTestUtils.pollUntilTrue(
+                    consumer,
+                    () -> consumer.assignment().contains(tp),
+                    "Timed out before the partition was assigned again"
+            );
+            sendRecords(cluster, tp, totalRecords, 0L);
+            consumeAndVerifyRecords(consumer, tp, totalRecords, 0);
+            assertEquals(2, assignedCount.get(), "re-subscribing should not invoke the removed listener");
+            assertEquals(1, revokedCount.get());
+        }
+        // close() gives up the assignment, again without invoking the removed listener
+        assertThrows(IllegalStateException.class, consumer::assignment, "close() should have closed the consumer");
+        assertEquals(1, revokedCount.get(), "close() should not invoke the removed listener");
+        assertEquals(2, assignedCount.get());
+    }
+
     private void triggerOnPartitionsAssignedConsumerAware(
             TopicPartition tp,
             Consumer<byte[], byte[]> consumer,
@@ -721,6 +854,227 @@ public class PlaintextConsumerCallbackTest {
             assertEquals(1, revokedCount.get(), "close() after unsubscribe() should not invoke onPartitionsRevoked");
             assertEquals(0, lostCount.get(), "close() after unsubscribe() should not invoke onPartitionsLost");
         }
+    }
+
+    @ClusterTest
+    @SuppressWarnings("removal")
+    public void testClassicConsumerSubscribeWithoutListenerRemovesListener() throws InterruptedException {
+        var topics = List.of(SUBSCRIBE_WITHOUT_LISTENER_TOPIC);
+        testSubscribeWithoutListenerRemovesListener(CLASSIC,
+            (consumer, listener) -> consumer.subscribe(topics, listener),
+            consumer -> consumer.subscribe(topics));
+    }
+
+    @ClusterTest
+    @SuppressWarnings("removal")
+    public void testAsyncConsumerSubscribeWithoutListenerRemovesListener() throws InterruptedException {
+        var topics = List.of(SUBSCRIBE_WITHOUT_LISTENER_TOPIC);
+        testSubscribeWithoutListenerRemovesListener(CONSUMER,
+            (consumer, listener) -> consumer.subscribe(topics, listener),
+            consumer -> consumer.subscribe(topics));
+    }
+
+    @ClusterTest
+    @SuppressWarnings("removal")
+    public void testClassicConsumerPatternSubscribeWithoutListenerRemovesListener() throws InterruptedException {
+        var pattern = Pattern.compile(SUBSCRIBE_WITHOUT_LISTENER_TOPIC);
+        testSubscribeWithoutListenerRemovesListener(CLASSIC,
+            (consumer, listener) -> consumer.subscribe(pattern, listener),
+            consumer -> consumer.subscribe(pattern));
+    }
+
+    @ClusterTest
+    @SuppressWarnings("removal")
+    public void testAsyncConsumerPatternSubscribeWithoutListenerRemovesListener() throws InterruptedException {
+        var pattern = Pattern.compile(SUBSCRIBE_WITHOUT_LISTENER_TOPIC);
+        testSubscribeWithoutListenerRemovesListener(CONSUMER,
+            (consumer, listener) -> consumer.subscribe(pattern, listener),
+            consumer -> consumer.subscribe(pattern));
+    }
+
+    @ClusterTest
+    @SuppressWarnings("removal")
+    public void testAsyncConsumerRe2JPatternSubscribeWithoutListenerRemovesListener() throws InterruptedException {
+        var pattern = new SubscriptionPattern(SUBSCRIBE_WITHOUT_LISTENER_TOPIC);
+        testSubscribeWithoutListenerRemovesListener(CONSUMER,
+            (consumer, listener) -> consumer.subscribe(pattern, listener),
+            consumer -> consumer.subscribe(pattern));
+    }
+
+    @SuppressWarnings("removal")
+    private void testSubscribeWithoutListenerRemovesListener(
+        GroupProtocol groupProtocol,
+        BiConsumer<Consumer<byte[], byte[]>, ConsumerRebalanceListener> subscribeWithListener,
+        java.util.function.Consumer<Consumer<byte[], byte[]>> subscribeWithoutListener
+    ) throws InterruptedException {
+        cluster.createTopic(SUBSCRIBE_WITHOUT_LISTENER_TOPIC, 1, (short) 1);
+        var partition = new TopicPartition(SUBSCRIBE_WITHOUT_LISTENER_TOPIC, 0);
+
+        var revokedCount = new AtomicInteger();
+        var listener = deprecatedRevokeCounter(partition, revokedCount);
+
+        try (var consumer = createConsumer(groupProtocol)) {
+            subscribeWithListener.accept(consumer, listener);
+            ClientsTestUtils.awaitAssignment(consumer, Set.of(partition));
+            consumer.unsubscribe();
+            assertEquals(1, revokedCount.get(), "unsubscribe() should invoke the listener while it is registered");
+
+            subscribeWithListener.accept(consumer, listener);
+            ClientsTestUtils.awaitAssignment(consumer, Set.of(partition));
+            subscribeWithoutListener.accept(consumer);
+            assertEquals(Set.of(partition), consumer.assignment());
+            consumer.unsubscribe();
+            assertEquals(1, revokedCount.get(), "unsubscribe() should not invoke the listener removed by subscribe without a listener");
+        }
+    }
+
+    @ClusterTest
+    public void testClassicConsumerPatternSubscribeWithoutListenerKeepsListenerFromSetter() throws InterruptedException {
+        var pattern = Pattern.compile(SUBSCRIBE_WITHOUT_LISTENER_TOPIC);
+        testSubscribeWithoutListenerKeepsListenerFromSetter(CLASSIC, consumer -> consumer.subscribe(pattern));
+    }
+
+    @ClusterTest
+    public void testAsyncConsumerPatternSubscribeWithoutListenerKeepsListenerFromSetter() throws InterruptedException {
+        var pattern = Pattern.compile(SUBSCRIBE_WITHOUT_LISTENER_TOPIC);
+        testSubscribeWithoutListenerKeepsListenerFromSetter(CONSUMER, consumer -> consumer.subscribe(pattern));
+    }
+
+    @ClusterTest
+    public void testAsyncConsumerRe2JPatternSubscribeWithoutListenerKeepsListenerFromSetter() throws InterruptedException {
+        var pattern = new SubscriptionPattern(SUBSCRIBE_WITHOUT_LISTENER_TOPIC);
+        testSubscribeWithoutListenerKeepsListenerFromSetter(CONSUMER, consumer -> consumer.subscribe(pattern));
+    }
+
+    private void testSubscribeWithoutListenerKeepsListenerFromSetter(
+        GroupProtocol groupProtocol,
+        java.util.function.Consumer<Consumer<byte[], byte[]>> subscribeWithoutListener
+    ) throws InterruptedException {
+        cluster.createTopic(SUBSCRIBE_WITHOUT_LISTENER_TOPIC, 1, (short) 1);
+        var partition = new TopicPartition(SUBSCRIBE_WITHOUT_LISTENER_TOPIC, 0);
+        var revokedCount = new AtomicInteger();
+
+        try (var consumer = createConsumer(groupProtocol)) {
+            consumer.setRebalanceListener(revokeCounter(partition, revokedCount));
+            subscribeWithoutListener.accept(consumer);
+            ClientsTestUtils.awaitAssignment(consumer, Set.of(partition));
+            consumer.unsubscribe();
+            assertEquals(1, revokedCount.get(), "subscribe without a listener should keep the listener set by setRebalanceListener()");
+        }
+    }
+
+    @ClusterTest
+    public void testClassicConsumerSubscribeWithoutListenerRemovesDeprecatedListenerThatOverrodeSetter() throws InterruptedException {
+        testSubscribeWithoutListenerRemovesDeprecatedListenerThatOverrodeSetter(CLASSIC);
+    }
+
+    @ClusterTest
+    public void testAsyncConsumerSubscribeWithoutListenerRemovesDeprecatedListenerThatOverrodeSetter() throws InterruptedException {
+        testSubscribeWithoutListenerRemovesDeprecatedListenerThatOverrodeSetter(CONSUMER);
+    }
+
+    @SuppressWarnings("removal")
+    private void testSubscribeWithoutListenerRemovesDeprecatedListenerThatOverrodeSetter(GroupProtocol groupProtocol) throws InterruptedException {
+        cluster.createTopic(SUBSCRIBE_WITHOUT_LISTENER_TOPIC, 1, (short) 1);
+        var partition = new TopicPartition(SUBSCRIBE_WITHOUT_LISTENER_TOPIC, 0);
+        var topics = List.of(SUBSCRIBE_WITHOUT_LISTENER_TOPIC);
+        var setterRevokedCount = new AtomicInteger();
+        var subscribeRevokedCount = new AtomicInteger();
+
+        try (var consumer = createConsumer(groupProtocol)) {
+            consumer.setRebalanceListener(revokeCounter(partition, setterRevokedCount));
+            consumer.subscribe(topics, deprecatedRevokeCounter(partition, subscribeRevokedCount));
+            ClientsTestUtils.awaitAssignment(consumer, Set.of(partition));
+            consumer.unsubscribe();
+            assertEquals(0, setterRevokedCount.get(), "subscribe with a listener should replace the listener set by setRebalanceListener()");
+            assertEquals(1, subscribeRevokedCount.get(), "unsubscribe() should invoke the listener registered by subscribe");
+
+            consumer.subscribe(topics);
+            ClientsTestUtils.awaitAssignment(consumer, Set.of(partition));
+            consumer.unsubscribe();
+            assertEquals(0, setterRevokedCount.get(), "subscribe without a listener should not restore the listener set by setRebalanceListener()");
+            assertEquals(1, subscribeRevokedCount.get(), "subscribe without a listener should remove the listener registered by subscribe");
+        }
+    }
+
+    @ClusterTest
+    public void testClassicConsumerSubscribeEmptyListKeepsListenerFromSetter() throws InterruptedException {
+        testSubscribeEmptyListKeepsListenerFromSetter(CLASSIC);
+    }
+
+    @ClusterTest
+    public void testAsyncConsumerSubscribeEmptyListKeepsListenerFromSetter() throws InterruptedException {
+        testSubscribeEmptyListKeepsListenerFromSetter(CONSUMER);
+    }
+
+    private void testSubscribeEmptyListKeepsListenerFromSetter(GroupProtocol groupProtocol) throws InterruptedException {
+        cluster.createTopic(SUBSCRIBE_WITHOUT_LISTENER_TOPIC, 1, (short) 1);
+        var partition = new TopicPartition(SUBSCRIBE_WITHOUT_LISTENER_TOPIC, 0);
+        var revokedCount = new AtomicInteger();
+
+        try (var consumer = createConsumer(groupProtocol)) {
+            consumer.setRebalanceListener(revokeCounter(partition, revokedCount));
+            consumer.subscribe(List.of());
+            consumer.subscribe(List.of(SUBSCRIBE_WITHOUT_LISTENER_TOPIC));
+            ClientsTestUtils.awaitAssignment(consumer, Set.of(partition));
+            consumer.unsubscribe();
+            assertEquals(1, revokedCount.get(), "subscribe with an empty list should keep the listener set by setRebalanceListener()");
+        }
+    }
+
+    @ClusterTest
+    public void testClassicConsumerSubscribeEmptyListInvokesDeprecatedListener() throws InterruptedException {
+        testSubscribeEmptyListInvokesDeprecatedListener(CLASSIC);
+    }
+
+    @ClusterTest
+    public void testAsyncConsumerSubscribeEmptyListInvokesDeprecatedListener() throws InterruptedException {
+        testSubscribeEmptyListInvokesDeprecatedListener(CONSUMER);
+    }
+
+    @SuppressWarnings("removal")
+    private void testSubscribeEmptyListInvokesDeprecatedListener(GroupProtocol groupProtocol) throws InterruptedException {
+        cluster.createTopic(SUBSCRIBE_WITHOUT_LISTENER_TOPIC, 1, (short) 1);
+        var partition = new TopicPartition(SUBSCRIBE_WITHOUT_LISTENER_TOPIC, 0);
+        var revokedCount = new AtomicInteger();
+
+        try (var consumer = createConsumer(groupProtocol)) {
+            consumer.subscribe(List.of(SUBSCRIBE_WITHOUT_LISTENER_TOPIC), deprecatedRevokeCounter(partition, revokedCount));
+            ClientsTestUtils.awaitAssignment(consumer, Set.of(partition));
+            consumer.subscribe(List.of());
+            assertEquals(1, revokedCount.get(), "subscribe with an empty list should invoke the listener while unsubscribing");
+        }
+    }
+
+    private static RebalanceListener revokeCounter(TopicPartition partition, AtomicInteger revokedCount) {
+        return new RebalanceListener() {
+            @Override
+            public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                if (partitions.contains(partition)) {
+                    revokedCount.incrementAndGet();
+                }
+            }
+
+            @Override
+            public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+            }
+        };
+    }
+
+    @SuppressWarnings("removal")
+    private static ConsumerRebalanceListener deprecatedRevokeCounter(TopicPartition partition, AtomicInteger revokedCount) {
+        return new ConsumerRebalanceListener() {
+            @Override
+            public void onPartitionsRevoked(Collection<TopicPartition> partitions) {
+                if (partitions.contains(partition)) {
+                    revokedCount.incrementAndGet();
+                }
+            }
+
+            @Override
+            public void onPartitionsAssigned(Collection<TopicPartition> partitions) {
+            }
+        };
     }
 
     private Consumer<byte[], byte[]> createConsumer(GroupProtocol protocol) {

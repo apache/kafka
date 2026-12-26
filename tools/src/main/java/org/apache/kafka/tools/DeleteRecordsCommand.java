@@ -77,8 +77,7 @@ public class DeleteRecordsCommand {
     }
 
     static Map<TopicPartition, List<Long>> parseOffsetJsonStringWithoutDedup(String jsonData) throws JsonProcessingException {
-        JsonValue js = Json.parseFull(jsonData)
-            .orElseThrow(() -> new AdminOperationException("The input string is not a valid JSON"));
+        JsonValue js = Json.tryParseFull(jsonData);
 
         Optional<JsonValue> version = js.asJsonObject().get("version");
 
@@ -143,13 +142,18 @@ public class DeleteRecordsCommand {
         DeleteRecordsResult deleteRecordsResult = adminClient.deleteRecords(recordsToDelete);
         out.println("Records delete operation completed:");
 
+        var failedPartitions = new ArrayList<TopicPartition>();
         deleteRecordsResult.lowWatermarks().forEach((tp, partitionResult) -> {
             try {
                 out.printf("partition: %s\tlow_watermark: %s%n", tp, partitionResult.get().lowWatermark());
             } catch (InterruptedException | ExecutionException e) {
                 out.printf("partition: %s\terror: %s%n", tp, e.getMessage());
+                failedPartitions.add(tp);
             }
         });
+
+        if (!failedPartitions.isEmpty())
+            throw new AdminCommandFailedException("Failed to delete records for partitions " + failedPartitions);
     }
 
     private static Admin createAdminClient(DeleteRecordsCommandOptions opts) throws IOException {

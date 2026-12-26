@@ -29,6 +29,7 @@ import org.apache.kafka.common.internals.KafkaFutureImpl;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.api.ClusterTest;
+import org.apache.kafka.test.TestUtils;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 
@@ -39,6 +40,7 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.NoSuchFileException;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -88,12 +90,35 @@ public class DeleteRecordsCommandTest {
                 admin
             );
 
-            executeAndAssertOutput(
-                "{\"partitions\":[{\"topic\":\"t\", \"partition\":42, \"offset\":42}]}",
-                "partition: t-42\terror",
-                admin
-            );
+            String output = ToolsTestUtils.captureStandardOut(() -> assertThrows(
+                AdminCommandFailedException.class,
+                () -> DeleteRecordsCommand.execute(
+                    admin,
+                    "{\"partitions\":[{\"topic\":\"t\", \"partition\":42, \"offset\":42}]}",
+                    System.out
+                )
+            ));
+            assertTrue(output.contains("partition: t-42\terror"));
         }
+    }
+
+    @ClusterTest
+    public void testExitCode(ClusterInstance cluster) throws Exception {
+        cluster.createTopic("t", 2, (short) 1);
+
+        var validOffsets = TestUtils.tempFile("{\"partitions\":[" +
+            "{\"topic\":\"t\", \"partition\":0, \"offset\":0}," +
+            "{\"topic\":\"t\", \"partition\":1, \"offset\":0}]}");
+        assertEquals(0, DeleteRecordsCommand.mainNoExit(
+            "--bootstrap-server", cluster.bootstrapServers(),
+            "--offset-json-file", validOffsets.getPath()));
+
+        var oneOffsetBeyondHighWatermark = TestUtils.tempFile("{\"partitions\":[" +
+            "{\"topic\":\"t\", \"partition\":0, \"offset\":0}," +
+            "{\"topic\":\"t\", \"partition\":1, \"offset\":1}]}");
+        assertEquals(1, DeleteRecordsCommand.mainNoExit(
+            "--bootstrap-server", cluster.bootstrapServers(),
+            "--offset-json-file", oneOffsetBeyondHighWatermark.getPath()));
     }
 
     private static void executeAndAssertOutput(String json, String expOut, Admin admin) {
@@ -196,27 +221,33 @@ public class DeleteRecordsCommandTest {
 
     @Test
     public void testExecutePartitionErrorWithMockAdmin() throws Exception {
-        TopicPartition tp = new TopicPartition("t", 0);
-
         KafkaFutureImpl<DeletedRecords> future = new KafkaFutureImpl<>();
         future.completeExceptionally(new RuntimeException("Partition not found"));
 
+        var failedThenSucceeded = new LinkedHashMap<TopicPartition, KafkaFuture<DeletedRecords>>();
+        failedThenSucceeded.put(new TopicPartition("t", 0), future);
+        failedThenSucceeded.put(new TopicPartition("t", 1), KafkaFuture.completedFuture(new DeletedRecords(5L)));
+
         DeleteRecordsResult deleteResult = mock(DeleteRecordsResult.class);
-        when(deleteResult.lowWatermarks()).thenReturn(Map.of(tp, future));
+        when(deleteResult.lowWatermarks()).thenReturn(failedThenSucceeded);
 
         Admin mockAdmin = mock(Admin.class);
         when(mockAdmin.deleteRecords(any())).thenReturn(deleteResult);
 
         ByteArrayOutputStream bout = new ByteArrayOutputStream();
-        DeleteRecordsCommand.execute(
+        var exception = assertThrows(AdminCommandFailedException.class, () -> DeleteRecordsCommand.execute(
             mockAdmin,
-            "{\"partitions\":[{\"topic\":\"t\",\"partition\":0,\"offset\":1}]}",
+            "{\"partitions\":[" +
+                "{\"topic\":\"t\",\"partition\":0,\"offset\":1}," +
+                "{\"topic\":\"t\",\"partition\":1,\"offset\":5}]}",
             new PrintStream(bout)
-        );
+        ));
+        assertEquals("Failed to delete records for partitions [t-0]", exception.getMessage());
 
         String output = bout.toString();
         assertTrue(output.contains("partition: t-0\terror:"));
         assertTrue(output.contains("Partition not found"));
+        assertTrue(output.contains("partition: t-1\tlow_watermark: 5"));
     }
 
     @Test
@@ -242,8 +273,8 @@ public class DeleteRecordsCommandTest {
 
     @Test
     public void testParseInvalidJsonThrows() {
-        assertCommandThrows(AdminOperationException.class, "not-valid-json");
-        assertCommandThrows(AdminOperationException.class, "");
+        assertCommandThrows(JsonProcessingException.class, "not-valid-json");
+        assertCommandThrows(JsonProcessingException.class, "");
     }
 
     /**

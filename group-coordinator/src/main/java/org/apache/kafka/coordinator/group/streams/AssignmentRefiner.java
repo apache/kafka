@@ -16,8 +16,10 @@
  */
 package org.apache.kafka.coordinator.group.streams;
 
+import org.apache.kafka.coordinator.group.streams.assignor.TaskId;
 import org.apache.kafka.coordinator.group.streams.topics.ConfiguredSubtopology;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.SortedMap;
@@ -43,7 +45,7 @@ import java.util.SortedMap;
  *     coordinator failover.</li>
  *     <li>It is <b>frozen for the duration of an assignment epoch</b>: every refinement step is an epoch of its own, so
  *     the decisions of a step are taken once, when the epoch is minted, and do not change while the members reconcile
- *     towards it. See {@link StreamsGroup#refinedAssignment(int)}.</li>
+ *     towards it. See {@link StreamsGroup#refinedAssignment(int, Map)}.</li>
  * </ul>
  * <p>
  * An implementation need not be thread-safe, and holds no per-group state: the two per-group configurations a
@@ -58,7 +60,9 @@ import java.util.SortedMap;
 public interface AssignmentRefiner {
 
     /**
-     * Derives the intermediate assignment for all members of the group.
+     * Derives the intermediate assignment for all members of the group. Should return the passed-in
+     * {@code targetAssignment} object unmodified (ie, same reference, not a copy) if no refinements are applied,
+     * to keep a stable heartbeat cheap.
      *
      * @param members
      *        All members of the group, with their current assignments, the tasks they are still to revoke, and
@@ -75,6 +79,9 @@ public interface AssignmentRefiner {
      *        its restore progress cannot be observed and it could never be promoted from warm-up to active. An
      *        implementation must not newly place a warm-up task on a member that is not known to report them, but a
      *        member of unknown version may keep a warm-up task that its process already holds.
+     * @param keepActiveTasks
+     *        Whether every active task has to stay with the member that holds it. If set, the intermediate assignment
+     *        moves no active task from one member to another.
      * @param subtopologies
      *        The group's resolved subtopologies, keyed by subtopology ID, which tell whether a subtopology is
      *        stateful. Only stateful tasks are warmed up; a stateless task has no state to restore. The coordinator
@@ -86,35 +93,88 @@ public interface AssignmentRefiner {
      * @param acceptableRecoveryLag
      *        The lag at or below which a warm-up task is considered caught up.
      *
-     * @return The intermediate assignment, keyed by member ID. It must hand out the same active tasks as the target
-     *         assignment, only possibly to different members; an implementation that drops or duplicates one is
-     *         ignored in favour of the target assignment (see {@link #preservesActiveTaskCount}).
+     * @return The intermediate assignment, keyed by member ID. It must hold the same members as the target assignment
+     *         and hand out the same active tasks, each to exactly one member, which may differ from the target owner;
+     *         an implementation that does not is ignored in favor of the target assignment (see
+     *         {@link #preservesMembersAndActiveTasks}). An intermediate assignment that equals the target assignment
+     *         should be {@code targetAssignment} itself, not an equal copy, which keeps a stable heartbeat cheap.
      */
     Map<String, TasksTuple> refine(
         Map<String, StreamsGroupMember> members,
         Map<String, TasksTuple> targetAssignment,
         Map<String, MemberTaskOffsets> taskOffsets,
         Map<String, Integer> heartbeatVersions,
+        boolean keepActiveTasks,
         SortedMap<String, ConfiguredSubtopology> subtopologies,
         int numWarmupReplicas,
         long acceptableRecoveryLag
     );
 
-    static boolean preservesActiveTaskCount(
+    /**
+     * Whether the refined assignment holds the same members as the target assignment and hands out the same active
+     * tasks, each to exactly one member. The target assignment hands out every active task to exactly one member, so
+     * for every active task the members that gain it in the refined assignment must balance the members that lose it:
+     * plus one per gain, minus one per loss, zero in total. A task a member holds in both assignments is neither
+     * gained nor lost, so a member's tasks, active tasks, or partitions of one subtopology that are the target
+     * assignment's own object are skipped.
+     *
+     * @param targetAssignment  All members' target assignments.
+     * @param refinedAssignment The intermediate assignment derived from {@code targetAssignment}.
+     *
+     * @return True if the refined assignment holds the same members and hands out the same active tasks.
+     */
+    static boolean preservesMembersAndActiveTasks(
         Map<String, TasksTuple> targetAssignment,
         Map<String, TasksTuple> refinedAssignment
     ) {
-        return targetAssignment == refinedAssignment
-            || countActiveTasks(targetAssignment) == countActiveTasks(refinedAssignment);
-    }
-
-    private static int countActiveTasks(Map<String, TasksTuple> assignment) {
-        int count = 0;
-        for (TasksTuple tasks : assignment.values()) {
-            for (Set<Integer> partitionIds : tasks.activeTasks().values()) {
-                count += partitionIds.size();
+        if (refinedAssignment == targetAssignment) {
+            return true;
+        }
+        // With the sizes equal, finding every refined member in the target assignment means the same members.
+        if (refinedAssignment.size() != targetAssignment.size()) {
+            return false;
+        }
+        Map<TaskId, Integer> activeTaskDelta = new HashMap<>();
+        for (Map.Entry<String, TasksTuple> refined : refinedAssignment.entrySet()) {
+            TasksTuple targetTasks = targetAssignment.get(refined.getKey());
+            if (targetTasks == null) {
+                return false;
+            }
+            Map<String, Set<Integer>> refinedActiveTasks = refined.getValue().activeTasks();
+            Map<String, Set<Integer>> targetActiveTasks = targetTasks.activeTasks();
+            if (refined.getValue() != targetTasks && refinedActiveTasks != targetActiveTasks) {
+                addActiveTasksMissingFrom(activeTaskDelta, refinedActiveTasks, targetActiveTasks, 1);
+                addActiveTasksMissingFrom(activeTaskDelta, targetActiveTasks, refinedActiveTasks, -1);
             }
         }
-        return count;
+        for (int delta : activeTaskDelta.values()) {
+            if (delta != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Adds {@code delta} for every task of {@code activeTasks} that {@code otherActiveTasks} does not hold, skipping a
+     * subtopology whose partitions are the same object in both.
+     */
+    private static void addActiveTasksMissingFrom(
+        Map<TaskId, Integer> activeTaskDelta,
+        Map<String, Set<Integer>> activeTasks,
+        Map<String, Set<Integer>> otherActiveTasks,
+        int delta
+    ) {
+        for (Map.Entry<String, Set<Integer>> subtopology : activeTasks.entrySet()) {
+            Set<Integer> otherPartitionIds = otherActiveTasks.get(subtopology.getKey());
+            if (subtopology.getValue() == otherPartitionIds) {
+                continue;
+            }
+            for (int partitionId : subtopology.getValue()) {
+                if (otherPartitionIds == null || !otherPartitionIds.contains(partitionId)) {
+                    activeTaskDelta.merge(new TaskId(subtopology.getKey(), partitionId), delta, Integer::sum);
+                }
+            }
+        }
     }
 }

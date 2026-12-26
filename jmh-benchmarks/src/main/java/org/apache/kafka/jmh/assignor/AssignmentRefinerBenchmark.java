@@ -170,11 +170,12 @@ public class AssignmentRefinerBenchmark {
             targetAssignment,
             taskOffsets,
             heartbeatVersions,
+            false,
             subtopologyMap,
             numWarmupReplicas,
             ACCEPTABLE_RECOVERY_LAG
         );
-        blackhole.consume(AssignmentRefiner.preservesActiveTaskCount(targetAssignment, refinedAssignment));
+        blackhole.consume(AssignmentRefiner.preservesMembersAndActiveTasks(targetAssignment, refinedAssignment));
         blackhole.consume(refinedAssignment);
     }
 }

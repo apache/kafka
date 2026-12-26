@@ -33,6 +33,7 @@ import org.apache.kafka.common.message.DescribeGroupsRequestData;
 import org.apache.kafka.common.message.DescribeGroupsResponseData.DescribedGroup;
 import org.apache.kafka.common.message.DescribeGroupsResponseData.DescribedGroupMember;
 import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.protocol.types.SchemaException;
 import org.apache.kafka.common.requests.AbstractResponse;
 import org.apache.kafka.common.requests.ConsumerGroupDescribeRequest;
 import org.apache.kafka.common.requests.ConsumerGroupDescribeResponse;
@@ -277,9 +278,20 @@ public class DescribeConsumerGroupsHandler implements AdminApiHandler<Coordinato
                 for (DescribedGroupMember groupMember : members) {
                     Set<TopicPartition> partitions = Collections.emptySet();
                     if (groupMember.memberAssignment().length > 0) {
-                        final Assignment assignment = ConsumerProtocol.
-                            deserializeAssignment(ByteBuffer.wrap(groupMember.memberAssignment()));
-                        partitions = new HashSet<>(assignment.partitions());
+                        try {
+                            final Assignment assignment = ConsumerProtocol.
+                                deserializeAssignment(ByteBuffer.wrap(groupMember.memberAssignment()));
+                            partitions = new HashSet<>(assignment.partitions());
+                        } catch (SchemaException e) {
+                            // A member may use a custom assignment format which cannot be parsed
+                            // with the consumer protocol. Do not fail the whole describe call.
+                            log.warn("Failed to deserialize the assignment of member {} in group {}: {}. " +
+                                "Reporting an empty assignment for this member.",
+                                groupMember.memberId(), groupIdKey.idValue,
+                                e.getCause() != null ? e.getCause().toString() : e.getMessage());
+                            log.debug("Failed to deserialize the assignment of member {} in group {}.",
+                                groupMember.memberId(), groupIdKey.idValue, e);
+                        }
                     }
                     memberDescriptions.add(new MemberDescription(
                         groupMember.memberId(),

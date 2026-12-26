@@ -19,6 +19,7 @@ package org.apache.kafka.common.security.oauthbearer.internals.secured;
 
 import org.apache.kafka.common.security.oauthbearer.BrokerJwtValidator;
 import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.internals.KafkaThread;
 
 import org.jose4j.jwk.HttpsJwks;
 import org.jose4j.jwk.JsonWebKey;
@@ -167,7 +168,8 @@ public final class RefreshingHttpsJwks implements OAuthBearerConfigurable {
                                long refreshMs,
                                long refreshRetryBackoffMs,
                                long refreshRetryBackoffMaxMs) {
-        this(time, httpsJwks, refreshMs, refreshRetryBackoffMs, refreshRetryBackoffMaxMs, Executors.newSingleThreadScheduledExecutor());
+        this(time, httpsJwks, refreshMs, refreshRetryBackoffMs, refreshRetryBackoffMaxMs,
+            Executors.newSingleThreadScheduledExecutor(runnable -> KafkaThread.daemon("kafka-jwks-refresh-thread", runnable)));
     }
 
     public void init() throws IOException {
@@ -182,8 +184,8 @@ public final class RefreshingHttpsJwks implements OAuthBearerConfigurable {
                 throw new IOException("Could not refresh JWKS", e);
             }
 
+            refreshLock.writeLock().lock();
             try {
-                refreshLock.writeLock().lock();
                 jsonWebKeys = Collections.unmodifiableList(localJWKs);
             } finally {
                 refreshLock.writeLock().unlock();
@@ -199,9 +201,9 @@ public final class RefreshingHttpsJwks implements OAuthBearerConfigurable {
                     TimeUnit.MILLISECONDS);
 
             log.info("JWKS validation key refresh thread started with a refresh interval of {} ms", refreshMs);
-        } finally {
-            isInitialized = true;
 
+            isInitialized = true;
+        } finally {
             log.debug("init completed");
         }
     }
@@ -243,8 +245,8 @@ public final class RefreshingHttpsJwks implements OAuthBearerConfigurable {
         if (!isInitialized)
             throw new IllegalStateException("Please call init() first");
 
+        refreshLock.readLock().lock();
         try {
-            refreshLock.readLock().lock();
             return jsonWebKeys;
         } finally {
             refreshLock.readLock().unlock();
@@ -297,9 +299,8 @@ public final class RefreshingHttpsJwks implements OAuthBearerConfigurable {
                 }
             });
 
+            refreshLock.writeLock().lock();
             try {
-                refreshLock.writeLock().lock();
-
                 for (JsonWebKey jwk : localJWKs)
                     missingKeyIds.remove(jwk.getKeyId());
 
@@ -351,9 +352,8 @@ public final class RefreshingHttpsJwks implements OAuthBearerConfigurable {
             log.warn("Key ID {} was too long to cache", snippet);
             return false;
         } else {
+            refreshLock.writeLock().lock();
             try {
-                refreshLock.writeLock().lock();
-
                 Long nextCheckTime = missingKeyIds.get(keyId);
                 long currTime = time.milliseconds();
                 log.debug("For key ID {}, nextCheckTime: {}, currTime: {}", keyId, nextCheckTime, currTime);

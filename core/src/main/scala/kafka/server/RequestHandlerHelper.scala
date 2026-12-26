@@ -18,9 +18,12 @@
 package kafka.server
 
 import kafka.network.RequestChannel
+import kafka.utils.Logging
 import org.apache.kafka.server.quota.QuotaFactory.QuotaManagers
 import org.apache.kafka.common.errors.ClusterAuthorizationException
-import org.apache.kafka.common.requests.AbstractResponse
+import org.apache.kafka.common.message.EnvelopeResponseData
+import org.apache.kafka.common.protocol.Errors
+import org.apache.kafka.common.requests.{AbstractResponse, EnvelopeResponse}
 import org.apache.kafka.common.utils.Time
 import org.apache.kafka.network.Request
 import org.apache.kafka.server.quota.{ClientQuotaManager, ControllerMutationQuota, ThrottleCallback}
@@ -29,7 +32,7 @@ class RequestHandlerHelper(
   requestChannel: RequestChannel,
   quotas: QuotaManagers,
   time: Time
-) {
+) extends Logging {
 
   def throttle(
     quotaManager: ClientQuotaManager,
@@ -51,13 +54,35 @@ class RequestHandlerHelper(
       sendErrorResponseExemptThrottle(request, e)
   }
 
+  def sendOrCloseConnection(request: Request)(send: => Unit): Unit = {
+    try {
+      send
+    } catch {
+      case e: Exception =>
+        warn(s"Closing the connection because the response to ${request.header} could not be sent", e)
+        requestChannel.closeConnection(request, java.util.Map.of(Errors.forException(e), 1))
+    }
+  }
+
   private def sendErrorOrCloseConnection(
     request: Request,
     error: Throwable,
     throttleMs: Int
   ): Unit = {
     val requestBody = request.body
-    val response = requestBody.getErrorResponse(throttleMs, error)
+    val response = try {
+      requestBody.getErrorResponse(throttleMs, error)
+    } catch {
+      case e: Exception =>
+        warn(s"Failed to build the error response for ${request.header.apiKey}", e)
+        if (request.isForwarded) {
+          requestChannel.sendResponse(request.envelope.get, new EnvelopeResponse(
+            new EnvelopeResponseData().setErrorCode(Errors.UNKNOWN_SERVER_ERROR.code)))
+        } else {
+          requestChannel.closeConnection(request, java.util.Map.of(Errors.forException(error), 1))
+        }
+        return
+    }
     if (response == null)
       requestChannel.closeConnection(request, requestBody.errorCounts(error))
     else
