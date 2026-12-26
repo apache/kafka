@@ -6488,6 +6488,9 @@ org.apache.kafka.server.authorizer.internals.HostPatternsTest:
 - testZoneIsIgnored
 org.apache.kafka.server.policy.AlterConfigPolicyTest:
 - testRequestMetadataEquals
+org.apache.kafka.test.TestUtilsTest:
+- testWaitForConditionDetailsDescribeTheLastAttempt
+- testWaitForConditionDoesNotBuildDetailsWhenConditionIsMet
 org.apache.kafka.test.faultproxy.KafkaProtocolFaultProxyTest:
 - shouldAcceptSingleBrokerBootstrap
 - shouldReEncodeFindCoordinatorResponsesWithNoCoordinators
