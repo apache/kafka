@@ -114,22 +114,30 @@ class SnapshottableHashTable<T extends SnapshottableHashTable.ElementWithStartEp
             // As an optimization, the deltaTable might not exist for a new key
             // as there is no previous value
             if (other.deltaTable != null) {
-                List<T> list = new ArrayList<>();
                 Object[] otherElements = other.deltaTable.baseElements();
-                for (int slot = 0; slot < otherElements.length; slot++) {
-                    BaseHashTable.unpackSlot(list, otherElements, slot);
-                    for (T element : list) {
-                        // When merging in a later hash tier, we want to keep only the elements
-                        // that were present at our epoch.
-                        if (element.startEpoch() <= epoch) {
-                            if (deltaTable == null) {
-                                deltaTable = new BaseHashTable<>(1);
-                            }
-                            deltaTable.baseAddOrReplace(element);
-                        }
+                for (Object slotObject : otherElements) {
+                    if (slotObject == null) {
+                        continue;
                     }
-                    list.clear();
+                    if (slotObject instanceof Object[] array) {
+                        for (Object obj : array) {
+                            mergeElement(epoch, (T) obj);
+                        }
+                    } else {
+                        mergeElement(epoch, (T) slotObject);
+                    }
                 }
+            }
+        }
+
+        private void mergeElement(long epoch, T element) {
+            // When merging in a later hash tier, we want to keep only the elements
+            // that were present at our epoch.
+            if (element.startEpoch() <= epoch) {
+                if (deltaTable == null) {
+                    deltaTable = new BaseHashTable<>(1);
+                }
+                deltaTable.baseAddOrReplace(element);
             }
         }
     }
@@ -179,7 +187,7 @@ class SnapshottableHashTable<T extends SnapshottableHashTable.ElementWithStartEp
             if (lastReturned == null) {
                 throw new UnsupportedOperationException("remove");
             }
-            snapshottableRemove(lastReturned);
+            snapshottableRemove(elementKey(lastReturned));
             lastReturned = null;
         }
     }
@@ -322,7 +330,7 @@ class SnapshottableHashTable<T extends SnapshottableHashTable.ElementWithStartEp
             Snapshot snapshot = iterator.next();
             HashTier<T> tier = snapshot.getDelta(SnapshottableHashTable.this);
             if (tier != null && tier.deltaTable != null) {
-                result = tier.deltaTable.baseGet(key);
+                result = baseGet(tier.deltaTable.baseElements(), key);
                 if (result != null) {
                     if (result.startEpoch() <= epoch) {
                         return result;
@@ -336,7 +344,7 @@ class SnapshottableHashTable<T extends SnapshottableHashTable.ElementWithStartEp
     }
 
     boolean snapshottableAddUnlessPresent(T object) {
-        T prev = baseGet(object);
+        T prev = baseGet(elementKey(object));
         if (prev != null) {
             return false;
         }

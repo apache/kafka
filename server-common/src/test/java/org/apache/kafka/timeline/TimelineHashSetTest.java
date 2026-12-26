@@ -103,4 +103,29 @@ public class TimelineHashSetTest {
         assertTrue(TimelineHashMapTest.iteratorToList(set.iterator()).contains("jkl"));
         assertTrue(TimelineHashMapTest.iteratorToList(set.iterator(5)).containsAll(List.of("abc", "jkl")));
     }
+
+    @Test
+    public void testSnapshotContainsAndDuplicateAdd() {
+        SnapshotRegistry registry = new SnapshotRegistry(new LogContext());
+        TimelineHashSet<Integer> set = new TimelineHashSet<>(registry, 0);
+        for (int i = 0; i < 200; i++) {
+            assertTrue(set.add(i));
+            assertFalse(set.add(i));
+        }
+        registry.getOrCreateSnapshot(1);
+        for (int i = 0; i < 200; i += 2) {
+            assertTrue(set.remove(i));
+            assertFalse(set.remove(i));
+        }
+        for (int i = 0; i < 200; i++) {
+            assertTrue(set.contains(i, 1));
+            assertEquals((i & 1) == 1, set.contains(i));
+        }
+        assertFalse(set.contains("not-an-integer"));
+        assertFalse(set.contains("not-an-integer", 1));
+        registry.revertToSnapshot(1);
+        for (int i = 0; i < 200; i++) {
+            assertTrue(set.contains(i));
+        }
+    }
 }

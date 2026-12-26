@@ -99,6 +99,16 @@ public class TimelineHashMap<K, V>
     }
 
     @Override
+    boolean matchesKey(TimelineHashMapEntry<K, V> element, Object key) {
+        return element.getKey().equals(key);
+    }
+
+    @Override
+    Object elementKey(TimelineHashMapEntry<K, V> element) {
+        return element.getKey();
+    }
+
+    @Override
     public int size() {
         return size(SnapshottableHashTable.LATEST_EPOCH);
     }
@@ -122,7 +132,7 @@ public class TimelineHashMap<K, V>
     }
 
     public boolean containsKey(Object key, long epoch) {
-        return snapshottableGet(new TimelineHashMapEntry<>(key, null), epoch) != null;
+        return snapshottableGet(key, epoch) != null;
     }
 
     @Override
@@ -141,8 +151,7 @@ public class TimelineHashMap<K, V>
     }
 
     public V get(Object key, long epoch) {
-        Entry<K, V> entry =
-            snapshottableGet(new TimelineHashMapEntry<>(key, null), epoch);
+        Entry<K, V> entry = snapshottableGet(key, epoch);
         if (entry == null) {
             return null;
         }
@@ -163,8 +172,7 @@ public class TimelineHashMap<K, V>
 
     @Override
     public V remove(Object key) {
-        TimelineHashMapEntry<K, V> result = snapshottableRemove(
-            new TimelineHashMapEntry<>(key, null));
+        TimelineHashMapEntry<K, V> result = snapshottableRemove(key);
         return result == null ? null : result.value;
     }
 
@@ -330,14 +338,17 @@ public class TimelineHashMap<K, V>
         }
 
         public boolean contains(Object o) {
-            return snapshottableGet(o, epoch) != null;
+            if (!(o instanceof TimelineHashMapEntry<?, ?> entry)) {
+                return false;
+            }
+            return snapshottableGet(entry.getKey(), epoch) != null;
         }
 
         public boolean remove(Object o) {
             if (epoch != SnapshottableHashTable.LATEST_EPOCH) {
                 throw new RuntimeException("can't modify snapshot");
             }
-            return snapshottableRemove(new TimelineHashMapEntry<>(o, null)) != null;
+            return snapshottableRemove(o) != null;
         }
     }
 
