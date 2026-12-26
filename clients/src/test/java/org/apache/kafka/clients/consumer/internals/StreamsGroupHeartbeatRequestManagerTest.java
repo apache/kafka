@@ -90,9 +90,11 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.never;
@@ -2582,7 +2584,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             verify(heartbeatRequestState).onFailedAttempt(completionTimeMs);
             verify(heartbeatState).reset();
             verify(coordinatorRequestManager).handleCoordinatorDisconnect(disconnectException, completionTimeMs);
-            verify(membershipManager).onRetriableHeartbeatFailure();
+            verify(membershipManager).onRetriableHeartbeatFailure(false);
         }
     }
 
@@ -2610,7 +2612,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             final HeartbeatRequestState heartbeatRequestState = heartbeatRequestStateMockedConstruction.constructed().get(0);
             verify(heartbeatRequestState).onFailedAttempt(completionTimeMs);
             verify(heartbeatState).reset();
-            verify(membershipManager).onFatalHeartbeatFailure();
+            verify(membershipManager).onFatalHeartbeatFailure(false);
             ArgumentCaptor<ErrorEvent> errorEvent = ArgumentCaptor.forClass(ErrorEvent.class);
             verify(backgroundEventHandler).add(errorEvent.capture());
             assertEquals(
@@ -2649,7 +2651,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             final HeartbeatRequestState heartbeatRequestState = heartbeatRequestStateMockedConstruction.constructed().get(0);
             verify(heartbeatRequestState).onFailedAttempt(completionTimeMs);
             verify(heartbeatState).reset();
-            verify(membershipManager).onFatalHeartbeatFailure();
+            verify(membershipManager).onFatalHeartbeatFailure(false);
             ArgumentCaptor<ErrorEvent> errorEvent = ArgumentCaptor.forClass(ErrorEvent.class);
             verify(backgroundEventHandler).add(errorEvent.capture());
             assertEquals(fatalException, errorEvent.getValue().error());
@@ -2689,7 +2691,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             );
             verify(heartbeatState).reset();
             verify(heartbeatRequestState).reset();
-            verify(membershipManager).onFatalHeartbeatFailure();
+            verify(membershipManager).onFatalHeartbeatFailure(false);
         }
     }
 
@@ -2714,7 +2716,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             final ClientResponse response = buildClientErrorResponse(Errors.COORDINATOR_LOAD_IN_PROGRESS, "message");
             networkRequest.handler().onComplete(response);
             verify(heartbeatState).reset();
-            verify(membershipManager).onFatalHeartbeatFailure();
+            verify(membershipManager).onFatalHeartbeatFailure(false);
             verify(heartbeatRequestState, never()).reset();
         }
     }
@@ -2743,7 +2745,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             assertErrorLogged(logAppender, "Unexpected error while handling StreamsGroupHeartbeatRequest");
             assertErrorEventCause(handlingError);
             verify(membershipManager).transitionToFatal();
-            verify(membershipManager).onFatalHeartbeatFailure();
+            verify(membershipManager).onFatalHeartbeatFailure(false);
             // The unexpected error resets the heartbeat state. On a request failure, onFailure has
             // already reset it before throwing.
             verify(heartbeatState, times(successfulResponse ? 1 : 2)).reset();
@@ -2775,7 +2777,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             assertErrorLogged(logAppender, "Unexpected error while failing the member");
             assertErrorEventCause(handlingError);
             verify(membershipManager).transitionToFatal();
-            verify(membershipManager, never()).onFatalHeartbeatFailure();
+            verify(membershipManager, never()).onFatalHeartbeatFailure(false);
         }
     }
 
@@ -2815,7 +2817,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
         if (successfulResponse) {
             doThrow(error).when(membershipManager).onHeartbeatSuccess(any());
         } else {
-            doThrow(error).when(membershipManager).onRetriableHeartbeatFailure();
+            doThrow(error).when(membershipManager).onRetriableHeartbeatFailure(false);
         }
 
         final NetworkClientDelegate.PollResult result = heartbeatRequestManager.poll(time.milliseconds());
@@ -2861,7 +2863,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             );
             assertInstanceOf(GroupAuthorizationException.class, errorEvent.getValue().error());
             verify(membershipManager).transitionToFatal();
-            verify(membershipManager).onFatalHeartbeatFailure();
+            verify(membershipManager).onFatalHeartbeatFailure(false);
         }
     }
 
@@ -2897,7 +2899,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             verify(backgroundEventHandler).add(errorEvent.capture());
             assertEquals(Errors.TOPIC_AUTHORIZATION_FAILED.message(), errorEvent.getValue().error().getMessage());
             assertInstanceOf(TopicAuthorizationException.class, errorEvent.getValue().error());
-            verify(membershipManager).onFatalHeartbeatFailure();
+            verify(membershipManager).onFatalHeartbeatFailure(false);
         }
     }
 
@@ -2954,7 +2956,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             }
             assertInstanceOf(error.exception().getClass(), errorEvent.getValue().error());
             verify(membershipManager).transitionToFatal();
-            verify(membershipManager).onFatalHeartbeatFailure();
+            verify(membershipManager).onFatalHeartbeatFailure(false);
         }
     }
 
@@ -2995,7 +2997,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             assertInstanceOf(Errors.FENCED_INSTANCE_ID.exception().getClass(), errorEvent.getValue().error());
 
             verify(membershipManager).transitionToFatal();
-            verify(membershipManager).onFatalHeartbeatFailure();
+            verify(membershipManager).onFatalHeartbeatFailure(false);
         }
     }
 
@@ -3027,7 +3029,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
             verify(heartbeatState).reset();
             verify(heartbeatRequestState).reset();
             verify(membershipManager).onFenced();
-            verify(membershipManager).onFatalHeartbeatFailure();
+            verify(membershipManager).onFatalHeartbeatFailure(false);
         }
     }
 
@@ -3061,7 +3063,109 @@ class StreamsGroupHeartbeatRequestManagerTest {
             assertEquals(errorMessage, errorEvent.getValue().error().getMessage());
             assertInstanceOf(error.exception().getClass(), errorEvent.getValue().error());
             verify(membershipManager).transitionToFatal();
-            verify(membershipManager).onFatalHeartbeatFailure();
+            verify(membershipManager).onFatalHeartbeatFailure(false);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+        value = Errors.class,
+        names = {"UNKNOWN_MEMBER_ID", "FENCED_MEMBER_EPOCH", "GROUP_ID_NOT_FOUND", "GROUP_AUTHORIZATION_FAILED",
+            "NOT_COORDINATOR", "UNSUPPORTED_VERSION"}
+    )
+    public void testErrorInLeaveResponseDoesNotAffectCurrentMembership(final Errors error) {
+        try (
+            final MockedConstruction<HeartbeatRequestState> ignored = mockConstruction(
+                HeartbeatRequestState.class,
+                (mock, context) -> when(mock.canSendRequest(time.milliseconds())).thenReturn(true))
+        ) {
+            final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
+            when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
+            when(membershipManager.memberEpoch()).thenReturn(LEAVE_GROUP_MEMBER_EPOCH);
+
+            final NetworkClientDelegate.PollResult result = heartbeatRequestManager.poll(time.milliseconds());
+            assertEquals(1, result.unsentRequests.size());
+            final NetworkClientDelegate.UnsentRequest leaveRequest = result.unsentRequests.get(0);
+
+            // The member subscribes again before the response to the leave arrives.
+            lenient().when(membershipManager.memberEpoch()).thenReturn(0);
+            leaveRequest.handler().onComplete(buildClientErrorResponse(error, "message"));
+
+            verify(membershipManager).onFatalHeartbeatFailure(true);
+            verify(membershipManager, never()).onFenced();
+            verify(membershipManager, never()).transitionToFatal();
+            verify(backgroundEventHandler, never()).add(any());
+            verify(coordinatorRequestManager, never()).markCoordinatorUnknown(any(), anyLong());
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+        value = Errors.class,
+        names = {"NONE", "UNKNOWN_MEMBER_ID", "GROUP_ID_NOT_FOUND", "NOT_COORDINATOR"}
+    )
+    public void testLeaveResponseAfterJoinIsSentDoesNotAffectJoin(final Errors error) {
+        final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
+        when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
+        when(membershipManager.shouldHeartbeatNow()).thenReturn(true);
+
+        when(membershipManager.state()).thenReturn(MemberState.STABLE);
+        when(membershipManager.memberEpoch()).thenReturn(MEMBER_EPOCH);
+        final NetworkClientDelegate.UnsentRequest heartbeatRequest =
+            heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.get(0);
+
+        // The member leaves while the heartbeat is in flight, and the heartbeat fails.
+        when(membershipManager.state()).thenReturn(MemberState.LEAVING);
+        when(membershipManager.memberEpoch()).thenReturn(LEAVE_GROUP_MEMBER_EPOCH);
+        final NetworkClientDelegate.UnsentRequest leaveRequest =
+            heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.get(0);
+        heartbeatRequest.handler().onFailure(time.milliseconds(), DisconnectException.INSTANCE);
+
+        // The unsubscribe times out and the member subscribes again before the response to the leave arrives.
+        when(membershipManager.state()).thenReturn(MemberState.JOINING);
+        when(membershipManager.memberEpoch()).thenReturn(0);
+        assertEquals(1, heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.size());
+
+        leaveRequest.handler().onComplete(error == Errors.NONE
+            ? buildClientResponse()
+            : buildClientErrorResponse(error, "message"));
+
+        assertEquals(0, heartbeatRequestManager.poll(time.milliseconds()).unsentRequests.size());
+        verify(membershipManager, never()).onHeartbeatSuccess(any());
+        verify(membershipManager, never()).onFenced();
+        verify(membershipManager, never()).transitionToFatal();
+        verify(membershipManager, never()).onFatalHeartbeatFailure(anyBoolean());
+        verify(backgroundEventHandler, never()).add(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testFailureOfHeartbeatSentBeforeLeaveIsNotTreatedAsLeaveFailure(final boolean disconnected) {
+        try (
+            final MockedConstruction<HeartbeatRequestState> ignored = mockConstruction(
+                HeartbeatRequestState.class,
+                (mock, context) -> when(mock.canSendRequest(time.milliseconds())).thenReturn(true))
+        ) {
+            final StreamsGroupHeartbeatRequestManager heartbeatRequestManager = createStreamsGroupHeartbeatRequestManager();
+            when(coordinatorRequestManager.coordinator()).thenReturn(Optional.of(coordinatorNode));
+            when(membershipManager.memberEpoch()).thenReturn(MEMBER_EPOCH);
+
+            final NetworkClientDelegate.PollResult result = heartbeatRequestManager.poll(time.milliseconds());
+            assertEquals(1, result.unsentRequests.size());
+            final NetworkClientDelegate.UnsentRequest heartbeatRequest = result.unsentRequests.get(0);
+
+            // The member leaves the group while the heartbeat is in flight.
+            lenient().when(membershipManager.memberEpoch()).thenReturn(LEAVE_GROUP_MEMBER_EPOCH);
+            if (disconnected) {
+                heartbeatRequest.handler().onFailure(time.milliseconds(), DisconnectException.INSTANCE);
+                verify(membershipManager).onRetriableHeartbeatFailure(false);
+            } else {
+                heartbeatRequest.handler().onComplete(buildClientErrorResponse(Errors.UNKNOWN_MEMBER_ID, "message"));
+                verify(membershipManager).onFenced();
+                verify(membershipManager).onFatalHeartbeatFailure(false);
+            }
+            verify(membershipManager, never()).onRetriableHeartbeatFailure(true);
+            verify(membershipManager, never()).onFatalHeartbeatFailure(true);
         }
     }
 
@@ -3546,7 +3650,7 @@ class StreamsGroupHeartbeatRequestManagerTest {
 
             // Fatal, not swallowed: the member must be told, and the error must reach the application.
             verify(membershipManager).transitionToFatal();
-            verify(membershipManager).onFatalHeartbeatFailure();
+            verify(membershipManager).onFatalHeartbeatFailure(false);
             final ArgumentCaptor<BackgroundEvent> eventCaptor = ArgumentCaptor.forClass(BackgroundEvent.class);
             verify(backgroundEventHandler).add(eventCaptor.capture());
             final ErrorEvent errorEvent = assertInstanceOf(ErrorEvent.class, eventCaptor.getValue());
