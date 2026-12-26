@@ -317,7 +317,8 @@ public class KafkaRaftManager<T> implements RaftManager<T> {
     ) {
         ListenerName listenerName = config.controllerListenerName();
         NetworkClient netClient = buildNetworkClient(config, raftConfig, listenerName, time, metrics, logContext);
-        return new KafkaNetworkChannel(time, listenerName, netClient, raftConfig.requestTimeoutMs(), threadNamePrefix);
+        return new KafkaNetworkChannel(time, listenerName, netClient, raftConfig.requestTimeoutMs(), threadNamePrefix,
+            config.unstableApiVersionsEnabled());
     }
 
     private static NetworkClient buildNetworkClient(

@@ -135,11 +135,20 @@ public class ListOffsetsRequestTest {
         ListOffsetsRequest.Builder requireEarliestPendingUploadTimestampRequestBuilder = ListOffsetsRequest.Builder
             .forConsumer(IsolationLevel.READ_UNCOMMITTED, false, false, false, true);
 
+        short requestHeaderVersion = ApiKeys.LIST_OFFSETS.requestHeaderVersion(ApiKeys.LIST_OFFSETS.latestVersion());
+        ListOffsetsRequest.Builder requestHeaderVersionRequestBuilder = ListOffsetsRequest.Builder
+            .forConsumer(IsolationLevel.READ_UNCOMMITTED, requestHeaderVersion);
+
+        ListOffsetsRequest.Builder requestHeaderVersionReadCommittedRequestBuilder = ListOffsetsRequest.Builder
+            .forConsumer(IsolationLevel.READ_COMMITTED, requestHeaderVersion);
+
         assertEquals((short) 1, consumerRequestBuilder.oldestAllowedVersion());
         assertEquals((short) 2, requestCommittedRequestBuilder.oldestAllowedVersion());
         assertEquals((short) 7, maxTimestampRequestBuilder.oldestAllowedVersion());
         assertEquals((short) 8, requireEarliestLocalTimestampRequestBuilder.oldestAllowedVersion());
         assertEquals((short) 9, requireTieredStorageTimestampRequestBuilder.oldestAllowedVersion());
         assertEquals((short) 11, requireEarliestPendingUploadTimestampRequestBuilder.oldestAllowedVersion());
+        assertEquals((short) 1, requestHeaderVersionRequestBuilder.oldestAllowedVersion());
+        assertEquals((short) 2, requestHeaderVersionReadCommittedRequestBuilder.oldestAllowedVersion());
     }
 }

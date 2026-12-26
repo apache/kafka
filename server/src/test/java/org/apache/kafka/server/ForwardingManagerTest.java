@@ -19,12 +19,14 @@ package org.apache.kafka.server;
 import org.apache.kafka.clients.MockClient;
 import org.apache.kafka.clients.NodeApiVersions;
 import org.apache.kafka.common.Node;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.config.TopicConfig;
 import org.apache.kafka.common.memory.MemoryPool;
 import org.apache.kafka.common.message.AlterConfigsResponseData;
 import org.apache.kafka.common.message.ApiMessageType;
 import org.apache.kafka.common.message.ApiVersionsResponseData;
+import org.apache.kafka.common.message.DeleteTopicsRequestData;
 import org.apache.kafka.common.metrics.KafkaMetric;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.network.ClientInformation;
@@ -35,6 +37,7 @@ import org.apache.kafka.common.requests.AbstractRequest;
 import org.apache.kafka.common.requests.AbstractResponse;
 import org.apache.kafka.common.requests.AlterConfigsRequest;
 import org.apache.kafka.common.requests.AlterConfigsResponse;
+import org.apache.kafka.common.requests.DeleteTopicsRequest;
 import org.apache.kafka.common.requests.EnvelopeRequest;
 import org.apache.kafka.common.requests.EnvelopeResponse;
 import org.apache.kafka.common.requests.RequestContext;
@@ -55,6 +58,7 @@ import org.mockito.Mockito;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -162,6 +166,78 @@ public class ForwardingManagerTest {
 
         AlterConfigsResponse alterConfigResponse = (AlterConfigsResponse) response.get();
         assertEquals(Map.of(Errors.REQUEST_TIMED_OUT, 1), alterConfigResponse.errorCounts());
+    }
+
+    @Test
+    public void testForwardingTimeoutWithManyUnknownTopicIds() throws UnknownHostException {
+        Mockito.when(controllerNodeProvider.get()).thenReturn(Optional.empty());
+        List<DeleteTopicsRequestData.DeleteTopicState> topics = new ArrayList<>();
+        for (int i = 0; i < 1001; i++) {
+            topics.add(new DeleteTopicsRequestData.DeleteTopicState().setTopicId(Uuid.randomUuid()));
+        }
+        HeaderAndBuffer deleteTopics = buildRequest(new DeleteTopicsRequest.Builder(
+            new DeleteTopicsRequestData().setTopics(topics).setTimeoutMs(1000)).build((short) 6), requestCorrelationId);
+        Request deleteTopicsRequest = buildRequest(deleteTopics.header, deleteTopics.buffer, clientPrincipal);
+
+        AtomicReference<AbstractResponse> response = new AtomicReference<>();
+        forwardingManager.forwardRequest(deleteTopicsRequest, res -> res.ifPresent(response::set));
+        brokerToController.poll();
+        assertNull(response.get());
+
+        time.sleep(brokerToController.getTimeoutMs());
+        brokerToController.poll();
+        assertNotNull(response.get());
+        assertEquals(Map.of(Errors.REQUEST_TIMED_OUT, 1001), response.get().errorCounts());
+    }
+
+    @Test
+    public void testForwardingTimeoutWhenErrorResponseCannotBeBuilt() throws UnknownHostException {
+        Mockito.when(controllerNodeProvider.get()).thenReturn(Optional.empty());
+        List<String> names = new ArrayList<>(List.of(""));
+        while (names.size() < 1024) {
+            List<String> next = new ArrayList<>();
+            for (String name : names) {
+                next.add(name + "Aa");
+                next.add(name + "BB");
+            }
+            names = next;
+        }
+        List<DeleteTopicsRequestData.DeleteTopicState> topics = new ArrayList<>();
+        for (String name : names) {
+            topics.add(new DeleteTopicsRequestData.DeleteTopicState().setName(name));
+        }
+        HeaderAndBuffer deleteTopics = buildRequest(new DeleteTopicsRequest.Builder(
+            new DeleteTopicsRequestData().setTopics(topics).setTimeoutMs(1000)).build((short) 6), requestCorrelationId);
+        Request deleteTopicsRequest = buildRequest(deleteTopics.header, deleteTopics.buffer, clientPrincipal);
+
+        AtomicReference<Optional<AbstractResponse>> response = new AtomicReference<>();
+        forwardingManager.forwardRequest(deleteTopicsRequest, response::set);
+        brokerToController.poll();
+        assertNull(response.get());
+
+        time.sleep(brokerToController.getTimeoutMs());
+        brokerToController.poll();
+        assertEquals(Optional.empty(), response.get());
+    }
+
+    @Test
+    public void testFailedResponseCallbackDoesNotThrow() {
+        Mockito.when(controllerNodeProvider.get()).thenReturn(Optional.empty());
+
+        List<Optional<AbstractResponse>> responses = new ArrayList<>();
+        forwardingManager.forwardRequest(request, res -> {
+            responses.add(res);
+            if (res.isPresent()) {
+                throw new RuntimeException("callback failure");
+            }
+        });
+        brokerToController.poll();
+        assertTrue(responses.isEmpty());
+
+        time.sleep(brokerToController.getTimeoutMs());
+        brokerToController.poll();
+        assertEquals(1, responses.size());
+        assertTrue(responses.get(0).isPresent());
     }
 
     @Test

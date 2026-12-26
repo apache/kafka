@@ -33,5 +33,5 @@ Check out [this](../examples/README.md) guide.
 Check out [this](../README.md) guide.
 
 ## How to run system tests on native Apache Kafka
-Check out [this](../../tests/README.md#running-tests-using-docker) guide.
+Check out [this](../../tests/README.md#running-tests-using-docker-or-podman) guide.
 

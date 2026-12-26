@@ -67,8 +67,7 @@ import static org.apache.kafka.common.requests.StreamsGroupDescribeResponse.TOPO
  * {@link TopologyDescriptionRuntime} so the same chains run unchanged on any host that supplies
  * an implementation of that interface. {@code GroupCoordinatorService} still owns the broker
  * timer and starts the cycle via {@link #startCleanupCycle}, which wraps the supplied cycle body
- * with single-flight scheduling; it also keeps a thin same-named delegate to
- * {@link #runCleanupCycle} so existing tests that invoke it directly keep working.
+ * with single-flight scheduling.
  *
  * <p>This class is broker-level (one instance per {@code GroupCoordinatorService}); the
  * back-off map is keyed by {@code groupId} and shared across all partitions hosted on the
@@ -196,9 +195,9 @@ public class StreamsGroupTopologyDescriptionManager implements AutoCloseable {
     /**
      * Arm the periodic cleanup cycle. The manager owns the scheduling harness — timer task,
      * single-flight guard, running flag — and fires the supplied {@code cycleSupplier} on
-     * every tick; callers pass {@link #runCleanupCycle} itself, or (for existing tests) a
-     * delegate to it. No-op when no plugin is configured. Must be called before
-     * {@link #close}; a second call while already running logs and is otherwise a no-op.
+     * every tick; callers pass {@link #runCleanupCycle}. No-op when no plugin is configured.
+     * Must be called before {@link #close}; a second call while already running logs and is
+     * otherwise a no-op.
      */
     public void startCleanupCycle(
         Timer timer,
@@ -265,7 +264,7 @@ public class StreamsGroupTopologyDescriptionManager implements AutoCloseable {
      * from the supplier releases the flag before propagating so the next tick can run.
      */
     // Visible for testing.
-    public void runOnce(Supplier<CompletableFuture<?>> cycleSupplier) {
+    void runOnce(Supplier<CompletableFuture<?>> cycleSupplier) {
         if (!cycleInFlight.compareAndSet(false, true)) {
             log.warn("Topology-description cleanup cycle skipped: previous cycle is still in flight.");
             return;
@@ -539,7 +538,7 @@ public class StreamsGroupTopologyDescriptionManager implements AutoCloseable {
      * Arm or extend the back-off window for a group at the given topology epoch.
      * Delegates to {@link StreamsGroupTopologyDescriptionBackoff#armOrExtend}.
      */
-    public void armBackoff(String groupId, int topologyEpoch) {
+    private void armBackoff(String groupId, int topologyEpoch) {
         backoff.armOrExtend(groupId, topologyEpoch);
     }
 

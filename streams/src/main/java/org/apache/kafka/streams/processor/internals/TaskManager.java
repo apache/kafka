@@ -114,8 +114,8 @@ public class TaskManager {
     private final Map<TaskId, Set<TopicPartition>> pendingOffsetsResets = new HashMap<>();
     
     // Written by the stream thread in maybeUpdateTaskOffsetSumSnapshot() and read lock-free by the streams-protocol
-    // heartbeat thread in taskOffsetSumsSnapshot(). Holds the offset sums of the tasks with state on disk, except the
-    // stream thread's running active tasks and the tasks the state updater holds.
+    // heartbeat thread in taskOffsetSumsSnapshot(). Holds the offset sums of the tasks with state on disk and of the
+    // tasks this thread owns, except this thread's running active tasks and the tasks the state updater holds.
     private final AtomicReference<Map<StreamsRebalanceData.TaskId, Long>> taskOffsetSumSnapshot = new AtomicReference<>(Map.of());
 
     private final ActiveTaskCreator activeTaskCreator;
@@ -941,9 +941,10 @@ public class TaskManager {
 
     private void addTasksToStateUpdater() {
         final Map<TaskId, RuntimeException> taskExceptions = new LinkedHashMap<>();
+        boolean addedTask = false;
         for (final Task task : tasks.drainPendingTasksToInit()) {
             try {
-                addTaskToStateUpdater(task);
+                addedTask |= addTaskToStateUpdater(task);
             } catch (final RuntimeException e) {
                 // need to add task back to the bookkeeping to be handled by the stream thread
                 tasks.addFailedTask(task);
@@ -951,10 +952,21 @@ public class TaskManager {
             }
         }
 
+        // The stream thread's snapshot still holds the offset sums of the added tasks from the state directory. The
+        // state updater can restore these tasks and drop them from its own snapshot before the stream thread's next
+        // iteration, so the heartbeat would pair a stale offset sum with no end-offset sum.
+        if (addedTask) {
+            maybeUpdateTaskOffsetSumSnapshot();
+        }
+
         maybeThrowTaskExceptions(taskExceptions);
     }
 
-    private void addTaskToStateUpdater(final Task task) {
+    /**
+     * @return {@code true} if the task was added to the state updater, {@code false} if it was put back into the
+     *         pending tasks to init
+     */
+    private boolean addTaskToStateUpdater(final Task task) {
         final long nowMs = time.milliseconds();
         try {
             if (canTryInitializeTask(task.id(), nowMs)) {
@@ -969,6 +981,7 @@ public class TaskManager {
                 task.clearTaskTimeout();
                 taskIdToBackoffRecord.remove(task.id());
                 stateUpdater.add(task);
+                return true;
             } else {
                 log.trace("Task {} is still not allowed to retry acquiring the state directory lock", task.id());
                 tasks.addPendingTasksToInit(Set.of(task));
@@ -989,6 +1002,7 @@ public class TaskManager {
             log.info("Encountered timeout exception. Reattempting initialization in the next iteration. Error message was: {}",
                      timeoutException.getMessage());
         }
+        return false;
     }
 
     private void maybeThrowFatalExceptionFromStateUpdater() {

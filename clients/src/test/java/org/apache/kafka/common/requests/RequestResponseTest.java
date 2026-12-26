@@ -41,9 +41,7 @@ import org.apache.kafka.common.internals.UnsupportedProtocolFieldException;
 import org.apache.kafka.common.message.AddOffsetsToTxnRequestData;
 import org.apache.kafka.common.message.AddOffsetsToTxnResponseData;
 import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTopic;
-import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTopicCollection;
 import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTransaction;
-import org.apache.kafka.common.message.AddPartitionsToTxnRequestData.AddPartitionsToTxnTransactionCollection;
 import org.apache.kafka.common.message.AddPartitionsToTxnResponseData;
 import org.apache.kafka.common.message.AddRaftVoterRequestData;
 import org.apache.kafka.common.message.AddRaftVoterResponseData;
@@ -788,13 +786,13 @@ public class RequestResponseTest {
                                .setNumPartitions(3)
                                .setReplicationFactor((short) 2));
 
+        short requestVersion = CREATE_TOPICS.latestVersion();
         CreateTopicsRequest createTopicsRequest = new CreateTopicsRequest.Builder(
             new CreateTopicsRequestData()
                 .setTimeoutMs(10)
                 .setTopics(topicsToCreate)
-        ).build();
+        ).build(requestVersion);
 
-        short requestVersion = CREATE_TOPICS.latestVersion();
         RequestHeader requestHeader = new RequestHeader(CREATE_TOPICS, requestVersion, "client", 2);
         ByteBuffer serializedRequest = createTopicsRequest.serializeWithHeader(requestHeader);
 
@@ -990,6 +988,20 @@ public class RequestResponseTest {
         assertEquals(customErrorMessage, response.data().errorMessage());
     }
 
+    @Test
+    public void testDescribeUserScramCredentialsErrorResponseWithNullUsers() {
+        DescribeUserScramCredentialsRequest request = new DescribeUserScramCredentialsRequest.Builder(
+            new DescribeUserScramCredentialsRequestData().setUsers(null)).build();
+        checkRequest(request);
+
+        var response = request.getErrorResponse(unknownServerException);
+        checkResponse(response, request.version());
+
+        assertEquals(new DescribeUserScramCredentialsResponseData()
+            .setErrorCode(Errors.UNKNOWN_SERVER_ERROR.code())
+            .setErrorMessage(null), response.data());
+    }
+
     private ApiVersionsResponse defaultApiVersionsResponse() {
         return TestUtils.defaultApiVersionsResponse(ApiMessageType.ListenerType.BROKER);
     }
@@ -1123,7 +1135,7 @@ public class RequestResponseTest {
             case DELETE_TOPICS: return createDeleteTopicsRequest(version);
             case DELETE_RECORDS: return createDeleteRecordsRequest(version);
             case INIT_PRODUCER_ID: return createInitPidRequest(version);
-            case OFFSET_FOR_LEADER_EPOCH: return createLeaderEpochRequestForReplica(1);
+            case OFFSET_FOR_LEADER_EPOCH: return createLeaderEpochRequestForReplica(version, 1);
             case ADD_PARTITIONS_TO_TXN: return createAddPartitionsToTxnRequest(version);
             case ADD_OFFSETS_TO_TXN: return createAddOffsetsToTxnRequest(version);
             case END_TXN: return createEndTxnRequest(version);
@@ -1599,14 +1611,14 @@ public class RequestResponseTest {
     private ShareAcknowledgeRequest createShareAcknowledgeRequest(short version) {
         ShareAcknowledgeRequestData data = new ShareAcknowledgeRequestData()
                 .setMemberId(Uuid.randomUuid().toString())
-                .setTopics(List.of(new ShareAcknowledgeRequestData.AcknowledgeTopic()
+                .setTopics(new ShareAcknowledgeRequestData.AcknowledgeTopicCollection(List.of(new ShareAcknowledgeRequestData.AcknowledgeTopic()
                         .setTopicId(Uuid.randomUuid())
-                        .setPartitions(List.of(new ShareAcknowledgeRequestData.AcknowledgePartition()
+                        .setPartitions(new ShareAcknowledgeRequestData.AcknowledgePartitionCollection(List.of(new ShareAcknowledgeRequestData.AcknowledgePartition()
                                 .setPartitionIndex(0)
                                 .setAcknowledgementBatches(singletonList(new ShareAcknowledgeRequestData.AcknowledgementBatch()
                                         .setFirstOffset(0)
                                         .setLastOffset(0)
-                                        .setAcknowledgeTypes(Collections.singletonList((byte) 0))))))));
+                                        .setAcknowledgeTypes(Collections.singletonList((byte) 0))))))))));
         return new ShareAcknowledgeRequest.Builder(data).build(version);
     }
 
@@ -1668,7 +1680,7 @@ public class RequestResponseTest {
                                 .setCurrentLeaderEpoch(1)))))
                 .setMaxBytes(1000)
                 .setReplicaId(2);
-        return new FetchSnapshotRequest.Builder(data).build(version);
+        return new FetchSnapshotRequest.Builder(data, true).build(version);
     }
 
     private FetchSnapshotResponse createFetchSnapshotResponse() {
@@ -1764,7 +1776,7 @@ public class RequestResponseTest {
                                 .setPartitionIndex(2)
                                 .setPreferredSuccessors(asList(0, 1, 2))))
                         .setTopicName("topic1")));
-        return new EndQuorumEpochRequest.Builder(data).build(version);
+        return new EndQuorumEpochRequest.Builder(data, true).build(version);
     }
 
     private EndQuorumEpochResponse createEndQuorumEpochResponse(short version) {
@@ -1797,7 +1809,7 @@ public class RequestResponseTest {
                                 .setLeaderEpoch(0)
                                 .setLeaderId(1)
                                 .setPartitionIndex(2)))));
-        return new BeginQuorumEpochRequest.Builder(data).build(version);
+        return new BeginQuorumEpochRequest.Builder(data, true).build(version);
     }
 
     private BeginQuorumEpochResponse createBeginQuorumEpochResponse(short version) {
@@ -1838,7 +1850,7 @@ public class RequestResponseTest {
                 .setTopics(singletonList(new VoteRequestData.TopicData()
                         .setPartitions(singletonList(partitionData))
                         .setTopicName("topic1")));
-        return new VoteRequest.Builder(data).build(version);
+        return new VoteRequest.Builder(data, true).build(version);
     }
 
     private VoteResponse createVoteResponse(short version) {
@@ -2906,9 +2918,9 @@ public class RequestResponseTest {
         return OffsetsForLeaderEpochRequest.Builder.forConsumer(epochs).build();
     }
 
-    private OffsetsForLeaderEpochRequest createLeaderEpochRequestForReplica(int replicaId) {
+    private OffsetsForLeaderEpochRequest createLeaderEpochRequestForReplica(short version, int replicaId) {
         OffsetForLeaderTopicCollection epochs = createOffsetForLeaderTopicCollection();
-        return OffsetsForLeaderEpochRequest.Builder.forFollower(epochs, replicaId).build();
+        return OffsetsForLeaderEpochRequest.Builder.forFollower(version, epochs, replicaId).build();
     }
 
     private OffsetsForLeaderEpochResponse createLeaderEpochResponse() {
@@ -2943,18 +2955,16 @@ public class RequestResponseTest {
             return AddPartitionsToTxnRequest.Builder.forClient("tid", 21L, (short) 42,
                     singletonList(new TopicPartition("topic", 73))).build(version);
         } else {
-            AddPartitionsToTxnTransactionCollection transactions = new AddPartitionsToTxnTransactionCollection(
+            List<AddPartitionsToTxnTransaction> transactions =
                 singletonList(new AddPartitionsToTxnTransaction()
                     .setTransactionalId("tid")
                     .setProducerId(21L)
                     .setProducerEpoch((short) 42)
                     .setVerifyOnly(false)
-                    .setTopics(new AddPartitionsToTxnTopicCollection(
-                        singletonList(new AddPartitionsToTxnTopic()
-                            .setName("topic")
-                            .setPartitions(Collections.singletonList(73))))))
-                    );
-            return AddPartitionsToTxnRequest.Builder.forBroker(transactions).build(version);
+                    .setTopics(singletonList(new AddPartitionsToTxnTopic()
+                        .setName("topic")
+                        .setPartitions(Collections.singletonList(73)))));
+            return AddPartitionsToTxnRequest.Builder.forBroker(transactions, ApiKeys.ADD_PARTITIONS_TO_TXN.requestHeaderVersion(version)).build(version);
         }
     }
 
@@ -2967,7 +2977,7 @@ public class RequestResponseTest {
         if (version < 4) {
             data.setResultsByTopicV3AndBelow(result.topicResults());
         } else {
-            data.setResultsByTransaction(new AddPartitionsToTxnResponseData.AddPartitionsToTxnResultCollection(singletonList(result)));
+            data.setResultsByTransaction(singletonList(result));
         }
         return new AddPartitionsToTxnResponse(data);
     }
@@ -4286,6 +4296,25 @@ public class RequestResponseTest {
         // Verify that the authBytes field is present but empty in the output
         assertTrue(responseString.contains("authBytes=[]"),
                 "authBytes field should be empty in toString() output");
+    }
+
+    @Test
+    public void testToStringOverrides() {
+        byte[] secret = {1, 2, 3};
+        AlterUserScramCredentialsRequestData scramData = new AlterUserScramCredentialsRequestData();
+        scramData.upsertions().add(new AlterUserScramCredentialsRequestData.ScramCredentialUpsertion()
+                .setName("user").setMechanism((byte) 1).setIterations(4096).setSalt(secret).setSaltedPassword(secret));
+        List<AbstractRequest> requests = List.of(
+                new AlterUserScramCredentialsRequest.Builder(scramData).build(),
+                new RenewDelegationTokenRequest.Builder(new RenewDelegationTokenRequestData().setHmac(secret)).build(),
+                new ExpireDelegationTokenRequest.Builder(new ExpireDelegationTokenRequestData().setHmac(secret)).build(),
+                new SaslAuthenticateRequest(new SaslAuthenticateRequestData().setAuthBytes(secret), (short) 2));
+
+        for (AbstractRequest request : requests) {
+            assertFalse(request.toString(true).contains("[1, 2, 3]"), request.toString(true));
+            assertFalse(request.toString(false).contains("[1, 2, 3]"), request.toString(false));
+            assertFalse(request.toString().contains("[1, 2, 3]"), request.toString());
+        }
     }
 
     @Test
