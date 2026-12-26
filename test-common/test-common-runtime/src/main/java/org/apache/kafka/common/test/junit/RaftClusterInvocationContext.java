@@ -140,8 +140,6 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
     private static class RaftClusterInstance implements ClusterInstance {
 
         private ClusterConfig clusterConfig;
-        // Whether clusterConfig includes the server properties returned by the BeforeClusterStart methods
-        private boolean configFinal = false;
         private KafkaClusterTestKit clusterTestKit;
         private final boolean isCombined;
         private final ListenerName listenerName;
@@ -224,7 +222,7 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
 
         @Override
         public ClusterConfig config() {
-            if (!configFinal) {
+            if (clusterTestKit == null) {
                 throw new IllegalStateException("The cluster config is not final until the cluster starts");
             }
             return clusterConfig;
@@ -304,7 +302,6 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
             Map<String, String> serverProperties = new HashMap<>(clusterConfig.serverProperties());
             serverProperties.putAll(extraServerProperties);
             clusterConfig = ClusterConfig.builder(clusterConfig).setServerProperties(serverProperties).build();
-            configFinal = true;
 
             Map<String, Feature> nameToSupportedFeature = new TreeMap<>();
             Feature.PRODUCTION_FEATURES.forEach(feature -> nameToSupportedFeature.put(feature.featureName(), feature));
