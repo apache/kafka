@@ -5732,9 +5732,12 @@ public class GroupMetadataManager {
                 }
             }
 
-            // We bump the group epoch.
+            // We bump the group epoch. If all members are being fenced, the group
+            // becomes empty and the offsets retention starts now.
             int groupEpoch = group.groupEpoch() + 1;
-            records.add(newConsumerGroupEpochRecord(group.groupId(), groupEpoch, groupMetadataHash));
+            boolean groupBecomesEmpty = group.members().size() == members.size();
+            records.add(newConsumerGroupEpochRecord(group.groupId(), groupEpoch, groupMetadataHash,
+                groupBecomesEmpty ? time.milliseconds() : -1L));
             maybeCancelStaleTargetAssignmentUpdate(group.groupId(), groupEpoch);
             log.info("[GroupId {}] Bumped group epoch to {} with metadata hash {}.", group.groupId(), groupEpoch, groupMetadataHash);
 
@@ -5743,7 +5746,7 @@ public class GroupMetadataManager {
             // epoch. We use a timestamp of zero to mimic the behavior of
             // a new group so that the assignment interval does not delay
             // the next assignment computation.
-            if (group.members().size() == members.size()) {
+            if (groupBecomesEmpty) {
                 records.add(newConsumerGroupTargetAssignmentMetadataRecord(
                     group.groupId(), groupEpoch, 0L));
                 // A pending offloaded assignor run would overwrite the new assignment
@@ -6850,6 +6853,7 @@ public class GroupMetadataManager {
             ConsumerGroup consumerGroup = getOrMaybeCreatePersistedConsumerGroup(groupId, true);
             consumerGroup.setGroupEpoch(value.epoch());
             consumerGroup.setMetadataHash(value.metadataHash());
+            consumerGroup.setEmptyStateTimestamp(value.emptyStateTimestamp());
         } else {
             ConsumerGroup consumerGroup;
             try {
