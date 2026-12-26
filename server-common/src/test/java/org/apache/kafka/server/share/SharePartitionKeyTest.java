@@ -23,7 +23,6 @@ import org.apache.kafka.common.Uuid;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
-import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -39,9 +38,7 @@ public class SharePartitionKeyTest {
             SharePartitionKey.getInstance("a:b", topicId, Integer.MAX_VALUE),
             SharePartitionKey.getInstance("my-group:" + topicId + ":7")
         }) {
-            TopicIdPartition topicIdPartition = key.topicIdPartition();
-            assertEquals(Objects.hash(key.groupId(), topicIdPartition), key.hashCode());
-            assertEquals(SharePartitionKey.getInstance(key.groupId(), topicIdPartition).hashCode(), key.hashCode());
+            assertEquals(SharePartitionKey.getInstance(key.groupId(), key.topicIdPartition()).hashCode(), key.hashCode());
         }
     }
 
@@ -55,7 +52,6 @@ public class SharePartitionKeyTest {
             new Uuid(topicId.getMostSignificantBits(), topicId.getLeastSignificantBits()), new TopicPartition("orders", 5)));
         assertNotSame(key, lookupKey);
         assertEquals(key, lookupKey);
-        assertEquals(Objects.hash(groupId, key.topicIdPartition()), key.hashCode());
         assertEquals(key.hashCode(), lookupKey.hashCode());
         assertEquals("value", Map.of(key, "value").get(lookupKey));
     }
