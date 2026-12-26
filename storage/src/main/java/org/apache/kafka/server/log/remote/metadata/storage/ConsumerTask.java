@@ -168,13 +168,18 @@ class ConsumerTask implements Runnable, Closeable {
     }
 
     private void processConsumerRecord(ConsumerRecord<byte[], byte[]> record) {
-        final RemoteLogMetadata remoteLogMetadata = serde.deserialize(record.value());
-        if (shouldProcess(remoteLogMetadata, record.offset())) {
-            remotePartitionMetadataEventHandler.handleRemoteLogMetadata(remoteLogMetadata);
-            readOffsetsByUserTopicPartition.put(remoteLogMetadata.topicIdPartition(), record.offset());
-        } else {
-            log.trace("The event {} is skipped because it is either already processed or not assigned to this consumer",
-                    remoteLogMetadata);
+        try {
+            final RemoteLogMetadata remoteLogMetadata = serde.deserialize(record.value());
+            if (shouldProcess(remoteLogMetadata, record.offset())) {
+                remotePartitionMetadataEventHandler.handleRemoteLogMetadata(remoteLogMetadata);
+                readOffsetsByUserTopicPartition.put(remoteLogMetadata.topicIdPartition(), record.offset());
+            } else {
+                log.trace("The event {} is skipped because it is either already processed or not assigned to this consumer",
+                        remoteLogMetadata);
+            }
+        } catch (final RuntimeException ex) {
+            log.error("Error occurred while processing the record at offset {} of the remote log metadata topic partition {}, skipping it",
+                    record.offset(), record.partition(), ex);
         }
         log.trace("Updating consumed offset: {} for partition {}", record.offset(), record.partition());
         readOffsetsByMetadataPartition.put(record.partition(), record.offset());

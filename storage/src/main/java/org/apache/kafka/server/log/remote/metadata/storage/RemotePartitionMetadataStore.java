@@ -172,7 +172,10 @@ public class RemotePartitionMetadataStore extends RemotePartitionMetadataEventHa
 
     @Override
     public void markInitialized(TopicIdPartition partition) {
-        idToRemoteLogMetadataCache.get(partition).markInitialized();
+        RemoteLogMetadataCache remoteLogMetadataCache = idToRemoteLogMetadataCache.get(partition);
+        if (remoteLogMetadataCache != null) {
+            remoteLogMetadataCache.markInitialized();
+        }
         log.trace("Remote log components are initialized for user-partition: {}", partition);
     }
 
