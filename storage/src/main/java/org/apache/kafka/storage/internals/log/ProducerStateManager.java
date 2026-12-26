@@ -373,8 +373,51 @@ public class ProducerStateManager {
         }
     }
 
+    /**
+     * Expire all the producer ids. This is used when a MIRROR_PID_RESET control record is found in the log.
+     * The ongoing and the unreplicated transactions are kept, as they are still needed to compute the last
+     * stable offset.
+     * <p>
+     * The record must follow the end markers of all the transactions. An append which breaks this rule is
+     * rejected before it reaches the log, so a producer can only have an ongoing transaction here when the log
+     * is replayed. In that case an error is logged and the reset is still applied, as failing would prevent the
+     * log from being loaded. The read_committed consumers may then read the records of that transaction.
+     */
+    public void resetProducers() {
+        List<Long> producersInTransaction = producersWithOngoingTransaction();
+        if (!producersInTransaction.isEmpty()) {
+            log.error("Expiring all the producer ids while the producers {} have an ongoing transaction. " +
+                "The MIRROR_PID_RESET control record is expected to be written after the ongoing transactions are aborted.",
+                producersInTransaction);
+        }
+        clearProducerIds();
+        updateOldestTxnTimestamp();
+    }
+
+    /**
+     * The ids of the producers which have a transaction without an end marker. The ongoing transactions cannot
+     * be used for this: a transaction which ends in the same append or replay as a MIRROR_PID_RESET control
+     * record is only completed after the reset is applied.
+     */
+    public List<Long> producersWithOngoingTransaction() {
+        return producers.entrySet().stream()
+            .filter(entry -> entry.getValue().currentTxnFirstOffset().isPresent())
+            .map(Map.Entry::getKey)
+            .toList();
+    }
+
     public ProducerAppendInfo prepareUpdate(long producerId, AppendOrigin origin) {
-        ProducerStateEntry currentEntry = lastEntry(producerId).orElse(ProducerStateEntry.empty(producerId));
+        return prepareUpdate(producerId, origin, false);
+    }
+
+    /**
+     * @param producersReset true if the append follows a MIRROR_PID_RESET control record which is not applied yet,
+     *                       in which case the current state of the producer is ignored
+     */
+    public ProducerAppendInfo prepareUpdate(long producerId, AppendOrigin origin, boolean producersReset) {
+        ProducerStateEntry currentEntry = producersReset
+            ? ProducerStateEntry.empty(producerId)
+            : lastEntry(producerId).orElse(ProducerStateEntry.empty(producerId));
         // mapEndOffset() == 0 means no records have ever been appended to the log. It is advanced on every append
         // (including from producers without idempotence enabled) and by producer state rebuilds, so it tracks the
         // log end offset, and is advanced to the log start offset when producer state is loaded without a snapshot

@@ -17,6 +17,7 @@
 package org.apache.kafka.common.record.internal;
 
 import org.apache.kafka.common.message.KRaftVersionRecord;
+import org.apache.kafka.common.message.MirrorPidResetRecord;
 import org.apache.kafka.common.message.SnapshotFooterRecord;
 import org.apache.kafka.common.message.SnapshotHeaderRecord;
 import org.apache.kafka.common.message.VotersRecord;
@@ -59,6 +60,10 @@ public class ControlRecordUtilsTest {
             VotersRecord.HIGHEST_SUPPORTED_VERSION,
             ControlRecordUtils.KRAFT_VOTERS_CURRENT_VERSION
         );
+        assertEquals(
+            MirrorPidResetRecord.HIGHEST_SUPPORTED_VERSION,
+            ControlRecordUtils.MIRROR_PID_RESET_CURRENT_VERSION
+        );
     }
 
     @Test
@@ -69,6 +74,23 @@ public class ControlRecordUtilsTest {
         );
         assertEquals(
             "Expected KRAFT_VOTERS control record type(6), but found COMMIT",
+            thrown.getMessage()
+        );
+    }
+
+    @Test
+    public void testInvalidMirrorPidResetRecordType() {
+        byte[] keyData = new byte[]{0, 0, 0, (byte) ControlRecordType.COMMIT.type()};
+        DefaultRecord record = new DefaultRecord(
+            256, (byte) 0, 0, 0L, 0, ByteBuffer.wrap(keyData), ByteBuffer.allocate(0), null
+        );
+
+        IllegalArgumentException thrown = assertThrows(
+            IllegalArgumentException.class,
+            () -> ControlRecordUtils.deserializeMirrorPidResetRecord(record)
+        );
+        assertEquals(
+            "Expected MIRROR_PID_RESET control record type(7), but found COMMIT",
             thrown.getMessage()
         );
     }

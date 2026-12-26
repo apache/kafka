@@ -529,7 +529,7 @@ public class LogLoaderTest {
     }
 
     @Test
-    public void testSkipLoadingIfEmptyProducerStateBeforeTruncation() throws IOException {
+    public void testProducerStateReloadedOnTruncation() throws IOException {
         int maxTransactionTimeoutMs = 60000;
         ProducerStateManagerConfig producerStateManagerConfig = new ProducerStateManagerConfig(300000, false);
 
@@ -595,8 +595,6 @@ public class LogLoaderTest {
         reset(stateManager);
         when(stateManager.firstUnstableOffset()).thenReturn(Optional.empty());
         when(stateManager.latestSnapshotOffset()).thenReturn(OptionalLong.empty());
-        when(stateManager.isEmpty()).thenReturn(true);
-        when(stateManager.mapEndOffset()).thenReturn(2L);
         // Truncation causes the map end offset to reset to 0
         when(stateManager.mapEndOffset()).thenReturn(0L);
 

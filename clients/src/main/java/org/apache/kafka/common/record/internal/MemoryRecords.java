@@ -20,6 +20,7 @@ import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.errors.CorruptRecordException;
 import org.apache.kafka.common.message.KRaftVersionRecord;
 import org.apache.kafka.common.message.LeaderChangeMessage;
+import org.apache.kafka.common.message.MirrorPidResetRecord;
 import org.apache.kafka.common.message.SnapshotFooterRecord;
 import org.apache.kafka.common.message.SnapshotHeaderRecord;
 import org.apache.kafka.common.message.VotersRecord;
@@ -723,7 +724,7 @@ public class MemoryRecords extends AbstractRecords {
         ByteBuffer buffer,
         LeaderChangeMessage leaderChangeMessage
     ) {
-        try (MemoryRecordsBuilder builder = createKraftControlRecordBuilder(
+        try (MemoryRecordsBuilder builder = createControlRecordBuilder(
                 initialOffset,
                 timestamp,
                 leaderEpoch,
@@ -742,7 +743,7 @@ public class MemoryRecords extends AbstractRecords {
         ByteBuffer buffer,
         SnapshotHeaderRecord snapshotHeaderRecord
     ) {
-        try (MemoryRecordsBuilder builder = createKraftControlRecordBuilder(
+        try (MemoryRecordsBuilder builder = createControlRecordBuilder(
                 initialOffset,
                 timestamp,
                 leaderEpoch,
@@ -761,7 +762,7 @@ public class MemoryRecords extends AbstractRecords {
         ByteBuffer buffer,
         SnapshotFooterRecord snapshotFooterRecord
     ) {
-        try (MemoryRecordsBuilder builder = createKraftControlRecordBuilder(
+        try (MemoryRecordsBuilder builder = createControlRecordBuilder(
                 initialOffset,
                 timestamp,
                 leaderEpoch,
@@ -780,7 +781,7 @@ public class MemoryRecords extends AbstractRecords {
         ByteBuffer buffer,
         KRaftVersionRecord kraftVersionRecord
     ) {
-        try (MemoryRecordsBuilder builder = createKraftControlRecordBuilder(
+        try (MemoryRecordsBuilder builder = createControlRecordBuilder(
                 initialOffset,
                 timestamp,
                 leaderEpoch,
@@ -799,7 +800,7 @@ public class MemoryRecords extends AbstractRecords {
         ByteBuffer buffer,
         VotersRecord votersRecord
     ) {
-        try (MemoryRecordsBuilder builder = createKraftControlRecordBuilder(
+        try (MemoryRecordsBuilder builder = createControlRecordBuilder(
                 initialOffset,
                 timestamp,
                 leaderEpoch,
@@ -811,7 +812,26 @@ public class MemoryRecords extends AbstractRecords {
         }
     }
 
-    private static MemoryRecordsBuilder createKraftControlRecordBuilder(
+    public static MemoryRecords withMirrorPidResetRecord(
+        long initialOffset,
+        long timestamp,
+        int leaderEpoch,
+        ByteBuffer buffer,
+        MirrorPidResetRecord mirrorPidResetRecord
+    ) {
+        try (MemoryRecordsBuilder builder = createControlRecordBuilder(
+                initialOffset,
+                timestamp,
+                leaderEpoch,
+                buffer
+            )
+        ) {
+            builder.appendMirrorPidResetMessage(timestamp, mirrorPidResetRecord);
+            return builder.build();
+        }
+    }
+
+    private static MemoryRecordsBuilder createControlRecordBuilder(
         long initialOffset,
         long timestamp,
         int leaderEpoch,
