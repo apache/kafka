@@ -1983,24 +1983,17 @@ public class AsyncKafkaConsumer<K, V> implements ConsumerDelegate<K, V> {
             } catch (TimeoutException e) {
                 log.error("Failed while waiting for the unsubscribe event to complete");
             }
-            resetGroupMetadata();
+
+            // The member has left the group. Only the member epoch is cleared. The group metadata keeps the last
+            // known generation and member id, as the classic consumer does, so that a transactional offset commit
+            // made with it after unsubscribing is fenced by the broker. (KAFKA-21909)
+            memberEpoch = JoinGroupRequest.UNKNOWN_GENERATION_ID;
         } catch (Exception e) {
             log.error("Unsubscribe failed", e);
             throw e;
         } finally {
             release();
         }
-    }
-
-    private void resetGroupMetadata() {
-        memberEpoch = JoinGroupRequest.UNKNOWN_GENERATION_ID;
-        groupMetadata.updateAndGet(
-            oldGroupMetadataOptional -> oldGroupMetadataOptional
-                .map(oldGroupMetadata -> initializeConsumerGroupMetadata(
-                    oldGroupMetadata.groupId(),
-                    oldGroupMetadata.groupInstanceId()
-                ))
-        );
     }
 
     // Visible for testing
