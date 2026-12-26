@@ -41,11 +41,14 @@ import java.util.Set;
 import java.util.stream.IntStream;
 
 import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.CLASSIC_GROUP_COMPLETED_REBALANCES_SENSOR_NAME;
+import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.CONSUMER_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME;
 import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.CONSUMER_GROUP_REBALANCES_SENSOR_NAME;
 import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.METRICS_GROUP;
 import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.OFFSET_COMMITS_SENSOR_NAME;
 import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.OFFSET_EXPIRED_SENSOR_NAME;
+import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.SHARE_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME;
 import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.SHARE_GROUP_REBALANCES_SENSOR_NAME;
+import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.STREAMS_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME;
 import static org.apache.kafka.coordinator.group.metrics.GroupCoordinatorMetrics.STREAMS_GROUP_REBALANCES_SENSOR_NAME;
 import static org.apache.kafka.coordinator.group.metrics.MetricsTestUtils.assertGaugeValue;
 import static org.apache.kafka.coordinator.group.metrics.MetricsTestUtils.assertMetricsForTypeEqual;
@@ -57,6 +60,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class GroupCoordinatorMetricsTest {
 
     @Test
+    @SuppressWarnings("checkstyle:MethodLength")
     public void testMetricNames() {
         MetricsRegistry registry = new MetricsRegistry();
         Metrics metrics = new Metrics();
@@ -72,6 +76,11 @@ public class GroupCoordinatorMetricsTest {
             metrics.metricName("group-completed-rebalance-count", GroupCoordinatorMetrics.METRICS_GROUP),
             metrics.metricName("consumer-group-rebalance-rate", GroupCoordinatorMetrics.METRICS_GROUP),
             metrics.metricName("consumer-group-rebalance-count", GroupCoordinatorMetrics.METRICS_GROUP),
+            metrics.metricName("consumer-group-assignment-build-time-ms-max", GroupCoordinatorMetrics.METRICS_GROUP),
+            metrics.metricName("consumer-group-assignment-build-time-ms-p50", GroupCoordinatorMetrics.METRICS_GROUP),
+            metrics.metricName("consumer-group-assignment-build-time-ms-p95", GroupCoordinatorMetrics.METRICS_GROUP),
+            metrics.metricName("consumer-group-assignment-build-time-ms-p99", GroupCoordinatorMetrics.METRICS_GROUP),
+            metrics.metricName("consumer-group-assignment-build-time-ms-p999", GroupCoordinatorMetrics.METRICS_GROUP),
             metrics.metricName(
                 GroupCoordinatorMetrics.OFFSET_COUNT_METRIC_NAME,
                 GroupCoordinatorMetrics.METRICS_GROUP),
@@ -129,6 +138,11 @@ public class GroupCoordinatorMetricsTest {
                 Map.of("protocol", Group.GroupType.SHARE.toString())),
             metrics.metricName("share-group-rebalance-rate", GroupCoordinatorMetrics.METRICS_GROUP),
             metrics.metricName("share-group-rebalance-count", GroupCoordinatorMetrics.METRICS_GROUP),
+            metrics.metricName("share-group-assignment-build-time-ms-max", GroupCoordinatorMetrics.METRICS_GROUP),
+            metrics.metricName("share-group-assignment-build-time-ms-p50", GroupCoordinatorMetrics.METRICS_GROUP),
+            metrics.metricName("share-group-assignment-build-time-ms-p95", GroupCoordinatorMetrics.METRICS_GROUP),
+            metrics.metricName("share-group-assignment-build-time-ms-p99", GroupCoordinatorMetrics.METRICS_GROUP),
+            metrics.metricName("share-group-assignment-build-time-ms-p999", GroupCoordinatorMetrics.METRICS_GROUP),
             metrics.metricName(
                 "share-group-count",
                 GroupCoordinatorMetrics.METRICS_GROUP,
@@ -150,6 +164,11 @@ public class GroupCoordinatorMetricsTest {
                 Map.of("protocol", Group.GroupType.STREAMS.toString())),
             metrics.metricName("streams-group-rebalance-rate", GroupCoordinatorMetrics.METRICS_GROUP),
             metrics.metricName("streams-group-rebalance-count", GroupCoordinatorMetrics.METRICS_GROUP),
+            metrics.metricName("streams-group-assignment-build-time-ms-max", GroupCoordinatorMetrics.METRICS_GROUP),
+            metrics.metricName("streams-group-assignment-build-time-ms-p50", GroupCoordinatorMetrics.METRICS_GROUP),
+            metrics.metricName("streams-group-assignment-build-time-ms-p95", GroupCoordinatorMetrics.METRICS_GROUP),
+            metrics.metricName("streams-group-assignment-build-time-ms-p99", GroupCoordinatorMetrics.METRICS_GROUP),
+            metrics.metricName("streams-group-assignment-build-time-ms-p999", GroupCoordinatorMetrics.METRICS_GROUP),
             metrics.metricName("streams-group-topology-description-cleanup-cycle-rate", GroupCoordinatorMetrics.METRICS_GROUP),
             metrics.metricName("streams-group-topology-description-cleanup-cycle-count", GroupCoordinatorMetrics.METRICS_GROUP),
             metrics.metricName("streams-group-topology-description-cleanup-eligible-rate", GroupCoordinatorMetrics.METRICS_GROUP),
@@ -390,6 +409,9 @@ public class GroupCoordinatorMetricsTest {
         assertMetricValue(metrics, metrics.metricName("consumer-group-rebalance-rate", GroupCoordinatorMetrics.METRICS_GROUP), 5.0 / 3.0);
         assertMetricValue(metrics, metrics.metricName("consumer-group-rebalance-count", GroupCoordinatorMetrics.METRICS_GROUP), 50);
 
+        shard.record(CONSUMER_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME, 50);
+        assertMetricValue(metrics, metrics.metricName("consumer-group-assignment-build-time-ms-max", GroupCoordinatorMetrics.METRICS_GROUP), 50);
+
         shard.record(SHARE_GROUP_REBALANCES_SENSOR_NAME, 50);
         assertMetricValue(metrics, metrics.metricName(
             "share-group-rebalance-rate",
@@ -402,6 +424,9 @@ public class GroupCoordinatorMetricsTest {
             "The total number of share group rebalances"
         ), 50);
 
+        shard.record(SHARE_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME, 50);
+        assertMetricValue(metrics, metrics.metricName("share-group-assignment-build-time-ms-max", GroupCoordinatorMetrics.METRICS_GROUP), 50);
+
         shard.record(STREAMS_GROUP_REBALANCES_SENSOR_NAME, 50);
         assertMetricValue(metrics, metrics.metricName(
             "streams-group-rebalance-rate",
@@ -413,6 +438,9 @@ public class GroupCoordinatorMetricsTest {
             GroupCoordinatorMetrics.METRICS_GROUP,
             "The total number of streams group rebalances"
         ), 50);
+
+        shard.record(STREAMS_GROUP_ASSIGNMENT_BUILD_SENSOR_NAME, 50);
+        assertMetricValue(metrics, metrics.metricName("streams-group-assignment-build-time-ms-max", GroupCoordinatorMetrics.METRICS_GROUP), 50);
     }
 
     @Test
