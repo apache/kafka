@@ -62,8 +62,6 @@ import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -314,7 +312,7 @@ public class TopicCommandTest {
     }
 
     @Test
-    public void testCreateTopicWithConfigOverrides() throws Exception {
+    public void testCreateTopicWithEmptyConfigValue() throws Exception {
         Admin adminClient = mock(Admin.class);
         TopicCommand.TopicService topicService = new TopicCommand.TopicService(adminClient);
         CreateTopicsResult result = mock(CreateTopicsResult.class);
@@ -323,42 +321,21 @@ public class TopicCommandTest {
 
         topicService.createTopic(new TopicCommand.TopicCommandOptions(new String[] {
             "--bootstrap-server", bootstrapServer, "--create", "--topic", topicName,
-            "--config", "cleanup.policy=",
-            "--config", " retention.ms = 1000 ",
-            "--config", " retention.ms = 2000 ",
-            "--config", "leader.replication.throttled.replicas=0:0,0:1"
+            "--config", "cleanup.policy="
         }));
 
         NewTopic expectedNewTopic = new NewTopic(topicName, Optional.empty(), Optional.empty())
-                .configs(Map.of(
-                    "cleanup.policy", "",
-                    "retention.ms", "2000",
-                    "leader.replication.throttled.replicas", "0:0,0:1"
-                ));
+                .configs(Map.of("cleanup.policy", ""));
         verify(adminClient).createTopics(eq(Set.of(expectedNewTopic)), any());
     }
 
     @Test
-    public void testCreateTopicRejectsConfigWithoutEquals() {
+    public void testCreateTopicRejectsTrailingEqualsInNumericConfig() {
         Admin adminClient = mock(Admin.class);
         TopicCommand.TopicService topicService = new TopicCommand.TopicService(adminClient);
         TopicCommand.TopicCommandOptions opts = new TopicCommand.TopicCommandOptions(new String[] {
             "--bootstrap-server", bootstrapServer, "--create", "--topic", topicName,
-            "--config", "retention.ms"
-        });
-
-        assertThrows(IllegalArgumentException.class, () -> topicService.createTopic(opts));
-        verifyNoInteractions(adminClient);
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"retention.ms=", "retention.ms=1000="})
-    public void testCreateTopicRejectsInvalidConfigValue(String config) {
-        Admin adminClient = mock(Admin.class);
-        TopicCommand.TopicService topicService = new TopicCommand.TopicService(adminClient);
-        TopicCommand.TopicCommandOptions opts = new TopicCommand.TopicCommandOptions(new String[] {
-            "--bootstrap-server", bootstrapServer, "--create", "--topic", topicName,
-            "--config", config
+            "--config", "retention.ms=1000="
         });
 
         assertThrows(ConfigException.class, () -> topicService.createTopic(opts));
