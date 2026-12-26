@@ -26,6 +26,7 @@ import org.apache.kafka.common.errors.AuthorizerNotReadyException;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.resource.PatternType;
 import org.apache.kafka.common.resource.ResourcePattern;
+import org.apache.kafka.common.resource.ResourceType;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.common.utils.internals.SecurityUtils;
@@ -38,7 +39,10 @@ import org.apache.kafka.server.authorizer.internals.HostPatterns;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.NavigableSet;
 import java.util.Set;
 
@@ -73,6 +77,23 @@ public class StandardAuthorizerData {
     public static final String WILDCARD_PRINCIPAL = "User:*";
     public static final KafkaPrincipal WILDCARD_KAFKA_PRINCIPAL = new KafkaPrincipal(KafkaPrincipal.USER_TYPE, "*");
 
+    private static final StandardAcl[] WILDCARD_EXEMPLARS;
+
+    static {
+        ResourceType[] resourceTypes = ResourceType.values();
+        WILDCARD_EXEMPLARS = new StandardAcl[resourceTypes.length];
+        for (ResourceType resourceType : resourceTypes) {
+            WILDCARD_EXEMPLARS[resourceType.ordinal()] = new StandardAcl(
+                resourceType,
+                WILDCARD,
+                LITERAL,
+                "",
+                "",
+                AclOperation.UNKNOWN,
+                AclPermissionType.UNKNOWN);
+        }
+    }
+
     /**
      * The logger to use.
      */
@@ -97,6 +118,7 @@ public class StandardAuthorizerData {
      * A statically configured set of users that are authorized to do anything.
      */
     private final Set<String> superUsers;
+    private final Set<KafkaPrincipal> superUserPrincipals;
 
     /**
      * The result to return if no ACLs match.
@@ -125,10 +147,31 @@ public class StandardAuthorizerData {
             new AclCache());
     }
 
+    private static Set<KafkaPrincipal> parseSuperUserPrincipals(Set<String> superUsers) {
+        if (superUsers.isEmpty()) {
+            return Set.of();
+        }
+        Set<KafkaPrincipal> principals = new HashSet<>(superUsers.size());
+        for (String superUser : superUsers) {
+            principals.add(SecurityUtils.parseKafkaPrincipal(superUser));
+        }
+        return Set.copyOf(principals);
+    }
+
     private StandardAuthorizerData(Logger log,
                                    AclMutator aclMutator,
                                    boolean loadingComplete,
                                    Set<String> superUsers,
+                                   AuthorizationResult defaultResult,
+                                   AclCache aclCache) {
+        this(log, aclMutator, loadingComplete, superUsers, parseSuperUserPrincipals(superUsers), defaultResult, aclCache);
+    }
+
+    private StandardAuthorizerData(Logger log,
+                                   AclMutator aclMutator,
+                                   boolean loadingComplete,
+                                   Set<String> superUsers,
+                                   Set<KafkaPrincipal> superUserPrincipals,
                                    AuthorizationResult defaultResult,
                                    AclCache aclCache) {
         this.log = log;
@@ -136,6 +179,7 @@ public class StandardAuthorizerData {
         this.aclMutator = aclMutator;
         this.loadingComplete = loadingComplete;
         this.superUsers = superUsers;
+        this.superUserPrincipals = superUserPrincipals;
         this.noAclRule = new DefaultRule(defaultResult);
         this.aclCache = aclCache;
     }
@@ -146,6 +190,7 @@ public class StandardAuthorizerData {
             newAclMutator,
             loadingComplete,
             superUsers,
+            superUserPrincipals,
             noAclRule.result,
             aclCache);
     }
@@ -155,6 +200,7 @@ public class StandardAuthorizerData {
             aclMutator,
             newLoadingComplete,
             superUsers,
+            superUserPrincipals,
             noAclRule.result,
             aclCache);
     }
@@ -177,6 +223,7 @@ public class StandardAuthorizerData {
             aclMutator,
             loadingComplete,
             superUsers,
+            superUserPrincipals,
             noAclRule.result,
             aclCache);
         log.info("Initialized with {} acl(s).", aclCache.count());
@@ -236,19 +283,60 @@ public class StandardAuthorizerData {
         final MatchingRule rule;
 
         // Superusers are authorized to do anything.
-        if (superUsers.contains(principal.toString())) {
+        if (isSuperUser(principal)) {
             rule = SuperUserRule.INSTANCE;
         } else if (!loadingComplete) {
             throw new AuthorizerNotReadyException();
         } else {
             rule = findAclRule(
-                matchingPrincipals(requestContext),
+                aclCache,
+                principal,
                 HostPatterns.canonicalize(requestContext.clientAddress()),
                 action
             );
         }
         logAuditMessage(principal, requestContext, action, rule);
         return rule.result();
+    }
+
+    List<AuthorizationResult> authorize(
+        AuthorizableRequestContext requestContext,
+        List<Action> actions
+    ) {
+        int size = actions.size();
+        if (size == 0) {
+            return List.of();
+        }
+        List<AuthorizationResult> results = new ArrayList<>(size);
+        KafkaPrincipal principal = baseKafkaPrincipal(requestContext);
+        boolean isSuperUser = isSuperUser(principal);
+        String host = null;
+        AclCache aclCacheSnapshot = null;
+        for (int i = 0; i < size; i++) {
+            Action action = actions.get(i);
+            if (action.resourcePattern().patternType() != LITERAL) {
+                throw new IllegalArgumentException("Only literal resources are supported. Got: " + action.resourcePattern().patternType());
+            }
+            final MatchingRule rule;
+            if (isSuperUser) {
+                rule = SuperUserRule.INSTANCE;
+            } else if (!loadingComplete) {
+                throw new AuthorizerNotReadyException();
+            } else {
+                if (host == null) {
+                    host = HostPatterns.canonicalize(requestContext.clientAddress());
+                    aclCacheSnapshot = aclCache;
+                }
+                rule = findAclRule(aclCacheSnapshot, principal, host, action);
+            }
+            logAuditMessage(principal, requestContext, action, rule);
+            results.add(rule.result());
+        }
+        return results;
+    }
+
+    private boolean isSuperUser(KafkaPrincipal principal) {
+        return !superUserPrincipals.isEmpty() && superUserPrincipals.contains(principal);
     }
 
     private String buildAuditMessage(
@@ -310,7 +398,8 @@ public class StandardAuthorizerData {
     }
 
     private MatchingRule findAclRule(
-        Set<KafkaPrincipal> matchingPrincipals,
+        AclCache aclCacheSnapshot,
+        KafkaPrincipal principal,
         String host,
         Action action
     ) {
@@ -344,8 +433,7 @@ public class StandardAuthorizerData {
             "",
             AclOperation.UNKNOWN,
             AclPermissionType.UNKNOWN);
-        AclCache aclCacheSnapshot = aclCache;
-        checkSection(aclCacheSnapshot, action, exemplar, matchingPrincipals, host, matchingRuleBuilder);
+        checkSection(aclCacheSnapshot, action, exemplar, principal, host, matchingRuleBuilder);
         if (matchingRuleBuilder.foundDeny()) {
             return matchingRuleBuilder.build();
         }
@@ -353,7 +441,9 @@ public class StandardAuthorizerData {
         // In addition to ACLs for this specific resource name, there can also be wildcard
         // ACLs that match any resource name. These are stored as type = LITERAL,
         // name = "*". We search these next.
-        checkWildcardSection(aclCacheSnapshot, action, matchingPrincipals, host, matchingRuleBuilder);
+        if (aclCacheSnapshot.hasWildcardAcls(action.resourcePattern().resourceType())) {
+            checkWildcardSection(aclCacheSnapshot, action, principal, host, matchingRuleBuilder);
+        }
         return matchingRuleBuilder.build();
     }
 
@@ -374,16 +464,17 @@ public class StandardAuthorizerData {
     private void checkSection(
             AclCache aclCacheSnapshot, Action action,
             StandardAcl exemplar,
-            Set<KafkaPrincipal> matchingPrincipals,
+            KafkaPrincipal principal,
             String host,
             MatchingRuleBuilder matchingRuleBuilder
     ) {
+        ResourceType resourceType = action.resourcePattern().resourceType();
         String resourceName = action.resourcePattern().name();
         NavigableSet<StandardAcl> tailSet = aclCacheSnapshot.aclsByResource().tailSet(exemplar, true);
         Iterator<StandardAcl> iterator = tailSet.iterator();
         while (iterator.hasNext()) {
             StandardAcl acl = iterator.next();
-            if (!acl.resourceType().equals(action.resourcePattern().resourceType())) {
+            if (!acl.resourceType().equals(resourceType)) {
                 // We've stepped outside the section for the resource type we care about and
                 // should stop scanning.
                 break;
@@ -414,7 +505,7 @@ public class StandardAuthorizerData {
                 continue;
             }
             matchingRuleBuilder.hasResourceAcls = true;
-            AuthorizationResult result = findResult(action, matchingPrincipals, host, acl);
+            AuthorizationResult result = findResult(action, principal, host, acl);
             if (ALLOWED == result) {
                 matchingRuleBuilder.allowAcl = acl;
             } else if (DENIED == result) {
@@ -426,26 +517,20 @@ public class StandardAuthorizerData {
 
     private void checkWildcardSection(
             AclCache aclCacheSnapshot, Action action,
-            Set<KafkaPrincipal> matchingPrincipals,
+            KafkaPrincipal principal,
             String host,
             MatchingRuleBuilder matchingRuleBuilder
     ) {
-        StandardAcl exemplar = new StandardAcl(
-            action.resourcePattern().resourceType(),
-            WILDCARD,
-            LITERAL,
-            "",
-            "",
-            AclOperation.UNKNOWN,
-            AclPermissionType.UNKNOWN);
+        ResourceType resourceType = action.resourcePattern().resourceType();
+        StandardAcl exemplar = WILDCARD_EXEMPLARS[resourceType.ordinal()];
         for (StandardAcl acl : aclCacheSnapshot.aclsByResource().tailSet(exemplar, true)) {
-            if (!acl.resourceType().equals(action.resourcePattern().resourceType())
+            if (!acl.resourceType().equals(resourceType)
                     || !acl.resourceName().equals(WILDCARD)
                     || acl.patternType() != LITERAL) {
                 break;
             }
             matchingRuleBuilder.hasResourceAcls = true;
-            AuthorizationResult result = findResult(action, matchingPrincipals, host, acl);
+            AuthorizationResult result = findResult(action, principal, host, acl);
             if (ALLOWED == result) {
                 matchingRuleBuilder.allowAcl = acl;
             } else if (DENIED == result) {
@@ -472,7 +557,7 @@ public class StandardAuthorizerData {
                                           StandardAcl acl) {
         return findResult(
             action,
-            matchingPrincipals(requestContext),
+            baseKafkaPrincipal(requestContext),
             HostPatterns.canonicalize(requestContext.clientAddress()),
             acl
         );
@@ -485,12 +570,21 @@ public class StandardAuthorizerData {
             : new KafkaPrincipal(sessionPrincipal.getPrincipalType(), sessionPrincipal.getName());
     }
 
-    static Set<KafkaPrincipal> matchingPrincipals(AuthorizableRequestContext context) {
-        KafkaPrincipal sessionPrincipal = context.principal();
-        KafkaPrincipal basePrincipal = sessionPrincipal.getClass().equals(KafkaPrincipal.class)
-            ? sessionPrincipal
-            : new KafkaPrincipal(sessionPrincipal.getPrincipalType(), sessionPrincipal.getName());
-        return Set.of(basePrincipal, WILDCARD_KAFKA_PRINCIPAL);
+    static boolean matchesPrincipal(String aclPrincipal, KafkaPrincipal principal) {
+        if (aclPrincipal.equals(WILDCARD_PRINCIPAL)) {
+            return true;
+        }
+        int colonIndex = aclPrincipal.indexOf(':');
+        if (colonIndex == -1) {
+            throw new IllegalStateException("Could not parse principal from `" + aclPrincipal + "` " +
+                "(no colon is present separating the principal type from the principal name)");
+        }
+        String principalType = principal.getPrincipalType();
+        String principalName = principal.getName();
+        return colonIndex == principalType.length()
+            && aclPrincipal.length() == colonIndex + 1 + principalName.length()
+            && aclPrincipal.regionMatches(0, principalType, 0, colonIndex)
+            && aclPrincipal.regionMatches(colonIndex + 1, principalName, 0, principalName.length());
     }
 
     /**
@@ -498,19 +592,18 @@ public class StandardAuthorizerData {
      * context should be. Note that this function assumes that the resource name matches;
      * the resource name is not checked here.
      *
-     * @param action             The input action.
-     * @param matchingPrincipals The set of input matching principals
-     * @param host               The input host.
-     * @param acl                The input ACL.
-     * @return                   null if the ACL does not match. The authorization result
-     *                           otherwise.
+     * @param action    The input action.
+     * @param principal The base KafkaPrincipal of the request.
+     * @param host      The canonicalized client host.
+     * @param acl       The input ACL.
+     * @return          null if the ACL does not match. The authorization result otherwise.
      */
     static AuthorizationResult findResult(Action action,
-                                          Set<KafkaPrincipal> matchingPrincipals,
+                                          KafkaPrincipal principal,
                                           String host,
                                           StandardAcl acl) {
         // Check if the principal matches. If it doesn't, return no result (null).
-        if (!matchingPrincipals.contains(acl.kafkaPrincipal())) {
+        if (!matchesPrincipal(acl.principal(), principal)) {
             return null;
         }
         // Check if the host matches. If it doesn't, return no result (null).

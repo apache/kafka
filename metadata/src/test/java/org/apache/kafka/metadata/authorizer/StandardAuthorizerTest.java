@@ -1096,4 +1096,65 @@ public class StandardAuthorizerTest {
             authorizer.authorizeByResourceType(bobOutOfRange, WRITE, TOPIC),
             "Client outside CIDR range should be denied by authorizeByResourceType");
     }
+
+    @Test
+    public void testMatchesPrincipalEdgeCases() {
+        KafkaPrincipal alice = new KafkaPrincipal(KafkaPrincipal.USER_TYPE, "alice");
+        assertTrue(StandardAuthorizerData.matchesPrincipal("User:alice", alice));
+        assertTrue(StandardAuthorizerData.matchesPrincipal("User:*", alice));
+        assertFalse(StandardAuthorizerData.matchesPrincipal("User:alic", alice));
+        assertFalse(StandardAuthorizerData.matchesPrincipal("User:alice2", alice));
+        assertFalse(StandardAuthorizerData.matchesPrincipal("Group:alice", alice));
+
+        KafkaPrincipal colonInName = new KafkaPrincipal(KafkaPrincipal.USER_TYPE, "cn=a:b");
+        assertTrue(StandardAuthorizerData.matchesPrincipal("User:cn=a:b", colonInName));
+        assertFalse(StandardAuthorizerData.matchesPrincipal("User:cn=a", colonInName));
+
+        KafkaPrincipal colonInType = new KafkaPrincipal("a:b", "c");
+        assertFalse(StandardAuthorizerData.matchesPrincipal("a:b:c", colonInType));
+
+        assertThrows(IllegalStateException.class,
+            () -> StandardAuthorizerData.matchesPrincipal("malformedPrincipal", alice));
+    }
+
+    @Test
+    public void testWildcardAclAddAndRemoveTracking() throws Exception {
+        StandardAuthorizer authorizer = createAndInitializeStandardAuthorizer();
+        Uuid wildcardId = Uuid.randomUuid();
+        authorizer.addAcl(wildcardId, new StandardAcl(TOPIC, "*", LITERAL, "User:alice", "*", READ, ALLOW));
+
+        List<Action> actions = List.of(
+            newAction(READ, TOPIC, "topic-a"),
+            newAction(READ, TOPIC, "topic-b")
+        );
+        assertEquals(List.of(ALLOWED, ALLOWED), authorizer.authorize(newRequestContext("alice"), actions));
+        assertEquals(List.of(DENIED, DENIED), authorizer.authorize(newRequestContext("bob"), actions));
+
+        authorizer.removeAcl(wildcardId);
+        assertEquals(List.of(DENIED, DENIED), authorizer.authorize(newRequestContext("alice"), actions));
+    }
+
+    @Test
+    public void testBatchAuthorizeEmptyAndSuperUserSubclass() throws Exception {
+        StandardAuthorizer authorizer = new StandardAuthorizer();
+        authorizer.withPluginMetrics(new PluginMetricsImpl(new Metrics(), Map.of()));
+        authorizer.configure(Map.of(
+            SUPER_USERS_CONFIG, "User:super1",
+            ALLOW_EVERYONE_IF_NO_ACL_IS_FOUND_CONFIG, "false"
+        ));
+        // Empty actions should succeed even before initial load completes.
+        assertEquals(List.of(), authorizer.authorize(newRequestContext("alice"), List.of()));
+
+        // Custom KafkaPrincipal subclass matching a configured superuser should be allowed.
+        KafkaPrincipal customSuper = new KafkaPrincipal(KafkaPrincipal.USER_TYPE, "super1") { };
+        AuthorizableRequestContext superCtx = new MockAuthorizableRequestContext.Builder()
+            .setPrincipal(customSuper)
+            .setClientAddress(InetAddress.getByName("127.0.0.1"))
+            .build();
+        List<Action> actions = List.of(
+            newAction(WRITE, TOPIC, "t1"),
+            newAction(READ, GROUP, "g1")
+        );
+        assertEquals(List.of(ALLOWED, ALLOWED), authorizer.authorize(superCtx, actions));
+    }
 }
