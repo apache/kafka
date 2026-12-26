@@ -96,6 +96,7 @@ import org.apache.kafka.coordinator.group.api.assignor.SubscriptionType;
 import org.apache.kafka.coordinator.group.api.streams.assignor.AssignmentConfigs;
 import org.apache.kafka.coordinator.group.api.streams.assignor.TaskAssignor;
 import org.apache.kafka.coordinator.group.api.streams.assignor.TaskAssignorException;
+import org.apache.kafka.coordinator.group.assignor.AdaptiveShareAssignor;
 import org.apache.kafka.coordinator.group.assignor.SimpleAssignor;
 import org.apache.kafka.coordinator.group.classic.ClassicGroup;
 import org.apache.kafka.coordinator.group.classic.ClassicGroupMember;
@@ -3173,6 +3174,9 @@ public class GroupMetadataManager {
             // A new assignment is needed if no assignment is pending and there are unassigned
             // initialized partitions.
             bumpGroupEpoch |= initializedAssignmentPending(group);
+            if (!bumpGroupEpoch) {
+                bumpGroupEpoch = adaptiveReassignmentDue(group, currentTimeMs);
+            }
         }
 
         Map<String, SubscriptionCount> subscribedTopicNamesMap = group.subscribedTopicNames();
@@ -3262,6 +3266,28 @@ public class GroupMetadataManager {
                 maybeCreateInitializeShareGroupStateRequest(groupId, groupEpoch, subscribedTopicNamesMap.keySet(), records)
             )
         );
+    }
+
+    /**
+     * Whether the adaptive share assignor wants to change how many members read each partition.
+     */
+    private boolean adaptiveReassignmentDue(ShareGroup group, long currentTimeMs) {
+        if (!(shareGroupAssignor instanceof AdaptiveShareAssignor adaptiveAssignor)) {
+            return false;
+        }
+        return adaptiveAssignor.reassignmentDue(
+            group.groupId(),
+            group.targetAssignment(),
+            () -> group.members().values().stream().allMatch(member -> member.memberEpoch() == group.assignmentEpoch()),
+            currentTimeMs
+        );
+    }
+
+    private ShareGroupPartitionAssignor shareGroupAssignor(String groupId) {
+        if (shareGroupAssignor instanceof AdaptiveShareAssignor adaptiveAssignor) {
+            return adaptiveAssignor.forGroup(groupId);
+        }
+        return shareGroupAssignor;
     }
 
     // Visibility for testing
@@ -4823,7 +4849,7 @@ public class GroupMetadataManager {
         Supplier<TargetAssignmentBuilder.TargetAssignmentResult> buildTargetAssignment = () -> {
             long assignorStartTimeMs = time.milliseconds();
             TargetAssignmentBuilder.TargetAssignmentResult assignmentResult =
-                new TargetAssignmentBuilder(groupEpoch, shareGroupAssignor)
+                new TargetAssignmentBuilder(groupEpoch, shareGroupAssignor(groupId))
                     .withTime(time)
                     .withMetadataImage(assignmentMetadataImage)
                     .withGroupSpec(groupSpec)

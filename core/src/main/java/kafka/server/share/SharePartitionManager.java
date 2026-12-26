@@ -633,6 +633,20 @@ public class SharePartitionManager implements AutoCloseable {
     }
 
     /**
+     * @return the topic-partitions of the group with a share partition cached on this broker.
+     */
+    public Set<TopicIdPartition> cachedTopicIdPartitions(String groupId) {
+        return partitionCache.topicIdPartitionsForGroup(groupId);
+    }
+
+    /**
+     * @return the cached share partition, or null when this broker has none for the group.
+     */
+    public SharePartition cachedSharePartition(String groupId, TopicIdPartition topicIdPartition) {
+        return partitionCache.get(new SharePartitionKey(groupId, topicIdPartition));
+    }
+
+    /**
      * The acknowledgeSessionUpdate method is used to update the request epoch and lastUsed time of the share session.
      * @param groupId The group id in the share fetch request.
      * @param memberId The member id in the share fetch request.
