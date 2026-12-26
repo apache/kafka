@@ -25,6 +25,7 @@ import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.config.ConfigResource.Type;
 import org.apache.kafka.common.config.TopicConfig;
 import org.apache.kafka.common.config.types.Password;
+import org.apache.kafka.common.internals.Topic;
 import org.apache.kafka.common.metadata.ClearElrRecord;
 import org.apache.kafka.common.metadata.ConfigRecord;
 import org.apache.kafka.common.protocol.Errors;
@@ -787,12 +788,16 @@ public class ConfigurationControlManager {
     }
 
     /**
-     * Check if this topic has "unclean.leader.election.enable" set to true.
+     * Check if this topic has "unclean.leader.election.enable" set to true. An internal topic only has it enabled
+     * when it is set on the topic itself, because an unclean leader election makes its coordinator lose state.
      *
      * @param topicName            The topic name for the config.
      * @return true if this topic has uncleanLeaderElection enabled
      */
     boolean uncleanLeaderElectionEnabledForTopic(String topicName) {
+        if (Topic.isInternal(topicName)) {
+            return Boolean.parseBoolean(currentTopicConfig(topicName).get(UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG));
+        }
         String uncleanLeaderElection = getTopicConfig(topicName, UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG).value();
         if (!uncleanLeaderElection.isEmpty()) {
             return Boolean.parseBoolean(uncleanLeaderElection);
@@ -800,9 +805,15 @@ public class ConfigurationControlManager {
         return false;
     }
 
-    Map<String, ConfigEntry> computeEffectiveTopicConfigs(Map<String, String> creationConfigs) {
-        return configSchema.resolveEffectiveTopicConfigs(staticConfig, clusterConfig(),
-            currentControllerConfig(), creationConfigs);
+    Map<String, ConfigEntry> computeEffectiveTopicConfigs(String topicName, Map<String, String> creationConfigs) {
+        Map<String, ConfigEntry> configs = new HashMap<>(configSchema.resolveEffectiveTopicConfigs(staticConfig,
+            clusterConfig(), currentControllerConfig(), creationConfigs));
+        // Only the topic config applies to an internal topic, see uncleanLeaderElectionEnabledForTopic
+        if (Topic.isInternal(topicName)) {
+            configs.put(UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG, configSchema.resolveEffectiveTopicConfig(
+                UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG, Map.of(), Map.of(), Map.of(), creationConfigs));
+        }
+        return configs;
     }
 
     Map<String, String> clusterConfig() {
