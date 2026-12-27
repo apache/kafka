@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.storage.internals.log;
 
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicIdPartition;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
@@ -1422,6 +1423,41 @@ public class RemoteIndexCacheTest {
             assertEquals(0, ttlCache.internalCache().estimatedSize(),
                     "Time-based eviction should remove all expired entries");
         }
+    }
+
+    @Test
+    public void testInitClosesOpenedIndexesWhenSanityCheckFails() throws IOException {
+        File cacheDir = cache.cacheDir();
+        OffsetIndex offsetIdx = createOffsetIndexForSegmentMetadata(rlsMetadata, cacheDir);
+        TimeIndex timeIdx = createTimeIndexForSegmentMetadata(rlsMetadata, cacheDir);
+        TransactionIndex txnIdx = createTxIndexForSegmentMetadata(rlsMetadata, cacheDir);
+        offsetIdx.close();
+        timeIdx.close();
+        txnIdx.close();
+
+        // Corrupt the time index so OffsetIndex is already opened when TimeIndex#sanityCheck fails
+        createCorruptedIndexFile(IndexType.TIMESTAMP, cacheDir);
+
+        assertThrows(CorruptIndexException.class,
+                () -> new RemoteIndexCache(defaultRemoteIndexCacheSizeBytes, rsm, logDir.toString()));
+
+        // Verify the previously opened offset index and corrupt time index were closed (not still mapped)
+        assertTrue(Files.deleteIfExists(offsetIdx.file().toPath()));
+        assertTrue(Files.deleteIfExists(timeIdx.file().toPath()));
+        assertTrue(Files.deleteIfExists(txnIdx.file().toPath()));
+    }
+
+    @Test
+    public void testCreateCacheEntryClosesOffsetIndexWhenTimeIndexFetchFails() throws IOException, RemoteStorageException {
+        when(rsm.fetchIndex(any(RemoteLogSegmentMetadata.class), eq(IndexType.TIMESTAMP)))
+                .thenThrow(new RemoteStorageException("Simulated timestamp index fetch failure"));
+
+        assertThrows(KafkaException.class, () -> cache.getIndexEntry(rlsMetadata));
+
+        Path offsetIndexPath = new File(cache.cacheDir(), remoteOffsetIndexFileName(rlsMetadata)).toPath();
+        assertTrue(Files.exists(offsetIndexPath));
+        // If offsetIndex was not closed on failure, deleting it fails on platforms with strict file locking (e.g. Windows)
+        assertTrue(Files.deleteIfExists(offsetIndexPath));
     }
 
     static class FakeTicker implements com.github.benmanes.caffeine.cache.Ticker {
