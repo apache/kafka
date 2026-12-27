@@ -239,6 +239,11 @@ public class RaftClusterInvocationContext implements TestTemplateInvocationConte
         }
 
         @Override
+        public CompletableFuture<Void> restart(Map<Integer, Map<String, Object>> perServerConfigOverrides) {
+            return clusterTestKit.restart(perServerConfigOverrides);
+        }
+
+        @Override
         public void shutdownBroker(int brokerId) {
             findBrokerOrThrow(brokerId).shutdown();
         }

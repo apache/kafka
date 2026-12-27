@@ -300,6 +300,34 @@ public class KafkaClusterTestKitTest {
     }
 
     @Test
+    public void testRestartFailure() throws Exception {
+        try (var cluster = new KafkaClusterTestKit.Builder(
+            new TestKitNodes.Builder()
+                .setNumBrokerNodes(1)
+                .setNumControllerNodes(1)
+                .build()).build()) {
+            cluster.format();
+            cluster.startup();
+            cluster.fatalFaultHandler().setIgnore(true);
+
+            var restart = cluster.restart(Map.of(-1, Map.of("authorizer.class.name", BadAuthorizer.class.getName())));
+            var exception = assertThrows(ExecutionException.class, () -> restart.get(30, TimeUnit.SECONDS));
+            assertEquals("test authorizer exception", exception.getCause().getMessage());
+        }
+    }
+
+    @Test
+    public void testRestartWithUnknownServerId() throws Exception {
+        try (var cluster = new KafkaClusterTestKit.Builder(
+            new TestKitNodes.Builder()
+                .setNumBrokerNodes(1)
+                .setNumControllerNodes(1)
+                .build()).build()) {
+            assertThrows(IllegalArgumentException.class, () -> cluster.restart(Map.of(100, Map.of())));
+        }
+    }
+
+    @Test
     public void testRestartBrokerFailure() throws Exception {
         try (KafkaClusterTestKit cluster = new KafkaClusterTestKit.Builder(
             new TestKitNodes.Builder()

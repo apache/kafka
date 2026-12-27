@@ -101,9 +101,8 @@ class GroupCoordinatorIntegrationTest(cluster: ClusterInstance) {
     // Force a compaction.
     rollAndCompactConsumerOffsets()
 
-    // Restart the broker to reload the group coordinator.
-    cluster.shutdownBroker(0)
-    cluster.startBroker(0)
+    // Restart the cluster to reload the group coordinator.
+    cluster.restart().get()
 
     // Verify the state of the groups to ensure that the group coordinator
     // was correctly loaded. If replaying any of the records fails, the
@@ -157,9 +156,8 @@ class GroupCoordinatorIntegrationTest(cluster: ClusterInstance) {
     // Force a compaction.
     rollAndCompactConsumerOffsets()
 
-    // Restart the broker to reload the group coordinator.
-    cluster.shutdownBroker(0)
-    cluster.startBroker(0)
+    // Restart the cluster to reload the group coordinator.
+    cluster.restart().get()
 
     // Verify the state of the groups to ensure that the group coordinator
     // was correctly loaded. If replaying any of the records fails, the
@@ -210,9 +208,8 @@ class GroupCoordinatorIntegrationTest(cluster: ClusterInstance) {
     // Force a compaction.
     rollAndCompactConsumerOffsets()
 
-    // Restart the broker to reload the group coordinator.
-    cluster.shutdownBroker(0)
-    cluster.startBroker(0)
+    // Restart the cluster to reload the group coordinator.
+    cluster.restart().get()
 
     // Verify the state of the groups to ensure that the group coordinator
     // was correctly loaded. If replaying any of the records fails, the
@@ -251,9 +248,8 @@ class GroupCoordinatorIntegrationTest(cluster: ClusterInstance) {
     // Force a compaction.
     rollAndCompactConsumerOffsets()
 
-    // Restart the broker to reload the group coordinator.
-    cluster.shutdownBroker(0)
-    cluster.startBroker(0)
+    // Restart the cluster to reload the group coordinator.
+    cluster.restart().get()
 
     // Verify the state of the groups to ensure that the group coordinator
     // was correctly loaded. If replaying any of the records fails, the
@@ -296,9 +292,8 @@ class GroupCoordinatorIntegrationTest(cluster: ClusterInstance) {
     // Force a compaction.
     rollAndCompactConsumerOffsets()
 
-    // Restart the broker to reload the group coordinator.
-    cluster.shutdownBroker(0)
-    cluster.startBroker(0)
+    // Restart the cluster to reload the group coordinator.
+    cluster.restart().get()
 
     // Verify the state of the groups to ensure that the group coordinator
     // was correctly loaded. If replaying any of the records fails, the
@@ -345,9 +340,8 @@ class GroupCoordinatorIntegrationTest(cluster: ClusterInstance) {
     // Force a compaction.
     rollAndCompactConsumerOffsets()
 
-    // Restart the broker to reload the group coordinator.
-    cluster.shutdownBroker(0)
-    cluster.startBroker(0)
+    // Restart the cluster to reload the group coordinator.
+    cluster.restart().get()
 
     // Verify the state of the groups to ensure that the group coordinator
     // was correctly loaded. If replaying any of the records fails, the
@@ -440,9 +434,8 @@ class GroupCoordinatorIntegrationTest(cluster: ClusterInstance) {
     // Force a compaction.
     rollAndCompactConsumerOffsets()
 
-    // Restart the broker to reload the group coordinator.
-    cluster.shutdownBroker(0)
-    cluster.startBroker(0)
+    // Restart the cluster to reload the group coordinator.
+    cluster.restart().get()
 
     // Verify the state of the groups to ensure that the group coordinator
     // was correctly loaded. If replaying any of the records fails, the
@@ -504,9 +497,8 @@ class GroupCoordinatorIntegrationTest(cluster: ClusterInstance) {
     writeOneOffsetCommit()
     rollAndCompactConsumerOffsets()
 
-    // Restart the broker to reload the group coordinator.
-    cluster.shutdownBroker(0)
-    cluster.startBroker(0)
+    // Restart the cluster to reload the group coordinator.
+    cluster.restart().get()
 
     // Verify the state of the groups to ensure that the group coordinator
     // was correctly loaded. Without the fix for KAFKA-20254, the offset
@@ -563,9 +555,8 @@ class GroupCoordinatorIntegrationTest(cluster: ClusterInstance) {
     // commit records always survive compaction.
     rollAndCompactConsumerOffsets()
 
-    // Restart the broker to reload the group coordinator.
-    cluster.shutdownBroker(0)
-    cluster.startBroker(0)
+    // Restart the cluster to reload the group coordinator.
+    cluster.restart().get()
 
     // Verify the state of the groups to ensure that the group coordinator
     // was correctly loaded. Without the fix for KAFKA-20254, the offset
@@ -613,9 +604,8 @@ class GroupCoordinatorIntegrationTest(cluster: ClusterInstance) {
     // Force a compaction.
     rollAndCompactConsumerOffsets()
 
-    // Restart the broker to reload the group coordinator.
-    cluster.shutdownBroker(0)
-    cluster.startBroker(0)
+    // Restart the cluster to reload the group coordinator.
+    cluster.restart().get()
 
     // Verify the state of the groups to ensure that the group coordinator
     // was correctly loaded. If replaying any of the records fails, the
@@ -672,9 +662,8 @@ class GroupCoordinatorIntegrationTest(cluster: ClusterInstance) {
     writeOneOffsetCommit()
     rollAndCompactConsumerOffsets()
 
-    // Restart the broker to reload the group coordinator.
-    cluster.shutdownBroker(0)
-    cluster.startBroker(0)
+    // Restart the cluster to reload the group coordinator.
+    cluster.restart().get()
 
     // Verify the state of the groups to ensure that the group coordinator
     // was correctly loaded. Without the fix for KAFKA-20254, the offset
@@ -726,9 +715,8 @@ class GroupCoordinatorIntegrationTest(cluster: ClusterInstance) {
     // commit records always survive compaction.
     rollAndCompactConsumerOffsets()
 
-    // Restart the broker to reload the group coordinator.
-    cluster.shutdownBroker(0)
-    cluster.startBroker(0)
+    // Restart the cluster to reload the group coordinator.
+    cluster.restart().get()
 
     // Verify the state of the groups to ensure that the group coordinator
     // was correctly loaded. Without the fix for KAFKA-20254, the offset

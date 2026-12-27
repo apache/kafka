@@ -49,6 +49,7 @@ import org.apache.kafka.raft.KRaftConfigs;
 import org.apache.kafka.raft.MetadataLogConfig;
 import org.apache.kafka.raft.QuorumConfig;
 import org.apache.kafka.server.KafkaRaftManager;
+import org.apache.kafka.server.ServerSocketFactory;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
 import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.server.config.ServerConfigs;
@@ -327,13 +328,9 @@ public class KafkaClusterTestKit implements AutoCloseable {
                 for (TestKitNode node : nodes.controllerNodes().values()) {
                     setupNodeDirectories(baseDirectory, node.metadataDirectory(), List.of());
                     KafkaConfig config = createNodeConfig(node, sslConfig);
-                    SharedServer sharedServer = new SharedServer(
+                    SharedServer sharedServer = createSharedServer(
                         config,
                         node.initialMetaPropertiesEnsemble(),
-                        Time.SYSTEM,
-                        new Metrics(),
-                        CompletableFuture.completedFuture(QuorumConfig.parseVoterConnections(config.quorumConfig().voters())),
-                        QuorumConfig.parseBootstrapServers(config.quorumConfig().bootstrapServers()),
                         faultHandlerFactory,
                         socketFactoryManager.getOrCreateSocketFactory(node.id())
                     );
@@ -355,13 +352,9 @@ public class KafkaClusterTestKit implements AutoCloseable {
                     SharedServer sharedServer = jointServers.get(node.id());
                     if (sharedServer == null) {
                         KafkaConfig config = createNodeConfig(node, sslConfig);
-                        sharedServer = new SharedServer(
+                        sharedServer = createSharedServer(
                             config,
                             node.initialMetaPropertiesEnsemble(),
-                            Time.SYSTEM,
-                            new Metrics(),
-                            CompletableFuture.completedFuture(QuorumConfig.parseVoterConnections(config.quorumConfig().voters())),
-                            QuorumConfig.parseBootstrapServers(config.quorumConfig().bootstrapServers()),
                             faultHandlerFactory,
                             socketFactoryManager.getOrCreateSocketFactory(node.id())
                         );
@@ -464,7 +457,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
         int numOfExecutorThreads = (nodes.brokerNodes().size() + nodes.controllerNodes().size()) * 2;
         this.executorService = Executors.newFixedThreadPool(numOfExecutorThreads, threadFactory);
         this.nodes = nodes;
-        this.controllers = controllers;
+        this.controllers = new ConcurrentHashMap<>(controllers);
         this.brokers = new ConcurrentHashMap<>(brokers);
         this.faultHandlerFactory = faultHandlerFactory;
         this.socketFactoryManager = socketFactoryManager;
@@ -473,6 +466,35 @@ public class KafkaClusterTestKit implements AutoCloseable {
         this.cleanup = cleanup;
         this.standalone = standalone;
         this.initialVoterSet = initialVoterSet;
+    }
+
+    private static SharedServer createSharedServer(
+        KafkaConfig config,
+        MetaPropertiesEnsemble metaPropsEnsemble,
+        FaultHandlerFactory faultHandlerFactory,
+        ServerSocketFactory socketFactory
+    ) {
+        return new SharedServer(
+            config,
+            metaPropsEnsemble,
+            Time.SYSTEM,
+            new Metrics(),
+            CompletableFuture.completedFuture(QuorumConfig.parseVoterConnections(config.quorumConfig().voters())),
+            QuorumConfig.parseBootstrapServers(config.quorumConfig().bootstrapServers()),
+            faultHandlerFactory,
+            socketFactory
+        );
+    }
+
+    private SharedServer recreateSharedServer(SharedServer previous, Map<String, Object> propOverrides) {
+        var staticProps = new HashMap<Object, Object>(previous.brokerConfig().props());
+        staticProps.putAll(propOverrides);
+        return createSharedServer(
+            new KafkaConfig(staticProps, false),
+            previous.metaPropsEnsemble(),
+            faultHandlerFactory,
+            socketFactoryManager.getOrCreateSocketFactory(previous.nodeId())
+        );
     }
 
     public void format() throws Exception {
@@ -692,25 +714,52 @@ public class KafkaClusterTestKit implements AutoCloseable {
                 broker.shutdown();
             }
             broker.awaitShutdown();
-            var props = new HashMap<>(broker.config().originals());
-            props.putAll(propOverrides);
-            var newConfig = new KafkaConfig(props, false);
-            var sharedServer = new SharedServer(
-                newConfig,
-                broker.sharedServer().metaPropsEnsemble(),
-                Time.SYSTEM,
-                new Metrics(),
-                CompletableFuture.completedFuture(
-                    QuorumConfig.parseVoterConnections(newConfig.quorumConfig().voters())),
-                QuorumConfig.parseBootstrapServers(newConfig.quorumConfig().bootstrapServers()),
-                faultHandlerFactory,
-                socketFactoryManager.getOrCreateSocketFactory(nodeId)
-            );
-            var newBroker = new BrokerServer(sharedServer);
+            var newBroker = new BrokerServer(recreateSharedServer(broker.sharedServer(), propOverrides));
             brokers.put(nodeId, newBroker);
             newBroker.startup();
             try {
                 waitForReadyBrokers();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new CompletionException(e);
+            } catch (ExecutionException e) {
+                throw new CompletionException(e.getCause());
+            }
+        }, executorService);
+    }
+
+    /**
+     * Shuts down all brokers and controllers and starts them back up with a possibly modified static
+     * configuration. Every node is recreated as in {@link #restartBroker(int, Map)} and keeps its data.
+     * Nodes that are already shut down are started too.
+     *
+     * @param perServerConfigOverrides  Configs to override in the static configuration, by node ID.
+     *                                  The ID -1 applies to all nodes. If a config is set for both -1
+     *                                  and a node ID, the value for the node ID is used.
+     * @return A future which completes once all brokers and controllers have started up and are ready.
+     * @throws IllegalArgumentException If an ID is not -1 and doesn't belong to any broker or controller.
+     */
+    public CompletableFuture<Void> restart(Map<Integer, Map<String, Object>> perServerConfigOverrides) {
+        for (int id : perServerConfigOverrides.keySet()) {
+            if (id != -1 && !brokers.containsKey(id) && !controllers.containsKey(id)) {
+                throw new IllegalArgumentException("Unknown server ID " + id);
+            }
+        }
+        return CompletableFuture.runAsync(() -> {
+            try {
+                shutdownServers();
+                var jointServers = new HashMap<Integer, SharedServer>();
+                controllers.forEach((id, controller) -> jointServers.put(id, controller.sharedServer()));
+                brokers.forEach((id, broker) -> jointServers.put(id, broker.sharedServer()));
+                jointServers.replaceAll((id, sharedServer) -> {
+                    var propOverrides = new HashMap<>(perServerConfigOverrides.getOrDefault(-1, Map.of()));
+                    propOverrides.putAll(perServerConfigOverrides.getOrDefault(id, Map.of()));
+                    return recreateSharedServer(sharedServer, propOverrides);
+                });
+                controllers.replaceAll((id, controller) -> new ControllerServer(
+                    jointServers.get(id), KafkaRaftServer.configSchema(), nodes.bootstrapMetadata()));
+                brokers.replaceAll((id, broker) -> new BrokerServer(jointServers.get(id)));
+                startup();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new CompletionException(e);
@@ -916,8 +965,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
         return sslManager;
     }
 
-    @Override
-    public void close() throws Exception {
+    private void shutdownServers() throws ExecutionException, InterruptedException {
         List<Entry<String, Future<?>>> futureEntries = new ArrayList<>();
         try {
             // Note the shutdown order here is chosen to be consistent with
@@ -937,13 +985,19 @@ public class KafkaClusterTestKit implements AutoCloseable {
                     executorService.submit(controller::shutdown)));
             }
             waitForAllFutures(futureEntries);
-            futureEntries.clear();
-            cleanup.close();
         } catch (Exception e) {
             for (Entry<String, Future<?>> entry : futureEntries) {
                 entry.getValue().cancel(true);
             }
             throw e;
+        }
+    }
+
+    @Override
+    public void close() throws Exception {
+        try {
+            shutdownServers();
+            cleanup.close();
         } finally {
             ThreadUtils.shutdownExecutorServiceQuietly(executorService, 5, TimeUnit.MINUTES);
             socketFactoryManager.close();
@@ -954,7 +1008,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
     }
 
     private void waitForAllFutures(List<Entry<String, Future<?>>> futureEntries)
-            throws Exception {
+            throws ExecutionException, InterruptedException {
         for (Entry<String, Future<?>> entry : futureEntries) {
             log.debug("waiting for {} to shut down.", entry.getKey());
             entry.getValue().get();

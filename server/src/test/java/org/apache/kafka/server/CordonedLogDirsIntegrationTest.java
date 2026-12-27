@@ -487,7 +487,7 @@ public class CordonedLogDirsIntegrationTest {
 
             // Physically decommission the log dir: restart the
             // broker without it in its static log.dirs config
-            Map<String, Object> propOverrides = Map.of(LOG_DIRS_CONFIG, String.join(",", remainingLogDirs), CORDONED_LOG_DIRS_CONFIG, "");
+            Map<String, Object> propOverrides = Map.of(LOG_DIRS_CONFIG, String.join(",", remainingLogDirs));
             clusterInstance.restartBroker(brokerId, propOverrides).get();
 
             // The broker restarted with the reduced set of log dirs, and no longer reports the removed one
