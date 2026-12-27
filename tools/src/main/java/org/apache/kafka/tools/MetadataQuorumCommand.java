@@ -502,7 +502,7 @@ public class MetadataQuorumCommand {
             admin.removeRaftVoter(controllerId, directoryId).
                 all().get();
         }
-        System.out.printf("%s KRaft controller %d with directory id %s%n",
+        System.out.printf("%sKRaft controller %d with directory id %s%n",
             dryRun ? "DRY RUN of removing " : "Removed ",
             controllerId,
             directoryId);

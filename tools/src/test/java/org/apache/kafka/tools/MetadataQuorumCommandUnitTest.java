@@ -16,7 +16,10 @@
  */
 package org.apache.kafka.tools;
 
+import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.RaftVoterEndpoint;
+import org.apache.kafka.clients.admin.RemoveRaftVoterResult;
+import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.metadata.properties.MetaProperties;
@@ -33,9 +36,13 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 public class MetadataQuorumCommandUnitTest {
     @Test
@@ -47,8 +54,24 @@ public class MetadataQuorumCommandUnitTest {
                     "--controller-id", "2",
                     "--controller-directory-id", "_KWDkTahTVaiVVVTaugNew",
                     "--dry-run"))).split("\n"));
-        assertTrue(outputs.contains("DRY RUN of removing  KRaft controller 2 with directory id _KWDkTahTVaiVVVTaugNew"),
+        assertTrue(outputs.contains("DRY RUN of removing KRaft controller 2 with directory id _KWDkTahTVaiVVVTaugNew"),
             "Failed to find expected output in stdout: " + outputs);
+    }
+
+    @Test
+    public void testRemoveController() {
+        Uuid directoryId = Uuid.fromString("_KWDkTahTVaiVVVTaugNew");
+        Admin admin = mock(Admin.class);
+        RemoveRaftVoterResult result = mock(RemoveRaftVoterResult.class);
+        when(result.all()).thenReturn(KafkaFuture.completedFuture(null));
+        when(admin.removeRaftVoter(2, directoryId)).thenReturn(result);
+        List<String> outputs = List.of(
+            ToolsTestUtils.captureStandardOut(() ->
+                assertDoesNotThrow(() ->
+                    MetadataQuorumCommand.handleRemoveController(admin, 2, directoryId.toString(), false))).split("\n"));
+        assertTrue(outputs.contains("Removed KRaft controller 2 with directory id _KWDkTahTVaiVVVTaugNew"),
+            "Failed to find expected output in stdout: " + outputs);
+        verify(admin).removeRaftVoter(2, directoryId);
     }
 
     @Test
