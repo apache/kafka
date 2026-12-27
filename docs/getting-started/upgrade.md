@@ -47,6 +47,7 @@ type: docs
   * Altering SCRAM credentials now fails with `UNACCEPTABLE_CREDENTIAL` when the salt is longer than 1024 bytes, or when the salted password is not the digest length of the mechanism (32 bytes for `SCRAM-SHA-256` and 64 bytes for `SCRAM-SHA-512`). Credentials set from a password, for example with `kafka-configs.sh` or `Admin#alterUserScramCredentials`, are not affected, because the client generates the salt and the salted password.
   * The `Authorizer#aclCount` method is deprecated and will be removed in Kafka 5.0. Custom authorizers should implement `Monitorable` to register their own metrics instead. `StandardAuthorizer` no longer overrides this method, so `StandardAuthorizer#aclCount` now returns `-1`. For further details, please refer to [KIP-1342](https://cwiki.apache.org/confluence/x/i5QmGQ).
   * `kafka-delete-records.sh` now exits with status 1 if it fails to delete records for any partition ([KAFKA-21816](https://issues.apache.org/jira/browse/KAFKA-21816)). Previously, it printed the error but exited with status 0.
+  * `orTimeout()` now works on the `CompletableFuture` converted from `KafkaFuture`. Previously, the timeout was silently ignored. Applications that already call it may now see `java.util.concurrent.TimeoutException`. For further details, please refer to [KAFKA-21926](https://issues.apache.org/jira/browse/KAFKA-21926).
 
 ## Upgrading to 4.4.0
 
