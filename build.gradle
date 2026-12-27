@@ -1430,16 +1430,10 @@ project(':core') {
     from(project(':streams:examples').jar) { into("libs/") }
     from(project(':streams:examples').configurations.runtimeClasspath) { into("libs/") }
     duplicatesStrategy = 'exclude'
-    filePermissions {
-      unix('rw-r--r--')
-    }
     filesMatching('**/*.sh') {
       permissions {
         unix('rwxr-xr-x')
       }
-    }
-    dirPermissions {
-      unix('rwxr-xr-x')
     }
   }
 
