@@ -509,23 +509,27 @@ public class FileRecords extends AbstractRecords implements Closeable {
      * @return The largest timestamp of the messages after the given position.
      */
     public TimestampAndOffset largestTimestampAfter(int startingPosition) {
-        return largestTimestampAfter(startingPosition, Integer.MAX_VALUE);
+        return largestTimestampAfter(startingPosition, Integer.MAX_VALUE, false);
     }
 
     /**
      * Return the largest timestamp of the messages in {@code [startingPosition, endPosition)} of this file message set.
      * {@code endPosition} is capped at the end of the valid data, so a preallocated tail is never read.
+     * On a tie, the earliest batch wins.
      * @param startingPosition The starting position.
      * @param endPosition The exclusive end position.
+     * @param skipControlBatches Whether to ignore control batches, such as transaction markers, which consumers never return.
      * @return The largest timestamp of the messages in the given range. The timestamp is
-     *         {@link RecordBatch#NO_TIMESTAMP} and the offset is -1 if the range has no batches.
+     *         {@link RecordBatch#NO_TIMESTAMP} and the offset is -1 if the range has no matching batches.
      */
-    public TimestampAndOffset largestTimestampAfter(int startingPosition, int endPosition) {
+    public TimestampAndOffset largestTimestampAfter(int startingPosition, int endPosition, boolean skipControlBatches) {
         long maxTimestamp = RecordBatch.NO_TIMESTAMP;
         long shallowOffsetOfMaxTimestamp = -1L;
         int leaderEpochOfMaxTimestamp = RecordBatch.NO_PARTITION_LEADER_EPOCH;
 
         for (RecordBatch batch : batchesFrom(startingPosition, endPosition)) {
+            if (skipControlBatches && batch.isControlBatch())
+                continue;
             long timestamp = batch.maxTimestamp();
             if (timestamp > maxTimestamp) {
                 maxTimestamp = timestamp;

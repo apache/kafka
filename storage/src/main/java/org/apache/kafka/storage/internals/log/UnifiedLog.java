@@ -1807,43 +1807,38 @@ public class UnifiedLog implements AutoCloseable {
     }
 
     /**
-     * Largest timestamp among records with offset strictly less than {@code exclusiveEndOffset}. Pass
-     * {@link Long#MAX_VALUE} to consider the whole log.
+     * Largest timestamp among data records with offset strictly less than {@code exclusiveEndOffset}. Pass
+     * {@link Long#MAX_VALUE} to consider the whole log. Control batches, such as transaction markers, are skipped
+     * because consumers never return them. On a tie, the earliest offset wins.
      * <p>
-     * Segments that end before the bound are compared using their cached max timestamp, which needs no I/O. Only the
-     * winning one of those, and the segment that contains the bound, are read. The segment that contains the bound
-     * contributes only the prefix below it, so a later uncommitted timestamp cannot hide an earlier one.
-     * On a tie, the earliest offset wins.
+     * A segment's cached max timestamp needs no I/O, but it may belong to a control batch or lie past the bound, so it
+     * is only an upper bound on what the segment can contribute. Segments are read in descending order of that upper
+     * bound, and the search stops once no remaining segment can beat the best timestamp found.
      */
     private Optional<FileRecords.TimestampAndOffset> maxTimestampBelow(long exclusiveEndOffset) throws IOException {
         int maxRecordBodySize = config().maxDecompressedMessageBytes();
-        LogSegment winner = null;
-        TimestampOffset winnerMax = null;
-        Optional<FileRecords.TimestampAndOffset> boundCandidate = Optional.empty();
+        List<Map.Entry<LogSegment, Long>> candidates = new ArrayList<>();
         // Cache to avoid race conditions.
         for (LogSegment segment : logSegments()) {
             if (segment.baseOffset() >= exclusiveEndOffset)
                 break;
-            TimestampOffset segmentMax = segment.readMaxTimestampAndOffsetSoFar();
-            if (segmentMax.offset() < exclusiveEndOffset) {
-                if (winner == null || segmentMax.timestamp() > winnerMax.timestamp()) {
-                    winner = segment;
-                    winnerMax = segmentMax;
-                }
-            } else {
-                // Only the segment that contains the bound gets here.
-                boundCandidate = segment.maxTimestampBelow(exclusiveEndOffset, maxRecordBodySize);
-            }
+            candidates.add(Map.entry(segment, segment.maxTimestampSoFar()));
         }
+        // The sort is stable, so segments with the same upper bound stay in offset order.
+        candidates.sort(Map.Entry.<LogSegment, Long>comparingByValue().reversed());
 
-        Optional<FileRecords.TimestampAndOffset> winnerCandidate = winner == null
-                ? Optional.empty()
-                : winner.maxTimestampBelow(exclusiveEndOffset, maxRecordBodySize);
-        if (winnerCandidate.isEmpty())
-            return boundCandidate;
-        if (boundCandidate.isPresent() && boundCandidate.get().timestamp > winnerCandidate.get().timestamp)
-            return boundCandidate;
-        return winnerCandidate;
+        Optional<FileRecords.TimestampAndOffset> best = Optional.empty();
+        for (Map.Entry<LogSegment, Long> candidate : candidates) {
+            if (best.isPresent() && candidate.getValue() < best.get().timestamp)
+                break;
+            Optional<FileRecords.TimestampAndOffset> found =
+                    candidate.getKey().maxTimestampBelow(exclusiveEndOffset, maxRecordBodySize);
+            if (found.isPresent() && (best.isEmpty()
+                    || found.get().timestamp > best.get().timestamp
+                    || (found.get().timestamp == best.get().timestamp && found.get().offset < best.get().offset)))
+                best = found;
+        }
+        return best;
     }
 
     /**
