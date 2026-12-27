@@ -455,6 +455,7 @@ org.apache.kafka.server.MirrorApisTest:
 - testAuthorizedTopicsWithoutAuthorizer
 - testDisabledError
 org.apache.kafka.server.MonitorablePluginsIntegrationTest:
+- testMonitorableRemoteLogManagerPluginsWithClassPath
 - testMonitorableServerPlugins
 org.apache.kafka.server.NodeToControllerRequestThreadTest:
 - testAuthenticationExceptionHandling

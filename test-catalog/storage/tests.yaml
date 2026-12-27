@@ -23,6 +23,8 @@ org.apache.kafka.server.log.LogAppendTimeTest:
 - testProduceConsumeWithConfigOnTopic
 org.apache.kafka.server.log.remote.metadata.storage.ClassLoaderAwareRemoteLogMetadataManagerTest:
 - testWithClassLoader
+- testWithPluginMetrics
+- testWithPluginMetricsWhenDelegateIsNotMonitorable
 org.apache.kafka.server.log.remote.metadata.storage.ConsumerTaskTest:
 - testAddAssignmentsForPartitions
 - testCanProcessRecord
@@ -118,6 +120,8 @@ org.apache.kafka.server.log.remote.quota.RLMQuotaMetricsTest:
 - testNewSensorWhenExpired
 org.apache.kafka.server.log.remote.storage.ClassLoaderAwareRemoteStorageManagerTest:
 - testWithClassLoader
+- testWithPluginMetrics
+- testWithPluginMetricsWhenDelegateIsNotMonitorable
 org.apache.kafka.server.log.remote.storage.LocalTieredStorageTest:
 - assertStartAndEndPositionConsistency
 - copyDataFromLogSegment
@@ -217,6 +221,7 @@ org.apache.kafka.server.log.remote.storage.RemoteLogManagerTest:
 - testLogStartOffsetUpdatedOnStartup
 - testMetricsUpdateOnCopyLogSegmentsFailure
 - testMonitorableRemoteLogStorageManager
+- testMonitorableRemoteLogStorageManagerWithClassPath
 - testOnLeadershipChangeWillInvokeHandleLeaderOrFollowerPartitions
 - testRLMOpsWhenMetadataIsNotReady
 - testRLMShutdownDuringQuotaExceededScenario
