@@ -34,7 +34,6 @@ import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
 import org.apache.kafka.common.errors.SaslAuthenticationException;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
-import org.apache.kafka.common.security.scram.ScramLoginModule;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
@@ -44,6 +43,7 @@ import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
 import org.apache.kafka.coordinator.transaction.TransactionLogConfig;
 import org.apache.kafka.metadata.authorizer.StandardAuthorizer;
+import org.apache.kafka.security.JaasModule;
 import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -95,19 +95,19 @@ public class SaslClientsWithInvalidCredentialsTest {
     }
 
     @BeforeEach
-    public void setUp() throws InterruptedException {
+    public void setUp() {
         cluster.createTopic(TOPIC, NUM_PARTITIONS, (short) 1);
     }
 
     @ClusterTest(brokerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT)
     public void testIdempotentProducerWithAuthenticationFailure() throws InterruptedException {
-        var configs = clientConfig(CLIENT_USER, Map.of(
+        var configs = clientConfig(Map.of(
             ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true
         ));
         try (Producer<byte[], byte[]> producer = cluster.producer(configs)) {
             verifyAuthenticationException(() -> sendOneRecord(producer, 10000));
             verifyAuthenticationException(() -> producer.partitionsFor(TOPIC));
-            createScramCredential(CLIENT_USER);
+            createScramCredential();
         }
 
         try (Producer<byte[], byte[]> producer = cluster.producer(configs)) {
@@ -117,25 +117,25 @@ public class SaslClientsWithInvalidCredentialsTest {
 
     @ClusterTest(brokerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT)
     public void testNonIdempotentProducerWithAuthenticationFailure() throws InterruptedException {
-        try (Producer<byte[], byte[]> producer = cluster.producer(clientConfig(CLIENT_USER, Map.of(
+        try (Producer<byte[], byte[]> producer = cluster.producer(clientConfig(Map.of(
             ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, false
         )))) {
             verifyAuthenticationException(() -> sendOneRecord(producer, 10000));
             verifyAuthenticationException(() -> producer.partitionsFor(TOPIC));
-            createScramCredential(CLIENT_USER);
+            createScramCredential();
             TestUtils.retryOnExceptionWithTimeout(() -> sendOneRecord(producer, 15000));
         }
     }
 
     @ClusterTest(brokerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT)
     public void testTransactionalProducerWithAuthenticationFailure() {
-        try (Producer<byte[], byte[]> producer = cluster.producer(clientConfig(CLIENT_USER, Map.of(
+        try (Producer<byte[], byte[]> producer = cluster.producer(clientConfig(Map.of(
             ProducerConfig.TRANSACTIONAL_ID_CONFIG, "txclient-1",
             ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true
         )))) {
             verifyAuthenticationException(producer::initTransactions);
 
-            createScramCredential(CLIENT_USER);
+            createScramCredential();
             assertThrows(KafkaException.class, producer::initTransactions);
         }
     }
@@ -207,7 +207,7 @@ public class SaslClientsWithInvalidCredentialsTest {
     }
 
     private void verifyConsumerRecovery(Consumer<byte[], byte[]> consumer) throws InterruptedException {
-        createScramCredential(CLIENT_USER);
+        createScramCredential();
         try (Producer<byte[], byte[]> producer = cluster.producer()) {
             assertDoesNotThrow(() -> sendOneRecord(producer, 15000));
         }
@@ -225,10 +225,10 @@ public class SaslClientsWithInvalidCredentialsTest {
 
     @ClusterTest(brokerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT)
     public void testKafkaAdminClientWithAuthenticationFailure() throws InterruptedException {
-        try (var admin = cluster.admin(clientConfig(CLIENT_USER, Map.of()))) {
+        try (var admin = cluster.admin(clientConfig(Map.of()))) {
             verifyAuthenticationException(() -> assertTopicDescription(admin));
 
-            createScramCredential(CLIENT_USER);
+            createScramCredential();
             TestUtils.retryOnExceptionWithTimeout(() -> assertTopicDescription(admin));
         }
     }
@@ -243,11 +243,11 @@ public class SaslClientsWithInvalidCredentialsTest {
         }
     }
 
-    private void createScramCredential(String userName) {
+    private void createScramCredential() {
         try (var admin = cluster.admin()) {
             assertDoesNotThrow(() -> admin.alterUserScramCredentials(List.of(
                 new UserScramCredentialUpsertion(
-                    userName,
+                    CLIENT_USER,
                     new ScramCredentialInfo(ScramMechanism.SCRAM_SHA_256, 4096),
                     CLIENT_PASSWORD
                 )
@@ -256,21 +256,18 @@ public class SaslClientsWithInvalidCredentialsTest {
     }
 
     private Consumer<byte[], byte[]> createConsumer(GroupProtocol groupProtocol, boolean enableAutoCommit) {
-        return cluster.consumer(clientConfig(CLIENT_USER, Map.of(
+        return cluster.consumer(clientConfig(Map.of(
             ConsumerConfig.GROUP_PROTOCOL_CONFIG, groupProtocol.name(),
             ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, enableAutoCommit,
             ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest"
         )));
     }
 
-    private Map<String, Object> clientConfig(String user, Map<String, Object> additionalConfigs) {
-        Map<String, Object> configs = new HashMap<>(Map.of(
-            CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, SecurityProtocol.SASL_PLAINTEXT.name,
-            SaslConfigs.SASL_MECHANISM, SASL_MECHANISM,
-            SaslConfigs.SASL_JAAS_CONFIG, ScramLoginModule.class.getName()
-                + " required username=\"" + user + "\" password=\"" + CLIENT_PASSWORD + "\";"
-        ));
-        additionalConfigs.forEach(configs::putIfAbsent);
+    private static Map<String, Object> clientConfig(Map<String, Object> additionalConfigs) {
+        var configs = new HashMap<>(additionalConfigs);
+        configs.put(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, SecurityProtocol.SASL_PLAINTEXT.name);
+        configs.put(SaslConfigs.SASL_MECHANISM, SASL_MECHANISM);
+        configs.put(SaslConfigs.SASL_JAAS_CONFIG, JaasModule.scramLoginModule(CLIENT_USER, CLIENT_PASSWORD).toString());
         return configs;
     }
 
