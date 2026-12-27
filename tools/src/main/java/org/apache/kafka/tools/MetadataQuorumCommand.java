@@ -152,14 +152,17 @@ public class MetadataQuorumCommand {
                 }
                 case "add-controller" -> {
                     Integer controllerId = namespace.getInt("controller_id");
+                    String clusterId = namespace.getString("cluster_id");
                     if (controllerId != null) {
                         handleAddControllerById(admin,
                             namespace.getBoolean("dry_run"),
-                            controllerId);
+                            controllerId,
+                            clusterId);
                     } else if (optionalCommandConfig != null) {
                         handleAddController(admin,
                             namespace.getBoolean("dry_run"),
-                            props);
+                            props,
+                            clusterId);
                     } else {
                         throw new TerseException(
                             "You must use --command-config or --controller-id to add a controller.");
@@ -168,6 +171,7 @@ public class MetadataQuorumCommand {
                 case "remove-controller" -> handleRemoveController(admin,
                     namespace.getInt("controller_id"),
                     namespace.getString("controller_directory_id"),
+                    namespace.getString("cluster_id"),
                     namespace.getBoolean("dry_run"),
                     namespace.getBoolean("unregister"));
                 default -> throw new IllegalStateException(format("Unknown command: %s", command));
@@ -363,6 +367,12 @@ public class MetadataQuorumCommand {
             .action(Arguments.store());
 
         addControllerParser
+            .addArgument("--cluster-id")
+            .help("The ID of the cluster to add the controller to. If provided, the command " +
+                "fails if it doesn't match the ID of the cluster the command connects to.")
+            .action(Arguments.store());
+
+        addControllerParser
             .addArgument("--dry-run")
             .help("True if we should print what would be done, but not do it.")
             .action(Arguments.storeTrue());
@@ -448,14 +458,17 @@ public class MetadataQuorumCommand {
     static void handleAddControllerById(
         Admin admin,
         boolean dryRun,
-        int controllerId
+        int controllerId,
+        String clusterId
     ) throws TerseException, ExecutionException, InterruptedException {
         if (controllerId < 0) {
             throw new TerseException("Invalid negative --controller-id: " + controllerId);
         }
         if (!dryRun) {
             try {
-                admin.addRaftVoter(controllerId).all().get();
+                admin.addRaftVoter(controllerId,
+                    new AddRaftVoterOptions().setClusterId(Optional.ofNullable(clusterId))
+                ).all().get();
             } catch (ExecutionException e) {
                 if (e.getCause() instanceof UnsupportedProtocolFieldException) {
                     throw new TerseException("Failed to add KRaft controller " + controllerId
@@ -474,7 +487,8 @@ public class MetadataQuorumCommand {
     static void handleAddController(
         Admin admin,
         boolean dryRun,
-        Properties props
+        Properties props,
+        String clusterId
     ) throws Exception {
         int controllerId = getControllerId(props);
         String metadataDirectory = getMetadataDirectory(props);
@@ -482,6 +496,7 @@ public class MetadataQuorumCommand {
         Set<RaftVoterEndpoint> endpoints = getControllerAdvertisedListeners(props);
         if (!dryRun) {
             admin.addRaftVoter(controllerId, new AddRaftVoterOptions()
+                .setClusterId(Optional.ofNullable(clusterId))
                 .setVoterDirectoryId(Optional.of(directoryId))
                 .setEndpoints(endpoints)).all().get();
         }
@@ -533,6 +548,12 @@ public class MetadataQuorumCommand {
             .action(Arguments.store());
 
         removeControllerParser
+            .addArgument("--cluster-id")
+            .help("The ID of the cluster to remove the controller from. If provided, the command " +
+                "fails if it doesn't match the ID of the cluster the command connects to.")
+            .action(Arguments.store());
+
+        removeControllerParser
             .addArgument("--dry-run")
             .help("True if we should print what would be done, but not do it.")
             .action(Arguments.storeTrue());
@@ -547,6 +568,7 @@ public class MetadataQuorumCommand {
         Admin admin,
         int controllerId,
         String controllerDirectoryIdString,
+        String clusterId,
         boolean dryRun,
         boolean unregister
     ) throws TerseException, ExecutionException, InterruptedException {
@@ -555,7 +577,7 @@ public class MetadataQuorumCommand {
         }
         Uuid directoryId = parseControllerDirectoryId(controllerDirectoryIdString);
         if (!dryRun) {
-            removeRaftVoter(admin, controllerId, directoryId, unregister);
+            removeRaftVoter(admin, controllerId, directoryId, clusterId, unregister);
         }
         System.out.printf("%s KRaft controller %d%s%n",
             dryRun ? "DRY RUN of removing" : "Removed",
@@ -589,11 +611,14 @@ public class MetadataQuorumCommand {
         Admin admin,
         int controllerId,
         Uuid directoryId,
+        String clusterId,
         boolean unregister
     ) throws TerseException, ExecutionException, InterruptedException {
         try {
             admin.removeRaftVoter(controllerId,
-                new RemoveRaftVoterOptions().setVoterDirectoryId(Optional.of(directoryId))
+                new RemoveRaftVoterOptions()
+                    .setClusterId(Optional.ofNullable(clusterId))
+                    .setVoterDirectoryId(Optional.of(directoryId))
             ).all().get();
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();

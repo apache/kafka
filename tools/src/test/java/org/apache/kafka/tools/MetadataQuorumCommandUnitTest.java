@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.tools;
 
+import org.apache.kafka.clients.admin.AddRaftVoterOptions;
 import org.apache.kafka.clients.admin.AddRaftVoterResult;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.RaftVoterEndpoint;
@@ -374,7 +375,7 @@ public class MetadataQuorumCommandUnitTest {
         String stdout = ToolsTestUtils.captureStandardOut(() ->
             assertDoesNotThrow(() ->
                 MetadataQuorumCommand.handleRemoveController(admin, REMOVE_CONTROLLER_ID,
-                    REMOVE_DIRECTORY_ID_STRING, false, true)));
+                    REMOVE_DIRECTORY_ID_STRING, null, false, true)));
         assertTrue(stdout.contains("Removed KRaft controller " + REMOVE_CONTROLLER_ID
                 + " with directory id " + REMOVE_DIRECTORY_ID_STRING),
             "Expected 'Removed' line in stdout: " + stdout);
@@ -389,7 +390,7 @@ public class MetadataQuorumCommandUnitTest {
             null);
         TerseException e = assertThrows(TerseException.class,
             () -> MetadataQuorumCommand.handleRemoveController(admin, REMOVE_CONTROLLER_ID,
-                REMOVE_DIRECTORY_ID_STRING, false, true));
+                REMOVE_DIRECTORY_ID_STRING, null, false, true));
         assertTrue(e.getMessage().contains("Failed to remove KRaft voter " + REMOVE_CONTROLLER_ID),
             "Expected removal-failure prefix; got: " + e.getMessage());
         assertTrue(e.getMessage().contains("kafka-cluster.sh unregister-controller --id "
@@ -408,7 +409,7 @@ public class MetadataQuorumCommandUnitTest {
             .thenReturn(removeResult);
         TerseException e = assertThrows(TerseException.class,
             () -> MetadataQuorumCommand.handleRemoveController(admin, REMOVE_CONTROLLER_ID,
-                null, false, true));
+                null, null, false, true));
         assertTrue(e.getMessage().contains("Specify --controller-directory-id and retry"),
             "Expected --controller-directory-id hint; got: " + e.getMessage());
         assertFalse(e.getMessage().contains(".."), "Unexpected \"..\"; got: " + e.getMessage());
@@ -422,9 +423,9 @@ public class MetadataQuorumCommandUnitTest {
         AddRaftVoterResult addResult = mock(AddRaftVoterResult.class);
         when(addResult.all()).thenReturn(failedFuture(new UnsupportedProtocolFieldException(
             "zero voterDirectoryId", "ADD_RAFT_VOTER", 1, 2)));
-        when(admin.addRaftVoter(5)).thenReturn(addResult);
+        when(admin.addRaftVoter(5, new AddRaftVoterOptions())).thenReturn(addResult);
         TerseException e = assertThrows(TerseException.class,
-            () -> MetadataQuorumCommand.handleAddControllerById(admin, false, 5));
+            () -> MetadataQuorumCommand.handleAddControllerById(admin, false, 5, null));
         assertTrue(e.getMessage().contains("Retry without --controller-id"),
             "Expected --controller-id hint; got: " + e.getMessage());
         assertFalse(e.getMessage().contains(".."), "Unexpected \"..\"; got: " + e.getMessage());
@@ -437,7 +438,7 @@ public class MetadataQuorumCommandUnitTest {
             null);
         TerseException e = assertThrows(TerseException.class,
             () -> MetadataQuorumCommand.handleRemoveController(admin, REMOVE_CONTROLLER_ID,
-                REMOVE_DIRECTORY_ID_STRING, false, true));
+                REMOVE_DIRECTORY_ID_STRING, null, false, true));
         assertTrue(e.getMessage().contains("Failed to remove KRaft voter " + REMOVE_CONTROLLER_ID),
             "Expected removal-failure prefix; got: " + e.getMessage());
         assertTrue(e.getMessage().contains("kafka-cluster.sh unregister-controller --id "
@@ -451,7 +452,7 @@ public class MetadataQuorumCommandUnitTest {
             failedFuture(new UnknownServerException("server failed to apply unregister")));
         TerseException e = assertThrows(TerseException.class,
             () -> MetadataQuorumCommand.handleRemoveController(admin, REMOVE_CONTROLLER_ID,
-                REMOVE_DIRECTORY_ID_STRING, false, true));
+                REMOVE_DIRECTORY_ID_STRING, null, false, true));
         assertTrue(e.getMessage().contains("Failed to unregister controller " + REMOVE_CONTROLLER_ID),
             "Expected post-removal failure prefix; got: " + e.getMessage());
         assertTrue(e.getMessage().contains("kafka-cluster.sh unregister-controller --id "

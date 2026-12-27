@@ -259,6 +259,12 @@ $ bin/kafka-metadata-quorum.sh --bootstrap-controller localhost:9093 remove-cont
 
 Note that removing a controller without its directory ID is not idempotent: running the same command again may remove a different replica with the same node ID, e.g. after the controller was added back with a new log directory. To make sure the intended controller is removed, specify `--controller-directory-id`. The brokers or controllers the command connects to must also be running Kafka 4.5 or later. Otherwise the command fails and asks you to specify `--controller-directory-id`.
 
+Since Kafka 4.5, both `add-controller` and `remove-controller` also accept `--cluster-id`. If it is provided, the command fails if it doesn't match the ID of the cluster the command connects to. This protects against running the command against the wrong cluster, which is easier to do when only the node ID is specified, e.g.:
+
+```bash
+$ bin/kafka-metadata-quorum.sh --bootstrap-controller localhost:9093 remove-controller --controller-id <id> --cluster-id <cluster-id>
+```
+
 ### Unregister Controller
 
 A controller that has already been removed from the voter set can be unregistered from the cluster metadata using the `bin/kafka-cluster.sh unregister-controller` command. The controller must be removed from the voter set (and should be shut down) first — a running controller will re-register itself. When using broker endpoints use the --bootstrap-server flag: 
