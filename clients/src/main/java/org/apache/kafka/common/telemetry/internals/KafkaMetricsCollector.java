@@ -97,7 +97,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * Frequencies is created with an array of Frequency objects. When a Frequencies metric is registered, each
  * member Frequency object is converted into an anonymous Measurable and registered. So, a Frequencies metric
  * is reported with a set of measurables with name = Frequency.name(). As there is no way to figure out the
- * compound type, each component measurables is converted to a GAUGE_DOUBLE.
+ * compound type, each component measurable is converted to a GAUGE_DOUBLE.
  *
  * <p>
  *

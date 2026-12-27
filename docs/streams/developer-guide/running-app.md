@@ -203,7 +203,7 @@ The parallelism of a Kafka Streams application is primarily determined by how ma
 
 The number of topic partitions is the upper limit for the parallelism of your Kafka Streams application and for the number of running instances of your application.
 
-To achieve balanced workload processing across application instances and to prevent processing hotpots, you should distribute data and processing workloads:
+To achieve balanced workload processing across application instances and to prevent processing hotspots, you should distribute data and processing workloads:
 
   * Data should be equally distributed across topic partitions. For example, if two topic partitions each have 1 million messages, this is better than a single partition with 2 million messages and none in the other.
   * Processing workload should be equally distributed across topic partitions. For example, if the time to process messages varies widely, then it is better to spread the processing-intensive messages across partitions rather than storing these messages within the same partition.

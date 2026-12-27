@@ -57,7 +57,7 @@ import javax.security.auth.login.AppConfigurationEntry;
  * <li>{@code unsecuredValidatorAllowableClockSkewMs} set to a positive integer
  * value if you wish to allow up to some number of positive milliseconds of
  * clock skew (the default is 0)</li>
- * <ul>
+ * </ul>
  * For example:
  *
  * <pre>
