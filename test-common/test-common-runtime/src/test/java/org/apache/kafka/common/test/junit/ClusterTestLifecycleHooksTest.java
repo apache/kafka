@@ -83,6 +83,7 @@ public class ClusterTestLifecycleHooksTest {
 
         LifecycleHooks(ClusterInstance cluster) {
             this.cluster = cluster;
+            assertThrows(IllegalStateException.class, cluster::config);
         }
 
         @BeforeClusterStart
