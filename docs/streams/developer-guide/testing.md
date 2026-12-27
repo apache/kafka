@@ -33,19 +33,25 @@ type: docs
 
 # Importing the test utilities
 
-To test a Kafka Streams application, Kafka provides a test-utils artifact that can be added as regular dependency to your test code base. Example `pom.xml` snippet when using Maven: 
+Starting with Kafka 4.5, the Kafka Streams JAR includes the test utilities.
+If your build puts the Kafka JARs on the Java module path, `requires kafka.streams;` gives tests access to both the Streams API and the test utilities.
+If your module still declares `requires kafka.streams.test.utils;`, keep the matching test utilities JAR on the module path.
+
+Existing builds can continue to use the `kafka-streams-test-utils` dependency, which brings in `kafka-streams` transitively.
+Use the same version for both artifacts.
+For example, add the following dependency to your Maven `pom.xml`.
     
     
     <dependency>
         <groupId>org.apache.kafka</groupId>
         <artifactId>kafka-streams-test-utils</artifactId>
-        <version>4.4.0</version>
+        <version>4.5.0</version>
         <scope>test</scope>
     </dependency>
 
 # Testing a Streams application
 
-The test-utils package provides a `TopologyTestDriver` that can be used to pipe data through a `Topology` that is either assembled manually using Processor API or via the DSL using `StreamsBuilder`. The test driver simulates the library runtime that continuously fetches records from input topics and processes them by traversing the topology. You can use the test driver to verify that your specified processor topology computes the correct result with the manually piped in data records. The test driver captures the results records and allows to query its embedded state stores. 
+Kafka Streams provides a `TopologyTestDriver` that can be used to pipe data through a `Topology` that is either assembled manually using Processor API or via the DSL using `StreamsBuilder`. The test driver simulates the library runtime that continuously fetches records from input topics and processes them by traversing the topology. You can use the test driver to verify that your specified processor topology computes the correct result with the manually piped in data records. The test driver captures the results records and allows to query its embedded state stores.
     
     
     // Processor API
@@ -232,7 +238,7 @@ The following example demonstrates how to use the test driver and helper classes
 
 If you [write a Processor](../processor-api), you will want to test it. 
 
-Because the `Processor` forwards its results to the context rather than returning them, Unit testing requires a mocked context capable of capturing forwarded data for inspection. For this reason, we provide a `MockProcessorContext` in `test-utils`. 
+Because the `Processor` forwards its results to the context, you can use `MockProcessorContext` to capture and inspect the forwarded data in unit tests.
 
 **Construction**
 

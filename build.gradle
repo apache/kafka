@@ -2968,9 +2968,6 @@ project(':streams') {
     testFixturesImplementation libs.mockitoCore
     testFixturesImplementation libs.slf4jApi
 
-    // testCompileOnly prevents streams from exporting a dependency on test-utils, which would cause a dependency cycle
-    testCompileOnly project(':streams:test-utils')
-
     testImplementation testFixtures(project(':clients'))
     testImplementation libs.junitJupiter
     testImplementation libs.mockitoCore
@@ -2978,7 +2975,6 @@ project(':streams') {
     testImplementation libs.junitPlatformSuiteEngine // supports suite test
     testImplementation testLog4j2Libs
 
-    testRuntimeOnly project(':streams:test-utils')
     testRuntimeOnly runtimeTestLibs
 
     generator project(':generator')
@@ -3185,6 +3181,8 @@ project(':streams:integration-tests') {
 }
 
 project(':streams:test-utils') {
+  // Keep the original coordinates and automatic module for existing test dependencies.
+  // Streams owns the test classes so the two jars never share a package.
   base {
     archivesName = "kafka-streams-test-utils"
   }
@@ -3192,8 +3190,6 @@ project(':streams:test-utils') {
   dependencies {
     api project(':streams')
     api project(':clients')
-
-    implementation libs.slf4jApi
 
     testImplementation testFixtures(project(':clients'))
     testImplementation libs.junitJupiter
@@ -3215,6 +3211,27 @@ project(':streams:test-utils') {
     dependsOn 'copyDependantLibs'
   }
 
+  // Use the actual jars: class directories on the test classpath hide split packages.
+  def modulePath = files(tasks.named('jar'), configurations.runtimeClasspath)
+  def compileModuleTest = tasks.register('compileModuleTest', JavaCompile) {
+    source = fileTree('src/moduleTest/java')
+    destinationDirectory = layout.buildDirectory.dir('classes/java/moduleTest')
+    classpath = files()
+    inputs.files(modulePath).withPropertyName('modulePath').withPathSensitivity(PathSensitivity.NAME_ONLY)
+    options.compilerArgumentProviders.add({ ['--module-path', modulePath.asPath] } as CommandLineArgumentProvider)
+  }
+
+  tasks.register('modulePathTest', Exec) {
+    group = 'verification'
+    description = 'Run a modular Kafka Streams application with the packaged test utilities'
+    def path = files(compileModuleTest.flatMap { it.destinationDirectory }, modulePath)
+    inputs.files(path).withPropertyName('modulePath').withPathSensitivity(PathSensitivity.NAME_ONLY)
+    executable = new File(System.getProperty('java.home'), 'bin/java')
+    argumentProviders.add({ ['--module-path', path.asPath, '--module', 'example/example.StreamsModuleTest'] } as CommandLineArgumentProvider)
+  }
+
+  test.dependsOn 'modulePathTest'
+  integrationTest.dependsOn 'modulePathTest'
 }
 
 project(':streams:examples') {
