@@ -3045,6 +3045,13 @@ public class KafkaConsumerTest {
         assertEquals(memberId, groupMetadataAfterPoll.memberId());
         assertEquals(1, groupMetadataAfterPoll.generationId());
         assertEquals(groupInstanceId, groupMetadataAfterPoll.groupInstanceId());
+
+        consumer.unsubscribe();
+
+        // The group metadata keeps the last generation and member id after leaving the group so that
+        // a transactional offset commit with it is fenced by the broker. If the generation and member id
+        // were reset to UNKNOWN_GENERATION_ID and UNKNOWN_MEMBER_ID, it would be accepted without any validation.
+        assertEquals(groupMetadataAfterPoll, consumer.groupMetadata());
     }
 
     @ParameterizedTest
