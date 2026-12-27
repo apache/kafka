@@ -607,6 +607,12 @@ org.apache.kafka.clients.admin.internals.AdminMetadataManagerTest:
 - testNeedsRebootstrap
 - testSetUsingBootstrapControllers
 - testUpdaterClusterId
+org.apache.kafka.clients.admin.internals.AdminUtilsTest:
+- testNoOperationsReturnsEmptySet
+- testOmittedAuthorizedOperationsReturnsNull
+- testReadAndWriteOperations
+- testUnknownAnyAndAllAreFiltered
+- testUnrecognizedBitIsFiltered
 org.apache.kafka.clients.admin.internals.AllBrokersStrategyIntegrationTest:
 - testFatalFulfillmentError
 - testFatalLookupError

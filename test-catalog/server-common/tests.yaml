@@ -450,6 +450,8 @@ org.apache.kafka.server.share.SharePartitionKeyTest:
 - testGetInstanceFromKeyWithGroupIdStartingWithColon
 - testGetInstanceFromKeyWithMultipleColonsInGroupId
 - testGetInstanceFromSimpleKey
+- testHashCode
+- testHashCodeWithNamedTopicAndUnicodeGroupId
 - testRoundTripWithCoordinatorKey
 - testValidateKeyWithColonInGroupId
 - testValidateRejectsEmpty

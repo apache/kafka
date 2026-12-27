@@ -86,29 +86,6 @@ org.apache.kafka.security.authorizer.AuthorizerUtilsTest:
 - testCreateAuthorizer
 org.apache.kafka.security.minikdc.MiniKdcTest:
 - shouldNotStopImmediatelyWhenStarted
-org.apache.kafka.server.AllocateProducerIdsRequestTest:
-- testAllocateProducerIdsAfterBrokerRestart
-- testAllocateProducerIdsAfterControllerFailover
-- testAllocateProducerIdsSentToController
-- testAllocateProducerIdsSentToStandbyController
-- testAllocateProducerIdsWithInvalidBrokerEpoch
-- testAllocateProducerIdsWithUnknownBroker
-org.apache.kafka.server.ApiVersionsRequestTest:
-- testApiVersionsRequest
-- testApiVersionsRequestAfterSaslHandshakeRequest
-- testApiVersionsRequestBeforeSaslHandshakeRequest
-- testApiVersionsRequestIncludesUnreleasedApis
-- testApiVersionsRequestMetadataClusterCheckFail
-- testApiVersionsRequestMetadataClusterCheckPass
-- testApiVersionsRequestThroughControllerListener
-- testApiVersionsRequestValidationV0
-- testApiVersionsRequestValidationV0ThroughControllerListener
-- testApiVersionsRequestValidationV3
-- testApiVersionsRequestWithLatestVersionAndUnstableVersionsDisabled
-- testApiVersionsRequestWithUnsupportedVersion
-- testApiVersionsRequestWithUnsupportedVersionAndUnstableVersionsDisabled
-- testApiVersionsRequestWithUnsupportedVersionOverSasl
-- testSaslAuthenticateRequestWithAdvertisedVersion
 org.apache.kafka.server.AssignmentTest:
 - testAssignmentForNonExistentPartitionIsNotValid
 - testAssignmentForNonExistentTopicIsNotValid
@@ -183,11 +160,6 @@ org.apache.kafka.server.BrokerFeaturesTest:
 - testIncompatibilitiesDueToAbsentFeature
 - testIncompatibilitiesDueToIncompatibleFeature
 - testMirrorVersionRequiresUnstableFeatures
-org.apache.kafka.server.BrokerRegistrationRequestTest:
-- shouldRegisterWhenSupportedRangeAndNotMigrating
-- shouldRejectRegistrationWhenFeatureLevelTooHigh
-- shouldRejectRegistrationWithoutFeatureLevels
-- shouldRejectZkMigratingBrokerWhenFeatureLevelDoesNotSupportMigration
 org.apache.kafka.server.ClientMetricsManagerTest:
 - testCacheEviction
 - testCacheEvictionWithMultipleClients
@@ -274,11 +246,6 @@ org.apache.kafka.server.DefaultAutoTopicCreationManagerTest:
 - testTopicsAreNotInflightAfterRequestCannotBeBuilt
 - testTopicsInBackoffAreNotRetried
 - testTopicsOutOfBackoffCanBeRetried
-org.apache.kafka.server.DeleteGroupsRequestTest:
-- testDeleteGroupsWithNewConsumerGroupProtocol
-- testDeleteGroupsWithOldConsumerGroupProtocol
-org.apache.kafka.server.DescribeUserScramCredentialsRequestNotAuthorizedTest:
-- testDescribeNotAuthorized
 org.apache.kafka.server.EligibleLeaderReplicasIntegrationTest:
 - testElrMemberCanBeElected
 - testElrMemberShouldBeKickOutWhenUncleanShutdown
@@ -430,21 +397,6 @@ org.apache.kafka.server.LogOffsetTest:
 org.apache.kafka.server.MessageMaxArrayLengthIntegrationTest:
 - testDefaultMaxArrayLength
 - testMaxArrayLengthFromServerProperties
-org.apache.kafka.server.MetadataRequestTest:
-- testAliveBrokersWithNoTopics
-- testAllTopicsRequest
-- testAutoCreateTopicWithInvalidReplicationFactor
-- testAutoTopicCreation
-- testClusterIdIsValid
-- testClusterIdWithRequestVersion1
-- testIsInternal
-- testIsrAfterBrokerShutDownAndJoinsBack
-- testNoTopicsRequest
-- testPartitionInfoPreferredReplica
-- testPreferredReplica
-- testRack
-- testReplicaDownResponse
-- testTopicIdsInResponse
 org.apache.kafka.server.MirrorApisTest:
 - testAuthorizeMirrorRequestChecksAuthorizationBeforeFeature
 - testAuthorizeMirrorRequestChecksFeatureBeforeForwarding
@@ -702,6 +654,54 @@ org.apache.kafka.server.replica.ReplicaTest:
 - testResetReplicaStateWhenNewLeaderIsElectedAndReplicaIsInSync
 - testResetReplicaStateWhenNewLeaderIsElectedAndReplicaIsNotInSync
 - testUpdateFetchState
+org.apache.kafka.server.requests.AllocateProducerIdsRequestTest:
+- testAllocateProducerIdsAfterBrokerRestart
+- testAllocateProducerIdsAfterControllerFailover
+- testAllocateProducerIdsSentToController
+- testAllocateProducerIdsSentToStandbyController
+- testAllocateProducerIdsWithInvalidBrokerEpoch
+- testAllocateProducerIdsWithUnknownBroker
+org.apache.kafka.server.requests.ApiVersionsRequestTest:
+- testApiVersionsRequest
+- testApiVersionsRequestAfterSaslHandshakeRequest
+- testApiVersionsRequestBeforeSaslHandshakeRequest
+- testApiVersionsRequestIncludesUnreleasedApis
+- testApiVersionsRequestMetadataClusterCheckFail
+- testApiVersionsRequestMetadataClusterCheckPass
+- testApiVersionsRequestThroughControllerListener
+- testApiVersionsRequestValidationV0
+- testApiVersionsRequestValidationV0ThroughControllerListener
+- testApiVersionsRequestValidationV3
+- testApiVersionsRequestWithLatestVersionAndUnstableVersionsDisabled
+- testApiVersionsRequestWithUnsupportedVersion
+- testApiVersionsRequestWithUnsupportedVersionAndUnstableVersionsDisabled
+- testApiVersionsRequestWithUnsupportedVersionOverSasl
+- testSaslAuthenticateRequestWithAdvertisedVersion
+org.apache.kafka.server.requests.BrokerRegistrationRequestTest:
+- shouldRegisterWhenSupportedRangeAndNotMigrating
+- shouldRejectRegistrationWhenFeatureLevelTooHigh
+- shouldRejectRegistrationWithoutFeatureLevels
+- shouldRejectZkMigratingBrokerWhenFeatureLevelDoesNotSupportMigration
+org.apache.kafka.server.requests.DeleteGroupsRequestTest:
+- testDeleteGroupsWithNewConsumerGroupProtocol
+- testDeleteGroupsWithOldConsumerGroupProtocol
+org.apache.kafka.server.requests.DescribeUserScramCredentialsRequestNotAuthorizedTest:
+- testDescribeNotAuthorized
+org.apache.kafka.server.requests.MetadataRequestTest:
+- testAliveBrokersWithNoTopics
+- testAllTopicsRequest
+- testAutoCreateTopicWithInvalidReplicationFactor
+- testAutoTopicCreation
+- testClusterIdIsValid
+- testClusterIdWithRequestVersion1
+- testIsInternal
+- testIsrAfterBrokerShutDownAndJoinsBack
+- testNoTopicsRequest
+- testPartitionInfoPreferredReplica
+- testPreferredReplica
+- testRack
+- testReplicaDownResponse
+- testTopicIdsInResponse
 org.apache.kafka.server.requests.ProduceRequestTest:
 - testBrokerDefaultMaxDecompressedMessageBytesAppliesToTopicWithoutOverride
 - testBrokerDefaultMaxDecompressedMessageBytesIsDynamicallyReconfigurable
