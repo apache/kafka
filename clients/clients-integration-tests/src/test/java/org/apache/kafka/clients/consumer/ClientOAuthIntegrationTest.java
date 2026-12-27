@@ -217,7 +217,7 @@ public class ClientOAuthIntegrationTest {
         return file;
     }
 
-    private void consumeAndVerify(ClusterInstance cluster, Map<String, Object> configs, String topic, String expectedValue) throws Exception {
+    private void consumeAndVerify(ClusterInstance cluster, Map<String, Object> configs, String topic) throws Exception {
         try (Consumer<byte[], byte[]> consumer = cluster.consumer(configs)) {
             consumer.subscribe(List.of(topic));
             var recordsRef = new AtomicReference<>(ConsumerRecords.<byte[], byte[]>empty());
@@ -233,9 +233,7 @@ public class ClientOAuthIntegrationTest {
                 30000,
                 "Failed to consume expected records from topic " + topic);
             assertEquals(1, recordsRef.get().count());
-            if (expectedValue != null) {
-                assertEquals(expectedValue, new String(recordsRef.get().iterator().next().value()));
-            }
+            assertEquals("value", new String(recordsRef.get().iterator().next().value()));
         }
     }
 
@@ -276,7 +274,7 @@ public class ClientOAuthIntegrationTest {
             producer.send(new ProducerRecord<>(topic, "key".getBytes(), "value".getBytes())).get();
         }
 
-        consumeAndVerify(cluster, consumerConfigs(configs, groupProtocol), topic, "value");
+        consumeAndVerify(cluster, consumerConfigs(configs, groupProtocol), topic);
     }
 
     @ClusterTemplate("clusterConfigs")
@@ -456,11 +454,7 @@ public class ClientOAuthIntegrationTest {
             assertNotNull(clusterId);
 
             var topic = "admin-assertion-test";
-            admin.createTopics(List.of(new NewTopic(topic, 1, (short) 1))).all().get();
-            TestUtils.waitForCondition(
-                () -> admin.describeTopics(List.of(topic)).allTopicNames().get().containsKey(topic),
-                "Topic metadata not available");
-
+            cluster.waitTopicCreation(topic, 1);
             assertNotNull(admin.describeTopics(List.of(topic)).allTopicNames().get().get(topic));
         }
     }
@@ -493,7 +487,7 @@ public class ClientOAuthIntegrationTest {
         }
 
         var consumerCfg = consumerConfigs(configs, groupProtocol);
-        consumeAndVerify(cluster, consumerCfg, topic, "value");
+        consumeAndVerify(cluster, consumerCfg, topic);
     }
 
     @ClusterTemplate("clusterConfigs")
@@ -520,7 +514,7 @@ public class ClientOAuthIntegrationTest {
             producer.send(new ProducerRecord<>(topic, "key".getBytes(), "value".getBytes())).get();
         }
         var consumerCfg = consumerConfigs(configs, groupProtocol);
-        consumeAndVerify(cluster, consumerCfg, topic, "value");
+        consumeAndVerify(cluster, consumerCfg, topic);
     }
 
     public static class TamperedJwtRetriever implements JwtRetriever {
