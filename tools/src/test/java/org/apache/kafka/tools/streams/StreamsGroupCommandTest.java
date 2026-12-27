@@ -17,6 +17,7 @@
 package org.apache.kafka.tools.streams;
 
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AdminClientTestUtils;
 import org.apache.kafka.clients.admin.AlterStreamsGroupOffsetsOptions;
 import org.apache.kafka.clients.admin.AlterStreamsGroupOffsetsResult;
 import org.apache.kafka.clients.admin.ConsumerGroupDescription;
@@ -31,7 +32,6 @@ import org.apache.kafka.clients.admin.DescribeShareGroupsResult;
 import org.apache.kafka.clients.admin.DescribeStreamsGroupsOptions;
 import org.apache.kafka.clients.admin.DescribeStreamsGroupsResult;
 import org.apache.kafka.clients.admin.DescribeTopicsOptions;
-import org.apache.kafka.clients.admin.DescribeTopicsResult;
 import org.apache.kafka.clients.admin.GroupListing;
 import org.apache.kafka.clients.admin.KafkaAdminClient;
 import org.apache.kafka.clients.admin.ListGroupsOptions;
@@ -227,11 +227,10 @@ public class StreamsGroupCommandTest {
         when(offsets.partitionsToOffsetAndMetadata(groupId)).thenAnswer(ignored ->
             completedFuture(new HashMap<>(Map.of(partition, new OffsetAndMetadata(5)))));
         when(admin.listStreamsGroupOffsets(anyMap(), any(ListStreamsGroupOffsetsOptions.class))).thenReturn(offsets);
-        DescribeTopicsResult topics = mock(DescribeTopicsResult.class);
         TopicDescription input = new TopicDescription(partition.topic(), false,
             List.of(new TopicPartitionInfo(0, new Node(0, "localhost", 9092), List.of(), List.of())));
-        when(topics.allTopicNames()).thenReturn(completedFuture(Map.of(partition.topic(), input)));
-        when(admin.describeTopics(eq(Set.of(partition.topic())), any(DescribeTopicsOptions.class))).thenReturn(topics);
+        when(admin.describeTopics(eq(Set.of(partition.topic())), any(DescribeTopicsOptions.class)))
+            .thenReturn(AdminClientTestUtils.describeTopicsResult(Map.of(partition.topic(), input)));
         mockOffsetRange(admin, partition);
 
         try (MockedStatic<Admin> factory = mockStatic(Admin.class)) {
@@ -796,7 +795,6 @@ public class StreamsGroupCommandTest {
         List<String> args = List.of("--bootstrap-server", "localhost:9092", "--group", groupId, "--reset-offsets", "--input-topic", "topic1", "--to-latest");
         List<String> topics = List.of(topic);
 
-        DescribeTopicsResult describeTopicsResult = mock(DescribeTopicsResult.class);
         when(adminClient.describeStreamsGroups(eq(List.of(groupId)), any(DescribeStreamsGroupsOptions.class)))
             .thenReturn(describeStreamsResult(groupId, GroupState.DEAD, topics));
         Map<String, TopicDescription> descriptions = Map.of(
@@ -804,8 +802,7 @@ public class StreamsGroupCommandTest {
                 new TopicPartitionInfo(0, new Node(0, "localhost", 9092), List.of(), List.of()))
         ));
         when(adminClient.describeTopics(anyCollection(), any(DescribeTopicsOptions.class)))
-            .thenReturn(describeTopicsResult);
-        when(describeTopicsResult.allTopicNames()).thenReturn(completedFuture(descriptions));
+            .thenReturn(AdminClientTestUtils.describeTopicsResult(descriptions));
         when(adminClient.listOffsets(anyMap(), any(ListOffsetsOptions.class)))
             .thenReturn(listOffsetsResult());
         ListGroupsResult listGroupsResult = listGroupResult(groupId);
@@ -939,15 +936,13 @@ public class StreamsGroupCommandTest {
         
         when(adminClient.describeStreamsGroups(eq(List.of(groupId)), any(DescribeStreamsGroupsOptions.class)))
             .thenReturn(describeStreamsResult(groupId, GroupState.DEAD, List.of(topic)));
-        DescribeTopicsResult describeTopicsResult = mock(DescribeTopicsResult.class);
 
         Map<String, TopicDescription> descriptions = Map.of(
             topic, new TopicDescription(topic, false, List.of(
                 new TopicPartitionInfo(0, new Node(0, "localhost", 9092), List.of(), List.of()))
         ));
         when(adminClient.describeTopics(anyCollection(), any(DescribeTopicsOptions.class)))
-            .thenReturn(describeTopicsResult);
-        when(describeTopicsResult.allTopicNames()).thenReturn(completedFuture(descriptions));
+            .thenReturn(AdminClientTestUtils.describeTopicsResult(descriptions));
         StreamsGroupCommand.StreamsGroupService service = getStreamsGroupService(args.toArray(new String[0]), adminClient);
         assertThrows(UnknownTopicOrPartitionException.class, service::resetOffsets);
         service.close();

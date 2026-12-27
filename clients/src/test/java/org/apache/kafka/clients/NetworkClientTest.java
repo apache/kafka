@@ -563,6 +563,37 @@ public class NetworkClientTest {
         assertTrue(client.connectionFailed(coordinatorNode));
     }
 
+    @Test
+    public void testRebootstrapWithNoNodeAvailableClosesBootstrapConnections() {
+        Metadata metadata = new Metadata(50, 50, 5000, new LogContext(), new ClusterResourceListeners());
+        NetworkClient client = new NetworkClient(selector, metadata, "mock", Integer.MAX_VALUE,
+                reconnectBackoffMsTest, reconnectBackoffMsTest, 64 * 1024, 64 * 1024,
+                defaultRequestTimeoutMs, connectionSetupTimeoutMsTest, connectionSetupTimeoutMaxMsTest, time, false, new ApiVersions(), new LogContext(),
+                Long.MAX_VALUE, MetadataRecoveryStrategy.REBOOTSTRAP, bootstrapConfiguration, true);
+
+        // Bootstrap, leaving the bootstrap connection open after metadata with two brokers is received
+        metadata.bootstrap(Collections.singletonList(new InetSocketAddress("localhost", 9999)));
+        Node bootstrapNode = metadata.fetch().nodes().get(0);
+        awaitReady(client, bootstrapNode);
+        client.poll(0, time.milliseconds());
+        ByteBuffer buffer = RequestTestUtils.serializeResponseWithHeader(
+                RequestTestUtils.metadataUpdateWith(2, Collections.emptyMap()), ApiKeys.METADATA.latestVersion(), 0);
+        selector.completeReceive(new NetworkReceive(bootstrapNode.idString(), buffer));
+        client.poll(0, time.milliseconds());
+        selector.clear();
+        assertTrue(client.isReady(bootstrapNode, time.milliseconds()));
+
+        for (Node broker : metadata.fetch().nodes()) {
+            awaitReady(client, broker);
+            client.disconnect(broker.idString());
+        }
+        metadata.requestUpdate(true);
+        time.sleep(100);
+        client.poll(0, time.milliseconds());
+        assertTrue(metadata.fetch().isBootstrapConfigured());
+        assertFalse(client.isReady(bootstrapNode, time.milliseconds()));
+    }
+
     private void checkSimpleRequestResponse(NetworkClient networkClient) {
         awaitReady(networkClient, node); // has to be before creating any request, as it may send ApiVersionsRequest and its response is mocked with correlation id 0
         short requestVersion = PRODUCE.latestVersion();

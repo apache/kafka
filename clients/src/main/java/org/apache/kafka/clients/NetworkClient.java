@@ -1560,6 +1560,7 @@ public class NetworkClient implements KafkaClient {
             if (metadataRecoveryStrategy == MetadataRecoveryStrategy.REBOOTSTRAP
                     && isBootstrapped()
                     && !leastLoadedNode.hasNodeAvailableOrConnectionReady()) {
+                disconnectAllForRebootstrap(abortedSends, now);
                 rebootstrap(now);
 
                 leastLoadedNode = leastLoadedNode(now);

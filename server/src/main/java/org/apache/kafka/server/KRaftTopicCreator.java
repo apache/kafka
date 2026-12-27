@@ -58,8 +58,9 @@ public class KRaftTopicCreator implements TopicCreator {
         CompletableFuture<CreateTopicsResponse> responseFuture = new CompletableFuture<>();
 
         short requestVersion = channelManager.controllerApiVersions()
-            .map(v -> v.latestUsableVersion(ApiKeys.CREATE_TOPICS))
-            .orElse(ApiKeys.CREATE_TOPICS.latestVersion());
+            .map(v -> v.latestUsableVersion(ApiKeys.CREATE_TOPICS, createTopicsRequest.oldestAllowedVersion(), createTopicsRequest.latestAllowedVersion()))
+            // Controllers reject unstable versions unless they enable them.
+            .orElse((short) Math.min(createTopicsRequest.latestAllowedVersion(), ApiKeys.CREATE_TOPICS.latestVersion(false)));
 
         RequestHeader requestHeader = new RequestHeader(
             ApiKeys.CREATE_TOPICS,

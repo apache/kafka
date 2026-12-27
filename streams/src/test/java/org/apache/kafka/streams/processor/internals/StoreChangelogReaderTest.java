@@ -148,7 +148,7 @@ public class StoreChangelogReaderTest {
         }
 
         @Override
-        public void onBatchRestored(final TopicPartition tp, final String store, final long bedOffset, final long numRestored) {
+        public void onBatchRestored(final TopicPartition tp, final String store, final long lastBatchOffset, final long numRestored) {
             throw kaboom;
         }
 
