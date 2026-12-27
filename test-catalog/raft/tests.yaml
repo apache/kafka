@@ -336,6 +336,7 @@ org.apache.kafka.raft.KafkaRaftClientTest:
 - testHandleVoteRequestAsObserver
 - testHandleVoteRequestAsProspective
 - testHandleVoteRequestAsProspectiveWithVotedCandidate
+- testInconsistentClusterIdWarningIsThrottled
 - testInitializeAsCandidateAndBecomeLeaderQuorumOfThree
 - testInitializeAsCandidateAndOnlyVoter
 - testInitializeAsCandidateFromStateStore
