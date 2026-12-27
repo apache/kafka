@@ -900,19 +900,13 @@ public class KafkaAdminClient extends AdminClient {
      * bootstrap.controllers.
      */
     private class LeastLoadedBrokerOrActiveKController implements NodeProvider {
+        private final NodeProvider delegate = metadataManager.usingBootstrapControllers()
+                ? new ControllerNodeProvider()
+                : new LeastLoadedNodeProvider();
+
         @Override
         public Node provide() {
-            if (metadataManager.isReady()) {
-                if (metadataManager.usingBootstrapControllers()) {
-                    return metadataManager.controller();
-                } else {
-                    // This may return null if all nodes are busy.
-                    // In that case, we will postpone node assignment.
-                    return client.leastLoadedNode(time.milliseconds()).node();
-                }
-            }
-            metadataManager.requestUpdate(false);
-            return null;
+            return delegate.provide();
         }
 
         @Override
