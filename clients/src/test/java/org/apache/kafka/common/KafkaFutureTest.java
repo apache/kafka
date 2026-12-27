@@ -659,8 +659,11 @@ public class KafkaFutureTest {
         assertIsSuccessful(succeeded);
 
         KafkaFutureImpl<String> failed = new KafkaFutureImpl<>();
-        failed.toCompletionStage().toCompletableFuture().orTimeout(1, TimeUnit.HOURS);
-        assertTrue(failed.completeExceptionally(new RuntimeException("We require more vespene gas")));
+        CompletableFuture<String> failedFuture = failed.toCompletionStage().toCompletableFuture().orTimeout(1, TimeUnit.HOURS);
+        RuntimeException error = new RuntimeException("We require more vespene gas");
+        assertTrue(failed.completeExceptionally(error));
+        ExecutionException exception = assertThrows(ExecutionException.class, failedFuture::get);
+        assertSame(error, exception.getCause());
         awaitAndAssertFailure(failed, RuntimeException.class, "We require more vespene gas");
     }
 
