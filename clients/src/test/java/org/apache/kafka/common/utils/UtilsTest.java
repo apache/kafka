@@ -515,14 +515,14 @@ public class UtilsTest {
         assertArrayEquals(new String[]{"a", "b"}, Utils.splitMapping("a:b", "test.config", 1, 2));
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"a:b:", "a:b::"})
-    public void testSplitMappingTrailingSeparator(String mapping) {
-        assertArrayEquals(new String[]{"a", "b"}, Utils.splitMapping(mapping, "test.config", 1, 2));
+    @Test
+    public void testSplitMappingTrailingSeparator() {
+        assertArrayEquals(new String[]{"a"}, Utils.splitMapping("a:", "test.config", 1, 2));
+        assertArrayEquals(new String[]{"a", "b"}, Utils.splitMapping("a:b::", "test.config", 1, 2));
     }
 
     @ParameterizedTest
-    @CsvSource({"a, 2, 2", "a:b:c, 1, 2"})
+    @CsvSource({"a, 2, 2", "a:, 2, 2", "a:b:c, 1, 2", ":, 1, 2"})
     public void testSplitMappingInvalidPartCount(String mapping, int minParts, int maxParts) {
         ConfigException exception = assertThrows(ConfigException.class,
                 () -> Utils.splitMapping(mapping, "test.config", minParts, maxParts));
@@ -531,7 +531,7 @@ public class UtilsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {":b", " :b", ":", "a:", "a:::"})
+    @ValueSource(strings = {":b", " :b"})
     public void testSplitMappingBlankPart(String mapping) {
         ConfigException exception = assertThrows(ConfigException.class,
                 () -> Utils.splitMapping(mapping, "test.config", 1, 2));

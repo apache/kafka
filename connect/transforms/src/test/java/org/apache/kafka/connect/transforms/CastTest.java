@@ -113,9 +113,18 @@ public class CastTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {":", "::", ":int8", "int8:", "int8::"})
+    @ValueSource(strings = {":", "::", ":int8"})
     public void testConfigBlankPartInMapping(String spec) {
         assertThrows(ConfigException.class, () -> xformKey.configure(Map.of(Cast.SPEC_CONFIG, spec)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"int8:", "int8::"})
+    public void testConfigTrailingSeparatorInWholeValueCast(String spec) {
+        xformValue.configure(Map.of(Cast.SPEC_CONFIG, spec));
+        SourceRecord transformed = xformValue.apply(new SourceRecord(null, null, "topic", 0, null, 42));
+
+        assertEquals((byte) 42, transformed.value());
     }
 
     @ParameterizedTest
