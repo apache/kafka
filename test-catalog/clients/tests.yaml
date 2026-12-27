@@ -373,6 +373,7 @@ org.apache.kafka.clients.admin.KafkaAdminClientTest:
 - testDescribeFeaturesSuccess
 - testDescribeFeaturesWithNodeFailure
 - testDescribeFeaturesWithNodeSuccess
+- testDescribeMetadataQuorumAfterNoActiveControllerWithBootstrapControllers
 - testDescribeMetadataQuorumFailure
 - testDescribeMetadataQuorumRetriableError
 - testDescribeMetadataQuorumSuccess

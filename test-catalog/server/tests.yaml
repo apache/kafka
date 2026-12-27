@@ -152,6 +152,8 @@ org.apache.kafka.server.AuthHelperTest:
 - testFilterByAuthorizedIsResilientToMismatchedAuthorizeResults
 - testPartitionByAuthorized
 - testPartitionByAuthorizedWithoutAuthorizer
+org.apache.kafka.server.BootstrapControllersAdminFailoverTest:
+- testAdminFindsNewControllerAfterFailover
 org.apache.kafka.server.BootstrapControllersIntegrationTest:
 - testAcls
 - testAclsByControllers
