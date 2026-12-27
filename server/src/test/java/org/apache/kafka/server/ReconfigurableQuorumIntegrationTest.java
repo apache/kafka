@@ -25,6 +25,7 @@ import org.apache.kafka.clients.admin.RaftVoterEndpoint;
 import org.apache.kafka.clients.admin.RemoveRaftVoterOptions;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.InconsistentClusterIdException;
+import org.apache.kafka.common.errors.InvalidRequestException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.KafkaClusterTestKit;
@@ -414,6 +415,29 @@ public class ReconfigurableQuorumIntegrationTest {
                 ).all(),
                 "API_VERSIONS returned an error BROKER_NOT_AVAILABLE"
             );
+        }
+    }
+
+    @ClusterTest(types = {Type.KRAFT}, brokers = 1, controllers = 1, standalone = true)
+    public void testAddBrokerAsVoterFails(ClusterInstance clusterInstance) throws Exception {
+        int brokerId = clusterInstance.brokerIds().iterator().next();
+        String[] brokerAddress = clusterInstance.bootstrapServers().split(":");
+        try (Admin admin = clusterInstance.admin(Map.of(), true)) {
+            RaftVoterEndpoint endpoint = new RaftVoterEndpoint(
+                "CONTROLLER",
+                brokerAddress[0],
+                Integer.parseInt(brokerAddress[1])
+            );
+            assertFutureThrowsWithMessageContaining(
+                InvalidRequestException.class,
+                admin.addRaftVoter(
+                    brokerId,
+                    new AddRaftVoterOptions().setEndpoints(Set.of(endpoint))
+                ).all(),
+                "doesn't support the Vote RPC"
+            );
+            assertFalse(voterIds(admin.describeMetadataQuorum().quorumInfo().get())
+                .contains(brokerId));
         }
     }
 

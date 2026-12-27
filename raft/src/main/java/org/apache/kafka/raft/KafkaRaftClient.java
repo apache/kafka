@@ -2386,6 +2386,7 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
                 leaderState,
                 responseMetadata.source(),
                 error,
+                response.apiKeys().find(ApiKeys.VOTE.id) != null,
                 supportedKraftVersions,
                 currentTimeMs
             );

@@ -934,7 +934,7 @@ public class RaftEventSimulationTest {
                 case API_VERSIONS:
                     // KRaft doesn't handle ApiVersions request. These are handle by the "node".
                     // This creates a simple implementation that simply replies with the
-                    // supported kraft versions.
+                    // supported kraft versions and the Vote RPC, like a controller.
                     var apiVersionsResponse = new ApiVersionsResponse.Builder()
                         .setSupportedFeatures(
                             Features.supportedFeatures(
@@ -947,7 +947,11 @@ public class RaftEventSimulationTest {
                                 )
                             )
                         )
-                        .setApiVersions(new ApiVersionsResponseData.ApiVersionCollection())
+                        .setApiVersions(
+                            new ApiVersionsResponseData.ApiVersionCollection(
+                                List.of(ApiVersionsResponse.toApiVersion(ApiKeys.VOTE))
+                            )
+                        )
                         .setFinalizedFeatures(Map.of())
                         .build()
                         .data();

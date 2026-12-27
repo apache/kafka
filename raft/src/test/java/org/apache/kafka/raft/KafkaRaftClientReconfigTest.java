@@ -30,6 +30,7 @@ import org.apache.kafka.common.message.VotersRecord;
 import org.apache.kafka.common.metrics.KafkaMetric;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.network.ListenerName;
+import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.record.internal.ControlRecordType;
@@ -39,6 +40,7 @@ import org.apache.kafka.common.record.internal.MemoryRecordsBuilder;
 import org.apache.kafka.common.record.internal.Record;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.common.record.internal.Records;
+import org.apache.kafka.common.requests.ApiVersionsResponse;
 import org.apache.kafka.common.utils.internals.BufferSupplier;
 import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.server.common.Feature;
@@ -1407,6 +1409,77 @@ public class KafkaRaftClientReconfigTest {
         );
         context.pollUntilResponse();
         context.assertSentAddVoterResponse(Errors.INVALID_REQUEST);
+    }
+
+    @Test
+    void testAddVoterWithoutVoteRpc() throws Exception {
+        ReplicaKey local = replicaKey(randomReplicaId(), true);
+        ReplicaKey follower = replicaKey(local.id() + 1, true);
+
+        VoterSet voters = VoterSetTest.voterSet(Stream.of(local, follower));
+
+        RaftClientTestContext context = new RaftClientTestContext.Builder(
+            local.id(),
+            local.directoryId().get()
+        )
+            .withKip853Rpc(true)
+            .withBootstrapSnapshot(Optional.of(voters))
+            .withUnknownLeader(3)
+            .build();
+
+        context.unattachedToLeader();
+        int epoch = context.currentEpoch();
+
+        // A node that replicates the log, but doesn't handle the Vote RPC, e.g. a broker
+        ReplicaKey newVoter = replicaKey(local.id() + 2, true);
+        InetSocketAddress newAddress = InetSocketAddress.createUnresolved(
+            "localhost",
+            9990 + newVoter.id()
+        );
+        Endpoints newListeners = Endpoints.fromInetSocketAddresses(
+            Map.of(context.channel.listenerName(), newAddress)
+        );
+
+        // Establish a HWM and fence previous leaders
+        context.deliverRequest(
+            context.fetchRequest(epoch, follower, context.log.endOffset().offset(), epoch, 0)
+        );
+        context.pollUntilResponse();
+        context.assertSentFetchPartitionResponse(Errors.NONE, epoch, OptionalInt.of(local.id()));
+
+        // Catch up the new voter to the leader's LEO
+        context.deliverRequest(
+            context.fetchRequest(epoch, newVoter, context.log.endOffset().offset(), epoch, 0)
+        );
+        context.pollUntilResponse();
+        context.assertSentFetchPartitionResponse(Errors.NONE, epoch, OptionalInt.of(local.id()));
+
+        // Attempt to add new voter to the quorum
+        context.deliverRequest(context.addVoterRequest(Integer.MAX_VALUE, newVoter, newListeners));
+
+        // Leader should send an API_VERSIONS request to the new voter's endpoint
+        context.pollUntilRequest();
+        RaftRequest.Outbound apiVersionRequest = context.assertSentApiVersionsRequest();
+
+        // Reply with API_VERSIONS response that doesn't include the Vote RPC
+        context.deliverResponse(
+            apiVersionRequest.correlationId(),
+            apiVersionRequest.destination(),
+            apiVersionsResponse(
+                Errors.NONE,
+                Feature.KRAFT_VERSION.supportedVersionRange(true),
+                false
+            )
+        );
+        context.pollUntilResponse();
+        assertEquals(
+            String.format(
+                "Aborted add voter operation for %s since it doesn't support the Vote RPC",
+                newVoter
+            ),
+            context.assertSentAddVoterResponse(Errors.INVALID_REQUEST).errorMessage()
+        );
+        assertFalse(context.client.quorum().isVoter(newVoter));
     }
 
     @Test
@@ -3831,6 +3904,14 @@ public class KafkaRaftClientReconfigTest {
     }
 
     private static ApiVersionsResponseData apiVersionsResponse(Errors error, SupportedVersionRange supportedVersions) {
+        return apiVersionsResponse(error, supportedVersions, true);
+    }
+
+    private static ApiVersionsResponseData apiVersionsResponse(
+        Errors error,
+        SupportedVersionRange supportedVersions,
+        boolean supportsVote
+    ) {
         ApiVersionsResponseData.SupportedFeatureKeyCollection supportedFeatures =
             new ApiVersionsResponseData.SupportedFeatureKeyCollection(1);
 
@@ -3843,8 +3924,15 @@ public class KafkaRaftClientReconfigTest {
             );
         }
 
+        ApiVersionsResponseData.ApiVersionCollection apiKeys =
+            new ApiVersionsResponseData.ApiVersionCollection();
+        if (supportsVote) {
+            apiKeys.add(ApiVersionsResponse.toApiVersion(ApiKeys.VOTE));
+        }
+
         return new ApiVersionsResponseData()
             .setErrorCode(error.code())
+            .setApiKeys(apiKeys)
             .setSupportedFeatures(supportedFeatures);
     }
 

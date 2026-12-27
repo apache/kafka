@@ -23,6 +23,7 @@ import org.apache.kafka.common.feature.SupportedVersionRange;
 import org.apache.kafka.common.message.AddRaftVoterResponseData;
 import org.apache.kafka.common.message.ApiVersionsRequestData;
 import org.apache.kafka.common.message.ApiVersionsResponseData;
+import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.ApiVersionsRequest;
 import org.apache.kafka.common.utils.Time;
@@ -65,6 +66,7 @@ import java.util.stream.Collectors;
  * The response is not sent synchronously; the rest of the algorithm runs once the API_VERSIONS
  * response is handled by {@link #handleApiVersionsResponse}:
  *
+ * 5a. Check that the new voter handles the Vote RPC, otherwise return the INVALID_REQUEST error.
  * 6. Check that the new voter supports the current kraft.version, otherwise return the
  *    INVALID_REQUEST error.
  * 7. Check that the new voter is caught up to the log end offset of the leader, otherwise return
@@ -320,7 +322,8 @@ public final class AddVoterHandler {
      * <p>
      * This may abort the pending operation, completing its future with an error, if the response
      * doesn't come from the expected voter, if the API_VERSIONS request failed, if the new
-     * voter's supported kraft.version range doesn't cover the cluster's finalized kraft.version,
+     * voter doesn't handle the Vote RPC, if the new voter's supported kraft.version range
+     * doesn't cover the cluster's finalized kraft.version,
      * or if the voter isn't caught up to the leader's log end offset. Otherwise, it appends the
      * updated VotersRecord to the log and, if {@code ackWhenCommitted} is false, completes the
      * response immediately.
@@ -328,6 +331,7 @@ public final class AddVoterHandler {
      * @param leaderState the leader state
      * @param source the node that sent the response
      * @param error the error from the response
+     * @param supportsVote whether the response lists the Vote RPC
      * @param supportedKraftVersions the supported kraft version range from the response
      * @param currentTimeMs the current time in milliseconds
      * @return false only when the API_VERSIONS request itself failed, which is the only case
@@ -339,6 +343,7 @@ public final class AddVoterHandler {
         LeaderState<?> leaderState,
         Node source,
         Errors error,
+        boolean supportsVote,
         Optional<ApiVersionsResponseData.SupportedFeatureKey> supportedKraftVersions,
         long currentTimeMs
     ) {
@@ -382,6 +387,29 @@ public final class AddVoterHandler {
             );
 
             return false;
+        }
+
+        // Any node replicating the log is an observer, including nodes that don't handle the Vote
+        // RPC. Such nodes can't take part in elections, so they must not be voters.
+        if (!supportsVote) {
+            logger.info(
+                "Aborting add voter operation for {} at {} since it doesn't support the {} RPC",
+                current.voterKey(),
+                current.voterEndpoints(),
+                ApiKeys.VOTE.name
+            );
+
+            changeVoterState.resetAddVoterHandlerState(
+                Errors.INVALID_REQUEST,
+                String.format(
+                    "Aborted add voter operation for %s since it doesn't support the %s RPC",
+                    current.voterKey(),
+                    ApiKeys.VOTE.name
+                ),
+                Optional.empty()
+            );
+
+            return true;
         }
 
         // Check that the new voter supports the kraft.version for reconfiguration
