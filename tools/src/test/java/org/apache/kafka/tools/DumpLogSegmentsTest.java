@@ -355,6 +355,10 @@ public class DumpLogSegmentsTest {
         assertEquals(Map.of(), errors.misMatchesForTimeIndexFilesMap);
         assertEquals(Map.of(), errors.outOfOrderTimestamp);
         assertEquals(Map.of(), errors.shallowOffsetNotFound);
+
+        // Check that the last batch, which ends at offset 59, was reached.
+        String output = runDumpLogSegments(new String[] {"--files", timeIndexFilePath});
+        assertTrue(output.contains("offset: 59"), output);
     }
 
     @Test
