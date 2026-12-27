@@ -457,10 +457,6 @@ public class MetadataQuorumCommand {
             try {
                 admin.addRaftVoter(controllerId).all().get();
             } catch (ExecutionException e) {
-                // Only thrown by the client when the node it sends the request to doesn't
-                // support AddRaftVoter v2. A plain UnsupportedVersionException from the server,
-                // e.g. kraft.version 0, can't be fixed by passing the controller's
-                // configuration file.
                 if (e.getCause() instanceof UnsupportedProtocolFieldException) {
                     throw new TerseException("Failed to add KRaft controller " + controllerId
                         + ": " + e.getCause().getMessage()
@@ -601,9 +597,6 @@ public class MetadataQuorumCommand {
             ).all().get();
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
-            // Only thrown by the client when the node it sends the request to doesn't support
-            // RemoveRaftVoter v1. A plain UnsupportedVersionException from the server, e.g.
-            // kraft.version 0, can't be fixed by specifying --controller-directory-id.
             if (directoryId.equals(Uuid.ZERO_UUID) &&
                 cause instanceof UnsupportedProtocolFieldException) {
                 throw new TerseException("Failed to remove KRaft voter " + controllerId

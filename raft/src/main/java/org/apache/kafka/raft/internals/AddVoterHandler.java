@@ -30,7 +30,6 @@ import org.apache.kafka.common.utils.internals.LogContext;
 import org.apache.kafka.raft.Endpoints;
 import org.apache.kafka.raft.LeaderState;
 import org.apache.kafka.raft.LogOffsetMetadata;
-import org.apache.kafka.raft.NodeEndpointProvider;
 import org.apache.kafka.raft.RaftUtil;
 import org.apache.kafka.raft.ReplicaKey;
 import org.apache.kafka.raft.VoterSet;
@@ -56,9 +55,9 @@ import java.util.stream.Collectors;
  * 3. Check that there are no uncommitted voter changes, otherwise return the REQUEST_TIMED_OUT error.
  * 4. Check that the new voter's id is not part of the existing voter set, otherwise return the
  *    DUPLICATE_VOTER error.
- * 4a. If the request didn't include the voter's directory id, check that the node has registered
- *    endpoints and derive the directory id from the observer with the same node id that fetched
- *    within the fetch timeout, otherwise return the INVALID_REQUEST error.
+ * 4a. If the request didn't include the voter's directory id, derive it from the observer with the
+ *    same node id that fetched within the fetch timeout, otherwise return the INVALID_REQUEST
+ *    error.
  * 5. Send an API_VERSIONS RPC to the first (default) listener to discover the supported
  *    kraft.version of the new voter, and record the operation as pending, returning the
  *    REQUEST_TIMED_OUT error if the request cannot be sent.
@@ -90,7 +89,6 @@ import java.util.stream.Collectors;
 public final class AddVoterHandler {
     private final KRaftControlRecordStateMachine partitionState;
     private final RequestSender requestSender;
-    private final NodeEndpointProvider nodeEndpointProvider;
     private final Time time;
     private final Logger logger;
 
@@ -100,21 +98,17 @@ public final class AddVoterHandler {
      * @param partitionState the KRaft partition state, used to read the currently finalized
      *        kraft.version and the log's voter set
      * @param requestSender used to send the API_VERSIONS request to the voter being added
-     * @param nodeEndpointProvider used to check that the voter being added has registered
-     *        endpoints when the request doesn't include its directory id
      * @param time the time implementation, used to create the timer that bounds a pending operation
      * @param logContext used to create this class's logger
      */
     public AddVoterHandler(
         KRaftControlRecordStateMachine partitionState,
         RequestSender requestSender,
-        NodeEndpointProvider nodeEndpointProvider,
         Time time,
         LogContext logContext
     ) {
         this.partitionState = partitionState;
         this.requestSender = requestSender;
-        this.nodeEndpointProvider = nodeEndpointProvider;
         this.time = time;
         this.logger = logContext.logger(AddVoterHandler.class);
     }
@@ -278,22 +272,6 @@ public final class AddVoterHandler {
     ) {
         if (voterDirectoryId.isPresent()) {
             return ReplicaKey.of(voterId, voterDirectoryId.get());
-        }
-
-        // Any node replicating the log is an observer, including nodes that don't handle the Vote
-        // RPC and so must not become voters. Only derive the directory id of nodes with
-        // registered endpoints, even if the request includes the endpoints. The kraft.version
-        // check in handleAddVoterRequest guarantees a metadata version that supports registering
-        // endpoints.
-        if (nodeEndpointProvider.endpointsOf(voterId).isEmpty()) {
-            throw new InvalidRequestException(
-                String.format(
-                    "Could not derive the directory ID of node %d because it has no " +
-                        "registered endpoints. Only registered nodes can be added without " +
-                        "an explicit directory ID.",
-                    voterId
-                )
-            );
         }
 
         Map<ReplicaKey, Long> observers = leaderState.recentlyFetchedObservers(
