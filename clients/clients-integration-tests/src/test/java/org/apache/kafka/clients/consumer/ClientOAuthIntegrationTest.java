@@ -454,6 +454,7 @@ public class ClientOAuthIntegrationTest {
             assertNotNull(clusterId);
 
             var topic = "admin-assertion-test";
+            admin.createTopics(List.of(new NewTopic(topic, 1, (short) 1))).all().get();
             cluster.waitTopicCreation(topic, 1);
             assertNotNull(admin.describeTopics(List.of(topic)).allTopicNames().get().get(topic));
         }
