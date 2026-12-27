@@ -1422,6 +1422,8 @@ kafka.server.ControllerMutationQuotaTest:
 - testUnboundedCreateTopicsRequest
 - testUnboundedDeleteTopicsRequest
 kafka.server.DelayedFetchTest:
+- testAccumulatedBytesAboveIntMaxValue
+- testAccumulatedBytesBelowMinBytes
 - testDelayedFetchWithMessageOnlyHighWatermark
 - testDivergingEpoch
 - testFetchWithFencedEpoch
