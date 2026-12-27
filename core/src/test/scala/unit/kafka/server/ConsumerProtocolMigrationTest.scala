@@ -1122,7 +1122,7 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
    *
    * @see testUpgradeFromClassicGroupAtGenerationZeroFromExistingStaticMember
    * @see testUpgradeFromClassicGroupAtGenerationZeroFromNewMemberWithEmptyResolvedRegex
-   * @see GroupMetadataManagerTest#testConsumerGroupHeartbeatWithClassicGroupAtGenerationZero()
+   * @see GroupMetadataManagerConsumerUpgradeFromClassicTest#testConsumerGroupHeartbeatWithClassicGroupAtGenerationZero()
    */
   @ClusterTest(
     serverProperties = Array(
@@ -1226,7 +1226,7 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
    * has been selected yet, so the classic members take their subscriptions from their first protocol.
    *
    * @see testUpgradeFromClassicGroupAtGenerationZero
-   * @see GroupMetadataManagerTest#testConsumerGroupHeartbeatWithClassicGroupAtGenerationZeroFromExistingStaticMember()
+   * @see GroupMetadataManagerConsumerUpgradeFromClassicTest#testConsumerGroupHeartbeatWithClassicGroupAtGenerationZeroFromExistingStaticMember()
    */
   @ClusterTest(
     serverProperties = Array(
@@ -1328,7 +1328,7 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
    * so the classic members take their subscriptions from their first protocol.
    *
    * @see testUpgradeFromClassicGroupAtGenerationZero
-   * @see GroupMetadataManagerTest#testConsumerGroupHeartbeatWithClassicGroupAtGenerationZeroFromNewMemberWithEmptyResolvedRegex()
+   * @see GroupMetadataManagerConsumerUpgradeFromClassicTest#testConsumerGroupHeartbeatWithClassicGroupAtGenerationZeroFromNewMemberWithEmptyResolvedRegex()
    */
   @ClusterTest(
     serverProperties = Array(
@@ -2662,7 +2662,7 @@ class ConsumerProtocolMigrationTest(cluster: ClusterInstance) extends GroupCoord
    * from Stable at generation 1 to the given state, then a new member joins with the consumer protocol.
    *
    * @param state The state of the classic group when it is upgraded.
-   * @see GroupMetadataManagerTest#testConsumerGroupHeartbeatWithClassicGroup(ClassicGroupState)
+   * @see GroupMetadataManagerConsumerUpgradeFromClassicTest#testConsumerGroupHeartbeatWithClassicGroup(ClassicGroupState)
    */
   private def testUpgradeFromClassicGroup(state: ClassicGroupState): Unit = {
     // Creates the __consumer_offsets topics because it won't be created automatically
