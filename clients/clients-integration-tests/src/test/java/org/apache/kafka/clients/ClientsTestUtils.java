@@ -415,10 +415,20 @@ public class ClientsTestUtils {
             ClusterInstance cluster,
             Map<String, Object> config
         ) throws InterruptedException {
+            testSimpleConsumption(cluster, Map.of(), config);
+        }
+
+        public static void testSimpleConsumption(
+            ClusterInstance cluster,
+            Map<String, Object> producerConfig,
+            Map<String, Object> consumerConfig
+        ) throws InterruptedException {
             var numRecords = 10000;
             var startingTimestamp = System.currentTimeMillis();
-            sendRecords(cluster, TP, numRecords, startingTimestamp);
-            try (Consumer<byte[], byte[]> consumer = cluster.consumer(config)) {
+            try (Producer<byte[], byte[]> producer = cluster.producer(producerConfig)) {
+                sendRecords(producer, TP, numRecords, startingTimestamp);
+            }
+            try (Consumer<byte[], byte[]> consumer = cluster.consumer(consumerConfig)) {
                 assertEquals(0, consumer.assignment().size());
                 consumer.assign(List.of(TP));
                 assertEquals(1, consumer.assignment().size());
@@ -433,15 +443,22 @@ public class ClientsTestUtils {
             ClusterInstance cluster,
             Map<String, Object> consumerConfig
         ) throws InterruptedException {
+            testClusterResourceListener(cluster, Map.of(), consumerConfig);
+        }
+
+        public static void testClusterResourceListener(
+            ClusterInstance cluster,
+            Map<String, Object> producerConfig,
+            Map<String, Object> consumerConfig
+        ) throws InterruptedException {
             var numRecords = 100;
-            Map<String, Object> producerConfig = Map.of(
-                KEY_SERIALIZER_CLASS_CONFIG, TestClusterResourceListenerSerializer.class,
-                VALUE_SERIALIZER_CLASS_CONFIG, TestClusterResourceListenerSerializer.class
-            );
+            Map<String, Object> producerConfigOverrides = new HashMap<>(producerConfig);
+            producerConfigOverrides.put(KEY_SERIALIZER_CLASS_CONFIG, TestClusterResourceListenerSerializer.class);
+            producerConfigOverrides.put(VALUE_SERIALIZER_CLASS_CONFIG, TestClusterResourceListenerSerializer.class);
             Map<String, Object> consumerConfigOverrides = new HashMap<>(consumerConfig);
             consumerConfigOverrides.put(KEY_DESERIALIZER_CLASS_CONFIG, TestClusterResourceListenerDeserializer.class);
             consumerConfigOverrides.put(VALUE_DESERIALIZER_CLASS_CONFIG, TestClusterResourceListenerDeserializer.class);
-            try (Producer<byte[], byte[]> producer = cluster.producer(producerConfig);
+            try (Producer<byte[], byte[]> producer = cluster.producer(producerConfigOverrides);
                  Consumer<byte[], byte[]> consumer = cluster.consumer(consumerConfigOverrides)
             ) {
                 var startingTimestamp = System.currentTimeMillis();

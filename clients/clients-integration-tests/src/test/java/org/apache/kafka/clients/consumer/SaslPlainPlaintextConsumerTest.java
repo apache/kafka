@@ -142,7 +142,7 @@ public class SaslPlainPlaintextConsumerTest {
     @ClusterTest(
         brokerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT
     )
-    public void testAsyncConsumeCoordinatorFailover() throws InterruptedException {
+    public void testAsyncConsumerCoordinatorFailover() throws InterruptedException {
         Map<String, Object> config = Map.of(
             SECURITY_PROTOCOL_CONFIG, SecurityProtocol.SASL_PLAINTEXT.name,
             SASL_MECHANISM, MECHANISMS,

@@ -175,7 +175,7 @@ public class PlaintextConsumerTest {
     }
 
     @ClusterTest
-    public void testAsyncConsumeCoordinatorFailover() throws InterruptedException {
+    public void testAsyncConsumerCoordinatorFailover() throws InterruptedException {
         Map<String, Object> config = Map.of(
             GROUP_PROTOCOL_CONFIG, GroupProtocol.CONSUMER.name().toLowerCase(Locale.ROOT),
             // Use higher poll timeout to avoid consumer leaving the group due to timeout

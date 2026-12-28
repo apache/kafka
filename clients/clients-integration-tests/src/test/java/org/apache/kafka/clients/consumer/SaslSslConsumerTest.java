@@ -17,9 +17,10 @@
 package org.apache.kafka.clients.consumer;
 
 import org.apache.kafka.clients.ClientsTestUtils;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.network.ListenerName;
-import org.apache.kafka.common.security.JaasUtils;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.common.security.authenticator.LoginManager;
 import org.apache.kafka.common.test.ClusterInstance;
@@ -38,12 +39,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Timeout;
 
 import java.io.File;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-
-import javax.security.auth.login.Configuration;
+import java.util.concurrent.ExecutionException;
 
 import static org.apache.kafka.clients.ClientsTestUtils.BaseConsumerTestcase.testClusterResourceListener;
 import static org.apache.kafka.clients.ClientsTestUtils.BaseConsumerTestcase.testCoordinatorFailover;
@@ -77,6 +78,7 @@ public class SaslSslConsumerTest {
     private final ClusterInstance cluster;
     public static final String MECHANISMS = "GSSAPI";
     private MiniKdc kdc;
+    private Optional<File> clientKeytabFile;
 
     public SaslSslConsumerTest(ClusterInstance cluster) {
         this.cluster = cluster;
@@ -87,7 +89,7 @@ public class SaslSslConsumerTest {
         // Important if tests leak consumers, producers or brokers
         LoginManager.closeAll();
         Optional<File> serverKeytabFile = Optional.of(TestUtils.tempFile());
-        Optional<File> clientKeytabFile = Optional.of(TestUtils.tempFile());
+        clientKeytabFile = Optional.of(TestUtils.tempFile());
         // init MiniKdc
         kdc = new MiniKdc(MiniKdc.createConfig(), TestUtils.tempDirectory());
         kdc.start();
@@ -99,17 +101,6 @@ public class SaslSslConsumerTest {
             clientKeytabFile.get(),
             List.of(KAFKA_CLIENT_PRINCIPAL_UNQUALIFIED_NAME, KAFKA_CLIENT_PRINCIPAL_UNQUALIFIED_NAME_2)
         );
-        // The clients created by the cluster do not set sasl.jaas.config, so they log in with the KafkaClient
-        // section of the JAAS file
-        File file = JaasTestUtils.writeJaasContextsToFile(List.of(
-            JaasTestUtils.kafkaClientSection(
-                Optional.of(MECHANISMS),
-                clientKeytabFile
-            )
-        ));
-        System.setProperty(JaasUtils.JAVA_LOGIN_CONFIG_PARAM, file.getAbsolutePath());
-        // This will cause a reload of the Configuration singleton when `getConfiguration` is called
-        Configuration.setConfiguration(null);
         // The GSSAPI login module of the brokers, which needs the keytab created above, is passed as a server property
         String prefix = ListenerName.normalised(TestKitDefaults.DEFAULT_BROKER_LISTENER_NAME).saslMechanismConfigPrefix(MECHANISMS);
         return Map.of(
@@ -123,8 +114,16 @@ public class SaslSslConsumerTest {
     }
 
     @BeforeEach
-    public void beforeEach() throws InterruptedException {
-        cluster.createTopic(ClientsTestUtils.BaseConsumerTestcase.TOPIC, 2, (short) ClientsTestUtils.BaseConsumerTestcase.BROKER_COUNT);
+    public void beforeEach() throws InterruptedException, ExecutionException {
+        // cluster.createTopic uses an admin without sasl.jaas.config, so the topic is created by an admin which has it
+        try (Admin admin = cluster.admin(clientConfig(Map.of()))) {
+            admin.createTopics(List.of(new NewTopic(
+                ClientsTestUtils.BaseConsumerTestcase.TOPIC,
+                2,
+                (short) ClientsTestUtils.BaseConsumerTestcase.BROKER_COUNT
+            ))).all().get();
+        }
+        cluster.waitTopicCreation(ClientsTestUtils.BaseConsumerTestcase.TOPIC, 2);
     }
 
     @AfterClusterStop
@@ -133,69 +132,77 @@ public class SaslSslConsumerTest {
             kdc.stop();
         // Important if tests leak consumers, producers or brokers
         LoginManager.closeAll();
-        System.clearProperty(JaasUtils.JAVA_LOGIN_CONFIG_PARAM);
-        Configuration.setConfiguration(null);
+    }
+
+    /**
+     * The cluster sets sasl.jaas.config only for PLAIN, so the GSSAPI login module, which needs the keytab
+     * created in {@link #startKdc()}, is passed to every client explicitly.
+     */
+    private Map<String, Object> clientConfig(Map<String, Object> configs) {
+        Map<String, Object> props = new HashMap<>(configs);
+        props.put(SaslConfigs.SASL_JAAS_CONFIG, JaasTestUtils.clientLoginModule(MECHANISMS, clientKeytabFile));
+        return props;
     }
 
     @ClusterTest(
         brokerSecurityProtocol = SecurityProtocol.SASL_SSL
     )
     public void testClassicConsumerSimpleConsumption() throws InterruptedException {
-        testSimpleConsumption(cluster, Map.of(
+        testSimpleConsumption(cluster, clientConfig(Map.of()), clientConfig(Map.of(
             GROUP_PROTOCOL_CONFIG, GroupProtocol.CLASSIC.name().toLowerCase(Locale.ROOT))
-        );
+        ));
     }
 
     @ClusterTest(
         brokerSecurityProtocol = SecurityProtocol.SASL_SSL
     )
     public void testAsyncConsumerSimpleConsumption() throws InterruptedException {
-        testSimpleConsumption(cluster, Map.of(
+        testSimpleConsumption(cluster, clientConfig(Map.of()), clientConfig(Map.of(
             GROUP_PROTOCOL_CONFIG, GroupProtocol.CONSUMER.name().toLowerCase(Locale.ROOT))
-        );
+        ));
     }
 
     @ClusterTest(
         brokerSecurityProtocol = SecurityProtocol.SASL_SSL
     )
     public void testClassicConsumerClusterResourceListener() throws InterruptedException {
-        testClusterResourceListener(cluster, Map.of(
+        testClusterResourceListener(cluster, clientConfig(Map.of()), clientConfig(Map.of(
             GROUP_PROTOCOL_CONFIG, GroupProtocol.CLASSIC.name().toLowerCase(Locale.ROOT))
-        );
+        ));
     }
 
     @ClusterTest(
         brokerSecurityProtocol = SecurityProtocol.SASL_SSL
     )
     public void testAsyncConsumerClusterResourceListener() throws InterruptedException {
-        testClusterResourceListener(cluster, Map.of(
+        testClusterResourceListener(cluster, clientConfig(Map.of()), clientConfig(Map.of(
             GROUP_PROTOCOL_CONFIG, GroupProtocol.CONSUMER.name().toLowerCase(Locale.ROOT))
-        );
+        ));
     }
 
     @ClusterTest(
         brokerSecurityProtocol = SecurityProtocol.SASL_SSL
     )
     public void testClassicConsumerCoordinatorFailover() throws InterruptedException {
-        Map<String, Object> config = Map.of(
+        Map<String, Object> config = clientConfig(Map.of(
             GROUP_PROTOCOL_CONFIG, GroupProtocol.CLASSIC.name().toLowerCase(Locale.ROOT),
             SESSION_TIMEOUT_MS_CONFIG, 5001,
             HEARTBEAT_INTERVAL_MS_CONFIG, 1000,
             // Use higher poll timeout to avoid consumer leaving the group due to timeout
             MAX_POLL_INTERVAL_MS_CONFIG, 15000
-        );
+        ));
         testCoordinatorFailover(cluster, config);
     }
 
     @ClusterTest(
         brokerSecurityProtocol = SecurityProtocol.SASL_SSL
     )
-    public void testAsyncConsumeCoordinatorFailover() throws InterruptedException {
-        Map<String, Object> config = Map.of(
+    public void testAsyncConsumerCoordinatorFailover() throws InterruptedException {
+        Map<String, Object> config = clientConfig(Map.of(
             GROUP_PROTOCOL_CONFIG, GroupProtocol.CONSUMER.name().toLowerCase(Locale.ROOT),
             // Use higher poll timeout to avoid consumer leaving the group due to timeout
             MAX_POLL_INTERVAL_MS_CONFIG, 15000
-        );
+        ));
         testCoordinatorFailover(cluster, config);
     }
 }
