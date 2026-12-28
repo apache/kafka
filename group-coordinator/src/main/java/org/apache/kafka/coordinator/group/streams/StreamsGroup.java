@@ -227,12 +227,23 @@ public class StreamsGroup implements Group {
     private final TimelineHashMap<String, TasksTuple> targetAssignment;
 
     /**
-     * These maps map each active/standby/warmup task to the process ID(s) of their current owner.
-     * The mapping is of the form <code>subtopology -> partition -> memberId</code>.
-     * When a member revokes a partition, it removes its process ID from this map.
-     * When a member gets a partition, it adds its process ID to this map.
+     * An immutable owner entry for an active task, recording both the owning process ID and
+     * the assignment epoch at which it was assigned so that stale replay records cannot
+     * overwrite or remove a newer owner.
      */
-    private final TimelineHashMap<String, TimelineHashMap<Integer, String>> currentActiveTaskToProcessId;
+    private record ActiveTaskOwner(String processId, int assignmentEpoch) {
+    }
+
+    /**
+     * These maps map each active/standby/warmup task to the process ID(s) of their current owner.
+     * For active tasks, the mapping is of the form <code>subtopology -> partition -> ActiveTaskOwner(processId, assignmentEpoch)</code>.
+     * For standby/warmup tasks, the mapping is of the form <code>subtopology -> partition -> processIds</code>.
+     * When a member revokes a partition, it removes its process ID from this map (for active tasks, only if the
+     * assignment epoch also matches).
+     * When a member gets a partition, it adds its process ID to this map (for active tasks, only if the task is
+     * unowned or assigned at a higher epoch).
+     */
+    private final TimelineHashMap<String, TimelineHashMap<Integer, ActiveTaskOwner>> currentActiveTaskToProcessId;
     private final TimelineHashMap<String, TimelineHashMap<Integer, Set<String>>> currentStandbyTaskToProcessIds;
     private final TimelineHashMap<String, TimelineHashMap<Integer, Set<String>>> currentWarmupTaskToProcessIds;
 
@@ -959,11 +970,12 @@ public class StreamsGroup implements Group {
     public String currentActiveTaskProcessId(
         String subtopologyId, int taskId
     ) {
-        Map<Integer, String> tasks = currentActiveTaskToProcessId.get(subtopologyId);
+        Map<Integer, ActiveTaskOwner> tasks = currentActiveTaskToProcessId.get(subtopologyId);
         if (tasks == null) {
             return null;
         } else {
-            return tasks.getOrDefault(taskId, null);
+            ActiveTaskOwner owner = tasks.get(taskId);
+            return owner == null ? null : owner.processId();
         }
     }
 
@@ -1509,27 +1521,30 @@ public class StreamsGroup implements Group {
     }
 
     /**
-     * Removes the task process IDs based on the provided assignment.
+     * Removes the active task owners based on the provided assignment.
      *
-     * @param assignment            The assignment.
-     * @param currentTasksProcessId The current process ID of each task, which is updated.
-     * @param expectedProcessId     The expected process ID.
+     * @param assignment         The assignment with epochs.
+     * @param currentTasksOwner  The current owner of each task, which is updated.
+     * @param expectedProcessId  The expected process ID.
      */
     private void removeTaskProcessIds(
         Map<String, Map<Integer, Integer>> assignment,
-        TimelineHashMap<String, TimelineHashMap<Integer, String>> currentTasksProcessId,
+        TimelineHashMap<String, TimelineHashMap<Integer, ActiveTaskOwner>> currentTasksOwner,
         String expectedProcessId
     ) {
         assignment.forEach((subtopologyId, assignedPartitions) -> {
-            currentTasksProcessId.compute(subtopologyId, (__, partitionsOrNull) -> {
+            currentTasksOwner.compute(subtopologyId, (__, partitionsOrNull) -> {
                 if (partitionsOrNull != null) {
-                    assignedPartitions.keySet().forEach(partitionId -> {
-                        String prevValue = partitionsOrNull.get(partitionId);
-                        if (Objects.equals(prevValue, expectedProcessId)) {
+                    assignedPartitions.forEach((partitionId, expectedEpoch) -> {
+                        ActiveTaskOwner prevValue = partitionsOrNull.get(partitionId);
+                        if (prevValue != null &&
+                                Objects.equals(prevValue.processId(), expectedProcessId) &&
+                                prevValue.assignmentEpoch() == expectedEpoch) {
                             partitionsOrNull.remove(partitionId);
                         } else {
-                            log.debug("[GroupId {}] Cannot remove the process ID {} from task {}_{} because the partition is " +
-                                    "still owned at a different process ID {}", groupId, expectedProcessId, subtopologyId, partitionId, prevValue);
+                            log.debug("[GroupId {}] Cannot remove the process ID {} at epoch {} from task {}_{} " +
+                                    "because the task is owned by {}", groupId, expectedProcessId, expectedEpoch,
+                                    subtopologyId, partitionId, prevValue);
                         }
                     });
                     if (partitionsOrNull.isEmpty()) {
@@ -1613,18 +1628,28 @@ public class StreamsGroup implements Group {
     private void addTaskProcessIdFromActiveTasksWithEpochs(
         Map<String, Map<Integer, Integer>> tasksWithEpochs,
         String processId,
-        TimelineHashMap<String, TimelineHashMap<Integer, String>> currentTaskProcessId
+        TimelineHashMap<String, TimelineHashMap<Integer, ActiveTaskOwner>> currentTaskOwner
     ) {
         tasksWithEpochs.forEach((subtopologyId, assignedTaskPartitionsWithEpochs) -> {
-            currentTaskProcessId.compute(subtopologyId, (__, partitionsOrNull) -> {
+            currentTaskOwner.compute(subtopologyId, (__, partitionsOrNull) -> {
                 if (partitionsOrNull == null) {
                     partitionsOrNull = new TimelineHashMap<>(snapshotRegistry, assignedTaskPartitionsWithEpochs.size());
                 }
-                for (Integer partitionId : assignedTaskPartitionsWithEpochs.keySet()) {
-                    String prevValue = partitionsOrNull.put(partitionId, processId);
-                    if (prevValue != null) {
-                        log.debug("[GroupId {}] Setting the process ID of {}-{} to {} even though the partition is " +
-                            "still owned by process ID {}", groupId, subtopologyId, partitionId, processId, prevValue);
+                for (Map.Entry<Integer, Integer> entry : assignedTaskPartitionsWithEpochs.entrySet()) {
+                    Integer partitionId = entry.getKey();
+                    int assignmentEpoch = entry.getValue();
+                    ActiveTaskOwner prevValue = partitionsOrNull.get(partitionId);
+                    if (prevValue == null || prevValue.assignmentEpoch() < assignmentEpoch) {
+                        partitionsOrNull.put(partitionId, new ActiveTaskOwner(processId, assignmentEpoch));
+                        if (prevValue != null) {
+                            log.debug("[GroupId {}] Setting the process ID of {}-{} to {} at epoch {} even though " +
+                                "the task is still owned by {}", groupId, subtopologyId, partitionId,
+                                processId, assignmentEpoch, prevValue);
+                        }
+                    } else {
+                        log.debug("[GroupId {}] Cannot set the process ID of {}-{} to {} at epoch {} because " +
+                            "the task is still owned by {} at epoch {}", groupId, subtopologyId, partitionId,
+                            processId, assignmentEpoch, prevValue.processId(), prevValue.assignmentEpoch());
                     }
                 }
                 return partitionsOrNull;
