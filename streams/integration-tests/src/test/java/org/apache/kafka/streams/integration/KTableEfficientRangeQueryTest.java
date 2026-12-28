@@ -113,7 +113,7 @@ public class KTableEfficientRangeQueryTest {
     @ParameterizedTest
     @MethodSource("data")
     public void testStoreConfig(final StoreType storeType, final boolean enableLogging, final boolean enableCaching, final boolean forward) {
-        final Materialized<String, String, KeyValueStore<Bytes, byte[]>> stateStoreConfig = getStoreConfig(storeType, TABLE_NAME, enableLogging, enableCaching);
+        final Materialized<String, String, KeyValueStore<Bytes, byte[]>> stateStoreConfig = getStoreConfig(storeType, enableLogging, enableCaching);
         //Create topology: table from input topic
         final StreamsBuilder builder = new StreamsBuilder();
         builder.table("input", stateStoreConfig);
@@ -200,7 +200,7 @@ public class KTableEfficientRangeQueryTest {
         return result;
     }
 
-    private Materialized<String, String, KeyValueStore<Bytes, byte[]>> getStoreConfig(final StoreType type, final String name, final boolean cachingEnabled, final boolean loggingEnabled) {
+    private Materialized<String, String, KeyValueStore<Bytes, byte[]>> getStoreConfig(final StoreType type, final boolean loggingEnabled, final boolean cachingEnabled) {
         final Supplier<KeyValueBytesStoreSupplier> createStore = () -> {
             if (type == StoreType.InMemory) {
                 return Stores.inMemoryKeyValueStore(TABLE_NAME);
