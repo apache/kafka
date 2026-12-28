@@ -64,7 +64,7 @@ import java.util.concurrent.TimeUnit;
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 public class RateWindowBenchmark {
 
-    @Param({"11", "100","1000"})
+    @Param({"2", "11", "100", "1000"})
     public int sampleCount;
 
     @Param({"1", "1000"})

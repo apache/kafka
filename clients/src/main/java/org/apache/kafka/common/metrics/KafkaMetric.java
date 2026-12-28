@@ -20,10 +20,10 @@ import org.apache.kafka.common.Metric;
 import org.apache.kafka.common.MetricName;
 import org.apache.kafka.common.annotation.InterfaceAudience;
 import org.apache.kafka.common.annotation.SuppressKafkaInternalApiUsage;
+import org.apache.kafka.common.metrics.stats.Rate;
 import org.apache.kafka.common.utils.Time;
 
 import java.util.Objects;
-import java.util.function.Supplier;
 
 @InterfaceAudience.Public
 public final class KafkaMetric implements Metric {
@@ -119,9 +119,13 @@ public final class KafkaMetric implements Metric {
         }
     }
 
-    <T> T withLock(Supplier<T> action) {
+    long windowSize(Measurable measurable, long timeMs) {
         synchronized (lock) {
-            return action.get();
+            if (isMeasurable()) {
+                return ((Rate) measurable).windowSize(config, timeMs);
+            } else {
+                return 0;
+            }
         }
     }
 

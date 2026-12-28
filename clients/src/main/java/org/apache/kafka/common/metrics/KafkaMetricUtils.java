@@ -47,10 +47,6 @@ public final class KafkaMetricUtils {
         if (windowMs > 0 && config == metric.config())
             return windowMs;
 
-        return metric.withLock(() -> {
-            MetricConfig currentConfig = metric.config();
-            long currentWindowMs = RateWindow.tryWindowSize(rate, currentConfig, timeMs);
-            return currentWindowMs > 0 ? currentWindowMs : rate.windowSize(currentConfig, timeMs);
-        });
+        return metric.windowSize(rate, timeMs);
     }
 }
