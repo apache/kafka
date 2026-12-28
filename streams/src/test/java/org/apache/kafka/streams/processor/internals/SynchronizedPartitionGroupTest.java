@@ -171,6 +171,17 @@ public class SynchronizedPartitionGroupTest {
     }
 
     @Test
+    public void testEmptyPartitionsBlockingProcessing() {
+        final Set<TopicPartition> partitions = Collections.singleton(new TopicPartition("topic", 0));
+        when(wrapped.emptyPartitionsBlockingProcessing()).thenReturn(partitions);
+
+        final Set<TopicPartition> result = synchronizedPartitionGroup.emptyPartitionsBlockingProcessing();
+
+        assertEquals(partitions, result);
+        verify(wrapped, times(1)).emptyPartitionsBlockingProcessing();
+    }
+
+    @Test
     public void testClear() {
         synchronizedPartitionGroup.clear();
 

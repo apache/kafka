@@ -30,6 +30,7 @@ import org.apache.kafka.streams.state.Stores;
 import org.apache.kafka.streams.state.TimestampedKeyValueStore;
 import org.apache.kafka.streams.state.TimestampedWindowStore;
 import org.apache.kafka.streams.state.ValueAndTimestamp;
+import org.apache.kafka.streams.state.VersionedBytesStore;
 import org.apache.kafka.streams.state.VersionedKeyValueStore;
 import org.apache.kafka.streams.state.WindowBytesStoreSupplier;
 import org.apache.kafka.streams.state.internals.InMemoryKeyValueStore;
@@ -46,6 +47,7 @@ import org.apache.kafka.streams.state.internals.TimestampedKeyValueStoreBuilder;
 import org.apache.kafka.streams.state.internals.TimestampedToHeadersStoreAdapter;
 import org.apache.kafka.streams.state.internals.TimestampedToHeadersWindowStoreAdapter;
 import org.apache.kafka.streams.state.internals.TimestampedWindowStoreBuilder;
+import org.apache.kafka.streams.state.internals.Utils;
 import org.apache.kafka.streams.state.internals.WindowKeySchema;
 import org.apache.kafka.streams.state.internals.WrappedStateStore;
 import org.apache.kafka.test.InternalMockProcessorContext;
@@ -72,6 +74,8 @@ import static org.apache.kafka.streams.state.internals.RecordConverters.identity
 import static org.apache.kafka.streams.state.internals.RecordConverters.rawValueToHeadersValue;
 import static org.apache.kafka.streams.state.internals.RecordConverters.rawValueToSessionHeadersValue;
 import static org.apache.kafka.streams.state.internals.RecordConverters.rawValueToTimestampedValue;
+import static org.apache.kafka.streams.state.internals.RecordConverters.rawValueToVersionedHeadersValue;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -178,6 +182,34 @@ public class StateManagerUtilConverterTest {
             Arguments.of(Stores.inMemoryWindowStore("store", Duration.ofMillis(1000), Duration.ofMillis(100), false), TIMESTAMP),
             Arguments.of(Stores.persistentTimestampedWindowStore("store", Duration.ofMillis(1000), Duration.ofMillis(100), false), TIMESTAMP)
         );
+    }
+
+    // versioned headers stores keep the timestamp out of the value, so restore must re-embed the
+    // changelog record headers as [headersSize][headers][value], without a timestamp
+    @Test
+    public void shouldReturnVersionedHeadersConverterForVersionedKeyValueStoreWithHeaders() {
+        final WrappedStateStore<?, ?, ?> mockWrapper = mock(WrappedStateStore.class);
+        final StateStore mockInnerStore = mock(VersionedBytesStore.class, withSettings().extraInterfaces(HeadersBytesStore.class));
+        doReturn(mockInnerStore).when(mockWrapper).wrapped();
+
+        final RecordConverter converter = StateManagerUtil.converterForStore(mockWrapper);
+
+        assertEquals(rawValueToVersionedHeadersValue(), converter);
+        final RecordHeaders headers = new RecordHeaders();
+        headers.add("h", "1".getBytes(StandardCharsets.UTF_8));
+        final byte[] value = "value".getBytes(StandardCharsets.UTF_8);
+        final ConsumerRecord<byte[], byte[]> converted = converter.convert(new ConsumerRecord<>(
+            "", 0, 0L, TIMESTAMP, TimestampType.CREATE_TIME, 0, value.length, new byte[0], value, headers, Optional.empty()));
+        assertArrayEquals(Utils.rawValueWithHeaders(value, headers), converted.value());
+    }
+
+    // the RocksDB versioned store implements VersionedKeyValueStore, not VersionedBytesStore, so it must
+    // be recognized as versioned also when no adapter is in the chain, e.g. when it is registered directly
+    @Test
+    public void shouldReturnVersionedHeadersConverterForVersionedKeyValueStoreWithHeadersWithoutAdapter() {
+        final StateStore store = mock(VersionedKeyValueStore.class, withSettings().extraInterfaces(HeadersBytesStore.class));
+
+        assertEquals(rawValueToVersionedHeadersValue(), StateManagerUtil.converterForStore(store));
     }
 
     @Test

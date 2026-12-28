@@ -19,6 +19,7 @@ package org.apache.kafka.tools.consumer.group;
 import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.clients.admin.AdminClientTestUtils;
 import org.apache.kafka.clients.admin.ConsumerGroupDescription;
 import org.apache.kafka.clients.admin.MemberDescription;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
@@ -48,6 +49,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -1071,7 +1073,7 @@ public class DescribeConsumerGroupTest {
         ) {
             // shutdown the target broker
             int noneLeaderPartition = 2;
-            int shutdownBrokerId = clusterInstance.getLeaderBrokerId(new TopicPartition(topic, noneLeaderPartition));
+            int shutdownBrokerId = AdminClientTestUtils.currentLeader(admin, new TopicPartition(topic, noneLeaderPartition)).orElseThrow();
             clusterInstance.shutdownBroker(shutdownBrokerId);
 
             TestUtils.waitForCondition(() -> {
@@ -1098,6 +1100,40 @@ public class DescribeConsumerGroupTest {
                         && Arrays.stream(lines[2].trim().split("\\s+")).toList().equals(partition1content)
                         && Arrays.stream(lines[3].trim().split("\\s+")).toList().equals(partition2content);
             }, "Expected 3 data rows excluding the header and no error in describe groups when a broker shutdown.");
+        }
+    }
+
+    @ClusterTest
+    public void testDescribeConsumerGroupWithDeletedTopic(ClusterInstance clusterInstance) throws Exception {
+        this.clusterInstance = clusterInstance;
+        String topic = TOPIC_PREFIX + "alive";
+        String deletedTopic = TOPIC_PREFIX + "deleted";
+        String group = GROUP_PREFIX + UUID.randomUUID();
+        clusterInstance.createTopic(topic, 1, (short) 1);
+        clusterInstance.createTopic(deletedTopic, 1, (short) 1);
+        sendRecords(topic, 0, 5);
+
+        // A classic consumer does not rejoin the group until it polls again, so the group
+        // still has the deleted topic in its assignment after the topic is deleted.
+        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(composeConfigs(group, GroupProtocol.CLASSIC.name, Map.of(
+                 ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false",
+                 ConsumerConfig.ALLOW_AUTO_CREATE_TOPICS_CONFIG, "false")));
+             ConsumerGroupCommand.ConsumerGroupService service = consumerGroupService(
+                 new String[]{"--bootstrap-server", clusterInstance.bootstrapServers(), "--describe", "--all-groups"})
+        ) {
+            consumer.subscribe(Set.of(topic, deletedTopic));
+            TestUtils.waitForCondition(() -> {
+                consumer.poll(Duration.ofMillis(100));
+                return consumer.assignment().size() == 2;
+            }, "Expected the consumer to be assigned both topics.");
+
+            clusterInstance.deleteTopic(deletedTopic);
+
+            // GROUP, TOPIC, PARTITION, CURRENT-OFFSET, LOG-END-OFFSET, LAG
+            String[] lines = ToolsTestUtils.grabConsoleOutput(describeGroups(service)).trim().split("\n");
+            assertEquals(3, lines.length);
+            assertEquals(List.of(group, topic, "0", "-", "5", "-"), Arrays.asList(lines[1].trim().split("\\s+")).subList(0, 6));
+            assertEquals(List.of(group, deletedTopic, "0", "-", "-", "-"), Arrays.asList(lines[2].trim().split("\\s+")).subList(0, 6));
         }
     }
 
@@ -1253,10 +1289,6 @@ public class DescribeConsumerGroupTest {
             List.of("GROUP", "TOPIC", "PARTITION", "LEADER-EPOCH", "CURRENT-OFFSET", "LOG-END-OFFSET", "LAG", "CONSUMER-ID", "HOST", "CLIENT-ID") :
             List.of("GROUP", "TOPIC", "PARTITION", "CURRENT-OFFSET", "LOG-END-OFFSET", "LAG", "CONSUMER-ID", "HOST", "CLIENT-ID");
         return Arrays.stream(output.trim().split("\\s+")).toList().equals(expectedKeys);
-    }
-
-    private boolean checkStateArgsOutput(String output) {
-        return output.contains("COORDINATOR (ID)") && output.contains("ASSIGNMENT-STRATEGY") && output.contains("STATE") && output.contains("#MEMBERS");
     }
 
     private boolean checkMembersArgsHeaderOutput(String output, boolean verbose) {

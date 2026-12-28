@@ -159,6 +159,11 @@ public class RemoteLogSegmentMetadata extends RemoteLogMetadata {
         }
         this.endOffset = endOffset;
         this.maxTimestampMs = maxTimestampMs;
+
+        if (segmentSizeInBytes < 0) {
+            throw new IllegalArgumentException("Unexpected segment size = " + segmentSizeInBytes +
+                                               ". SegmentSizeInBytes for a remote segment cannot be negative");
+        }
         this.segmentSizeInBytes = segmentSizeInBytes;
         this.customMetadata = Objects.requireNonNull(customMetadata, "customMetadata can not be null");
 

@@ -109,6 +109,7 @@ public class KafkaRaftClientDriver<T> extends ShutdownableThread {
     ) {
         RaftRequest.Inbound inboundRequest = new RaftRequest.Inbound(
             context.listenerName,
+            context.clientAddress,
             header.correlationId(),
             header.apiVersion(),
             request,

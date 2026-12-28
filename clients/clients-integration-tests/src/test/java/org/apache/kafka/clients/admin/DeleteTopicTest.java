@@ -24,7 +24,6 @@ import org.apache.kafka.common.errors.TopicDeletionDisabledException;
 import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.apache.kafka.common.record.internal.MemoryRecords;
 import org.apache.kafka.common.record.internal.SimpleRecord;
-import org.apache.kafka.common.test.AdminUtils;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterTest;
@@ -112,7 +111,7 @@ public class DeleteTopicTest {
         cluster.restartBroker(0, Map.of(
             LOG_INITIAL_TASK_DELAY_MS_CONFIG, "100",
             LOG_DELETE_DELAY_MS_CONFIG, "1000"
-        ));
+        )).get();
         TestUtils.waitForCondition(() -> deletedDirectories.stream().noneMatch(File::exists),
             "Topic directories were not deleted from disk after the broker restarted");
     }
@@ -267,7 +266,6 @@ public class DeleteTopicTest {
             cluster.waitTopicDeletion(topic);
 
             waitForReplicaCreated(cluster.brokers(), topicPartition, "Replicas for topic test not created.");
-            AdminUtils.fetchOrWaitForLeader(admin, DEFAULT_TOPIC, 0, 1000);
         }
     }
 

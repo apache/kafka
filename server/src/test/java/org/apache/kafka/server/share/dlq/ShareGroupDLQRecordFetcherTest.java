@@ -30,11 +30,13 @@ import org.apache.kafka.common.record.internal.SimpleRecord;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.common.utils.internals.BufferSupplier;
 import org.apache.kafka.common.utils.internals.ByteUtils;
+import org.apache.kafka.common.utils.internals.CloseableIterator;
 import org.apache.kafka.common.utils.internals.SingleByteBufferOutputStream;
 import org.apache.kafka.server.share.LogReader;
 import org.apache.kafka.server.util.MockTime;
 import org.apache.kafka.storage.internals.log.FetchDataInfo;
 import org.apache.kafka.storage.internals.log.LogReadResult;
+import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -46,6 +48,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -65,7 +68,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -102,7 +107,7 @@ class ShareGroupDLQRecordFetcherTest {
     // hardcoded, so budget-boundary tests can align a budget precisely with a record's own size.
     private static int recordSizeInBytes(SimpleRecord simpleRecord) {
         MemoryRecords batch = MemoryRecords.withRecords(Compression.NONE, simpleRecord);
-        return batch.batches().iterator().next().iterator().next().sizeInBytes();
+        return TestUtils.records(batch).iterator().next().sizeInBytes();
     }
 
     // ---- helpers ----
@@ -259,6 +264,79 @@ class ShareGroupDLQRecordFetcherTest {
         assertRecord(result, 0L, "k0", "v0");
         assertRecord(result, 1L, "k1", "v1");
         assertNull(result.get(2L));
+    }
+
+    // A read result whose batches are the given ones, in order, so a test can control what each batch reports
+    // about itself and verify whether the fetcher looked inside it.
+    private static LogReadResult successWithBatches(RecordBatch... batches) {
+        Records records = mock(Records.class);
+        doReturn(List.of(batches)).when(records).batches();
+        return logReadResult(new FetchDataInfo(null, records), Errors.NONE);
+    }
+
+    private static RecordBatch mockBatch(long baseOffset, long lastOffset) {
+        RecordBatch batch = mock(RecordBatch.class);
+        when(batch.magic()).thenReturn(RecordBatch.MAGIC_VALUE_V2);
+        when(batch.baseOffset()).thenReturn(baseOffset);
+        when(batch.lastOffset()).thenReturn(lastOffset);
+        return batch;
+    }
+
+    @Test
+    public void testBatchesStartingBeyondEndOffsetAreNotLoaded() throws Exception {
+        // A read returns up to maxFetchBytes of batches, far more than the one record wanted. A batch that starts
+        // beyond endOffset must not be loaded - visiting a file-backed batch reads its body from the log.
+        RecordBatch wanted = MemoryRecords.withRecords(0L, Compression.NONE, record("k0", "v0"), record("k1", "v1"))
+            .batches().iterator().next();
+        RecordBatch beyond1 = mockBatch(2L, 3L);
+        RecordBatch beyond2 = mockBatch(4L, 5L);
+        whenReadAsync(done(successWithBatches(wanted, beyond1, beyond2)));
+
+        Map<Long, Record> result = fetch(param(0L, 1L));
+
+        assertEquals(2, result.size());
+        assertRecord(result, 0L, "k0", "v0");
+        assertRecord(result, 1L, "k1", "v1");
+        verify(beyond1, never()).streamingIterator(any());
+        verify(beyond1, never()).isCompressed();
+        verify(beyond2, never()).streamingIterator(any());
+        verify(beyond2, never()).isCompressed();
+        verify(logReader, times(1)).readAsync(any(), anySet(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    public void testWantedBatchAfterOutOfOrderBatchIsStillCollected() throws Exception {
+        // Skipping a batch beyond endOffset must not end the scan: a wanted batch that follows it is still found,
+        // so the result does not depend on the order the batches were returned in.
+        RecordBatch beyond = mockBatch(10L, 11L);
+        RecordBatch wanted = MemoryRecords.withRecords(0L, Compression.NONE, record("k0", "v0"), record("k1", "v1"))
+            .batches().iterator().next();
+        whenReadAsync(done(successWithBatches(beyond, wanted)));
+
+        Map<Long, Record> result = fetch(param(0L, 1L));
+
+        assertEquals(2, result.size());
+        assertRecord(result, 0L, "k0", "v0");
+        assertRecord(result, 1L, "k1", "v1");
+        verify(beyond, never()).streamingIterator(any());
+    }
+
+    @Test
+    public void testLegacyBatchBaseOffsetIsNeverRead() throws Exception {
+        // For a legacy (v0/v1) batch, baseOffset() loads the batch and, if compressed, decompresses it outside the
+        // bounded path, so the fetcher must not call it. Such a batch is visited as before.
+        RecordBatch legacy = mock(RecordBatch.class);
+        when(legacy.magic()).thenReturn(RecordBatch.MAGIC_VALUE_V1);
+        when(legacy.lastOffset()).thenReturn(5L);
+        when(legacy.isCompressed()).thenReturn(false);
+        when(legacy.streamingIterator(any(BufferSupplier.class)))
+                .thenReturn(CloseableIterator.wrap(Collections.emptyIterator()));
+        whenReadAsync(done(successWithBatches(legacy)));
+
+        fetch(param(0L, 1L));
+
+        verify(legacy, never()).baseOffset();
+        verify(legacy).streamingIterator(any(BufferSupplier.class));
     }
 
     @Test

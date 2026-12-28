@@ -582,6 +582,7 @@ public class KafkaAdminClient extends AdminClient {
             boolean usingBootstrapControllers = determineBootstrapType(config);
             AdminMetadataManager metadataManager = new AdminMetadataManager(logContext,
                 config.getLong(AdminClientConfig.RETRY_BACKOFF_MS_CONFIG),
+                config.getLong(AdminClientConfig.RETRY_BACKOFF_MAX_MS_CONFIG),
                 config.getLong(AdminClientConfig.METADATA_MAX_AGE_CONFIG),
                 usingBootstrapControllers);
 
@@ -796,7 +797,8 @@ public class KafkaAdminClient extends AdminClient {
             if (metadataRecoveryStrategy == MetadataRecoveryStrategy.REBOOTSTRAP
                 && metadataManager.isBootstrapped()
                 && !leastLoadedNode.hasNodeAvailableOrConnectionReady()) {
-                metadataManager.rebootstrap(now);
+                // NetworkClient rebootstraps on its next poll, closing all connections
+                metadataManager.initiateRebootstrap();
             }
 
             return leastLoadedNode.node();
@@ -832,7 +834,7 @@ public class KafkaAdminClient extends AdminClient {
             // metadata update and hope it appears.  This behavior is useful for avoiding
             // flaky behavior in tests when the cluster is starting up and not all nodes
             // have appeared.
-            metadataManager.requestUpdate();
+            metadataManager.requestUpdate(false);
             return null;
         }
 
@@ -862,7 +864,7 @@ public class KafkaAdminClient extends AdminClient {
                 (metadataManager.controller() != null)) {
                 return metadataManager.controller();
             }
-            metadataManager.requestUpdate();
+            metadataManager.requestUpdate(false);
             return null;
         }
 
@@ -883,7 +885,7 @@ public class KafkaAdminClient extends AdminClient {
                 // In that case, we will postpone node assignment.
                 return client.leastLoadedNode(time.milliseconds()).node();
             }
-            metadataManager.requestUpdate();
+            metadataManager.requestUpdate(false);
             return null;
         }
 
@@ -898,19 +900,13 @@ public class KafkaAdminClient extends AdminClient {
      * bootstrap.controllers.
      */
     private class LeastLoadedBrokerOrActiveKController implements NodeProvider {
+        private final NodeProvider delegate = metadataManager.usingBootstrapControllers()
+                ? new ControllerNodeProvider()
+                : new LeastLoadedNodeProvider();
+
         @Override
         public Node provide() {
-            if (metadataManager.isReady()) {
-                if (metadataManager.usingBootstrapControllers()) {
-                    return metadataManager.controller();
-                } else {
-                    // This may return null if all nodes are busy.
-                    // In that case, we will postpone node assignment.
-                    return client.leastLoadedNode(time.milliseconds()).node();
-                }
-            }
-            metadataManager.requestUpdate();
-            return null;
+            return delegate.provide();
         }
 
         @Override
@@ -1596,6 +1592,11 @@ public class KafkaAdminClient extends AdminClient {
 
                 // Choose nodes for our pending calls.
                 pollTimeout = Math.min(pollTimeout, maybeDrainPendingCalls(now));
+                // The metadata refresh backoff only grows while calls are waiting for a node
+                // assignment. Once no call is waiting, whether the calls were assigned nodes
+                // or timed out, the next call to wait starts from the initial backoff.
+                if (pendingCalls.isEmpty())
+                    metadataManager.resetEquivalentResponseBackoff();
                 long metadataFetchDelayMs = metadataManager.metadataFetchDelayMs(now);
                 if (metadataFetchDelayMs == 0) {
                     metadataManager.transitionToUpdatePending(now);
@@ -1792,10 +1793,14 @@ public class KafkaAdminClient extends AdminClient {
                     MetadataResponse response = (MetadataResponse) abstractResponse;
                     long now = time.milliseconds();
 
-                    if (response.topLevelError() == Errors.REBOOTSTRAP_REQUIRED)
-                        metadataManager.initiateRebootstrap();
-                    else
+                    if (response.topLevelError() == Errors.REBOOTSTRAP_REQUIRED) {
+                        if (metadataRecoveryStrategy == MetadataRecoveryStrategy.REBOOTSTRAP)
+                            metadataManager.initiateRebootstrap();
+                        else
+                            metadataManager.updateFailed(Errors.REBOOTSTRAP_REQUIRED.exception());
+                    } else {
                         metadataManager.update(response.buildCluster(), now);
+                    }
 
                     // Unassign all unsent requests after a metadata refresh to allow for a new
                     // destination to be selected from the new metadata
@@ -3626,6 +3631,7 @@ public class KafkaAdminClient extends AdminClient {
                             return new ListGroupsRequest.Builder(new ListGroupsRequestData()
                                 .setTypesFilter(groupTypes)
                                 .setStatesFilter(groupStates)
+                                .setRequireCommittedOffsets(options.requireCommittedOffsets())
                             );
                         }
 
@@ -4281,7 +4287,7 @@ public class KafkaAdminClient extends AdminClient {
 
     private void handleNotControllerError(Errors error) throws ApiException {
         metadataManager.clearController();
-        metadataManager.requestUpdate();
+        metadataManager.requestUpdate(true);
         throw error.exception();
     }
 

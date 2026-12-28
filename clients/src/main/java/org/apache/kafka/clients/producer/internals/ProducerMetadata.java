@@ -17,6 +17,7 @@
 package org.apache.kafka.clients.producer.internals;
 
 import org.apache.kafka.clients.Metadata;
+import org.apache.kafka.common.Cluster;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.internals.ClusterResourceListeners;
@@ -110,6 +111,73 @@ public class ProducerMetadata extends Metadata {
             return requestUpdateForNewTopics();
         } else {
             return requestUpdate(false);
+        }
+    }
+
+    /**
+     * Atomically refresh the topic's expiry, recheck whether usable metadata for the topic
+     * (and the partition, if specified) is already available, and if it is not, request a
+     * metadata update. Holding the lock across the recheck and the wait-version selection
+     * prevents a metadata response that arrives in between from causing a redundant refresh
+     * and an unnecessary wait for a second response.
+     *
+     * @param topic the topic we want metadata for
+     * @param partition a specific partition expected to exist in metadata, or null if
+     *                  there's no preference
+     * @param nowMs the current time in ms, used to refresh the topic's expiry
+     * @return a result holding the usable cluster if metadata is already available, or the
+     *         version to pass to {@link #awaitUpdate(int, Timer)} if an update was requested
+     * @throws KafkaException if there is a fatal exception, or the topic is unauthorized or invalid
+     */
+    public synchronized RecheckResult recheckOrRequestUpdate(String topic, Integer partition, long nowMs) {
+        add(topic, nowMs);
+        maybeThrowExceptionForTopic(topic);
+        Cluster cluster = fetch();
+        Integer partitionsCount = cluster.partitionCountForTopic(topic);
+        if (partitionsCount != null && (partition == null || partition < partitionsCount)) {
+            return RecheckResult.usable(cluster, partitionsCount);
+        }
+        return RecheckResult.updateRequested(partitionsCount, requestUpdateForTopic(topic));
+    }
+
+    /**
+     * Outcome of {@link #recheckOrRequestUpdate(String, Integer, long)}: either usable
+     * metadata was already available ({@link #cluster()} is non-null), or an update was
+     * requested and the caller should wait on {@link #version()}.
+     */
+    public static final class RecheckResult {
+        private final Cluster cluster;
+        private final Integer partitionsCount;
+        private final int version;
+
+        private RecheckResult(Cluster cluster, Integer partitionsCount, int version) {
+            this.cluster = cluster;
+            this.partitionsCount = partitionsCount;
+            this.version = version;
+        }
+
+        public static RecheckResult usable(Cluster cluster, Integer partitionsCount) {
+            return new RecheckResult(cluster, partitionsCount, -1);
+        }
+
+        public static RecheckResult updateRequested(Integer partitionsCount, int version) {
+            return new RecheckResult(null, partitionsCount, version);
+        }
+
+        public boolean isUsable() {
+            return cluster != null;
+        }
+
+        public Cluster cluster() {
+            return cluster;
+        }
+
+        public Integer partitionsCount() {
+            return partitionsCount;
+        }
+
+        public int version() {
+            return version;
         }
     }
 

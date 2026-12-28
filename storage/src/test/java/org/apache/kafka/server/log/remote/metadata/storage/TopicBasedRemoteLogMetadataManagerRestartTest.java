@@ -39,7 +39,7 @@ public class TopicBasedRemoteLogMetadataManagerRestartTest {
     private final String logDir = TestUtils.tempDirectory("_rlmm_segs_").getAbsolutePath();
     private final ClusterInstance clusterInstance;
 
-    TopicBasedRemoteLogMetadataManagerRestartTest(ClusterInstance clusterInstance) {     // Constructor injections
+    TopicBasedRemoteLogMetadataManagerRestartTest(ClusterInstance clusterInstance) {
         this.clusterInstance = clusterInstance;
     }
 

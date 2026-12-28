@@ -107,7 +107,6 @@ public abstract class ShareConsumerTestBase {
     @BeforeEach
     public void setup() {
         try {
-            this.cluster.waitForReadyBrokers();
             tpId = createTopic("topic");
             createTopic("topic2");
             sgsTopicPartitions = IntStream.range(0, 3)
@@ -547,6 +546,20 @@ public abstract class ShareConsumerTestBase {
 
     protected void alterShareRecordLockDurationMs(String groupId, int newValue) {
         alterShareGroupConfig(groupId, GroupConfig.SHARE_RECORD_LOCK_DURATION_MS_CONFIG, Integer.toString(newValue));
+    }
+
+    /**
+     * Alter a dynamic broker config at the cluster level, so that it applies to all brokers and controllers.
+     */
+    protected void alterClusterBrokerConfig(String configKey, String newValue) {
+        ConfigResource configResource = new ConfigResource(ConfigResource.Type.BROKER, "");
+        Map<ConfigResource, Collection<AlterConfigOp>> alterEntries = Map.of(configResource, List.of(new AlterConfigOp(
+            new ConfigEntry(configKey, newValue), AlterConfigOp.OpType.SET)));
+        try (Admin adminClient = createAdminClient()) {
+            assertDoesNotThrow(() -> adminClient.incrementalAlterConfigs(alterEntries)
+                .all()
+                .get(60, TimeUnit.SECONDS), "Failed to alter configs");
+        }
     }
 
     /**

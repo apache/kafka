@@ -280,7 +280,7 @@ object StorageTool extends Logging {
     if (config.effectiveAdvertisedControllerListeners.isEmpty) {
       throw new RuntimeException("No controller listeners found.")
     }
-    val listener = config.effectiveAdvertisedControllerListeners.head
+    val listener = config.effectiveAdvertisedControllerListeners.get(0)
     val host = if (listener.host == null) {
       "localhost"
     } else {

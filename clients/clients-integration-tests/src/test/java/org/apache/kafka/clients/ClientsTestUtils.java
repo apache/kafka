@@ -29,6 +29,8 @@ import org.apache.kafka.common.ClusterResource;
 import org.apache.kafka.common.ClusterResourceListener;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.common.internals.Topic;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.serialization.Deserializer;
@@ -36,6 +38,7 @@ import org.apache.kafka.common.serialization.Serializer;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.test.TestUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -45,6 +48,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import static org.apache.kafka.clients.ClientsTestUtils.TestClusterResourceListenerDeserializer.UPDATE_CONSUMER_COUNT;
@@ -53,7 +57,9 @@ import static org.apache.kafka.clients.consumer.ConsumerConfig.KEY_DESERIALIZER_
 import static org.apache.kafka.clients.consumer.ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG;
 import static org.apache.kafka.clients.producer.ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG;
 import static org.apache.kafka.clients.producer.ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -62,6 +68,9 @@ public class ClientsTestUtils {
 
     private static final String KEY_PREFIX = "key ";
     private static final String VALUE_PREFIX = "value ";
+    private static final String TRANSACTION_STATUS_HEADER_KEY = "transactionStatus";
+    private static final byte[] COMMITTED_VALUE = "committed".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] ABORTED_VALUE = "aborted".getBytes(StandardCharsets.UTF_8);
 
     private ClientsTestUtils() {}
 
@@ -354,19 +363,38 @@ public class ClientsTestUtils {
         assertEquals(initialRevokeCalls, rebalanceListener.callsToRevoked);
     }
 
-
-    public static void waitForPollThrowException(
+    /**
+     * Polls until the consumer throws, then verifies that the first exception thrown is of the expected type
+     * and that no records were returned before it.
+     */
+    public static <T extends Exception> T waitForPollThrowException(
         Consumer<byte[], byte[]> consumer,
-        Class<? extends Exception> exceptedException
+        Class<T> expectedException
     ) throws InterruptedException {
+        var thrown = new AtomicReference<Exception>();
+        List<ConsumerRecord<byte[], byte[]>> records = new ArrayList<>();
         TestUtils.waitForCondition(() -> {
             try {
-                consumer.poll(Duration.ZERO);
-                return false;
+                consumer.poll(Duration.ZERO).forEach(records::add);
+                return !records.isEmpty();
             } catch (Exception e) {
-                return exceptedException.isInstance(e);
+                thrown.set(e);
+                return true;
             }
-        }, "Continuous poll not fail");
+        }, "Consumer poll did not throw " + expectedException.getSimpleName());
+        assertTrue(records.isEmpty(),
+            "Consumer poll returned records instead of throwing " + expectedException.getSimpleName() + ": " + records);
+        return assertInstanceOf(expectedException, thrown.get());
+    }
+
+    public static Header transactionStatusHeader(boolean willBeCommitted) {
+        return new RecordHeader(TRANSACTION_STATUS_HEADER_KEY, willBeCommitted ? COMMITTED_VALUE : ABORTED_VALUE);
+    }
+
+    public static void assertTransactionCommitted(ConsumerRecord<?, ?> record) {
+        Header header = record.headers().lastHeader(TRANSACTION_STATUS_HEADER_KEY);
+        assertNotNull(header, "Expected transaction status header");
+        assertArrayEquals(COMMITTED_VALUE, header.value(), "Expected committed status");
     }
 
     /**

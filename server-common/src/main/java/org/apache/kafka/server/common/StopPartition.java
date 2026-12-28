@@ -18,48 +18,13 @@ package org.apache.kafka.server.common;
 
 import org.apache.kafka.common.TopicPartition;
 
-import java.util.Objects;
-
 /**
- * A topic partition that brokers should not replicate anymore. Flags indicate is the partition should also be deleted.
+ * A topic partition that brokers should not replicate anymore. Flags indicate if the partition should also be deleted.
  */
-public class StopPartition {
-
-    public final TopicPartition topicPartition;
-    public final boolean deleteLocalLog;
-    public final boolean deleteRemoteLog;
-    public final boolean stopRemoteLogMetadataManager;
-
-    public StopPartition(TopicPartition topicPartition, boolean deleteLocalLog, boolean deleteRemoteLog, boolean stopRemoteLogMetadataManager) {
-        this.topicPartition = topicPartition;
-        this.deleteLocalLog = deleteLocalLog;
-        this.deleteRemoteLog = deleteRemoteLog;
-        this.stopRemoteLogMetadataManager = stopRemoteLogMetadataManager;
-    }
-
-    @Override
-    public String toString() {
-        return "StopPartition(" +
-                "topicPartition=" + topicPartition +
-                ", deleteLocalLog=" + deleteLocalLog +
-                ", deleteRemoteLog=" + deleteRemoteLog +
-                ", stopRemoteLogMetadataManager=" + stopRemoteLogMetadataManager +
-                ')';
-    }
-
-    @Override
-    public boolean equals(Object o) {
-        if (this == o) return true;
-        if (o == null || getClass() != o.getClass()) return false;
-        StopPartition that = (StopPartition) o;
-        return deleteLocalLog == that.deleteLocalLog &&
-               deleteRemoteLog == that.deleteRemoteLog &&
-               stopRemoteLogMetadataManager == that.stopRemoteLogMetadataManager &&
-               Objects.equals(topicPartition, that.topicPartition);
-    }
-
-    @Override
-    public int hashCode() {
-        return Objects.hash(topicPartition, deleteLocalLog, deleteRemoteLog, stopRemoteLogMetadataManager);
-    }
+public record StopPartition(
+        TopicPartition topicPartition,
+        boolean deleteLocalLog,
+        boolean deleteRemoteLog,
+        boolean stopRemoteLogMetadataManager
+) {
 }

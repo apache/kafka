@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.streams.state.internals;
 
+import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.streams.KeyValue;
@@ -26,6 +27,8 @@ import org.apache.kafka.streams.state.ValueTimestampHeaders;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -35,6 +38,9 @@ import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -204,5 +210,29 @@ public class GenericReadOnlyKeyValueStoreFacadeTest {
         final KeyValueIterator<String, String> iterator = facade.all();
         assertEquals(KeyValue.pair("key1", null), iterator.next());
         assertEquals(KeyValue.pair("key2", "value2"), iterator.next());
+    }
+
+    @ParameterizedTest
+    @EnumSource(IsolationLevel.class)
+    public void shouldPropagateReadOnlyAndPreserveConverter(final IsolationLevel isolationLevel) {
+        final ReadOnlyKeyValueStore<String, ValueAndTimestamp<String>> innerView = mock(ReadOnlyKeyValueStore.class);
+        when(mockedTimestampedStore.readOnly(isolationLevel)).thenReturn(innerView);
+        when(innerView.get("key")).thenReturn(ValueAndTimestamp.make("value", 42L));
+        when(innerView.all()).thenReturn(mockedTimestampedIterator);
+        when(mockedTimestampedIterator.next()).thenReturn(KeyValue.pair("key", ValueAndTimestamp.make("value", 42L)));
+
+        final GenericReadOnlyKeyValueStoreFacade<String, ValueAndTimestamp<String>, Integer> facade =
+            new GenericReadOnlyKeyValueStoreFacade<>(mockedTimestampedStore,
+                value -> value == null ? null : value.value().length());
+        final ReadOnlyKeyValueStore<String, Integer> view = facade.readOnly(isolationLevel);
+
+        assertEquals(5, view.get("key"));
+        assertNull(view.get("unknownKey"));
+        try (final KeyValueIterator<String, Integer> iterator = view.all()) {
+            assertEquals(KeyValue.pair("key", 5), iterator.next());
+        }
+        verify(mockedTimestampedIterator).close();
+        verify(mockedTimestampedStore).readOnly(isolationLevel);
+        verifyNoMoreInteractions(mockedTimestampedStore);
     }
 }
