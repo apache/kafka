@@ -61,7 +61,6 @@ import os
 import re
 import subprocess
 import sys
-import time
 
 from runtime import (
     append_fail_hook,
@@ -383,7 +382,6 @@ gpg_passphrase = textfiles.prop(global_gradle_props, "signing.password")
 gpg_key_pass_id = gpg.key_pass_id(gpg_key_id, gpg_passphrase)
 preferences.once(f"verify_gpg_key_{gpg_key_pass_id}", verify_gpg_key)
 
-apache_id = preferences.get('apache_id', lambda: prompt("Please enter your apache-id: "))
 jdk25_env = get_jdk(25)
 
 
