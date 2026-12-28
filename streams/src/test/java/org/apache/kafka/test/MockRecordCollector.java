@@ -117,6 +117,11 @@ public class MockRecordCollector implements RecordCollector {
         return Collections.emptyMap();
     }
 
+    @Override
+    public boolean transactionInFlight() {
+        return false;
+    }
+
     public List<ProducerRecord<Object, Object>> collected() {
         return unmodifiableList(collected);
     }

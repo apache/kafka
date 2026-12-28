@@ -47,6 +47,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
+import java.time.Duration;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -58,13 +59,18 @@ import static org.apache.kafka.streams.internals.StreamsConfigUtils.ProcessingMo
 import static org.apache.kafka.streams.internals.StreamsConfigUtils.ProcessingMode.EXACTLY_ONCE_V2;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -805,6 +811,90 @@ public class StreamsProducerTest {
 
         verify(mockedProducer).initTransactions();
         verify(mockedProducer).beginTransaction();
+    }
+
+    @Test
+    public void shouldNotCommitTransactionIfAddingOffsetsTimedOut() {
+        beginTransactionWithMock();
+        doThrow(new TimeoutException("KABOOM!")).when(mockedProducer).sendOffsetsToTransaction(any(), any());
+        assertThrows(TimeoutException.class, () -> commitWithMock(offsetsAndMetadata));
+
+        assertThrows(TaskMigratedException.class, () -> commitWithMock(Map.of()));
+        assertThrows(TaskMigratedException.class, () -> eosStreamsProducerWithMock.send(record, null));
+        verify(mockedProducer, never()).commitTransaction();
+
+        // the producer can be used again after the transaction was aborted
+        eosStreamsProducerWithMock.abortTransaction();
+        eosStreamsProducerWithMock.send(record, null);
+        verify(mockedProducer, times(2)).beginTransaction();
+    }
+
+    @Test
+    public void shouldOnlyAllowToRetryCommitIfCommitTimedOut() {
+        beginTransactionWithMock();
+        doThrow(new TimeoutException("KABOOM!")).doNothing().when(mockedProducer).commitTransaction();
+        assertThrows(TimeoutException.class, () -> commitWithMock(offsetsAndMetadata));
+
+        assertThrows(TaskMigratedException.class, () -> eosStreamsProducerWithMock.send(record, null));
+        assertThrows(TaskMigratedException.class, () -> commitWithMock(offsetsAndMetadata));
+        eosStreamsProducerWithMock.abortTransaction();
+        verify(mockedProducer, never()).abortTransaction();
+        verify(mockedProducer).commitTransaction();
+        assertTrue(eosStreamsProducerWithMock.transactionInFlight());
+
+        commitWithMock(Map.of());
+        assertFalse(eosStreamsProducerWithMock.transactionInFlight());
+        eosStreamsProducerWithMock.send(record, null);
+        verify(mockedProducer, times(2)).commitTransaction();
+        verify(mockedProducer, times(2)).beginTransaction();
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    public void shouldNotBeginTransactionBeforeProducerIsResetIfAbortTimedOut() {
+        beginTransactionWithMock();
+        doThrow(new TimeoutException("KABOOM!")).when(mockedProducer).abortTransaction();
+        eosStreamsProducerWithMock.abortTransaction();
+
+        assertThrows(TaskMigratedException.class, () -> eosStreamsProducerWithMock.send(record, null));
+        assertThrows(TaskMigratedException.class, eosStreamsProducerWithMock::initTransaction);
+        verify(mockedProducer).beginTransaction();
+
+        final Producer<byte[], byte[]> newProducer = mock(Producer.class);
+        eosStreamsProducerWithMock.resetProducer(newProducer);
+        // must not block until the old transaction is completed
+        verify(mockedProducer).close(Duration.ZERO);
+        verify(mockedProducer, never()).close();
+        verifyNoInteractions(newProducer);
+        eosStreamsProducerWithMock.initTransaction();
+        eosStreamsProducerWithMock.send(record, null);
+        verify(newProducer).beginTransaction();
+    }
+
+    @Test
+    public void shouldNotKeepSendExceptionOfOldProducerIfItIsClosedForcefully() {
+        beginTransactionWithMock();
+        doThrow(new TimeoutException("KABOOM!")).when(mockedProducer).abortTransaction();
+        eosStreamsProducerWithMock.abortTransaction();
+        // closing the producer completes the callbacks of all pending records
+        doAnswer(invocation -> {
+            eosStreamsProducerWithMock.sendException().set(new StreamsException("KABOOM!"));
+            return null;
+        }).when(mockedProducer).close(Duration.ZERO);
+
+        eosStreamsProducerWithMock.resetProducer(eosMockProducer);
+
+        verify(mockedProducer).close(Duration.ZERO);
+        assertNull(eosStreamsProducerWithMock.sendException().get());
+    }
+
+    private void beginTransactionWithMock() {
+        eosStreamsProducerWithMock.initTransaction();
+        eosStreamsProducerWithMock.send(record, null);
+    }
+
+    private void commitWithMock(final Map<TopicPartition, OffsetAndMetadata> offsets) {
+        eosStreamsProducerWithMock.commitTransaction(offsets, new ConsumerGroupMetadata("appId"));
     }
 
     @Test

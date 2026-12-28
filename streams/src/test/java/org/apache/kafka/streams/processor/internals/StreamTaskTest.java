@@ -20,6 +20,7 @@ import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.InvalidOffsetException;
 import org.apache.kafka.clients.consumer.MockConsumer;
+import org.apache.kafka.clients.consumer.NoOffsetForPartitionException;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.consumer.internals.AutoOffsetResetStrategy;
 import org.apache.kafka.common.KafkaException;
@@ -138,6 +139,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -199,6 +201,7 @@ public class StreamTaskTest {
     private StateDirectory stateDirectory;
     private StreamTask task;
     private long punctuatedAt;
+    private Consumer<byte[], byte[]> mainConsumerSpy;
 
     @Mock
     private ProcessorStateManager stateManager;
@@ -1914,6 +1917,113 @@ public class StreamTaskTest {
         task.postCommit(false);
 
         assertFalse(task.commitNeeded());
+    }
+
+    @Test
+    public void shouldCommitConsumerPositionIfPunctuationWroteBeforeAnyRecordWasFetchedWithEos() {
+        final StreamTask task = punctuatedEosTask(true);
+
+        assertEquals(
+            Map.of(partition1, new OffsetAndMetadata(
+                0L,
+                new TopicPartitionMetadata(RecordQueue.UNKNOWN, new ProcessorMetadata()).encode()
+            )),
+            task.prepareCommit(true)
+        );
+    }
+
+    @Test
+    public void shouldCommitOffsetOfFirstBufferedRecordIfPunctuationWroteBeforeAnyRecordWasProcessedWithEos() {
+        final StreamTask task = punctuatedEosTask(true);
+        task.addRecords(partition1, List.of(
+            getConsumerRecordWithOffsetAsTimestamp(partition1, 5L),
+            getConsumerRecordWithOffsetAsTimestamp(partition1, 6L)
+        ));
+        task.updateNextOffsets(partition1, new OffsetAndMetadata(7L, Optional.empty(), ""));
+
+        // both records are fetched but not processed, and thus must not be skipped
+        final Map<TopicPartition, OffsetAndMetadata> committableOffsets = task.prepareCommit(true);
+        assertEquals(Set.of(partition1), committableOffsets.keySet());
+        assertEquals(5L, committableOffsets.get(partition1).offset());
+    }
+
+    @Test
+    public void shouldNotCommitOffsetIfPunctuationDidNotWriteWithEos() {
+        assertEquals(Map.of(), punctuatedEosTask(false).prepareCommit(true));
+    }
+
+    @Test
+    public void shouldNotCommitWithoutOffsetIfConsumerPositionTimesOutWithEos() {
+        final StreamTask task = punctuatedEosTask(true);
+        doThrow(new TimeoutException("KABOOM!")).when(mainConsumerSpy).position(partition1);
+
+        assertThrows(TaskMigratedException.class, () -> task.prepareCommit(true));
+        assertTrue(task.commitNeeded());
+    }
+
+    @Test
+    public void shouldNotCommitWithoutOffsetIfConsumerHasNoPositionWithEos() {
+        final StreamTask task = punctuatedEosTask(true);
+        doThrow(new NoOffsetForPartitionException(partition1)).when(mainConsumerSpy).position(partition1);
+
+        assertThrows(TaskMigratedException.class, () -> task.prepareCommit(true));
+        assertTrue(task.commitNeeded());
+    }
+
+    @Test
+    public void shouldCommitUnchangedOffsetAndMetadataIfPunctuationWroteBeforeAnyRecordWasFetchedWithEos() {
+        final ProcessorMetadata processorMetadata = new ProcessorMetadata(mkMap(mkEntry("key1", 1L)));
+        final OffsetAndMetadata committed =
+            new OffsetAndMetadata(3L, Optional.of(2), new TopicPartitionMetadata(10L, processorMetadata).encode());
+        consumer.commitSync(Map.of(partition1, committed));
+        final StreamTask task = punctuatedEosTask(true);
+
+        assertEquals(Map.of(partition1, committed), task.prepareCommit(true));
+        // the position may block or fail, and thus must only be used if there is no committed offset
+        verify(mainConsumerSpy, never()).position(partition1);
+    }
+
+    @Test
+    public void shouldNotCommitOffsetOfDroppedRecordsIfPunctuationWroteAfterTaskWasResumedWithEos() {
+        final StreamTask task = punctuatedEosTask(true);
+        task.addRecords(partition1, List.of(getConsumerRecordWithOffsetAsTimestamp(partition1, 5L)));
+        task.updateNextOffsets(partition1, new OffsetAndMetadata(6L, Optional.empty(), ""));
+        consumer.commitSync(Map.of(partition1, new OffsetAndMetadata(3L)));
+
+        // suspending drops the buffered record, which will be fetched again
+        task.suspend();
+        task.resume();
+        task.completeRestoration(noOpResetter -> { });
+
+        final Map<TopicPartition, OffsetAndMetadata> committableOffsets = task.prepareCommit(true);
+        assertEquals(Set.of(partition1), committableOffsets.keySet());
+        assertEquals(3L, committableOffsets.get(partition1).offset());
+    }
+
+    @Test
+    public void shouldRequireCommitIfTransactionIsInFlightAfterTopologyWasInitializedWithEos() {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        when(recordCollector.transactionInFlight()).thenReturn(true);
+        task = createSingleSourceStateless(createConfig(StreamsConfig.EXACTLY_ONCE_V2, "0"));
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+
+        assertTrue(task.commitNeeded());
+        assertEquals(Set.of(partition1), task.prepareCommit(true).keySet());
+    }
+
+    private StreamTask punctuatedEosTask(final boolean transactionInFlight) {
+        when(stateManager.taskId()).thenReturn(taskId);
+        when(stateManager.taskType()).thenReturn(TaskType.ACTIVE);
+        when(recordCollector.transactionInFlight()).thenReturn(transactionInFlight);
+        mainConsumerSpy = spy(consumer);
+        task = createSingleSourceStateless(createConfig(StreamsConfig.EXACTLY_ONCE_V2, "0"), mainConsumerSpy);
+        task.initializeIfNeeded();
+        task.completeRestoration(noOpResetter -> { });
+        time.sleep(10L);
+        assertTrue(task.maybePunctuateSystemTime());
+        return task;
     }
 
     @Test
@@ -3897,6 +4007,10 @@ public class StreamTaskTest {
     }
 
     private StreamTask createSingleSourceStateless(final StreamsConfig config) {
+        return createSingleSourceStateless(config, consumer);
+    }
+
+    private StreamTask createSingleSourceStateless(final StreamsConfig config, final Consumer<byte[], byte[]> consumer) {
         final ProcessorTopology topology = withSources(
             asList(source1, processorStreamTime, processorSystemTime),
             mkMap(mkEntry(topic1, source1))
