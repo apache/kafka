@@ -116,6 +116,7 @@ final class DefaultMetadataUpdater implements MetadataUpdater {
         if (metadataRecoveryStrategy == MetadataRecoveryStrategy.REBOOTSTRAP
                 && isBootstrapped()
                 && !leastLoadedNode.hasNodeAvailableOrConnectionReady()) {
+            transport.disconnectAllForRebootstrap(now);
             rebootstrap(now);
 
             leastLoadedNode = transport.leastLoadedNode(now);

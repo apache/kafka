@@ -149,6 +149,9 @@ import static org.apache.kafka.metadata.LeaderConstants.NO_LEADER_CHANGE;
 public class ReplicationControlManager {
     static final int MAX_ELECTIONS_PER_IMBALANCE = 1_000;
 
+    // The file name limit on most filesystems.
+    private static final int MAX_LOG_DIR_NAME_LENGTH = 255;
+
     static class Builder {
         private SnapshotRegistry snapshotRegistry = null;
         private LogContext logContext = null;
@@ -823,6 +826,7 @@ public class ReplicationControlManager {
             if (error.isFailure()) return error;
         }
         int numPartitions = newParts.size();
+        validateLogDirNameLength(topic.name(), numPartitions);
         try {
             context.applyPartitionChangeQuota(numPartitions); // check controller mutation quota
         } catch (ThrottlingQuotaExceededException e) {
@@ -1149,7 +1153,7 @@ public class ReplicationControlManager {
                     partitionId,
                     new LeaderAcceptor(clusterControl, partition),
                     featureControl.metadataVersionOrThrow(),
-                    getTopicEffectiveMinIsr(topic.name),
+                    getTopicMinIsr(topic.name),
                     featureControl.isElrFeatureEnabled()
                 );
                 if (configurationControl.uncleanLeaderElectionEnabledForTopic(topic.name())) {
@@ -1223,6 +1227,24 @@ public class ReplicationControlManager {
             Arrays.toString(oldRegistration.replicas), Arrays.toString(newRegistration.replicas),
             oldRegistration.partitionEpoch, newRegistration.partitionEpoch,
             oldRegistration.leaderEpoch, newRegistration.leaderEpoch);
+    }
+
+    /**
+     * Validates that the log directory name of the last partition, "topic-partitionId", fits in the
+     * 255 character file name limit. The brokers can never create a longer directory.
+     *
+     * @param topicName the topic name.
+     * @param numPartitions the total number of partitions of the topic.
+     * @throws InvalidPartitionsException if the log directory name would be too long.
+     */
+    static void validateLogDirNameLength(String topicName, int numPartitions) {
+        int lastPartitionId = numPartitions - 1;
+        int logDirNameLength = topicName.length() + 1 + String.valueOf(lastPartitionId).length();
+        if (logDirNameLength > MAX_LOG_DIR_NAME_LENGTH) {
+            throw new InvalidPartitionsException("The log directory name for partition " + lastPartitionId +
+                " would be " + logDirNameLength + " characters, which is longer than the max allowed length " +
+                MAX_LOG_DIR_NAME_LENGTH + ".");
+        }
     }
 
     /**
@@ -1699,7 +1721,7 @@ public class ReplicationControlManager {
             partitionId,
             new LeaderAcceptor(clusterControl, partition),
             featureControl.metadataVersionOrThrow(),
-            getTopicEffectiveMinIsr(topic),
+            getTopicMinIsr(topic),
             featureControl.isElrFeatureEnabled()
         )
             .setElection(election)
@@ -1866,7 +1888,7 @@ public class ReplicationControlManager {
                 topicPartition.partitionId(),
                 new LeaderAcceptor(clusterControl, partition),
                 featureControl.metadataVersionOrThrow(),
-                getTopicEffectiveMinIsr(topic.name),
+                getTopicMinIsr(topic.name),
                 featureControl.isElrFeatureEnabled()
             )
                 .setElection(PartitionChangeBuilder.Election.PREFERRED)
@@ -1973,6 +1995,7 @@ public class ReplicationControlManager {
                 "has " + topicInfo.parts.size() + " partition(s); " + topic.count() +
                 " would not be an increase.");
         }
+        validateLogDirNameLength(topic.name(), topic.count());
         int additional = topic.count() - topicInfo.parts.size();
         if (topic.assignments() != null) {
             if (topic.assignments().size() != additional) {
@@ -1989,12 +2012,11 @@ public class ReplicationControlManager {
                 additional, e.throttleTimeMs());
             throw e;
         }
-        Iterator<PartitionRegistration> iterator = topicInfo.parts.values().iterator();
-        if (!iterator.hasNext()) {
+        PartitionRegistration partitionInfo = topicInfo.parts.get(0);
+        if (partitionInfo == null) {
             throw new UnknownServerException("Invalid state: topic " + topic.name() +
-                " appears to have no partitions.");
+                " appears to have no partition 0.");
         }
-        PartitionRegistration partitionInfo = iterator.next();
         if (partitionInfo.replicas.length > Short.MAX_VALUE) {
             throw new UnknownServerException("Invalid replication factor " +
                 partitionInfo.replicas.length + ": expected a number equal to less than " +
@@ -2149,7 +2171,7 @@ public class ReplicationControlManager {
                 topicIdPart.partitionId(),
                 new LeaderAcceptor(clusterControl, partition, isAcceptableLeader),
                 featureControl.metadataVersionOrThrow(),
-                getTopicEffectiveMinIsr(topic.name),
+                getTopicMinIsr(topic.name),
                 featureControl.isElrFeatureEnabled()
             );
             if (configurationControl.uncleanLeaderElectionEnabledForTopic(topic.name)) {
@@ -2269,7 +2291,7 @@ public class ReplicationControlManager {
             tp.partitionId(),
             new LeaderAcceptor(clusterControl, part),
             featureControl.metadataVersionOrThrow(),
-            getTopicEffectiveMinIsr(topicName),
+            getTopicMinIsr(topicName),
             featureControl.isElrFeatureEnabled()
         );
         if (configurationControl.uncleanLeaderElectionEnabledForTopic(topicName)) {
@@ -2335,7 +2357,7 @@ public class ReplicationControlManager {
             tp.partitionId(),
             new LeaderAcceptor(clusterControl, part),
             featureControl.metadataVersionOrThrow(),
-            getTopicEffectiveMinIsr(topics.get(tp.topicId()).name),
+            getTopicMinIsr(topics.get(tp.topicId()).name),
             featureControl.isElrFeatureEnabled()
         );
         if (!reassignment.replicas().equals(currentReplicas)) {
@@ -2418,7 +2440,7 @@ public class ReplicationControlManager {
                                     partitionIndex,
                                     new LeaderAcceptor(clusterControl, partitionRegistration),
                                     featureControl.metadataVersionOrThrow(),
-                                    getTopicEffectiveMinIsr(topicName),
+                                    getTopicMinIsr(topicName),
                                     featureControl.isElrFeatureEnabled()
                             )
                                     .setDirectory(brokerId, dirId)
@@ -2479,13 +2501,8 @@ public class ReplicationControlManager {
             setReplicas(Replicas.toList(partition.replicas)));
     }
 
-    // Visible to test.
-    int getTopicEffectiveMinIsr(String topicName) {
-        String minIsrConfig = configurationControl.getTopicConfig(topicName, MIN_IN_SYNC_REPLICAS_CONFIG).value();
-        int currentMinIsr = Integer.parseInt(minIsrConfig);
-        Uuid topicId = topicsByName.get(topicName);
-        int replicationFactor = topics.get(topicId).parts.get(0).replicas.length;
-        return Math.min(currentMinIsr, replicationFactor);
+    private int getTopicMinIsr(String topicName) {
+        return Integer.parseInt(configurationControl.getTopicConfig(topicName, MIN_IN_SYNC_REPLICAS_CONFIG).value());
     }
 
     /**

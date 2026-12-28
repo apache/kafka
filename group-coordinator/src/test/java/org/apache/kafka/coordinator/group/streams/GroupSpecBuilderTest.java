@@ -17,6 +17,7 @@
 package org.apache.kafka.coordinator.group.streams;
 
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.coordinator.group.api.streams.assignor.GroupSpec;
 import org.apache.kafka.coordinator.group.generated.StreamsGroupMemberMetadataValue;
 import org.apache.kafka.coordinator.group.streams.assignor.AssignmentConfigsImpl;
 import org.apache.kafka.coordinator.group.streams.assignor.GroupSpecImpl;
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 
@@ -82,7 +84,7 @@ public class GroupSpecBuilderTest {
 
     @Test
     public void testEmpty() {
-        GroupSpecBuilder builder = new GroupSpecBuilder(Map.of())
+        GroupSpecBuilder builder = new GroupSpecBuilder(AssignmentConfigsImpl.DEFAULT)
             .withMembers(Map.of());
 
         assertEquals(
@@ -119,7 +121,7 @@ public class GroupSpecBuilderTest {
             Map.of(fooSubtopologyId, Map.of(0, 40L))
         );
 
-        GroupSpecBuilder builder = new GroupSpecBuilder(Map.of(AssignmentConfigsImpl.NUM_STANDBY_REPLICAS_CONFIG, "1"))
+        GroupSpecBuilder builder = new GroupSpecBuilder(AssignmentConfigsImpl.DEFAULT.withNumStandbyReplicas(1))
             .withMembers(Map.of(
                 "member-1", new StreamsGroupMember.Builder("member-1")
                     .setProcessId("processId")
@@ -192,6 +194,51 @@ public class GroupSpecBuilderTest {
                     .withNumStandbyReplicas(1)
             ),
             builder.build()
+        );
+    }
+
+    @Test
+    public void testGroupSpecImmutable() {
+        // The assignor may run on a background thread while the group continues to change, so
+        // the GroupSpec must not be affected by modifications made after it has been built.
+        String fooSubtopologyId = Uuid.randomUuid().toString();
+
+        StreamsGroupMember member = new StreamsGroupMember.Builder("member-1")
+            .setProcessId("processId")
+            .setClientTags(Map.of())
+            .setInstanceId(null)
+            .setRackId(null)
+            .setAssignedTasks(mkTasksTupleWithCommonEpoch(TaskRole.ACTIVE, 0,
+                mkTasks(fooSubtopologyId, 1, 2)
+            ))
+            .build();
+        Map<String, StreamsGroupMember> members = new HashMap<>(Map.of(
+            "member-1", member
+        ));
+        MemberTaskOffsets memberTaskOffsets = new MemberTaskOffsets(
+            Map.of(fooSubtopologyId, Map.of(0, 10L)),
+            Map.of(fooSubtopologyId, Map.of(0, 20L))
+        );
+        Map<String, MemberTaskOffsets> taskOffsets = new HashMap<>(Map.of(
+            "member-1", memberTaskOffsets
+        ));
+
+        GroupSpec groupSpec = new GroupSpecBuilder(AssignmentConfigsImpl.DEFAULT.withNumStandbyReplicas(1))
+            .withMembers(members)
+            .withTaskOffsets(taskOffsets)
+            .build();
+
+        // Modifications after the GroupSpec has been built should not be visible in the GroupSpec.
+        members.clear();
+        taskOffsets.clear();
+
+        assertEquals(
+            new GroupSpecImpl(
+                // members and taskOffsets
+                Map.of("member-1", createMemberMetadataAndState(member, memberTaskOffsets)),
+                AssignmentConfigsImpl.DEFAULT.withNumStandbyReplicas(1)
+            ),
+            groupSpec
         );
     }
 }

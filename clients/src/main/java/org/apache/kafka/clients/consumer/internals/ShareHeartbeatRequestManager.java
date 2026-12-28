@@ -62,7 +62,7 @@ public class ShareHeartbeatRequestManager extends AbstractHeartbeatRequestManage
             final Time time,
             final ConsumerConfig config,
             final CoordinatorRequestManager coordinatorRequestManager,
-            final SubscriptionState subscriptions,
+            final ShareSubscriptionState subscriptions,
             final ShareMembershipManager membershipManager,
             final BackgroundEventHandler backgroundEventHandler,
             final Metrics metrics) {
@@ -186,23 +186,18 @@ public class ShareHeartbeatRequestManager extends AbstractHeartbeatRequestManage
         return membershipManager;
     }
 
-    @Override
-    protected boolean shouldSendLeaveHeartbeatNow() {
-        return membershipManager().state() == MemberState.LEAVING;
-    }
-
     /**
      * Builds the heartbeat requests correctly, ensuring that all information is sent according to
      * the protocol, but subsequent requests do not send information which has not changed. This
      * is important to ensure that reconciliation completes successfully.
      */
     static class HeartbeatState {
-        private final SubscriptionState subscriptions;
+        private final ShareSubscriptionState subscriptions;
         private final ShareMembershipManager shareMembershipManager;
         private final SentFields sentFields;
 
         public HeartbeatState(
-                final SubscriptionState subscriptions,
+                final ShareSubscriptionState subscriptions,
                 final ShareMembershipManager shareMembershipManager) {
             this.subscriptions = subscriptions;
             this.shareMembershipManager = shareMembershipManager;

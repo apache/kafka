@@ -55,7 +55,7 @@ class StreamsOptimizedTest(Test):
                                            throughput=1000,
                                            acks=1)
 
-    @cluster(num_nodes=9)
+    @cluster(num_nodes=8)
     @matrix(metadata_quorum=[quorum.combined_kraft])
     def test_upgrade_optimized_topology(self, metadata_quorum):
         self.kafka.start()

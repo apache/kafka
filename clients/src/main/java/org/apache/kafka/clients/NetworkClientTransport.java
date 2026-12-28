@@ -31,5 +31,7 @@ interface NetworkClientTransport {
 
     void initiateConnect(Node node, long now);
 
+    void disconnectAllForRebootstrap(long now);
+
     void sendInternalRequest(AbstractRequest.Builder<?> request, String node, long now);
 }

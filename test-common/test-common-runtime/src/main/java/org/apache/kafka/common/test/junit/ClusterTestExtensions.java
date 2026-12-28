@@ -17,7 +17,6 @@
 package org.apache.kafka.common.test.junit;
 
 import org.apache.kafka.common.network.ListenerName;
-import org.apache.kafka.common.test.api.AutoStart;
 import org.apache.kafka.common.test.api.ClusterConfig;
 import org.apache.kafka.common.test.api.ClusterConfigProperty;
 import org.apache.kafka.common.test.api.ClusterFeature;
@@ -294,7 +293,6 @@ public class ClusterTestExtensions implements TestTemplateInvocationContextProvi
             .setBrokers(clusterTest.brokers() == 0 ? defaults.brokers() : clusterTest.brokers())
             .setControllers(clusterTest.controllers() == 0 ? defaults.controllers() : clusterTest.controllers())
             .setDisksPerBroker(clusterTest.disksPerBroker() == 0 ? defaults.disksPerBroker() : clusterTest.disksPerBroker())
-            .setAutoStart(clusterTest.autoStart() == AutoStart.DEFAULT ? defaults.autoStart() : clusterTest.autoStart() == AutoStart.YES)
             .setBrokerListenerName(ListenerName.normalised(clusterTest.brokerListener()))
             .setBrokerSecurityProtocol(clusterTest.brokerSecurityProtocol())
             .setControllerListenerName(ListenerName.normalised(clusterTest.controllerListener()))

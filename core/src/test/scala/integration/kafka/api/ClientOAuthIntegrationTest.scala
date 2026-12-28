@@ -23,7 +23,7 @@ import org.apache.kafka.clients.CommonClientConfigs
 import org.apache.kafka.clients.admin.NewTopic
 import org.apache.kafka.clients.producer.ProducerRecord
 import org.apache.kafka.common.config.{ConfigException, SaslConfigs}
-import org.junit.jupiter.api.{AfterEach, BeforeEach, Disabled, TestInfo}
+import org.junit.jupiter.api.{AfterEach, BeforeEach, TestInfo}
 
 import java.util.{Base64, Collections, Properties}
 import no.nav.security.mock.oauth2.{MockOAuth2Server, OAuth2Config}
@@ -93,7 +93,14 @@ class ClientOAuthIntegrationTest extends IntegrationTestHarness with SaslSetup {
 
     val listenerNamePrefix = s"listener.name.${listenerName.value().toLowerCase}"
 
-    serverConfig.setProperty(s"$listenerNamePrefix.oauthbearer.${SaslConfigs.SASL_JAAS_CONFIG}", s"${classOf[OAuthBearerLoginModule].getName} required ;")
+    // The JWKS endpoint of the mock server is plain HTTP, so these ssl.* options are never used to build
+    // an SSL socket factory; they only exercise the broker's tokenless login path (KAFKA-21143).
+    val brokerJaasOptions =
+      if (testInfo.getTestMethod.get.getName == "testBrokerStartsWithJaasSslOptionsForJwks") {
+        val truststore = TestUtils.tempFile()
+        s"""ssl.truststore.location="${truststore.getAbsolutePath}" ssl.truststore.type="PKCS12" ssl.truststore.password="changeit""""
+      } else ""
+    serverConfig.setProperty(s"$listenerNamePrefix.oauthbearer.${SaslConfigs.SASL_JAAS_CONFIG}", s"${classOf[OAuthBearerLoginModule].getName} required $brokerJaasOptions;")
     serverConfig.setProperty(s"$listenerNamePrefix.oauthbearer.${SaslConfigs.SASL_OAUTHBEARER_EXPECTED_AUDIENCE}", issuerId)
     serverConfig.setProperty(s"$listenerNamePrefix.oauthbearer.${SaslConfigs.SASL_OAUTHBEARER_EXPECTED_ISSUER}", mockOAuthServer.issuerUrl(issuerId).toString)
     serverConfig.setProperty(s"$listenerNamePrefix.oauthbearer.${SaslConfigs.SASL_OAUTHBEARER_JWKS_ENDPOINT_URL}", jwksUrl)
@@ -158,6 +165,23 @@ class ClientOAuthIntegrationTest extends IntegrationTestHarness with SaslSetup {
 
   @ParameterizedTest(name = TestInfoUtils.TestWithParameterizedGroupProtocolNames)
   @MethodSource(Array("getTestGroupProtocolParametersAll"))
+  def testBrokerStartsWithJaasSslOptionsForJwks(groupProtocol: String): Unit = {
+    val topic = "jaas-ssl-options-test"
+    val configs = defaultClientCredentialsConfigs()
+
+    val admin = createAdminClient(configOverrides = configs)
+    admin.createTopics(Collections.singletonList(new NewTopic(topic, 1, 1.toShort))).all().get()
+
+    val producer = createProducer(configOverrides = configs)
+    producer.send(new ProducerRecord[Array[Byte], Array[Byte]](topic, "key".getBytes, "value".getBytes)).get()
+
+    val consumer = createConsumer(configOverrides = configs)
+    consumer.subscribe(Collections.singletonList(topic))
+    assertEquals(1, KafkaTestUtils.consumeRecords(consumer, 1).size)
+  }
+
+  @ParameterizedTest(name = TestInfoUtils.TestWithParameterizedGroupProtocolNames)
+  @MethodSource(Array("getTestGroupProtocolParametersAll"))
   def testBasicJwtBearer(groupProtocol: String): Unit = {
     val jwt = mockOAuthServer.issueToken(issuerId, "jdoe", "someaudience", Collections.singletonMap("scope", "test"))
     val assertionFile = TestUtils.tempFile(jwt.serialize())
@@ -189,7 +213,6 @@ class ClientOAuthIntegrationTest extends IntegrationTestHarness with SaslSetup {
     assertDoesNotThrow(() => createAdminClient(configOverrides = configs))
   }
 
-  @Disabled("KAFKA-19394: Failure in ConsumerNetworkThread.initializeResources() can cause hangs on AsyncKafkaConsumer.close()")
   @ParameterizedTest(name = TestInfoUtils.TestWithParameterizedGroupProtocolNames)
   @MethodSource(Array("getTestGroupProtocolParametersAll"))
   def testJwtBearerWithMalformedAssertionFile(groupProtocol: String): Unit = {
@@ -205,7 +228,6 @@ class ClientOAuthIntegrationTest extends IntegrationTestHarness with SaslSetup {
     assertThrows(classOf[KafkaException], () => createAdminClient(configOverrides = configs))
   }
 
-  @Disabled("KAFKA-19394: Failure in ConsumerNetworkThread.initializeResources() can cause hangs on AsyncKafkaConsumer.close()")
   @ParameterizedTest(name = TestInfoUtils.TestWithParameterizedGroupProtocolNames)
   @MethodSource(Array("getTestGroupProtocolParametersAll"))
   def testJwtBearerWithEmptyAssertionFile(groupProtocol: String): Unit = {
@@ -221,7 +243,6 @@ class ClientOAuthIntegrationTest extends IntegrationTestHarness with SaslSetup {
     assertThrows(classOf[KafkaException], () => createAdminClient(configOverrides = configs))
   }
 
-  @Disabled("KAFKA-19394: Failure in ConsumerNetworkThread.initializeResources() can cause hangs on AsyncKafkaConsumer.close()")
   @ParameterizedTest(name = TestInfoUtils.TestWithParameterizedGroupProtocolNames)
   @MethodSource(Array("getTestGroupProtocolParametersAll"))
   def testJwtBearerWithMissingAssertionFile(groupProtocol: String): Unit = {

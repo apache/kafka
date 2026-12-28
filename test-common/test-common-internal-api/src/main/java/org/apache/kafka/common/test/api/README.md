@@ -35,14 +35,14 @@ public class SampleTest {
 It is also possible to modify the defaults for a whole class using `@ClusterTestDefaults`.
 
 ```java
-@ClusterTestDefaults(brokers = 3, metadataVersion = MetadataVersion.IBP_4_0_IV3)
+@ClusterTestDefaults(brokers = 3)
 public class SampleTest {
     @ClusterTest
     void testSomething() { ... }
 }
 ```
 
-To set some specific config, an array of `@ClusterProperty` annotations can be
+To set some specific config, an array of `@ClusterConfigProperty` annotations can be
 given.
 
 ```java
@@ -50,9 +50,8 @@ public class SampleTest {
     @ClusterTest(
       types = {Type.KRAFT},
       brokerSecurityProtocol = SecurityProtocol.PLAINTEXT,
-      properties = {
-          @ClusterProperty(key = "inter.broker.protocol.version", value = "2.7-IV2"),
-          @ClusterProperty(key = "socket.send.buffer.bytes", value = "10240"),
+      serverProperties = {
+          @ClusterConfigProperty(key = "socket.send.buffer.bytes", value = "10240")
     })
     void testSomething() { ... }
 }
@@ -65,7 +64,10 @@ be given.
 public class SampleTest {
     @ClusterTests({
         @ClusterTest(brokerSecurityProtocol = SecurityProtocol.PLAINTEXT),
-        @ClusterTest(brokerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT)
+        @ClusterTest(
+            brokerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT,
+            controllerSecurityProtocol = SecurityProtocol.SASL_PLAINTEXT
+        )
     })
     void testSomething() { ... }
 }
@@ -85,19 +87,19 @@ import java.util.List;
 void testSomething() { ... }
 
 static List<ClusterConfig> generateConfigs() {
-  ClusterConfig config1 = ClusterConfig.defaultClusterBuilder()
-          .name("Generated Test 1")
-          .serverProperties(props1)
-          .setMetadataVersion(MetadataVersion.IBP_2_7_IV1)
+  ClusterConfig config1 = ClusterConfig.defaultBuilder()
+          .setTags(List.of("Generated Test 1"))
+          .setServerProperties(props1)
+          .setMetadataVersion(MetadataVersion.IBP_4_0_IV2)
           .build();
-  ClusterConfig config2 = ClusterConfig.defaultClusterBuilder()
-          .name("Generated Test 2")
-          .serverProperties(props2)
-          .setMetadataVersion(MetadataVersion.IBP_2_7_IV2)
+  ClusterConfig config2 = ClusterConfig.defaultBuilder()
+          .setTags(List.of("Generated Test 2"))
+          .setServerProperties(props2)
+          .setMetadataVersion(MetadataVersion.IBP_4_0_IV3)
           .build();
-  ClusterConfig config3 = ClusterConfig.defaultClusterBuilder()
-          .name("Generated Test 3")
-          .serverProperties(props3)
+  ClusterConfig config3 = ClusterConfig.defaultBuilder()
+          .setTags(List.of("Generated Test 3"))
+          .setServerProperties(props3)
           .build();
   return List.of(config1, config2, config3);
 }
@@ -122,19 +124,53 @@ JUnit discovers test template methods that are annotated with `@ClusterTest`,
 `@ClusterTests`, or `@ClusterTemplate`. These annotations are processed and some
 number of test invocations are created.
 
+JUnit runs `@BeforeAll` methods once before the first test in the class and
+`@AfterAll` methods once after the last test.
+
 For each generated test invocation we have the following lifecycle:
 
-* Static `@BeforeAll` methods are called
 * Test class is instantiated
-* Kafka Cluster is started (if autoStart=true)
+* Non-static `@BeforeClusterStart` methods are called
+* Kafka Cluster is started
 * Non-static `@BeforeEach` methods are called
 * Test method is invoked
-* Kafka Cluster is stopped
 * Non-static `@AfterEach` methods are called
-* Static `@AfterAll` methods are called
+* Kafka Cluster is stopped
+* Non-static `@AfterClusterStop` methods are called
 
 `@BeforeEach` methods give an opportunity to set up additional test dependencies 
 after the cluster has started but before the test method is run.
+
+`@BeforeClusterStart` and `@AfterClusterStop` methods are for services the cluster depends on. A
+`@BeforeClusterStart` method returns a `Map<String, String>` of server properties, which are added
+to every node and override the server properties given by the cluster config, but not the per-server
+properties. `@AfterClusterStop` methods also run when the setup fails, for example when the cluster
+fails to start. A service must be stopped in an `@AfterClusterStop` method, and its threads must end
+before the method returns, or the thread leak check reports them. The methods of the enclosing class
+of a `@Nested` test class are not called.
+
+```java
+class SampleTest {
+    private ExternalService service; // a placeholder for a service the cluster depends on
+
+    @BeforeClusterStart
+    Map<String, String> startService() {
+        service = ExternalService.start();
+        return Map.of("listener.name.external.oauthbearer.sasl.oauthbearer.jwks.endpoint.url", service.url());
+    }
+
+    @AfterClusterStop
+    void stopService() throws Exception {
+        // close() must return after the threads of the service have ended
+        if (service != null) service.close();
+    }
+
+    @ClusterTest
+    void testOne(ClusterInstance cluster) {
+        // The cluster is configured with the server
+    }
+}
+```
 
 # Dependency Injection
 
@@ -150,8 +186,10 @@ Common usage is to inject this class into a test method
 ```java
 class SampleTest {
     @ClusterTest
-    public void testOne(ClusterInstance cluster) {
-        this.cluster.admin().createTopics(...);
+    public void testOne(ClusterInstance cluster) throws Exception {
+        try (Admin admin = cluster.admin()) {
+            admin.createTopics(...).all().get();
+        }
         // Test code
     }
 }
@@ -170,9 +208,11 @@ class SampleTest {
     }
     
     @BeforeEach
-    public void setup() {
+    public void setup() throws Exception {
       // Common setup code with started ClusterInstance
-      this.cluster.admin().createTopics(...); 
+      try (Admin admin = this.cluster.admin()) {
+          admin.createTopics(...).all().get();
+      }
     }
 
     @ClusterTest

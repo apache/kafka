@@ -109,6 +109,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -163,14 +164,14 @@ public class ShareConsumerImplTest {
                 time,
                 (a, b, c, d, e, f, g, h, i) -> applicationEventHandler,
                 a -> backgroundEventReaper,
-                (a, b, c, d, e) -> fetchCollector,
+                (a, b, c, d) -> fetchCollector,
                 acknowledgementEventQueue,
                 backgroundEventQueue
         );
     }
 
     private ShareConsumerImpl<String, String> newConsumer(
-        SubscriptionState subscriptions
+        ShareSubscriptionState subscriptions
     ) {
         return newConsumer(
                 mock(ShareFetchBuffer.class),
@@ -182,7 +183,7 @@ public class ShareConsumerImplTest {
 
     private ShareConsumerImpl<String, String> newConsumer(
             ShareFetchBuffer fetchBuffer,
-            SubscriptionState subscriptions,
+            ShareSubscriptionState subscriptions,
             String groupId,
             String clientId,
             String acknowledgementMode
@@ -215,7 +216,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testSuccessfulStartupShutdown() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         completeShareAcknowledgeOnCloseApplicationEventSuccessfully();
@@ -253,7 +254,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testWakeupBeforeCallingPoll() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         final String topicName = "foo";
@@ -271,7 +272,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testControlRecordsOnEmptyFetch() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         // Set up subscription
@@ -308,7 +309,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testWakeupAfterEmptyFetch() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         final String topicName = "foo";
@@ -327,7 +328,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testWakeupAfterNonEmptyFetch() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         final String topicName = "foo";
@@ -354,7 +355,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testFailOnClosedConsumer() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         completeShareAcknowledgeOnCloseApplicationEventSuccessfully();
@@ -368,7 +369,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testShouldSendOneShareFetchEventPerPoll() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         // Set up test data
@@ -393,8 +394,42 @@ public class ShareConsumerImplTest {
     }
 
     @Test
+    public void testAcknowledgementsSentWhenFetchCollectorThrows() {
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
+        consumer = newConsumer(subscriptions);
+
+        String topic = "test-topic";
+        TopicIdPartition tip = new TopicIdPartition(Uuid.randomUuid(), 0, topic);
+        ShareInFlightBatch<String, String> batch = new ShareInFlightBatch<>(0, tip, DEFAULT_ACQUISITION_LOCK_TIMEOUT_MS);
+        batch.addRecord(new ConsumerRecord<>(topic, 0, 0, "key1", "value1"));
+        batch.addRecord(new ConsumerRecord<>(topic, 0, 1, "key2", "value2"));
+
+        // The first fetch returns records, and the second fetch throws an error which was buffered behind them
+        ShareFetch<String, String> firstFetch = ShareFetch.empty();
+        firstFetch.add(tip, batch);
+        doReturn(firstFetch)
+            .doThrow(new TopicAuthorizationException(Set.of("other-topic")))
+            .when(fetchCollector)
+            .collect(any(ShareFetchBuffer.class));
+
+        List<String> topics = List.of(topic);
+        completeShareSubscriptionChangeApplicationEventSuccessfully(subscriptions, topics);
+        consumer.subscribe(topics);
+
+        assertEquals(2, consumer.poll(Duration.ofMillis(100)).count());
+
+        // The second poll implicitly acknowledges the records and then throws. The acknowledgments must still be sent.
+        assertThrows(TopicAuthorizationException.class, () -> consumer.poll(Duration.ofMillis(100)));
+        verify(applicationEventHandler, times(1)).add(argThat(event ->
+            event instanceof ShareAcknowledgeAsyncEvent &&
+                ((ShareAcknowledgeAsyncEvent) event).acknowledgementsMap().get(tip) != null &&
+                ((ShareAcknowledgeAsyncEvent) event).acknowledgementsMap().get(tip).acknowledgements().size() == 2));
+        verify(applicationEventHandler, never()).add(argThat(event -> event instanceof ShareFetchEvent));
+    }
+
+    @Test
     public void testUnsubscribeWithTopicAuthorizationException() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         backgroundEventQueue.add(new ErrorEvent(new TopicAuthorizationException(Set.of("test-topic"))));
@@ -405,7 +440,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testCloseWithInvalidTopicException() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         backgroundEventQueue.add(new ErrorEvent(new InvalidTopicException(Set.of("!test-topic"))));
@@ -416,7 +451,7 @@ public class ShareConsumerImplTest {
     @Test
     public void testExplicitModeUnacknowledgedRecords() {
         // Set up consumer with explicit acknowledgement mode
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(
                 mock(ShareFetchBuffer.class),
                 subscriptions,
@@ -497,7 +532,7 @@ public class ShareConsumerImplTest {
     @Test
     public void testExplicitModeRenewAndAcknowledgeOnPoll() {
         // Set up consumer with explicit acknowledgement mode
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(
             mock(ShareFetchBuffer.class),
             subscriptions,
@@ -585,7 +620,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testCloseWithTopicAuthorizationException() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         completeShareUnsubscribeApplicationEventSuccessfully(subscriptions);
@@ -594,7 +629,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testStopFindCoordinatorOnClose() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         // Set up the expected successful completion of close events
@@ -613,7 +648,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testVerifyApplicationEventOnShutdown() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         completeShareAcknowledgeOnCloseApplicationEventSuccessfully();
@@ -675,7 +710,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testSubscribeGeneratesEvent() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         String topic = "topic1";
@@ -688,7 +723,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testUnsubscribeGeneratesUnsubscribeEvent() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         completeShareUnsubscribeApplicationEventSuccessfully(subscriptions);
@@ -700,7 +735,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testSubscribeToEmptyListActsAsUnsubscribe() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         completeShareUnsubscribeApplicationEventSuccessfully(subscriptions);
@@ -800,7 +835,7 @@ public class ShareConsumerImplTest {
 
     @Test
     public void testEnsurePollEventSentOnConsumerPoll() {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         final TopicPartition tp = new TopicPartition("topic", 0);
@@ -830,18 +865,18 @@ public class ShareConsumerImplTest {
     @Test
     public void testPollDoesNotAddNewSharePollEventWhenOneIsAlreadyInFlight() {
         ShareFetchBuffer fetchBuffer = mock(ShareFetchBuffer.class);
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(fetchBuffer, subscriptions, "group-id", "client-id", "implicit");
 
         TopicPartition tp = new TopicPartition("topic1", 0);
-        subscriptions.assignFromUser(Collections.singleton(tp));
-        subscriptions.seek(tp, 0);
+        subscriptions.subscribe(Collections.singleton(tp.topic()));
+        subscriptions.assignFromSubscribed(Collections.singleton(tp));
 
         // Keep pollForFetches from spinning by making it "wait" and advance MockTime.
         doReturn(100L).when(applicationEventHandler).maximumTimeToWait();
         doAnswer(invocation -> {
             Timer pollTimer = invocation.getArgument(0, Timer.class);
-            ((MockTime) time).sleep(pollTimer.remainingMs());
+            time.sleep(pollTimer.remainingMs());
             return null;
         }).when(fetchBuffer).awaitNotEmpty(any(Timer.class));
 
@@ -861,7 +896,7 @@ public class ShareConsumerImplTest {
     @ParameterizedTest
     @EnumSource(value = Errors.class, names = {"TOPIC_AUTHORIZATION_FAILED", "GROUP_AUTHORIZATION_FAILED", "INVALID_TOPIC_EXCEPTION"})
     public void testCloseWithBackgroundQueueErrorsAfterUnsubscribe(Errors error) {
-        SubscriptionState subscriptions = new SubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
         consumer = newConsumer(subscriptions);
 
         // Complete the acknowledge on close event successfully
@@ -1085,16 +1120,16 @@ public class ShareConsumerImplTest {
         assertEquals("No LoginModule found for org.example.InvalidLoginModule", cause.getMessage());
     }
 
-    private void completeShareSubscriptionChangeApplicationEventSuccessfully(SubscriptionState subscriptions, List<String> topics) {
+    private void completeShareSubscriptionChangeApplicationEventSuccessfully(ShareSubscriptionState subscriptions, List<String> topics) {
         doAnswer(invocation -> {
             ShareSubscriptionChangeEvent event = invocation.getArgument(0);
-            subscriptions.subscribeToShareGroup(new HashSet<>(topics));
+            subscriptions.subscribe(new HashSet<>(topics));
             event.future().complete(null);
             return null;
         }).when(applicationEventHandler).addAndGet(ArgumentMatchers.isA(ShareSubscriptionChangeEvent.class));
     }
 
-    private void completeShareUnsubscribeApplicationEventSuccessfully(SubscriptionState subscriptions) {
+    private void completeShareUnsubscribeApplicationEventSuccessfully(ShareSubscriptionState subscriptions) {
         doAnswer(invocation -> {
             ShareUnsubscribeEvent event = invocation.getArgument(0);
             subscriptions.unsubscribe();

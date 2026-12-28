@@ -24,6 +24,7 @@ import org.apache.kafka.controller.ConfigurationValidator
 import org.apache.kafka.common.errors.{InvalidConfigurationException, InvalidRequestException}
 import org.apache.kafka.common.internals.Topic
 import org.apache.kafka.coordinator.group.GroupConfig
+import org.apache.kafka.coordinator.group.modern.share.ShareGroupConfig
 import org.apache.kafka.server.metrics.ClientMetricsConfigs
 import org.apache.kafka.storage.internals.log.LogConfig
 
@@ -42,8 +43,17 @@ import scala.collection.mutable
  * This validator does not handle changes to BROKER_LOGGER resources. Despite being bundled
  * in the same RPC, BROKER_LOGGER is not really a dynamic configuration in the same sense
  * as the others. It is not persisted to the metadata log.
+ *
+ * @param kafkaConfig      The broker config. It is used to validate topic configs and, through the group
+ *                         coordinator config, group configs. On a dedicated controller, the dynamic broker
+ *                         configs are not applied to it.
+ * @param shareGroupConfig The share group config of the controller. It is used to validate the share group
+ *                         configs.
  */
-class ControllerConfigurationValidator(kafkaConfig: KafkaConfig) extends ConfigurationValidator {
+class ControllerConfigurationValidator(
+  kafkaConfig: KafkaConfig,
+  shareGroupConfig: ShareGroupConfig
+) extends ConfigurationValidator {
   private def validateTopicName(
     name: String
   ): Unit = {
@@ -135,7 +145,10 @@ class ControllerConfigurationValidator(kafkaConfig: KafkaConfig) extends Configu
       case GROUP =>
         validateGroupName(resource.name())
         val filteredConfigs = filterAndValidateNullConfigs(newConfigs, "group")
-        GroupConfig.validate(filteredConfigs, kafkaConfig.groupCoordinatorConfig, kafkaConfig.shareGroupConfig)
+        // The share group config comes from the controller's config, not from kafkaConfig. The release backoffs of
+        // share groups are validated against group.share.max.release.backoff.ms, which is a dynamic cluster-wide
+        // config, and on a dedicated controller only the controller's config receives the dynamic broker configs.
+        GroupConfig.validate(filteredConfigs, oldConfigs, kafkaConfig.groupCoordinatorConfig, shareGroupConfig)
       case _ => throwExceptionForUnknownResourceType(resource)
     }
   }

@@ -113,6 +113,17 @@
       <property name="message" value="'System.exit': Should not directly call System.exit, but Exit.exit instead."/>
     </module>
 
+    <module name="MatchXpath">
+      <property name="id" value="lockBeforeTry"/>
+      <property name="query" value="//LITERAL_TRY[
+          some $lock in ./SLIST/EXPR/METHOD_CALL[ELIST[not(*)]][(DOT/IDENT[last()] | IDENT)[@text='lock' or @text='lockInterruptibly']],
+               $unlock in ./LITERAL_FINALLY//METHOD_CALL[(DOT/IDENT[last()] | IDENT)[@text='unlock']]
+          satisfies (every $name in $lock/DOT/*[1]/descendant-or-self::IDENT
+                     satisfies (some $other in $unlock/DOT/*[1]/descendant-or-self::IDENT satisfies $name/@text = $other/@text))]"/>
+      <message key="matchxpath.match"
+               value="Call lock() before the try block whose finally calls unlock(). Otherwise, if lock() throws, unlock() runs on a lock that is not held and masks the original exception."/>
+    </module>
+
     <!-- code quality -->
     <module name="MethodLength">
       <property name="max" value="170" />

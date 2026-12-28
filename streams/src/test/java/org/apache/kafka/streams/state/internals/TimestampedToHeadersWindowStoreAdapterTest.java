@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.streams.state.internals;
 
+import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.header.Headers;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.serialization.Serdes;
@@ -30,6 +31,7 @@ import org.apache.kafka.streams.query.QueryResult;
 import org.apache.kafka.streams.query.WindowKeyQuery;
 import org.apache.kafka.streams.query.WindowRangeQuery;
 import org.apache.kafka.streams.state.KeyValueIterator;
+import org.apache.kafka.streams.state.ReadOnlyWindowStore;
 import org.apache.kafka.streams.state.Stores;
 import org.apache.kafka.streams.state.TimestampedWindowStoreWithHeaders;
 import org.apache.kafka.streams.state.ValueAndTimestamp;
@@ -41,17 +43,27 @@ import org.apache.kafka.test.TestUtils;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.File;
 import java.time.Instant;
+import java.util.Map;
 import java.util.Properties;
+import java.util.stream.Stream;
 
 import static java.time.Duration.ofMillis;
+import static org.apache.kafka.streams.state.HeadersBytesStore.convertToHeaderFormat;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class TimestampedToHeadersWindowStoreAdapterTest {
@@ -59,6 +71,8 @@ public class TimestampedToHeadersWindowStoreAdapterTest {
     private static final long WINDOW_SIZE = 10_000L;
     private static final long RETENTION_PERIOD = 60_000L;
     private static final long SEGMENT_INTERVAL = 30_000L;
+    private static final Bytes KEY = new Bytes("key".getBytes());
+    private static final byte[] TIMESTAMPED_VALUE = {0, 0, 0, 0, 0, 0, 0, 42, 'v', 'a', 'l'};
 
     private TimestampedToHeadersWindowStoreAdapter adapter;
     private RocksDBTimestampedWindowStore underlyingStore;
@@ -99,6 +113,48 @@ public class TimestampedToHeadersWindowStoreAdapterTest {
         if (adapter != null) {
             adapter.close();
         }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("valueConvertingAccessors")
+    public void shouldConvertValue(final WindowIteratorAccessor accessor) {
+        underlyingStore.put(KEY, TIMESTAMPED_VALUE, 1000L);
+
+        try (final KeyValueIterator<?, byte[]> iterator = accessor.apply(adapter)) {
+            assertTrue(iterator.hasNext(), "Expected the stored window to be returned");
+            assertArrayEquals(convertToHeaderFormat(TIMESTAMPED_VALUE), iterator.next().value,
+                "Expected the timestamped value to be converted to the headers format");
+        }
+    }
+
+    private static Stream<Arguments> valueConvertingAccessors() {
+        return Stream.of(
+            Arguments.of(Named.of("fetch", (WindowIteratorAccessor) a -> a.fetch(KEY, 0L, 10000L))),
+            Arguments.of(Named.of("backwardFetch", (WindowIteratorAccessor) a -> a.backwardFetch(KEY, 0L, 10000L))),
+            Arguments.of(Named.of("fetchAll", (WindowIteratorAccessor) a -> a.fetchAll(0L, 10000L))),
+            Arguments.of(Named.of("fetchWithInstantBounds",
+                (WindowIteratorAccessor) a -> a.fetch(KEY, Instant.ofEpochMilli(0), Instant.ofEpochMilli(10000L)))),
+            Arguments.of(Named.of("backwardFetchWithInstantBounds",
+                (WindowIteratorAccessor) a -> a.backwardFetch(KEY, Instant.ofEpochMilli(0), Instant.ofEpochMilli(10000L)))),
+            Arguments.of(Named.of("keyRangeFetch", (WindowIteratorAccessor) a -> a.fetch(KEY, KEY, 0L, 10000L))),
+            Arguments.of(Named.of("keyRangeFetchWithInstantBounds",
+                (WindowIteratorAccessor) a -> a.fetch(KEY, KEY, Instant.ofEpochMilli(0), Instant.ofEpochMilli(10000L)))),
+            Arguments.of(Named.of("keyRangeBackwardFetch", (WindowIteratorAccessor) a -> a.backwardFetch(KEY, KEY, 0L, 10000L))),
+            Arguments.of(Named.of("keyRangeBackwardFetchWithInstantBounds",
+                (WindowIteratorAccessor) a -> a.backwardFetch(KEY, KEY, Instant.ofEpochMilli(0), Instant.ofEpochMilli(10000L)))),
+            Arguments.of(Named.of("fetchAllWithInstantBounds",
+                (WindowIteratorAccessor) a -> a.fetchAll(Instant.ofEpochMilli(0), Instant.ofEpochMilli(10000L)))),
+            Arguments.of(Named.of("backwardFetchAll", (WindowIteratorAccessor) a -> a.backwardFetchAll(0L, 10000L))),
+            Arguments.of(Named.of("backwardFetchAllWithInstantBounds",
+                (WindowIteratorAccessor) a -> a.backwardFetchAll(Instant.ofEpochMilli(0), Instant.ofEpochMilli(10000L)))),
+            Arguments.of(Named.of("all", (WindowIteratorAccessor) a -> a.all())),
+            Arguments.of(Named.of("backwardAll", (WindowIteratorAccessor) a -> a.backwardAll()))
+        );
+    }
+
+    @FunctionalInterface
+    private interface WindowIteratorAccessor {
+        KeyValueIterator<?, byte[]> apply(TimestampedToHeadersWindowStoreAdapter adapter);
     }
 
     @Test
@@ -327,4 +383,77 @@ public class TimestampedToHeadersWindowStoreAdapterTest {
         assertInstanceOf(WithRetentionPeriod.class, store);
         assertEquals(RETENTION_PERIOD, ((WithRetentionPeriod) store).retentionPeriod());
     }
+
+    @Test
+    public void shouldPropagateReadOnlyToInnerStoreWithFormatConversion() {
+        final Properties props = StreamsTestUtils.getStreamsConfig();
+        props.setProperty(StreamsConfig.PROCESSING_GUARANTEE_CONFIG, StreamsConfig.EXACTLY_ONCE_V2);
+        props.setProperty(StreamsConfig.TRANSACTIONAL_STATE_STORES_CONFIG, "true");
+        final InternalMockProcessorContext<Bytes, byte[]> txnContext = new InternalMockProcessorContext<>(
+            TestUtils.tempDirectory(),
+            new Serdes.BytesSerde(),
+            new Serdes.ByteArraySerde(),
+            new StreamsConfig(props)
+        );
+        final RocksDBTimestampedWindowStore txnStore = new RocksDBTimestampedWindowStore(
+            new RocksDBSegmentedBytesStore("txn-timestamped-window-store", "test-metrics-scope",
+                RETENTION_PERIOD, SEGMENT_INTERVAL, new WindowKeySchema()),
+            false,
+            WINDOW_SIZE
+        );
+        final TimestampedToHeadersWindowStoreAdapter txnAdapter = new TimestampedToHeadersWindowStoreAdapter(txnStore);
+        txnAdapter.init(txnContext, txnAdapter);
+        try {
+            txnStore.put(KEY, TIMESTAMPED_VALUE, 1000L);
+
+            final ReadOnlyWindowStore<Bytes, byte[]> committedView =
+                txnAdapter.readOnly(IsolationLevel.READ_COMMITTED);
+            final ReadOnlyWindowStore<Bytes, byte[]> uncommittedView =
+                txnAdapter.readOnly(IsolationLevel.READ_UNCOMMITTED);
+
+            assertNotSame(txnAdapter, committedView);
+            assertNull(committedView.fetch(KEY, 1000L),
+                "READ_COMMITTED view must not see the staged write");
+            assertArrayEquals(convertToHeaderFormat(TIMESTAMPED_VALUE), uncommittedView.fetch(KEY, 1000L),
+                "READ_UNCOMMITTED view must see the staged write, converted");
+
+            txnStore.commit(Map.of());
+            assertArrayEquals(convertToHeaderFormat(TIMESTAMPED_VALUE), committedView.fetch(KEY, 1000L),
+                "READ_COMMITTED view must see the write after commit");
+        } finally {
+            txnAdapter.close();
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("readOnlyViewAccessors")
+    public void shouldConvertValueOnReadOnlyView(final WindowReadOnlyViewAccessor accessor) {
+        underlyingStore.put(KEY, TIMESTAMPED_VALUE, 1000L);
+
+        final ReadOnlyWindowStore<Bytes, byte[]> view = adapter.readOnly(IsolationLevel.READ_COMMITTED);
+        try (final KeyValueIterator<?, byte[]> iterator = accessor.apply(view)) {
+            assertTrue(iterator.hasNext(), "Expected the stored window to be returned");
+            assertArrayEquals(convertToHeaderFormat(TIMESTAMPED_VALUE), iterator.next().value,
+                "Expected the read-only view to convert values like the adapter");
+        }
+    }
+
+    private static Stream<Arguments> readOnlyViewAccessors() {
+        return Stream.of(
+            Arguments.of(Named.of("fetch", (WindowReadOnlyViewAccessor) v -> v.fetch(KEY, Instant.ofEpochMilli(0), Instant.ofEpochMilli(10000L)))),
+            Arguments.of(Named.of("backwardFetch", (WindowReadOnlyViewAccessor) v -> v.backwardFetch(KEY, Instant.ofEpochMilli(0), Instant.ofEpochMilli(10000L)))),
+            Arguments.of(Named.of("fetchAll", (WindowReadOnlyViewAccessor) v -> v.fetchAll(Instant.ofEpochMilli(0), Instant.ofEpochMilli(10000L)))),
+            Arguments.of(Named.of("backwardFetchAll", (WindowReadOnlyViewAccessor) v -> v.backwardFetchAll(Instant.ofEpochMilli(0), Instant.ofEpochMilli(10000L)))),
+            Arguments.of(Named.of("keyRangeFetch", (WindowReadOnlyViewAccessor) v -> v.fetch(KEY, KEY, Instant.ofEpochMilli(0), Instant.ofEpochMilli(10000L)))),
+            Arguments.of(Named.of("keyRangeBackwardFetch", (WindowReadOnlyViewAccessor) v -> v.backwardFetch(KEY, KEY, Instant.ofEpochMilli(0), Instant.ofEpochMilli(10000L)))),
+            Arguments.of(Named.of("all", (WindowReadOnlyViewAccessor) v -> v.all())),
+            Arguments.of(Named.of("backwardAll", (WindowReadOnlyViewAccessor) v -> v.backwardAll()))
+        );
+    }
+
+    @FunctionalInterface
+    private interface WindowReadOnlyViewAccessor {
+        KeyValueIterator<?, byte[]> apply(ReadOnlyWindowStore<Bytes, byte[]> view);
+    }
+
 }
