@@ -37,6 +37,7 @@ import org.apache.kafka.common.metrics.stats.Max;
 import org.apache.kafka.common.metrics.stats.Meter;
 import org.apache.kafka.common.metrics.stats.SampledStat;
 import org.apache.kafka.common.metrics.stats.WindowedCount;
+import org.apache.kafka.common.metrics.stats.WindowedSum;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.record.internal.CompressionType;
 import org.apache.kafka.common.requests.GetTelemetrySubscriptionsRequest;
@@ -67,7 +68,6 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -168,9 +168,14 @@ public class ClientMetricsManager implements AutoCloseable {
                 return request.getErrorResponse(0, invalidClientInstanceIdException(clientInstanceId));
             }
         } else {
-            clientInstanceId = Optional.ofNullable(request.data().clientInstanceId())
-                .filter(id -> !id.equals(Uuid.ZERO_UUID))
-                .orElseGet(this::generateNewClientId);
+            Uuid requested = request.data().clientInstanceId();
+            if (requested == null || requested.equals(Uuid.ZERO_UUID)) {
+                clientInstanceId = generateNewClientId();
+            } else if (!isValidClientInstanceId(requested)) {
+                return request.getErrorResponse(0, invalidClientInstanceIdException(requested));
+            } else {
+                clientInstanceId = requested;
+            }
         }
 
         /*
@@ -226,20 +231,30 @@ public class ClientMetricsManager implements AutoCloseable {
         if (metrics != null && metrics.limit() > 0) {
             try {
                 long exportTimeStartMs = time.hiResClockMs();
-                clientTelemetryExporterPlugin.exportMetrics(requestContext, request, clientInstanceId, clientInstance.pushIntervalMs(), clientTelemetryMaxBytes);
+                int failedExports = clientTelemetryExporterPlugin.exportMetrics(requestContext, request, clientInstanceId, clientInstance.pushIntervalMs(), clientTelemetryMaxBytes);
+                // plugin-export counts the requests pushed to the plugins, and plugin-export-time is the time spent
+                // in invoking them, whether they failed or not.
                 clientMetricsStats.recordPluginExport(clientInstanceId, time.hiResClockMs() - exportTimeStartMs);
+                // plugin-error counts the exceptions raised by the plugins. The payload is valid, so such a failure is
+                // a broker side one, already logged by the plugin, and it is not reported to the client: INVALID_RECORD
+                // would tell the client to stop pushing telemetry entirely.
+                if (failedExports > 0) {
+                    clientMetricsStats.recordPluginErrorCount(clientInstanceId, failedExports);
+                }
             } catch (TelemetryTooLargeException exception) {
                 // The decompressed payload exceeded the configured size limit. This is retryable (the client may
                 // shrink its metric set or the broker may be reconfigured), unlike a malformed payload, so it must
                 // not be reported as INVALID_RECORD: that error tells the client to stop pushing telemetry entirely.
-                clientMetricsStats.recordPluginErrorCount(clientInstanceId);
+                // The plugins are not invoked, hence neither plugin-export nor plugin-error is recorded.
                 clientInstance.lastKnownError(Errors.TELEMETRY_TOO_LARGE);
-                log.warn("Error exporting client metrics to the plugin for client instance id: {}: {}", clientInstanceId, exception.toString());
+                log.warn("Client metrics payload exceeds the maximum allowed size for client instance id: {}: {}", clientInstanceId, exception.toString());
                 return request.errorResponse(0, Errors.TELEMETRY_TOO_LARGE);
             } catch (Throwable exception) {
-                clientMetricsStats.recordPluginErrorCount(clientInstanceId);
+                // The exceptions raised by the plugins are not propagated, hence the payload can't be built from
+                // the request, i.e. the metrics can't be decompressed. The plugins are not invoked, hence neither
+                // plugin-export nor plugin-error is recorded.
                 clientInstance.lastKnownError(Errors.INVALID_RECORD);
-                log.error("Error exporting client metrics to the plugin for client instance id: {}", clientInstanceId, exception);
+                log.error("Error decoding client metrics payload for client instance id: {}", clientInstanceId, exception);
                 return request.errorResponse(0, Errors.INVALID_RECORD);
             }
         }
@@ -655,7 +670,9 @@ public class ClientMetricsManager implements AutoCloseable {
             sensorsName.add(pluginExport.name());
 
             Sensor pluginErrorCount = metrics.sensor(ClientMetricsStats.PLUGIN_ERROR + "-" + clientInstanceId);
-            pluginErrorCount.add(createMeter(metrics, new WindowedCount(), ClientMetricsStats.PLUGIN_ERROR, tags));
+            // A single request can raise several errors, one per failed receiver/exporter, hence the errors are
+            // summed rather than counted per recording.
+            pluginErrorCount.add(createMeter(metrics, new WindowedSum(), ClientMetricsStats.PLUGIN_ERROR, tags));
             sensorsName.add(pluginErrorCount.name());
         }
 
@@ -671,8 +688,8 @@ public class ClientMetricsManager implements AutoCloseable {
             record(PLUGIN_EXPORT, clientInstanceId, timeMs);
         }
 
-        public void recordPluginErrorCount(Uuid clientInstanceId) {
-            record(PLUGIN_ERROR, clientInstanceId);
+        public void recordPluginErrorCount(Uuid clientInstanceId, int errors) {
+            record(PLUGIN_ERROR, clientInstanceId, errors);
         }
 
         public void unregisterClientInstanceMetrics(Uuid clientInstanceId) {

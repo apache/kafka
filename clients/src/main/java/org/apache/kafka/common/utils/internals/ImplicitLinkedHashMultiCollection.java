@@ -17,6 +17,8 @@
 
 package org.apache.kafka.common.utils.internals;
 
+import org.apache.kafka.common.errors.InvalidRequestException;
+
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -43,6 +45,12 @@ import java.util.List;
  */
 public class ImplicitLinkedHashMultiCollection<E extends ImplicitLinkedHashCollection.Element>
         extends ImplicitLinkedHashCollection<E> {
+    /**
+     * The maximum number of slots probed when placing or looking up an element. Elements with equal keys
+     * are not deduplicated, so they all end up in one probe run, and this bounds the cost of each operation.
+     */
+    static final int MAX_PROBE_LENGTH = 1000;
+
     public ImplicitLinkedHashMultiCollection() {
         super(0);
     }
@@ -55,6 +63,10 @@ public class ImplicitLinkedHashMultiCollection<E extends ImplicitLinkedHashColle
         super(iter);
     }
 
+    @Override
+    int maxProbeLength() {
+        return MAX_PROBE_LENGTH;
+    }
 
     /**
      * Adds a new element to the appropriate place in the elements array.
@@ -63,11 +75,13 @@ public class ImplicitLinkedHashMultiCollection<E extends ImplicitLinkedHashColle
      * @param addElements   The elements array.
      * @return              The index at which the element was inserted, or INVALID_INDEX
      *                      if the element could not be inserted.
+     * @throws InvalidRequestException if there is no free slot within the maximum probe length.
      */
     @Override
     int addInternal(Element newElement, Element[] addElements) {
         int slot = slot(addElements, newElement);
-        for (int seen = 0; seen < addElements.length; seen++) {
+        int maxProbes = Math.min(addElements.length, maxProbeLength());
+        for (int seen = 0; seen < maxProbes; seen++) {
             Element element = addElements[slot];
             if (element == null) {
                 addElements[slot] = newElement;
@@ -76,9 +90,11 @@ public class ImplicitLinkedHashMultiCollection<E extends ImplicitLinkedHashColle
             if (element == newElement) {
                 return INVALID_INDEX;
             }
-            slot = (slot + 1) % addElements.length;
+            if (++slot == addElements.length) {
+                slot = 0;
+            }
         }
-        throw new RuntimeException("Not enough hash table slots to add a new element.");
+        throw new InvalidRequestException("Unable to add a new element: the probe sequence exceeded " + maxProbes + " slots.");
     }
 
     /**
@@ -95,7 +111,8 @@ public class ImplicitLinkedHashMultiCollection<E extends ImplicitLinkedHashColle
         }
         int slot = slot(elements, key);
         int bestSlot = INVALID_INDEX;
-        for (int seen = 0; seen < elements.length; seen++) {
+        int maxProbes = Math.min(elements.length, maxProbeLength());
+        for (int seen = 0; seen < maxProbes; seen++) {
             Element element = elements[slot];
             if (element == null) {
                 return bestSlot;
@@ -107,7 +124,7 @@ public class ImplicitLinkedHashMultiCollection<E extends ImplicitLinkedHashColle
             }
             slot = (slot + 1) % elements.length;
         }
-        return INVALID_INDEX;
+        return bestSlot;
     }
 
     /**
@@ -124,7 +141,8 @@ public class ImplicitLinkedHashMultiCollection<E extends ImplicitLinkedHashColle
         }
         ArrayList<E> results = new ArrayList<>();
         int slot = slot(elements, key);
-        for (int seen = 0; seen < elements.length; seen++) {
+        int maxProbes = Math.min(elements.length, maxProbeLength());
+        for (int seen = 0; seen < maxProbes; seen++) {
             Element element = elements[slot];
             if (element == null) {
                 break;

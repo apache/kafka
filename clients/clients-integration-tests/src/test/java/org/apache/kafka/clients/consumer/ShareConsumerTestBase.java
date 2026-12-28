@@ -107,7 +107,6 @@ public abstract class ShareConsumerTestBase {
     @BeforeEach
     public void setup() {
         try {
-            this.cluster.waitForReadyBrokers();
             tpId = createTopic("topic");
             createTopic("topic2");
             sgsTopicPartitions = IntStream.range(0, 3)
@@ -550,6 +549,20 @@ public abstract class ShareConsumerTestBase {
     }
 
     /**
+     * Alter a dynamic broker config at the cluster level, so that it applies to all brokers and controllers.
+     */
+    protected void alterClusterBrokerConfig(String configKey, String newValue) {
+        ConfigResource configResource = new ConfigResource(ConfigResource.Type.BROKER, "");
+        Map<ConfigResource, Collection<AlterConfigOp>> alterEntries = Map.of(configResource, List.of(new AlterConfigOp(
+            new ConfigEntry(configKey, newValue), AlterConfigOp.OpType.SET)));
+        try (Admin adminClient = createAdminClient()) {
+            assertDoesNotThrow(() -> adminClient.incrementalAlterConfigs(alterEntries)
+                .all()
+                .get(60, TimeUnit.SECONDS), "Failed to alter configs");
+        }
+    }
+
+    /**
      * Test utility which encapsulates a {@link ShareConsumer} whose record processing
      * behavior can be supplied as a function argument.
      * <p></p>
@@ -715,26 +728,40 @@ public abstract class ShareConsumerTestBase {
 
     protected void waitForAssignment(String groupId, List<TopicPartition> tps) {
         try {
-            waitForCondition(() -> {
-                    try (Admin admin = createAdminClient()) {
-                        Collection<ShareMemberDescription> members = admin.describeShareGroups(List.of(groupId),
-                            new DescribeShareGroupsOptions().includeAuthorizedOperations(true)
-                        ).describedGroups().get(groupId).get().members();
-                        Set<TopicPartition> assigned = new HashSet<>();
-                        members.forEach(desc -> {
-                            if (desc.assignment() != null) {
-                                assigned.addAll(desc.assignment().topicPartitions());
-                            }
-                        });
-                        return assigned.containsAll(tps);
-                    } catch (Exception e) {
-                        throw new RuntimeException(e);
-                    }
-                },
+            waitForCondition(() -> assignedPartitions(groupId).containsAll(tps),
                 DEFAULT_MAX_WAIT_MS,
                 1000L,
                 () -> "tps not assigned to members"
             );
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    protected void waitForExactAssignment(String groupId, Set<TopicPartition> tps) {
+        try {
+            waitForCondition(() -> assignedPartitions(groupId).equals(tps),
+                DEFAULT_MAX_WAIT_MS,
+                1000L,
+                () -> "tps not assigned to members"
+            );
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private Set<TopicPartition> assignedPartitions(String groupId) {
+        try (Admin admin = createAdminClient()) {
+            Collection<ShareMemberDescription> members = admin.describeShareGroups(List.of(groupId),
+                new DescribeShareGroupsOptions().includeAuthorizedOperations(true)
+            ).describedGroups().get(groupId).get().members();
+            Set<TopicPartition> assigned = new HashSet<>();
+            members.forEach(desc -> {
+                if (desc.assignment() != null) {
+                    assigned.addAll(desc.assignment().topicPartitions());
+                }
+            });
+            return assigned;
         } catch (Exception e) {
             throw new RuntimeException(e);
         }

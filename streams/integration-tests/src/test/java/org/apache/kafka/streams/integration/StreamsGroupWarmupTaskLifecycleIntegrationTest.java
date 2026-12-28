@@ -45,6 +45,7 @@ import org.apache.kafka.streams.GroupProtocol;
 import org.apache.kafka.streams.KafkaClientSupplier;
 import org.apache.kafka.streams.KafkaStreams;
 import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.KeyValueTimestamp;
 import org.apache.kafka.streams.StreamsBuilder;
 import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.integration.utils.EmbeddedKafkaCluster;
@@ -77,10 +78,13 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -104,15 +108,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Covers the warm-up task lifecycle under the streams group protocol (KIP-1071) end to end, with real Kafka Streams
  * clients against the broker-side {@link AssignmentRefinerImpl}: the warm-up budget, a warm-up task given up because
  * the target assignment no longer wants it, the offset reporting that drives promotion, the promotion gate on
- * {@code acceptable.recovery.lag}, warm-up tasks being disabled, a warm-up task surviving a coordinator failover, a
- * lagging warm-up task taking over when the active owner leaves, and members with several stream threads. The
- * scale-out case itself is covered by {@link StreamsGroupWarmupTaskIntegrationTest}.
+ * {@code acceptable.recovery.lag}, warm-up tasks being disabled, a warm-up task with nothing to restore, the migration
+ * of an active task whose owner finished restoring it while its stream thread is busy, a warm-up task surviving a
+ * coordinator failover, a lagging warm-up task taking over when the active owner leaves, and members with
+ * several stream threads. The scale-out case itself is covered by {@link StreamsGroupWarmupTaskIntegrationTest}.
  *
  * <p>All stores are in memory, so a task that is closed rather than recycled has to restore its changelog from
  * scratch, which the restore listeners record. Where a test has to hold a warm-up task behind, a {@link RestoreGate}
  * withholds the records of the instance's restore consumer. A gate that is closed from the start would leave the
- * warm-up task with nothing restored and hence no offset to report, so a gate lets a small budget of records through
- * first.
+ * warm-up task's end offset unknown: a standby task learns it from a restored batch, or once its restore consumer has
+ * reached the end of the changelog, and a closed gate prevents both. An unknown lag is never within
+ * {@code acceptable.recovery.lag}, whatever the threshold. So a gate first lets a small budget of records through, which
+ * gives the warm-up task a known lag.
  */
 @Timeout(600)
 @Tag("integration")
@@ -159,6 +166,7 @@ public class StreamsGroupWarmupTaskLifecycleIntegrationTest {
     public void tearDown() {
         for (final Instance instance : instances) {
             instance.gate.open();
+            instance.stall.release();
             instance.streams.close(Duration.ofSeconds(30));
         }
         instances.clear();
@@ -182,6 +190,36 @@ public class StreamsGroupWarmupTaskLifecycleIntegrationTest {
     }
 
     @Test
+    public void shouldReportThatAnActiveTaskFinishedRestoringOnTheNextHeartbeat(final TestInfo testInfo) throws Exception {
+        setUp(testInfo, 2);
+        final Instance a = startOwnerOfAllTasks();
+        instances.remove(a);
+        a.streams.close(Duration.ofSeconds(30));
+
+        // b takes over both tasks cold, and its gate holds both restores behind.
+        final Instance b = startInstance("b", RESTORE_BUDGET);
+        waitForGroup("the broker to learn that b is restoring an active task", group -> {
+            final StreamsGroupMemberDescription member = member(group, b);
+            if (member == null) {
+                return false;
+            }
+            final Set<Integer> reported = member.taskOffsets().stream()
+                .map(StreamsGroupMemberDescription.TaskOffset::partition)
+                .collect(Collectors.toSet());
+            reported.retainAll(partitions(member.assignment().activeTasks()));
+            return !reported.isEmpty();
+        });
+
+        // Far longer than the test waits, so the interval never elapses and cannot be what reports the finished
+        // restores. Only the client reporting a finished restore on the next heartbeat lets the broker learn of it.
+        CLUSTER.setGroupTaskOffsetInterval(appId, 300_000);
+        b.gate.open();
+        awaitRestoreEnd(b, 0, 1);
+        awaitRestoreEnd(b, 1, 1);
+        awaitNoActiveTaskReportedAsRestoring();
+    }
+
+    @Test
     public void shouldGateWarmupPromotionOnAcceptableRecoveryLag(final TestInfo testInfo) throws Exception {
         setUp(testInfo, 2);
         final long acceptableRecoveryLag = RESTORE_BUDGET / 4;
@@ -190,8 +228,9 @@ public class StreamsGroupWarmupTaskLifecycleIntegrationTest {
 
         final Instance b = startInstance("b", RESTORE_BUDGET);
         final int task = awaitStagedMigration(a, b);
-        // The client reports Long.MAX_VALUE for an offset it does not know yet, which the broker treats as an unknown
-        // lag. The task would be withheld for that reason alone, so wait for both offsets to be real.
+        // A warm-up task reports its end offset as Long.MAX_VALUE until it has restored its first batch, and the broker
+        // treats that as an unknown lag. The task would be withheld for that reason alone, so wait until the reported
+        // offset covers the restore budget and the end offset is known.
         waitForGroup("the broker to learn how far behind the warm-up task " + task + " is", group -> {
             final StreamsGroupMemberDescription member = member(group, b);
             if (member == null) {
@@ -199,7 +238,7 @@ public class StreamsGroupWarmupTaskLifecycleIntegrationTest {
             }
             final long offset = reportedOffset(member.taskOffsets(), task);
             final long endOffset = reportedOffset(member.taskEndOffsets(), task);
-            return offset >= RESTORE_BUDGET && offset != Long.MAX_VALUE
+            return offset >= RESTORE_BUDGET
                 && endOffset != -1L && endOffset != Long.MAX_VALUE
                 && endOffset - offset > acceptableRecoveryLag;
         });
@@ -246,12 +285,11 @@ public class StreamsGroupWarmupTaskLifecycleIntegrationTest {
                 && totalWarmupTasks(group) == 0;
         });
         assertTrue(maxWarmupTasksWhenStable.get() <= 1, "the group ran " + maxWarmupTasksWhenStable.get() + " warm-up tasks at once");
-        // Neither joiner restored an active task, so both took over a warmed-up task: the waiting migration was warmed
-        // up once the first one freed the budget, rather than moving cold. The group is stable as soon as the joiners
-        // own their tasks, before a cold restore would even begin, so wait for each restore to end before checking.
+        // Both joiners took over a warmed-up task: the waiting migration was warmed up once the first one freed the
+        // budget, rather than moving cold.
         final StreamsGroupDescription converged = describeGroup();
-        awaitNoActiveRestore(b, single(activeTasks(converged, b)));
-        awaitNoActiveRestore(c, single(activeTasks(converged, c)));
+        assertTookOverWarmedUpTask(b, single(activeTasks(converged, b)));
+        assertTookOverWarmedUpTask(c, single(activeTasks(converged, c)));
     }
 
     @Test
@@ -290,8 +328,6 @@ public class StreamsGroupWarmupTaskLifecycleIntegrationTest {
             && activeTasks(group, c).equals(tasksOfLeaver)
             && activeTasks(group, owner).equals(tasksOfOwner)
             && totalWarmupTasks(group) == 0);
-        // Observed through the standby update listener rather than the thread metadata, which a stream thread only
-        // refreshes once all its active tasks are restored -- and c's gate holds back the restore of its new tasks.
         TestUtils.waitForCondition(
             () -> c.standbySuspensionsByTask.containsKey(task),
             WAIT_MS,
@@ -323,6 +359,68 @@ public class StreamsGroupWarmupTaskLifecycleIntegrationTest {
     }
 
     @Test
+    public void shouldPromoteAWarmupTaskThatHasNothingToRestore(final TestInfo testInfo) throws Exception {
+        setUp(testInfo, 2);
+        final Instance a = startInstance("a");
+        waitForGroup("a to own all tasks", group -> isStable(group, 1) && activeTasks(group, a).size() == numPartitions);
+        awaitNoActiveTaskReportedAsRestoring();
+
+        // Nothing is produced, so the changelog is empty, and the warm-up task restores no batch to learn its end
+        // offset from. It is caught up once its restore consumer has reached the end of the empty changelog.
+        final Instance b = startInstance("b");
+        waitForGroup("b to take over a task", group -> isStable(group, 2)
+            && activeTasks(group, a).size() == 1
+            && activeTasks(group, b).size() == 1
+            && totalWarmupTasks(group) == 0);
+        final int movedTask = single(activeTasks(describeGroup(), b));
+        assertEquals(1, b.standbyUpdateStarts(movedTask), "b should have warmed up " + movedTask + " before taking it over");
+        TestUtils.waitForCondition(
+            () -> b.standbySuspensionsByTask.containsKey(movedTask),
+            WAIT_MS,
+            () -> "b's warm-up task " + movedTask + " was never suspended"
+        );
+        assertEquals(StandbyUpdateListener.SuspendReason.PROMOTED, b.standbySuspensionsByTask.get(movedTask),
+            "b should have turned its warm-up task " + movedTask + " into the active task in place");
+    }
+
+    @Test
+    public void shouldWarmUpATaskWhoseOwnerFinishedRestoringItWhileItsStreamThreadIsBusy(final TestInfo testInfo) throws Exception {
+        setUp(testInfo, 2);
+        // Only task 1 has state. The task assignor keeps task 0 on its owner and moves task 1 to a joining member.
+        final int runningTask = 0;
+        final int restoringTask = 1;
+        fillChangelog(restoringTask);
+
+        final Instance a = startInstance("a", RESTORE_BUDGET);
+        waitForGroup("the broker to learn that a is restoring " + restoringTask + " behind its gate", group ->
+            isBehind(member(group, a), restoringTask));
+
+        // a runs task 0, which has nothing to restore. A record of task 0 blocks a's stream thread in the store, as a
+        // record that takes long to process would.
+        a.stall.arm(runningTask);
+        produceToPartition(runningTask, RECORDS_PER_PARTITION);
+        a.stall.awaitStalled();
+
+        a.gate.open();
+        awaitRestoreEnd(a, restoringTask, 1);
+        waitForGroup("the broker to learn that a's restore of " + restoringTask + " is no longer behind", group ->
+            !isBehind(member(group, a), restoringTask));
+
+        // a has restored task 1 completely, so its migration to b has to be warmed up on b.
+        final Instance b = startInstance("b");
+        waitForGroup("the refiner to move " + restoringTask + " to b", group -> member(group, b) != null
+            && (warmupTasks(group, b).contains(restoringTask) || !activeTasks(group, a).contains(restoringTask)));
+        a.stall.release();
+
+        waitForGroup("b to take over " + restoringTask, group -> isStable(group, 2)
+            && activeTasks(group, a).equals(Set.of(runningTask))
+            && activeTasks(group, b).equals(Set.of(restoringTask))
+            && totalWarmupTasks(group) == 0);
+        assertEquals(1, b.standbyUpdateStarts(restoringTask),
+            "b should have warmed up " + restoringTask + ", which a had restored, before taking it over");
+    }
+
+    @Test
     public void shouldKeepAWarmupTaskThroughACoordinatorFailover(final TestInfo testInfo) throws Exception {
         setUp(testInfo, 2, appIdWithCoordinatorOffTheControllers(testInfo));
         final Instance a = startOwnerOfAllTasks();
@@ -346,7 +444,7 @@ public class StreamsGroupWarmupTaskLifecycleIntegrationTest {
             && activeTasks(group, b).equals(Set.of(task))
             && !activeTasks(group, a).contains(task)
             && totalWarmupTasks(group) == 0);
-        awaitNoActiveRestore(b, task);
+        assertTookOverWarmedUpTask(b, task);
         assertEquals(1, b.standbyUpdateStarts(task), "b should have kept its warm-up task open across the failover");
     }
 
@@ -375,6 +473,8 @@ public class StreamsGroupWarmupTaskLifecycleIntegrationTest {
             WAIT_MS,
             () -> "b never started restoring " + task + " as an active task"
         );
+        assertEquals(StandbyUpdateListener.SuspendReason.PROMOTED, b.standbySuspensionsByTask.get(task),
+            "b should have turned its warm-up task " + task + " into the active task in place");
         b.gate.open();
         final Map<Integer, Long> changelogSizes = changelogSizes();
         // The active task continues from where the warm-up task stopped, rather than restoring from the start.
@@ -408,8 +508,7 @@ public class StreamsGroupWarmupTaskLifecycleIntegrationTest {
             && totalWarmupTasks(group) == 0);
         final Set<Integer> tasksOfB = activeTasks(describeGroup(), b);
         for (final int task : tasksOfB) {
-            awaitRestoreEnd(b, task, 1);
-            assertEquals(0L, b.totalRestoredByTask.get(task), "b should have taken over the warmed-up task " + task);
+            assertTookOverWarmedUpTask(b, task);
         }
 
         // The remaining thread takes over the removed thread's task. Its process ran the task, but the state lived
@@ -432,9 +531,8 @@ public class StreamsGroupWarmupTaskLifecycleIntegrationTest {
 
     /**
      * Waits until the broker no longer takes any active task to be restoring. A client reports the changelog offsets of
-     * an active task while it restores it, but only reports that the restore has finished with its next offset report,
-     * which may be up to the task offset interval later. Until then the refiner sees no caught-up state on the owner to
-     * protect and moves the task without warming it up.
+     * an active task while it restores it, and reports that the restore has finished on its next heartbeat. Until then
+     * the refiner sees no caught-up state on the owner to protect and moves the task without warming it up.
      */
     private void awaitNoActiveTaskReportedAsRestoring() throws InterruptedException {
         waitForGroup("the broker to learn that all active tasks are running", group -> group.members().stream()
@@ -469,16 +567,13 @@ public class StreamsGroupWarmupTaskLifecycleIntegrationTest {
     }
 
     /**
-     * Waits for the instance to finish restoring the active task, and asserts that it restored nothing, ie, that it
-     * took over the state of a warm-up task. Kafka Streams ends the restore of a recycled task with nothing to restore
-     * too, so the wait always ends.
+     * Asserts that the instance took over the active task from a warm-up task, ie, that its first restore of the task
+     * ended with nothing restored. The broker shows the instance owning the task before that restore ends, so this
+     * waits for the end first; Kafka Streams ends the restore of a recycled task with nothing to restore too, so the
+     * wait always ends.
      */
-    private static void awaitNoActiveRestore(final Instance instance, final int task) throws InterruptedException {
-        TestUtils.waitForCondition(
-            () -> instance.totalRestoredByTask.containsKey(task),
-            WAIT_MS,
-            () -> instance.name + " never finished restoring its active task " + task
-        );
+    private static void assertTookOverWarmedUpTask(final Instance instance, final int task) throws InterruptedException {
+        awaitRestoreEnd(instance, task, 1);
         assertEquals(0L, instance.totalRestoredByTask.get(task), instance.name + " should have taken over a warmed-up task " + task);
     }
 
@@ -522,8 +617,8 @@ public class StreamsGroupWarmupTaskLifecycleIntegrationTest {
         CLUSTER.createTopic(changelogTopic, numPartitions, NUM_BROKERS, Map.of(TopicConfig.CLEANUP_POLICY_CONFIG, TopicConfig.CLEANUP_POLICY_COMPACT));
         // Refinement steps only advance on heartbeats, so short heartbeats keep the tests fast.
         CLUSTER.setGroupHeartbeatInterval(appId, HEARTBEAT_INTERVAL_MS);
-        // The shortest interval allowed, so that the broker learns quickly that a restore has finished (see
-        // awaitNoActiveTaskReportedAsRestoring).
+        // The shortest interval allowed, so that the broker learns quickly how far a restore that a gate holds behind
+        // has come, which only the periodic report delivers.
         CLUSTER.setGroupTaskOffsetInterval(appId, GroupCoordinatorConfig.STREAMS_GROUP_MIN_TASK_OFFSET_INTERVAL_MS_DEFAULT);
         CLUSTER.setGroupStreamsInitialRebalanceDelay(appId, 0);
     }
@@ -588,6 +683,47 @@ public class StreamsGroupWarmupTaskLifecycleIntegrationTest {
             WAIT_MS,
             () -> "The changelog holds " + changelogSize.get() + " of " + numRecords + " records"
         );
+    }
+
+    /**
+     * Fills the changelog of the task, and no other, through an instance that owns all tasks and is closed afterwards.
+     */
+    private void fillChangelog(final int task) throws Exception {
+        final Instance filler = startInstance("filler");
+        waitForGroup("filler to own all tasks", group -> isStable(group, 1) && activeTasks(group, filler).size() == numPartitions);
+        produceToPartition(task, RECORDS_PER_PARTITION);
+        TestUtils.waitForCondition(
+            () -> changelogSizes().get(task) == RECORDS_PER_PARTITION,
+            WAIT_MS,
+            () -> "The changelog of " + task + " never filled up"
+        );
+        instances.remove(filler);
+        filler.streams.close(Duration.ofSeconds(30));
+    }
+
+    private void produceToPartition(final int partition, final int numRecords) {
+        final List<KeyValueTimestamp<String, String>> records = IntStream.range(0, numRecords)
+            .mapToObj(i -> new KeyValueTimestamp<>(partition + "-" + i, "value" + i, CLUSTER.time.milliseconds()))
+            .collect(Collectors.toList());
+        IntegrationTestUtils.produceSynchronously(
+            TestUtils.producerConfig(CLUSTER.bootstrapServers(), StringSerializer.class, StringSerializer.class),
+            false,
+            inputTopic,
+            Optional.of(partition),
+            records
+        );
+    }
+
+    /**
+     * Whether the broker takes the member to be restoring the task with a known lag above zero.
+     */
+    private static boolean isBehind(final StreamsGroupMemberDescription member, final int task) {
+        if (member == null) {
+            return false;
+        }
+        final long offset = reportedOffset(member.taskOffsets(), task);
+        final long endOffset = reportedOffset(member.taskEndOffsets(), task);
+        return offset != -1L && endOffset != -1L && endOffset != Long.MAX_VALUE && endOffset > offset;
     }
 
     /**
@@ -744,6 +880,7 @@ public class StreamsGroupWarmupTaskLifecycleIntegrationTest {
         private final String name;
         private final KafkaStreams streams;
         private final RestoreGate gate;
+        private final ProcessingStall stall = new ProcessingStall();
         // The total an active task's restore ended with, by task. A task's changelog partition is the task's partition.
         private final Map<Integer, Long> totalRestoredByTask = new ConcurrentHashMap<>();
         // The offset the latest restore of an active task started from, by task.
@@ -777,7 +914,7 @@ public class StreamsGroupWarmupTaskLifecycleIntegrationTest {
                 @Override
                 public void onBatchRestored(final TopicPartition topicPartition,
                                             final String storeName,
-                                            final long batchEndOffset,
+                                            final long lastBatchOffset,
                                             final long numRestored) {
                 }
 
@@ -801,16 +938,16 @@ public class StreamsGroupWarmupTaskLifecycleIntegrationTest {
                 public void onBatchLoaded(final TopicPartition topicPartition,
                                           final String storeName,
                                           final TaskId taskId,
-                                          final long batchEndOffset,
+                                          final long lastBatchOffset,
                                           final long batchSize,
-                                          final long currentEndOffset) {
+                                          final long lastChangelogOffset) {
                 }
 
                 @Override
                 public void onUpdateSuspended(final TopicPartition topicPartition,
                                               final String storeName,
                                               final long storeOffset,
-                                              final long currentEndOffset,
+                                              final long lastChangelogOffset,
                                               final SuspendReason reason) {
                     standbySuspensionsByTask.put(topicPartition.partition(), reason);
                 }
@@ -875,6 +1012,12 @@ public class StreamsGroupWarmupTaskLifecycleIntegrationTest {
                 }
 
                 @Override
+                public void put(final Bytes key, final byte[] value) {
+                    instance.stall.maybeBlock(task);
+                    super.put(key, value);
+                }
+
+                @Override
                 public void close() {
                     super.close();
                     if (task != -1) {
@@ -887,6 +1030,41 @@ public class StreamsGroupWarmupTaskLifecycleIntegrationTest {
         @Override
         public String metricsScope() {
             return "in-memory";
+        }
+    }
+
+    /**
+     * Blocks the stream thread that writes a record of the armed task to its store, until released. A restore writes
+     * to the store without {@code put()}, so it never blocks.
+     */
+    private static final class ProcessingStall {
+        private final AtomicInteger task = new AtomicInteger(-1);
+        private final CountDownLatch stalled = new CountDownLatch(1);
+        private final CountDownLatch released = new CountDownLatch(1);
+
+        private void arm(final int task) {
+            this.task.set(task);
+        }
+
+        private void maybeBlock(final int task) {
+            if (this.task.get() != task) {
+                return;
+            }
+            stalled.countDown();
+            try {
+                released.await();
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException(e);
+            }
+        }
+
+        private void awaitStalled() throws InterruptedException {
+            assertTrue(stalled.await(WAIT_MS, TimeUnit.MILLISECONDS), "the stream thread never wrote a record of task " + task.get());
+        }
+
+        private void release() {
+            released.countDown();
         }
     }
 

@@ -27,6 +27,7 @@ import org.apache.kafka.metadata.Replicas;
 import org.apache.kafka.metadata.placement.DefaultDirProvider;
 import org.apache.kafka.server.common.ApiMessageAndVersion;
 import org.apache.kafka.server.common.MetadataVersion;
+import org.apache.kafka.server.common.MinInSyncReplicas;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,6 +44,7 @@ import java.util.stream.Collectors;
 
 import static org.apache.kafka.metadata.LeaderConstants.NO_LEADER;
 import static org.apache.kafka.metadata.LeaderConstants.NO_LEADER_CHANGE;
+import static org.apache.kafka.metadata.LeaderConstants.NO_LEADER_EPOCH_CHANGE;
 
 /**
  * PartitionChangeBuilder handles changing partition registrations.
@@ -55,6 +57,7 @@ public class PartitionChangeBuilder {
         if (record.eligibleLeaderReplicas() != null) return false;
         if (record.lastKnownElr() != null) return false;
         if (record.leader() != NO_LEADER_CHANGE) return false;
+        if (record.leaderEpoch() != NO_LEADER_EPOCH_CHANGE) return false;
         if (record.replicas() != null) return false;
         if (record.removingReplicas() != null) return false;
         if (record.addingReplicas() != null) return false;
@@ -85,7 +88,7 @@ public class PartitionChangeBuilder {
     private final int partitionId;
     private final IntPredicate isAcceptableLeader;
     private final MetadataVersion metadataVersion;
-    private final int minISR;
+    private final int minInSyncReplicas;
     private final Map<Integer, Uuid> targetDirectories;
     private List<Integer> targetIsr;
     private List<Integer> targetReplicas;
@@ -96,6 +99,7 @@ public class PartitionChangeBuilder {
     private List<Integer> uncleanShutdownReplicas;
     private Election election = Election.ONLINE;
     private LeaderRecoveryState targetLeaderRecoveryState;
+    private int targetLeaderEpoch = NO_LEADER_EPOCH_CHANGE;
     private boolean eligibleLeaderReplicasEnabled;
     private DefaultDirProvider defaultDirProvider;
 
@@ -109,7 +113,7 @@ public class PartitionChangeBuilder {
         int partitionId,
         IntPredicate isAcceptableLeader,
         MetadataVersion metadataVersion,
-        int minISR,
+        int minInSyncReplicas,
         boolean eligibleLeaderReplicasEnabled
     ) {
         this.partition = partition;
@@ -118,7 +122,7 @@ public class PartitionChangeBuilder {
         this.isAcceptableLeader = isAcceptableLeader;
         this.metadataVersion = metadataVersion;
         this.eligibleLeaderReplicasEnabled = eligibleLeaderReplicasEnabled;
-        this.minISR = minISR;
+        this.minInSyncReplicas = minInSyncReplicas;
 
         this.targetIsr = Replicas.toList(partition.isr);
         this.targetReplicas = Replicas.toList(partition.replicas);
@@ -174,6 +178,18 @@ public class PartitionChangeBuilder {
 
     public PartitionChangeBuilder setTargetLeaderRecoveryState(LeaderRecoveryState targetLeaderRecoveryState) {
         this.targetLeaderRecoveryState = targetLeaderRecoveryState;
+        return this;
+    }
+
+    /**
+     * Set the minimum new leader epoch. A lower target has no effect, so the leader epoch never decreases.
+     */
+    public PartitionChangeBuilder setTargetLeaderEpoch(int targetLeaderEpoch) {
+        if (metadataVersion.partitionChangeRecordVersion() < 3) {
+            throw new IllegalStateException("Cannot set a target leader epoch with metadata version " +
+                metadataVersion + ", because PartitionChangeRecord does not support LeaderEpoch.");
+        }
+        this.targetLeaderEpoch = targetLeaderEpoch;
         return this;
     }
 
@@ -458,10 +474,30 @@ public class PartitionChangeBuilder {
             record.setLeaderRecoveryState(targetLeaderRecoveryState.value());
         }
 
+        maybeSetLeaderEpoch(record);
+
         if (changeRecordIsNoOp(record)) {
             return Optional.empty();
         } else {
             return Optional.of(new ApiMessageAndVersion(record, metadataVersion.partitionChangeRecordVersion()));
+        }
+    }
+
+    /**
+     * Set the new leader epoch in the record if the metadata version supports it.
+     *
+     * Setting the leader field signals a leader epoch bump, so this must be called after every
+     * step that may set the leader field.
+     */
+    private void maybeSetLeaderEpoch(PartitionChangeRecord record) {
+        if (metadataVersion.partitionChangeRecordVersion() < 3) {
+            return;
+        }
+        int newLeaderEpoch = (record.leader() != NO_LEADER_CHANGE) ?
+            partition.leaderEpoch + 1 : partition.leaderEpoch;
+        newLeaderEpoch = Math.max(newLeaderEpoch, targetLeaderEpoch);
+        if (newLeaderEpoch != partition.leaderEpoch) {
+            record.setLeaderEpoch(newLeaderEpoch);
         }
     }
 
@@ -532,8 +568,11 @@ public class PartitionChangeBuilder {
     private void maybePopulateTargetElr() {
         if (!eligibleLeaderReplicasEnabled) return;
 
-        // If the ISR is larger or equal to the min ISR, clear the ELR and LastKnownElr.
-        if (targetIsr.size() >= minISR) {
+        // Use the target replicas, because a completed reassignment can change the replica count.
+        int effectiveMinIsr = MinInSyncReplicas.effectiveMinIsr(minInSyncReplicas, targetReplicas.size());
+
+        // If the ISR is larger or equal to the effective min ISR, clear the ELR and LastKnownElr.
+        if (targetIsr.size() >= effectiveMinIsr) {
             targetElr = List.of();
             targetLastKnownElr = List.of();
             return;
@@ -569,6 +608,9 @@ public class PartitionChangeBuilder {
             ", topicId=" + topicId +
             ", partitionId=" + partitionId +
             ", isAcceptableLeader=" + isAcceptableLeader +
+            ", metadataVersion=" + metadataVersion +
+            ", minInSyncReplicas=" + minInSyncReplicas +
+            ", targetDirectories=" + targetDirectories +
             ", targetIsr=" + targetIsr +
             ", targetReplicas=" + targetReplicas +
             ", targetRemoving=" + targetRemoving +
@@ -578,6 +620,10 @@ public class PartitionChangeBuilder {
             ", uncleanShutdownReplicas=" + uncleanShutdownReplicas +
             ", election=" + election +
             ", targetLeaderRecoveryState=" + targetLeaderRecoveryState +
+            ", targetLeaderEpoch=" + targetLeaderEpoch +
+            ", eligibleLeaderReplicasEnabled=" + eligibleLeaderReplicasEnabled +
+            ", defaultDirProvider=" + defaultDirProvider +
+            ", useLastKnownLeaderInBalancedRecovery=" + useLastKnownLeaderInBalancedRecovery +
             ')';
     }
 }

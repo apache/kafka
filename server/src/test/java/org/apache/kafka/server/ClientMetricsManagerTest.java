@@ -44,6 +44,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -96,7 +98,7 @@ public class ClientMetricsManagerTest {
     public void setUp() {
         time = new MockTime();
         kafkaMetrics = new Metrics();
-        clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin();
+        clientTelemetryExporterPlugin = new ClientTelemetryExporterPlugin(time);
         clientMetricsManager = new ClientMetricsManager(clientTelemetryExporterPlugin, 100, time, 100, kafkaMetrics);
     }
 
@@ -273,10 +275,21 @@ public class ClientMetricsManagerTest {
     }
 
     @Test
+    public void testGetTelemetryV0RejectsOneUuidClientInstanceId() throws Exception {
+        GetTelemetrySubscriptionsRequest request = new GetTelemetrySubscriptionsRequest.Builder(
+            new GetTelemetrySubscriptionsRequestData().setClientInstanceId(Uuid.ONE_UUID), true).build((short) 0);
+        GetTelemetrySubscriptionsResponse response = clientMetricsManager.processGetTelemetrySubscriptionRequest(
+            request, ClientMetricsTestUtils.requestContext());
+
+        assertEquals(Errors.INVALID_REQUEST, response.error());
+        assertNull(clientMetricsManager.clientInstance(Uuid.ONE_UUID));
+    }
+
+    @Test
     public void testPushTelemetryV1UsesClientInstanceIdFromRequestHeader() throws Exception {
         clientMetricsManager.updateSubscription("sub-1", ClientMetricsTestUtils.defaultTestProperties());
         ClientMetricsTestUtils.TestClientTelemetryExporter exporter = new ClientMetricsTestUtils.TestClientTelemetryExporter();
-        clientTelemetryExporterPlugin.add(exporter);
+        clientTelemetryExporterPlugin.add("exporter", exporter);
         Uuid clientInstanceId = Uuid.randomUuid();
 
         GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
@@ -1150,50 +1163,67 @@ public class ClientMetricsManagerTest {
     }
 
     @Test
-    public void testPushTelemetryPluginException() throws Exception {
-        ClientTelemetryExporterPlugin receiverPlugin = Mockito.mock(ClientTelemetryExporterPlugin.class);
-        Mockito.doThrow(new RuntimeException("test exception")).when(receiverPlugin).exportMetrics(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyInt(), Mockito.anyInt());
+    public void testPushTelemetryMalformedPayload() throws Exception {
+        // A payload which can't be decompressed is a problem with the client's serialization, hence the client
+        // gets INVALID_RECORD and the plugins are not invoked.
+        ClientMetricsTestUtils.TestClientTelemetryExporter exporter = new ClientMetricsTestUtils.TestClientTelemetryExporter();
+        clientTelemetryExporterPlugin.add("exporter", exporter);
 
-        try (
-                Metrics kafkaMetrics = new Metrics();
-                ClientMetricsManager clientMetricsManager = new ClientMetricsManager(receiverPlugin, 100, time, 100, kafkaMetrics)
-        ) {
+        PushTelemetryRequest request = subscribeAndBuildPushRequest(CompressionType.GZIP, "not-gzip-data".getBytes(StandardCharsets.UTF_8));
+        ClientMetricsInstance instance = clientMetricsManager.clientInstance(request.data().clientInstanceId());
 
-            clientMetricsManager.updateSubscription("sub-1", ClientMetricsTestUtils.defaultTestProperties());
-            assertEquals(1, clientMetricsManager.subscriptions().size());
+        PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
+            request, ClientMetricsTestUtils.requestContext());
 
-            GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
-                    new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
+        assertEquals(Errors.INVALID_RECORD, response.error());
+        assertFalse(instance.terminating());
+        assertEquals(Errors.INVALID_RECORD, instance.lastKnownError());
+        assertEquals(0, exporter.exportMetricsInvokedCount);
+        // The plugins are not invoked, hence neither an export nor an error is recorded.
+        assertEquals((double) 0, getMetric(ClientMetricsManager.ClientMetricsStats.UNKNOWN_SUBSCRIPTION_REQUEST + "-count").metricValue());
+        assertEquals((double) 0, getMetric(ClientMetricsManager.ClientMetricsStats.THROTTLE + "-count").metricValue());
+        assertEquals((double) 0, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT + "-count").metricValue());
+        assertEquals((double) 0, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_ERROR + "-count").metricValue());
+        assertEquals(Double.NaN, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT_TIME + "-avg").metricValue());
+        assertEquals(Double.NaN, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT_TIME + "-max").metricValue());
+    }
 
-            GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
-                    subscriptionsRequest, ClientMetricsTestUtils.requestContext());
-
-            ClientMetricsInstance instance = clientMetricsManager.clientInstance(subscriptionsResponse.data().clientInstanceId());
-            assertNotNull(instance);
-
-            PushTelemetryRequest request = new Builder(
-                    new PushTelemetryRequestData()
-                            .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
-                            .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
-                            .setCompressionType(CompressionType.NONE.id)
-                            .setMetrics(ByteBuffer.wrap("test-data".getBytes(StandardCharsets.UTF_8))), true).build((short) 0);
-
-            PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
-                    request, ClientMetricsTestUtils.requestContext());
-
-            assertEquals(Errors.INVALID_RECORD, response.error());
-            assertFalse(instance.terminating());
-            assertEquals(Errors.INVALID_RECORD, instance.lastKnownError());
-            // Metrics should report 1 plugin export error and 0 successful export.
-            assertEquals((double) 0, getMetric(kafkaMetrics, ClientMetricsManager.ClientMetricsStats.UNKNOWN_SUBSCRIPTION_REQUEST + "-count").metricValue());
-            assertEquals((double) 0, getMetric(kafkaMetrics, ClientMetricsManager.ClientMetricsStats.THROTTLE + "-count").metricValue());
-            assertEquals((double) 0, getMetric(kafkaMetrics, ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT + "-count").metricValue());
-            assertEquals((double) 1, getMetric(kafkaMetrics, ClientMetricsManager.ClientMetricsStats.PLUGIN_ERROR + "-count").metricValue());
-            assertTrue((double) getMetric(kafkaMetrics, ClientMetricsManager.ClientMetricsStats.PLUGIN_ERROR + "-rate").metricValue() > 0);
-            // Should have default NaN value, must not register export time.
-            assertEquals(Double.NaN, getMetric(kafkaMetrics, ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT_TIME + "-avg").metricValue());
-            assertEquals(Double.NaN, getMetric(kafkaMetrics, ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT_TIME + "-max").metricValue());
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testPushTelemetryExporterFailureIsIsolated(boolean withHealthyExporter) throws Exception {
+        ClientMetricsTestUtils.FailingClientMetricsReceiver failingReceiver = new ClientMetricsTestUtils.FailingClientMetricsReceiver();
+        ClientMetricsTestUtils.FailingClientTelemetryExporter failingExporter = new ClientMetricsTestUtils.FailingClientTelemetryExporter();
+        ClientMetricsTestUtils.TestClientTelemetryExporter healthyExporter = new ClientMetricsTestUtils.TestClientTelemetryExporter();
+        clientTelemetryExporterPlugin.add("failing-receiver", failingReceiver);
+        clientTelemetryExporterPlugin.add("failing-exporter", failingExporter);
+        if (withHealthyExporter) {
+            clientTelemetryExporterPlugin.add("healthy-exporter", healthyExporter);
         }
+
+        byte[] metrics = "test-data".getBytes(StandardCharsets.UTF_8);
+        PushTelemetryRequest request = subscribeAndBuildPushRequest(CompressionType.NONE, metrics);
+        ClientMetricsInstance instance = clientMetricsManager.clientInstance(request.data().clientInstanceId());
+
+        PushTelemetryResponse response = clientMetricsManager.processPushTelemetryRequest(
+            request, ClientMetricsTestUtils.requestContext());
+
+        assertEquals(Errors.NONE, response.error());
+        assertEquals(Errors.NONE, instance.lastKnownError());
+        // Every receiver/exporter is invoked regardless of the failures of the others.
+        assertEquals(1, failingReceiver.exportMetricsInvokedCount);
+        assertEquals(1, failingExporter.exportMetricsInvokedCount);
+        if (withHealthyExporter) {
+            assertEquals(1, healthyExporter.exportMetricsInvokedCount);
+            assertEquals(List.of(ByteBuffer.wrap(metrics)), healthyExporter.metricsData);
+        }
+        // The request was pushed to the plugins, hence 1 export is recorded whether or not any of them exported
+        // the metrics. The receiver and the exporter which failed raised 1 exception each, hence 2 errors are
+        // recorded.
+        assertEquals((double) 1, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT + "-count").metricValue());
+        assertTrue((double) getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT + "-rate").metricValue() > 0);
+        assertNotEquals(Double.NaN, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT_TIME + "-avg").metricValue());
+        assertEquals((double) 2, getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_ERROR + "-count").metricValue());
+        assertTrue((double) getMetric(ClientMetricsManager.ClientMetricsStats.PLUGIN_ERROR + "-rate").metricValue() > 0);
     }
 
     @Test
@@ -1234,10 +1264,9 @@ public class ClientMetricsManagerTest {
             assertEquals(Errors.TELEMETRY_TOO_LARGE, response.error());
             assertFalse(instance.terminating());
             assertEquals(Errors.TELEMETRY_TOO_LARGE, instance.lastKnownError());
-            // Metrics should report 1 plugin export error and 0 successful export, same accounting as any other
-            // plugin export failure.
+            // The plugins are not invoked, hence neither an export nor an error is recorded.
             assertEquals((double) 0, getMetric(kafkaMetrics, ClientMetricsManager.ClientMetricsStats.PLUGIN_EXPORT + "-count").metricValue());
-            assertEquals((double) 1, getMetric(kafkaMetrics, ClientMetricsManager.ClientMetricsStats.PLUGIN_ERROR + "-count").metricValue());
+            assertEquals((double) 0, getMetric(kafkaMetrics, ClientMetricsManager.ClientMetricsStats.PLUGIN_ERROR + "-count").metricValue());
         }
     }
 
@@ -1576,6 +1605,28 @@ public class ClientMetricsManagerTest {
 
         assertEquals(Errors.NONE, validResponse.error());
         assertTrue(instance.terminating());
+    }
+
+    /**
+     * Creates a subscription, gets it for a new client instance and builds the push request of that instance.
+     */
+    private PushTelemetryRequest subscribeAndBuildPushRequest(CompressionType compressionType, byte[] metrics) throws Exception {
+        clientMetricsManager.updateSubscription("sub-1", ClientMetricsTestUtils.defaultTestProperties());
+        assertEquals(1, clientMetricsManager.subscriptions().size());
+
+        GetTelemetrySubscriptionsRequest subscriptionsRequest = new GetTelemetrySubscriptionsRequest.Builder(
+            new GetTelemetrySubscriptionsRequestData(), true).build((short) 0);
+
+        GetTelemetrySubscriptionsResponse subscriptionsResponse = clientMetricsManager.processGetTelemetrySubscriptionRequest(
+            subscriptionsRequest, ClientMetricsTestUtils.requestContext());
+        assertNotNull(clientMetricsManager.clientInstance(subscriptionsResponse.data().clientInstanceId()));
+
+        return new Builder(
+            new PushTelemetryRequestData()
+                .setClientInstanceId(subscriptionsResponse.data().clientInstanceId())
+                .setSubscriptionId(subscriptionsResponse.data().subscriptionId())
+                .setCompressionType(compressionType.id)
+                .setMetrics(ByteBuffer.wrap(metrics)), true).build((short) 0);
     }
 
     private KafkaMetric getMetric(String name) throws Exception {

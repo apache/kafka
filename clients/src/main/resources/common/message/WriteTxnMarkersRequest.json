@@ -22,11 +22,15 @@
   //
   // Version 1 enables flexible versions.
   // Version 2 adds TransactionVersion field to the WritableTxnMarker (KIP-1228).
-  "validVersions": "1-2",
+  //
+  // Version 3 uses the v3 request header (KIP-1313).
+  "latestVersionUnstable": true,
+  "validVersions": "1-3",
   "flexibleVersions": "1+",
   "headerVersions": {
     "0": "1",
-    "1+": "2"
+    "1-2": "2",
+    "3+": "3"
   },
   "fields": [
     { "name": "Markers", "type": "[]WritableTxnMarker", "versions": "0+",

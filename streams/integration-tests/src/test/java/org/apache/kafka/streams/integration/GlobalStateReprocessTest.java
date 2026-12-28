@@ -46,9 +46,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -106,32 +107,6 @@ public class GlobalStateReprocessTest {
         streamsConfiguration.put(StreamsConfig.STATE_DIR_CONFIG, TestUtils.tempDirectory().getPath());
         streamsConfiguration.put(StreamsConfig.STATESTORE_CACHE_MAX_BYTES_CONFIG, 0);
         streamsConfiguration.put(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, 100L);
-
-        final KeyValueStoreBuilder<String, Long> storeBuilder = new KeyValueStoreBuilder<>(
-            Stores.persistentKeyValueStore(globalStore),
-            Serdes.String(),
-            Serdes.Long(),
-            mockTime);
-
-        final ProcessorSupplier<String, Long, Void, Void> processorSupplier;
-        processorSupplier = () -> new ContextualProcessor<String, Long, Void, Void>() {
-            @Override
-            public void process(final Record<String, Long> record) {
-                final KeyValueStore<String, Long> stateStore =
-                    context().getStateStore(storeBuilder.name());
-                stateStore.put(
-                    record.key() + "- this is the right value.",
-                    record.value()
-                );
-            }
-        };
-
-        builder.addGlobalStore(
-            storeBuilder,
-            globalStoreTopic,
-            Consumed.with(Serdes.String(), Serdes.Long()),
-            processorSupplier
-        );
     }
 
     @AfterEach
@@ -142,8 +117,10 @@ public class GlobalStateReprocessTest {
         IntegrationTestUtils.purgeLocalStreamsState(streamsConfiguration);
     }
 
-    @Test
-    public void shouldReprocessWithUserProvidedStore() throws Exception {
+    @ParameterizedTest(name = "persistentStore={0}")
+    @ValueSource(booleans = {true, false})
+    public void shouldReprocessWithUserProvidedStore(final boolean persistentStore) throws Exception {
+        addGlobalStore(persistentStore);
         kafkaStreams = new KafkaStreams(builder.build(), streamsConfiguration);
         populateTopics(globalStoreTopic);
 
@@ -169,6 +146,34 @@ public class GlobalStateReprocessTest {
             "Has not processed record within 30 seconds");
 
         assertTrue(storeContents(kafkaStreams).get(0).contains("- this is the right value."));
+    }
+
+    private void addGlobalStore(final boolean persistentStore) {
+        final KeyValueStoreBuilder<String, Long> storeBuilder = new KeyValueStoreBuilder<>(
+            persistentStore ? Stores.persistentKeyValueStore(globalStore) : Stores.inMemoryKeyValueStore(globalStore),
+            Serdes.String(),
+            Serdes.Long(),
+            mockTime);
+
+        final ProcessorSupplier<String, Long, Void, Void> processorSupplier;
+        processorSupplier = () -> new ContextualProcessor<String, Long, Void, Void>() {
+            @Override
+            public void process(final Record<String, Long> record) {
+                final KeyValueStore<String, Long> stateStore =
+                    context().getStateStore(storeBuilder.name());
+                stateStore.put(
+                    record.key() + "- this is the right value.",
+                    record.value()
+                );
+            }
+        };
+
+        builder.addGlobalStore(
+            storeBuilder,
+            globalStoreTopic,
+            Consumed.with(Serdes.String(), Serdes.Long()),
+            processorSupplier
+        );
     }
 
     private void createTopics() throws Exception {

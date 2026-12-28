@@ -46,7 +46,7 @@ public class OffsetsForLeaderEpochRequestTest {
         short version = 4;
         int replicaId = 1;
         OffsetsForLeaderEpochRequest.Builder builder = OffsetsForLeaderEpochRequest.Builder.forFollower(
-                new OffsetForLeaderTopicCollection(), replicaId);
+                version, new OffsetForLeaderTopicCollection(), replicaId);
         OffsetsForLeaderEpochRequest request = builder.build();
         OffsetsForLeaderEpochRequest parsed = OffsetsForLeaderEpochRequest.parse(request.serialize(), version);
         assertEquals(replicaId, parsed.replicaId());
