@@ -151,6 +151,10 @@ abstract class BaseConsumerTest extends AbstractConsumerTest {
       info("onPartitionsRevoked called.")
       callsToRevoked += 1
     }
+
+    def onPartitionsLost(partitions: java.util.Collection[TopicPartition], rebalanceConsumer: RebalanceConsumer): Unit = {
+      onPartitionsRevoked(partitions, rebalanceConsumer)
+    }
   }
 
   protected def sendRecords(producer: KafkaProducer[Array[Byte], Array[Byte]], numRecords: Int,

@@ -344,6 +344,11 @@ public class PlaintextConsumerCommitTest {
                 public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
                     // No-op
                 }
+
+                @Override
+                public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+                    onPartitionsRevoked(partitions, rebalanceConsumer);
+                }
             };
 
             changeConsumerSubscriptionAndValidateAssignment(
@@ -458,6 +463,11 @@ public class PlaintextConsumerCommitTest {
                 @Override
                 public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
 
+                }
+
+                @Override
+                public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+                    onPartitionsRevoked(partitions, rebalanceConsumer);
                 }
             };
 

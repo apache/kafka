@@ -857,6 +857,11 @@ public class ConsumerBounceTest {
                 public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
                     // Do nothing
                 }
+
+                @Override
+                public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+                    onPartitionsRevoked(partitions, rebalanceConsumer);
+                }
             });
             consumer.subscribe(List.of(topic));
 

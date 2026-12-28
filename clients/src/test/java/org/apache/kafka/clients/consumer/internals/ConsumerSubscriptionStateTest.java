@@ -1048,6 +1048,11 @@ public class ConsumerSubscriptionStateTest {
             public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
                 captured.add(rc);
             }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                onPartitionsRevoked(partitions, rc);
+            }
         };
 
         state = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
@@ -1067,6 +1072,11 @@ public class ConsumerSubscriptionStateTest {
             @Override
             public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
                 captured.add(rc);
+            }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                onPartitionsRevoked(partitions, rc);
             }
         };
 
@@ -1110,6 +1120,11 @@ public class ConsumerSubscriptionStateTest {
             public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
                 captured.add(rc);
             }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                onPartitionsRevoked(partitions, rc);
+            }
         };
 
         state = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
@@ -1128,6 +1143,11 @@ public class ConsumerSubscriptionStateTest {
             @Override
             public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
                 captured.add(rc);
+            }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                onPartitionsRevoked(partitions, rc);
             }
         };
 
@@ -1170,6 +1190,11 @@ public class ConsumerSubscriptionStateTest {
                 captured.add(rc);
                 throw new RuntimeException("callback failed");
             }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                onPartitionsRevoked(partitions, rc);
+            }
         };
 
         state = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
@@ -1190,6 +1215,11 @@ public class ConsumerSubscriptionStateTest {
             @Override
             public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
                 captured.add(rc);
+            }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                onPartitionsRevoked(partitions, rc);
             }
         };
 
@@ -1212,6 +1242,11 @@ public class ConsumerSubscriptionStateTest {
             }
             @Override
             public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rc) {}
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                onPartitionsRevoked(partitions, rc);
+            }
         };
 
         state = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
@@ -1297,6 +1332,11 @@ public class ConsumerSubscriptionStateTest {
             }
             @Override
             public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rc) {}
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                onPartitionsRevoked(partitions, rc);
+            }
         };
         RebalanceListener second = new RebalanceListener() {
             @Override
@@ -1305,6 +1345,11 @@ public class ConsumerSubscriptionStateTest {
             }
             @Override
             public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rc) {}
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                onPartitionsRevoked(partitions, rc);
+            }
         };
 
         state.setRebalanceListener(first, consumer);

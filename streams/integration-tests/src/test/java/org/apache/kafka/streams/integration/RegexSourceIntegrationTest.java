@@ -554,6 +554,11 @@ public class RegexSourceIntegrationTest {
             Collections.sort(assignedTopics);
             listener.onPartitionsAssigned(partitions, consumer);
         }
+
+        @Override
+        public void onPartitionsLost(final Collection<TopicPartition> partitions, final RebalanceConsumer consumer) {
+            onPartitionsRevoked(partitions, consumer);
+        }
     }
 
 }

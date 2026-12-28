@@ -1512,6 +1512,9 @@ class AuthorizerIntegrationTest extends AbstractAuthorizerIntegrationTest {
         assignSemaphore.release()
       }
       def onPartitionsRevoked(partitions: util.Collection[TopicPartition], rebalanceConsumer: RebalanceConsumer): Unit = {
+      }
+      def onPartitionsLost(partitions: util.Collection[TopicPartition], rebalanceConsumer: RebalanceConsumer): Unit = {
+        onPartitionsRevoked(partitions, rebalanceConsumer)
       }})
     consumer.subscribe(Pattern.compile(topicPattern))
     TestUtils.waitUntilTrue(() => {
@@ -1571,6 +1574,9 @@ class AuthorizerIntegrationTest extends AbstractAuthorizerIntegrationTest {
         assignSemaphore.release()
       }
       def onPartitionsRevoked(partitions: util.Collection[TopicPartition], rebalanceConsumer: RebalanceConsumer): Unit = {
+      }
+      def onPartitionsLost(partitions: util.Collection[TopicPartition], rebalanceConsumer: RebalanceConsumer): Unit = {
+        onPartitionsRevoked(partitions, rebalanceConsumer)
       }})
     consumer.subscribe(Pattern.compile(GROUP_METADATA_TOPIC_NAME))
     TestUtils.waitUntilTrue(() => {

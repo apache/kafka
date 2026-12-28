@@ -246,6 +246,11 @@ public class PlaintextConsumerCallbackTest {
             public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
                 // noop
             }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                onPartitionsRevoked(partitions, rc);
+            }
         });
         ClientsTestUtils.pollUntilTrue(
                 consumer,
@@ -568,6 +573,11 @@ public class PlaintextConsumerCallbackTest {
                 @Override
                 public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer consumer) {
                 }
+
+                @Override
+                public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer consumer) {
+                    onPartitionsRevoked(partitions, consumer);
+                }
             });
             ClientsTestUtils.pollUntilTrue(
                     consumer,
@@ -628,6 +638,11 @@ public class PlaintextConsumerCallbackTest {
                         revokedCount.incrementAndGet();
                     }
                 }
+
+                @Override
+                public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                    onPartitionsRevoked(partitions, rc);
+                }
             });
             consumer.subscribe(List.of(topic));
             ClientsTestUtils.pollUntilTrue(
@@ -684,6 +699,11 @@ public class PlaintextConsumerCallbackTest {
                         revokedCount.incrementAndGet();
                     }
                 }
+
+                @Override
+                public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                    onPartitionsRevoked(partitions, rc);
+                }
             });
 
             // Manual assignment does not use group management
@@ -736,6 +756,11 @@ public class PlaintextConsumerCallbackTest {
                     if (partitions.contains(tp)) {
                         revokedCount.incrementAndGet();
                     }
+                }
+
+                @Override
+                public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                    onPartitionsRevoked(partitions, rc);
                 }
             });
             consumer.subscribe(List.of(topic));
@@ -801,6 +826,11 @@ public class PlaintextConsumerCallbackTest {
             @Override
             public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
             }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                onPartitionsRevoked(partitions, rc);
+            }
         });
         ClientsTestUtils.pollUntilTrue(
                 consumer,
@@ -831,6 +861,11 @@ public class PlaintextConsumerCallbackTest {
                         execute.accept(rc, partitions);
                         partitionsRevoked.set(true);
                     }
+                }
+
+                @Override
+                public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                    onPartitionsRevoked(partitions, rc);
                 }
             });
             consumer.subscribe(List.of(topic));
@@ -951,6 +986,11 @@ public class PlaintextConsumerCallbackTest {
                     Collection<TopicPartition> partitions, RebalanceConsumer rc) {
                 // noop
             }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer consumer) {
+                onPartitionsRevoked(partitions, consumer);
+            }
         });
         consumer.subscribe(List.of(topic));
 
@@ -988,6 +1028,11 @@ public class PlaintextConsumerCallbackTest {
                         execute.accept(consumer, partitions);
                         partitionsRevoked.set(true);
                     }
+                }
+
+                @Override
+                public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer consumer) {
+                    onPartitionsRevoked(partitions, consumer);
                 }
             });
             ClientsTestUtils.pollUntilTrue(
@@ -1255,6 +1300,11 @@ public class PlaintextConsumerCallbackTest {
 
             @Override
             public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+            }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                onPartitionsRevoked(partitions, rc);
             }
         };
     }

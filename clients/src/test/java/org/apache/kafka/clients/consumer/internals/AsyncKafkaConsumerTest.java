@@ -902,6 +902,11 @@ public class AsyncKafkaConsumerTest {
             public void onPartitionsAssigned(final Collection<TopicPartition> partitions, final RebalanceConsumer rebalanceConsumer) {
                 // no-op
             }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+                onPartitionsRevoked(partitions, rebalanceConsumer);
+            }
         };
 
         completeTopicSubscriptionChangeEventSuccessfully();

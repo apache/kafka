@@ -448,6 +448,11 @@ public class MockConsumerTest {
             public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
                 assigned.addAll(partitions);
             }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+                onPartitionsRevoked(partitions, rebalanceConsumer);
+            }
         });
         consumer.subscribe(List.of("test"));
 
@@ -475,6 +480,11 @@ public class MockConsumerTest {
             @Override
             public void onPartitionsRevoked(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
                 capturedOnRevoke.add(rc);
+            }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rc) {
+                onPartitionsRevoked(partitions, rc);
             }
         });
         consumer.subscribe(Collections.singleton("test"));
@@ -544,6 +554,11 @@ public class MockConsumerTest {
             public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
                 assigned.addAll(partitions);
             }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+                onPartitionsRevoked(partitions, rebalanceConsumer);
+            }
         });
         method.withoutListener.accept(consumer);
         consumer.rebalance(List.of(tp0));
@@ -573,6 +588,11 @@ public class MockConsumerTest {
             @Override
             public void onPartitionsAssigned(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
                 assigned.addAll(partitions);
+            }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+                onPartitionsRevoked(partitions, rebalanceConsumer);
             }
         });
         consumer.subscribe(List.of());
