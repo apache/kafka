@@ -113,6 +113,12 @@
       <property name="message" value="'System.exit': Should not directly call System.exit, but Exit.exit instead."/>
     </module>
 
+    <!--
+      Flag lock() or lockInterruptibly() calls directly inside a try block
+      when its finally block calls unlock(). To match the two calls, every
+      identifier before .lock() or .lockInterruptibly() must also appear
+      before .unlock().
+    -->
     <module name="MatchXpath">
       <property name="id" value="lockBeforeTry"/>
       <property name="query" value="//LITERAL_TRY[
