@@ -4257,6 +4257,7 @@ org.apache.kafka.common.message.ApiMessageTypeTest:
 - testHeaderVersionWithNoValidVersion
 - testHeaderVersionsMatchSchemaFlexibility
 - testInvalidFromApiKey
+- testLatestRequestVersionUsesHeaderV3
 - testUniqueness
 org.apache.kafka.common.message.MessageTest:
 - defaultValueShouldBeWritable

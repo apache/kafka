@@ -1164,6 +1164,7 @@ org.apache.kafka.coordinator.group.UtilsTest:
 - testAssignmentFromTopicPartitionsWithEpochsProvided
 - testAssignmentFromTopicPartitionsWithNegativeDefaultEpoch
 - testAssignmentFromTopicPartitionsWithUnequalEpochLength
+- testCaseInsensitiveRegularExpressionIsValid
 - testComputeGroupHashWithDifferentOrder
 - testComputeGroupHashWithEmptyMap
 - testComputeGroupHashWithSameKeyButDifferentValue
@@ -1176,6 +1177,7 @@ org.apache.kafka.coordinator.group.UtilsTest:
 - testHashCapacity
 - testHashCapacityCanHoldEntriesWithoutResizing
 - testNonExistingTopicName
+- testOversizedRegularExpressionIsInvalid
 org.apache.kafka.coordinator.group.api.streams.StreamsGroupTopologyDescriptionTest:
 - testCollectionAccessorsAreUnmodifiable
 - testNodeIsSealedToSourceProcessorSink
