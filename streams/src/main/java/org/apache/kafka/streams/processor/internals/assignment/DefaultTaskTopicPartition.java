@@ -19,9 +19,6 @@ package org.apache.kafka.streams.processor.internals.assignment;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.streams.processor.assignment.TaskTopicPartition;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -36,8 +33,6 @@ import java.util.Set;
  * the assignor that is currently making decisions.
  */
 public class DefaultTaskTopicPartition implements TaskTopicPartition {
-    private static final Logger LOG = LoggerFactory.getLogger(DefaultTaskTopicPartition.class);
-
     private final TopicPartition topicPartition;
     private final boolean isSourceTopic;
     private final boolean isChangelogTopic;
