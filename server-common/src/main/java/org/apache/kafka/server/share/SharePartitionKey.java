@@ -150,7 +150,8 @@ public class SharePartitionKey {
 
     @Override
     public int hashCode() {
-        return Objects.hash(groupId, topicIdPartition);
+        // Same value as Objects.hash(groupId, topicIdPartition) without allocating the varargs array.
+        return 31 * (31 + groupId.hashCode()) + topicIdPartition.hashCode();
     }
 
     @Override

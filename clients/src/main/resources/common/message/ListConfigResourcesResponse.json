@@ -19,7 +19,8 @@
   "name": "ListConfigResourcesResponse",
   // Version 0 is used as ListClientMetricsResourcesResponse which returns all client metrics resources.
   // Version 1 adds ResourceType to ConfigResources (KIP-1142).
-  "validVersions": "0-1",
+  // Version 2 is the same as version 1 (KIP-1313).
+  "validVersions": "0-2",
   "flexibleVersions": "0+",
   "headerVersions": {
     "0+": "1"
