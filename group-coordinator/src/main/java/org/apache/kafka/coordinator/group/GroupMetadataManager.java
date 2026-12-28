@@ -2440,6 +2440,7 @@ public class GroupMetadataManager {
                 updatedConfiguredTopology,
                 records,
                 Optional.of(returnedStatus),
+                Optional.of(updatedMember.memberId()),
                 currentAssignmentConfigs,
                 assignmentUpdate == AssignmentUpdate.REFINED
             );
@@ -4984,6 +4985,42 @@ public class GroupMetadataManager {
     }
 
     /**
+     * Reports that the assignment of the heartbeating member is delayed, unless the target assignment
+     * returned for this heartbeat already gives tasks to the member. Such a member keeps its tasks until
+     * the next target assignment is computed, so it must not be told that no assignment was provided.
+     * <p>
+     * An empty target assignment does not count. A member that joins while an offloaded assignor run is in
+     * flight gets an empty target assignment when that run completes, although no assignor run has taken
+     * the member into account yet.
+     *
+     * @param returnedStatus    A mutable collection of status to be returned in the response.
+     * @param memberId          The id of the member that is heartbeating.
+     * @param targetAssignment  The target assignment per member that is returned for this heartbeat.
+     * @param statusDetail      The reason why the next target assignment is not available yet.
+     */
+    private static void maybeAddAssignmentDelayedStatus(
+        Optional<List<Status>> returnedStatus,
+        Optional<String> memberId,
+        Map<String, TasksTuple> targetAssignment,
+        String statusDetail
+    ) {
+        boolean hasAssignedTasks = memberId
+            .map(targetAssignment::get)
+            .map(tasks -> !tasks.isEmpty())
+            .orElse(false);
+        if (hasAssignedTasks) {
+            // Skip attaching the status `ASSIGNMENT_DELAYED`
+            return;
+        }
+
+        returnedStatus.ifPresent(statusList -> statusList.add(
+            new Status()
+                .setStatusCode(StreamsGroupHeartbeatResponse.Status.ASSIGNMENT_DELAYED.code())
+                .setStatusDetail(statusDetail)
+        ));
+    }
+
+    /**
      * Updates the target assignment according to the updated member and metadata image.
      * When the assignor is offloaded, this method only schedules the assignor run and returns
      * the last target assignment. The new target assignment is installed later by
@@ -5001,6 +5038,8 @@ public class GroupMetadataManager {
      *        The list to accumulate any new records.
      * @param returnedStatus
      *        A mutable collection of status to be returned in the response.
+     * @param memberId
+     *        The id of the member that is heartbeating.
      * @param assignmentConfigs
      *        The assignment configs to compute the target assignment with.
      * @param refineOnly
@@ -5017,6 +5056,7 @@ public class GroupMetadataManager {
         ConfiguredTopology configuredTopology,
         List<CoordinatorRecord> records,
         Optional<List<Status>> returnedStatus,
+        Optional<String> memberId,
         AssignmentConfigs assignmentConfigs,
         boolean refineOnly
     ) {
@@ -5024,13 +5064,15 @@ public class GroupMetadataManager {
 
         boolean initialDelayActive = timer.isScheduled(streamsInitialRebalanceKey(groupId));
         if (initialDelayActive) {
-            returnedStatus.ifPresent(statusList -> statusList.add(
-                new Status()
-                    .setStatusCode(StreamsGroupHeartbeatResponse.Status.ASSIGNMENT_DELAYED.code())
-                    .setStatusDetail("Assignment delayed due to the configured initial rebalance delay.")
-            ));
+            Map<String, TasksTuple> emptyTargetAssignment = Map.of();
+            maybeAddAssignmentDelayedStatus(
+                returnedStatus,
+                memberId,
+                emptyTargetAssignment,
+                "Assignment delayed due to the configured initial rebalance delay."
+            );
 
-            return new UpdateTargetAssignmentResult<>(group.assignmentEpoch(), Map.of());
+            return new UpdateTargetAssignmentResult<>(group.assignmentEpoch(), emptyTargetAssignment);
         }
 
         if (group.assignmentEpoch() >= groupEpoch) {
@@ -5054,11 +5096,12 @@ public class GroupMetadataManager {
             // There is already an async assignor run in progress. We must not start another run,
             // sync or async, until it has completed or been cancelled, otherwise the older run's
             // result could be installed after the newer run's result.
-            returnedStatus.ifPresent(statusList -> statusList.add(
-                new Status()
-                    .setStatusCode(StreamsGroupHeartbeatResponse.Status.ASSIGNMENT_DELAYED.code())
-                    .setStatusDetail("Assignment calculation is in progress.")
-            ));
+            maybeAddAssignmentDelayedStatus(
+                returnedStatus,
+                memberId,
+                updatedMembersAndTargetAssignment.targetAssignment(),
+                "Assignment calculation is in progress."
+            );
 
             return new UpdateTargetAssignmentResult<>(group.assignmentEpoch(), updatedMembersAndTargetAssignment.targetAssignment());
         }
@@ -5069,11 +5112,12 @@ public class GroupMetadataManager {
             time.milliseconds()
         );
         if (!canComputeNextTargetAssignment) {
-            returnedStatus.ifPresent(statusList -> statusList.add(
-                new Status()
-                    .setStatusCode(StreamsGroupHeartbeatResponse.Status.ASSIGNMENT_DELAYED.code())
-                    .setStatusDetail("Assignment delayed due to the configured assignment interval.")
-            ));
+            maybeAddAssignmentDelayedStatus(
+                returnedStatus,
+                memberId,
+                updatedMembersAndTargetAssignment.targetAssignment(),
+                "Assignment delayed due to the configured assignment interval."
+            );
 
             return new UpdateTargetAssignmentResult<>(group.assignmentEpoch(), updatedMembersAndTargetAssignment.targetAssignment());
         }
@@ -5140,11 +5184,12 @@ public class GroupMetadataManager {
                     groupId, groupEpoch, assignor.name());
             }
 
-            returnedStatus.ifPresent(statusList -> statusList.add(
-                new Status()
-                    .setStatusCode(StreamsGroupHeartbeatResponse.Status.ASSIGNMENT_DELAYED.code())
-                    .setStatusDetail("Assignment calculation is in progress.")
-            ));
+            maybeAddAssignmentDelayedStatus(
+                returnedStatus,
+                memberId,
+                updatedMembersAndTargetAssignment.targetAssignment(),
+                "Assignment calculation is in progress."
+            );
 
             return new UpdateTargetAssignmentResult<>(group.assignmentEpoch(), updatedMembersAndTargetAssignment.targetAssignment());
         } else {
@@ -5443,6 +5488,7 @@ public class GroupMetadataManager {
                 ),
                 group.configuredTopology().get(),
                 records,
+                Optional.empty(),
                 Optional.empty(),
                 group.lastAssignmentConfigs(),
                 false
