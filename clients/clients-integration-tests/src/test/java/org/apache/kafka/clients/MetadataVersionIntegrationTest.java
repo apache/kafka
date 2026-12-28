@@ -17,10 +17,12 @@
 package org.apache.kafka.clients;
 
 import org.apache.kafka.clients.admin.FeatureUpdate;
+import org.apache.kafka.clients.admin.SupportedVersionRange;
 import org.apache.kafka.common.test.ClusterInstance;
 import org.apache.kafka.common.test.api.ClusterTest;
 import org.apache.kafka.common.test.api.ClusterTests;
 import org.apache.kafka.common.test.api.Type;
+import org.apache.kafka.server.common.KRaftVersion;
 import org.apache.kafka.server.common.MetadataVersion;
 import org.apache.kafka.test.TestUtils;
 
@@ -70,6 +72,25 @@ public class MetadataVersionIntegrationTest {
                     Map.of("metadata.version", new FeatureUpdate(updateVersion, FeatureUpdate.UpgradeType.UPGRADE)));
             updateResult.all().get();
         }
+    }
+
+    @ClusterTest(
+        types = Type.KRAFT,
+        brokers = 3,
+        controllers = 3,
+        metadataVersion = MetadataVersion.IBP_3_3_IV3
+    )
+    public void testUpdateMetadataVersion(ClusterInstance clusterInstance) throws Exception {
+        try (var admin = clusterInstance.admin()) {
+            admin.updateFeatures(
+                Map.of(MetadataVersion.FEATURE_NAME,
+                    new FeatureUpdate(MetadataVersion.latestTesting().featureLevel(), FeatureUpdate.UpgradeType.UPGRADE))
+            );
+            assertEquals(new SupportedVersionRange((short) 0, (short) 1), admin.describeFeatures().featureMetadata().get()
+                .supportedFeatures().get(KRaftVersion.FEATURE_NAME));
+        }
+        TestUtils.waitForCondition(() -> clusterInstance.brokers().get(0).metadataCache().metadataVersion()
+            .equals(MetadataVersion.latestTesting()), "Timed out waiting for metadata.version update");
     }
 
     @ClusterTest(types = Type.KRAFT)
