@@ -1477,6 +1477,31 @@ public class KafkaRaftClientReconfigTest {
         // Attempt to remove local leader to empty voter set
         context.deliverRequest(context.removeVoterRequest(local));
         context.pollUntilResponse();
+        context.assertSentRemoveVoterResponse(Errors.INVALID_REQUEST);
+    }
+
+    @Test
+    void testRemoveVoterWithNoneVoterAndOnlyOneVoter() throws Exception {
+        ReplicaKey local = replicaKey(randomReplicaId(), true);
+
+        VoterSet voters = VoterSetTest.voterSet(Stream.of(local));
+
+        RaftClientTestContext context = new RaftClientTestContext.Builder(local.id(), local.directoryId().get())
+            .withKip853Rpc(true)
+            .withBootstrapSnapshot(Optional.of(voters))
+            .build();
+        assertEquals(OptionalInt.of(local.id()), context.currentLeader());
+
+        // Attempt to remove a replica with the same id as the only voter
+        context.deliverRequest(context.removeVoterRequest(replicaKey(local.id(), true)));
+        context.pollUntilResponse();
+        context.assertSentRemoveVoterResponse(Errors.VOTER_NOT_FOUND);
+
+        // Attempt to remove a replica with the same directory id as the only voter
+        context.deliverRequest(
+            context.removeVoterRequest(ReplicaKey.of(local.id() + 1, local.directoryId().get()))
+        );
+        context.pollUntilResponse();
         context.assertSentRemoveVoterResponse(Errors.VOTER_NOT_FOUND);
     }
 

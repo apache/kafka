@@ -2422,7 +2422,8 @@ public final class KafkaRaftClient<T> implements RaftClient<T> {
      *   voter change, or if the high watermark has not yet advanced
      * - {@link Errors#VOTER_NOT_FOUND} if the specified voter does not exist in the current set
      * - {@link Errors#UNSUPPORTED_VERSION} if the cluster does not support the required kraft.version
-     * - {@link Errors#INVALID_REQUEST} if the request does not include a valid voter or endpoint
+     * - {@link Errors#INVALID_REQUEST} if the request does not include a valid voter, or if the
+     *   specified voter is the only voter in the current set
      */
     private CompletionStage<RemoveRaftVoterResponseData> handleRemoveVoterRequest(
         RaftRequest.Inbound requestMetadata,
