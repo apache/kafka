@@ -44,10 +44,10 @@ import java.util.concurrent.CompletionStage;
  *    otherwise return the REQUEST_TIMED_OUT error.
  * 2. Check that the cluster supports kraft.version 1, otherwise return the UNSUPPORTED_VERSION error.
  * 3. Check that there are no uncommitted voter changes, otherwise return the REQUEST_TIMED_OUT error.
- * 4. Check that the voter being removed is part of the current voter set, otherwise return the
- *    VOTER_NOT_FOUND error.
- * 5. Check that the voter being removed is not the only voter, otherwise return the INVALID_REQUEST
+ * 4. Check that the voter being removed is not the only voter, otherwise return the INVALID_REQUEST
  *    error.
+ * 5. Check that the voter being removed is part of the current voter set, otherwise return the
+ *    VOTER_NOT_FOUND error.
  * 6. Append the updated VotersRecord to the log. The KRaft internal listener will read this
  *    uncommitted record from the log and remove the voter from the set of voters.
  * 7. Wait for the VotersRecord to commit using the majority of the new set of voters, see
