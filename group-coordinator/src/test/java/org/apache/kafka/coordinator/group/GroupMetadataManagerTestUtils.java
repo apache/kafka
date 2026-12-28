@@ -18,8 +18,6 @@ package org.apache.kafka.coordinator.group;
 
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.GroupIdNotFoundException;
-import org.apache.kafka.common.message.JoinGroupResponseData;
-import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.record.internal.RecordBatch;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorRecord;
 import org.apache.kafka.coordinator.group.Group.GroupType;
@@ -45,10 +43,8 @@ import org.apache.kafka.server.share.persister.TopicData;
 
 import org.junit.jupiter.params.provider.Arguments;
 
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -63,7 +59,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Helpers shared by the {@link GroupMetadataManager} test classes.
@@ -88,21 +83,6 @@ final class GroupMetadataManagerTestUtils {
             .setClientHost(DEFAULT_CLIENT_ADDRESS.toString())
             .setProcessId(DEFAULT_PROCESS_ID)
             .setUserEndpoint(null);
-    }
-
-    static Map<Uuid, InitMapValue> mkShareGroupStateMap(List<Map.Entry<Uuid, Map.Entry<String, Set<Integer>>>> entries) {
-        Map<Uuid, InitMapValue> map = new HashMap<>();
-        for (Map.Entry<Uuid, Map.Entry<String, Set<Integer>>> entry : entries) {
-            map.put(entry.getKey(), new InitMapValue(entry.getValue().getKey(), entry.getValue().getValue(), 1));
-        }
-        return map;
-    }
-
-    static Map.Entry<Uuid, Map.Entry<String, Set<Integer>>> mkShareGroupStateMetadataEntry(Uuid topicId, String topicName, List<Integer> partitions) {
-        return Map.entry(
-            topicId,
-            Map.entry(topicName, new LinkedHashSet<>(partitions))
-        );
     }
 
     static Stream<CoordinatorRecord> groupReplayRecords(GroupType groupType, String topicName) {
@@ -226,34 +206,6 @@ final class GroupMetadataManagerTestUtils {
         if (previousGroupType.equals("share")) {
             assertFalse(context.groupMetadataManager.shareGroupStatePartitionMetadata().containsKey(groupId));
         }
-    }
-
-    static List<String> verifyClassicGroupJoinResponses(
-        List<GroupMetadataManagerTestContext.JoinResult> joinResults,
-        int expectedSuccessCount,
-        Errors expectedFailure
-    ) {
-        int successCount = 0;
-        List<String> memberIds = new ArrayList<>();
-        for (GroupMetadataManagerTestContext.JoinResult joinResult : joinResults) {
-            if (!joinResult.joinFuture.isDone()) {
-                fail("All responseFutures should be completed.");
-            }
-            try {
-                JoinGroupResponseData joinResponse = joinResult.joinFuture.get();
-                if (joinResponse.errorCode() == Errors.NONE.code()) {
-                    successCount++;
-                } else {
-                    assertEquals(expectedFailure.code(), joinResponse.errorCode());
-                }
-                memberIds.add(joinResponse.memberId());
-            } catch (Exception e) {
-                fail("Unexpected exception: " + e.getMessage());
-            }
-        }
-
-        assertEquals(expectedSuccessCount, successCount);
-        return memberIds;
     }
 
     static void verifyShareGroupHeartbeatInitializeRequest(

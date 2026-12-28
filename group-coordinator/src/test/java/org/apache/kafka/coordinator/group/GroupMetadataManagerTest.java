@@ -144,9 +144,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 /**
- * Tests {@link GroupMetadataManager} behavior that is not specific to one theme of one group type: listing, describing
- * and deleting groups, dynamic configs, requests sent to a group of another type, and transitions between classic and
- * streams groups. All other tests belong in the {@code GroupMetadataManager<GroupType><Theme>Test} classes.
+ * Tests {@link GroupMetadataManager} behavior that is not specific to one group type: listing, describing and deleting
+ * groups, dynamic configs, requests sent to a group of another type, and transitions between classic and streams
+ * groups. All other tests belong in the {@code GroupMetadataManager<GroupType>GroupTest} classes, or in
+ * {@link GroupMetadataManagerConsumerGroupMigrationTest} for migration between classic and consumer groups.
  */
 public class GroupMetadataManagerTest {
 

@@ -253,7 +253,7 @@ class StreamsProtocolCrossVersionTest(Test):
         on heartbeat version >= 1 because the Status enum shipped in 4.2/4.3 defines codes 0-5
         only, so a 4.2/4.3 client must never receive it. The positive halves of the gate -- a v1
         client does receive the status, and a v1 client with the tag configured does not -- are
-        unit-tested in GroupMetadataManagerStreamsHeartbeatTest#testMissingClientTagsStatus* and
+        unit-tested in GroupMetadataManagerStreamsGroupTest#testMissingClientTagsStatus* and
         StreamsGroupHeartbeatRequestManagerTest, so this pins only the cross-version negative
         against real released clients.
         """
