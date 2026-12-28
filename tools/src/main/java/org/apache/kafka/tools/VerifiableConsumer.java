@@ -213,6 +213,11 @@ public class VerifiableConsumer implements Closeable, OffsetCommitCallback, Reba
         printJson(new PartitionsRevoked(partitions));
     }
 
+    @Override
+    public void onPartitionsLost(Collection<TopicPartition> partitions, RebalanceConsumer rebalanceConsumer) {
+        onPartitionsRevoked(partitions, rebalanceConsumer);
+    }
+
     private void printJson(Object data) {
         try {
             out.println(mapper.writeValueAsString(data));

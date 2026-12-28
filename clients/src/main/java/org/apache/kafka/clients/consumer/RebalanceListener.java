@@ -250,10 +250,6 @@ public interface RebalanceListener {
      * For example, this function is called if a consumer's session timeout has expired, or if a fatal error has been
      * received indicating the consumer is no longer part of the group.
      * <p>
-     * By default it will just trigger {@link #onPartitionsRevoked(Collection, RebalanceConsumer)}; for users who want
-     * to distinguish the handling logic of revoked partitions v.s. lost partitions, they can override the default
-     * implementation.
-     * <p>
      * It is possible
      * for a {@link org.apache.kafka.common.errors.WakeupException} or {@link org.apache.kafka.common.errors.InterruptException}
      * to be raised from one of these nested invocations. In this case, the exception will be propagated to the current
@@ -298,8 +294,6 @@ public interface RebalanceListener {
      * @throws org.apache.kafka.common.errors.WakeupException    If raised from a nested call to {@link RebalanceConsumer}
      * @throws org.apache.kafka.common.errors.InterruptException If raised from a nested call to {@link RebalanceConsumer}
      */
-    default void onPartitionsLost(Collection<TopicPartition> partitions,
-                                  RebalanceConsumer consumer) {
-        onPartitionsRevoked(partitions, consumer);
-    }
+    void onPartitionsLost(Collection<TopicPartition> partitions,
+                          RebalanceConsumer consumer);
 }
