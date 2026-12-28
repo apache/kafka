@@ -53,7 +53,7 @@ class LogCompactionTest(Test):
         self.compaction_verifier = LogCompactionTester(self.test_context, self.kafka, security_protocol=security_protocol, compression_config=compression_config)
         self.compaction_verifier.start()
 
-    @cluster(num_nodes=4)
+    @cluster(num_nodes=3)
     @matrix(metadata_quorum=quorum.all_non_upgrade, compression_config=[
         {},
         {'type': 'gzip', 'level': 1},

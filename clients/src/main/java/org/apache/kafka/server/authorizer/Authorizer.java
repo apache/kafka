@@ -32,6 +32,7 @@ import org.apache.kafka.common.resource.ResourceType;
 import org.apache.kafka.common.security.auth.KafkaPrincipal;
 import org.apache.kafka.common.utils.internals.SecurityUtils;
 import org.apache.kafka.server.authorizer.internals.CidrUtils;
+import org.apache.kafka.server.authorizer.internals.HostPatterns;
 
 import java.io.Closeable;
 import java.util.Collections;
@@ -159,7 +160,12 @@ public interface Authorizer extends Configurable, Closeable {
     /**
      * Get the current number of ACLs, for the purpose of metrics. Authorizers that don't implement this function
      * will simply return -1.
+     *
+     * @deprecated Since 4.5. Implement {@link org.apache.kafka.common.metrics.Monitorable} and
+     *             register the metric through {@link org.apache.kafka.common.metrics.PluginMetrics}
+     *             instead. This method will be removed in 5.0.
      */
+    @Deprecated(since = "4.5", forRemoval = true)
     default int aclCount() {
         return -1;
     }
@@ -219,10 +225,10 @@ public interface Authorizer extends Configurable, Closeable {
         KafkaPrincipal principal = new KafkaPrincipal(
             requestContext.principal().getPrincipalType(),
             requestContext.principal().getName());
-        String hostAddr = requestContext.clientAddress().getHostAddress();
+        String hostAddr = HostPatterns.canonicalize(requestContext.clientAddress());
 
         for (AclBinding binding : acls(aclFilter)) {
-            String aclHost = binding.entry().host();
+            String aclHost = HostPatterns.canonicalize(binding.entry().host());
             if (!aclHost.equals(hostAddr) && !aclHost.equals("*") && !CidrUtils.isInRange(hostAddr, aclHost))
                 continue;
 

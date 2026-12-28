@@ -50,7 +50,7 @@ class StreamsNamedRepartitionTopicTest(Test):
                                            throughput=1000,
                                            acks=1)
 
-    @cluster(num_nodes=8)
+    @cluster(num_nodes=7)
     @matrix(metadata_quorum=[quorum.combined_kraft])
     def test_upgrade_topology_with_named_repartition_topic(self, metadata_quorum):
         self.kafka.start()

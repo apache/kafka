@@ -104,7 +104,7 @@ public class LogConfig extends AbstractConfig {
         logProps.put(TopicConfig.LOCAL_LOG_RETENTION_BYTES_CONFIG, config.getLong(RemoteLogManagerConfig.LOG_LOCAL_RETENTION_BYTES_PROP));
         logProps.put(TopicConfig.REMOTE_COPY_LAG_MS_CONFIG, config.getLong(RemoteLogManagerConfig.LOG_REMOTE_COPY_LAG_MS_PROP));
         logProps.put(TopicConfig.REMOTE_COPY_LAG_BYTES_CONFIG, config.getLong(RemoteLogManagerConfig.LOG_REMOTE_COPY_LAG_BYTES_PROP));
-        return logProps;
+        return Collections.unmodifiableMap(logProps);
     }
 
     public static Long logRollTimeMillis(AbstractConfig config) {
@@ -133,40 +133,6 @@ public class LogConfig extends AbstractConfig {
                 : TimeUnit.HOURS.toMillis(config.getInt(ServerLogConfigs.LOG_RETENTION_TIME_HOURS_CONFIG));
         }
         return millis < 0 ? Long.valueOf(-1) : millis;
-    }
-
-    private static class RemoteLogConfig {
-
-        private final boolean remoteStorageEnable;
-        private final boolean remoteLogDeleteOnDisable;
-        private final boolean remoteLogCopyDisable;
-        private final long remoteCopyLagMs;
-        private final long remoteCopyLagBytes;
-        private final long localRetentionMs;
-        private final long localRetentionBytes;
-
-        private RemoteLogConfig(LogConfig config) {
-            this.remoteStorageEnable = config.getBoolean(TopicConfig.REMOTE_LOG_STORAGE_ENABLE_CONFIG);
-            this.remoteLogCopyDisable = config.getBoolean(TopicConfig.REMOTE_LOG_COPY_DISABLE_CONFIG);
-            this.remoteLogDeleteOnDisable = config.getBoolean(TopicConfig.REMOTE_LOG_DELETE_ON_DISABLE_CONFIG);
-            this.localRetentionMs = config.getLong(TopicConfig.LOCAL_LOG_RETENTION_MS_CONFIG);
-            this.localRetentionBytes = config.getLong(TopicConfig.LOCAL_LOG_RETENTION_BYTES_CONFIG);
-            this.remoteCopyLagMs = config.getLong(TopicConfig.REMOTE_COPY_LAG_MS_CONFIG);
-            this.remoteCopyLagBytes = config.getLong(TopicConfig.REMOTE_COPY_LAG_BYTES_CONFIG);
-        }
-
-        @Override
-        public String toString() {
-            return "RemoteLogConfig{" +
-                    "remoteStorageEnable=" + remoteStorageEnable +
-                    ", remoteLogCopyDisable=" + remoteLogCopyDisable +
-                    ", remoteLogDeleteOnDisable=" + remoteLogDeleteOnDisable +
-                    ", remoteCopyLagMs=" + remoteCopyLagMs +
-                    ", remoteCopyLagBytes=" + remoteCopyLagBytes +
-                    ", localRetentionMs=" + localRetentionMs +
-                    ", localRetentionBytes=" + localRetentionBytes +
-                    '}';
-        }
     }
 
     // Visible for testing
@@ -323,6 +289,10 @@ public class LogConfig extends AbstractConfig {
                         ThrottledReplicaListValidator.INSTANCE, MEDIUM, QuotaConfig.LEADER_REPLICATION_THROTTLED_REPLICAS_DOC)
                 .define(QuotaConfig.FOLLOWER_REPLICATION_THROTTLED_REPLICAS_CONFIG, LIST, QuotaConfig.FOLLOWER_REPLICATION_THROTTLED_REPLICAS_DEFAULT,
                         ThrottledReplicaListValidator.INSTANCE, MEDIUM, QuotaConfig.FOLLOWER_REPLICATION_THROTTLED_REPLICAS_DOC)
+                .defineInternal(QuotaConfig.MIRROR_REPLICATION_THROTTLED_REPLICAS_CONFIG, LIST, QuotaConfig.MIRROR_REPLICATION_THROTTLED_REPLICAS_DEFAULT,
+                        ThrottledReplicaListValidator.INSTANCE, MEDIUM, QuotaConfig.MIRROR_REPLICATION_THROTTLED_REPLICAS_DOC)
+                .defineInternal(TopicConfig.MIRROR_UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG, BOOLEAN, TopicConfig.MIRROR_UNCLEAN_LEADER_ELECTION_ENABLE_DEFAULT,
+                        null, MEDIUM, TopicConfig.MIRROR_UNCLEAN_LEADER_ELECTION_ENABLE_DOC)
                 .define(TopicConfig.REMOTE_LOG_STORAGE_ENABLE_CONFIG, BOOLEAN, DEFAULT_REMOTE_STORAGE_ENABLE, null,
                         MEDIUM, TopicConfig.REMOTE_LOG_STORAGE_ENABLE_DOC)
                 .define(TopicConfig.LOCAL_LOG_RETENTION_MS_CONFIG, LONG, DEFAULT_LOCAL_RETENTION_MS, atLeast(-2), MEDIUM,
@@ -361,6 +331,7 @@ public class LogConfig extends AbstractConfig {
     public final boolean compact;
     public final boolean delete;
     public final boolean uncleanLeaderElectionEnable;
+    public final boolean mirrorUncleanLeaderElectionEnable;
     public final int minInSyncReplicas;
     public final BrokerCompressionType compressionType;
     public final Optional<Compression> compression;
@@ -374,10 +345,15 @@ public class LogConfig extends AbstractConfig {
     public final List<String> leaderReplicationThrottledReplicas;
     public final List<String> followerReplicationThrottledReplicas;
 
-    private final RemoteLogConfig remoteLogConfig;
+    private final boolean remoteStorageEnable;
+    private final boolean remoteLogDeleteOnDisable;
+    private final boolean remoteLogCopyDisable;
+    private final long remoteCopyLagMs;
+    private final long remoteCopyLagBytes;
+    private final long localRetentionMs;
+    private final long localRetentionBytes;
     private final int maxMessageSize;
     private final int maxDecompressedMessageBytes;
-    private final Map<?, ?> props;
 
     public LogConfig(Map<?, ?> props) {
         this(props, Set.of());
@@ -386,7 +362,6 @@ public class LogConfig extends AbstractConfig {
     @SuppressWarnings({"this-escape"})
     public LogConfig(Map<?, ?> props, Set<String> overriddenConfigs) {
         super(CONFIG, props, false);
-        this.props = Collections.unmodifiableMap(props);
         this.overriddenConfigs = Collections.unmodifiableSet(overriddenConfigs);
 
         this.segmentSize = getInt(TopicConfig.SEGMENT_BYTES_CONFIG);
@@ -415,6 +390,7 @@ public class LogConfig extends AbstractConfig {
                 .toList()
                 .contains(TopicConfig.CLEANUP_POLICY_DELETE);
         this.uncleanLeaderElectionEnable = getBoolean(TopicConfig.UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG);
+        this.mirrorUncleanLeaderElectionEnable = getBoolean(TopicConfig.MIRROR_UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG);
         this.minInSyncReplicas = getInt(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG);
         this.compressionType = BrokerCompressionType.forName(getString(TopicConfig.COMPRESSION_TYPE_CONFIG));
         this.compression = getCompression();
@@ -426,7 +402,13 @@ public class LogConfig extends AbstractConfig {
         this.followerReplicationThrottledReplicas = Collections.unmodifiableList(getList(QuotaConfig.FOLLOWER_REPLICATION_THROTTLED_REPLICAS_CONFIG));
         this.errorsDeadletterqueueGroupEnable = getBoolean(TopicConfig.ERRORS_DEADLETTERQUEUE_GROUP_ENABLE_CONFIG);
 
-        remoteLogConfig = new RemoteLogConfig(this);
+        this.remoteStorageEnable = getBoolean(TopicConfig.REMOTE_LOG_STORAGE_ENABLE_CONFIG);
+        this.remoteLogDeleteOnDisable = getBoolean(TopicConfig.REMOTE_LOG_DELETE_ON_DISABLE_CONFIG);
+        this.remoteLogCopyDisable = getBoolean(TopicConfig.REMOTE_LOG_COPY_DISABLE_CONFIG);
+        this.remoteCopyLagMs = getLong(TopicConfig.REMOTE_COPY_LAG_MS_CONFIG);
+        this.remoteCopyLagBytes = getLong(TopicConfig.REMOTE_COPY_LAG_BYTES_CONFIG);
+        this.localRetentionMs = getLong(TopicConfig.LOCAL_LOG_RETENTION_MS_CONFIG);
+        this.localRetentionBytes = getLong(TopicConfig.LOCAL_LOG_RETENTION_BYTES_CONFIG);
     }
 
     private Optional<Compression> getCompression() {
@@ -487,38 +469,39 @@ public class LogConfig extends AbstractConfig {
     }
 
     public boolean remoteStorageEnable() {
-        return remoteLogConfig.remoteStorageEnable;
+        return remoteStorageEnable;
     }
 
     public Boolean remoteLogDeleteOnDisable() {
-        return remoteLogConfig.remoteLogDeleteOnDisable;
+        return remoteLogDeleteOnDisable;
     }
 
     public Boolean remoteLogCopyDisable() {
-        return remoteLogConfig.remoteLogCopyDisable;
+        return remoteLogCopyDisable;
     }
 
     public long remoteCopyLagMs() {
-        return remoteLogConfig.remoteCopyLagMs == RemoteLogManagerConfig.MAX_LOG_REMOTE_COPY_LAG_MS ? localRetentionMs() : remoteLogConfig.remoteCopyLagMs;
+        return remoteCopyLagMs == RemoteLogManagerConfig.MAX_LOG_REMOTE_COPY_LAG_MS ? localRetentionMs() : remoteCopyLagMs;
     }
 
     public long remoteCopyLagBytes() {
-        return remoteLogConfig.remoteCopyLagBytes == RemoteLogManagerConfig.MAX_LOG_REMOTE_COPY_LAG_BYTES ? localRetentionBytes() : remoteLogConfig.remoteCopyLagBytes;
+        return remoteCopyLagBytes == RemoteLogManagerConfig.MAX_LOG_REMOTE_COPY_LAG_BYTES ? localRetentionBytes() : remoteCopyLagBytes;
     }
 
     public long localRetentionMs() {
-        return remoteLogConfig.localRetentionMs == LogConfig.DEFAULT_LOCAL_RETENTION_MS ? retentionMs : remoteLogConfig.localRetentionMs;
+        return localRetentionMs == LogConfig.DEFAULT_LOCAL_RETENTION_MS ? retentionMs : localRetentionMs;
     }
 
     public long localRetentionBytes() {
-        return remoteLogConfig.localRetentionBytes == LogConfig.DEFAULT_LOCAL_RETENTION_BYTES ? retentionSize : remoteLogConfig.localRetentionBytes;
+        return localRetentionBytes == LogConfig.DEFAULT_LOCAL_RETENTION_BYTES ? retentionSize : localRetentionBytes;
     }
 
     public String overriddenConfigsAsLoggableString() {
         Map<String, Object> overriddenTopicProps = new HashMap<>();
-        props.forEach((k, v) -> {
-            if (overriddenConfigs.contains(k))
-                overriddenTopicProps.put((String) k, v);
+        Map<String, Object> originals = originals();
+        overriddenConfigs.forEach(k -> {
+            if (originals.containsKey(k))
+                overriddenTopicProps.put(k, originals.get(k));
         });
         return ConfigUtils.configMapToRedactedString(overriddenTopicProps, CONFIG);
     }
@@ -785,7 +768,13 @@ public class LogConfig extends AbstractConfig {
                 ", messageTimestampType=" + messageTimestampType +
                 ", leaderReplicationThrottledReplicas=" + leaderReplicationThrottledReplicas +
                 ", followerReplicationThrottledReplicas=" + followerReplicationThrottledReplicas +
-                ", remoteLogConfig=" + remoteLogConfig +
+                ", remoteStorageEnable=" + remoteStorageEnable +
+                ", remoteLogDeleteOnDisable=" + remoteLogDeleteOnDisable +
+                ", remoteLogCopyDisable=" + remoteLogCopyDisable +
+                ", remoteCopyLagMs=" + remoteCopyLagMs +
+                ", remoteCopyLagBytes=" + remoteCopyLagBytes +
+                ", localRetentionMs=" + localRetentionMs +
+                ", localRetentionBytes=" + localRetentionBytes +
                 ", maxMessageSize=" + maxMessageSize +
                 ", errorsDeadletterqueueGroupEnable=" + errorsDeadletterqueueGroupEnable +
                 '}';

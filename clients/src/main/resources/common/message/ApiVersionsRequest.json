@@ -25,17 +25,27 @@
   // Version 4 fixes KAFKA-17011, which blocked SupportedFeatures.MinVersion in the response from being 0.
   //
   // Version 5 introduces ClusterId and NodeId checking and REBOOTSTRAP_REQUIRED error (KIP-1242).
-  "validVersions": "0-5",
+  //
+  // Version 6 uses the v3 request header (KIP-1313) and introduces client framework fields (KIP-1368).
+  "latestVersionUnstable": true,
+  "validVersions": "0-6",
   "flexibleVersions": "3+",
   "headerVersions": {
     "0-2": "1",
-    "3+": "2"
+    "3-5": "2",
+    "6+": "3"
   },
   "fields": [
     { "name": "ClientSoftwareName", "type": "string", "versions": "3+",
       "ignorable": true, "about": "The name of the client." },
     { "name": "ClientSoftwareVersion", "type": "string", "versions": "3+",
       "ignorable": true, "about": "The version of the client." },
+    { "name": "ClientFrameworkName", "type": "string", "nullableVersions": "6+", "default": "null", "taggedVersions": "6+", "tag": 0,
+      "ignorable": true, "about": "If the client is embedded in a framework, the name of the framework."},
+    { "name": "ClientFrameworkVersion", "type": "string", "nullableVersions": "6+", "default": "null", "taggedVersions": "6+", "tag": 1,
+      "ignorable": true, "about": "If the client is embedded in a framework, the version of the framework."},
+    { "name": "ClientFrameworkId", "type": "string", "nullableVersions": "6+", "default": "null", "taggedVersions": "6+", "tag": 2,
+      "ignorable": true, "about": "If the client is embedded in a framework, an optional framework-specific ID."},
     { "name": "ClusterId", "type": "string", "versions": "5+", "nullableVersions": "5+", "default": "null",
       "ignorable": true, "about": "The cluster ID the client intends to connect to. Provide both ClusterId and NodeId, if known." },
     { "name": "NodeId", "type": "int32", "versions": "5+", "default": -1,

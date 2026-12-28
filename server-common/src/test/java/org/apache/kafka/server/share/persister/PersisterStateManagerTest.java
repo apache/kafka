@@ -63,6 +63,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -74,6 +75,8 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntSupplier;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -99,6 +102,12 @@ class PersisterStateManagerTest {
 
     private static final String HOST = "localhost";
     private static final int PORT = 9092;
+    private static final short OLDEST_REQUEST_HEADER_VERSION =
+        ApiKeys.WRITE_SHARE_GROUP_STATE.requestHeaderVersion(ApiKeys.WRITE_SHARE_GROUP_STATE.oldestVersion());
+    private static final short LATEST_REQUEST_HEADER_VERSION =
+        ApiKeys.WRITE_SHARE_GROUP_STATE.requestHeaderVersion(ApiKeys.WRITE_SHARE_GROUP_STATE.latestVersion());
+    private static final short LATEST_FIND_COORDINATOR_REQUEST_HEADER_VERSION =
+        ApiKeys.FIND_COORDINATOR.requestHeaderVersion(ApiKeys.FIND_COORDINATOR.latestVersion());
 
     private static class PersisterStateManagerBuilder {
 
@@ -236,6 +245,10 @@ class PersisterStateManagerTest {
     }
 
     private ShareCoordinatorMetadataCacheHelper getDefaultCacheHelper(Node suppliedNode) {
+        return getDefaultCacheHelper(suppliedNode, () -> LATEST_FIND_COORDINATOR_REQUEST_HEADER_VERSION);
+    }
+
+    private ShareCoordinatorMetadataCacheHelper getDefaultCacheHelper(Node suppliedNode, IntSupplier findCoordinatorRequestHeaderVersion) {
         return new ShareCoordinatorMetadataCacheHelper() {
             @Override
             public boolean containsTopic(String topic) {
@@ -251,10 +264,24 @@ class PersisterStateManagerTest {
             public List<Node> getClusterNodes() {
                 return List.of(suppliedNode);
             }
+
+            @Override
+            public short requestHeaderVersion() {
+                return LATEST_REQUEST_HEADER_VERSION;
+            }
+
+            @Override
+            public short findCoordinatorRequestHeaderVersion() {
+                return (short) findCoordinatorRequestHeaderVersion.getAsInt();
+            }
         };
     }
 
     private ShareCoordinatorMetadataCacheHelper getCoordinatorCacheHelper(Node coordinatorNode) {
+        return getCoordinatorCacheHelper(coordinatorNode, () -> LATEST_REQUEST_HEADER_VERSION);
+    }
+
+    private ShareCoordinatorMetadataCacheHelper getCoordinatorCacheHelper(Node coordinatorNode, IntSupplier requestHeaderVersion) {
         return new ShareCoordinatorMetadataCacheHelper() {
             @Override
             public boolean containsTopic(String topic) {
@@ -270,7 +297,27 @@ class PersisterStateManagerTest {
             public List<Node> getClusterNodes() {
                 return List.of();
             }
+
+            @Override
+            public short requestHeaderVersion() {
+                return (short) requestHeaderVersion.getAsInt();
+            }
+
+            @Override
+            public short findCoordinatorRequestHeaderVersion() {
+                return LATEST_FIND_COORDINATOR_REQUEST_HEADER_VERSION;
+            }
         };
+    }
+
+    private static void assertRequestVersion(
+        RequestAndCompletionHandler request,
+        ApiKeys apiKey,
+        short requestHeaderVersion
+    ) {
+        short requestVersion = request.request.latestAllowedVersion();
+        assertEquals(apiKey.latestVersionForRequestHeader(requestHeaderVersion), requestVersion);
+        assertEquals(requestHeaderVersion, apiKey.requestHeaderVersion(requestVersion));
     }
 
     private static Timer mockTimer;
@@ -284,6 +331,40 @@ class PersisterStateManagerTest {
     @AfterEach
     public void tearDown() throws Exception {
         Utils.closeQuietly(mockTimer, "persisterStateManagerTestTimer");
+    }
+
+    @ParameterizedTest
+    @ValueSource(shorts = {2, 3})
+    public void testFindCoordinatorRequestVersionFollowsRequestHeaderVersion(short requestHeaderVersion) {
+        String groupId = "group1";
+        Uuid topicId = Uuid.randomUuid();
+        Node suppliedNode = new Node(0, HOST, PORT);
+
+        PersisterStateManager stateManager = PersisterStateManagerBuilder.builder()
+            .withKafkaClient(new MockClient(MOCK_TIME))
+            .withTimer(mockTimer)
+            .withCacheHelper(getDefaultCacheHelper(suppliedNode, () -> requestHeaderVersion))
+            .build();
+
+        stateManager.enqueue(new TestStateHandler(
+            stateManager,
+            groupId,
+            topicId,
+            0,
+            new CompletableFuture<>(),
+            REQUEST_BACKOFF_MS,
+            REQUEST_BACKOFF_MAX_MS,
+            MAX_RPC_RETRY_ATTEMPTS
+        ) {
+            @Override
+            protected AbstractRequest.Builder<? extends AbstractRequest> requestBuilder() {
+                return null;
+            }
+        });
+
+        Collection<RequestAndCompletionHandler> requests = stateManager.generateRequests();
+        assertEquals(1, requests.size());
+        assertRequestVersion(requests.iterator().next(), ApiKeys.FIND_COORDINATOR, requestHeaderVersion);
     }
 
     @Test
@@ -659,8 +740,7 @@ class PersisterStateManagerTest {
             future,
             REQUEST_BACKOFF_MS,
             REQUEST_BACKOFF_MAX_MS,
-            MAX_RPC_RETRY_ATTEMPTS,
-            null
+            MAX_RPC_RETRY_ATTEMPTS
         ));
 
         stateManager.enqueue(handler);
@@ -1134,6 +1214,57 @@ class PersisterStateManagerTest {
         } catch (Exception e) {
             fail("Failed to stop state manager", e);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(shorts = {2, 3})
+    public void testWriteStateRequestVersionFollowsRequestHeaderVersion(short requestHeaderVersion) {
+        String groupId = "group1";
+        Uuid topicId = Uuid.randomUuid();
+        Node coordinatorNode = new Node(1, HOST, PORT);
+
+        PersisterStateManager stateManager = PersisterStateManagerBuilder.builder()
+            .withKafkaClient(new MockClient(MOCK_TIME))
+            .withTimer(mockTimer)
+            .withCacheHelper(getCoordinatorCacheHelper(coordinatorNode, () -> requestHeaderVersion))
+            .build();
+
+        batchedWriteHandler(stateManager, coordinatorNode, groupId, topicId, 0);
+
+        Collection<RequestAndCompletionHandler> requests = stateManager.generateRequests();
+        assertEquals(1, requests.size());
+        assertRequestVersion(requests.iterator().next(), ApiKeys.WRITE_SHARE_GROUP_STATE, requestHeaderVersion);
+    }
+
+    @Test
+    public void testWriteStateRequestVersionFollowsRequestHeaderVersionChange() {
+        String groupId = "group1";
+        Uuid topicId = Uuid.randomUuid();
+        Node coordinatorNode = new Node(1, HOST, PORT);
+        AtomicInteger requestHeaderVersion = new AtomicInteger(OLDEST_REQUEST_HEADER_VERSION);
+
+        PersisterStateManager stateManager = PersisterStateManagerBuilder.builder()
+            .withKafkaClient(new MockClient(MOCK_TIME))
+            .withTimer(mockTimer)
+            .withCacheHelper(getCoordinatorCacheHelper(coordinatorNode, requestHeaderVersion::get))
+            .build();
+
+        batchedWriteHandler(stateManager, coordinatorNode, groupId, topicId, 0);
+        Collection<RequestAndCompletionHandler> requests = stateManager.generateRequests();
+        assertEquals(1, requests.size());
+        RequestAndCompletionHandler request = requests.iterator().next();
+        assertRequestVersion(request, ApiKeys.WRITE_SHARE_GROUP_STATE, OLDEST_REQUEST_HEADER_VERSION);
+
+        // the next write to the same coordinator is only sent once this one completes
+        request.handler.onComplete(writeStateClientResponse(
+            new WriteShareGroupStateResponseData().setResults(List.of(
+                writeStateResult(topicId, writePartitionResult(0, Errors.NONE))))));
+
+        requestHeaderVersion.set(LATEST_REQUEST_HEADER_VERSION);
+        batchedWriteHandler(stateManager, coordinatorNode, groupId, topicId, 0);
+        requests = stateManager.generateRequests();
+        assertEquals(1, requests.size());
+        assertRequestVersion(requests.iterator().next(), ApiKeys.WRITE_SHARE_GROUP_STATE, LATEST_REQUEST_HEADER_VERSION);
     }
 
     @Test
@@ -1830,8 +1961,7 @@ class PersisterStateManagerTest {
             future,
             REQUEST_BACKOFF_MS,
             REQUEST_BACKOFF_MAX_MS,
-            MAX_RPC_RETRY_ATTEMPTS,
-            null
+            MAX_RPC_RETRY_ATTEMPTS
         ));
 
         stateManager.enqueue(handler);
@@ -1940,8 +2070,7 @@ class PersisterStateManagerTest {
             future,
             REQUEST_BACKOFF_MS,
             REQUEST_BACKOFF_MAX_MS,
-            MAX_RPC_RETRY_ATTEMPTS,
-            null
+            MAX_RPC_RETRY_ATTEMPTS
         ));
 
         stateManager.enqueue(handler);
@@ -2060,8 +2189,7 @@ class PersisterStateManagerTest {
             future,
             REQUEST_BACKOFF_MS,
             REQUEST_BACKOFF_MAX_MS,
-            MAX_RPC_RETRY_ATTEMPTS,
-            null
+            MAX_RPC_RETRY_ATTEMPTS
         ));
 
         stateManager.enqueue(handler);
@@ -2177,8 +2305,7 @@ class PersisterStateManagerTest {
             future,
             REQUEST_BACKOFF_MS,
             REQUEST_BACKOFF_MAX_MS,
-            MAX_RPC_RETRY_ATTEMPTS,
-            null
+            MAX_RPC_RETRY_ATTEMPTS
         ));
 
         stateManager.enqueue(handler);
@@ -2268,8 +2395,7 @@ class PersisterStateManagerTest {
             future,
             REQUEST_BACKOFF_MS,
             REQUEST_BACKOFF_MAX_MS,
-            MAX_RPC_RETRY_ATTEMPTS,
-            null
+            MAX_RPC_RETRY_ATTEMPTS
         ));
 
         stateManager.enqueue(handler);
@@ -2304,6 +2430,36 @@ class PersisterStateManagerTest {
         } catch (Exception e) {
             fail("Failed to stop state manager", e);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(shorts = {2, 3})
+    public void testReadStateRequestVersionFollowsRequestHeaderVersion(short requestHeaderVersion) {
+        String groupId = "group1";
+        Uuid topicId = Uuid.randomUuid();
+        Node coordinatorNode = new Node(1, HOST, PORT);
+
+        PersisterStateManager stateManager = PersisterStateManagerBuilder.builder()
+            .withKafkaClient(new MockClient(MOCK_TIME))
+            .withTimer(mockTimer)
+            .withCacheHelper(getCoordinatorCacheHelper(coordinatorNode, () -> requestHeaderVersion))
+            .build();
+
+        PersisterStateManager.ReadStateHandler handler = stateManager.new ReadStateHandler(
+            groupId,
+            topicId,
+            0,
+            0,
+            new CompletableFuture<>(),
+            REQUEST_BACKOFF_MS,
+            REQUEST_BACKOFF_MAX_MS,
+            MAX_RPC_RETRY_ATTEMPTS
+        );
+        handler.addRequestToNodeMap(coordinatorNode, handler);
+
+        Collection<RequestAndCompletionHandler> requests = stateManager.generateRequests();
+        assertEquals(1, requests.size());
+        assertRequestVersion(requests.iterator().next(), ApiKeys.READ_SHARE_GROUP_STATE, requestHeaderVersion);
     }
 
     @Test
@@ -2384,8 +2540,7 @@ class PersisterStateManagerTest {
             future,
             REQUEST_BACKOFF_MS,
             REQUEST_BACKOFF_MAX_MS,
-            MAX_RPC_RETRY_ATTEMPTS,
-            null
+            MAX_RPC_RETRY_ATTEMPTS
         ));
 
         stateManager.enqueue(handler);
@@ -2500,8 +2655,7 @@ class PersisterStateManagerTest {
             future,
             REQUEST_BACKOFF_MS,
             REQUEST_BACKOFF_MAX_MS,
-            2,
-            null
+            2
         ));
 
         stateManager.enqueue(handler);
@@ -2567,8 +2721,7 @@ class PersisterStateManagerTest {
             future,
             REQUEST_BACKOFF_MS,
             REQUEST_BACKOFF_MAX_MS,
-            2,
-            null
+            2
         ));
 
         stateManager.enqueue(handler);
@@ -2672,8 +2825,7 @@ class PersisterStateManagerTest {
             future,
             REQUEST_BACKOFF_MS,
             REQUEST_BACKOFF_MAX_MS,
-            MAX_RPC_RETRY_ATTEMPTS,
-            null
+            MAX_RPC_RETRY_ATTEMPTS
         ));
 
         stateManager.enqueue(handler);
@@ -2781,8 +2933,7 @@ class PersisterStateManagerTest {
             future,
             REQUEST_BACKOFF_MS,
             REQUEST_BACKOFF_MAX_MS,
-            MAX_RPC_RETRY_ATTEMPTS,
-            null
+            MAX_RPC_RETRY_ATTEMPTS
         ));
 
         stateManager.enqueue(handler);
@@ -2900,8 +3051,7 @@ class PersisterStateManagerTest {
             future,
             REQUEST_BACKOFF_MS,
             REQUEST_BACKOFF_MAX_MS,
-            MAX_RPC_RETRY_ATTEMPTS,
-            null
+            MAX_RPC_RETRY_ATTEMPTS
         ));
 
         stateManager.enqueue(handler);
@@ -3016,8 +3166,7 @@ class PersisterStateManagerTest {
             future,
             REQUEST_BACKOFF_MS,
             REQUEST_BACKOFF_MAX_MS,
-            MAX_RPC_RETRY_ATTEMPTS,
-            null
+            MAX_RPC_RETRY_ATTEMPTS
         ));
 
         stateManager.enqueue(handler);
@@ -3106,8 +3255,7 @@ class PersisterStateManagerTest {
             future,
             REQUEST_BACKOFF_MS,
             REQUEST_BACKOFF_MAX_MS,
-            MAX_RPC_RETRY_ATTEMPTS,
-            null
+            MAX_RPC_RETRY_ATTEMPTS
         ));
 
         stateManager.enqueue(handler);
@@ -3142,6 +3290,36 @@ class PersisterStateManagerTest {
         } catch (Exception e) {
             fail("Failed to stop state manager", e);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(shorts = {2, 3})
+    public void testReadStateSummaryRequestVersionFollowsRequestHeaderVersion(short requestHeaderVersion) {
+        String groupId = "group1";
+        Uuid topicId = Uuid.randomUuid();
+        Node coordinatorNode = new Node(1, HOST, PORT);
+
+        PersisterStateManager stateManager = PersisterStateManagerBuilder.builder()
+            .withKafkaClient(new MockClient(MOCK_TIME))
+            .withTimer(mockTimer)
+            .withCacheHelper(getCoordinatorCacheHelper(coordinatorNode, () -> requestHeaderVersion))
+            .build();
+
+        PersisterStateManager.ReadStateSummaryHandler handler = stateManager.new ReadStateSummaryHandler(
+            groupId,
+            topicId,
+            0,
+            0,
+            new CompletableFuture<>(),
+            REQUEST_BACKOFF_MS,
+            REQUEST_BACKOFF_MAX_MS,
+            MAX_RPC_RETRY_ATTEMPTS
+        );
+        handler.addRequestToNodeMap(coordinatorNode, handler);
+
+        Collection<RequestAndCompletionHandler> requests = stateManager.generateRequests();
+        assertEquals(1, requests.size());
+        assertRequestVersion(requests.iterator().next(), ApiKeys.READ_SHARE_GROUP_STATE_SUMMARY, requestHeaderVersion);
     }
 
     @Test
@@ -3220,8 +3398,7 @@ class PersisterStateManagerTest {
             future,
             REQUEST_BACKOFF_MS,
             REQUEST_BACKOFF_MAX_MS,
-            MAX_RPC_RETRY_ATTEMPTS,
-            null
+            MAX_RPC_RETRY_ATTEMPTS
         ));
 
         stateManager.enqueue(handler);
@@ -3334,8 +3511,7 @@ class PersisterStateManagerTest {
             future,
             REQUEST_BACKOFF_MS,
             REQUEST_BACKOFF_MAX_MS,
-            2,
-            null
+            2
         ));
 
         stateManager.enqueue(handler);
@@ -3401,8 +3577,7 @@ class PersisterStateManagerTest {
             future,
             REQUEST_BACKOFF_MS,
             REQUEST_BACKOFF_MAX_MS,
-            2,
-            null
+            2
         ));
 
         stateManager.enqueue(handler);
@@ -3848,6 +4023,35 @@ class PersisterStateManagerTest {
         } catch (Exception e) {
             fail("Failed to stop state manager", e);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(shorts = {2, 3})
+    public void testDeleteStateRequestVersionFollowsRequestHeaderVersion(short requestHeaderVersion) {
+        String groupId = "group1";
+        Uuid topicId = Uuid.randomUuid();
+        Node coordinatorNode = new Node(1, HOST, PORT);
+
+        PersisterStateManager stateManager = PersisterStateManagerBuilder.builder()
+            .withKafkaClient(new MockClient(MOCK_TIME))
+            .withTimer(mockTimer)
+            .withCacheHelper(getCoordinatorCacheHelper(coordinatorNode, () -> requestHeaderVersion))
+            .build();
+
+        PersisterStateManager.DeleteStateHandler handler = stateManager.new DeleteStateHandler(
+            groupId,
+            topicId,
+            0,
+            new CompletableFuture<>(),
+            REQUEST_BACKOFF_MS,
+            REQUEST_BACKOFF_MAX_MS,
+            MAX_RPC_RETRY_ATTEMPTS
+        );
+        handler.addRequestToNodeMap(coordinatorNode, handler);
+
+        Collection<RequestAndCompletionHandler> requests = stateManager.generateRequests();
+        assertEquals(1, requests.size());
+        assertRequestVersion(requests.iterator().next(), ApiKeys.DELETE_SHARE_GROUP_STATE, requestHeaderVersion);
     }
 
     @Test
@@ -4648,6 +4852,37 @@ class PersisterStateManagerTest {
         } catch (Exception e) {
             fail("Failed to stop state manager", e);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(shorts = {2, 3})
+    public void testInitializeStateRequestVersionFollowsRequestHeaderVersion(short requestHeaderVersion) {
+        String groupId = "group1";
+        Uuid topicId = Uuid.randomUuid();
+        Node coordinatorNode = new Node(1, HOST, PORT);
+
+        PersisterStateManager stateManager = PersisterStateManagerBuilder.builder()
+            .withKafkaClient(new MockClient(MOCK_TIME))
+            .withTimer(mockTimer)
+            .withCacheHelper(getCoordinatorCacheHelper(coordinatorNode, () -> requestHeaderVersion))
+            .build();
+
+        PersisterStateManager.InitializeStateHandler handler = stateManager.new InitializeStateHandler(
+            groupId,
+            topicId,
+            0,
+            1,
+            10,
+            new CompletableFuture<>(),
+            REQUEST_BACKOFF_MS,
+            REQUEST_BACKOFF_MAX_MS,
+            MAX_RPC_RETRY_ATTEMPTS
+        );
+        handler.addRequestToNodeMap(coordinatorNode, handler);
+
+        Collection<RequestAndCompletionHandler> requests = stateManager.generateRequests();
+        assertEquals(1, requests.size());
+        assertRequestVersion(requests.iterator().next(), ApiKeys.INITIALIZE_SHARE_GROUP_STATE, requestHeaderVersion);
     }
 
     @Test
