@@ -153,6 +153,30 @@ org.apache.kafka.clients.admin.StaticBrokerConfigTest:
 - testInternalConfigsDoNotReturnForDescribeConfigs
 - testTopicConfigsGetImpactedIfStaticConfigsAddToBroker
 - testTopicConfigsGetImpactedIfStaticConfigsAddToController
+org.apache.kafka.clients.consumer.ClientOAuthIntegrationTest:
+- testAuthenticationErrorOnTamperedJwtClassic
+- testAuthenticationErrorOnTamperedJwtConsumer
+- testBasicClientCredentialsClassic
+- testBasicClientCredentialsConsumer
+- testBasicJwtBearerClassic
+- testBasicJwtBearerConsumer
+- testBasicJwtBearerWithPrivateKeyClassic
+- testBasicJwtBearerWithPrivateKeyConsumer
+- testBrokerStartsWithJaasSslOptionsForJwksClassic
+- testBrokerStartsWithJaasSslOptionsForJwksConsumer
+- testClientAssertionAdminOperations
+- testClientAssertionFileBasedProduceConsumeClassic
+- testClientAssertionFileBasedProduceConsumeConsumer
+- testClientAssertionProduceConsumeClassic
+- testClientAssertionProduceConsumeConsumer
+- testJwtBearerWithEmptyAssertionFileClassic
+- testJwtBearerWithEmptyAssertionFileConsumer
+- testJwtBearerWithMalformedAssertionFileClassic
+- testJwtBearerWithMalformedAssertionFileConsumer
+- testJwtBearerWithMissingAssertionFileClassic
+- testJwtBearerWithMissingAssertionFileConsumer
+- testUnsupportedJwtRetrieverClassic
+- testUnsupportedJwtRetrieverConsumer
 org.apache.kafka.clients.consumer.ConsumerBounceTest:
 - testAsyncClose
 - testAsyncCloseDuringRebalance

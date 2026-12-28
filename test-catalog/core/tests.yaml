@@ -1,16 +1,3 @@
-integration.kafka.api.ClientOAuthIntegrationTest:
-- testAuthenticationErrorOnTamperedJwt
-- testBasicClientCredentials
-- testBasicJwtBearer
-- testBasicJwtBearer2
-- testBrokerStartsWithJaasSslOptionsForJwks
-- testClientAssertionAdminOperations
-- testClientAssertionFileBasedProduceConsume
-- testClientAssertionProduceConsume
-- testJwtBearerWithEmptyAssertionFile
-- testJwtBearerWithMalformedAssertionFile
-- testJwtBearerWithMissingAssertionFile
-- testUnsupportedJwtRetriever
 kafka.KafkaConfigTest:
 - testBrokerRequiredProperties
 - testBrokerRoleNodeIdValidation
