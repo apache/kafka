@@ -1518,6 +1518,14 @@ class ReplicaManager(val config: KafkaConfig,
                   ListOffsetsPartitionStatus.builder().responseOpt(Optional.of(buildErrorResponse(Errors.LEADER_NOT_AVAILABLE, partition))).build()
               }
 
+            // The remote log reader thread pool rejects the task when its queue is full. This is transient, so
+            // respond with a retriable error instead of UNKNOWN_SERVER_ERROR and skip the stack trace.
+            case e: RejectedExecutionException =>
+              warn(s"Offset request with correlation id $correlationId from client $clientId on " +
+                s"partition $topicPartition was rejected by the remote log reader thread pool: ${e.getMessage}")
+              statusByPartition += topicPartition ->
+                ListOffsetsPartitionStatus.builder().responseOpt(Optional.of(buildErrorResponse(Errors.REQUEST_TIMED_OUT, partition))).build()
+
             case e: Throwable =>
               error("Error while responding to offset request", e)
               statusByPartition += topicPartition ->
