@@ -1187,9 +1187,9 @@ public class NetworkClient implements KafkaClient {
         return rebootstrapRequired;
     }
 
-    private static ApiVersionsResponseOutcome determineApiVersionsAction(short requestVersion,
-                                                                         ApiVersionsResponse response,
-                                                                         MetadataRecoveryStrategy recoveryStrategy) {
+    private static ApiVersionsResponseOutcome determineApiVersionsResponseOutcome(short requestVersion,
+                                                                                  ApiVersionsResponse response,
+                                                                                  MetadataRecoveryStrategy recoveryStrategy) {
         short errorCode = response.data().errorCode();
         if (errorCode == Errors.NONE.code())
             return ApiVersionsResponseOutcome.MARK_READY;
@@ -1206,7 +1206,7 @@ public class NetworkClient implements KafkaClient {
     private boolean handleApiVersionsResponse(List<ClientResponse> responses,
                                               InFlightRequest req, long now, ApiVersionsResponse apiVersionsResponse) {
         final String node = req.destination;
-        switch (determineApiVersionsAction(req.request.version(), apiVersionsResponse, metadataRecoveryStrategy)) {
+        switch (determineApiVersionsResponseOutcome(req.request.version(), apiVersionsResponse, metadataRecoveryStrategy)) {
             case REBOOTSTRAP:
                 log.info("Rebootstrap requested by server due to cluster metadata mismatch for cluster {} and node {}.", this.metadataUpdater.clusterId(), node);
                 // Defer the disconnection until all completed receives of this poll are handled. Closing the

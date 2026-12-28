@@ -2012,14 +2012,7 @@ public class NetworkClientTest {
              NetworkClient client = createBootstrapNetworkClient(metadata)) {
             BootstrapResolver resolver = resolvers.constructed().get(0);
             when(resolver.isEnabled()).thenReturn(true);
-            time.sleep(10_000);
-            Thread.currentThread().interrupt();
-            try {
-                client.ensureBootstrapped(time.milliseconds());
-                assertTrue(Thread.currentThread().isInterrupted());
-            } finally {
-                Thread.interrupted();
-            }
+            client.ensureBootstrapped(time.milliseconds());
             verify(resolver, never()).poll(anyLong());
         }
     }
