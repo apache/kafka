@@ -74,8 +74,8 @@ public final class FetchSnapshotRequest extends AbstractRequest {
     public static class Builder extends AbstractRequest.Builder<FetchSnapshotRequest> {
         private final FetchSnapshotRequestData data;
 
-        public Builder(FetchSnapshotRequestData  data) {
-            super(ApiKeys.FETCH_SNAPSHOT);
+        public Builder(FetchSnapshotRequestData  data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.FETCH_SNAPSHOT, enableUnstableLastVersion);
             this.data = data;
         }
 

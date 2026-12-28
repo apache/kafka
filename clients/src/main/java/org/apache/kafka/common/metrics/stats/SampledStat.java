@@ -145,7 +145,7 @@ public abstract class SampledStat implements MeasurableStat {
      */
     protected void withTimeWindow(long window, TimeUnit unit) {
         windowSnapshot = null;
-        this.timeWindowMs = TimeUnit.MILLISECONDS.convert(window, unit);
+        this.timeWindowMs = unit.toMillis(window);
     }
 
     @Override

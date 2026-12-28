@@ -26,6 +26,7 @@ import org.apache.kafka.common.message.CreateTopicsRequestData;
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopic;
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopicConfig;
 import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopicConfigCollection;
+import org.apache.kafka.common.message.CreateTopicsResponseData.CreatableTopicResult;
 import org.apache.kafka.common.message.MetadataResponseData.MetadataResponseTopic;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.requests.CreateTopicsRequest;
@@ -42,13 +43,16 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager {
@@ -305,15 +309,30 @@ public class DefaultAutoTopicCreationManager implements AutoTopicCreationManager
             if (throwable != null) {
                 logError(creatableTopics, throwable);
                 var errorMessage = throwable.getMessage() != null ? throwable.getMessage() : throwable.toString();
-                topicCreationErrorCache.put(creatableTopics.keySet(), errorMessage, timeoutMs);
+                cacheTopicCreationErrors(creatableTopics.keySet(), errorMessage, timeoutMs);
             } else if (response != null) {
                 LOGGER.debug("Auto topic creation completed for {} with response {}.", creatableTopics.keySet(), response);
-                topicCreationErrorCache.put(response.data().topics(), timeoutMs);
+                cacheTopicCreationErrors(response.data().topics(), timeoutMs);
             } else {
                 var ex = new IllegalStateException("CreateTopicsResponse future completed with null response and no exception");
                 LOGGER.error("Auto topic creation failed for {} due to unexpected future completion state.", creatableTopics.keySet(), ex);
-                topicCreationErrorCache.put(creatableTopics.keySet(), ex.getMessage(), timeoutMs);
+                cacheTopicCreationErrors(creatableTopics.keySet(), ex.getMessage(), timeoutMs);
             }
         });
+    }
+
+    private void cacheTopicCreationErrors(Set<String> topicNames, String errorMessage, long ttlMs) {
+        topicCreationErrorCache.put(topicNames.stream().collect(Collectors.toMap(Function.identity(), t -> errorMessage)), ttlMs);
+    }
+
+    private void cacheTopicCreationErrors(Collection<CreatableTopicResult> results, long ttlMs) {
+        topicCreationErrorCache.put(results.stream()
+            .filter(result -> result.errorCode() != Errors.NONE.code())
+            .collect(Collectors.toMap(
+                CreatableTopicResult::name,
+                result -> Optional.ofNullable(result.errorMessage())
+                    .filter(s -> !s.isEmpty())
+                    .orElse(Errors.forCode(result.errorCode()).message()),
+                (oldMessage, newMessage) -> newMessage)), ttlMs);
     }
 }

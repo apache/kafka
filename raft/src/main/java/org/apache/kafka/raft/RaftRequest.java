@@ -20,6 +20,8 @@ import org.apache.kafka.common.Node;
 import org.apache.kafka.common.network.ListenerName;
 import org.apache.kafka.common.protocol.ApiMessage;
 
+import java.util.Objects;
+
 public abstract class RaftRequest implements RaftMessage {
     private final int correlationId;
     private final ApiMessage data;
@@ -94,7 +96,7 @@ public abstract class RaftRequest implements RaftMessage {
             long createdTimeMs
         ) {
             super(correlationId, data, createdTimeMs);
-            this.destination = destination;
+            this.destination = Objects.requireNonNull(destination, "destination must be non-null");
         }
 
         public Node destination() {

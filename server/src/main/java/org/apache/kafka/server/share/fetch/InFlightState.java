@@ -143,6 +143,7 @@ public class InFlightState {
      * @param ops      The behavior on the delivery count.
      * @param maxDeliveryCount The maximum delivery count for the record.
      * @param newMemberId The member id of the client that is fetching/acknowledging the record.
+     * @param dlqSupportEnabled Boolean indicating if share group DLQ support is enabled.
      *
      * @return {@code InFlightState} if update succeeds, null otherwise. Returning state
      *         helps update chaining.
@@ -196,6 +197,7 @@ public class InFlightState {
      * @param ops      The behavior on the delivery count.
      * @param maxDeliveryCount The maximum delivery count for the record.
      * @param newMemberId The member id of the client that is fetching/acknowledging the record.
+     * @param dlqSupportEnabled Boolean indicating if share group DLQ support is enabled.
      *
      * @return {@code InFlightState} if update succeeds, null otherwise. Returning state
      *         helps update chaining.

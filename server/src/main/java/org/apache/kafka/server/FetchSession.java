@@ -17,6 +17,7 @@
 package org.apache.kafka.server;
 
 import org.apache.kafka.common.TopicIdPartition;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.message.FetchResponseData;
 import org.apache.kafka.common.protocol.Errors;
@@ -28,6 +29,7 @@ import org.apache.kafka.server.metrics.KafkaMetricsGroup;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -43,6 +45,7 @@ public class FetchSession {
     static final String NUM_INCREMENTAL_FETCH_SESSIONS = "NumIncrementalFetchSessions";
     static final String NUM_INCREMENTAL_FETCH_PARTITIONS_CACHED = "NumIncrementalFetchPartitionsCached";
     static final String INCREMENTAL_FETCH_SESSIONS_EVICTIONS_PER_SEC = "IncrementalFetchSessionEvictionsPerSec";
+    static final String FETCH_SESSION_PARTITION_LIMIT_EXCEEDED_PER_SEC = "FetchSessionPartitionLimitExceededPerSec";
     static final String EVICTIONS = "evictions";
 
     /**
@@ -160,31 +163,51 @@ public class FetchSession {
             .map(partition -> partition.fetchOffset);
     }
 
+    // Copy the cached partitions into fetch data for a sessionless fetch.
+    synchronized Map<TopicIdPartition, FetchRequest.PartitionData> toSessionlessFetchData(Map<Uuid, String> topicNames) {
+        Map<TopicIdPartition, FetchRequest.PartitionData> fetchData = new LinkedHashMap<>();
+        partitionMap.forEach(part -> {
+            if (usesTopicIds)
+                part.maybeResolveUnknownName(topicNames);
+            fetchData.put(new TopicIdPartition(part.topicId(), new TopicPartition(part.topic(), part.partition())), part.reqData());
+        });
+        return fetchData;
+    }
+
     // Update the cached partition data based on the request.
     synchronized List<List<TopicIdPartition>> update(Map<TopicIdPartition, FetchRequest.PartitionData> fetchData,
-                                                     List<TopicIdPartition> toForget) {
+                                                     List<TopicIdPartition> toForget,
+                                                     int maxPartitions) {
         List<TopicIdPartition> added = new ArrayList<>();
         List<TopicIdPartition> updated = new ArrayList<>();
         List<TopicIdPartition> removed = new ArrayList<>();
+        List<TopicIdPartition> notAdded = new ArrayList<>();
+
+        toForget.forEach(p -> {
+            if (!fetchData.containsKey(p) && partitionMap.remove(new CachedPartition(p)))
+                removed.add(p);
+        });
 
         fetchData.forEach((topicPart, reqData) -> {
             CachedPartition cachedPartitionKey = new CachedPartition(topicPart, reqData);
             CachedPartition cachedPart = partitionMap.find(cachedPartitionKey);
-            if (cachedPart == null) {
+            if (cachedPart != null) {
+                cachedPart.updateRequestParams(reqData);
+                updated.add(topicPart);
+            } else if (partitionMap.size() < maxPartitions) {
                 partitionMap.mustAdd(cachedPartitionKey);
                 added.add(topicPart);
             } else {
-                cachedPart.updateRequestParams(reqData);
-                updated.add(topicPart);
+                notAdded.add(topicPart);
             }
         });
 
         toForget.forEach(p -> {
-            if (partitionMap.remove(new CachedPartition(p)))
+            if (fetchData.containsKey(p) && partitionMap.remove(new CachedPartition(p)))
                 removed.add(p);
         });
 
-        return List.of(added, updated, removed);
+        return List.of(added, updated, removed, notAdded);
     }
 
     @Override

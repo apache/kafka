@@ -44,6 +44,7 @@ import org.junit.jupiter.params.provider.MethodSource
 import scala.collection.mutable
 import scala.collection.mutable.ArrayBuffer
 import scala.collection.Seq
+import scala.jdk.CollectionConverters._
 
 object MultipleListenersWithSameSecurityProtocolBaseTest {
   val SecureInternal = "SECURE_INTERNAL"
@@ -132,7 +133,7 @@ abstract class MultipleListenersWithSameSecurityProtocolBaseTest extends QuorumT
     createScramCredentials(admin, JaasTestUtils.KAFKA_SCRAM_USER, JaasTestUtils.KAFKA_SCRAM_PASSWORD)
     TestUtils.ensureConsistentKRaftMetadata(servers, controllerServer)
 
-    servers.head.config.listeners.foreach { endPoint =>
+    servers.head.config.listeners.asScala.foreach { endPoint =>
       val listenerName = ListenerName.normalised(endPoint.listener)
 
       val trustStoreFile =

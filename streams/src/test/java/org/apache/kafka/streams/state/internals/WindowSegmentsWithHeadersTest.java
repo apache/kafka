@@ -14,17 +14,15 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.apache.kafka.common.errors;
+package org.apache.kafka.streams.state.internals;
 
-/**
- * Source cluster metadata is not yet available during cluster mirroring.
- * This error occurs when the source cluster metadata has not yet been retrieved.
- * Clients should backoff and retry when this error is encountered.
- */
-public class SourceMetadataNotAvailableException extends InvalidMetadataException {
-    private static final long serialVersionUID = 1L;
+public class WindowSegmentsWithHeadersTest extends AbstractSegmentsTest<WindowSegmentsWithHeaders> {
+    private static final long SEGMENT_INTERVAL = 100L;
+    private static final long RETENTION_PERIOD = 4 * SEGMENT_INTERVAL;
+    private static final String METRICS_SCOPE = "test-state-id";
 
-    public SourceMetadataNotAvailableException(String message) {
-        super(message);
+    @Override
+    WindowSegmentsWithHeaders getSegments() {
+        return new WindowSegmentsWithHeaders("test", METRICS_SCOPE, RETENTION_PERIOD, SEGMENT_INTERVAL);
     }
 }

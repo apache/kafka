@@ -46,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -96,8 +97,10 @@ public class MockProducerTest {
             new StringSerializer()
         );
         ProducerRecord<String, String> record = new ProducerRecord<>(topic, "key", "value");
-        Future<RecordMetadata> metadata = producer.send(record);
-        assertEquals(0, metadata.get().partition(), "Partition should be correct");
+        Future<RecordMetadata> md1 = producer.send(record);
+        Future<RecordMetadata> md2 = producer.send(record);
+        assertNotEquals(md1.get().partition(), md2.get().partition(),
+            "MockProducer should delegate to the configured partitioner");
         producer.clear();
         assertEquals(0, producer.history().size(), "Clear should erase our history");
         producer.close();
