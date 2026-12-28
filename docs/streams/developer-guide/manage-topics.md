@@ -37,7 +37,7 @@ User topics exist externally to an application and are read from or written to b
 Input topics
     Topics that are specified via source processors in the application's topology; e.g. via `StreamsBuilder#stream()`, `StreamsBuilder#table()` and `Topology#addSource()`.
 Output topics
-    Topics that are specified via sink processors in the application's topology; e.g. via `KStream#to()`, `KTable.to()` and `Topology#addSink()`.
+    Topics that are specified via sink processors in the application's topology; e.g. via `KStream#to()` and `Topology#addSink()`.
 
 User topics must be created and manually managed ahead of time (e.g., via the [topic tools](../../../operations/basic-kafka-operations/#kafka-operations-admin)). If user topics are shared among multiple applications for reading and writing, the application users must coordinate topic management. If user topics are centrally managed, then application users would not need to manage topics themselves but simply obtain access to them.
 
@@ -45,8 +45,8 @@ Note
 
 You should not use the auto-create topic feature on the brokers to create user topics, because:
 
-  * Auto-creation of topics may be disabled in your Kafka cluster.
-  * Auto-creation automatically applies the default topic settings such as the replicaton factor. These default settings might not be what you want for certain output topics (e.g., `auto.create.topics.enable=true` in the [Kafka broker configuration](http://kafka.apache.org/0100/documentation.html#brokerconfigs)).
+  * Auto-creation of topics may be disabled in your Kafka cluster (see `auto.create.topics.enable` in the [Kafka broker configuration](/{version}/configuration/broker-configs#brokerconfigs_auto.create.topics.enable)).
+  * Auto-creation automatically applies the default topic settings such as the replication factor. These default settings might not be what you want for certain output topics.
 
 
 
@@ -54,7 +54,7 @@ You should not use the auto-create topic feature on the brokers to create user t
 
 Internal topics are used internally by the Kafka Streams application while executing, for example the changelog topics for state stores. These topics are created by the application and are only used by that stream application.
 
-If security is enabled on the Kafka brokers, you must grant the underlying clients admin permissions so that they can create internal topics set. For more information, see [Streams Security](../security#streams-developer-guide-security).
+If security is enabled on the Kafka brokers, you must grant the underlying clients admin permissions so that they can create internal topics. For more information, see [Streams Security](../security#streams-developer-guide-security).
 
 Note
 

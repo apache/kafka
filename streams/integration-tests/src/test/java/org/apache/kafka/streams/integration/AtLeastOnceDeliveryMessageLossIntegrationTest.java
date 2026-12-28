@@ -77,7 +77,6 @@ public class AtLeastOnceDeliveryMessageLossIntegrationTest {
     
     private static final int NUM_BROKERS = 1;
     private static final int LARGE_RECORD_COUNT = 50000;
-    private static final int SMALL_RECORD_COUNT = 40000;
     
     public static final EmbeddedKafkaCluster CLUSTER = new EmbeddedKafkaCluster(NUM_BROKERS);
     

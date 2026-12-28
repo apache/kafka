@@ -198,11 +198,7 @@ public class MetadataResponse extends AbstractResponse {
      * Returns a 32-bit bitfield to represent authorized operations for this topic.
      */
     public Optional<Integer> topicAuthorizedOperations(String topicName) {
-        MetadataResponseTopic topic = data.topics().find(topicName);
-        if (topic == null)
-            return Optional.empty();
-        else
-            return Optional.of(topic.topicAuthorizedOperations());
+        return Optional.ofNullable(holder().topicAuthorizedOperations.get(topicName));
     }
 
     /**
@@ -434,11 +430,18 @@ public class MetadataResponse extends AbstractResponse {
         private final Map<Integer, Node> brokers;
         private final Node controller;
         private final Collection<TopicMetadata> topicMetadata;
+        private final Map<String, Integer> topicAuthorizedOperations;
 
         Holder(MetadataResponseData data) {
             this.brokers = Collections.unmodifiableMap(createBrokers(data));
             this.topicMetadata = createTopicMetadata(data);
             this.controller = brokers.get(data.controllerId());
+            this.topicAuthorizedOperations = new HashMap<>();
+            for (MetadataResponseTopic topic : data.topics()) {
+                if (topic.name() != null) {
+                    topicAuthorizedOperations.putIfAbsent(topic.name(), topic.topicAuthorizedOperations());
+                }
+            }
         }
 
         private Map<Integer, Node> createBrokers(MetadataResponseData data) {

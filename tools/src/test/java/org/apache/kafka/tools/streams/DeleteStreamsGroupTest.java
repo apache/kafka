@@ -130,7 +130,7 @@ public class DeleteStreamsGroupTest {
         AtomicBoolean exited = new AtomicBoolean(false);
         Exit.setExitProcedure(((statusCode, message) -> {
             assertNotEquals(0, statusCode);
-            assertTrue(message.contains("Option [delete-internal-topic] takes [reset-offsets] when [execute] is used."));
+            assertTrue(message.contains("Option [delete-internal-topic] can't be used with [delete]. Use [delete-all-internal-topics] instead."));
             exited.set(true);
         }));
         try (StreamsGroupCommand.StreamsGroupService ignored = getStreamsGroupService(args)) {
