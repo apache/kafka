@@ -24,6 +24,7 @@ import org.apache.kafka.common.metrics.MetricValueProvider;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.metrics.Sensor;
 
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
@@ -46,10 +47,19 @@ public class MetricsLedger implements AutoCloseable {
     private final Set<MetricName> metricNames;
     private final Set<Sensor> sensors;
 
+    /**
+     * The {@link MetricName}s that were registered on behalf of each sensor, keyed by sensor name. This lets
+     * {@link #removeSensor(String)} forget those names too, so that a long-lived consumer whose assignment keeps
+     * changing (and therefore keeps creating and removing per-partition sensors) doesn't accumulate the names of
+     * every sensor it has ever had until it is closed.
+     */
+    private final Map<String, Set<MetricName>> sensorMetricNames;
+
     public MetricsLedger(Metrics metrics) {
         this.metrics = Objects.requireNonNull(metrics);
         this.metricNames = new HashSet<>();
         this.sensors = new HashSet<>();
+        this.sensorMetricNames = new HashMap<>();
     }
 
     public MetricName metricName(String name, String metricGroupName, String description) {
@@ -61,6 +71,17 @@ public class MetricsLedger implements AutoCloseable {
     public MetricName metricInstance(MetricNameTemplate template, Map<String, String> tags) {
         MetricName metricName = metrics.metricInstance(template, tags);
         metricNames.add(metricName);
+        return metricName;
+    }
+
+    /**
+     * Like {@link #metricInstance(MetricNameTemplate, Map)}, but also associates the new {@link MetricName} with
+     * the sensor it is being created for, so it is forgotten when that sensor is removed via
+     * {@link #removeSensor(String)}.
+     */
+    public MetricName metricInstance(String sensorName, MetricNameTemplate template, Map<String, String> tags) {
+        MetricName metricName = metricInstance(template, tags);
+        sensorMetricNames.computeIfAbsent(sensorName, k -> new HashSet<>()).add(metricName);
         return metricName;
     }
 
@@ -98,6 +119,18 @@ public class MetricsLedger implements AutoCloseable {
         Sensor s = getSensor(name);
         metrics.removeSensor(name);
         sensors.remove(s);
+
+        // Metrics.removeSensor() also removes the sensor's metrics from the registry, so there's nothing left for
+        // close() to remove for them. Forget their names as well.
+        Set<MetricName> names = sensorMetricNames.remove(name);
+
+        if (names != null)
+            metricNames.removeAll(names);
+    }
+
+    // Visible for testing
+    int trackedMetricNameCount() {
+        return metricNames.size();
     }
 
     @Override
@@ -107,5 +140,6 @@ public class MetricsLedger implements AutoCloseable {
         });
 
         metricNames.forEach(metrics::removeMetric);
+        sensorMetricNames.clear();
     }
 }
