@@ -261,6 +261,23 @@ public interface ClusterInstance {
 
     //---------------------------[modify]---------------------------//
 
+    default CompletableFuture<Void> restart() {
+        return restart(Map.of());
+    }
+
+    /**
+     * Restarts the whole cluster, including the controllers, with the given static configuration overrides.
+     * The data, {@link #bootstrapServers()} and {@link #bootstrapControllers()} stay the same. Nodes that are
+     * shut down are started again.
+     *
+     * @param perServerConfigOverrides the overrides by node ID. The ID -1 applies to all nodes. If a config
+     *                                 is set for both -1 and a node ID, the value for the node ID is used.
+     * @return a future that completes after all controllers and brokers are ready, or exceptionally if the
+     *         restart fails
+     * @throws IllegalArgumentException if an ID is not -1 and doesn't belong to any broker or controller
+     */
+    CompletableFuture<Void> restart(Map<Integer, Map<String, Object>> perServerConfigOverrides);
+
     void shutdownBroker(int brokerId);
 
     void startBroker(int brokerId);

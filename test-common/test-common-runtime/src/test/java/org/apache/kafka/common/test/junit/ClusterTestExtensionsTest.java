@@ -25,6 +25,7 @@ import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.Config;
 import org.apache.kafka.clients.admin.DescribeLogDirsResult;
+import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
@@ -34,6 +35,7 @@ import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.Endpoint;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.TopicPartitionInfo;
 import org.apache.kafka.common.acl.AclBindingFilter;
 import org.apache.kafka.common.config.ConfigResource;
@@ -59,7 +61,9 @@ import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
 import org.apache.kafka.metadata.properties.MetaProperties;
 import org.apache.kafka.metadata.properties.MetaPropertiesEnsemble;
 import org.apache.kafka.metadata.properties.MetaPropertiesVersion;
+import org.apache.kafka.network.SocketServerConfigs;
 import org.apache.kafka.server.common.MetadataVersion;
+import org.apache.kafka.server.config.ServerConfigs;
 
 import org.junit.jupiter.api.Assertions;
 
@@ -389,6 +393,45 @@ public class ClusterTestExtensionsTest {
 
             assertEquals(1, admin.describeMetadataQuorum().quorumInfo().get().nodes().size());
         }
+    }
+
+    @ClusterTest(types = {Type.KRAFT, Type.CO_KRAFT}, brokers = 2)
+    public void testRestart(ClusterInstance cluster) throws ExecutionException, InterruptedException {
+        var topicPartition = new TopicPartition("topic", 0);
+        cluster.createTopic(topicPartition.topic(), 1, (short) 2);
+        try (Producer<byte[], byte[]> producer = cluster.producer()) {
+            producer.send(new ProducerRecord<>(topicPartition.topic(), Utils.utf8("value"))).get();
+        }
+        var bootstrapServers = cluster.bootstrapServers();
+        var bootstrapControllers = cluster.bootstrapControllers();
+        cluster.shutdownBroker(1);
+
+        cluster.restart().get();
+
+        assertEquals(Set.of(0, 1), cluster.aliveBrokers().keySet());
+        assertEquals(bootstrapServers, cluster.bootstrapServers());
+        assertEquals(bootstrapControllers, cluster.bootstrapControllers());
+        try (var admin = cluster.admin()) {
+            var offsets = admin.listOffsets(Map.of(topicPartition, OffsetSpec.latest()));
+            assertEquals(1, offsets.partitionResult(topicPartition).get().offset());
+        }
+    }
+
+    @ClusterTest(types = {Type.KRAFT, Type.CO_KRAFT}, brokers = 2, serverProperties = {
+        @ClusterConfigProperty(id = 0, key = SocketServerConfigs.QUEUED_MAX_REQUESTS_CONFIG, value = "200")
+    })
+    public void testRestartWithConfigOverrides(ClusterInstance cluster) throws ExecutionException, InterruptedException {
+        cluster.restart(Map.of(
+            -1, Map.of(ServerConfigs.NUM_IO_THREADS_CONFIG, "5"),
+            0, Map.of(ServerConfigs.NUM_IO_THREADS_CONFIG, "6")
+        )).get();
+
+        var broker0Config = cluster.brokers().get(0).config();
+        assertEquals(6, broker0Config.getInt(ServerConfigs.NUM_IO_THREADS_CONFIG));
+        assertEquals(5, cluster.brokers().get(1).config().getInt(ServerConfigs.NUM_IO_THREADS_CONFIG));
+        cluster.controllers().forEach((id, controller) ->
+            assertEquals(id == 0 ? 6 : 5, controller.config().getInt(ServerConfigs.NUM_IO_THREADS_CONFIG)));
+        assertEquals(200, broker0Config.getInt(SocketServerConfigs.QUEUED_MAX_REQUESTS_CONFIG));
     }
 
     @ClusterTest(
