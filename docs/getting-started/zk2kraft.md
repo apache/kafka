@@ -180,6 +180,7 @@ Prior to version 4.3, dynamic configuration updates were not supported unless a 
 * Removed the metrics which are only used in ZooKeeper mode. 
     * `kafka.controller:type=ControllerChannelManager,name=QueueSize`
     * `kafka.controller:type=ControllerChannelManager,name=RequestRateAndQueueTimeMs`
+    * `kafka.controller:type=ControllerChannelManager,name=TotalQueueSize`
     * `kafka.controller:type=ControllerEventManager,name=EventQueueSize`
     * `kafka.controller:type=ControllerStats,name=AutoLeaderBalanceRateAndTimeMs`
     * `kafka.controller:type=ControllerStats,name=ControlledShutdownRateAndTimeMs`
