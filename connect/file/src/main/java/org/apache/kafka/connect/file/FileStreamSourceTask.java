@@ -82,7 +82,7 @@ public class FileStreamSourceTask extends SourceTask {
             reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8));
         }
         topic = config.getString(FileStreamSourceConnector.TOPIC_CONFIG);
-        batchSize = config.getInt(FileStreamSourceConnector.TASK_BATCH_SIZE_CONFIG);
+        batchSize = Math.max(1, config.getInt(FileStreamSourceConnector.TASK_BATCH_SIZE_CONFIG));
     }
 
     @Override
@@ -138,34 +138,17 @@ public class FileStreamSourceTask extends SourceTask {
             if (readerCopy == null)
                 return null;
 
-            ArrayList<SourceRecord> records = null;
+            List<SourceRecord> records = new ArrayList<>();
+            addBufferedLines(records);
 
             int nread = 0;
-            while (readerCopy.ready()) {
+            while (records.size() < batchSize && readerCopy.ready()) {
                 nread = readerCopy.read(buffer, offset, buffer.length - offset);
                 log.trace("Read {} bytes from {}", nread, logFilename());
 
                 if (nread > 0) {
                     offset += nread;
-                    String line;
-                    boolean foundOneLine = false;
-                    do {
-                        line = extractLine();
-                        if (line != null) {
-                            foundOneLine = true;
-                            log.trace("Read a line from {}", logFilename());
-                            if (records == null)
-                                records = new ArrayList<>();
-                            records.add(new SourceRecord(offsetKey(filename), offsetValue(streamOffset), topic, null,
-                                    null, null, VALUE_SCHEMA, line, System.currentTimeMillis()));
-
-                            if (records.size() >= batchSize) {
-                                return records;
-                            }
-                        }
-                    } while (line != null);
-
-                    if (!foundOneLine && offset == buffer.length) {
+                    if (!addBufferedLines(records) && offset == buffer.length) {
                         char[] newbuf = new char[buffer.length * 2];
                         System.arraycopy(buffer, 0, newbuf, 0, buffer.length);
                         log.info("Increased buffer from {} to {}", buffer.length, newbuf.length);
@@ -174,17 +157,32 @@ public class FileStreamSourceTask extends SourceTask {
                 }
             }
 
+            if (!records.isEmpty())
+                return records;
+
             if (nread <= 0)
                 synchronized (this) {
                     this.wait(1000);
                 }
-
-            return records;
         } catch (IOException e) {
             // Underlying stream was killed, probably as a result of calling stop. Allow to return
             // null, and driving thread will handle any shutdown if necessary.
         }
         return null;
+    }
+
+    private boolean addBufferedLines(List<SourceRecord> records) {
+        boolean foundOneLine = false;
+        while (records.size() < batchSize) {
+            String line = extractLine();
+            if (line == null)
+                break;
+            foundOneLine = true;
+            log.trace("Read a line from {}", logFilename());
+            records.add(new SourceRecord(offsetKey(filename), offsetValue(streamOffset), topic, null,
+                    null, null, VALUE_SCHEMA, line, System.currentTimeMillis()));
+        }
+        return foundOneLine;
     }
 
     private String extractLine() {

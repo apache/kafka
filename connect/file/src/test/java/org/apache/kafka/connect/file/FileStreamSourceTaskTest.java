@@ -147,6 +147,41 @@ public class FileStreamSourceTaskTest {
     }
 
     @Test
+    public void testLinesLeftInBufferAfterFullBatch() throws IOException, InterruptedException {
+        Files.writeString(tempFile, "line1\nline2\nline3\n");
+        expectOffsetLookupReturnNone();
+        config.put(FileStreamSourceConnector.TASK_BATCH_SIZE_CONFIG, "2");
+        task = new FileStreamSourceTask();
+        task.initialize(context);
+        task.start(config);
+
+        List<SourceRecord> records = task.poll();
+        assertEquals(List.of("line1", "line2"), records.stream().map(SourceRecord::value).toList());
+        records = task.poll();
+        assertEquals(1, records.size());
+        assertEquals("line3", records.get(0).value());
+        assertEquals(Map.of(FileStreamSourceTask.POSITION_FIELD, 18L), records.get(0).sourceOffset());
+        assertNull(task.poll());
+
+        task.stop();
+        verifyAll();
+    }
+
+    @Test
+    public void testZeroBatchSizeReturnsOneLinePerPoll() throws IOException, InterruptedException {
+        Files.writeString(tempFile, "line1\nline2\n");
+        expectOffsetLookupReturnNone();
+        config.put(FileStreamSourceConnector.TASK_BATCH_SIZE_CONFIG, "0");
+        task.start(config);
+
+        assertEquals(List.of("line1"), task.poll().stream().map(SourceRecord::value).toList());
+        assertEquals(List.of("line2"), task.poll().stream().map(SourceRecord::value).toList());
+
+        task.stop();
+        verifyAll();
+    }
+
+    @Test
     public void testBufferResize() throws IOException, InterruptedException {
         int batchSize = 1000;
         expectOffsetLookupReturnNone();
