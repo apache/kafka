@@ -118,6 +118,7 @@ import static org.apache.kafka.streams.internals.ApiUtils.prepareMillisCheckFail
 import static org.apache.kafka.streams.internals.ApiUtils.validateMillisecondDuration;
 import static org.apache.kafka.streams.internals.StreamsConfigUtils.getInputBufferMaxBytes;
 import static org.apache.kafka.streams.internals.StreamsConfigUtils.totalCacheSize;
+import static org.apache.kafka.streams.processor.internals.ClientUtils.addClientFrameworkConfigs;
 import static org.apache.kafka.streams.processor.internals.ClientUtils.fetchEndOffsets;
 
 /**
@@ -995,7 +996,9 @@ public class KafkaStreams implements AutoCloseable {
         throwIfUnsupportedFeatureIsUsedWithStreamsRebalanceProtocol();
 
         // use client id instead of thread client id since this admin client may be shared among threads
-        adminClient = clientSupplier.getAdmin(applicationConfigs.getAdminConfigs(ClientUtils.adminClientId(clientId)));
+        final Map<String, Object> adminConfigs = applicationConfigs.getAdminConfigs(ClientUtils.adminClientId(clientId));
+        addClientFrameworkConfigs(adminConfigs, processId);
+        adminClient = clientSupplier.getAdmin(adminConfigs);
 
         metrics = createMetrics(applicationConfigs, time, clientId);
         final StreamsClientMetricsDelegatingReporter reporter = new StreamsClientMetricsDelegatingReporter(adminClient, clientId);
@@ -1036,10 +1039,12 @@ public class KafkaStreams implements AutoCloseable {
         GlobalStreamThread.State globalThreadState = null;
         if (hasGlobalTopology) {
             final String globalThreadId = clientId + "-GlobalStreamThread";
+            final Map<String, Object> globalConsumerConfigs = applicationConfigs.getGlobalConsumerConfigs(clientId);
+            addClientFrameworkConfigs(globalConsumerConfigs, processId);
             globalStreamThread = new GlobalStreamThread(
                 topologyMetadata.globalTaskTopology(),
                 applicationConfigs,
-                clientSupplier.getGlobalConsumer(applicationConfigs.getGlobalConsumerConfigs(clientId)),
+                clientSupplier.getGlobalConsumer(globalConsumerConfigs),
                 stateDirectory,
                 cacheSizePerThread,
                 maxUncommittedBytesPerThread,

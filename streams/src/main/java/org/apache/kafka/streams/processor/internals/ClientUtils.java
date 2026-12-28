@@ -16,6 +16,7 @@
  */
 package org.apache.kafka.streams.processor.internals;
 
+import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.ListOffsetsResult;
 import org.apache.kafka.clients.admin.ListOffsetsResult.ListOffsetsResultInfo;
@@ -33,6 +34,7 @@ import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.Headers;
 import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.common.utils.internals.AppInfoParser;
 import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.errors.StreamsException;
 
@@ -42,8 +44,10 @@ import org.slf4j.LoggerFactory;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -51,9 +55,32 @@ import java.util.stream.Collectors;
 public class ClientUtils {
     private static final Logger LOG = LoggerFactory.getLogger(ClientUtils.class);
 
+    /**
+     * The {@link CommonClientConfigs#CLIENT_FRAMEWORK_NAME_CONFIG client framework name} used by all Kafka clients
+     * created by Kafka Streams.
+     */
+    public static final String KAFKA_STREAMS_CLIENT_FRAMEWORK_NAME = "org.apache.kafka.streams";
+
+    /**
+     * The client framework information configs, which are set by Kafka Streams and cannot be set by the user.
+     */
+    public static final List<String> CLIENT_FRAMEWORK_CONFIGS = List.of(
+        CommonClientConfigs.CLIENT_FRAMEWORK_NAME_CONFIG,
+        CommonClientConfigs.CLIENT_FRAMEWORK_VERSION_CONFIG,
+        CommonClientConfigs.CLIENT_FRAMEWORK_ID_CONFIG
+    );
+
     public static final class QuietStreamsConfig extends StreamsConfig {
         public QuietStreamsConfig(final Map<?, ?> props) {
-            super(props, false);
+            super(withoutClientFrameworkConfigs(props), false);
+        }
+
+        // This config is created from the configs of a client created by Kafka Streams, so the client framework
+        // information which Kafka Streams added must not be treated as user-specified.
+        private static Map<?, ?> withoutClientFrameworkConfigs(final Map<?, ?> props) {
+            final Map<Object, Object> result = new HashMap<>(props);
+            CLIENT_FRAMEWORK_CONFIGS.forEach(result::remove);
+            return result;
         }
     }
 
@@ -61,6 +88,20 @@ public class ClientUtils {
         public QuietConsumerConfig(final Map<String, Object> props) {
             super(props, false);
         }
+    }
+
+    /**
+     * Adds the client framework information configs for a Kafka client created by Kafka Streams. The framework name
+     * is {@link #KAFKA_STREAMS_CLIENT_FRAMEWORK_NAME}, the framework version is the Kafka version, and the framework
+     * ID is the process ID of the Kafka Streams instance.
+     *
+     * @param clientConfigs the client configs to which the client framework information configs are to be added
+     * @param processId     the process ID of the Kafka Streams instance
+     */
+    public static void addClientFrameworkConfigs(final Map<String, Object> clientConfigs, final UUID processId) {
+        clientConfigs.put(CommonClientConfigs.CLIENT_FRAMEWORK_NAME_CONFIG, KAFKA_STREAMS_CLIENT_FRAMEWORK_NAME);
+        clientConfigs.put(CommonClientConfigs.CLIENT_FRAMEWORK_VERSION_CONFIG, AppInfoParser.getVersion());
+        clientConfigs.put(CommonClientConfigs.CLIENT_FRAMEWORK_ID_CONFIG, processId.toString());
     }
 
     public static String adminClientId(final String clientId) {

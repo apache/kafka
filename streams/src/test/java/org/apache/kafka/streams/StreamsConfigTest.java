@@ -2299,4 +2299,31 @@ public class StreamsConfigTest {
             return 0;
         }
     }
+
+    @Test
+    public void shouldThrowIfClientFrameworkInformationIsSet() {
+        final List<String> prefixes = List.of(
+            "",
+            StreamsConfig.CONSUMER_PREFIX,
+            StreamsConfig.MAIN_CONSUMER_PREFIX,
+            StreamsConfig.RESTORE_CONSUMER_PREFIX,
+            StreamsConfig.GLOBAL_CONSUMER_PREFIX,
+            StreamsConfig.PRODUCER_PREFIX,
+            StreamsConfig.ADMIN_CLIENT_PREFIX
+        );
+        final List<String> clientFrameworkConfigs = List.of(
+            CommonClientConfigs.CLIENT_FRAMEWORK_NAME_CONFIG,
+            CommonClientConfigs.CLIENT_FRAMEWORK_VERSION_CONFIG,
+            CommonClientConfigs.CLIENT_FRAMEWORK_ID_CONFIG
+        );
+        for (final String prefix : prefixes) {
+            for (final String clientFrameworkConfig : clientFrameworkConfigs) {
+                final Properties invalidProps = new Properties();
+                invalidProps.putAll(props);
+                invalidProps.put(prefix + clientFrameworkConfig, "custom");
+                final ConfigException exception = assertThrows(ConfigException.class, () -> new StreamsConfig(invalidProps));
+                assertTrue(exception.getMessage().contains(prefix + clientFrameworkConfig));
+            }
+        }
+    }
 }
