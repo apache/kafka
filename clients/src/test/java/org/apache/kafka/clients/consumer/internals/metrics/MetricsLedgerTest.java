@@ -49,7 +49,8 @@ public class MetricsLedgerTest {
 
             try (MetricsLedger ledger = new MetricsLedger(metrics)) {
                 partitionSensor(ledger, "topic-a", 0);
-                assertEquals(3, ledger.trackedMetricNameCount());
+                // Sensor-owned names are not tracked by the ledger; the sensor owns them.
+                assertEquals(0, ledger.trackedMetricNameCount());
                 assertEquals(baseline + 3, metrics.metrics().size());
 
                 ledger.removeSensor("topic-a-0.records-lag");
@@ -93,7 +94,7 @@ public class MetricsLedgerTest {
 
                 ledger.removeSensor("topic-a-0.records-lag");
 
-                assertEquals(3, ledger.trackedMetricNameCount());
+                assertEquals(0, ledger.trackedMetricNameCount());
                 assertEquals(baseline + 3, metrics.metrics().size());
             }
 
@@ -120,7 +121,8 @@ public class MetricsLedgerTest {
             try (MetricsLedger ledger = new MetricsLedger(metrics)) {
                 partitionSensor(ledger, "topic-a", 0);
                 partitionSensor(ledger, "topic-b", 0);
-                ledger.metricName("standalone", GROUP, "not tied to a sensor");
+                ledger.addMetric(metrics.metricName("standalone", GROUP), (config, now) -> 1.0);
+                assertEquals(1, ledger.trackedMetricNameCount());
             }
 
             assertEquals(baseline, metrics.metrics().size());
