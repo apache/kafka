@@ -321,8 +321,7 @@ public class StreamThreadTest {
         stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
-            StreamsMetadataState.UNKNOWN_HOST,
-            new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+            StreamsMetadataState.UNKNOWN_HOST
         );
         return StreamThread.create(
             topologyMetadata,
@@ -1238,8 +1237,7 @@ public class StreamThreadTest {
         stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
-            StreamsMetadataState.UNKNOWN_HOST,
-            new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+            StreamsMetadataState.UNKNOWN_HOST
         );
         @SuppressWarnings("unchecked")
         final java.util.function.Consumer<Throwable> mockExceptionHandler = mock(java.util.function.Consumer.class);
@@ -1304,8 +1302,7 @@ public class StreamThreadTest {
         stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
-            StreamsMetadataState.UNKNOWN_HOST,
-            new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+            StreamsMetadataState.UNKNOWN_HOST
         );
         thread = StreamThread.create(
             topologyMetadata,
@@ -2381,8 +2378,7 @@ public class StreamThreadTest {
         stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
-            StreamsMetadataState.UNKNOWN_HOST,
-            new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+            StreamsMetadataState.UNKNOWN_HOST
         );
         @SuppressWarnings("unchecked")
         final java.util.function.Consumer<Throwable> mockExceptionHandler = mock(java.util.function.Consumer.class);
@@ -2885,8 +2881,7 @@ public class StreamThreadTest {
         stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
-            StreamsMetadataState.UNKNOWN_HOST,
-            new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+            StreamsMetadataState.UNKNOWN_HOST
         );
         thread = StreamThread.create(
             topologyMetadata,
@@ -4497,8 +4492,7 @@ public class StreamThreadTest {
         stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
-            StreamsMetadataState.UNKNOWN_HOST,
-            new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+            StreamsMetadataState.UNKNOWN_HOST
         );
         final IllegalStateException exception = assertThrows(IllegalStateException.class, () ->
             StreamThread.create(
@@ -4569,8 +4563,7 @@ public class StreamThreadTest {
         stateDirectory = new StateDirectory(config, mockTime, true);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, config),
-            StreamsMetadataState.UNKNOWN_HOST,
-            new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+            StreamsMetadataState.UNKNOWN_HOST
         );
         thread = StreamThread.create(
             topologyMetadata,
@@ -4645,8 +4638,7 @@ public class StreamThreadTest {
         final Properties props = configProps(false, false);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
                 new TopologyMetadata(internalTopologyBuilder, new StreamsConfig(props)),
-                StreamsMetadataState.UNKNOWN_HOST,
-                new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+                StreamsMetadataState.UNKNOWN_HOST
         );
         final StreamsConfig config = new StreamsConfig(props);
         thread = new StreamThread(
@@ -4706,8 +4698,7 @@ public class StreamThreadTest {
         final Properties props = configProps(false, false);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, new StreamsConfig(props)),
-            StreamsMetadataState.UNKNOWN_HOST,
-            new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+            StreamsMetadataState.UNKNOWN_HOST
         );
         final StreamsConfig config = new StreamsConfig(props);
         thread = new StreamThread(
@@ -4754,8 +4745,7 @@ public class StreamThreadTest {
         final Properties props = configProps(false, false);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, new StreamsConfig(props)),
-            StreamsMetadataState.UNKNOWN_HOST,
-            new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+            StreamsMetadataState.UNKNOWN_HOST
         );
         final StreamsConfig config = new StreamsConfig(props);
         thread = new StreamThread(
@@ -4800,8 +4790,7 @@ public class StreamThreadTest {
         final Properties props = configProps(false, false);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
             new TopologyMetadata(internalTopologyBuilder, new StreamsConfig(props)),
-            StreamsMetadataState.UNKNOWN_HOST,
-            new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+            StreamsMetadataState.UNKNOWN_HOST
         );
         final StreamsConfig config = new StreamsConfig(props);
         thread = new StreamThread(
@@ -4862,8 +4851,7 @@ public class StreamThreadTest {
         final Properties props = configProps(false, false);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
                 new TopologyMetadata(internalTopologyBuilder, new StreamsConfig(props)),
-                StreamsMetadataState.UNKNOWN_HOST,
-                new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+                StreamsMetadataState.UNKNOWN_HOST
         );
         final StreamsConfig config = new StreamsConfig(props);
         final MockTime mockTime = new MockTime(1);
@@ -4935,8 +4923,7 @@ public class StreamThreadTest {
         final Properties props = configProps(false, false);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
                 new TopologyMetadata(internalTopologyBuilder, new StreamsConfig(props)),
-                StreamsMetadataState.UNKNOWN_HOST,
-                new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+                StreamsMetadataState.UNKNOWN_HOST
         );
         final StreamsConfig config = new StreamsConfig(props);
         final MockTime mockTime = new MockTime(1);
@@ -5001,8 +4988,7 @@ public class StreamThreadTest {
         final StreamsConfig config = new StreamsConfig(props);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
                 new TopologyMetadata(internalTopologyBuilder, config),
-                StreamsMetadataState.UNKNOWN_HOST,
-                new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+                StreamsMetadataState.UNKNOWN_HOST
         );
         thread = new StreamThread(
             new MockTime(1),
@@ -5064,8 +5050,7 @@ public class StreamThreadTest {
         final StreamsConfig config = new StreamsConfig(props);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
                 new TopologyMetadata(internalTopologyBuilder, config),
-                StreamsMetadataState.UNKNOWN_HOST,
-                new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+                StreamsMetadataState.UNKNOWN_HOST
         );
         final MockTime mockTime = new MockTime(1);
         thread = new StreamThread(
@@ -5137,8 +5122,7 @@ public class StreamThreadTest {
         final StreamsConfig config = new StreamsConfig(props);
         final StreamsMetadataState streamsMetadataState = new StreamsMetadataState(
                 new TopologyMetadata(internalTopologyBuilder, config),
-                StreamsMetadataState.UNKNOWN_HOST,
-                new LogContext(String.format("stream-client [%s] ", CLIENT_ID))
+                StreamsMetadataState.UNKNOWN_HOST
         );
         final MockTime mockTime = new MockTime(1);
         thread = new StreamThread(
