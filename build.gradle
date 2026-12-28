@@ -1202,7 +1202,9 @@ project(':core') {
     implementation libs.scalaReflect
     implementation libs.scalaLogging
     implementation libs.slf4jApi
-    implementation libs.re2j
+    implementation(libs.re2j) {
+      exclude group: 'org.jspecify', module: 'jspecify'
+    }
 
     testImplementation testFixtures(project(':clients'))
     testImplementation testFixtures(project(':group-coordinator'))
@@ -1628,7 +1630,9 @@ project(':group-coordinator') {
     implementation project(':coordinator-common')
     implementation libs.jacksonDatabind
     implementation libs.metrics
-    implementation libs.re2j
+    implementation(libs.re2j) {
+      exclude group: 'org.jspecify', module: 'jspecify'
+    }
     implementation libs.slf4jApi
     implementation libs.hash4j
 
@@ -2687,7 +2691,9 @@ project(':tools') {
     implementation libs.jacksonDataformatCsv
     implementation libs.joptSimple
     implementation libs.slf4jApi
-    implementation libs.re2j
+    implementation(libs.re2j) {
+      exclude group: 'org.jspecify', module: 'jspecify'
+    }
 
     implementation libs.jose4j                    // for SASL/OAUTHBEARER JWT validation
 
