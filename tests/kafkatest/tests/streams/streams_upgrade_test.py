@@ -65,7 +65,8 @@ which are outlined here:
    and all point releases for existing releases. You only need to list the latest version in 
    this file.
    
-4. Then update all relevant versions in the tests/docker/Dockerfile
+4. Then add the new version at the end of the list in tests/docker/deps/Dockerfile. The comment in that
+   file explains when to remove an older version.
 
 5. Add a new upgrade-system-tests-XXXX module under streams. You can probably just copy the 
    latest system test module from the last release. Just make sure to update the systout print

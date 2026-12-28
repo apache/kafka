@@ -53,6 +53,14 @@ image_name="ducker-ak-openjdk:default-jdk" bash tests/docker/run_tests.sh
 bash tests/docker/ducker-ak up -j '<JDK_IMAGE>' && tests/docker/run_tests.sh
 ```
   You can customize the OpenJDK base image using the `-j` or `--jdk` parameter, otherwise a default value will be used.
+* Run tests with a local image of the older Kafka releases
+  - The ducker image copies the older Kafka releases from `ghcr.io/apache/kafka/system-test-deps:latest`. To test a change in `tests/docker/deps`, or to build without `ghcr.io`, build that image locally and pass it to `ducker-ak up`.
+    ```
+    docker build -t kafka-system-test-deps tests/docker/deps
+    bash tests/docker/ducker-ak up --build-arg KAFKA_DEPS_IMAGE=kafka-system-test-deps
+    ```
+  - The first local build downloads about 2.3 GB. `archive.apache.org` limits the download speed and blocks clients that download too much. On an amd64 host, add `--cache-from ghcr.io/apache/kafka/system-test-deps:latest` to `docker build` to download only the releases that the published image does not have. To use a mirror, set the build args `APACHE_DIST_URL` and `MAVEN_REPO_URL`.
+  - Older Podman versions, such as 4.9, keep using the `latest` image that they pulled first. To update it, run `podman pull ghcr.io/apache/kafka/system-test-deps:latest`.
 * Remove ducker-ak containers
 ```
 bash tests/docker/ducker-ak down -f
