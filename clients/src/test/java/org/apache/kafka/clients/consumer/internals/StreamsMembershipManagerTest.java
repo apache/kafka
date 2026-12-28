@@ -2265,7 +2265,22 @@ public class StreamsMembershipManagerTest {
     public void testOnFencedWhenInPrepareLeaving() {
         joining();
 
-        testOnFencedWhenInPrepareLeavingOrLeaving(prepareLeaving());
+        final CompletableFuture<Void> onGroupLeft = prepareLeaving();
+        verify(backgroundEventHandler).add(onAllTasksLostCallbackNeededEventCaptor.capture());
+
+        membershipManager.onFenced();
+
+        verifyInStateUnsubscribed(membershipManager);
+        assertEquals(StreamsGroupHeartbeatRequest.LEAVE_GROUP_MEMBER_EPOCH, membershipManager.memberEpoch());
+        assertFalse(onGroupLeft.isDone());
+        verify(subscriptionState, never()).unsubscribe();
+
+        onAllTasksLostCallbackNeededEventCaptor.getValue().future().complete(null);
+        assertTrue(onGroupLeft.isDone());
+        assertFalse(onGroupLeft.isCancelled());
+        assertFalse(onGroupLeft.isCompletedExceptionally());
+        verify(subscriptionState).unsubscribe();
+        verifyInStateUnsubscribed(membershipManager);
     }
 
     @Test
@@ -2285,12 +2300,113 @@ public class StreamsMembershipManagerTest {
         assertFalse(onGroupLeft.isCompletedExceptionally());
     }
 
+    private Set<StreamsRebalanceData.TaskId> stableWithActiveTask() {
+        setupStreamsRebalanceDataWithOneSubtopologyOneSourceTopic(SUBTOPOLOGY_ID_0, TOPIC_0);
+        when(metadata.fetch()).thenReturn(
+            TestUtils.clusterWith(1, Map.of(TOPIC_0, 1))
+        );
+        final Set<StreamsRebalanceData.TaskId> activeTasks =
+            Set.of(new StreamsRebalanceData.TaskId(SUBTOPOLOGY_ID_0, PARTITION_0));
+        joining();
+        reconcile(makeHeartbeatResponseWithActiveTasks(SUBTOPOLOGY_ID_0, List.of(PARTITION_0)));
+        final StreamsTasksAssignedEvent onTasksAssignedCallbackExecutedSetup =
+            verifyOnTasksAssignedCallbackNeededEventAddedToBackgroundEventHandler(
+                activeTasks, Set.of(), Set.of(),
+                Set.of(new TopicPartition(TOPIC_0, PARTITION_0)), Set.of(), Set.of(),
+                0L, true
+            );
+        acknowledging(onTasksAssignedCallbackExecutedSetup);
+        stable();
+        return activeTasks;
+    }
+
+    @Test
+    public void testFencedDuringPrepareLeavingKeepsLeavePendingUntilCallbackCompletes() {
+        final Set<StreamsRebalanceData.TaskId> activeTasks = stableWithActiveTask();
+
+        final CompletableFuture<Void> onGroupLeft = membershipManager.leaveGroup();
+        verifyInStatePrepareLeaving(membershipManager);
+        final CompletableFuture<Void> onTasksRevokedCallbackExecuted =
+            verifyOnTasksRevokedCallbackNeededEventAddedToBackgroundEventHandler(activeTasks);
+
+        membershipManager.onFenced();
+        verifyInStateUnsubscribed(membershipManager);
+        assertEquals(StreamsGroupHeartbeatRequest.LEAVE_GROUP_MEMBER_EPOCH, membershipManager.memberEpoch());
+        assertFalse(onGroupLeft.isDone());
+        verify(subscriptionState, never()).unsubscribe();
+
+        onTasksRevokedCallbackExecuted.complete(null);
+        assertTrue(onGroupLeft.isDone());
+        assertFalse(onGroupLeft.isCancelled());
+        assertFalse(onGroupLeft.isCompletedExceptionally());
+        verify(subscriptionState).unsubscribe();
+        verifyInStateUnsubscribed(membershipManager);
+    }
+
+    @Test
+    public void testFencedDuringPrepareLeavingDoesNotClearLaterSubscriptionIfRejoinedBeforeCallbackCompletes() {
+        final Set<StreamsRebalanceData.TaskId> activeTasks = stableWithActiveTask();
+
+        membershipManager.leaveGroup();
+        verifyInStatePrepareLeaving(membershipManager);
+        final CompletableFuture<Void> onTasksRevokedCallbackExecuted =
+            verifyOnTasksRevokedCallbackNeededEventAddedToBackgroundEventHandler(activeTasks);
+
+        membershipManager.onFenced();
+        verifyInStateUnsubscribed(membershipManager);
+
+        // Simulate unsubscribe() timing out and the stream thread subscribing and polling again
+        // before the queued revocation callback executes.
+        membershipManager.onSubscriptionUpdated();
+        membershipManager.onConsumerPoll();
+        verifyInStateJoining(membershipManager);
+
+        onTasksRevokedCallbackExecuted.complete(null);
+        verify(subscriptionState, never()).unsubscribe();
+        verifyInStateJoining(membershipManager);
+    }
+
+    @Test
+    public void testHeartbeatFailureWhileWaitingForLeaveCallbackAfterFenceDoesNotCompleteLeavePrematurely() {
+        final Set<StreamsRebalanceData.TaskId> activeTasks = stableWithActiveTask();
+
+        final CompletableFuture<Void> onGroupLeft = membershipManager.leaveGroup();
+        verifyInStatePrepareLeaving(membershipManager);
+        final CompletableFuture<Void> onTasksRevokedCallbackExecuted =
+            verifyOnTasksRevokedCallbackNeededEventAddedToBackgroundEventHandler(activeTasks);
+
+        membershipManager.onFenced();
+        verifyInStateUnsubscribed(membershipManager);
+
+        membershipManager.onRetriableHeartbeatFailure();
+        assertFalse(onGroupLeft.isDone());
+        verify(subscriptionState, never()).unsubscribe();
+
+        onTasksRevokedCallbackExecuted.complete(null);
+        assertTrue(onGroupLeft.isDone());
+        verify(subscriptionState).unsubscribe();
+        verifyInStateUnsubscribed(membershipManager);
+    }
+
     @Test
     public void testTransitionToFatalWhenInPrepareLeaving() {
         joining();
 
-        testTransitionToFatalWhenInPrepareLeavingOrLeaving(prepareLeaving());
+        final CompletableFuture<Void> onGroupLeft = prepareLeaving();
+        verify(backgroundEventHandler).add(onAllTasksLostCallbackNeededEventCaptor.capture());
 
+        membershipManager.transitionToFatal();
+
+        verifyInStateFatal(membershipManager);
+        assertFalse(onGroupLeft.isDone());
+        verify(subscriptionState, never()).unsubscribe();
+
+        onAllTasksLostCallbackNeededEventCaptor.getValue().future().complete(null);
+        assertTrue(onGroupLeft.isDone());
+        assertFalse(onGroupLeft.isCancelled());
+        assertFalse(onGroupLeft.isCompletedExceptionally());
+        verify(subscriptionState).unsubscribe();
+        verifyInStateFatal(membershipManager);
         verify(memberStateListener).onMemberEpochUpdated(Optional.empty(), membershipManager.memberId());
     }
 
