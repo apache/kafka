@@ -16,6 +16,9 @@
 name: Promote Release Candidate Docker Image
 
 on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
     inputs:
       rc_docker_image:
@@ -25,11 +28,24 @@ on:
         description: Docker image name of the promoted image (Example:- apache/kafka:3.8.0 (OR) apache/kafka-native:3.8.0)
         required: true
 
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-promote
+  queue: max
+
 jobs:
   promote:
-    if: github.repository == 'apache/kafka'
+    if: github.repository == 'apache/kafka' && (github.event_name == 'workflow_dispatch' || github.event.created)
     runs-on: ubuntu-latest
     steps:
+    - name: Fetch release tags
+      if: github.event_name == 'push'
+      uses: actions/checkout@v5
+      with:
+        fetch-depth: 0
+        persist-credentials: false
     - name: Set up QEMU
       uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
     - name: Set up Docker Buildx
@@ -40,8 +56,76 @@ jobs:
         username: ${{ secrets.DOCKERHUB_USER }}
         password: ${{ secrets.DOCKERHUB_TOKEN }}
     - name: Copy RC Image to promoted image
+      if: github.event_name == 'workflow_dispatch'
       env:
         PROMOTED_DOCKER_IMAGE: ${{ github.event.inputs.promoted_docker_image }}
         RC_DOCKER_IMAGE: ${{ github.event.inputs.rc_docker_image }}
       run: |
         docker buildx imagetools create --tag $PROMOTED_DOCKER_IMAGE $RC_DOCKER_IMAGE
+    - name: Promote JVM and native images for the release
+      if: github.event_name == 'push'
+      shell: bash
+      run: |
+        matching_rc() {
+          git tag --points-at HEAD --list "$version-rc*" | sed -nE '/^[0-9]+\.[0-9]+\.[0-9]+-rc[0-9]+$/p'
+        }
+
+        version=$GITHUB_REF_NAME
+        rc=$(matching_rc)
+        if [[ -z $rc || $rc == *$'\n'* ]]; then
+          echo "::error::Expected exactly one RC tag for $version at HEAD, found: $rc"
+          exit 1
+        fi
+
+        rc_digest() {
+          docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' |
+            jq -er --arg image "$1" '
+              [.manifests[]?.platform | "\(.os)/\(.architecture)"] as $platforms
+              | (["linux/amd64", "linux/arm64"] - $platforms) as $missing
+              | if $missing == [] then .digest
+                else error("\($image) is missing \($missing | join(", "))") end'
+        }
+
+        # Check both releases before writing any tags, including on retries.
+        sources=()
+        missing=()
+        inspect_error="$RUNNER_TEMP/docker-inspect.err"
+        for image in apache/kafka apache/kafka-native; do
+          digest=$(rc_digest "$image:$rc")
+          sources+=("$image@$digest")
+          target="$image:$version"
+          if current=$(docker buildx imagetools inspect "$target" --format '{{.Manifest.Digest}}' 2>"$inspect_error"); then
+            if [[ $current != "$digest" ]]; then
+              echo "::error::Refusing to overwrite $target ($current) with $digest"
+              exit 1
+            fi
+          elif [[ $(<"$inspect_error") == *"$target: not found" ]]; then
+            missing+=("$image@$digest")
+          else
+            cat "$inspect_error" >&2
+            exit 1
+          fi
+        done
+
+        # Recheck the release and RC tags before publishing.
+        git fetch --prune origin '+refs/tags/*:refs/tags/*'
+        if [[ $(git rev-parse --verify --quiet "$GITHUB_REF^{commit}") != "$(git rev-parse HEAD)" ]]; then
+          echo "::error::Release tag $version no longer points to the original commit"
+          exit 1
+        fi
+        if [[ $(matching_rc) != "$rc" ]]; then
+          echo "::error::$rc is no longer the unique release candidate for $version at HEAD"
+          exit 1
+        fi
+
+        for source in "${missing[@]}"; do
+          docker buildx imagetools create --tag "${source%@*}:$version" "$source"
+        done
+
+        # A maintenance release must not move latest backwards.
+        latest=$(git tag --sort=version:refname | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | tail -1)
+        if [[ $version == "$latest" ]]; then
+          for source in "${sources[@]}"; do
+            docker buildx imagetools create --tag "${source%@*}:latest" "$source"
+          done
+        fi

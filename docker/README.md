@@ -69,7 +69,20 @@ rc_docker_image: apache/kafka-native:3.8.0-rc0
 Promoting a Release Candidate using github actions
 --------------------------------------------------
 
-- This is the recommended way to promote an RC docker image.
+Pushing a new final release tag (`X.Y.Z`) to `apache/kafka` triggers automatic
+promotion only if the tagged commit includes the `push` trigger in
+[`docker_promote.yml`](../.github/workflows/docker_promote.yml). For older
+release branches without this trigger, use the manual steps below.
+
+Automatic promotion uses the unique `X.Y.Z-rcN` tag on the same commit for
+both `apache/kafka` and `apache/kafka-native`. It requires `linux/amd64` and
+`linux/arm64` in both images and verifies that the release tag still points
+to the original commit. It skips matching release digests, stops on a conflict,
+and updates `latest` only for the highest final release version.
+
+Manual promotion copies a single image without these checks. Verify the source
+and destination tags before running it.
+
 - Go to `Promote Release Candidate Docker Image` Github Actions Workflow.
 - Choose the RC docker image (`rc_docker_image`) that you want to promote and where it needs to be pushed to (`promoted_docker_image`), i.e. the final docker image release.
 - Example(jvm):-
