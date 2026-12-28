@@ -1367,6 +1367,32 @@ public class KRaftClusterTest {
         }
     }
 
+    /**
+     * Test that brokers and controllers delete the bootstrap.checkpoint file written by older versions once
+     * the cluster metadata has been bootstrapped.
+     */
+    @Test
+    public void testLegacyBootstrapCheckpointIsDeleted() throws Exception {
+        try (var cluster = new KafkaClusterTestKit.Builder(
+            new TestKitNodes.Builder()
+                .setNumBrokerNodes(1)
+                .setNumControllerNodes(1)
+                .build()).build()) {
+            cluster.format();
+            var checkpoints = Stream.concat(
+                cluster.brokers().values().stream().map(broker -> broker.config().metadataLogDir()),
+                cluster.controllers().values().stream().map(controller -> controller.config().metadataLogDir())
+            ).map(dir -> Path.of(dir, BootstrapMetadata.BINARY_BOOTSTRAP_FILENAME)).toList();
+            assertEquals(2, checkpoints.size());
+            for (var checkpoint : checkpoints) {
+                Files.createFile(checkpoint);
+            }
+            cluster.startup();
+            TestUtils.waitForCondition(() -> checkpoints.stream().noneMatch(Files::exists),
+                "Timed out waiting for bootstrap.checkpoint to be deleted from " + checkpoints);
+        }
+    }
+
     public static class DummyClientQuotaCallback implements ClientQuotaCallback, Reconfigurable {
         // Default constructor needed for reflection object creation
         public DummyClientQuotaCallback() {

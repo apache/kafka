@@ -34,6 +34,7 @@ import org.apache.kafka.image.publisher.metrics.SnapshotEmitterMetrics
 import org.apache.kafka.image.publisher.{SnapshotEmitter, SnapshotGenerator}
 import org.apache.kafka.metadata.{SupportedConfigChecker, ListenerInfo, MetadataRecordSerde}
 import org.apache.kafka.metadata.properties.MetaPropertiesEnsemble
+import org.apache.kafka.metadata.publisher.LegacyBootstrapCheckpointCleaner
 import org.apache.kafka.raft.{Endpoints, ExternalKRaftMetrics}
 import org.apache.kafka.server.{KafkaRaftManager, ProcessRole, ServerSocketFactory}
 import org.apache.kafka.server.config.DefaultSupportedConfigChecker
@@ -42,6 +43,7 @@ import org.apache.kafka.server.fault.{FaultHandler, LoggingFaultHandler, Process
 import org.apache.kafka.server.metrics.{BrokerServerMetrics, KafkaYammerMetrics, NodeMetrics}
 
 import java.net.InetSocketAddress
+import java.nio.file.Path
 import java.util.Arrays
 import java.util.Optional
 import java.util.concurrent.atomic.AtomicReference
@@ -354,7 +356,10 @@ class SharedServer(
           setThreadNamePrefix(s"kafka-${sharedServerConfig.nodeId}-").
           build()
         try {
-          loader.installPublishers(Arrays.asList(snapshotGenerator)).get()
+          loader.installPublishers(Arrays.asList(
+            snapshotGenerator,
+            new LegacyBootstrapCheckpointCleaner(nodeId, Path.of(sharedServerConfig.metadataLogDir))
+          )).get()
         } catch {
           case t: Throwable => {
             error("Unable to install metadata publishers", t)
