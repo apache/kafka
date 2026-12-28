@@ -17,6 +17,7 @@
 package org.apache.kafka.coordinator.group;
 
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.errors.InvalidRegularExpression;
 import org.apache.kafka.common.utils.LogCaptureAppender;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorMetadataImage;
 import org.apache.kafka.coordinator.common.runtime.MetadataImageBuilder;
@@ -31,6 +32,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -42,6 +44,8 @@ import static org.apache.kafka.coordinator.group.AssignmentTestUtil.mkAssignment
 import static org.apache.kafka.coordinator.group.AssignmentTestUtil.mkTopicAssignmentWithEpochs;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 public class UtilsTest {
     private static final Logger LOG = LoggerFactory.getLogger(UtilsTest.class);
@@ -325,5 +329,15 @@ public class UtilsTest {
                     + FOO_TOPIC_ID))
                 .count());
         }
+    }
+
+    @Test
+    public void testCaseInsensitiveRegularExpressionIsValid() {
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> Utils.throwIfRegularExpressionIsInvalid("(?i)\u1c80"));
+    }
+
+    @Test
+    public void testOversizedRegularExpressionIsInvalid() {
+        assertThrows(InvalidRegularExpression.class, () -> Utils.throwIfRegularExpressionIsInvalid("(a{1000}){1000}"));
     }
 }
