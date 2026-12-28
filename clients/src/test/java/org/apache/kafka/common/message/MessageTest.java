@@ -819,6 +819,24 @@ public final class MessageTest {
     }
 
     @Test
+    public void testWriteWithDefaultRecords() {
+        for (short version : ApiKeys.FETCH_SNAPSHOT.allVersions()) {
+            verifyWriteSucceeds(version, new FetchSnapshotResponseData.PartitionSnapshot());
+        }
+        for (short version : ApiKeys.SHARE_FETCH.allVersions()) {
+            verifyWriteSucceeds(version, new ShareFetchResponseData.PartitionData());
+        }
+    }
+
+    @Test
+    public void testDuplicatePreservesDefaultRecords() {
+        // A copied empty record set must still count as the default when the field is absent in a version.
+        AllTypeMessageData copy = new AllTypeMessageData().duplicate();
+        verifyWriteSucceeds((short) 0, copy);
+        verifyWriteSucceeds((short) 1, copy);
+    }
+
+    @Test
     public void testNonIgnorableFieldWithDefaultNull() {
         // Test non-ignorable string field `groupInstanceId` with default null
         verifyWriteRaisesUve((short) 0, "groupInstanceId", new HeartbeatRequestData()
