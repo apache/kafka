@@ -538,11 +538,6 @@ public class Sender implements Runnable {
                     "to back off and retry.", targetNode, requestBuilder, e);
             maybeFindCoordinatorAndRetry(nextRequestHandler, true);
             return true;
-        } catch (RuntimeException e) {
-            // Fail the dequeued handler rather than dropping it, which would leave the transaction
-            // manager stuck and any caller blocked on its result until it times out.
-            nextRequestHandler.fatalError(e);
-            throw e;
         }
     }
 

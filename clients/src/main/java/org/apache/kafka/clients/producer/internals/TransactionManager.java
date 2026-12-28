@@ -1007,10 +1007,10 @@ public class TransactionManager {
     }
 
     synchronized void authenticationFailed(AuthenticationException e) {
-        // An idempotent producer only sends InitProducerId, which is left pending so that it is retried
-        // once the connection recovers or against another node. This matches the produce path, where an
-        // authentication failure only fails the affected batches.
-        if (!isTransactional() || pendingRequests.isEmpty())
+        // An idempotent producer only sends InitProducerId. Leave it pending so that it is retried, subject to the
+        // reconnect backoff. Batches meanwhile stay in the accumulator until they are sent or expire, as they do for
+        // a non-idempotent producer.
+        if (!isTransactional())
             return;
 
         for (TxnRequestHandler request : pendingRequests)
