@@ -512,6 +512,11 @@ public class KRaftMetadataCache implements MetadataCache {
     }
 
     @Override
+    public Optional<MetadataVersion> maybeMetadataVersion() {
+        return currentImage.features().metadataVersion();
+    }
+
+    @Override
     public FinalizedFeatures features() {
         MetadataImage image = currentImage;
         Map<String, Short> finalizedFeatures = new HashMap<>(image.features().finalizedVersions());

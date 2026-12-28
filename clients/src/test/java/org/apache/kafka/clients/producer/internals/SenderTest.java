@@ -100,6 +100,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 
 import java.nio.ByteBuffer;
@@ -715,7 +716,8 @@ public class SenderTest {
         sender.runOnce();
         assertNotNull(transactionManager.coordinator(CoordinatorType.TRANSACTION), "Coordinator not found");
 
-        client.throttle(node, REQUEST_TIMEOUT + 20);
+        // The mock clock advances on every read, so the throttle outlasts the request timeout by a margin
+        client.throttle(node, REQUEST_TIMEOUT + 100);
         prepareFindCoordinatorResponse(Errors.NONE, "Coordinator not found");
         prepareInitProducerResponse(Errors.NONE, producerIdAndEpoch.producerId, producerIdAndEpoch.epoch);
         waitForProducerId(transactionManager, producerIdAndEpoch);
@@ -3368,6 +3370,28 @@ public class SenderTest {
         } finally {
             m.close();
         }
+    }
+
+    @ParameterizedTest(name = "commitBeforeClose={0}")
+    @ValueSource(booleans = {true, false})
+    public void testEmptyTransactionShutdownDoesNotBlock(boolean commitBeforeClose) {
+        TransactionManager txnManager = new TransactionManager(logContext, "testEmptyTransactionShutdownDoesNotBlock", 6000, 100, apiVersions, metadata, false);
+
+        setupWithTransactionState(txnManager);
+        doInitTransactions(txnManager, new ProducerIdAndEpoch(123456L, (short) 0));
+
+        txnManager.beginTransaction();
+        TransactionalRequestResult result = commitBeforeClose ? txnManager.beginCommit() : null;
+        client.advanceTimeDuringPoll(true);
+        long startMs = time.milliseconds();
+        sender.initiateClose();
+        sender.run();
+
+        if (commitBeforeClose)
+            assertTrue(result.isCompleted());
+        assertFalse(txnManager.hasOngoingTransaction());
+        assertTrue(time.milliseconds() - startMs < REQUEST_TIMEOUT,
+            "Sender shutdown took " + (time.milliseconds() - startMs) + " ms with an empty transaction");
     }
 
     @Timeout(10L)

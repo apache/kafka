@@ -49,21 +49,20 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 public class StoreAdapterCompletenessTest {
 
     // readOnly is NOT harmless: the default returns `this`, so the isolation level never reaches the inner
-    // store and READ_COMMITTED reads can observe uncommitted writes. Tracked by KAFKA-21505; remove it from
-    // the allow-lists once the adapters override it.
+    // store and READ_COMMITTED reads can observe uncommitted writes. Only the processor-facing
+    // SessionHeadersStoreToSessionStoreAdapter still inherits it (tracked by KAFKA-21780).
     private static final String READ_ONLY = "readOnly(IsolationLevel)";
 
     // Deprecated StateStore#flush is a no-op default; the adapters intentionally do not forward it.
     private static final String FLUSH = "flush()";
 
     private static Stream<Arguments> adapters() {
-        final Set<String> flushAndReadOnly = Set.of(FLUSH, READ_ONLY);
         return Stream.of(
-            Arguments.of(PlainToHeadersStoreAdapter.class, KeyValueStore.class, flushAndReadOnly),
-            Arguments.of(TimestampedToHeadersStoreAdapter.class, KeyValueStore.class, flushAndReadOnly),
-            Arguments.of(PlainToHeadersWindowStoreAdapter.class, WindowStore.class, flushAndReadOnly),
-            Arguments.of(KeyValueToTimestampedKeyValueByteStoreAdapter.class, KeyValueStore.class, flushAndReadOnly),
-            Arguments.of(WindowToTimestampedWindowByteStoreAdapter.class, WindowStore.class, flushAndReadOnly),
+            Arguments.of(PlainToHeadersStoreAdapter.class, KeyValueStore.class, Set.of(FLUSH)),
+            Arguments.of(TimestampedToHeadersStoreAdapter.class, KeyValueStore.class, Set.of(FLUSH)),
+            Arguments.of(PlainToHeadersWindowStoreAdapter.class, WindowStore.class, Set.of(FLUSH)),
+            Arguments.of(KeyValueToTimestampedKeyValueByteStoreAdapter.class, KeyValueStore.class, Set.of(FLUSH)),
+            Arguments.of(WindowToTimestampedWindowByteStoreAdapter.class, WindowStore.class, Set.of(FLUSH)),
             Arguments.of(VersionedKeyValueToBytesStoreAdapter.class, VersionedBytesStore.class, Set.of(FLUSH)),
             // DSL-level adapter in kstream.internals; it forwards flush, so only readOnly is inherited
             Arguments.of(SessionHeadersStoreToSessionStoreAdapter.class, SessionStoreWithHeaders.class, Set.of(READ_ONLY))

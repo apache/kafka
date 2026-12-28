@@ -27,6 +27,7 @@ import org.apache.kafka.common.message.DescribeTopicPartitionsResponseData.Descr
 import org.apache.kafka.common.message.DescribeTopicPartitionsResponseData.DescribeTopicPartitionsResponseTopic;
 import org.apache.kafka.common.message.MetadataResponseData;
 import org.apache.kafka.common.metadata.BrokerRegistrationChangeRecord;
+import org.apache.kafka.common.metadata.FeatureLevelRecord;
 import org.apache.kafka.common.metadata.PartitionRecord;
 import org.apache.kafka.common.metadata.RegisterBrokerRecord;
 import org.apache.kafka.common.metadata.RegisterBrokerRecord.BrokerEndpoint;
@@ -40,6 +41,7 @@ import org.apache.kafka.common.security.auth.SecurityProtocol;
 import org.apache.kafka.image.MetadataDelta;
 import org.apache.kafka.image.MetadataProvenance;
 import org.apache.kafka.server.common.KRaftVersion;
+import org.apache.kafka.server.common.MetadataVersion;
 
 import org.junit.jupiter.api.Test;
 
@@ -813,6 +815,17 @@ public class MetadataCacheTest {
 
         assertEquals(100L, metadataCache.getAliveBrokerEpoch(0).orElse(-1L));
         assertEquals(-1L, metadataCache.getAliveBrokerEpoch(1).orElse(-1L));
+    }
+
+    @Test
+    public void testMaybeMetadataVersion() {
+        MetadataCache cache = createCache();
+        assertEquals(Optional.empty(), cache.maybeMetadataVersion());
+
+        updateCache(cache, List.of(new FeatureLevelRecord()
+            .setName(MetadataVersion.FEATURE_NAME)
+            .setFeatureLevel(MetadataVersion.latestProduction().featureLevel())));
+        assertEquals(Optional.of(MetadataVersion.latestProduction()), cache.maybeMetadataVersion());
     }
 
     @Test

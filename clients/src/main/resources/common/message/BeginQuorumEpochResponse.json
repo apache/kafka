@@ -18,7 +18,8 @@
   "type": "response",
   "name": "BeginQuorumEpochResponse",
   // Version 1 adds flexible versions and leader endpoint (KIP-853)
-  "validVersions": "0-1",
+  // Version 2 is the same as version 1 (KIP-1313).
+  "validVersions": "0-2",
   "flexibleVersions": "1+",
   "headerVersions": {
     "0": "0",

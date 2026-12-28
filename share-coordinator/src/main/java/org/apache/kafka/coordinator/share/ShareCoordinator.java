@@ -86,7 +86,7 @@ public interface ShareCoordinator {
      * Handle read share state summary call
      * @param context - represents the incoming read summary request context
      * @param request - actual RPC request object
-     * @return completable future comprising ReadShareGroupStateSummaryRequestData
+     * @return completable future comprising ReadShareGroupStateSummaryResponseData
      */
     CompletableFuture<ReadShareGroupStateSummaryResponseData> readStateSummary(RequestContext context, ReadShareGroupStateSummaryRequestData request);
 

@@ -416,14 +416,17 @@ class ControllerApis(
       getCreatableTopics.apply(allowedTopicNames)
     }
     val describableTopicNames = getDescribableTopics.apply(allowedTopicNames)
-    val effectiveRequest = request.duplicate()
-    val iterator = effectiveRequest.topics().iterator()
-    while (iterator.hasNext) {
-      val creatableTopic = iterator.next()
-      if (duplicateTopicNames.contains(creatableTopic.name()) ||
-          !authorizedTopicNames.contains(creatableTopic.name())) {
-        iterator.remove()
+    val effectiveRequest = new CreateTopicsRequestData().
+      setTimeoutMs(request.timeoutMs()).
+      setValidateOnly(request.validateOnly())
+    try {
+      request.topics().forEach { topic =>
+        if (!duplicateTopicNames.contains(topic.name()) && authorizedTopicNames.contains(topic.name())) {
+          effectiveRequest.topics().add(topic.duplicate())
+        }
       }
+    } catch {
+      case e: InvalidRequestException => return CompletableFuture.failedFuture(e)
     }
     controller.createTopics(context, effectiveRequest, describableTopicNames, forwarded).thenApply { response =>
       duplicateTopicNames.forEach { name =>

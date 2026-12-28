@@ -17,7 +17,6 @@
 package org.apache.kafka.common.memory;
 
 import org.apache.kafka.common.metrics.Sensor;
-import org.apache.kafka.common.utils.Utils;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -122,8 +121,12 @@ public class SimpleMemoryPool implements MemoryPool {
 
     @Override
     public String toString() {
-        long allocated = sizeBytes - availableMemory.get();
-        return "SimpleMemoryPool{" + Utils.formatBytes(allocated) + "/" + Utils.formatBytes(sizeBytes) + " used}";
+        return "SimpleMemoryPool(" +
+            "sizeBytes=" + sizeBytes +
+            ", availableMemory=" + availableMemory.get() +
+            ", strict=" + strict +
+            ", maxSingleAllocationSize=" + maxSingleAllocationSize +
+            ")";
     }
 
     protected void maybeRecordEndOfDrySpell() {

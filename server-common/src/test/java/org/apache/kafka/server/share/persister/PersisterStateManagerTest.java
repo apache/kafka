@@ -106,6 +106,8 @@ class PersisterStateManagerTest {
         ApiKeys.WRITE_SHARE_GROUP_STATE.requestHeaderVersion(ApiKeys.WRITE_SHARE_GROUP_STATE.oldestVersion());
     private static final short LATEST_REQUEST_HEADER_VERSION =
         ApiKeys.WRITE_SHARE_GROUP_STATE.requestHeaderVersion(ApiKeys.WRITE_SHARE_GROUP_STATE.latestVersion());
+    private static final short LATEST_FIND_COORDINATOR_REQUEST_HEADER_VERSION =
+        ApiKeys.FIND_COORDINATOR.requestHeaderVersion(ApiKeys.FIND_COORDINATOR.latestVersion());
 
     private static class PersisterStateManagerBuilder {
 
@@ -243,6 +245,10 @@ class PersisterStateManagerTest {
     }
 
     private ShareCoordinatorMetadataCacheHelper getDefaultCacheHelper(Node suppliedNode) {
+        return getDefaultCacheHelper(suppliedNode, () -> LATEST_FIND_COORDINATOR_REQUEST_HEADER_VERSION);
+    }
+
+    private ShareCoordinatorMetadataCacheHelper getDefaultCacheHelper(Node suppliedNode, IntSupplier findCoordinatorRequestHeaderVersion) {
         return new ShareCoordinatorMetadataCacheHelper() {
             @Override
             public boolean containsTopic(String topic) {
@@ -262,6 +268,11 @@ class PersisterStateManagerTest {
             @Override
             public short requestHeaderVersion() {
                 return LATEST_REQUEST_HEADER_VERSION;
+            }
+
+            @Override
+            public short findCoordinatorRequestHeaderVersion() {
+                return (short) findCoordinatorRequestHeaderVersion.getAsInt();
             }
         };
     }
@@ -291,6 +302,11 @@ class PersisterStateManagerTest {
             public short requestHeaderVersion() {
                 return (short) requestHeaderVersion.getAsInt();
             }
+
+            @Override
+            public short findCoordinatorRequestHeaderVersion() {
+                return LATEST_FIND_COORDINATOR_REQUEST_HEADER_VERSION;
+            }
         };
     }
 
@@ -315,6 +331,40 @@ class PersisterStateManagerTest {
     @AfterEach
     public void tearDown() throws Exception {
         Utils.closeQuietly(mockTimer, "persisterStateManagerTestTimer");
+    }
+
+    @ParameterizedTest
+    @ValueSource(shorts = {2, 3})
+    public void testFindCoordinatorRequestVersionFollowsRequestHeaderVersion(short requestHeaderVersion) {
+        String groupId = "group1";
+        Uuid topicId = Uuid.randomUuid();
+        Node suppliedNode = new Node(0, HOST, PORT);
+
+        PersisterStateManager stateManager = PersisterStateManagerBuilder.builder()
+            .withKafkaClient(new MockClient(MOCK_TIME))
+            .withTimer(mockTimer)
+            .withCacheHelper(getDefaultCacheHelper(suppliedNode, () -> requestHeaderVersion))
+            .build();
+
+        stateManager.enqueue(new TestStateHandler(
+            stateManager,
+            groupId,
+            topicId,
+            0,
+            new CompletableFuture<>(),
+            REQUEST_BACKOFF_MS,
+            REQUEST_BACKOFF_MAX_MS,
+            MAX_RPC_RETRY_ATTEMPTS
+        ) {
+            @Override
+            protected AbstractRequest.Builder<? extends AbstractRequest> requestBuilder() {
+                return null;
+            }
+        });
+
+        Collection<RequestAndCompletionHandler> requests = stateManager.generateRequests();
+        assertEquals(1, requests.size());
+        assertRequestVersion(requests.iterator().next(), ApiKeys.FIND_COORDINATOR, requestHeaderVersion);
     }
 
     @Test

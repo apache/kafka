@@ -805,5 +805,10 @@ public class ConnectorConfig extends AbstractConfig {
                 throw new VersionedPluginLoadingException(e.getMessage());
             }
         }
+
+        @Override
+        public String toString() {
+            return "A specific plugin version, a Maven version range, or 'latest'";
+        }
     }
 }

@@ -483,7 +483,8 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
                     node.config = KafkaConfig(**kraft_broker_plus_zk_configs)
                 else:
                     node.config = KafkaConfig(**kraft_broker_configs)
-        self.combined_nodes_started = 0
+        self.combined_nodes = [node for node in self.nodes
+                               if quorum.NodeQuorumInfo(self.quorum_info, node).has_combined_broker_and_controller_roles]
         self.nodes_to_start = self.nodes
 
     def node_id_as_isolated_controller(self, node):
@@ -835,12 +836,15 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
             s += "%s=%s\n" % (k, str(configs[k]))
         return s
 
+    def runs_native(self, node):
+        return self.context.globals.get("kafka_mode", "") == "native" and get_version(node) == DEV_BRANCH
+
     def start_cmd(self, node):
         """
         To bring up kafka using native image, pass following in ducktape options
         --globals '{"kafka_mode": "native"}'
         """
-        kafka_mode = self.context.globals.get("kafka_mode", "")
+        kafka_mode = "native" if self.runs_native(node) else "jvm"
         cmd = f"export KAFKA_MODE={kafka_mode}; "
         cmd += "export JMX_PORT=%d; " % self.jmx_port
         cmd += "export KAFKA_LOG4J_OPTS=\"%s%s\"; " % (get_log4j_config_param(node), os.path.join(self.PERSISTENT_ROOT, get_log4j_config(node)))
@@ -943,8 +947,6 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
         cmd = self.start_cmd(node)
         self.logger.debug("Attempting to start KafkaService %s on %s with command: %s" %\
                           ("concurrently" if self.concurrent_start else "serially", str(node.account), cmd))
-        if self.node_quorum_info.has_controller_role and self.node_quorum_info.has_broker_role:
-            self.combined_nodes_started += 1
         if self.concurrent_start:
             node.account.ssh(cmd) # and then don't wait for the startup message
         else:
@@ -992,8 +994,7 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
     def pids(self, node):
         """Return process ids associated with running processes on the given node."""
         try:
-            kafka_mode = self.context.globals.get("kafka_mode", "")
-            if kafka_mode == "native":
+            if self.runs_native(node):
                 return [int(pid) for pid in node.account.ssh_capture(f"pgrep {self.java_class_name()}", allow_fail=True)]
             return node.account.java_pids(self.java_class_name())
         except (RemoteCommandError, ValueError) as e:
@@ -1021,33 +1022,30 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
         """
         return math.ceil((1 + self.num_nodes_controller_role) / 2)
 
+    def combined_nodes_alive(self):
+        """Return the number of nodes with combined broker and controller roles that have a running process."""
+        return sum(1 for node in self.combined_nodes if self.pids(node))
+
     def stop_node(self, node, clean_shutdown=True, timeout_sec=60):
         pids = self.pids(node)
         cluster_has_combined_controllers = self.quorum_info.has_brokers and self.quorum_info.has_controllers
-        force_sigkill_due_to_too_few_combined_controllers =\
-            clean_shutdown and cluster_has_combined_controllers\
-            and self.combined_nodes_started < self.controllers_required_for_quorum()
-        if force_sigkill_due_to_too_few_combined_controllers:
-            self.logger.info("Forcing node to stop via SIGKILL due to too few combined KRaft controllers: %i/%i" %\
-                             (self.combined_nodes_started, self.num_nodes_controller_role))
+        force_sigkill_due_to_too_few_combined_controllers = False
+        if clean_shutdown and cluster_has_combined_controllers:
+            combined_nodes_alive = self.combined_nodes_alive()
+            if combined_nodes_alive < self.controllers_required_for_quorum():
+                force_sigkill_due_to_too_few_combined_controllers = True
+                self.logger.info("Forcing node to stop via SIGKILL due to too few combined KRaft controllers: %i/%i" %\
+                                 (combined_nodes_alive, self.num_nodes_controller_role))
 
         sig = signal.SIGTERM if clean_shutdown and not force_sigkill_due_to_too_few_combined_controllers else signal.SIGKILL
 
         for pid in pids:
             node.account.signal(pid, sig, allow_fail=False)
 
-        node_quorum_info = quorum.NodeQuorumInfo(self.quorum_info, node)
-        node_has_combined_controllers = node_quorum_info.has_controller_role and node_quorum_info.has_broker_role
-        if pids and node_has_combined_controllers:
-            self.combined_nodes_started -= 1
-
         try:
             wait_until(lambda: not self.pids(node), timeout_sec=timeout_sec,
                        err_msg="Kafka node failed to stop in %d seconds" % timeout_sec)
         except Exception:
-            if node_has_combined_controllers:
-                # it didn't stop
-                self.combined_nodes_started += 1
             self.thread_dump(node)
             raise
 
@@ -1542,6 +1540,33 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
 
         self.logger.debug("Verify partition reassignment:")
         self.logger.debug(output)
+
+    def delete_records(self, topic, partitions, node=None):
+        """Run kafka-delete-records.sh to delete all records in the given partitions.
+        Returns {(topic, partition): low_watermark}.
+        """
+        if node is None:
+            node = self.nodes[0]
+        json_file = "/tmp/%s_delete_records.json" % str(time.time())
+        payload = {"version": 1,
+                   "partitions": [{"topic": topic, "partition": partition, "offset": -1}
+                                  for partition in partitions]}
+        json_str = json.dumps(json.dumps(payload))
+
+        cmd = fix_opts_for_new_jvm(node)
+        cmd += "echo %s > %s && " % (json_str, json_file)
+        cmd += "%s " % self.path.script("kafka-delete-records.sh", node)
+        cmd += "--bootstrap-server %s " % self.bootstrap_servers(self.security_protocol)
+        cmd += "--offset-json-file %s" % json_file
+        cmd += " && rm -f %s" % json_file
+
+        self.logger.info("Deleting records...")
+        output = self.run_cli_tool(node, cmd)
+
+        low_watermarks = {}
+        for match in re.finditer(r"partition: (\S+)-(\d+)\tlow_watermark: (\d+)", output):
+            low_watermarks[(match.group(1), int(match.group(2)))] = int(match.group(3))
+        return low_watermarks
 
     def search_data_files(self, topic, messages):
         """Check if a set of messages made it into the Kafka data files. Note that
