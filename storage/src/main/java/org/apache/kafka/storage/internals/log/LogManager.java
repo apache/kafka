@@ -198,8 +198,6 @@ public class LogManager {
         LogConfig defaultLogConfig = new LogConfig(defaultProps);
         List<String> logDirs = Optional.ofNullable(config.getList(ServerLogConfigs.LOG_DIRS_CONFIG))
             .orElseGet(() -> config.getList(ServerLogConfigs.LOG_DIR_CONFIG));
-        long initialTaskDelayMs = Optional.ofNullable(config.getLong(ServerLogConfigs.LOG_INITIAL_TASK_DELAY_MS_CONFIG))
-            .orElse(ServerLogConfigs.LOG_INITIAL_TASK_DELAY_MS_DEFAULT);
 
         return new LogManager(logDirs.stream().map(dir -> new File(dir).getAbsoluteFile()).toList(),
             initialOfflineDirs.stream().map(dir -> new File(dir).getAbsoluteFile()).toList(),
@@ -219,7 +217,7 @@ public class LogManager {
             logDirFailureChannel,
             time,
             remoteStorageEnabled,
-            initialTaskDelayMs,
+            config.getLong(ServerLogConfigs.LOG_INITIAL_TASK_DELAY_MS_CONFIG),
             LogCleaner::new);
     }
 

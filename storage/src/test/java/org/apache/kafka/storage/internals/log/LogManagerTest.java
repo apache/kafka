@@ -194,10 +194,11 @@ public class LogManagerTest {
         assertEquals(107, logManager.maxTransactionTimeoutMs());
         assertEquals(108, logManager.producerIdExpirationCheckIntervalMs());
         assertSame(producerConfig, logManager.producerStateManagerConfig());
-        assertNull(logManager.cleaner());
         verifyNoInteractions(scheduler);
 
         logManager.startup(Set.of());
+        // The cleaner is only created during startup, so check it afterwards
+        assertNull(logManager.cleaner());
         verify(scheduler).schedule(eq("kafka-log-flusher"), any(Runnable.class), eq(initialDelayMs), eq(101L));
         verify(scheduler).schedule(eq("kafka-recovery-point-checkpoint"), any(Runnable.class), eq(initialDelayMs), eq(102L));
         verify(scheduler).schedule(eq("kafka-log-start-offset-checkpoint"), any(Runnable.class), eq(initialDelayMs), eq(103L));

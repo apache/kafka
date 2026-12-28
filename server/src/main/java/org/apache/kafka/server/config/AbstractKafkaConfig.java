@@ -660,22 +660,6 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
         return getInt(CleanerConfig.LOG_CLEANER_THREADS_PROP);
     }
 
-    public long logFlushSchedulerIntervalMs() {
-        return getLong(ServerLogConfigs.LOG_FLUSH_SCHEDULER_INTERVAL_MS_CONFIG);
-    }
-
-    public long logFlushOffsetCheckpointIntervalMs() {
-        return getInt(ServerLogConfigs.LOG_FLUSH_OFFSET_CHECKPOINT_INTERVAL_MS_CONFIG).longValue();
-    }
-
-    public long logFlushStartOffsetCheckpointIntervalMs() {
-        return getInt(ServerLogConfigs.LOG_FLUSH_START_OFFSET_CHECKPOINT_INTERVAL_MS_CONFIG).longValue();
-    }
-
-    public long logCleanupIntervalMs() {
-        return getLong(ServerLogConfigs.LOG_CLEANUP_INTERVAL_MS_CONFIG);
-    }
-
     public List<String> logCleanupPolicy() {
         return getList(ServerLogConfigs.LOG_CLEANUP_POLICY_CONFIG);
     }
@@ -734,12 +718,6 @@ public abstract class AbstractKafkaConfig extends AbstractConfig {
 
     public Boolean logPreAllocateEnable() {
         return getBoolean(ServerLogConfigs.LOG_PRE_ALLOCATE_CONFIG);
-    }
-
-    public long logInitialTaskDelayMs() {
-        Long millis = getLong(ServerLogConfigs.LOG_INITIAL_TASK_DELAY_MS_CONFIG);
-        if (millis != null) return millis;
-        return ServerLogConfigs.LOG_INITIAL_TASK_DELAY_MS_DEFAULT;
     }
 
     public TimestampType logMessageTimestampType() {

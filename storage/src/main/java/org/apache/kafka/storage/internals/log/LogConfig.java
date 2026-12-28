@@ -243,9 +243,9 @@ public class LogConfig extends AbstractConfig {
                         TopicConfig.FLUSH_MESSAGES_INTERVAL_DOC)
                 .define(TopicConfig.FLUSH_MS_CONFIG, LONG, ServerLogConfigs.LOG_FLUSH_SCHEDULER_INTERVAL_MS_DEFAULT, atLeast(0), MEDIUM,
                         TopicConfig.FLUSH_MS_DOC)
-                // can be negative. See kafka.log.LogManager.cleanupSegmentsToMaintainSize
+                // can be negative. See UnifiedLog.deleteRetentionSizeBreachedSegments
                 .define(TopicConfig.RETENTION_BYTES_CONFIG, LONG, ServerLogConfigs.LOG_RETENTION_BYTES_DEFAULT, MEDIUM, TopicConfig.RETENTION_BYTES_DOC)
-                // can be negative. See kafka.log.LogManager.cleanupExpiredSegments
+                // can be negative. See UnifiedLog.deleteRetentionMsBreachedSegments
                 .define(TopicConfig.RETENTION_MS_CONFIG, LONG, DEFAULT_RETENTION_MS, atLeast(-1), MEDIUM,
                         TopicConfig.RETENTION_MS_DOC)
                 .define(TopicConfig.MAX_MESSAGE_BYTES_CONFIG, INT, ServerLogConfigs.MAX_MESSAGE_BYTES_DEFAULT, atLeast(0), MEDIUM,
