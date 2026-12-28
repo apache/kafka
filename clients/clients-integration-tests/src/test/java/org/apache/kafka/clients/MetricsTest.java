@@ -63,7 +63,6 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -225,8 +224,8 @@ public class MetricsTest {
             List<Metric> matchingMetrics = findKafkaMetrics(name, metrics, Optional.empty());
             assertEquals(1, matchingMetrics.size());
             Metric metric = matchingMetrics.get(0);
-            Object value = metric.metricValue();
-            assertNotNull(value, entity + " metric not recorded " + name);
+            assertTrue(metric.metricValue() instanceof String value && !value.isEmpty(),
+                entity + " metric " + name + " should be a non-empty string");
             assertTrue(metric.metricName().tags().containsKey("client-id"), "Client-id not specified");
         }
     }
