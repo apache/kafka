@@ -352,6 +352,13 @@ subprojects {
     tasks.register('uploadArchives').configure { dependsOn(publish) }
   }
 
+  tasks.withType(Tar).configureEach {
+    // The source release has no .git folder, so its builds can pass the commit time in SOURCE_DATE_EPOCH.
+    reproducibleFileTimestamp = repo != null
+      ? repo.repository.parseCommit(repo.repository.resolve("HEAD")).commitTime * 1000L
+      : providers.environmentVariable("SOURCE_DATE_EPOCH").map { it.toLong() * 1000L }
+  }
+
   tasks.withType(AbstractTestTask).configureEach {
     failOnNoDiscoveredTests = false
   }
