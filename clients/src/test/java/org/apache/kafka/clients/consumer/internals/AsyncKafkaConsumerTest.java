@@ -106,7 +106,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -2570,12 +2570,16 @@ public class AsyncKafkaConsumerTest {
     private enum BoundedWaitState { NO_ASSIGNMENT, MISSING_POSITION, NOTHING_BUFFERED }
 
     @ParameterizedTest
-    @EnumSource(BoundedWaitState.class)
-    public void testPollDoesNotBusyLoopWhenRetryBackoffIsZero(BoundedWaitState state) {
+    @CsvSource({
+        "NO_ASSIGNMENT, 0, 1", "NO_ASSIGNMENT, 100, 100",
+        "MISSING_POSITION, 0, 1", "MISSING_POSITION, 100, 100",
+        "NOTHING_BUFFERED, 0, 1", "NOTHING_BUFFERED, 100, 100"
+    })
+    public void testPollBoundsWaitByRetryBackoff(BoundedWaitState state, long retryBackoffMs, long expectedWaitMs) {
         FetchBuffer fetchBuffer = mock(FetchBuffer.class);
         ConsumerSubscriptionState subscriptions = new ConsumerSubscriptionState(new LogContext(), AutoOffsetResetStrategy.NONE);
         consumer = newConsumer(fetchBuffer, mock(ConsumerInterceptors.class),
-                mock(ConsumerRebalanceListenerInvoker.class), subscriptions, "group-id", false, 0L);
+                mock(ConsumerRebalanceListenerInvoker.class), subscriptions, "group-id", false, retryBackoffMs);
 
         TopicPartition tp = new TopicPartition("topic1", 0);
         switch (state) {
@@ -2609,8 +2613,7 @@ public class AsyncKafkaConsumerTest {
 
         consumer.poll(Duration.ofMillis(pollTimeoutMs));
 
-        assertEquals(1L, awaitTimerInitialMs.get(),
-                "Expected a positive minimum wait when retry.backoff.ms is 0, state=" + state);
+        assertEquals(expectedWaitMs, awaitTimerInitialMs.get());
         verify(fetchBuffer, times(1)).awaitWakeup(any(Timer.class));
     }
 
