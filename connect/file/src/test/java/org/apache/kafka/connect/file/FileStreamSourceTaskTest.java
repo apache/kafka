@@ -27,6 +27,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -37,6 +38,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -144,6 +146,41 @@ public class FileStreamSourceTaskTest {
         os.close();
         task.stop();
         verifyAll();
+    }
+
+    @Test
+    public void testResumeAfterNonAsciiLine() throws IOException, InterruptedException {
+        Files.writeString(tempFile, "naïve €5 😀\nsecond\n");
+        expectOffsetLookupReturnNone();
+        config.put(FileStreamSourceConnector.TASK_BATCH_SIZE_CONFIG, "1");
+        task.start(config);
+        List<SourceRecord> records = task.poll();
+        task.stop();
+        assertEquals(1, records.size());
+        assertEquals("naïve €5 😀", records.get(0).value());
+
+        doReturn(records.get(0).sourceOffset()).when(offsetStorageReader).offset(anyMap());
+        FileStreamSourceTask restarted = new FileStreamSourceTask(2);
+        restarted.initialize(context);
+        restarted.start(config);
+        records = restarted.poll();
+        restarted.stop();
+        assertEquals(1, records.size());
+        assertEquals("second", records.get(0).value());
+    }
+
+    @Test
+    public void testResumeAfterMalformedLine() throws IOException, InterruptedException {
+        Files.write(tempFile, "caf\u00e9\nsecond\n".getBytes(StandardCharsets.ISO_8859_1));
+        expectOffsetLookupReturnNone();
+        task.start(config);
+        List<SourceRecord> records = task.poll();
+        task.stop();
+        assertEquals(2, records.size());
+        assertEquals("caf\ufffd", records.get(0).value());
+        assertEquals(Map.of(FileStreamSourceTask.POSITION_FIELD, 5L), records.get(0).sourceOffset());
+        assertEquals("second", records.get(1).value());
+        assertEquals(Map.of(FileStreamSourceTask.POSITION_FIELD, 12L), records.get(1).sourceOffset());
     }
 
     @Test
