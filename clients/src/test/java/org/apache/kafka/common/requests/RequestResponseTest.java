@@ -348,10 +348,10 @@ public class RequestResponseTest {
         toSkip.put(DESCRIBE_LOG_DIRS, List.of((short) 0, (short) 1, (short) 2));
         // ElectLeaders v0 does not have a top level error field, when accessing it, it defaults to NONE
         toSkip.put(ELECT_LEADERS, List.of((short) 0));
-        // UnregisterBroker v0 and v1 contain the error message in the response
-        toSkip.put(UNREGISTER_BROKER, List.of((short) 0, (short) 1));
-        // UnregisterController v0 and v1 contain the error message in the response
-        toSkip.put(UNREGISTER_CONTROLLER, List.of((short) 0, (short) 1));
+        // Every UnregisterBroker response contains the error message
+        toSkip.put(UNREGISTER_BROKER, UNREGISTER_BROKER.allVersions());
+        // Every UnregisterController response contains the error message
+        toSkip.put(UNREGISTER_CONTROLLER, UNREGISTER_CONTROLLER.allVersions());
 
         for (ApiKeys apikey : ApiKeys.values()) {
             for (short version : apikey.allVersions()) {

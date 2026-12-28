@@ -194,6 +194,19 @@ public class ApiMessageTypeTest {
         }
     }
 
+    /**
+     * KIP-1313 adds a version with the v3 request header to every RPC except SaslHandshake.
+     */
+    @Test
+    public void testLatestRequestVersionUsesHeaderV3() {
+        for (ApiMessageType type : ApiMessageType.values()) {
+            short latestVersion = type.highestSupportedVersion(true);
+            if (type == ApiMessageType.SASL_HANDSHAKE || type.lowestSupportedVersion() > latestVersion)
+                continue;
+            assertEquals((short) 3, type.requestHeaderVersion(latestVersion), type.name() + " version " + latestVersion);
+        }
+    }
+
     @Test
     public void testAllVersionsHaveSchemas() {
         for (ApiMessageType type : ApiMessageType.values()) {
