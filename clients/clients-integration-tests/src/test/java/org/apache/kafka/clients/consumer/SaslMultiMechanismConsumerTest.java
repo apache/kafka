@@ -101,8 +101,8 @@ public class SaslMultiMechanismConsumerTest {
             clientKeytabFile.get(),
             List.of(KAFKA_CLIENT_PRINCIPAL_UNQUALIFIED_NAME, KAFKA_CLIENT_PRINCIPAL_UNQUALIFIED_NAME_2)
         );
-        // The cluster writes the JAAS file for PLAIN, so the GSSAPI login module, which needs the keytab
-        // created above, is passed to the brokers as a server property
+        // The cluster configures sasl.jaas.config only for PLAIN, so the GSSAPI login module, which needs
+        // the keytab created above, is passed to the brokers as a server property
         String prefix = ListenerName.normalised(TestKitDefaults.DEFAULT_BROKER_LISTENER_NAME).saslMechanismConfigPrefix("GSSAPI");
         return Map.of(
             prefix + SaslConfigs.SASL_JAAS_CONFIG,
