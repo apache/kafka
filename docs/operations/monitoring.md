@@ -1578,7 +1578,7 @@ Classic Group Count (deprecated)
 </td>  
 <td>
 
-kafka.server:type=GroupMetadataManager,name=NumGroups
+kafka.coordinator.group:type=GroupMetadataManager,name=NumGroups
 </td>  
 <td>
 
@@ -1591,7 +1591,7 @@ Classic Group Count, per State (deprecated)
 </td>  
 <td>
 
-kafka.server:type=GroupMetadataManager,name=NumGroups[PreparingRebalance,CompletingRebalance,Empty,Stable,Dead]
+kafka.coordinator.group:type=GroupMetadataManager,name=NumGroups[PreparingRebalance,CompletingRebalance,Empty,Stable,Dead]
 </td>  
 <td>
 
@@ -1643,7 +1643,7 @@ Group Offset Count (deprecated)
 </td>  
 <td>
 
-kafka.server:type=GroupMetadataManager,name=NumOffsets
+kafka.coordinator.group:type=GroupMetadataManager,name=NumOffsets
 </td>  
 <td>
 
@@ -5239,7 +5239,7 @@ kafka.streams:type=stream-task-metrics,thread-id=([-.\w]+),task-id=([-.\w]+)
 <tr>  
 <td>
 
-record-rate
+restore-rate
 </td>  
 <td>
 
@@ -5252,7 +5252,7 @@ kafka.streams:type=stream-task-metrics,thread-id=([-.\w]+),task-id=([-.\w]+)
 <tr>  
 <td>
 
-record-total
+restore-total
 </td>  
 <td>
 
