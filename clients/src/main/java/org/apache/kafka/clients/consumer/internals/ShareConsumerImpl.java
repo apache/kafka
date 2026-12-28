@@ -469,34 +469,6 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
                       final Metrics metrics,
                       final ShareSubscriptionState subscriptions,
                       final ShareConsumerMetadata metadata,
-                      final int requestTimeoutMs,
-                      final int defaultApiTimeoutMs,
-                      final String groupId,
-                      final String acknowledgementModeConfig) {
-        this(logContext, clientId, keyDeserializer, valueDeserializer, fetchBuffer, fetchCollector,
-                shareFetchMetricsManager, time, applicationEventHandler, acknowledgementEventQueue,
-                backgroundEventQueue, backgroundEventReaper, metrics, subscriptions, metadata,
-                CommonClientConfigs.DEFAULT_RETRY_BACKOFF_MS, requestTimeoutMs, defaultApiTimeoutMs,
-                groupId, acknowledgementModeConfig);
-    }
-
-    // Visible for testing
-    @SuppressWarnings("ParameterNumber")
-    ShareConsumerImpl(final LogContext logContext,
-                      final String clientId,
-                      final Deserializer<K> keyDeserializer,
-                      final Deserializer<V> valueDeserializer,
-                      final ShareFetchBuffer fetchBuffer,
-                      final ShareFetchCollector<K, V> fetchCollector,
-                      final ShareFetchMetricsManager shareFetchMetricsManager,
-                      final Time time,
-                      final ApplicationEventHandler applicationEventHandler,
-                      final BlockingQueue<ShareAcknowledgementEvent> acknowledgementEventQueue,
-                      final BlockingQueue<BackgroundEvent> backgroundEventQueue,
-                      final CompletableEventReaper backgroundEventReaper,
-                      final Metrics metrics,
-                      final ShareSubscriptionState subscriptions,
-                      final ShareConsumerMetadata metadata,
                       final long retryBackoffMs,
                       final int requestTimeoutMs,
                       final int defaultApiTimeoutMs,
@@ -745,7 +717,7 @@ public class ShareConsumerImpl<K, V> implements ShareConsumerDelegate<K, V> {
 
         // Bound the wait when background progress may make fetching possible soon.
         // Use the current application-thread state to avoid relying on stale state from the network thread.
-        if (pollTimeout > retryBackoffMs) {
+        if (retryBackoffMs > 0 && pollTimeout > retryBackoffMs) {
             if (subscriptions.numAssignedPartitions() == 0) {
                 // If there are no assigned partitions, reduce the fetch buffer wait time. This may happen when
                 // group membership has not been established yet, or assignments have been revoked but not reassigned.

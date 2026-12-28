@@ -1230,6 +1230,35 @@ public class ShareConsumerImplTest {
         assertEquals(500L, waitDurations.get(0));
     }
 
+    @Test
+    public void testPollDoesNotBoundWaitWhenRetryBackoffIsZero() {
+        ShareFetchBuffer fetchBuffer = mock(ShareFetchBuffer.class);
+        ShareSubscriptionState subscriptions = new ShareSubscriptionState(new LogContext());
+        consumer = newConsumer(fetchBuffer, subscriptions, "group-id", "client-id", "implicit", 0L);
+
+        subscriptions.subscribe(Collections.singleton("topic1"));
+        assertEquals(0, subscriptions.numAssignedPartitions());
+
+        doReturn(500L).when(applicationEventHandler).maximumTimeToWait();
+
+        List<Long> waitDurations = new ArrayList<>();
+        doAnswer(invocation -> {
+            Timer pollTimer = invocation.getArgument(0, Timer.class);
+            waitDurations.add(pollTimer.remainingMs());
+            time.sleep(pollTimer.remainingMs());
+            return null;
+        }).when(fetchBuffer).awaitNotEmpty(any(Timer.class));
+
+        doReturn(ShareFetch.empty()).when(fetchCollector).collect(any(ShareFetchBuffer.class));
+
+        ConsumerRecords<?, ?> records = consumer.poll(Duration.ofMillis(1000));
+        assertTrue(records.isEmpty());
+
+        assertFalse(waitDurations.isEmpty());
+        // When retry.backoff.ms is zero, leave pollTimeout unchanged (500ms) to avoid a tight loop
+        assertEquals(500L, waitDurations.get(0));
+    }
+
     private void completeShareSubscriptionChangeApplicationEventSuccessfully(ShareSubscriptionState subscriptions, List<String> topics) {
         doAnswer(invocation -> {
             ShareSubscriptionChangeEvent event = invocation.getArgument(0);
